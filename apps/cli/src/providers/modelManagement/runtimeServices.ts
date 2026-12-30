@@ -792,9 +792,10 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         && !request.includeDirectMaterialization && request.mode !== 'management';
       const sendReadUpdate = wholePicker && !accountContext && !foreignRequester && !request.application
         ? rpcContext?.sendProviderReadUpdate : undefined;
-      const publishSourceUpdate = ({ groups, hiddenSources, refreshFailures }: Pick<
-        Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }>, 'groups' | 'hiddenSources' | 'refreshFailures'
-      >) => {
+      // The response schema checks the pieces below, as it does for the terminal projection.
+      const publishSourceUpdate = ({ groups, hiddenSources, refreshFailures }: Readonly<{
+        groups: readonly unknown[]; hiddenSources?: readonly unknown[]; refreshFailures?: readonly unknown[];
+      }>) => {
         if (!sendReadUpdate || operationLifetime.signal?.aborted
             || !(groups.length || hiddenSources?.length || refreshFailures?.length)) return;
         const update = DaemonProviderModelProjectionResponseV1Schema.parse({
