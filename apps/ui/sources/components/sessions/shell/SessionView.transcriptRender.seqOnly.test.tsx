@@ -914,6 +914,27 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         await settled.unmount();
     });
 
+    it.each([
+        { holds: 'only the note that its Goal was set', said: false },
+        { holds: 'something said as well', said: true },
+    ])('shows an empty chat as empty while it holds only a Goal note (it holds $holds)', async ({ said }) => {
+        const messages = [
+            { id: 'goal-note', kind: 'agent-event', role: 'agent', createdAt: 1, event: { type: 'goal-changed' } },
+            ...(said ? [{ id: 'said', kind: 'user-text', role: 'user', createdAt: 2, text: 'Hello' }] : []),
+        ];
+        sessionState.seq = messages.length;
+        committedMessagesState = messages;
+        committedMessagesLoadedState = true;
+        transcriptIdsState = messages.map((message) => message.id);
+        transcriptIdsLoadedState = true;
+        pendingLoadedState = true;
+
+        const screen = await renderSessionView();
+        expect(screen.findAllByType('EmptyMessages')).toHaveLength(said ? 0 : 1);
+        expect(screen.findAllByType('ChatList')).toHaveLength(said ? 1 : 0);
+        await screen.unmount();
+    });
+
     it('settles a seq-only transcript read failure on the retry banner instead of a second spinner', async () => {
         committedMessagesLoadedState = false;
         transcriptIdsLoadedState = false;

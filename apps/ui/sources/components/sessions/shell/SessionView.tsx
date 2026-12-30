@@ -470,14 +470,17 @@ function resolveSessionTranscriptTimeline({
     isLocallyAttached,
     pendingMessagesCount,
     committedMessagesCount,
+    onlyGoalNotes,
     asksProjectSetup,
-}: Omit<SessionTranscriptRenderStateInput, 'sessionId'> & Readonly<{ committedMessagesCount: number; asksProjectSetup: boolean }>) {
+}: Omit<SessionTranscriptRenderStateInput, 'sessionId'> & Readonly<{
+    committedMessagesCount: number; onlyGoalNotes: boolean; asksProjectSetup: boolean;
+}>) {
     const shouldForceRenderTranscriptFooter =
         isForkedSessionV1
         || asksProjectSetup
         || readExternalSessionLink(readSessionOwnerMetadataView(session)) !== null
         || readExternalSessionOperationPresentationFromMetadata(session.metadata) !== null
-        || ((session.seq ?? 0) > 0 && committedMessagesCount === 0);
+        || ((session.seq ?? 0) > 0 && committedMessagesCount === 0 && !onlyGoalNotes);
     const shouldRenderChatTimeline = !isEncryptedSessionLocked
         && shouldRenderChatTimelineForSession({
             committedMessagesCount,
@@ -493,9 +496,11 @@ function resolveSessionTranscriptTimeline({
 
 /** The timeline-or-placeholder decision only: it depends on emptiness, so arriving messages do not re-render it. */
 function useSessionTranscriptTimelineDecision({ sessionId, ...input }: SessionTranscriptRenderStateInput) {
-    const { hasCommittedMessages } = useSessionTranscriptCommittedPresence(sessionId);
+    const { hasCommittedMessages, onlyGoalNotes } = useSessionTranscriptCommittedPresence(sessionId);
     const asksProjectSetup = useSessionAsksProjectSetup(sessionId, input.session.serverId);
-    return resolveSessionTranscriptTimeline({ ...input, asksProjectSetup, committedMessagesCount: hasCommittedMessages ? 1 : 0 });
+    return resolveSessionTranscriptTimeline({
+        ...input, asksProjectSetup, onlyGoalNotes, committedMessagesCount: hasCommittedMessages && !onlyGoalNotes ? 1 : 0,
+    });
 }
 
 function useSessionTranscriptRenderState({
@@ -503,12 +508,14 @@ function useSessionTranscriptRenderState({
     ...input
 }: SessionTranscriptRenderStateInput) {
     const { ids: committedMessageIds, isLoaded } = useSessionTranscriptIds(sessionId);
+    const { onlyGoalNotes } = useSessionTranscriptCommittedPresence(sessionId);
+    const committedMessagesCount = onlyGoalNotes ? 0 : committedMessageIds.length;
     const asksProjectSetup = useSessionAsksProjectSetup(sessionId, input.session.serverId);
     const { shouldForceRenderTranscriptFooter, shouldRenderChatTimeline } = resolveSessionTranscriptTimeline({
-        ...input, asksProjectSetup, committedMessagesCount: committedMessageIds.length,
+        ...input, asksProjectSetup, onlyGoalNotes, committedMessagesCount,
     });
     return {
-        committedMessagesCount: committedMessageIds.length,
+        committedMessagesCount,
         isLoaded,
         shouldForceRenderTranscriptFooter,
         shouldRenderChatTimeline,

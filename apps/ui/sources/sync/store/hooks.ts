@@ -2448,18 +2448,28 @@ export function useSessionTranscriptIds(sessionId: string, enabled: boolean = tr
   );
 }
 
+/** An empty chat shows its Goal itself, so the row that notes the Goal's change doesn't fill it. */
+function holdsOnlyGoalNotes(session: StorageState['sessionMessages'][string] | undefined): boolean {
+  const ids = session?.messageIdsOldestFirst ?? [];
+  return ids.length > 0 && ids.every((id) => {
+    const message = session?.messagesById[id];
+    return message?.kind === 'agent-event' && message.event.type === 'goal-changed';
+  });
+}
+
 /**
  * Whether the Session's transcript holds committed messages, and whether it has loaded. A reader that decides only
  * on emptiness (show the timeline or a placeholder) subscribes here, so a message arriving in a non-empty transcript
  * publishes nothing to it; `useSessionTranscriptIds` re-publishes on every arrival.
  */
-export function useSessionTranscriptCommittedPresence(sessionId: string): Readonly<{ hasCommittedMessages: boolean; isLoaded: boolean }> {
+export function useSessionTranscriptCommittedPresence(sessionId: string): Readonly<{ hasCommittedMessages: boolean; onlyGoalNotes: boolean; isLoaded: boolean }> {
   const normalizedSessionId = normalizeSessionId(sessionId);
   return useStorage(
     useShallow((state) => {
       const session = state.sessionMessages[normalizedSessionId];
       return {
         hasCommittedMessages: (session?.messageIdsOldestFirst?.length ?? 0) > 0,
+        onlyGoalNotes: holdsOnlyGoalNotes(session),
         isLoaded: session?.isLoaded ?? false,
       };
     }), { sessionMessages: [normalizedSessionId] }

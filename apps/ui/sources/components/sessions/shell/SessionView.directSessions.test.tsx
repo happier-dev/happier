@@ -6219,7 +6219,9 @@ describe('SessionView (direct sessions)', () => {
     act(() => goalScreen.changeTextByTestId('session-goal-objective-input', 'Ship canonical goal state'));
     await goalScreen.pressByTestIdAsync('session-goal-save-button');
     await vi.waitFor(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', goalRpcFailure?.error));
-    expect(requestClose).toHaveBeenCalledOnce();
+    // The refused words stay in the open form, to change or to send again.
+    expect(requestClose).not.toHaveBeenCalled();
+    expect(goalScreen.findByTestId('session-goal-objective-input')?.props.value).toBe('Ship canonical goal state');
     expect(goalScreen.findAllByTestId('session-goal-pending')).toHaveLength(0);
   });
 
