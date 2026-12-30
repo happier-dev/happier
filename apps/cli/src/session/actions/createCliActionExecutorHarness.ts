@@ -108,7 +108,7 @@ export function createCliActionExecutorHarness(
   deps: ActionExecutorDeps;
   /** Current-process Account Actions consume the same host context as built-in Actions. */
   resolveContext(context?: ActionExecutorContext, actionId?: string): ActionExecutorContext;
-  executor: Omit<ReturnType<typeof createActionExecutor>, 'executeAdmittedClientAction'>;
+  executor: Omit<ReturnType<typeof createActionExecutor>, 'executeAdmittedClientAction' | 'requestRequesterAppSessionStart'>;
   observeRecordedApprovalExecution(args: RecordedApprovalExecutionObservationArgs): Promise<ActionExecuteResult>;
 }> {
   const coordinator = getSharedBlockingApprovalCoordinator();

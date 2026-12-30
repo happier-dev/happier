@@ -101,8 +101,7 @@ export async function handleTeamPresetSessionStart(params: Readonly<{
         runtimeAccountId: requesterId, actionRequestId: params.requestId, signal });
       if (!result.ok) {
         if (result.effectAttempted === false && (result.errorCode === ARTIFACT_ENCRYPTION_MATERIAL_UNAVAILABLE
-          || result.errorCode === 'recipient_key_unavailable'
-          || result.failureCause?.errorClass === 'AccountRecipientKeyUnavailableError')) {
+          || result.errorCode === 'recipient_key_unavailable')) {
           refuse(PAIRING_CONTENT_RELINK_REQUIRED, OWN_MACHINE_ACCOUNT_KEYS_MESSAGE);
         }
         throwCliActionFailure(result);
