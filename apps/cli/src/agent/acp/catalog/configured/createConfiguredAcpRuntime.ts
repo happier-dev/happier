@@ -5,6 +5,9 @@ import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { PermissionMode } from '@/api/types';
 import type { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { logger } from '@/ui/logger';
+import { createAgentSessionMediaPersister } from '@/session/sessionMedia/createAgentSessionMediaPersister';
+import { createSessionMediaAccessPolicy } from '@/session/sessionMedia/createSessionMediaAccessPolicy';
+import { isAgentMediaCapabilitySupported } from '@happier-dev/agents';
 import type { SessionProviderInputConsumer } from '@/agent/runtime/sessionInput/types';
 
 import { createConfiguredAcpBackend } from './createConfiguredAcpBackend';
@@ -30,6 +33,9 @@ type CreateConfiguredAcpRuntimeParams = Readonly<{
 export function createConfiguredAcpRuntime(params: CreateConfiguredAcpRuntimeParams) {
   let activeBackend: AcpBackend | null = null;
   const supportsInFlightSteer = params.backend.capabilities.supportsInFlightSteer === true;
+  const shouldPersistSessionMedia =
+    process.env.HAPPIER_TRANSCRIPT_STORAGE !== 'direct' &&
+    isAgentMediaCapabilitySupported('customAcp', 'emitsSessionMedia');
 
   return createAcpRuntime({
     provider: `acp:${params.backend.backendId}`,
@@ -63,6 +69,15 @@ export function createConfiguredAcpRuntime(params: CreateConfiguredAcpRuntimePar
       drainDuringTurn: supportsInFlightSteer,
       inputConsumer: params.providerInputConsumer,
     },
+    ...(shouldPersistSessionMedia
+      ? {
+          sessionMedia: createAgentSessionMediaPersister({
+            workingDirectory: params.directory,
+            sessionId: params.session.sessionId,
+            accessPolicy: createSessionMediaAccessPolicy({ workingDirectory: params.directory }),
+          }),
+        }
+      : {}),
     ensureBackend: async () => {
       const permissionMode = params.getPermissionMode?.() ?? undefined;
       const backend = createConfiguredAcpBackend({

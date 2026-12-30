@@ -111,6 +111,13 @@ Start a new session to use the updated declaration. An older app can drop the
 setting when it saves the backend, so check the switch after editing from
 another device. See [Steering & interrupting](/sessions/steering) for send options.
 
+## Images from the agent
+
+In development source, Happier saves the images a custom backend sends in its
+messages and shows them in the session. There is no switch for it. The agent sends
+each one as an ACP `image` content block of an assistant message. An image that it
+only names by path in its Markdown text is not shown.
+
 ## Authentication
 
 Custom ACP does not imply one single provider-level auth system.
