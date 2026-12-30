@@ -20700,7 +20700,7 @@ const shareSheetTranslations = { ja: {
             movedInto: ({ name }) => `${name} に移動しました`,
             gained: ({ people }) => `アクセスできるようになった人: ${people}`,
             movedOut: ({ name }) => `${name} から移動しました`,
-            moveOut: { title: ({ name }) => `${name} から移動しますか？`, titleHidden: "このフォルダーから移動しますか？", message: "移動すると、フォルダーが与えていたアクセスが削除されます。", loses: "フォルダーからのアクセスを失います", gains: "アクセスを取得", retains: "アクセスを維持", confirm: "移動してアクセスを削除" },
+            moveOut: { title: ({ name }) => `${name} から移動しますか？`, titleHidden: "このフォルダーから移動しますか？", message: "移動すると、フォルダーが与えていたアクセスが削除されます。", loses: "フォルダーからのアクセスを失います", gains: "アクセスを取得", retains: "アクセスを維持", confirm: "移動してアクセスを削除", viaFolder: "フォルダー経由", takesEffect: "次のリクエストから有効になります。すでに開いた内容は取り消せません。" },
             inside: "場所",
             topLevel: "最上位",
             preparingKeys: ({ completed, total }) => `鍵を準備中 · ${total} 件中 ${completed} 件`,

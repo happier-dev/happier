@@ -191,7 +191,7 @@ class ModalManagerClass implements IModal {
             ? { confirmed, checked: confirmed && checked }
             : confirmed;
         if (signal?.aborted) return decision(false);
-        if (Platform.OS === 'web' || toggle || options?.messageParagraphs || options?.facts || options?.people || options?.beforeConfirm || signal || options?.commandBridge) {
+        if (Platform.OS === 'web' || toggle || options?.messageParagraphs || options?.facts || options?.people || options?.note || options?.beforeConfirm || signal || options?.commandBridge) {
             // Native alerts cannot be dismissed by their invocation's cancellation owner.
             // The existing app dialog owns cancellable and structured confirmations everywhere.
             if (!this.showModalFn) {
@@ -207,6 +207,7 @@ class ModalManagerClass implements IModal {
                 messageParagraphs: options?.messageParagraphs,
                 facts: options?.facts,
                 people: options?.people,
+                note: options?.note,
                 toggle,
                 cancelText: options?.cancelText,
                 confirmText: options?.confirmText,

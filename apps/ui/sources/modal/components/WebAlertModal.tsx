@@ -92,6 +92,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderRadius: theme.borderRadius.md,
         backgroundColor: theme.colors.surface.inset,
     },
+    note: {
+        marginTop: theme.space.s12,
+        textAlign: 'center',
+        color: theme.colors.text.secondary,
+    },
     peopleLabel: {
         color: theme.colors.text.secondary,
     },
@@ -260,6 +265,7 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
                             ))}
                         </View>
                     ) : null}
+                    {isConfirm && config.note ? <Text variant="meta" style={styles.note}>{config.note}</Text> : null}
                 </View>
 
                 <ModalChoiceRow choices={buttons.map((button, index) => ({

@@ -20792,7 +20792,7 @@ const shareSheetTranslations = { pl: {
             movedInto: ({ name }) => `Przeniesiono do folderu ${name}`,
             gained: ({ people }) => `Dostęp mają teraz: ${people}`,
             movedOut: ({ name }) => `Usunięto z folderu ${name}`,
-            moveOut: { title: ({ name }) => `Przenieść poza ${name}?`, titleHidden: "Przenieść poza ten folder?", message: "Przeniesienie poza folder usuwa dostęp, który dawał folder.", loses: "Traci to, co dawał folder", gains: "Zyskuje dostęp", retains: "Zachowuje dostęp", confirm: "Przenieś i usuń dostęp" },
+            moveOut: { title: ({ name }) => `Przenieść poza ${name}?`, titleHidden: "Przenieść poza ten folder?", message: "Przeniesienie poza folder usuwa dostęp, który dawał folder.", loses: "Traci to, co dawał folder", gains: "Zyskuje dostęp", retains: "Zachowuje dostęp", confirm: "Przenieś i usuń dostęp", viaFolder: "Przez folder", takesEffect: "Działa od ich następnego żądania. Tego, co już otworzyli, nie da się cofnąć." },
             inside: "W",
             topLevel: "Najwyższy poziom",
             preparingKeys: ({ completed, total }) => `Przygotowywanie kluczy · ${completed} z ${total}`,

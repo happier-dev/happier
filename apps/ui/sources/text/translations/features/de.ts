@@ -20561,7 +20561,7 @@ const shareSheetTranslations = { de: {
             movedInto: ({ name }) => `Nach ${name} verschoben`,
             gained: ({ people }) => `Jetzt mit Zugriff: ${people}`,
             movedOut: ({ name }) => `Aus ${name} entfernt`,
-            moveOut: { title: ({ name }) => `Aus ${name} verschieben?`, titleHidden: "Aus diesem Ordner verschieben?", message: "Das Herausverschieben entfernt den Zugriff, den der Ordner gab.", loses: "Verliert, was der Ordner gab", gains: "Erhält Zugriff", retains: "Behält Zugriff", confirm: "Verschieben und Zugriff entfernen" },
+            moveOut: { title: ({ name }) => `Aus ${name} verschieben?`, titleHidden: "Aus diesem Ordner verschieben?", message: "Das Herausverschieben entfernt den Zugriff, den der Ordner gab.", loses: "Verliert, was der Ordner gab", gains: "Erhält Zugriff", retains: "Behält Zugriff", confirm: "Verschieben und Zugriff entfernen", viaFolder: "Über den Ordner", takesEffect: "Gilt ab ihrer nächsten Anfrage. Was sie schon geöffnet haben, lässt sich nicht zurückholen." },
             inside: "In",
             topLevel: "Oberste Ebene",
             preparingKeys: ({ completed, total }) => `Schlüssel werden vorbereitet · ${completed} von ${total}`,

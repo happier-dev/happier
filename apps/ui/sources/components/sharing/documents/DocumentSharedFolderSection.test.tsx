@@ -25,15 +25,16 @@ vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
 );
 const modal = vi.hoisted(() => ({ confirm: true, lastTitle: '', lastBody: '',
-  lastPeople: [] as readonly ConfirmModalPeople[] }));
+  lastPeople: [] as readonly ConfirmModalPeople[], lastNote: '' as string | undefined }));
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
   return createModalModuleMock({
     renderCustomModals: true,
     spies: {
-      confirm: async (title: string, body?: string, options?: Readonly<{ people?: readonly ConfirmModalPeople[] }>) => {
+      confirm: async (title: string, body?: string, options?: Readonly<{ people?: readonly ConfirmModalPeople[]; note?: string }>) => {
         modal.lastTitle = title;
         modal.lastPeople = options?.people ?? [];
+        modal.lastNote = options?.note;
         modal.lastBody = [body ?? '', ...modal.lastPeople.flatMap(group => [group.label, ...group.people.map(person => `${person.name} ${person.detail ?? ''}`)])].join('\n');
         return modal.confirm;
       },
@@ -66,6 +67,7 @@ function DocumentSharedFolderSection(props: Parameters<typeof useDocumentSharedF
 /** Who the last question listed under a heading. */
 const namesUnder = (heading: Parameters<typeof t>[0]) =>
   modal.lastPeople.find(group => group.label === t(heading))?.people.map(person => person.name);
+const detailOf = (name: string) => modal.lastPeople.flatMap(group => group.people).find(person => person.name === name)?.detail;
 
 const accountId = 'account-owner';
 let served: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
@@ -78,6 +80,7 @@ afterEach(async () => {
   modal.lastTitle = '';
   modal.lastBody = '';
   modal.lastPeople = [];
+  modal.lastNote = undefined;
   retirePresentationNotice();
   await standardCleanup();
 });
@@ -380,7 +383,8 @@ describe('DocumentSharedFolderSection', () => {
             currentFolderId: currentFolder ? String(currentFolder.id) : null,
             accessLost: body.folderId === 'folder-2' ? [{ accountId: 'acct-alice', displayName: 'Alice Chen' }] : undoConfirmation === null ? [] : [{ accountId: 'acct-new', displayName: 'New Reader' }],
             accessGained: body.folderId === 'folder-2' ? [{ accountId: 'acct-zoe', displayName: 'Zoe Lind' }] : [],
-            accessRetained: body.folderId === 'folder-2' ? [{ accountId: 'acct-bob', displayName: 'Bob Rivera' }] : [],
+            // The Home lists everybody who still has some access, also the one whose access drops.
+            accessRetained: body.folderId === 'folder-2' ? [{ accountId: 'acct-bob', displayName: 'Bob Rivera' }, { accountId: 'acct-cleo', displayName: 'Cleo Ray' }] : [],
             accessDowngraded:
               body.folderId === 'folder-2'
                 ? [{ accountId: 'acct-bob', displayName: 'Bob Rivera', fromAccess: 'edit', toAccess: 'view' }]
@@ -422,7 +426,11 @@ describe('DocumentSharedFolderSection', () => {
       expect(modal.lastBody).toContain('Bob Rivera');
       expect(namesUnder('shareSheet.folders.moveOut.loses')).toContain('Alice Chen');
       expect(namesUnder('shareSheet.folders.moveOut.gains')).toEqual(['Zoe Lind']);
-      expect(namesUnder('shareSheet.folders.moveOut.retains')).toEqual(['Bob Rivera']);
+      // Bob drops from edit to view: named once, with what he loses, not again among those who keep access.
+      expect(namesUnder('shareSheet.folders.moveOut.loses')).toContain('Bob Rivera');
+      expect(namesUnder('shareSheet.folders.moveOut.retains')).toEqual(['Cleo Ray']);
+      expect(detailOf('Alice Chen')).toBe(t('shareSheet.folders.moveOut.viaFolder'));
+      expect(modal.lastNote).toBe(t('shareSheet.folders.moveOut.takesEffect'));
       expect(modal.lastBody).toContain('Can edit');
       expect(modal.lastBody).toContain('Can view');
       expect(modal.lastTitle).toContain('Team Docs');

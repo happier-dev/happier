@@ -20749,7 +20749,7 @@ const shareSheetTranslations = { pt: {
             movedInto: ({ name }) => `Movido para ${name}`,
             gained: ({ people }) => `Agora com acesso: ${people}`,
             movedOut: ({ name }) => `Retirado de ${name}`,
-            moveOut: { title: ({ name }) => `Tirar de ${name}?`, titleHidden: "Tirar desta pasta?", message: "Tirá-lo remove o acesso que a pasta dava.", loses: "Perde o que a pasta dava", gains: "Ganha acesso", retains: "Mantém o acesso", confirm: "Mover e remover acesso" },
+            moveOut: { title: ({ name }) => `Tirar de ${name}?`, titleHidden: "Tirar desta pasta?", message: "Tirá-lo remove o acesso que a pasta dava.", loses: "Perde o que a pasta dava", gains: "Ganha acesso", retains: "Mantém o acesso", confirm: "Mover e remover acesso", viaFolder: "Através da pasta", takesEffect: "Tem efeito no próximo pedido deles. O que já abriram não pode ser retirado." },
             inside: "Dentro de",
             topLevel: "Nível superior",
             preparingKeys: ({ completed, total }) => `A preparar chaves · ${completed} de ${total}`,

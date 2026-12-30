@@ -20661,7 +20661,7 @@ const shareSheetTranslations = { 'zh-Hant': {
             movedInto: ({ name }) => `已移入 ${name}`,
             gained: ({ people }) => `現在可存取：${people}`,
             movedOut: ({ name }) => `已移出 ${name}`,
-            moveOut: { title: ({ name }) => `移出 ${name}？`, titleHidden: "移出此資料夾？", message: "移出後將移除資料夾授予的存取權。", loses: "失去資料夾授予的權限", gains: "取得存取權", retains: "保留存取權", confirm: "移動並移除存取權" },
+            moveOut: { title: ({ name }) => `移出 ${name}？`, titleHidden: "移出此資料夾？", message: "移出後將移除資料夾授予的存取權。", loses: "失去資料夾授予的權限", gains: "取得存取權", retains: "保留存取權", confirm: "移動並移除存取權", viaFolder: "透過資料夾", takesEffect: "從他們的下一次請求起生效。已經開啟的內容無法收回。" },
             inside: "位於",
             topLevel: "最上層",
             preparingKeys: ({ completed, total }) => `正在準備金鑰 · ${completed}/${total}`,

@@ -126,8 +126,8 @@ const nameSharedFolderPerson = (person: ArtifactSharedFolderPersonV1) => person.
 export const listSharedFolderPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []) =>
   people.map(nameSharedFolderPerson).join(', ');
 /** One row per person in the question before a move. */
-const showSharedFolderPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []) =>
-  people.map(person => ({ id: person.accountId, name: nameSharedFolderPerson(person) }));
+const showSharedFolderPeople = (people: readonly ArtifactSharedFolderPersonV1[] = [], detail?: string) =>
+  people.map(person => ({ id: person.accountId, name: nameSharedFolderPerson(person), ...(detail ? { detail } : {}) }));
 /** Names the people the Home lists for a folder although the owner hasn't shared it with them. */
 export const explainWaitingPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []): string[] =>
   people.length ? [t('shareSheet.folders.errors.keysWaitingFor', { people: listSharedFolderPeople(people) })] : [];
@@ -145,7 +145,8 @@ export function confirmSharedFolderAccessChange(
   preview: Omit<z.infer<typeof ArtifactSharedFolderPlacementPreviewV1Schema>, 'currentFolderId'>,
 ): Promise<boolean> {
   const losses = [
-    ...showSharedFolderPeople(preview.accessLost),
+    // Only the folder changes, so whoever loses everything had it through the folder alone.
+    ...showSharedFolderPeople(preview.accessLost, t('shareSheet.folders.moveOut.viaFolder')),
     ...(preview.accessDowngraded ?? []).flatMap(person => {
       const from = presentArtifactSharedFolderGrantLevelV1(person.fromAccess);
       const to = presentArtifactSharedFolderGrantLevelV1(person.toAccess);
@@ -155,6 +156,8 @@ export function confirmSharedFolderAccessChange(
     }),
   ];
   if (!preview.losesAccess && losses.length === 0) return Promise.resolve(true);
+  // The Home counts a person whose access drops as one who keeps some; they are named once, with what they lose.
+  const retained = preview.accessRetained?.filter(person => !losses.some(loss => loss.id === person.accountId)) ?? [];
   return Modal.confirm(
     previousName ? t('shareSheet.folders.moveOut.title', { name: previousName }) : t('shareSheet.folders.moveOut.titleHidden'),
     [t('shareSheet.folders.moveOut.message'), ...explainWaitingPeople(preview.accessWaiting)].join(' '),
@@ -164,8 +167,9 @@ export function confirmSharedFolderAccessChange(
       people: [
         ...(losses.length ? [{ label: t('shareSheet.folders.moveOut.loses'), people: losses }] : []),
         ...(preview.accessGained?.length ? [{ label: t('shareSheet.folders.moveOut.gains'), people: showSharedFolderPeople(preview.accessGained) }] : []),
-        ...(preview.accessRetained?.length ? [{ label: t('shareSheet.folders.moveOut.retains'), people: showSharedFolderPeople(preview.accessRetained) }] : []),
+        ...(retained.length ? [{ label: t('shareSheet.folders.moveOut.retains'), people: showSharedFolderPeople(retained) }] : []),
       ],
+      note: t('shareSheet.folders.moveOut.takesEffect'),
     },
   );
 }

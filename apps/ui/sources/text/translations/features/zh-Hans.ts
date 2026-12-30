@@ -20640,7 +20640,7 @@ const shareSheetTranslations = { 'zh-Hans': {
             movedInto: ({ name }) => `已移入 ${name}`,
             gained: ({ people }) => `现在可访问：${people}`,
             movedOut: ({ name }) => `已移出 ${name}`,
-            moveOut: { title: ({ name }) => `移出 ${name}？`, titleHidden: "移出此文件夹？", message: "移出后将移除文件夹授予的访问权限。", loses: "失去文件夹授予的权限", gains: "获得访问权限", retains: "保留访问权限", confirm: "移动并移除访问权限" },
+            moveOut: { title: ({ name }) => `移出 ${name}？`, titleHidden: "移出此文件夹？", message: "移出后将移除文件夹授予的访问权限。", loses: "失去文件夹授予的权限", gains: "获得访问权限", retains: "保留访问权限", confirm: "移动并移除访问权限", viaFolder: "通过文件夹", takesEffect: "从他们的下一次请求起生效。已经打开的内容无法收回。" },
             inside: "位于",
             topLevel: "顶层",
             preparingKeys: ({ completed, total }) => `正在准备密钥 · ${completed}/${total}`,

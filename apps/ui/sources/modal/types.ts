@@ -65,6 +65,8 @@ export interface ConfirmModalConfig extends BaseModalConfig {
     facts?: readonly Readonly<{ label: string; value: string }>[];
     /** Who the choice affects: each group says what happens to its people, and lists them one per row. */
     people?: readonly ConfirmModalPeople[];
+    /** One quiet line under everything else: when the choice takes effect, or what it can't change. */
+    note?: string;
     /** Optional additional consequence. Every new confirmation starts unchecked. */
     toggle?: ConfirmModalToggle;
     cancelText?: string;
@@ -318,6 +320,7 @@ export interface IModal {
         messageParagraphs?: ConfirmModalConfig['messageParagraphs'];
         facts?: ConfirmModalConfig['facts'];
         people?: ConfirmModalConfig['people'];
+        note?: ConfirmModalConfig['note'];
         beforeConfirm?: ConfirmModalConfig['beforeConfirm'];
         describeFailure?: ConfirmModalConfig['describeFailure'];
         focusReturnRef?: FocusReturnRef;

@@ -20764,7 +20764,7 @@ const shareSheetTranslations = { it: {
             movedInto: ({ name }) => `Spostato in ${name}`,
             gained: ({ people }) => `Ora con accesso: ${people}`,
             movedOut: ({ name }) => `Rimosso da ${name}`,
-            moveOut: { title: ({ name }) => `Spostare fuori da ${name}?`, titleHidden: "Spostare fuori da questa cartella?", message: "Spostarlo fuori rimuove l’accesso dato dalla cartella.", loses: "Perde ciò che dava la cartella", gains: "Ottiene l’accesso", retains: "Mantiene l’accesso", confirm: "Sposta e rimuovi accesso" },
+            moveOut: { title: ({ name }) => `Spostare fuori da ${name}?`, titleHidden: "Spostare fuori da questa cartella?", message: "Spostarlo fuori rimuove l’accesso dato dalla cartella.", loses: "Perde ciò che dava la cartella", gains: "Ottiene l’accesso", retains: "Mantiene l’accesso", confirm: "Sposta e rimuovi accesso", viaFolder: "Tramite la cartella", takesEffect: "Ha effetto dalla loro prossima richiesta. Ciò che hanno già aperto non si può riprendere." },
             inside: "Dentro",
             topLevel: "Livello superiore",
             preparingKeys: ({ completed, total }) => `Preparazione delle chiavi · ${completed} di ${total}`,

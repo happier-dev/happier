@@ -20699,7 +20699,7 @@ const shareSheetTranslations = { es: {
             movedInto: ({ name }) => `Se movió a ${name}`,
             gained: ({ people }) => `Ahora con acceso: ${people}`,
             movedOut: ({ name }) => `Se quitó de ${name}`,
-            moveOut: { title: ({ name }) => `¿Sacar de ${name}?`, titleHidden: "¿Sacar de esta carpeta?", message: "Sacarlo quita el acceso que daba la carpeta.", loses: "Pierde lo que daba la carpeta", gains: "Obtiene acceso", retains: "Conserva el acceso", confirm: "Mover y quitar acceso" },
+            moveOut: { title: ({ name }) => `¿Sacar de ${name}?`, titleHidden: "¿Sacar de esta carpeta?", message: "Sacarlo quita el acceso que daba la carpeta.", loses: "Pierde lo que daba la carpeta", gains: "Obtiene acceso", retains: "Conserva el acceso", confirm: "Mover y quitar acceso", viaFolder: "A través de la carpeta", takesEffect: "Se aplica en su próxima solicitud. Lo que ya abrieron no se puede recuperar." },
             inside: "Dentro de",
             topLevel: "Nivel superior",
             preparingKeys: ({ completed, total }) => `Preparando claves · ${completed} de ${total}`,

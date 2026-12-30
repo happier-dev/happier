@@ -20803,7 +20803,7 @@ const shareSheetTranslations = { ru: {
             movedInto: ({ name }) => `Перемещено в папку «${name}»`,
             gained: ({ people }) => `Теперь есть доступ: ${people}`,
             movedOut: ({ name }) => `Убрано из папки «${name}»`,
-            moveOut: { title: ({ name }) => `Убрать из ${name}?`, titleHidden: "Убрать из этой папки?", message: "Перемещение из папки снимает доступ, который давала папка.", loses: "Теряет то, что давала папка", gains: "Получает доступ", retains: "Сохраняет доступ", confirm: "Переместить и снять доступ" },
+            moveOut: { title: ({ name }) => `Убрать из ${name}?`, titleHidden: "Убрать из этой папки?", message: "Перемещение из папки снимает доступ, который давала папка.", loses: "Теряет то, что давала папка", gains: "Получает доступ", retains: "Сохраняет доступ", confirm: "Переместить и снять доступ", viaFolder: "Через папку", takesEffect: "Действует со следующего запроса. То, что уже открыли, вернуть нельзя." },
             inside: "Внутри",
             topLevel: "Верхний уровень",
             preparingKeys: ({ completed, total }) => `Подготовка ключей · ${completed} из ${total}`,

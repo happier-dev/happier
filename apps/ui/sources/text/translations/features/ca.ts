@@ -20777,7 +20777,7 @@ const shareSheetTranslations = { ca: {
             movedInto: ({ name }) => `S’ha mogut a ${name}`,
             gained: ({ people }) => `Ara amb accés: ${people}`,
             movedOut: ({ name }) => `S’ha tret de ${name}`,
-            moveOut: { title: ({ name }) => `Treure de ${name}?`, titleHidden: "Treure d’aquesta carpeta?", message: "Treure’l elimina l’accés que donava la carpeta.", loses: "Perd el que donava la carpeta", gains: "Obté accés", retains: "Conserva l’accés", confirm: "Mou i treu l’accés" },
+            moveOut: { title: ({ name }) => `Treure de ${name}?`, titleHidden: "Treure d’aquesta carpeta?", message: "Treure’l elimina l’accés que donava la carpeta.", loses: "Perd el que donava la carpeta", gains: "Obté accés", retains: "Conserva l’accés", confirm: "Mou i treu l’accés", viaFolder: "A través de la carpeta", takesEffect: "Té efecte en la seva pròxima sol·licitud. El que ja han obert no es pot recuperar." },
             inside: "Dins de",
             topLevel: "Nivell superior",
             preparingKeys: ({ completed, total }) => `Preparant les claus · ${completed} de ${total}`,

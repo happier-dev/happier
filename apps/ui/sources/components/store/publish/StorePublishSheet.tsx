@@ -396,7 +396,9 @@ export function StorePublishSheet(
   const licenceFact = { label: t('capabilities.store.community.publish.licence'), value: license };
   const listedOn = t('capabilities.store.community.publish.listedOn');
   const facts = published ? [
-    { label: t('capabilities.store.community.publish.link'), value: phase.slug },
+    { label: t('capabilities.store.community.publish.link'),
+      // A listing on the website has an address people can read; one in a Home's own Store opens in the App.
+      value: listingTarget?.kind === 'website' ? listingTarget.href.replace(/^https:\/\//, '') : phase.slug },
     { label: t('capabilities.store.community.publish.version'), value: `v${phase.version}` },
     { label: listedOn, value: phase.destination.label },
     licenceFact,

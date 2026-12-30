@@ -98,7 +98,7 @@ export type ShareSheetTranslations = Readonly<{
         /** After a move: who can open it only since then. */
         gained: (params: Readonly<{ people: string }>) => string;
         movedOut: (params: Readonly<{ name: string }>) => string;
-        moveOut: Readonly<{ title: (params: Readonly<{ name: string }>) => string; titleHidden: string; message: string; loses: string; gains: string; retains: string; confirm: string }>;
+        moveOut: Readonly<{ title: (params: Readonly<{ name: string }>) => string; titleHidden: string; message: string; loses: string; gains: string; retains: string; confirm: string; viaFolder: string; takesEffect: string }>;
         inside: string;
         topLevel: string;
         preparingKeys: (progress: { completed: number; total: number }) => string;
@@ -272,7 +272,7 @@ export const shareSheetTranslationsEnglish = { en: {
             movedInto: ({ name }) => `Moved into ${name}`,
             gained: ({ people }) => `Now with access: ${people}`,
             movedOut: ({ name }) => `Moved out of ${name}`,
-            moveOut: { title: ({ name }) => `Move out of ${name}?`, titleHidden: "Move out of this folder?", message: "Moving it out removes the access the folder gave.", loses: "Loses what the folder gave", gains: "Gains access", retains: "Keeps access", confirm: "Move and remove access" },
+            moveOut: { title: ({ name }) => `Move out of ${name}?`, titleHidden: "Move out of this folder?", message: "Moving it out removes the access the folder gave.", loses: "Loses what the folder gave", gains: "Gains access", retains: "Keeps access", confirm: "Move and remove access", viaFolder: "Via the folder", takesEffect: "Takes effect on their next request. What they already opened can’t be taken back." },
             inside: "Inside",
             topLevel: "Top level",
             preparingKeys: ({ completed, total }) => `Preparing keys · ${completed} of ${total}`,

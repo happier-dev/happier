@@ -20837,7 +20837,7 @@ const shareSheetTranslations = { fr: {
             movedInto: ({ name }) => `Déplacé dans ${name}`,
             gained: ({ people }) => `Accès accordé à : ${people}`,
             movedOut: ({ name }) => `Retiré de ${name}`,
-            moveOut: { title: ({ name }) => `Sortir de ${name} ?`, titleHidden: "Sortir de ce dossier ?", message: "Le sortir retire l’accès que le dossier donnait.", loses: "Perd ce que le dossier donnait", gains: "Obtient l’accès", retains: "Conserve l’accès", confirm: "Déplacer et retirer l’accès" },
+            moveOut: { title: ({ name }) => `Sortir de ${name} ?`, titleHidden: "Sortir de ce dossier ?", message: "Le sortir retire l’accès que le dossier donnait.", loses: "Perd ce que le dossier donnait", gains: "Obtient l’accès", retains: "Conserve l’accès", confirm: "Déplacer et retirer l’accès", viaFolder: "Via le dossier", takesEffect: "Prend effet à leur prochaine requête. Ce qu’ils ont déjà ouvert ne peut pas être repris." },
             inside: "Dans",
             topLevel: "Niveau supérieur",
             preparingKeys: ({ completed, total }) => `Préparation des clés · ${completed} sur ${total}`,

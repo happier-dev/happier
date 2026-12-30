@@ -133,6 +133,7 @@ describe('Publish to Store', () => {
         if (website) {
           const href = `https://happier.dev/store#page-community-${slug}`;
           expect(copied).toHaveBeenCalledWith(href);
+          expect(screen.getTextContent()).toContain(`happier.dev/store#page-community-${slug}`);
           await screen.pressByTestIdAsync('store.publish.openListing');
           expect(openWebsite).toHaveBeenCalledWith(href, '_blank', 'noopener,noreferrer');
         } else {
