@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useState } from 'react';
-import { Badge, EmptyState, ErrorState, Icon, Item, ItemGroup, List, LoadingState, usePluginSurfaceActivity, useProjectRepositoryCatalogChanges } from '@happier-dev/plugin-ui';
+import { Badge, EmptyState, ErrorState, Icon, Item, List, LoadingState, Row, Stack, Text, usePluginSurfaceActivity, useProjectRepositoryCatalogChanges } from '@happier-dev/plugin-ui';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
@@ -7,6 +7,7 @@ import { DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DesignRepoListResultSchema
 import { designActionFailureWords, designCheckoutOfflineMessage, failureText, isDesignCheckoutOffline, readableDesignMessage } from '../designMessages.js';
 import type { DesignStudioProject } from '../designStudioRoutes.js';
 import { say } from '../designText.js';
+import { ProjectDesignGroup } from './ProjectDesignGroup.js';
 
 type RepoWork = DesignRepoListResult['works'][number];
 const OFFLINE = Symbol();
@@ -66,22 +67,30 @@ export function ProjectRepositoryDesigns({ hostApi, checkout, onOpen }: Readonly
     return () => controller.abort();
   }, [active, attempt, hostApi, machineId, workspaceId]);
 
+  const lastPath = catalog?.rows.at(-1)?.ref.path;
   const renderWork = useCallback((work: RepoWork) => {
     const where = work.ref.path;
-    const subtitle = machineName ? say('plugins.design.ui.on', '{where}, on {machineName}', { where, machineName }) : where;
+    const divided = where !== lastPath;
+    const place = machineName ? <Text variant="meta" tone="secondary" value={machineName} /> : null;
     return 'errorCode' in work ? (
       <Item title={say('plugins.design.failure.design_repo_file_invalid', 'This design file in the repository can’t be read.')}
-        subtitle={subtitle} identifier="subtitle" />
+        subtitle={where} identifier="subtitle" showDivider={divided}>{place}</Item>
     ) : (
-      <Item title={work.title} subtitle={subtitle} identifier="subtitle"
-        icon={<Icon name="edit" size="small" />} showChevron onPress={() => onOpen(work.ref)}>
-        <Badge tone="neutral">{say('plugins.design.ui.inRepo', 'In repo')}</Badge>
+      <Item accessibilityLabel={work.title} icon={<Icon name="edit" />} showDivider={divided} showChevron onPress={() => onOpen(work.ref)}>
+        <Stack gap="none">
+          <Row gap="small" align="center">
+            <Text variant="label" value={work.title} />
+            <Badge tone="neutral">{say('plugins.design.ui.inRepo', 'In repo')}</Badge>
+          </Row>
+          <Text variant="code" tone="secondary" value={where} />
+          {place}
+        </Stack>
       </Item>
     );
-  }, [machineName, onOpen]);
+  }, [lastPath, machineName, onOpen]);
 
   return (
-    <ItemGroup title={say('plugins.design.ui.inRepository2', 'In repository ({DESIGN_REPO_DIRECTORY})', { DESIGN_REPO_DIRECTORY })}>
+    <ProjectDesignGroup title={say('plugins.design.ui.inRepositoryGroup', 'In repository')} {...(catalog?.rows.length ? { count: catalog.rows.length } : {})}>
       {catalog?.rows.length ? (
         <List
           accessibilityLabel={say('plugins.design.ui.repositoryDesigns', 'Repository designs')}
@@ -99,6 +108,6 @@ export function ProjectRepositoryDesigns({ hostApi, checkout, onOpen }: Readonly
         <EmptyState layout="line" title={say('plugins.design.ui.noDesignsInThisCheckout', 'No designs in this checkout')}
           description={say('plugins.design.ui.toKeepOneHereOpen', 'To keep one here, open it and choose Save a copy to a repository in the menu beside its name.')} />
       ) : null}
-    </ItemGroup>
+    </ProjectDesignGroup>
   );
 }

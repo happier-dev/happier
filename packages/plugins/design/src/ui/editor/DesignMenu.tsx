@@ -196,6 +196,16 @@ export function DesignMenu({
   );
 }
 
+/** The head of an editor that floats beside the rail: what it edits, and the way out. */
+export function DesignMenuHead({ title, onClose }: { title: string; onClose(): void }) {
+  return (
+    <div className="dce-menuhead">
+      <b>{title}</b>
+      <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.close', 'Close')} onClick={onClose}><DesignIcon name="x" size={14} /></button>
+    </div>
+  );
+}
+
 export type DesignOverflowItem = Readonly<{ icon: DesignIconName; text: string; detail?: string; onPress: () => void; className?: string }>;
 
 /** The "…" overflow of a card or a Details foot: one row per rare action, a second line when it needs one. */

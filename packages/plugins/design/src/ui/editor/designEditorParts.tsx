@@ -5,6 +5,7 @@
  * Each body is placed, never copied: the phone sheet shows the same Layers, Tokens and Style bodies as the rails.
  */
 import {
+  Fragment,
   useEffect,
   useId,
   useLayoutEffect,
@@ -434,6 +435,8 @@ export function DesignTokensBody(props: {
   phone?: boolean;
   /** The person can change the Work, so an empty list says how tokens get there. */
   canEdit?: boolean;
+  /** Gives every colour token a Dark value; offered where the Dark side of the Theme would be. */
+  onAddDarkMode?: () => void;
   /**
    * Write this mode's tokens. Colours get a well (hex) or lightness, chroma and hue sliders (OKLCH); lengths and type
    * values get a slider; spacing keeps its stepper. Each writes once, when its gesture ends.
@@ -442,6 +445,7 @@ export function DesignTokensBody(props: {
   /** Paint a token's in-gesture value on the frames directly (no React commit, no write) while a control moves. */
   onPreviewToken?: (token: string, value: string) => void;
 }) {
+  const [adding, setAdding] = useState(false);
   const mode =
     props.work.themeModes.find((candidate) => candidate.id === props.modeId) ??
     props.work.themeModes[0];
@@ -456,7 +460,7 @@ export function DesignTokensBody(props: {
   const colors = entries.filter(([, value]) => isColor(value));
   const other = entries.filter(([, value]) => !isColor(value));
   const name = (token: string) =>
-    props.phone ? designTokenLabel(token).slice(2) : designTokenLabel(token);
+    designTokenLabel(token);
   const selected = colors.find(([token]) => token === props.selected);
   const light = props.work.themeModes.find(
     (candidate) => candidate.kind === 'light',
@@ -467,7 +471,7 @@ export function DesignTokensBody(props: {
   const write = mode && props.onSetTokens;
   const commit = (token: string, next: string) => write?.({ ...mode?.tokens, [token]: next });
   const preview = (token: string) => (next: string) => props.onPreviewToken?.(token, next);
-  const caption = selected ? (
+  const editor = selected ? (
     <DesignColorTokenEditor
       key={selected[0]}
       name={name(selected[0])}
@@ -476,102 +480,81 @@ export function DesignTokensBody(props: {
       {...(write ? { onCommit: (next: string) => commit(selected[0], next) } : {})}
     />
   ) : null;
+  const theme = mode && (light || dark) ? (
+    <section className="dce-sec">
+      <div className="dce-sh"><span>{say('plugins.design.ui.theme', 'Theme')}</span></div>
+      <div className="dce-row2 dce-toktheme">
+        <div className="dce-seg" role="radiogroup" aria-label={say('plugins.design.ui.mode', 'Mode')}>
+          {light ? (
+            <button type="button" role="radio" aria-checked={mode.id === light.id} aria-label={light.name}
+              className={mode.id === light.id ? 'on' : ''} onClick={() => props.onMode(light.id)}>
+              <DesignIcon name="sun" size={14} />{say('plugins.design.ui.light', 'Light')}
+            </button>
+          ) : null}
+          {dark ? (
+            <button type="button" role="radio" aria-checked={mode.id === dark.id} aria-label={dark.name}
+              className={mode.id === dark.id ? 'on' : ''} onClick={() => props.onMode(dark.id)}>
+              <DesignIcon name="moon" size={14} />{say('plugins.design.ui.dark', 'Dark')}
+            </button>
+          ) : props.onAddDarkMode ? (
+            <button type="button" aria-label={say('plugins.design.ui.addDarkMode', 'Add Dark mode')}
+              title={say('plugins.design.ui.addDarkMode', 'Add Dark mode')} onClick={props.onAddDarkMode}>
+              <DesignIcon name="moon" size={14} />{say('plugins.design.ui.dark', 'Dark')}
+            </button>
+          ) : null}
+        </div>
+        <span className="dce-tokmodes">{light && dark ? say('plugins.design.ui.lightAndDark', 'Light and Dark')
+          : light ? say('plugins.design.ui.lightOnly', 'Light only') : say('plugins.design.ui.darkOnly', 'Dark only')}</span>
+      </div>
+    </section>
+  ) : null;
   return (
     <div className={`dce-tokens${props.phone ? ' phone' : ''}`}>
-      <div className="dce-tokhead">
-        <span className="t">
-          {say('plugins.design.ui.colors', 'Colors')} <span className="n">{colors.length}</span>
-        </span>
-        <div className="dce-dir" role="radiogroup" aria-label={say('plugins.design.ui.showTokensAs', 'Show tokens as')}>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={props.view === 'list'}
-            aria-label={say('plugins.design.ui.list', 'List')}
-            className={props.view === 'list' ? 'on' : ''}
-            onClick={() => props.onView('list')}
-          >
-            <DesignIcon name="list" />
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={props.view === 'grid'}
-            aria-label={say('plugins.design.ui.grid', 'Grid')}
-            className={props.view === 'grid' ? 'on' : ''}
-            onClick={() => props.onView('grid')}
-          >
-            <DesignIcon name="grid" />
-          </button>
-        </div>
-        {mode && light && dark ? (
-          <div className="dce-dir" role="radiogroup" aria-label={say('plugins.design.ui.mode', 'Mode')}>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={mode.id === light.id}
-              aria-label={light.name}
-              className={mode.id === light.id ? 'on' : ''}
-              onClick={() => props.onMode(light.id)}
-            >
-              <DesignIcon name="sun" />
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={mode.id === dark.id}
-              aria-label={dark.name}
-              className={mode.id === dark.id ? 'on' : ''}
-              onClick={() => props.onMode(dark.id)}
-            >
-              <DesignIcon name="moon" />
-            </button>
-          </div>
+      {theme}
+      <section className="dce-sec">
+      <div className="dce-sh">
+        <span>{say('plugins.design.ui.colors', 'Colors')}</span>
+        {write ? (
+          <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.addAColourToken', 'Add a colour token')} aria-expanded={adding}
+            onClick={() => setAdding(!adding)}><DesignIcon name={adding ? 'minus' : 'plus'} /></button>
         ) : null}
       </div>
-      {props.view === 'grid' ? (
-        <>
-          {caption ?? (
-            <div className="dce-tokcap">
-              <span className="dce-none">{say('plugins.design.ui.pickAColourToSee', 'Pick a colour to see its token')}</span>
-            </div>
-          )}
-          <div className="dce-tokgrid" role="listbox" aria-label={say('plugins.design.ui.colors', 'Colors')}>
-            {colors.map(([token, value]) => (
-              <button
-                key={token}
-                type="button"
-                role="option"
-                aria-selected={token === props.selected}
-                aria-label={`${name(token)} ${value}`}
-                className={token === props.selected ? 'on' : ''}
-                style={{ background: value }}
-                onClick={() => props.onSelect(token)}
-              />
-            ))}
-          </div>
-        </>
-      ) : (
-        <>
-        {caption}
-        <div className="dce-toklist" role="listbox" aria-label={say('plugins.design.ui.colors', 'Colors')}>
-          {colors.map(([token, value]) => (
-            <button
-              key={token}
-              type="button"
-              role="option"
-              aria-selected={token === props.selected}
-              className={`dce-tokrow${token === props.selected ? ' on' : ''}`}
-              onClick={() => props.onSelect(token)}
-            >
-              <i className="sw" style={{ background: value }} />
-              <span className="n mono">{name(token)}</span>
-              <span className="v mono">{designColorLabel(value)}</span>
+      {adding && write ? (
+        <DesignNewColorToken taken={props.tokens} onClose={() => setAdding(false)}
+          onAdd={(token, value) => { commit(token, value); props.onSelect(token); setAdding(false); }} />
+      ) : null}
+      {colors.length ? <>
+      <div className="dce-seg dce-tokview" role="radiogroup" aria-label={say('plugins.design.ui.showTokensAs', 'Show tokens as')}>
+        <button type="button" role="radio" aria-checked={props.view === 'list'} className={props.view === 'list' ? 'on' : ''}
+          onClick={() => props.onView('list')}>{say('plugins.design.ui.list', 'List')}</button>
+        <button type="button" role="radio" aria-checked={props.view === 'grid'} className={props.view === 'grid' ? 'on' : ''}
+          onClick={() => props.onView('grid')}>{say('plugins.design.ui.grid', 'Grid')}</button>
+      </div>
+      <div className={props.view === 'grid' ? 'dce-tokgrid' : 'dce-toklist'} role="listbox" aria-label={say('plugins.design.ui.colors', 'Colors')}>
+        {colors.map(([token, value]) => {
+          const on = token === props.selected;
+          return props.view === 'grid' ? (
+            <button key={token} type="button" role="option" aria-selected={on} aria-label={`${name(token)} ${value}`}
+              className={on ? 'on' : ''} onClick={() => props.onSelect(token)}>
+              <i style={{ background: value }} />
+              <span className="mono">{designTokenLabel(token).slice(2)}</span>
             </button>
-          ))}
-        </div>
-        </>
-      )}
+          ) : (
+            <Fragment key={token}>
+              <button type="button" role="option" aria-selected={on} className={`dce-tokrow${on ? ' on' : ''}`}
+                onClick={() => props.onSelect(token)}>
+                <i className="sw" style={{ background: value }} />
+                <span className="n mono">{name(token)}</span>
+                <span className="v mono">{designColorLabel(value)}</span>
+              </button>
+              {on ? editor : null}
+            </Fragment>
+          );
+        })}
+      </div>
+      {props.view === 'grid' ? editor : null}
+      </> : null}
+      </section>
       {other.length ? (
         <div className="dce-tokother">
           {other.map(([token, value]) => {
@@ -737,6 +720,37 @@ function wellHex(value: string) {
   const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/iu.exec(value.trim());
   if (short) return `#${short.slice(1).map((digit) => digit + digit).join('')}`.toLowerCase();
   return /^#[0-9a-f]{6}$/iu.test(value.trim()) ? value.trim().toLowerCase() : null;
+}
+
+/** Names a new colour token and picks its colour; nothing is written until Add token. */
+function DesignNewColorToken({ taken, onAdd, onClose }: {
+  taken: Readonly<Record<string, string>>;
+  onAdd: (token: string, value: string) => void;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState('');
+  const [value, setValue] = useState('#808080');
+  const slug = name.trim().replace(/^--(sc-)?/u, '').replace(/[^a-zA-Z0-9_-]+/gu, '-').replace(/^-+|-+$/gu, '');
+  const token = `--sc-${slug}`;
+  const free = slug !== '' && !(token in taken);
+  return (
+    <form className="dce-tokcap" onSubmit={(event) => { event.preventDefault(); if (free) onAdd(token, value); }}
+      onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
+      <label className="dce-ib dce-colwell" title={say('plugins.design.ui.colour', '{name} colour', { name: name || '--' })}>
+        <span className="sw" style={{ background: value }} />
+        <input type="color" aria-label={say('plugins.design.ui.colour', '{name} colour', { name: name || '--' })} value={value} onChange={(event) => setValue(event.target.value)} />
+      </label>
+      <label className="dce-f grow">
+        <i>--</i>
+        <input autoFocus value={name} placeholder="token-name" aria-label={say('plugins.design.ui.tokenName', 'Token name')} aria-invalid={slug !== '' && !free}
+          onChange={(event) => setName(event.target.value)} />
+      </label>
+      <div className="acts">
+        <button type="button" className="dce-btn ghost sm" onClick={onClose}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
+        <button type="submit" className="dce-btn primary sm" disabled={!free}>{say('plugins.design.ui.addToken', 'Add token')}</button>
+      </div>
+    </form>
+  );
 }
 
 /**
@@ -1017,10 +1031,10 @@ export const DESIGN_MARKUP_COLORS: ReadonlyArray<Readonly<{ name: string; value:
   { name: say('plugins.design.ui.blue', 'Blue'), value: '#0A84FF' },
   { name: say('plugins.design.ui.ink2', 'Ink'), value: '#1C1C1E' },
 ];
-export const DESIGN_MARKUP_WIDTHS: ReadonlyArray<Readonly<{ name: string; value: number }>> = [
-  { name: say('plugins.design.ui.thin', 'Thin'), value: 2 },
-  { name: say('plugins.design.ui.medium', 'Medium'), value: 4 },
-  { name: say('plugins.design.ui.thick', 'Thick'), value: 8 },
+export const DESIGN_MARKUP_WIDTHS: ReadonlyArray<Readonly<{ name: string; short: string; value: number }>> = [
+  { name: say('plugins.design.ui.thin', 'Thin'), short: 'S', value: 2 },
+  { name: say('plugins.design.ui.medium', 'Medium'), short: 'M', value: 4 },
+  { name: say('plugins.design.ui.thick', 'Thick'), short: 'L', value: 8 },
 ];
 export const DEFAULT_DESIGN_MARKUP_STYLE: DesignMarkupStrokeStyle = { color: DESIGN_MARKUP_COLORS[0]!.value, width: DESIGN_MARKUP_WIDTHS[1]!.value };
 
@@ -1252,8 +1266,7 @@ export function DesignPencilPill(props: {
   const { style } = props;
   return (
     <div className="dce-flt dce-penpill" role="toolbar" aria-label={say('plugins.design.ui.pencil', 'Pencil')}>
-      <span className="lbl"><DesignIcon name="draw" size={14} />{say('plugins.design.ui.drawing2', 'Drawing')}</span>
-      <i className="dce-dv" />
+      <b className="lbl">{say('plugins.design.ui.drawing2', 'Drawing')}</b>
       {DESIGN_MARKUP_COLORS.map((color) => (
         <button
           key={color.value}
@@ -1268,19 +1281,21 @@ export function DesignPencilPill(props: {
         </button>
       ))}
       <i className="dce-dv" />
+      <span className="dce-seg">
       {DESIGN_MARKUP_WIDTHS.map((width) => (
         <button
           key={width.value}
           type="button"
-          className={`wd${style.width === width.value ? ' on' : ''}`}
+          className={style.width === width.value ? 'on' : ''}
           aria-label={say('plugins.design.ui.stroke', '{name} stroke', { name: width.name })}
           aria-pressed={style.width === width.value}
           title={width.name}
           onClick={() => props.onStyle({ ...style, width: width.value })}
         >
-          <i style={{ width: width.value + 4, height: width.value + 4, background: style.color }} />
+          {width.short}
         </button>
       ))}
+      </span>
       <i className="dce-dv" />
       <button type="button" className="dce-btn primary done" title={say('plugins.design.ui.doneEsc', 'Done  Esc')} onClick={props.onDone}>{say('plugins.design.ui.done', 'Done')}</button>
     </div>
@@ -1288,16 +1303,16 @@ export function DesignPencilPill(props: {
 }
 
 export const DESIGN_EDITOR_PARTS_CSS = `
-.dce-penpill{left:50%;top:12px;transform:translateX(-50%);height:40px;border-radius:20px;display:flex;align-items:center;gap:2px;padding:0 4px 0 12px;white-space:nowrap}
-.dce-penpill .lbl{display:inline-flex;align-items:center;gap:6px;font-size:var(--dce-body-size);font-weight:var(--dce-medium);color:var(--dce-text2);margin-right:2px}
+/* Drawing stands where the tools were: the pencil has the toolbar to itself until Done. */
+.dce-penpill{left:50%;bottom:16px;transform:translateX(-50%);height:48px;border-radius:24px;display:flex;align-items:center;gap:2px;padding:0 6px 0 14px;white-space:nowrap}
+.dce-penpill .lbl{font-size:var(--dce-body-size);font-weight:var(--dce-semi);margin-right:6px}
 .dce-penpill .dce-dv{margin:0 6px;height:18px}
-.dce-penpill .sw,.dce-penpill .wd{width:28px;height:28px;border-radius:14px;display:grid;place-items:center}
-.dce-penpill .sw i{width:16px;height:16px;border-radius:8px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 14%,transparent)}
-.dce-penpill .wd i{border-radius:50%}
-.dce-penpill .sw:hover:not(.on),.dce-penpill .wd:hover:not(.on){background:var(--dce-row-sel)}
-.dce-penpill .sw.on{box-shadow:0 0 0 2px var(--dce-sel)}
-.dce-penpill .wd.on{background:var(--dce-row-sel)}
-.dce-penpill .done{height:32px;border-radius:16px;margin-left:2px}
+.dce-penpill .sw{width:30px;height:30px;border-radius:15px;display:grid;place-items:center}
+.dce-penpill .dce-seg button{flex:none;width:30px;padding:0}
+.dce-penpill .sw i{width:22px;height:22px;border-radius:11px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 14%,transparent)}
+.dce-penpill .sw:hover:not(.on){background:var(--dce-row-sel)}
+.dce-penpill .sw.on{box-shadow:inset 0 0 0 2px var(--dce-sel)}
+.dce-penpill .done{height:36px;border-radius:18px;margin-left:2px}
 .dce [hidden]{display:none!important}
 .dce-count{margin-left:6px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;display:inline-grid;place-items:center;font-style:normal;font-size:var(--dce-micro-size);font-weight:var(--dce-semi);color:var(--dce-sel);background:color-mix(in srgb,var(--dce-sel) 14%,transparent)}
 .dce-levels{display:flex;align-items:center;gap:4px;min-height:44px;padding:0 10px 0 8px;border-bottom:1px solid var(--dce-divider);flex:none;flex-wrap:wrap}
@@ -1340,6 +1355,7 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-ttitle .dce-crumbw{max-width:100%;min-width:0}
 .dce-ttitle button.dce-title{max-width:100%;min-width:0}
 .dce-ttitle span{font-size:var(--dce-micro-size);line-height:14px;color:var(--dce-text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.dce-ttitle .dce-title > span{font-size:inherit;line-height:inherit;color:inherit}
 .dce-tquick{left:16px;right:16px;bottom:92px;height:48px;border-radius:24px;display:flex;align-items:center;gap:2px;padding:0 4px}
 .dce-tquick button{flex:1;height:40px;border-radius:20px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:var(--dce-label-size);font-weight:var(--dce-semi);white-space:nowrap}
 .dce-tquick button.ask{flex:1.2;background:var(--dce-text);color:var(--dce-base)}
@@ -1357,7 +1373,7 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-sheet .grab i{width:36px;height:5px;border-radius:3px;background:color-mix(in srgb,var(--dce-text) 20%,transparent)}
 .dce-sheet .sbody{flex:1;min-height:0;display:flex;flex-direction:column;padding:0 16px}
 /* The sheet body already owns the 16 px gutter; the Inspector body inside it adds none */
-.dce-sheet .dce-ibody{padding:0 0 16px}
+.dce-sheet .dce-ibody{margin:0 -16px;padding:0 16px 16px}
 /* Under the tabs, the layer this sheet changes */
 .dce-sheet .dce-itabs{order:-1}
 .dce-sheet .dce-ih{flex:none;padding:0 0 10px;border-bottom:1px solid var(--dce-divider)}
@@ -1381,10 +1397,9 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-touch .dce-seg button{height:32px;font-size:15px}
 .dce-touch .dce-itabs{margin:0 0 10px}
 /* tokens body */
-.dce-tokhead{display:flex;align-items:center;gap:8px;height:40px}
-.dce-tokhead .t{flex:1;font-size:var(--dce-body-size);font-weight:var(--dce-semi);color:var(--dce-text2)}
-.dce-tokhead .t .n{color:var(--dce-text3);font-weight:var(--dce-regular);margin-left:4px}
-.dce-tokhead .dce-dir button{width:30px;height:26px}
+.dce-toktheme .dce-seg,.dce-tokview{flex:none;width:fit-content}
+.dce-toktheme .dce-seg button,.dce-tokview button{flex:none}
+.dce-tokmodes{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3)}
 .dce-toklist{display:flex;flex-direction:column;margin:0 -6px}
 .dce-tokrow{display:flex;align-items:center;gap:10px;height:28px;padding:0 6px;border-radius:6px;width:100%;text-align:left}
 .dce-tokrow:hover,.dce-tokrow.on{background:var(--dce-row-sel)}
@@ -1395,16 +1410,21 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-tokens.phone .dce-tokrow{height:32px}
 .dce-tokens.phone .dce-tokrow .sw{width:24px;height:24px;border-radius:6px}
 .dce-tokens.phone .dce-tokrow .n{font-size:14px}
-.dce-tokcap{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:30px;font-size:var(--dce-label-size)}
+.dce-tokcap{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:30px;padding:12px;border-radius:10px;background:color-mix(in srgb,var(--dce-text) 4%,transparent);font-size:var(--dce-label-size)}
+.dce-toklist .dce-tokcap{margin:6px 6px 10px}
+.dce-tokcap .dce-f.grow{flex:1}
+.dce-tokcap .acts{flex-basis:100%;display:flex;justify-content:flex-end;gap:6px}
 .dce-tokcap .dce-colwell .sw{width:16px;height:16px}
 .dce-oklch{flex-basis:100%;display:grid;gap:2px}
 .dce-oklch .dce-tokrow.other.slider{padding:2px 0}
 .dce-tokcap i{width:14px;height:14px;border-radius:4px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent)}
 .dce-tokcap .sp{flex:1}.dce-tokcap .v{color:var(--dce-text3);font-size:var(--dce-meta-size)}
-.dce-tokgrid{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;padding:4px 0 12px}
-.dce-tokgrid button{aspect-ratio:1;border-radius:10px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent)}
-.dce-tokgrid button.on{box-shadow:0 0 0 2px var(--dce-base),0 0 0 4px var(--dce-text)}
-.dce-tokother{border-top:1px solid var(--dce-divider);margin-top:6px;padding-top:6px}
+.dce-tokgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.dce-tokgrid button{display:flex;flex-direction:column;gap:4px;min-width:0;text-align:left}
+.dce-tokgrid i{display:block;width:100%;aspect-ratio:1;border-radius:8px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 10%,transparent)}
+.dce-tokgrid button.on i{box-shadow:0 0 0 2px var(--dce-base),0 0 0 4px var(--dce-text)}
+.dce-tokgrid span{font-size:var(--dce-micro-size);color:var(--dce-text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dce-tokother{padding-top:6px}
 .dce-tokother .dce-tokrow.other{height:auto;padding:6px}
 .dce-tokrow .nm{flex:1;display:flex;flex-direction:column}
 .dce-tokrow .nm b{font-weight:var(--dce-regular);font-size:var(--dce-body-size)}
@@ -1449,12 +1469,13 @@ input[type=range].dce-range::-moz-range-thumb{box-sizing:border-box;width:var(--
 .dce-markbar .dce-btn{height:44px;border-radius:12px;justify-content:center}
 .dce-markbar .dce-btn.primary{flex:1 1 0}
 .dce-markbar>[role]{flex:1 0 100%}
-.dce-penpill{top:64px}
-.dce-penpill .lbl,.dce-penpill .lbl+.dce-dv{display:none}
+.dce-penpill{padding-left:6px}
+.dce-penpill .lbl{display:none}
 }
 /* A Board card on a phone: every ink and every word stays inside it. */
 @media (max-width:360px){
-.dce-penpill .sw,.dce-penpill .wd{width:24px;height:24px}
+.dce-penpill .sw{width:26px;height:26px}
+.dce-penpill .dce-seg button{width:26px}
 .dce-penpill .dce-dv{margin:0 3px}
 .dce-tquick button{flex:1 1 auto}
 .dce-tquick button.ask{flex:1 1 auto;padding:0 10px}

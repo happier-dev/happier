@@ -1765,7 +1765,24 @@ describe('Project Design tab (native)', () => {
       throw new Error(id);
     };
 
-  it('shows the published files and the current component library until the Project republishes', async () => {
+  /** Re-extract waits in the attached system's own "…" menu. */
+  async function reExtract(view: Awaited<ReturnType<typeof mount>>) {
+    const row = document.querySelector('[data-testid="design.project.system"]')!;
+    const more = [...row.querySelectorAll<HTMLElement>('[aria-haspopup]')].at(-1)!;
+    await act(async () => more.click());
+    await view.settle();
+    await view.pressStarting('Re-extract', 'menuitem');
+  }
+
+  it('reads from the system through widths, components and linked designs to the shared folders', async () => {
+    const view = await mount(renderProject, respond(), { target });
+    const places = ['Design system', 'Default breakpoints', 'Component library', 'Linked design works', 'In repository', 'Account Works', 'Shared folders']
+      .map(title => view.text().indexOf(title));
+    expect(places).not.toContain(-1);
+    expect(places).toEqual([...places].sort((left, right) => left - right));
+  });
+
+  it('shows the published tokens and the current component library until the Project republishes', async () => {
     const base = respond();
     const library = {
       ...system,
@@ -1786,11 +1803,10 @@ describe('Project Design tab (native)', () => {
         return { artifact: { ...artifact, revision: { headerVersion: 1, bodyVersion: 3 } } };
       },
     }), { target });
-    expect(document.querySelector('[data-testid="design.project.files"]')?.textContent).toContain('DESIGN.md · 1 section');
-    expect(document.querySelector('[data-testid="design.project.files"]')?.textContent).toContain('tokens.css · 3 tokens');
+    expect(document.querySelector('[data-testid="design.project.system"]')?.textContent).toContain('3 tokens');
     expect(document.querySelector('[data-testid="design.project.components"]')?.textContent).toContain('Release notice');
     await view.press('Open preview');
-    await view.press('Open component library in Studio');
+    await view.press('Open in Studio');
     expect(view.opened).toEqual([
       studio('system/northstar/landing-source/2', LAUNCH),
       studio('system/northstar', { ...LAUNCH, systemTab: 'components' }),
@@ -1806,8 +1822,7 @@ describe('Project Design tab (native)', () => {
       target: { ...target, source: { serverId: 'home', source: republished } },
     })));
     await view.settle();
-    expect(document.querySelector('[data-testid="design.project.files"]')?.textContent).toContain('DESIGN.md · 2 sections');
-    expect(document.querySelector('[data-testid="design.project.files"]')?.textContent).toContain('tokens.css · 4 tokens');
+    expect(document.querySelector('[data-testid="design.project.system"]')?.textContent).toContain('4 tokens');
     await view.press('Open preview');
     expect(view.opened.at(-1)).toEqual(studio('system/northstar/landing-source/3', LAUNCH));
   });
@@ -1913,7 +1928,7 @@ describe('Project Design tab (native)', () => {
     expect(testIds('design.project.components.hero.cover.frame')).toHaveLength(1);
     expect(view.calls.filter(call => call.id === 'artifact.get'
       && (call.input as { artifactId: string }).artifactId === 'northstar')).toHaveLength(1);
-    await view.press('Open component library in Studio');
+    await view.press('Open in Studio');
     expect(view.opened).toEqual([studio('system/northstar', { ...LAUNCH, systemTab: 'components' })]);
   });
 
@@ -2094,7 +2109,7 @@ describe('Project Design tab (native)', () => {
     const view = await mount(renderProject, respond(), { target });
     await view.press('Open preview');
     await view.press('Change');
-    await view.press('Re-extract');
+    await reExtract(view);
     await view.pressStarting('Hero');
     expect(view.opened).toEqual([
       studio('system/northstar/landing-source/2', LAUNCH),
@@ -2116,7 +2131,6 @@ describe('Project Design tab (native)', () => {
       return { artifact: { ...artifact, access: 'view', revision: { headerVersion: 3, bodyVersion: isPublished ? 2 : 3 } } };
     };
     const view = await mount(renderProject, respond({ 'artifact.get': readSystem }), { target });
-    expect(document.querySelector('[data-testid="design.project.files"]')?.textContent).toContain('DESIGN.md · 2 sections');
     await view.press('Open preview');
     const opened = view.opened.at(-1);
     expect(opened?.view).toBe(DESIGN_STUDIO_ID);
@@ -2161,7 +2175,7 @@ describe('Project Design tab (native)', () => {
     } as unknown as PluginAccountActionContext;
     const view = await mount(tab.surface, respond({ 'artifact.get': read }), { target });
     const componentCover = () => testIds('design.project.components.notice.cover.frame');
-    const files = () => document.querySelector('[data-testid="design.project.files"]')?.textContent;
+    const files = () => document.querySelector('[data-testid="design.project.system"]')?.textContent;
     const publishedFiles = files();
     expect(publishedFiles).toBeTruthy();
     expect(componentCover()).toHaveLength(0);
@@ -2234,7 +2248,7 @@ describe('Project Design tab (native)', () => {
     }), { target });
 
     expect(view.text()).toContain('Account Works');
-    expect(view.text()).toContain('In repository (.happier/designs)');
+    expect(view.text()).toContain('In repository');
     expect(view.text()).toContain('Hero');
     const repoRow = [...document.querySelectorAll('button, [role="button"]')].find(row => row.textContent?.includes('Launch checkout'));
     expect(repoRow?.querySelector('[data-glyph="edit"]')).toBeTruthy();
@@ -2275,7 +2289,8 @@ describe('Project Design tab (native)', () => {
       [DESIGN_ACTION_IDS.listRepo]: () => ({ works: [{ ref, title: 'Launch checkout' }] }),
     }), { target: namedTarget });
 
-    expect.soft(view.text()).toContain(`${ref.path}, on ${name}`);
+    expect.soft(view.text()).toContain(ref.path);
+    expect.soft(view.text()).toContain(name);
     await view.pressStarting('Launch checkout');
     expect(view.calls.filter(call => call.id === DESIGN_ACTION_IDS.listRepo)).toEqual([
       { id: DESIGN_ACTION_IDS.listRepo, input: { workspaceId: checkout.id, machineId } },
@@ -2468,8 +2483,7 @@ describe('Project Design tab (native)', () => {
     );
 
     expect(await view.page.getByRole('button', { name: 'Refresh from repo' })).toBeDefined();
-    expect(await view.page.queryByRole('button', { name: 'Re-extract' })).toBeDefined();
-    await view.press('Re-extract');
+    await reExtract(view);
     expect(view.opened).toEqual([studio('project/create-repo', LAUNCH)]);
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.extract)).toEqual([]);
   });
@@ -2592,8 +2606,9 @@ describe('Project Design tab (native)', () => {
       { target },
     );
 
-    await view.type('design.project.breakpoint.width', '768');
     await view.press('Add a width');
+    await view.type('design.project.breakpoint.width', '768');
+    await view.press('Add');
     expect(view.text()).toContain('Undo');
     await view.press('Undo');
 
@@ -2620,8 +2635,9 @@ describe('Project Design tab (native)', () => {
       { target },
     );
 
-    await view.type('design.project.breakpoint.width', '768');
     await view.press('Add a width');
+    await view.type('design.project.breakpoint.width', '768');
+    await view.press('Add');
     expect(view.text()).toContain('Undo');
     const systemReads = view.calls.filter((call) => call.id === 'artifact.get');
     await view.press('Undo');
@@ -2674,8 +2690,9 @@ describe('Project Design tab (native)', () => {
     }, { target });
 
     expect(view.text()).toContain(initial === 'settled' ? 'Northstar' : 'Loading the design system');
-    await view.type('design.project.breakpoint.width', '768');
     await view.press('Add a width');
+    await view.type('design.project.breakpoint.width', '768');
+    await view.press('Add');
 
     expect(view.text()).toContain('Loading the design system');
     expect(view.text()).not.toContain('Northstar');
@@ -2717,8 +2734,9 @@ describe('Project Design tab (native)', () => {
       'projects.sources.update': () => new Promise<JsonValue>(resolve => { finishUpdate = resolve; }),
     }), { target });
 
-    await view.type('design.project.breakpoint.width', '768');
     await view.press('Add a width');
+    await view.type('design.project.breakpoint.width', '768');
+    await view.press('Add');
     expect((await view.page.getByRole('button', { name: 'Remove 390' })).state?.disabled).toBe(true);
     expect(view.calls.filter((call) => call.id === 'projects.sources.update')).toHaveLength(1);
 
@@ -2753,8 +2771,9 @@ describe('Project Design tab (native)', () => {
       }),
       { target },
     );
-    await view.type('design.project.breakpoint.width', '768');
     await view.press('Add a width');
+    await view.type('design.project.breakpoint.width', '768');
+    await view.press('Add');
     expect(
       view.calls.find((call) => call.id === 'projects.sources.update')?.input,
     ).toEqual({

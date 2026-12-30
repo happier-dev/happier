@@ -255,7 +255,7 @@ export function useDesignCover(covers: DesignCovers, row: DesignCatalogRow): Des
   return useSyncExternalStore(subscribe, get, get);
 }
 
-const SWATCH = { cover: 20, band: 18 } as const;
+const SWATCH = { cover: 20, mini: 12 } as const;
 
 function Swatches(
   props: Readonly<{
@@ -312,13 +312,13 @@ function SpecimenAction(props: Readonly<{ fill: string; ink: string }>) {
 
 /**
  * A design system's specimen from its stored tokens (lab "Aa" cover): its surface in the reader's appearance, every
- * colour token as a swatch, its type face and its primary action. `cover` fills a Home card's preview band; `band` is
- * the Project tab's one-line specimen.
+ * colour token as a swatch, its type face and its primary action. `cover` fills a Home card's preview band; `mini` is
+ * the picture of the Project tab's row.
  */
 export function DesignSystemSpecimen(
   props: Readonly<{
     face: DesignSystemFace;
-    layout: 'cover' | 'band';
+    layout: 'cover' | 'mini';
     testID: string;
   }>,
 ) {
@@ -341,15 +341,16 @@ export function DesignSystemSpecimen(
       testID={`${props.testID}.face`}
     />
   ) : null;
-  if (props.layout === 'band') {
+  if (props.layout === 'mini') {
     return (
-      <Row
-        gap="medium"
+      <Stack
         align="center"
-        wrap
+        justify="center"
         testID={props.testID}
         style={{
-          padding: 12,
+          width: 94,
+          height: 62,
+          rowGap: 6,
           borderRadius: 10,
           borderWidth: 1,
           borderColor: theme.colors.border,
@@ -357,19 +358,13 @@ export function DesignSystemSpecimen(
         }}
       >
         <Text variant="title" value="Aa" />
-        {face ? (
-          <Stack style={{ minWidth: 80, flexShrink: 1 }}>{face}</Stack>
-        ) : null}
-        <Stack grow>
-          <Swatches
-            colours={swatches}
-            size={SWATCH.band}
-            border={specimen.line}
-            testID={`${props.testID}.swatch`}
-          />
-        </Stack>
-        <SpecimenAction fill={specimen.acc} ink={specimen.accInk} />
-      </Row>
+        <Swatches
+          colours={swatches.slice(0, 4)}
+          size={SWATCH.mini}
+          border={specimen.line}
+          testID={`${props.testID}.swatch`}
+        />
+      </Stack>
     );
   }
   return (
@@ -513,6 +508,7 @@ export function DesignDeviceGlyph(
         : { width: 10, height: 16 };
   return (
     <Stack
+      gap="none"
       align="center"
       justify="center"
       style={{ width: 20, height: 20 }}

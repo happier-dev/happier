@@ -740,6 +740,11 @@ it('withdraws a posted GIF in the same Studio thread on a pushed Host availabili
   expect(thread?.querySelector('img.dce-expr-gif')?.getAttribute('src')).toBe(replacementUrl);
 });
 
+/** The Studio's rarer actions (Refresh checkout, Commit) live in the band's "…". */
+async function openMore(root: HTMLElement) {
+  await act(async () => root.querySelector<HTMLButtonElement>('.dce-band-more')!.click());
+}
+
 function button(root: HTMLElement, label: string) {
   const match = [...root.querySelectorAll('button')].find(
     (item) =>
@@ -1410,14 +1415,14 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
         headline.dispatchEvent(new MouseEvent(type, { bubbles: true, composed: true, clientX: 5, clientY: 5 }));
       }
     });
-    const row = studio.root.querySelector<HTMLButtonElement>('[aria-label="Layer parameter"] .dce-param-row');
-    expect(row?.textContent).toContain('Heading');
-    await act(async () => row!.click());
     const defaultValue = studio.root.querySelector<HTMLTextAreaElement>('.dce-param textarea[name="default"]');
     expect(defaultValue?.value).toBe('Initial heading');
     const parameterWrite = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
     observeLayerWrite = parameterWrite.resolve;
-    defaultValue!.value = 'My heading';
+    await act(async () => {
+      defaultValue!.value = 'My heading';
+      defaultValue!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
     await act(async () => {
       button(studio.root, 'Save parameter').click();
       await (await parameterWrite.promise).result;
@@ -1460,6 +1465,7 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     const refreshed = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
     observeRead = refreshed.resolve;
     if (returning) await studio.comeBack();
+    if (!returning) await openMore(studio.root);
     await act(async () => {
       if (!returning) button(studio.root, 'Refresh checkout').click();
       await (await refreshed.promise).result;
@@ -1526,6 +1532,7 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
       await vi.waitFor(() => expect(presentations).toContainEqual(expect.objectContaining({ errorCode: 'source_unavailable' })));
       expect(picture()).toBe(`data:image/png;base64,${originalPhoto}`);
       checkoutOffline = false;
+      await openMore(studio.root);
       await act(async () => button(studio.root, 'Refresh checkout').click());
       await vi.waitFor(() => expect(picture()).toBe(`data:image/png;base64,${replacementPhoto}`));
       expect((await readCheckout()).work.roots).toHaveLength(initialWork.roots.length + 1);
@@ -1739,6 +1746,7 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   const refreshCheckout = async (label: 'Refresh' | 'Refresh checkout') => {
     const read = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
     observeRead = read.resolve;
+    if (label === 'Refresh checkout') await openMore(studio.root);
     await act(async () => {
       button(studio.root, label).click();
       await (await read.promise).result;
@@ -1890,6 +1898,7 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     const refreshed = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
     observeRead = refreshed.resolve;
     if (recovery === 'return after replacing a photo') await studio.comeBack();
+    if (recovery !== 'return after replacing a photo') await openMore(studio.root);
     await act(async () => {
       if (recovery !== 'return after replacing a photo') button(studio.root, 'Refresh checkout').click();
       await (await refreshed.promise).result;
@@ -2102,6 +2111,7 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     } else {
       await setRepoLayerText(subtitle(), 'Intervening edit');
       await act(async () => { await expect(written).resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
+      await openMore(studio.root);
       await act(async () => {
         button(studio.root, 'Refresh checkout').click();
         await (await installation.promise).result;
@@ -2134,6 +2144,7 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     expect(button(studio.root, 'Undo').disabled).toBe(false);
     const secondRefresh = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
     observeRead = secondRefresh.resolve;
+    await openMore(studio.root);
     await act(async () => {
       button(studio.root, 'Refresh checkout').click();
       const { result } = await secondRefresh.promise;
@@ -2717,6 +2728,7 @@ it('copies the visible checkout after its first offline Refresh, then refreshes 
   } });
   expect(repoHeadline(studio.root).textContent).toBe('Visible before disconnect');
   offline = true;
+  await openMore(studio.root);
   await act(async () => button(studio.root, 'Refresh checkout').click());
   await vi.waitFor(() => expect(studio.root.querySelector('#status')?.textContent).toBeTruthy());
   const readsAtFailure = reads;
@@ -4088,6 +4100,7 @@ it('follows a guest pin, preserves a refused reaction, and sends the reply back 
   const markup = await readFile(framePath, 'utf8');
   expect(markup).toContain('data-node-id="headline"');
   await writeFile(framePath, markup.replace('data-node-id="headline"', 'data-node-id="new-headline"'));
+  await openMore(reopenedAgain.root);
   await act(async () => button(reopenedAgain.root, 'Refresh checkout').click());
   await vi.waitFor(() => expect(repoHeadline(reopenedAgain.root).getAttribute('data-sc-layer')).toBe('new-headline'));
   expect.soft(reopenedAgain.root.textContent).toContain('On an earlier version');
@@ -4102,6 +4115,7 @@ it('follows a guest pin, preserves a refused reaction, and sends the reply back 
   expect(earlierDraft?.kind === 'seed' && earlierDraft.seed.attachments).toBeUndefined();
 
   await writeFile(framePath, markup);
+  await openMore(reopenedAgain.root);
   await act(async () => button(reopenedAgain.root, 'Refresh checkout').click());
   const reopenedPin = await vi.waitFor(() => {
     const pin = reopenedAgain.root.querySelector<HTMLButtonElement>('.dce-pin');
@@ -4393,6 +4407,7 @@ it('opens a Project-linked Work through its Project Source and renames it from t
   await act(async () =>
     button(band, 'Scratch: rename or link to a Project').click(),
   );
+  await act(async () => button(band, 'Rename').click());
   const name = root.querySelector<HTMLInputElement>(
     '[role="dialog"][aria-label="Name and Project"] input[name="title"]',
   )!;
@@ -4432,6 +4447,7 @@ it('restores the title when both rename and reopen fail, and retries the propose
   });
 
   await act(async () => button(root, 'Scratch: rename or link to a Project').click());
+  await act(async () => button(root, 'Rename').click());
   const name = root.querySelector<HTMLInputElement>(
     '[role="dialog"][aria-label="Name and Project"] input[name="title"]',
   )!;
@@ -4472,6 +4488,7 @@ it('names the title menu Projects by their folder and lists only the Projects th
   });
   const band = root.querySelector<HTMLElement>('#work .dce-band')!;
   await act(async () => button(band, 'Scratch: rename or link to a Project').click());
+  await act(async () => button(band, 'Project').click());
   const menu = root.querySelector<HTMLElement>('[role="dialog"][aria-label="Name and Project"] [role="menu"][aria-label="Project"]')!;
   await vi.waitFor(() => expect(menu.querySelectorAll('[role="menuitemradio"]').length).toBeGreaterThan(1));
   expect([...menu.querySelectorAll('[role="menuitemradio"] .t')].map(item => item.textContent))

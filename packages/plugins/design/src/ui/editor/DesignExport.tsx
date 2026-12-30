@@ -85,7 +85,7 @@ const CODE_DOWNLOADS: readonly CodeFile[] = ([
 
 export const DESIGN_EXPORT_CSS = `
 .dce-exportmenu:has(> .dce-xp){padding:0;overflow:hidden}
-.dce-xp{display:grid;grid-template-columns:232px minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;grid-template-areas:"fm pv" "acts acts";max-height:calc(100vh - 120px)}
+.dce-xp{height:450px;display:grid;grid-template-columns:232px minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;grid-template-areas:"fm pv" "acts acts";max-height:calc(100vh - 120px)}
 .dce-xp > .fm{grid-area:fm;display:flex;flex-direction:column;gap:2px;padding:8px;border-right:1px solid var(--dce-divider)}
 .dce-xp > .pv{grid-area:pv;min-width:0;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding:14px 16px}
 .dce-xp > .acts,.dce-xacts{display:flex;align-items:center;gap:8px}
@@ -94,6 +94,8 @@ export const DESIGN_EXPORT_CSS = `
 .dce-xp > .acts .dim,.dce-xacts .dim{font-size:var(--dce-meta-size);color:var(--dce-text3)}
 .dce-xcode{display:flex;flex-direction:column;gap:8px;padding:10px 0 12px}
 .dce-xp .dce-xcode{padding:0}
+.dce-xp > .pv > .dce-xcode{flex:1;min-height:0}
+.dce-xp .dce-xcode > .dce-code{flex:1;min-height:96px;max-height:none}
 .dce-xfmt{display:flex;align-items:flex-start;gap:10px;width:100%;min-height:44px;padding:8px 10px;border-radius:10px;text-align:left;color:var(--dce-text)}
 .dce-xfmt:hover,.dce-xfmt[aria-checked=true]{background:var(--dce-row-sel)}
 .dce-xfmt .g{width:18px;height:20px;display:grid;place-items:center;color:var(--dce-text2);flex:none}
@@ -154,8 +156,9 @@ export const DESIGN_EXPORT_CSS = `
 .dce-xcodef .where{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dce-xcodew{margin:0;font-size:var(--dce-meta-size);color:var(--dce-text)}
 /* Phone: one tall sheet: choices, the chosen pane, then the actions pinned at the sheet's foot. */
-.dce-sheet .dce-xp{display:flex;flex-direction:column;flex:1;min-height:0;max-height:none;overflow-y:auto;margin:0 -16px;padding:0 16px}
+.dce-sheet .dce-xp{height:auto;display:flex;flex-direction:column;flex:1;min-height:0;max-height:none;overflow-y:auto;margin:0 -16px;padding:0 16px}
 .dce-sheet .dce-xp > .fm{padding:0 0 8px;border:0}
+.dce-sheet .dce-xp .dce-xcode > .dce-code{flex:none;max-height:420px}
 .dce-sheet .dce-xp > .pv{flex:none;overflow:visible;padding:4px 0 16px}
 .dce-sheet .dce-xp > .acts{position:sticky;bottom:0;margin:auto -16px 0;padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px));background:var(--dce-float);border-top:1px solid var(--dce-divider)}
 .dce-sheet .dce-xp > .acts .dim,.dce-sheet .dce-xp > .acts .sp{display:none}

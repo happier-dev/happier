@@ -12,7 +12,7 @@ import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { createDesignFontRegistration, type DesignFontFace } from '../../render/renderDesignFrame.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DesignIcon } from './designIcons.js';
-import { DesignMenu } from './DesignMenu.js';
+import { DesignMenu, DesignMenuHead } from './DesignMenu.js';
 import { say } from '../designText.js';
 
 type Generic = 'sans-serif' | 'serif' | 'monospace' | 'cursive';
@@ -255,6 +255,7 @@ export function DesignFontFamilyField({
           const tryExact = Boolean(add && q) && !work.some(exactMatch) && !systemRows.some(exactMatch) && !googleRows.some(exactMatch);
           return (
             <>
+              <DesignMenuHead title={say('plugins.design.ui.font', 'Font')} onClose={close} />
               <span className="dce-fbox dce-fontq">
                 <DesignIcon name="search" size={14} />
                 <input

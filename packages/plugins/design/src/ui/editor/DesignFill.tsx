@@ -269,11 +269,13 @@ export function DesignParameterField(props: {
   onImage: (file: File) => void;
   /** Fill previews every keystroke. A mounted placement commits a field once on blur. */
   placement?: boolean;
+  /** Stands at the end of the label's line, in place of what the label says there itself. */
+  note?: ReactNode;
 }) {
-  const { parameter, value } = props;
+  const { parameter, value, note } = props;
   const label = parameter.label;
   const fileInput = useRef<HTMLInputElement>(null);
-  const optional =
+  const optional = note ? note :
     parameter.kind === 'text' && !parameter.required ? <em>{say('plugins.design.ui.optional', 'Optional')}</em> : null;
   const error = props.error ? (
     <p className="dcf-err" role="alert">
@@ -330,6 +332,7 @@ export function DesignParameterField(props: {
         <div className="dcf-fld">
           <div className="dcf-swr">
             <span>{label}</span>
+            {note}
             <DesignSwitch
               name={label}
               on={value === true}
@@ -351,7 +354,7 @@ export function DesignParameterField(props: {
         options.length <= 4 && options.every(([, text]) => text.length <= 12);
       return (
         <div className="dcf-fld">
-          <span className="l">{label}</span>
+          <span className="l">{label}{note}</span>
           {segmented ? (
             <Segmented
               name={label}
@@ -401,7 +404,7 @@ export function DesignParameterField(props: {
       const colour = typeof value === 'string' ? value : '';
       return (
         <div className="dcf-fld">
-          <span className="l">{label}</span>
+          <span className="l">{label}{note}</span>
           {parameter.swatches?.length ? (
             <div className="dcf-acc" role="radiogroup" aria-label={label}>
               {parameter.swatches.map((swatch) => (
@@ -442,7 +445,7 @@ export function DesignParameterField(props: {
         <div className="dcf-fld">
           <span className="l">
             {label}
-            {parameter.unit ? <em>{parameter.unit}</em> : null}
+            {note ?? (parameter.unit ? <em>{parameter.unit}</em> : null)}
           </span>
           <div className="dcf-rng">
             <DesignLiveRange
@@ -477,7 +480,7 @@ export function DesignParameterField(props: {
         inline ?? (assetId ? (props.resolveAsset?.(assetId) ?? null) : null);
       return (
         <div className="dcf-fld">
-          <span className="l">{label}</span>
+          <span className="l">{label}{note}</span>
           <div className="dcf-pick">
             {thumb ? (
               <img src={thumb} alt="" />
@@ -985,13 +988,14 @@ function BulkMapping(props: {
             return (
               <div key={column} className="r">
                 <span className="mono c">{column}</span>
-                <DesignIcon name="chevR" size={12} />
+                <span className="to" aria-hidden="true">→</span>
                 <DesignMenu
                   label={say('plugins.design.ui.parameterFor', 'Parameter for {column}', { column })}
                   triggerClassName={`dcf-mapv${parameter ? '' : ' none'}`}
                   menuClassName="dce-fmtmenu"
                   trigger={
                     <>
+                      {parameter ? <span className="k mono">{`{${parameter.key}}`}</span> : null}
                       <span className="v">
                         {parameter?.label ?? say('plugins.design.ui.notUsed', 'Not used')}
                       </span>
@@ -1333,7 +1337,7 @@ function BulkTable(props: BulkPictureControls & {
       <div className="gh">
         <b>{say('plugins.design.ui.rows', 'Rows')}</b>
         <span>{sayCount(props.length, ['plugins.design.ui.1Row', '1 row'], ['plugins.design.ui.rows2', '{count} rows'])}{props.outcomes ? null : say('plugins.design.ui.pressACellToEdit', ' · press a cell to edit')}</span>
-        {props.outcomes ? null : <button type="button" className="dce-btn ghost" disabled={props.creating} onClick={props.onAddRow}>{say('plugins.design.ui.addRow', 'Add row')}</button>}
+        {props.outcomes ? null : <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.addRow', 'Add row')} title={say('plugins.design.ui.addRow', 'Add row')} disabled={props.creating} onClick={props.onAddRow}><DesignIcon name="plus" /></button>}
       </div>
       <div className="dcf-th" role="row" style={template}>
         <span role="columnheader" />
@@ -1710,14 +1714,19 @@ export function DesignFill(props: {
   const sendToSocial = controls.onSendToSocial ? <>
     {socialError ? <p className="dcf-err" role="alert">{socialError}</p> : null}
     <button type="button" className="dce-btn secondary" disabled={!single.ok || sendingSocial || readingImage}
-      onClick={sendFilledFormats}>{sendingSocial ? say('plugins.design.ui.preparingFormats', 'Preparing formats…') : say('plugins.design.ui.sendToSocial', 'Send to Social')}</button>
+      onClick={sendFilledFormats}><DesignIcon name="share" size={14} />{sendingSocial ? say('plugins.design.ui.preparingFormats', 'Preparing formats…') : say('plugins.design.ui.sendToSocial', 'Send to Social')}</button>
   </> : null;
   const slides = bulk.length;
   // A row with a missing or wrong value stays behind, named above the button; the others go on.
   const ready = slides - failure.failedCount;
   const askAgent = controls.onAskAgent ? (
-    <button type="button" className="dce-btn secondary" onClick={() => controls.onAskAgent?.(formatFrameId)}>
-      {say('plugins.design.ui.askAgentToFillRows', 'Ask agent to fill rows')}
+    <button type="button" className="dcf-ask" aria-label={say('plugins.design.ui.askAgentToFillRows', 'Ask agent to fill rows')} onClick={() => controls.onAskAgent?.(formatFrameId)}>
+      <DesignIcon name="sparkle" size={14} />
+      <span className="x">
+        <b>{say('plugins.design.ui.askAgentToFillRows', 'Ask agent to fill rows')}…</b>
+        <span>{say('plugins.design.ui.anAgentDraftsTheRows', 'An agent drafts the rows with you')}</span>
+      </span>
+      <DesignIcon name="chevR" size={12} />
     </button>
   ) : null;
   const addRow = !batch && (
@@ -1780,7 +1789,12 @@ export function DesignFill(props: {
   }, [work, sourceFrameId]);
   const onAddFormat = controls.onAddFormat;
   const addFormat = onAddFormat && sourceFrameId && availableFormats.length ? (
-    <DesignMenu label={say('plugins.design.ui.addAFormat', 'Add a format')} trigger={say('plugins.design.ui.addAFormat', 'Add a format')} triggerClassName="dce-btn secondary"
+    <DesignMenu label={say('plugins.design.ui.addAFormat', 'Add a format')} triggerLabel={say('plugins.design.ui.addAFormat', 'Add a format')}
+      trigger={phone ? say('plugins.design.ui.addAFormat', 'Add a format') : <>
+        <DesignIcon name="viewport" size={18} />
+        <b>{say('plugins.design.ui.addAFormat', 'Add a format')}</b>
+        <span>{availableFormats.slice(0, 3).map(designPresetName).join(', ')}{availableFormats.length > 3 ? '…' : ''}</span>
+      </>} triggerClassName={phone ? 'dce-btn secondary' : 'dcf-addfmt'}
       disabled={addingFormat}>
       {close => availableFormats.map(({ id, name, width, height }) => (
         <button key={id} type="button" role="menuitem" className="dce-mi2" onClick={() => {
@@ -1973,7 +1987,8 @@ export function DesignFill(props: {
                   {...bulkPictureControls} mapping={bulk.bulk.mapping} record={phoneRecord}
                   row={bulk.entryAt(selected)?.row} onEdit={bulk.edit} /> : null}
                 <BulkSourceCard bulk={bulk.bulk} fillDraft={draft} problem={fill.bulkImportProblem} onLoad={loadBulk} compact />
-                <div className="dcf-acts">{askAgent}{addRow}</div>
+                {askAgent}
+                <div className="dcf-acts">{addRow}</div>
                 {formatPicker}
                 {outputChoice}
               </div>
@@ -2008,7 +2023,8 @@ export function DesignFill(props: {
           ) : (
             <>
               <BulkSourceCard bulk={bulk.bulk} fillDraft={draft} problem={fill.bulkImportProblem} onLoad={loadBulk} />
-              {askAgent || !bulk.bulk ? <div className="dcf-acts">{askAgent}{!bulk.bulk ? addRow : null}</div> : null}
+              {askAgent}
+              {!bulk.bulk ? <div className="dcf-acts">{addRow}</div> : null}
               {formatPicker}
               {outputChoice}
               {!batch && bulk.bulk ? (
@@ -2114,6 +2130,10 @@ export const DESIGN_PARAMETER_FIELD_CSS = `
 .dcf-fld{display:flex;flex-direction:column;gap:6px;min-width:0}
 .dcf-fld > .l{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);font-weight:var(--dce-medium);color:var(--dce-text2)}
 .dcf-fld > .l em{font-style:normal;font-weight:var(--dce-regular);color:var(--dce-text3);font-variant-numeric:tabular-nums}
+.dcf-edited{display:inline-flex;align-items:center;gap:4px;height:16px;font-weight:var(--dce-regular);font-size:var(--dce-meta-size);color:var(--dce-text2)}
+.dcf-edited > i{width:6px;height:6px;border-radius:50%;background:var(--dce-sel)}
+.dcf-edited .dce-ib{width:20px;height:20px}
+.dcf-swr .dcf-edited{margin-left:auto}
 .dcf-in{width:100%;min-height:var(--dce-control-h);padding:7px 12px;border:1px solid var(--dce-border);border-radius:var(--dce-control-r);background:var(--dce-base);color:var(--dce-text);font:inherit;font-size:var(--dce-label-size);line-height:var(--dce-label-line);resize:none;user-select:text;outline:none}
 textarea.dcf-in{min-height:76px;padding:8px 12px;line-height:18px}
 .dcf-in.mono{font-family:var(--dce-mono);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
@@ -2160,6 +2180,15 @@ ${DESIGN_PARAMETER_FIELD_CSS}
 .dcf-fr figcaption,.dcf-slide .cap{display:flex;align-items:baseline;gap:6px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3);white-space:nowrap}
 .dcf-fr figcaption b,.dcf-slide .cap b{font-weight:var(--dce-semi);color:var(--dce-text)}
 .dcf-frb{border-radius:3px;overflow:hidden;background:#fff;box-shadow:0 0 0 1px color-mix(in srgb,var(--dce-text) 9%,transparent),0 1px 3px rgba(0,0,0,.05)}
+.dcf-addfmt{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:200px;height:236px;margin-top:22px;padding:0 12px;border-radius:4px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 14%,transparent);color:var(--dce-text2);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);text-align:center;background-image:repeating-linear-gradient(135deg,transparent 0 9px,color-mix(in srgb,var(--dce-text) 4%,transparent) 9px 10px)}
+.dcf-addfmt:hover{background-color:var(--dce-row-sel)}
+.dcf-addfmt b{color:var(--dce-text);font-weight:var(--dce-medium)}
+.dcf-ask{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border-radius:10px;color:var(--dce-text2);text-align:left}
+.dcf-ask:hover{background:var(--dce-row-sel)}
+.dcf-ask > svg{flex:none}
+.dcf-ask .x{flex:1;min-width:0;display:flex;flex-direction:column}
+.dcf-ask .x b{color:var(--dce-text);font-weight:var(--dce-medium)}
+.dcf-ask .x span{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
 .dcf-src{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--dce-border);border-radius:12px}
 .dcf-src .h{display:flex;align-items:center;gap:8px;min-width:0}
 .dcf-src .h b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:var(--dce-semi)}
@@ -2172,7 +2201,9 @@ ${DESIGN_PARAMETER_FIELD_CSS}
 .dcf-map{display:flex;flex-direction:column}
 .dcf-map .r{display:grid;grid-template-columns:minmax(0,96px) 16px minmax(0,1fr);align-items:center;gap:6px;min-height:32px}
 .dcf-map .c{font-size:var(--dce-meta-size);color:var(--dce-text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dcf-map .r > svg{color:var(--dce-text3)}
+.dcf-map .to{color:var(--dce-text3)}
+.dcf-mapv .k{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--dce-meta-size);color:var(--dce-text2)}
+.dcf-grid .gh .dce-ib{margin-left:auto}
 .dcf-map .dce-crumbw{min-width:0}
 .dcf-mapv{display:inline-flex;align-items:center;gap:4px;max-width:100%;height:28px;padding:0 6px;border-radius:8px;color:var(--dce-text)}
 .dcf-mapv .v{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

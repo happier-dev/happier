@@ -1566,6 +1566,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       comments={comments}
       commentsTab={showComments}
       onCreatePage={createPage}
+      openThreadId={thread?.threadId ?? null}
       onOpenThread={openListedThread}
       variant={chrome === 'touch' ? 'sheet' : 'rail'}
       work={work}
@@ -1646,6 +1647,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     <DesignFontControlsProvider fonts={props.fonts} add={editable ? props.place?.addFont : undefined}
       readSystemFonts={editable ? props.place?.readSystemFonts : undefined}>
     <InspectorBody
+      title={props.title}
+      onAddDarkMode={props.place?.onAddDarkMode}
       assets={props.rasterMedia?.assets}
       requestPaint={requestCanvasPaint}
       previewLayer={previewLayer}
@@ -1841,12 +1844,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const shareNow: ((anchor?: PluginUiOpenResourceAnchorV1) => void) | undefined = share?.length === 1 ? share[0]!.onSelect
     : share ? () => setSheet('share') : undefined;
   const { checkoutRefresh } = props;
-  const studioMenuAvailable = Boolean(props.onImportFigma || props.history || (props.onCommitCheckout && !props.checkout) || checkoutRefresh);
+  const studioMenuAvailable = Boolean(props.onImportFigma || (props.onCommitCheckout && !props.checkout) || checkoutRefresh);
   const checkoutRefreshButton = (close?: () => void, className = 'dce-btn ghost') => checkoutRefresh ? (
     <button type="button" className={className} disabled={checkoutRefresh.pending} onClick={() => {
       close?.();
       checkoutRefresh.onRefresh();
-    }}>{checkoutRefresh.pending ? say('plugins.design.ui.refreshingCheckout', 'Refreshing checkout…') : say('plugins.design.ui.refreshCheckout', 'Refresh checkout')}</button>
+    }}>{className === 'dce-mi2' ? <DesignIcon name="refresh" /> : null}{checkoutRefresh.pending ? say('plugins.design.ui.refreshingCheckout', 'Refreshing checkout…') : say('plugins.design.ui.refreshCheckout', 'Refresh checkout')}</button>
   ) : null;
   const duplicateButton = (className: string, close?: () => void) => props.onDuplicate ? (
     <button type="button" className={className} disabled={duplicating} aria-busy={duplicating} onClick={() => {
@@ -2041,7 +2044,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         {drawing ? null : proposalChip}
         {proposalReview}
         {/* A sheet covers these two; they stay mounted, so closing it gives focus back to the button that opened it. */}
-        <div hidden={covered}>
+        <div hidden={covered || drawing}>
         {quickBar ? (
           <DesignTouchQuickBar
             agentName={agent?.name ?? 'agent'}
@@ -2063,32 +2066,32 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             }}
           />
         </div>
-        {sheet === 'more' ? <DesignSheet label={say('plugins.design.ui.more', 'More')} detent="fit" onClose={() => setSheet(null)}>
+        {sheet === 'more' ? <DesignSheet label={say('plugins.design.ui.more', 'More')} title={say('plugins.design.ui.more', 'More')} detent="fit" onClose={() => setSheet(null)}>
           <div className="dce-worksheet">
           {pageMachine ? <button type="button" className="dce-mi2 dce-machine" onClick={() => { setSheet(null); pageMachine.open(); }}>
             <DesignIcon name="laptop" />{say('plugins.design.ui.runsOn', 'Runs on {label}', { label: pageMachine.label })}{pageMachine.note ? <span className="dce-machine-note">{pageMachine.note}</span> : null}
           </button> : null}
-          {keepImproving ? <button type="button" className="dce-mi2" onClick={keepImproving}>{say('plugin.design.workflows.panelImprove.title', 'Keep improving')}</button> : null}
-          {props.onRefine ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); void props.onRefine?.(); }}>{say('plugins.design.ui.refine', 'Refine')}</button> : null}
-          {editWithAgent ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); editWithAgent(); }}>{say('plugins.design.ui.editWithAnAgent', 'Edit with an agent')}</button> : null}
-          {showComments ? <button type="button" className="dce-mi2" onClick={() => setSheet('comments')}>{say('plugins.design.ui.comments', 'Comments')}</button> : null}
-          {props.onSelectParts ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); props.onSelectParts?.(); }}>{say('plugins.design.ui.selectParts', 'Select parts')}</button> : null}
+          {keepImproving ? <button type="button" className="dce-mi2" onClick={keepImproving}><DesignIcon name="improve" />{say('plugin.design.workflows.panelImprove.title', 'Keep improving')}</button> : null}
+          {props.onRefine ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); void props.onRefine?.(); }}><DesignIcon name="wand" />{say('plugins.design.ui.refine', 'Refine')}</button> : null}
+          {editWithAgent ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); editWithAgent(); }}><DesignIcon name="sparkle" />{say('plugins.design.ui.editWithAnAgent', 'Edit with an agent')}</button> : null}
+          {showComments ? <button type="button" className="dce-mi2" onClick={() => setSheet('comments')}><DesignIcon name="comment" />{say('plugins.design.ui.comments', 'Comments')}</button> : null}
+          {props.onSelectParts ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); props.onSelectParts?.(); }}><DesignIcon name="parts" />{say('plugins.design.ui.selectParts', 'Select parts')}</button> : null}
           {duplicateButton('dce-mi2', () => setSheet(null))}
-          {canExport ? <button type="button" className="dce-mi2" onClick={() => setSheet('export')}>{say('plugins.design.ui.exportCode', 'Export / Code')}</button> : null}
-          {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); props.onCommitCheckout?.(); }}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
-          {props.checkout?.onOpenFile ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); props.checkout?.onOpenFile?.(); }}>{say('plugins.design.ui.openFile', 'Open file')}</button> : null}
+          {canExport ? <button type="button" className="dce-mi2" onClick={() => setSheet('export')}><DesignIcon name="code" />{say('plugins.design.ui.exportCode', 'Export / Code')}</button> : null}
+          {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); props.onCommitCheckout?.(); }}><DesignIcon name="repo" />{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
+          {props.checkout?.onOpenFile ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); props.checkout?.onOpenFile?.(); }}><DesignIcon name="file" />{say('plugins.design.ui.openFile', 'Open file')}</button> : null}
           {checkoutRefreshButton(() => setSheet(null), 'dce-mi2')}
           {undo || redo ? <>
-            <button type="button" className="dce-mi2" disabled={!undo} onClick={() => { setSheet(null); void undo?.(); }}>{say('plugins.design.ui.undo', 'Undo')}</button>
-            <button type="button" className="dce-mi2" disabled={!redo} onClick={() => { setSheet(null); void redo?.(); }}>{say('plugins.design.ui.redo', 'Redo')}</button>
+            <button type="button" className="dce-mi2" disabled={!undo} onClick={() => { setSheet(null); void undo?.(); }}><DesignIcon name="undo" />{say('plugins.design.ui.undo', 'Undo')}</button>
+            <button type="button" className="dce-mi2" disabled={!redo} onClick={() => { setSheet(null); void redo?.(); }}><DesignIcon name="redo" />{say('plugins.design.ui.redo', 'Redo')}</button>
           </> : null}
-          {shareNow ? <button type="button" className="dce-mi2" onClick={() => { if (share?.length === 1) setSheet(null); shareNow(); }}>{say('plugins.design.ui.share', 'Share')}</button> : null}
-          {figmaInput ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); importInput.current?.click(); }}>{say('plugins.design.ui.importFigma', 'Import Figma')}</button> : null}
-          {props.history ? <button type="button" className="dce-mi2" onClick={() => setSheet('history')}>{say('plugins.design.ui.history', 'History')}</button> : null}
-          {props.onRegenerate ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); props.onRegenerate?.(); }}>{say('plugins.design.ui.regenerate', 'Regenerate')}</button> : null}
+          {shareNow ? <button type="button" className="dce-mi2" onClick={() => { if (share?.length === 1) setSheet(null); shareNow(); }}><DesignIcon name="share" />{say('plugins.design.ui.share', 'Share')}</button> : null}
+          {figmaInput ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); importInput.current?.click(); }}><DesignIcon name="upload" />{say('plugins.design.ui.importFigma', 'Import Figma')}</button> : null}
+          {props.history ? <button type="button" className="dce-mi2" onClick={() => setSheet('history')}><DesignIcon name="history" />{say('plugins.design.ui.versionHistory', 'Version history')}</button> : null}
+          {props.onRegenerate ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); props.onRegenerate?.(); }}><DesignIcon name="regenerate" />{say('plugins.design.ui.regenerate', 'Regenerate')}</button> : null}
           {libraryBehind && props.library ? (
             <button type="button" className="dce-mi2" onClick={() => { setSheet(null); void props.library?.onUpdate(libraryBehind); }}>
-              {sayCount(libraryBehind.length, ['plugins.design.ui.update1LibraryBlock', 'Update 1 library block'], ['plugins.design.ui.updateLibraryBlocks', 'Update {count} library blocks'])}
+              <DesignIcon name="books" />{sayCount(libraryBehind.length, ['plugins.design.ui.update1LibraryBlock', 'Update 1 library block'], ['plugins.design.ui.updateLibraryBlocks', 'Update {count} library blocks'])}
             </button>
           ) : null}
           </div>
@@ -2097,7 +2100,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {exportBody(() => setSheet(null))}
         </DesignSheet> : null}
         {sheet === 'work' && props.place ? <DesignWorkSheet title={props.title} place={props.place} onClose={() => setSheet(null)}
-          onViewports={() => setSheet('viewports')} onPanel={() => setSheet('panel')} /> : null}
+          onViewports={() => setSheet('viewports')} onPanel={() => setSheet('panel')}
+          {...(props.history ? { onHistory: () => setSheet('history') } : {})} /> : null}
         {sheet === 'panel' && props.place?.panel ? <DesignPanelStartSheet panel={props.place.panel} onClose={() => setSheet(null)} /> : null}
         {sheet === 'viewports' && props.place?.formats ? <DesignSheet label={say('plugins.design.ui.viewports', 'Viewports')} detent="medium" onClose={() => setSheet(null)}>
           <DesignViewportsPage viewports={props.place.formats} />
@@ -2116,19 +2120,25 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         {sheet === 'share' && share ? <DesignSheet label={say('plugins.design.ui.share', 'Share')} detent="fit" onClose={() => setSheet(null)}>
           <DesignShareChoices choices={share} onChosen={() => setSheet(null)} />
         </DesignSheet> : null}
-        {sheet === 'history' && props.history ? <DesignSheet label={say('plugins.design.ui.history', 'History')} detent="fit" onClose={() => setSheet(null)}>
-          <DesignWorkHistory actions={props.history} frameId={activeFrameId} modeId={modeId} previewHost={historyPreviewHost} onRestored={() => setSheet(null)} />
+        {sheet === 'history' && props.history ? <DesignSheet label={say('plugins.design.ui.history', 'History')} title={say('plugins.design.ui.versionHistory', 'Version history')} detent="medium" onClose={() => setSheet(null)}>
+          <DesignWorkHistory phone actions={props.history} pageId={pageId} modeId={modeId} previewHost={historyPreviewHost} onRestored={() => setSheet(null)} />
         </DesignSheet> : null}
       </>
     );
   }
 
-  const historyPanel = historyOpen && props.history ? <>
-    <div ref={setHistoryPreviewHost} />
-    <div className="dce-flt dce-thread dce-history-popover" role="dialog" aria-label={say('plugins.design.ui.history', 'History')}>
+  const historyBody = historyOpen && props.history ? <div className="dce-history-pane" role="dialog" aria-label={say('plugins.design.ui.history', 'History')}>
+    <div className="dce-history-head">
+      <b>{say('plugins.design.ui.versionHistory', 'Version history')}</b>
       <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.closeHistory', 'Close History')} onClick={() => setHistoryOpen(false)}><DesignIcon name="x" /></button>
-      <DesignWorkHistory actions={props.history} frameId={activeFrameId} modeId={modeId} previewHost={historyPreviewHost} onRestored={() => setHistoryOpen(false)} />
     </div>
+    <DesignWorkHistory actions={props.history} pageId={pageId} modeId={modeId} previewHost={historyPreviewHost} onRestored={() => setHistoryOpen(false)} />
+  </div> : null;
+  // The versions take the Inspector's rail while they are open; without that rail they float over the canvas.
+  const historyInRail = historyBody !== null && showRightRail && !mainPageOpen;
+  const historyPanel = historyBody ? <>
+    <div ref={setHistoryPreviewHost} />
+    {historyInRail ? null : <div className="dce-flt dce-thread dce-history-popover">{historyBody}</div>}
   </> : null;
 
   return renderEditor(
@@ -2146,20 +2156,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           >
             <DesignIcon name="sidebar" />
           </button>}
-          <DesignWorkTitle title={props.title} {...(!mainPageOpen && props.place ? { place: props.place } : {})} />
+          <DesignWorkTitle title={props.title} {...(!mainPageOpen && props.place ? { place: props.place } : {})}
+            {...(props.history ? { onHistory: () => setHistoryOpen(true) } : {})} />
           {!mainPageOpen && props.checkout ? <DesignCheckoutIdentity checkout={props.checkout} /> : null}
-          {!mainPageOpen && editable && !filling && (props.onUndo || props.onRedo) ? (
-            <span className="dce-undo" role="group" aria-label={say('plugins.design.ui.undoAndRedo', 'Undo and redo')}>
-              <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.undo', 'Undo')} title={say('plugins.design.ui.undoZ', 'Undo  ⌘Z')} aria-keyshortcuts="Meta+Z Control+Z"
-                disabled={!undo} onClick={() => void undo?.()}>
-                <DesignIcon name="undo" />
-              </button>
-              <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.redo', 'Redo')} title={say('plugins.design.ui.redoZ', 'Redo  ⇧⌘Z')} aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z"
-                disabled={!redo} onClick={() => void redo?.()}>
-                <DesignIcon name="redo" />
-              </button>
-            </span>
-          ) : null}
           {mainPageOpen ? null : surfaceSwitch}
           <span className="sp" />
           {!mainPageOpen && props.checkout ? <span className="dce-checkout-group">
@@ -2175,6 +2174,25 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               <DesignIcon name="laptop" /><span className="dce-machine-label">{pageMachine.label}{pageMachine.note ? <span className="dce-machine-note">{pageMachine.note}</span> : null}</span>
             </button>
           ) : null}
+          {!mainPageOpen && !filling && (props.history || (editable && (props.onUndo || props.onRedo))) ? (
+            <span className="dce-undo" role="group" aria-label={say('plugins.design.ui.undoAndRedo', 'Undo and redo')}>
+              {editable && (props.onUndo || props.onRedo) ? <>
+              <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.undo', 'Undo')} title={say('plugins.design.ui.undoZ', 'Undo  ⌘Z')} aria-keyshortcuts="Meta+Z Control+Z"
+                disabled={!undo} onClick={() => void undo?.()}>
+                <DesignIcon name="undo" />
+              </button>
+              <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.redo', 'Redo')} title={say('plugins.design.ui.redoZ', 'Redo  ⇧⌘Z')} aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z"
+                disabled={!redo} onClick={() => void redo?.()}>
+                <DesignIcon name="redo" />
+              </button>
+              </> : null}
+              {props.history ? <button type="button" className={`dce-ib${historyOpen ? ' on' : ''}`} aria-label={say('plugins.design.ui.history', 'History')} title={say('plugins.design.ui.versionHistory', 'Version history')}
+                aria-pressed={historyOpen} onClick={() => setHistoryOpen((open) => !open)}>
+                <DesignIcon name="history" />
+              </button> : null}
+              <i className="dce-dv" />
+            </span>
+          ) : null}
           {!mainPageOpen ? <>
           {proposalChip}
           {props.frozenPreview ? (
@@ -2186,7 +2204,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {props.onRefine ? <button type="button" className="dce-btn ghost" onClick={() => { void props.onRefine?.(); }}>{say('plugins.design.ui.refine', 'Refine')}</button> : null}
           {editWithAgent ? <button type="button" className="dce-btn ghost" title={say('plugins.design.ui.editWithAnAgent', 'Edit with an agent')} onClick={editWithAgent}><DesignIcon name="sparkle" />{say('plugins.design.ui.editWithAnAgent', 'Edit with an agent')}</button> : null}
           </> : null}
-          {props.history ? <button type="button" className={`dce-btn ghost${mainPageOpen ? '' : ' dce-band-secondary'}`} onClick={() => setHistoryOpen(open => !open)}>{say('plugins.design.ui.history', 'History')}</button> : null}
+          {props.history && mainPageOpen ? <button type="button" className="dce-btn ghost" onClick={() => setHistoryOpen(open => !open)}>{say('plugins.design.ui.history', 'History')}</button> : null}
           {share && share.length > 1 ? (
             <DesignMenu
               label={say('plugins.design.ui.share', 'Share')}
@@ -2205,17 +2223,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           ) : null}
           {!mainPageOpen ? <>
           {duplicateButton('dce-btn secondary')}
-          {figmaInput ? <button type="button" className="dce-btn secondary dce-band-secondary"
-            onClick={() => importInput.current?.click()}>{say('plugins.design.ui.importFigma', 'Import Figma')}</button> : null}
-          {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-btn ghost dce-band-secondary" onClick={props.onCommitCheckout}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
-          {checkoutRefreshButton(undefined, 'dce-btn ghost dce-band-secondary')}
           {studioMenuAvailable ? (
             <DesignMenu label={say('plugins.design.ui.more', 'More')} align="end" triggerClassName="dce-ib dce-band-more" trigger={<DesignIcon name="more" />}>
               {(close) => <>
                 {checkoutRefreshButton(close, 'dce-mi2')}
-                {props.onCommitCheckout && !props.checkout ? <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); props.onCommitCheckout?.(); }}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
-                {figmaInput ? <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); importInput.current?.click(); }}>{say('plugins.design.ui.importFigma', 'Import Figma')}</button> : null}
-                {props.history ? <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); setHistoryOpen(true); }}>{say('plugins.design.ui.history', 'History')}</button> : null}
+                {props.onCommitCheckout && !props.checkout ? <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); props.onCommitCheckout?.(); }}><DesignIcon name="repo" />{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
+                {figmaInput ? <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); importInput.current?.click(); }}><DesignIcon name="upload" />{say('plugins.design.ui.importFigma', 'Import Figma')}</button> : null}
               </>}
             </DesignMenu>
           ) : null}
@@ -2360,7 +2373,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           openThreadId={thread?.threadId ?? null}
           onOpenThread={openThread}
           feedbackAnchor={threadPopover ? thread : null}
-          hideTools={playing}
+          hideTools={playing || tool === 'draw'}
           variantIndexOf={variantNumber}
           fit={playing ? 'play' : 'page'}
           insets={canvasInsets}
@@ -2482,7 +2495,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             width={prefs.right}
             onWidth={(right) => setPrefs((current) => ({ ...current, right }))}
           >
-            {inspectorBody}
+            {historyInRail ? historyBody : inspectorBody}
           </Rail>
         ) : null}
       </div>
@@ -3098,6 +3111,12 @@ function Canvas(props: CanvasProps) {
             } else showInitials();
           }
           button.append(face);
+          const messages = Math.max(comment.messageCount ?? 0, comment.messages.length);
+          if (messages > 1) {
+            const count = document.createElement('em');
+            count.textContent = String(messages);
+            button.append(count);
+          }
           return { comment, button };
         });
         pinLayer.replaceChildren(...pins.map(({ button }) => button));
@@ -3832,7 +3851,7 @@ function Canvas(props: CanvasProps) {
                     : props.fit === 'phone' ? `${placement.title} · ${placement.viewport.name}` : placement.viewport.name
                   : placement.title}
               </b>
-              <span>{placement.viewport.width}</span>
+              <span>{`${placement.viewport.width} × ${placement.viewport.height}`}</span>
               {props.agent?.frameId === placement.frameId &&
               placement.primary ? (
                 <span className="ed" title={say('plugins.design.ui.isEditing', '{name} is editing', { name: props.agent.name })}>
@@ -3983,6 +4002,7 @@ type LayersBodyProps = {
   comments: readonly DesignCommentThread[];
   /** False on a frozen preview: comments belong to the live Work, so the rail is Layers alone. */
   commentsTab: boolean;
+  openThreadId: string | null;
   onOpenThread: (threadId: string) => void;
   onCreatePage: (() => void) | undefined;
   /** rail: Pages over Layers (rail, floating panel, drawer); sheet: the phone sheet's head and 30 pt rows. */
@@ -4098,7 +4118,7 @@ function LayersBody(props: LayersBodyProps) {
         {props.headerAction}
       </div>
       {props.tab === 'comments' ? (
-        <DesignCommentsList threads={props.comments} onOpen={props.onOpenThread} />
+        <DesignCommentsList threads={props.comments} openId={props.openThreadId} onOpen={props.onOpenThread} />
       ) : (
         <>
           {findField}
@@ -4170,7 +4190,12 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
     const opened = new Set<string>();
     const { query } = props;
     const matches = (name: string) => name.toLowerCase().includes(query);
-    for (const placement of designFramePlacements(work, props.pageId)) {
+    const placements = designFramePlacements(work, props.pageId);
+    const sizes = new Map<string, number>();
+    for (const { frameId } of placements) sizes.set(frameId, (sizes.get(frameId) ?? 0) + 1);
+    // A frame drawn at one size is its title; only a frame with several sizes needs the size's name to tell them apart.
+    const rowName = ({ frameId, title, viewport }: DesignFramePlacement) => (sizes.get(frameId) ?? 0) > 1 ? `${title} · ${viewport.name}` : title;
+    for (const placement of placements) {
       const { frameId } = placement;
       const frame = work.frames[frameId];
       if (!frame) continue;
@@ -4184,7 +4209,7 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
         // Searching: every layer of every frame is a candidate, folded or not; a frame shows when it or a layer matches.
         const everyLayer = new Set(Object.keys(frame.layerTree.nodes));
         const found = designLayerRows(frame, everyLayer, stylesOf).filter((row) => matches(row.name));
-        const name = `${placement.title} · ${placement.viewport.name}`;
+        const name = rowName(placement);
         if (!found.length && !matches(name)) continue;
         out.push({ key: rowKey, frameId, viewportId: placement.viewport.id, id: null, depth: 0, name, icon: 'frame',
           expandable: found.length > 0, expanded: found.length > 0, hidden: false });
@@ -4203,7 +4228,7 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
         viewportId: placement.viewport.id,
         id: null,
         depth: 0,
-        name: `${placement.title} · ${placement.viewport.name}`,
+        name: rowName(placement),
         icon: 'frame',
         expandable: true,
         expanded: open,
@@ -4393,6 +4418,9 @@ function LayerRow(props: {
 }
 
 type InspectorProps = {
+  /** The design's name: the head when no layer is selected. */
+  title: string;
+  onAddDarkMode?: (() => void) | undefined;
   exportFrame: boolean;
   work: DesignWorkV1;
   assets?: NonNullable<DesignCanvasEditorProps['rasterMedia']>['assets'];
@@ -4452,28 +4480,31 @@ function InspectorBody(props: InspectorProps) {
   // A selection of several layers in this frame arranges and sizes them together.
   const selected = frame ? props.selection.filter((id) => frame.layerTree.nodes[id]?.kind === 'element') : [];
   const multi = selected.length > 1 && props.tab !== 'tokens' && !props.exportFrame;
-  const name = multi ? say('plugins.design.ui.layers2', '{count} layers', { count: selected.length }) : frame && layerId ? designLayerName(frame, layerId) : say('plugins.design.ui.tokens2', 'Tokens');
+  const name = multi ? say('plugins.design.ui.layers2', '{count} layers', { count: selected.length }) : frame && layerId ? designLayerName(frame, layerId) : props.title;
   const layerFacts = frame && frameId && layerId && element
     ? designLayerFacts(frame, layerId, work.nodes[frameId]?.title || say('plugins.design.ui.frame', 'Frame'), props.stylesOf(frameId))
     : null;
-  const facts = multi
-    ? say('plugins.design.ui.selection', 'Selection')
-    : layerFacts
-      ? layerFacts.text
-      : [...(work.themeModes.length ? [say('plugins.design.ui.modes', '{count} modes', { count: work.themeModes.length })] : []),
-        sayCount(Object.keys(props.tokens).length, ['plugins.design.ui.1Token', '1 token'], ['plugins.design.ui.tokens3', '{count} tokens'])].join(' · ');
   const tabs: InspectorProps['tab'][] = props.readCode ? ['tokens', 'style', 'code'] : ['tokens', 'style'];
   const librarySelection = frameId && layerId ? designLibrarySelection(work, props.library?.placements ?? [], frameId, layerId) : undefined;
   const placement = librarySelection?.placement;
-  const librarySection = placement && props.library ? <>
-    <DesignLibraryBlockSection placement={placement} library={props.library} />
-    {props.onEdit && props.library.onParameter ? (
+  // The placed component's own actions stand under its name, above the tabs; its Parameters lead Style.
+  const libraryActions = placement && props.library && !multi && !(props.phone && props.tab === 'tokens') ? (
+    <DesignLibraryBlockSection work={work} placement={placement} library={props.library} showName={placement.nodeId !== layerId || name !== (placement.title ?? placement.blockId)} />
+  ) : null;
+  const ownPlacement = !multi && placement?.nodeId === layerId ? placement : undefined;
+  const facts = multi
+    ? say('plugins.design.ui.selection', 'Selection')
+    : ownPlacement
+    ? say('plugins.design.ui.libraryComponentVersion', 'Library component · v{revision}', { revision: ownPlacement.revision })
+    : layerFacts
+      ? layerFacts.text
+      : say('plugins.design.ui.nothingSelectedThemeTokens', 'Nothing selected · theme tokens');
+  const librarySection = placement && props.onEdit && props.library?.onParameter ? (
       <DesignLibraryBlockParameters key={`${placement.frameId}:${placement.nodeId}`} work={work} placement={placement}
         focus={props.parameterFocus} onFocused={props.onParameterFocused}
         resolveAsset={props.resolveAsset}
         onParameter={(key, value) => props.library!.onParameter!(placement, key, value)} />
-    ) : null}
-  </> : null;
+  ) : null;
   // The layer's own parameter comes first; a layer without one keeps its styles on top.
   const ownParameterKey = element ? designBlockParameterKey(element) : undefined;
   const hasOwnParameter = ownParameterKey !== undefined && !!work.parameters?.some(parameter => parameter.key === ownParameterKey);
@@ -4486,7 +4517,7 @@ function InspectorBody(props: InspectorProps) {
       <div className="dce-ih" hidden={props.phone && (props.tab === 'tokens' || !(multi || layerFacts))}>
         <span className="g">
           <DesignIcon
-            name={multi ? 'layers' : layerFacts ? GLYPH_ICON[layerFacts.glyph] : 'pages'}
+            name={multi ? 'layers' : ownPlacement ? 'component' : layerFacts ? GLYPH_ICON[layerFacts.glyph] : 'palette'}
           />
         </span>
         <div className="x">
@@ -4495,6 +4526,7 @@ function InspectorBody(props: InspectorProps) {
         </div>
         {props.headerAction}
       </div>
+      {libraryActions}
       {multi ? (
         <DesignMultiSelectionArrange count={selected.length} onArrange={props.onArrange} />
       ) : frame && element && layerId && props.tab !== 'tokens' ? (
@@ -4531,6 +4563,7 @@ function InspectorBody(props: InspectorProps) {
             onSelect={props.onSelectToken}
             phone={props.phone}
             canEdit={props.onEdit !== null}
+            {...(props.onAddDarkMode ? { onAddDarkMode: props.onAddDarkMode } : {})}
             {...(props.onSetTokens ? { onSetTokens: props.onSetTokens, onPreviewToken: props.onPreviewToken } : {})}
           />
         ) : !frameId || !layerId || !layer ? (
@@ -4670,7 +4703,7 @@ function SizeField({ axis, value, grows, onPatch, requestPaint }: {
   );
 }
 
-type StyleSectionId = 'layout' | 'fill' | 'border' | 'effects' | 'type';
+type StyleSectionId = 'layout' | 'fill' | 'border' | 'effects' | 'type' | 'text';
 
 /** A section title with its + that shows every property the section can still take. */
 function StyleSectionHead({ title, name, open, onOpen, canAdd }: {
@@ -4820,10 +4853,6 @@ function StyleSections({
     field('align-items', say('plugins.design.ui.align', 'Align')),
     field('justify-content', say('plugins.design.ui.justify', 'Justify')),
   ]);
-  // Every layer offers its Fill, set or not, as one row opening the Fill editor (DesignFillRow).
-  const fill = rows('fill', [
-    field('opacity', say('plugins.design.ui.opacity', 'Opacity'), { numeric: true }),
-  ]);
   // An SVG layer's stroke belongs to its Stroke section; the Border section keeps the box border.
   const border = rows('border', [
     field(borderProperty, colorLead(say('plugins.design.ui.border', 'Border'), styles[borderProperty], tokens), { label: say('plugins.design.ui.border', 'Border') }),
@@ -4840,45 +4869,57 @@ function StyleSections({
       ),
     },
   ]);
-  const textTag = isDesignTypographyLayer(layer);
-  const textAlignment = supportsDesignTextAlignment(layer);
+  const textTag = isDesignTypographyLayer(frame, layer);
+  const textAlignment = supportsDesignTextAlignment(frame, layer);
   const inheritedFont = textTag && !styles['font-family'] ? resolveToken(displayedDesignTextStyle(frame, layerId, stylesOf, 'font-family'), tokens) : undefined;
   const typeRows: readonly Row[] = [
     // A text layer always names its font, inherited or set, as the first Typography row.
     { property: 'font-family', always: textTag, node: (value) => <DesignFontFamilyField key="font-family" value={value} {...(inheritedFont && !inheritedFont.startsWith('var(') ? { inherited: inheritedFont } : {})} {...(patch ? { onPick: (family: string) => patch({ 'font-family': family }) } : {})} /> },
-    field('color', colorLead(say('plugins.design.ui.text', 'Text'), styles.color, tokens), { label: say('plugins.design.ui.text', 'Text'), colorTokens: true }),
-    field('font-size', say('plugins.design.ui.size', 'Size'), { numeric: true, normalize: asPx }),
     field('font-weight', say('plugins.design.ui.weight', 'Weight'), { numeric: true }),
+    field('font-size', say('plugins.design.ui.size', 'Size'), { numeric: true, normalize: asPx }),
     field('line-height', say('plugins.design.ui.leading', 'Leading'), { numeric: true }),
     field('letter-spacing', say('plugins.design.ui.spacing', 'Spacing'), { numeric: true, normalize: asPx }),
     field('font-variation-settings', say('plugins.design.ui.variation', 'Variation')),
     field('font-feature-settings', say('plugins.design.ui.features', 'Features')),
   ];
   const type = rows('type', typeRows);
+  const textRow = field('color', colorLead(say('plugins.design.ui.text', 'Text'), styles.color, tokens), { label: say('plugins.design.ui.text', 'Text'), colorTokens: true });
+  const text = rows('text', [textRow]);
+  // A layer placed by hand carries its own X and Y; one in a flow has none to set.
+  const placed = styles.position === 'absolute' ? [
+    field('left', 'X', { numeric: true, normalize: asPx, label: 'X' }),
+    field('top', 'Y', { numeric: true, normalize: asPx, label: 'Y' }),
+  ] : [];
   const [layoutGrid, layoutRest] = [layout.shown.filter((row) => row.property === 'gap' || row.property === 'padding'), layout.shown.filter((row) => row.property !== 'gap' && row.property !== 'padding')];
-  const fillPairs = fill.shown.filter((row) => row.property === 'opacity');
   const typePairs = type.shown.filter((row) => ['font-size', 'font-weight', 'line-height', 'letter-spacing'].includes(row.property));
+  const arranges = flex || styles.display === 'grid';
   const isTextLead = textTag && (type.shown.length > 0 || type.canAdd);
   // Other styles lists only what no control above shows: on a text layer Typography shows its own properties.
   const other = designOtherStyles(frame, layerId, stylesOf, (values) => isTextLead
-    ? new Set([...designEffectStyleProperties(values), ...typeRows.map((row) => row.property), ...(textAlignment ? ['text-align'] : [])])
-    : designEffectStyleProperties(values));
+    ? new Set([...designEffectStyleProperties(values), ...typeRows.map((row) => row.property), ...placed.map((row) => row.property), ...(textAlignment ? ['text-align'] : [])])
+    : new Set([...designEffectStyleProperties(values), ...placed.map((row) => row.property)]));
   const typographySection = type.shown.length || type.canAdd ? (
+    <>
     <section className="dce-sec">
       <StyleSectionHead title={say('plugins.design.ui.typography', 'Typography')} name="typography" open={open.has('type')} onOpen={() => toggle('type')} canAdd={type.canAdd} />
-      {render(type.shown.filter((row) => row.property === 'font-family' || row.property === 'color'))}
-      {textAlignment ? <DesignTextAlignment frame={frame} layerIds={[layerId]} stylesOf={stylesOf} onEdit={styleEdit} /> : null}
+      {render(type.shown.filter((row) => row.property === 'font-family'))}
       {pairs(render(typePairs))}
       {render(type.shown.filter((row) => row.property === 'font-variation-settings' || row.property === 'font-feature-settings'))}
     </section>
+    <section className="dce-sec">
+      <StyleSectionHead title={say('plugins.design.ui.text', 'Text')} name="text" open={open.has('text')} onOpen={() => toggle('text')} canAdd={text.canAdd} />
+      {render(text.shown)}
+      {textAlignment ? <DesignTextAlignment frame={frame} layerIds={[layerId]} stylesOf={stylesOf} onEdit={styleEdit} /> : null}
+    </section>
+    </>
   ) : null;
   return (
     <div className={styleLocked ? 'dce-locked' : undefined}>
       {layer.namespace === 'html' && layer.tag === 'img' ? framing : null}
       {isTextLead ? typographySection : null}
       <section className="dce-sec">
-        <StyleSectionHead title={say('plugins.design.ui.layout', 'Layout')} name="layout" open={open.has('layout')} onOpen={() => toggle('layout')} canAdd={layout.canAdd} />
-        <div className="dce-row2">
+        <StyleSectionHead title={isTextLead && !arranges ? say('plugins.design.ui.position', 'Position') : say('plugins.design.ui.layout', 'Layout')} name="layout" open={open.has('layout')} onOpen={() => toggle('layout')} canAdd={layout.canAdd} />
+        {isTextLead && !arranges ? null : <div className="dce-row2">
           <div className="dce-dir" role="radiogroup" aria-label={say('plugins.design.ui.direction', 'Direction')}>
             <button
               type="button"
@@ -4907,9 +4948,10 @@ function StyleSections({
               <DesignIcon name="grid" />
             </button>
           </div>
-          {flex || styles.display === 'grid' ? <DesignAutoLayoutPad styles={styles} {...(patch ? { onPatch: patch } : {})} /> : null}
-        </div>
+          {arranges ? <DesignAutoLayoutPad styles={styles} {...(patch ? { onPatch: patch } : {})} /> : null}
+        </div>}
         {pairs(render(layoutGrid))}
+        {pairs(render(placed))}
         <div className="dce-grid2">
           <SizeField axis="width" value={styles.width} grows={designGrowsAlong('width', styles, parent)} onPatch={patch} requestPaint={requestPaint} />
           <SizeField axis="height" value={styles.height} grows={designGrowsAlong('height', styles, parent)} onPatch={patch} requestPaint={requestPaint} />
@@ -4919,10 +4961,10 @@ function StyleSections({
       {vector ? framing : (
         <>
           <section className="dce-sec">
-            <StyleSectionHead title={say('plugins.design.ui.fill', 'Fill')} name="fill" open={open.has('fill')} onOpen={() => toggle('fill')} canAdd={fill.canAdd} />
+            {/* Every layer offers its Fill, set or not, as one row opening the Fill editor (DesignFillRow). */}
+            <div className="dce-sh"><span>{say('plugins.design.ui.fill', 'Fill')}</span></div>
             <DesignFillRow styles={styles} tokens={tokens}
               {...(patch ? { onPatch: patch, onPreview: (preview: Readonly<Record<string, string>> | null) => previewLayer(frameId, layerId, preview) } : {})} />
-            {pairs(render(fillPairs))}
             {patch && !colorTokens.length ? <p className="dce-none">{say('plugins.design.ui.linkADesignSystemTo', 'Link a design system to fill from its colour tokens.')}</p> : null}
           </section>
           <section className="dce-sec">

@@ -180,6 +180,54 @@ function ColorAlpha({
   );
 }
 
+/**
+ * A fade as a ramp with its two ends to drag; the ramp and its captions follow the drag, and the end is written once.
+ * It is a second, pointer-only way to the two sliders below it, which carry the names and the keyboard.
+ */
+function FadeRamp({
+  fade,
+  onCommit,
+}: {
+  fade: DesignFade;
+  onCommit: ((fade: DesignFade) => void) | undefined;
+}) {
+  const [held, setHeld] = useState<DesignFade | null>(null);
+  const { from, to } = held ?? fade;
+  const end = (value: number, at: (value: number) => DesignFade) => (
+    <input
+      type="range"
+      min={0}
+      max={100}
+      tabIndex={-1}
+      value={value}
+      disabled={!onCommit}
+      onChange={(event) => setHeld(at(Number(event.currentTarget.value)))}
+      onPointerUp={() => {
+        if (held) onCommit?.(held);
+        setHeld(null);
+      }}
+      onPointerCancel={() => setHeld(null)}
+    />
+  );
+  return (
+    <div className="dce-fade" aria-hidden="true">
+      <div
+        className="ramp"
+        style={{
+          background: `linear-gradient(90deg,color-mix(in srgb,var(--dce-text) 4%,transparent) ${from}%,color-mix(in srgb,var(--dce-text) 52%,transparent) ${to}%)`,
+        }}
+      >
+        {end(from, (next) => ({ ...fade, from: Math.min(next, to) }))}
+        {end(to, (next) => ({ ...fade, to: Math.max(next, from) }))}
+      </div>
+      <div className="ends">
+        <span>{say('plugins.design.ui.fadeClearAt', '{value}% · clear', { value: from })}</span>
+        <span>{say('plugins.design.ui.fadeFullAt', '{value}% · full', { value: to })}</span>
+      </div>
+    </div>
+  );
+}
+
 /** An inspector editor's title row: the title, an optional action, and Close. */
 function DialogHead({
   title,
@@ -524,6 +572,9 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
   }
 
   const rotation = designRotationOf(styles) ?? 0;
+  // CSS writes a layer's opacity as a number or a percentage; the field reads both as a percentage.
+  const written = Number.parseFloat(styles.opacity ?? '');
+  const opacity = Number.isFinite(written) ? Math.round(styles.opacity!.trim().endsWith('%') ? written : written * 100) : 100;
   const rotationLabel = say('plugins.design.ui.rotation', 'Rotation');
   const flip = (axis: 'x' | 'y') => {
     const next = designFlipPatch(styles, axis);
@@ -823,6 +874,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                         <DesignIcon name="rotate" />,
                       )}
                     </div>
+                    <FadeRamp fade={progressive.fade} onCommit={batch ? (fade) => set({ fade }) : undefined} />
                     <Slider
                       name={say('plugins.design.ui.clearUntil', 'Clear until')}
                       unit="%"
@@ -1320,6 +1372,17 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
               })
             }
           </DesignMenu>
+          <span className="dce-fx-alpha">
+            {numberField(
+              say('plugins.design.ui.opacity', 'Opacity'),
+              opacity,
+              patch
+                ? (next) => patch({ opacity: String(Math.min(100, Math.max(0, next)) / 100) })
+                : undefined,
+              '%',
+              { min: 0, max: 100 },
+            )}
+          </span>
         </div>
       </section>
     </>
@@ -1332,8 +1395,8 @@ export const DESIGN_EFFECTS_CSS = `
 .dce-fx-row{display:flex;align-items:center;gap:8px;min-height:30px;padding:0 6px;border-radius:8px}
 .dce-fx-row:hover{background:var(--dce-row-sel)}
 .dce-fx-row .g{width:16px;display:grid;place-items:center;color:var(--dce-text2);flex:none}
-.dce-fx-row .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--dce-text)}
-.dce-fx-row em{font-style:normal;font-size:var(--dce-meta-size);color:var(--dce-text3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dce-fx-row .t{flex:1 0 auto;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--dce-text)}
+.dce-fx-row em{min-width:0;overflow:hidden;text-overflow:ellipsis;font-style:normal;font-size:var(--dce-meta-size);color:var(--dce-text3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .dce-fx-row .dce-ib{width:24px;height:24px}
 .dce-fx-body{display:flex;flex-direction:column;gap:8px;padding:4px 6px 8px 24px}
 .dce-fx-body .dce-seg button{min-width:0;padding:0 8px}
@@ -1370,7 +1433,8 @@ export const DESIGN_EFFECTS_CSS = `
 .dce-fx-presets i{display:block;width:30px;height:22px;border-radius:6px;background:var(--dce-base)}
 .dce-fx-link{font-size:var(--dce-meta-size);color:var(--dce-text);text-decoration:underline;text-underline-offset:2px}
 .dce-fx-add{min-width:264px;padding:6px}
-.dce-fx-add .h{padding:8px 10px 4px;font-size:var(--dce-meta-size);color:var(--dce-text3)}
+.dce-fx-add .h{padding:8px 10px 4px;font-size:var(--dce-meta-size);font-weight:var(--dce-semi);color:var(--dce-text2)}
+.dce-fx-add [role=group]+[role=group]{margin-top:6px;border-top:1px solid var(--dce-divider);padding-top:2px}
 /* Phone: Add effect takes the sheet's place until a press or Back returns to the layer. */
 .dce-ins:has(.dce-fx-page)>:not(.dce-ibody),.dce-ibody:has(.dce-fx-page)>:not(:has(.dce-fx-page)),.dce-ibody :has(>.dce-fx-page)>:not(.dce-fx-page){display:none}
 .dce-fx-pagehead{position:sticky;top:0;z-index:1;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;min-height:44px;background:var(--dce-float)}
@@ -1410,6 +1474,12 @@ ${DESIGN_SWITCH_CSS}
 .dce-lvt input.white::-moz-range-thumb{clip-path:none;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 10'%3E%3Cpath d='M6 .9 11.2 9.5H.8Z' fill='%23fff' stroke='%238a8780'/%3E%3C/svg%3E") center/12px 10px no-repeat}
 .dce-lvt input:focus-visible{outline:none}
 .dce-lvt input:focus-visible::-webkit-slider-thumb{outline:var(--dce-focus-w) solid var(--dce-sel)}
+.dce-fade{display:flex;flex-direction:column;gap:4px}
+.dce-fade .ramp{position:relative;height:18px;border-radius:5px;box-shadow:inset 0 0 0 1px var(--dce-divider)}
+.dce-fade input{position:absolute;inset:0;width:100%;height:100%;margin:0;background:none;-webkit-appearance:none;appearance:none;pointer-events:none}
+.dce-fade input::-webkit-slider-thumb{-webkit-appearance:none;pointer-events:auto;width:12px;height:12px;border-radius:50%;background:var(--dce-float);border:1.5px solid var(--dce-text);cursor:ew-resize}
+.dce-fade input::-moz-range-thumb{pointer-events:auto;box-sizing:border-box;width:12px;height:12px;border-radius:50%;background:var(--dce-float);border:1.5px solid var(--dce-text);cursor:ew-resize}
+.dce-fade .ends{display:flex;justify-content:space-between;font-size:var(--dce-meta-size);color:var(--dce-text2);font-variant-numeric:tabular-nums}
 .dce-ramp{height:10px;border-radius:5px;box-shadow:inset 0 0 0 1px var(--dce-divider)}
 .dce-wells{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .dce-well{display:flex;align-items:center;gap:8px;min-width:0}

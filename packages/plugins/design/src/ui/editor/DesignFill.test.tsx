@@ -1278,15 +1278,14 @@ describe('Design Fill', () => {
     await kit.press('Design');
     const layer = (name: string) => [...kit.host.querySelectorAll<HTMLElement>('[role="treeitem"]')]
       .find(row => row.querySelector('.t')?.textContent === name);
-    const rename = async (layerName: string, label: string, key: string, nextLabel?: string) => {
+    const rename = async (layerName: string, key: string, nextLabel?: string) => {
       if (!layer(layerName)) await act(async () => layer('Card')!.querySelector<HTMLElement>('.car')!.click());
       await act(async () => layer(layerName)!.click());
-      await kit.press(`${label} Text`);
       await kit.type(field('Parameter key'), key);
       if (nextLabel) await kit.type(field('Label in Fill'), nextLabel);
       await kit.press('Save parameter');
     };
-    await rename('Headline', 'Headline', 'launchTitle', 'Launch title');
+    await rename('Headline', 'launchTitle', 'Launch title');
     expect(source.parameters).toContainEqual(expect.objectContaining({ key: 'launchTitle' }));
     await kit.press('Fill');
     expect(field('Launch title').value).toBe('Draft headline');
@@ -1314,9 +1313,9 @@ describe('Design Fill', () => {
     }));
 
     await kit.press('Design');
-    await rename('Headline', 'Headline', 'temporary');
-    await rename('Subhead', 'Subhead', 'headline');
-    await rename('Headline', 'Headline', 'subhead');
+    await rename('Headline', 'temporary');
+    await rename('Subhead', 'headline');
+    await rename('Headline', 'subhead');
     await kit.press('Fill');
     expect(field('Headline').value).toBe('Edited headline');
     expect(field('Subhead').value).toBe('Keep the subhead');
@@ -1363,7 +1362,6 @@ describe('Design Fill', () => {
       .find(row => row.querySelector('.t')?.textContent === name);
     if (!layer('Hero image')) await act(async () => layer('Card')!.querySelector<HTMLElement>('.car')!.click());
     await act(async () => layer('Hero image')!.click());
-    await kit.press('Hero image Image');
     await kit.type(field('Parameter key'), 'launchPhoto');
     await kit.press('Save parameter');
     expect(source.parameters).toContainEqual(expect.objectContaining({ key: 'launchPhoto' }));

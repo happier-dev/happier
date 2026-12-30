@@ -251,13 +251,13 @@ export const DesignDiscussionDemand = createContext<Readonly<{
     }>;
 }> | null>(null);
 
-function DesignCommentRow(props: { thread: DesignCommentThread; index: number | null; onOpen: (threadId: string) => void }) {
+function DesignCommentRow(props: { thread: DesignCommentThread; index: number | null; open: boolean; onOpen: (threadId: string) => void }) {
     const { thread } = props;
     const first = thread.messages[0];
     if (!first) return null;
     const replies = Math.max(thread.messageCount ?? 0, thread.messages.length) - 1;
     return (
-        <button type="button" role="listitem" className={`dce-cm${first.hidden ? ' hid' : ''}`} onClick={() => props.onOpen(thread.id)}>
+        <button type="button" role="listitem" className={`dce-cm${first.hidden ? ' hid' : ''}${props.open ? ' on' : ''}`} aria-current={props.open || undefined} onClick={() => props.onOpen(thread.id)}>
             {props.index === null ? <span className="n dot" /> : <span className="n">{props.index}</span>}
             <span className="x">
                 <span className="h"><span className="dce-av sm" style={{ background: first.author.color }}><DesignFace avatarUrl={first.author.avatarUrl} initials={first.author.initials} /></span><b>{first.author.name}</b>
@@ -271,6 +271,8 @@ function DesignCommentRow(props: { thread: DesignCommentThread; index: number | 
 
 export function DesignCommentsList(props: {
     threads: readonly DesignCommentThread[];
+    /** The thread shown over the canvas. */
+    openId?: string | null;
     onOpen: (threadId: string) => void;
     /** On a phone there is no key to press and nothing to click. */
     touch?: boolean;
@@ -286,7 +288,7 @@ export function DesignCommentsList(props: {
     const earlier = shown.filter(thread => thread.earlier);
     const row = (thread: DesignCommentThread, index: number | null) => (
         <Fragment key={thread.id}>
-            <DesignCommentRow thread={thread} index={index} onOpen={props.onOpen} />
+            <DesignCommentRow thread={thread} index={index} open={thread.id === props.openId} onOpen={props.onOpen} />
             {thread.resolved && thread.canRestore && demand?.reopenThread ? <button type="button" className="dce-btn ghost sm" aria-label={say('plugins.design.ui.reopenDiscussion', 'Reopen discussion')}
                 onClick={() => void demand.reopenThread?.(thread.id)}>{say('plugins.design.ui.reopen', 'Reopen')}</button> : null}
         </Fragment>
@@ -1617,17 +1619,19 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-av.sm.agent{color:var(--dce-text);box-shadow:inset 0 0 0 1px var(--dce-border)}
 .dce-av.lg{width:28px;height:28px;border-radius:14px;flex:none;display:grid;place-items:center}
 .dce-cms{display:flex;flex-direction:column;overflow-y:auto;min-height:0}
-.dce-cms>.dce-seg{flex:none;margin-bottom:8px}
+.dce-cms>.dce-seg{flex:none;align-self:flex-start;margin:4px 4px 8px}
+.dce-sheet .dce-cms>.dce-seg{align-self:stretch}
 .dce-cm{display:flex;gap:10px;padding:10px 8px;border-radius:8px;text-align:left;width:100%}
-.dce-cm + .dce-cm{border-top:1px solid var(--dce-divider);border-radius:0}
-.dce-cm:hover{background:var(--dce-row-sel)}
+.dce-cm + .dce-cm{margin-top:2px}
+.dce-cm:is(:hover,.on){background:var(--dce-row-sel)}
 .dce-cm .n{width:20px;height:20px;border-radius:10px;flex:none;display:grid;place-items:center;background:var(--dce-text);color:var(--dce-base);font-size:var(--dce-micro-size);font-weight:var(--dce-semi);margin-top:1px}
 .dce-cm .x{flex:1;min-width:0;display:flex;flex-direction:column}
 .dce-cm .h{display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px}
-.dce-cm .h b{font-size:var(--dce-body-size);font-weight:var(--dce-semi)}
-.dce-cm .h .tm{margin-left:auto;white-space:nowrap;color:var(--dce-text3);font-size:var(--dce-meta-size)}
-.dce-cm .p{margin-top:4px;font-size:var(--dce-body-size);line-height:var(--dce-body-line)}
-.dce-cm .f{margin-top:4px;font-size:var(--dce-meta-size);color:var(--dce-text3)}
+.dce-cm .h .dce-av{width:18px;height:18px;border-radius:9px;font-size:7px}
+.dce-cm .h b{font-size:var(--dce-meta-size);font-weight:var(--dce-semi)}
+.dce-cm .h .tm{white-space:nowrap;color:var(--dce-text3);font-size:var(--dce-meta-size)}
+.dce-cm .p{margin-top:4px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:var(--dce-body-size);line-height:var(--dce-body-line)}
+.dce-cm .f{margin-top:2px;font-size:var(--dce-meta-size);color:var(--dce-text3)}
 .dce-cm .f i{font-style:normal;margin:0 4px}
 .dce-cm .h .rel,.dce-thread .who .rel,.dce-react .who-reacted .rel{font-size:var(--dce-micro-size);color:var(--dce-text2);padding:0 6px;border-radius:4px;background:var(--dce-field);white-space:nowrap}
 .dce-cm .n.dot{background:radial-gradient(circle,var(--dce-text3) 2.5px,transparent 3px)}
@@ -1640,9 +1644,11 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-thread .em{font-size:var(--dce-meta-size);color:var(--dce-text3)}
 .dce-pin{position:absolute;padding:3px;border-radius:14px 14px 14px 3px;background:var(--dce-base);box-shadow:0 0 0 1px color-mix(in srgb,var(--dce-text) 12%,transparent),0 3px 10px rgba(0,0,0,.16);display:grid;pointer-events:auto;cursor:pointer;transform:translate(-30%,-80%)}
 .dce-pin span{width:20px;height:20px;border-radius:10px;display:grid;place-items:center;font-size:8px;font-weight:var(--dce-semi);color:var(--dce-on-accent)}
+.dce-pin:has(em){grid-auto-flow:column;align-items:center;gap:4px;padding-inline-end:7px}
+.dce-pin em{font-style:normal;font-size:var(--dce-micro-size);font-weight:var(--dce-semi);color:var(--dce-text2);font-variant-numeric:tabular-nums}
 .dce-pin.on{box-shadow:0 0 0 2px var(--dce-sel),0 3px 10px rgba(0,0,0,.16)}
 .dce-pin span.agent{background:var(--dce-base);color:var(--dce-text);box-shadow:inset 0 0 0 1px var(--dce-border)}
-.dce-thread{width:340px;max-width:calc(100% - 16px);border-radius:16px;display:flex;flex-direction:column;overflow:hidden}
+.dce-thread{width:300px;max-width:calc(100% - 16px);border-radius:16px;display:flex;flex-direction:column;overflow:hidden}
 .dce-thread.sheet{width:100%;max-width:none;min-height:0;border-radius:0;overflow-y:auto}
 .dce-thread>:not(.msgs),.dce-thread.sheet>*{flex:none}
 .dce-thread.sheet .msgs{max-height:none;overflow:visible}
@@ -1650,13 +1656,14 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-thread .th .sp{flex:1}
 .dce-thread .where{display:inline-flex;align-items:center;gap:6px;min-width:0;height:24px;font-size:var(--dce-meta-size);font-weight:var(--dce-medium);color:var(--dce-text2)}
 .dce-thread .where svg{color:var(--dce-text3)}
-.dce-thread .msgs{display:flex;flex-direction:column;gap:14px;padding:8px 16px 12px;min-height:0;max-height:320px;overflow-y:auto}
-.dce-thread .msg{display:flex;gap:10px}
+.dce-thread .msgs{display:flex;flex-direction:column;gap:12px;padding:8px 14px;min-height:0;max-height:380px;overflow-y:auto}
+.dce-thread .msg{display:flex;gap:8px}
 .dce-thread .who{display:flex;align-items:center;gap:6px}
-.dce-thread .who b{font-size:var(--dce-label-size);font-weight:var(--dce-semi)}
-.dce-thread .who .tm{margin-left:auto;font-size:var(--dce-meta-size);color:var(--dce-text3);font-variant-numeric:tabular-nums}
+.dce-thread .who b{font-size:var(--dce-body-size);font-weight:var(--dce-semi)}
+.dce-thread .who .tm{font-size:var(--dce-meta-size);color:var(--dce-text3);font-variant-numeric:tabular-nums}
 .dce-thread .body{flex:1;min-width:0}
-.dce-thread p{margin:2px 0 0;font-size:var(--dce-label-size);line-height:var(--dce-label-line)}
+.dce-thread p{margin:2px 0 0;font-size:var(--dce-body-size);line-height:var(--dce-body-line)}
+.dce-thread.sheet p,.dce-thread.sheet .who b{font-size:var(--dce-label-size);line-height:var(--dce-label-line)}
 .dce-thread .reactions{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;font-size:var(--dce-meta-size)}
 .dce-thread .reactions>span,.dce-thread .reactions button{padding:1px 6px;border:0;border-radius:12px;background:var(--dce-field);font:inherit;color:inherit}
 .dce-thread .reactions .mine{box-shadow:inset 0 0 0 1px var(--dce-accent)}

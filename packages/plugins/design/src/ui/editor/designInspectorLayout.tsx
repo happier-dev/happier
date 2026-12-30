@@ -12,6 +12,7 @@ import {
   type DesignLayerEditV1,
   type DesignLayerV1,
 } from '../../artifacts/designWorkV1.js';
+import { designElementText } from '../../artifacts/designLayerNames.js';
 import { DesignAlignBar, type DesignArrange } from './designArrangeControls.js';
 import {
   DesignBrandLockPill,
@@ -84,14 +85,17 @@ export function DesignMultiSelectionArrange({
 const asPx = (value: string) =>
   /^-?\d+(?:\.\d+)?$/u.test(value.trim()) ? `${value.trim()}px` : value.trim();
 
-export function isDesignTypographyLayer(layer: DesignLayerV1 | undefined): boolean {
+const TEXT_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'span', 'a', 'b', 'strong', 'em', 'small', 'label', 'li', 'blockquote']);
+const INLINE_TEXT_TAGS = new Set(['span', 'a', 'b', 'strong', 'em', 'small', 'label']);
+
+/** A layer the Inspector heads with Typography: a text tag, or any other box that holds only text (an imported `div`). */
+export function isDesignTypographyLayer(frame: DesignFrameV1, layer: DesignLayerV1 | undefined): boolean {
   return layer?.kind === 'element' && layer.namespace === 'html'
-    && ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'span', 'a', 'b', 'strong', 'em', 'small', 'label', 'li', 'blockquote'].includes(layer.tag.toLowerCase());
+    && (TEXT_TAGS.has(layer.tag.toLowerCase()) || designElementText(frame, layer) !== null);
 }
 
-export function supportsDesignTextAlignment(layer: DesignLayerV1 | undefined): boolean {
-  return isDesignTypographyLayer(layer) && layer?.kind === 'element'
-    && !['span', 'a', 'b', 'strong', 'em', 'small', 'label'].includes(layer.tag.toLowerCase());
+export function supportsDesignTextAlignment(frame: DesignFrameV1, layer: DesignLayerV1 | undefined): boolean {
+  return isDesignTypographyLayer(frame, layer) && layer?.kind === 'element' && !INLINE_TEXT_TAGS.has(layer.tag.toLowerCase());
 }
 
 const TEXT_ALIGNMENT = [
@@ -200,7 +204,7 @@ export function DesignMultiSelectionStyle({
           />
         </div>
       </section>
-      {layers.length > 0 && layers.every(({ layer }) => supportsDesignTextAlignment(layer)) ? (
+      {layers.length > 0 && layers.every(({ layer }) => supportsDesignTextAlignment(frame, layer)) ? (
         <section className="dce-sec">
           <div className="dce-sh"><span>{say('plugins.design.ui.typography', 'Typography')}</span></div>
           <DesignTextAlignment frame={frame} layerIds={layers.map(({ id }) => id)} stylesOf={stylesOf} onEdit={onEdit} />

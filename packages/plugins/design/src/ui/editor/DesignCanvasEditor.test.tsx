@@ -299,13 +299,14 @@ describe('DesignCanvasEditor', () => {
     }
   });
 
-  it('opens the hidden Figma picker from the toolbar without replacing Export / Code', async () => {
+  it('opens the hidden Figma picker from the More menu without replacing Export / Code', async () => {
     const onImportFigma = vi.fn();
     const editor = await mount({ work: createPricingWork(), chrome: 'studio', onImportFigma });
     try {
       const input = editor.container.querySelector<HTMLInputElement>('input[type=file]')!;
       expect(input.hidden).toBe(true);
       const open = vi.spyOn(input, 'click');
+      await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-band-more')!.click());
       await act(async () => editor.button('Import Figma')!.click());
       expect(open).toHaveBeenCalledOnce();
       expect(editor.button('Export / Code')?.disabled).toBe(false);
@@ -486,6 +487,22 @@ describe('DesignCanvasEditor', () => {
     const offsets = [...editor.container.querySelectorAll<HTMLElement>('.dce-pin')].map(pin => pin.style.marginTop);
     expect(offsets).toHaveLength(3);
     expect(new Set(offsets).size).toBe(3);
+    await editor.unmount();
+  });
+
+  it('says on the pin how long a thread is, and marks the open thread in the list', async () => {
+    const work = createPricingHeroResult();
+    const message = { id: 'first', author: { name: 'Mika Tanaka', initials: 'MT', color: '#E0567A', agent: false }, at: '10:42', text: 'Two lines?' };
+    const thread = (id: string, messageCount: number) => ({ id, frameId: 'f1', nodeId: layerIdByName(work, 'f1', 'Header'), where: 'Header',
+      resolved: false, messages: [message], messageCount, parent: null });
+    const editor = await mount({ work, chrome: 'studio', comments: [thread('long', 4), thread('single', 1)] });
+    const pins = [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-pin')];
+    expect(pins.map(pin => pin.querySelector('em')?.textContent ?? null)).toEqual(['4', null]);
+    await act(async () => [...editor.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+      .find(tab => tab.textContent?.startsWith('Comments'))!.click());
+    const rows = () => [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-cm')];
+    await act(async () => rows()[1]!.click());
+    expect(rows().map(row => row.getAttribute('aria-current'))).toEqual([null, 'true']);
     await editor.unmount();
   });
 
@@ -693,6 +710,30 @@ describe('DesignCanvasEditor', () => {
     await editor.unmount();
   });
 
+  it('the Work title menu says what each row does, opens Projects in its place and leads to Version history', async () => {
+    const onPlace = vi.fn();
+    const web = { projectKey: 'web', label: 'Website', listed: true } as never;
+    const editor = await mount({
+      work: createPricingWork(), chrome: 'studio', initialSelection: null, onImportFigma: vi.fn(),
+      history: { list: async () => ({ current: { headerVersion: 1, bodyVersion: 1 }, versions: [] }), read: vi.fn(), restore: vi.fn() },
+      place: { projectKey: 'web', listProjects: async () => ({ projects: [web], complete: true }), onRename: vi.fn(), onPlace, onDuplicate: vi.fn() },
+    });
+    const open = () => act(async () => editor.button('Pricing hero: rename or link to a Project')!.click());
+    const rows = () => [...editor.container.querySelectorAll('.dce-workmenu [role="menuitem"]')].map(row => row.getAttribute('aria-label'));
+    await open();
+    expect(rows()).toEqual(['Rename', 'Project · Website', 'Copy to', 'Version history']);
+    await act(async () => editor.button('Project · Website')!.click());
+    expect(rows()).toEqual([]);
+    await act(async () => editor.button('Back')!.click());
+    await act(async () => editor.button('Project · Website')!.click());
+    await act(async () => [...editor.container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')][0]!.click());
+    expect(onPlace).toHaveBeenCalledExactlyOnceWith(null);
+    await open();
+    await act(async () => editor.button('Version history')!.click());
+    expect(editor.container.querySelector('[role="dialog"][aria-label="History"]')).not.toBeNull();
+    await editor.unmount();
+  });
+
   it('Phone: the Work title in the top bar opens Name and Project, as the Studio band title does', async () => {
     const onRename = vi.fn();
     const editor = await mount({
@@ -702,11 +743,12 @@ describe('DesignCanvasEditor', () => {
     const title = editor.container.querySelector<HTMLButtonElement>('.dce-ttop button[aria-label="Pricing hero: rename or link to a Project"]');
     expect(title).not.toBeNull();
     await act(async () => title!.click());
-    // The bottom sheet the editor's other phone panels use, and no keyboard over it until the name is pressed.
+    // The bottom sheet the editor's other phone panels use, and no keyboard over it until Rename is pressed.
     const sheet = editor.container.querySelector<HTMLElement>('.dce-sheet[role="dialog"][aria-label="Name and Project"]');
-    const input = sheet?.querySelector<HTMLInputElement>('input[name="title"]');
-    expect(input).not.toBeNull();
-    expect(document.activeElement).not.toBe(input);
+    expect(sheet?.querySelector('input')).toBeNull();
+    await act(async () => sheet!.querySelector<HTMLButtonElement>('button[aria-label="Rename"]')!.click());
+    const input = sheet!.querySelector<HTMLInputElement>('input[name="title"]');
+    expect(document.activeElement).toBe(input);
     input!.value = 'Pricing hero v2';
     await act(async () => input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
     expect(onRename).toHaveBeenCalledWith('Pricing hero v2');
@@ -1207,13 +1249,10 @@ describe('DesignCanvasEditor', () => {
       expect(body().querySelector('input[type="range"][aria-label="Angle"]')).not.toBeNull();
       expect(editor.button('Add effect')).toBeDefined();
       for (const replaced of ['Rotate', 'Filter', 'Backdrop', 'Shadow']) expect(field(replaced)).toBeUndefined();
-      // The section's + reveals every property it can still take, so the full Inspector stays one press away.
-      // Blend is an effect (Effects owns it); Fill's + reveals its Opacity.
+      // Blend is an effect (Effects owns it), with the layer's opacity beside it.
       expect(field('Blend')).toBeUndefined();
-      expect(field('Opacity')).toBeUndefined();
-      await act(async () => editor.button('Add fill property')!.click());
-      expect(field('Opacity')).toBeDefined();
-      expect(field('Blend')).toBeUndefined();
+      expect(editor.button('Add fill property')).toBeUndefined();
+      expect(body().querySelector<HTMLInputElement>('input[aria-label="Opacity"]')?.value).toBe('100');
     } finally {
       await editor.unmount();
     }
@@ -3101,17 +3140,63 @@ describe('Studio visible controls', () => {
       expect(typography.querySelector('input[aria-label="Size"]')).not.toBeNull();
       const otherStyles = [...text.container.querySelectorAll<HTMLElement>('.dce-sec')].find(section => section.textContent?.startsWith('Other styles'));
       expect(otherStyles?.textContent ?? '').not.toMatch(/font-size|font-weight/);
-      expect(typography.querySelector('input[aria-label="Text"]')).not.toBeNull();
-      await act(async () => typography.querySelector<HTMLButtonElement>('button[aria-label="Text token"]')!.click());
+      const words = [...text.container.querySelectorAll<HTMLElement>('.dce-sec')].find(section => section.querySelector('.dce-sh')?.textContent === 'Text')!;
+      expect(words.querySelector('input[aria-label="Text"]')).not.toBeNull();
+      await act(async () => words.querySelector<HTMLButtonElement>('button[aria-label="Text token"]')!.click());
       const rows = [...menu(text.container, 'Text tokens')!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
       expect(rows.find(row => row.textContent?.includes('--foreground'))?.getAttribute('aria-checked')).toBe('true');
       await act(async () => rows.find(row => row.textContent?.includes('--primary'))!.click());
       expect(text.onEdit).toHaveBeenLastCalledWith(frameId, [{ op: 'set_styles', nodeId: name, styles: { color: 'var(--sc-primary)' } }]);
-      const well = typography.querySelector<HTMLInputElement>('input[type="color"][aria-label="Text colour"]')!;
+      const well = words.querySelector<HTMLInputElement>('input[type="color"][aria-label="Text colour"]')!;
       well.value = '#112233';
       await act(async () => well.dispatchEvent(new Event('change', { bubbles: true })));
       expect(text.onEdit).toHaveBeenLastCalledWith(frameId, [{ op: 'set_styles', nodeId: name, styles: { color: '#112233' } }]);
     } finally { await text.unmount(); }
+  });
+
+  it('heads a box that holds only text with Typography, then Text and its own position', async () => {
+    const work = createPricingWork();
+    const name = layerIdByName(work, frameId, 'Name');
+    const { nodes } = work.frames[frameId]!.layerTree;
+    const layer = nodes[name]!;
+    if (layer.kind !== 'element') throw new Error('Name is an element');
+    // An imported design writes its text as absolutely placed `div`s.
+    nodes[name] = { ...layer, tag: 'div', styles: { ...layer.styles, position: 'absolute', left: '36px', top: '88px' } };
+    const editor = await mount({ work, chrome: 'studio', canEdit: true, initialSelection: { frameId, layerId: name } });
+    try {
+      const heads = [...editor.container.querySelectorAll('.dce-rail.r .dce-sec > .dce-sh > span:first-child')].map(head => head.textContent);
+      expect(heads.slice(0, 3)).toEqual(['Typography', 'Text', 'Position']);
+      expect(editor.container.querySelector<HTMLInputElement>('input[aria-label="X"]')?.value).toBe('36');
+      expect(editor.container.querySelector<HTMLInputElement>('input[aria-label="Y"]')?.value).toBe('88');
+    } finally { await editor.unmount(); }
+  });
+
+  it('Tokens: names the design, adds a colour token to the shown theme and offers the Dark side it lacks', async () => {
+    const work = createPricingWork();
+    work.themeModes = work.themeModes.filter(mode => mode.kind === 'light');
+    const onSetTokens = vi.fn();
+    const onAddDarkMode = vi.fn();
+    const editor = await mount({ work, chrome: 'studio', initialSelection: null, onSetTokens,
+      place: { listProjects: async () => ({ projects: [], complete: true }), onRename: vi.fn(), onPlace: vi.fn(), onAddDarkMode } });
+    try {
+      const head = editor.container.querySelector('.dce-rail.r .dce-ih .x')!;
+      expect(head.querySelector('b')?.textContent).toBe('Pricing hero');
+      expect(head.querySelector('span')?.textContent).toBe('Nothing selected · theme tokens');
+      await act(async () => editor.button('Add Dark mode')!.click());
+      expect(onAddDarkMode).toHaveBeenCalledOnce();
+      await act(async () => editor.button('Add a colour token')!.click());
+      const field = editor.container.querySelector<HTMLInputElement>('input[aria-label="Token name"]')!;
+      const type = (value: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      // A name the theme already has would silently repaint it.
+      await type('primary');
+      expect(editor.button('Add token')?.disabled).toBe(true);
+      await type('brand glow');
+      await act(async () => editor.button('Add token')!.click());
+      expect(onSetTokens).toHaveBeenCalledExactlyOnceWith('light', { ...work.themeModes[0]!.tokens, '--sc-brand-glow': '#808080' });
+    } finally { await editor.unmount(); }
   });
 
   it('orders the Details foot like the card and lets a viewer draw only where the drawing reaches an agent', async () => {

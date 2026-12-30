@@ -18,6 +18,7 @@ import {
   ContentInset,
   Divider,
   EmptyState,
+  Field,
   FlowSheet,
   HAPPIER_COLLECTION_LIST_METRICS,
   HappierBreadcrumb,
@@ -144,6 +145,9 @@ const keyOf = (row: DesignCatalogRow) => `${row.kind}:${row.id}`;
 const groupOfDesign = (row: DesignCatalogRow) => artifactOwnerGroupId(row.ownership);
 /** The library lab's cover band: width ÷ height of a card's picture. */
 const COVER_ASPECT = 1.25;
+/** A list row's picture (lab home-home-list). */
+const LIST_PICTURE = { widthPx: 40, heightPx: 40 } as const;
+const LIST_PICTURE_STYLE = { width: LIST_PICTURE.widthPx, height: LIST_PICTURE.heightPx, borderRadius: 6, overflow: 'hidden' } as const;
 /** The toolbar's sort, as the radio group that ends its folded ⋯. */
 const SORT_GROUP_ID = 'sort';
 
@@ -709,7 +713,7 @@ function RedesignFlowSheet({
       footer={
         <ModalCardFooterActions
           cancel={{ onPress: () => onOpenChange(false), disabled: sending }}
-          note={outcome}
+          note={outcome ?? say('plugins.design.ui.redesignSentToSession', 'Sent to your configured Session, which rebuilds the page as frames.')}
           noteTestID="design.home.redesign.outcome"
         >
           {/* Once a Session holds the request, the sheet's one next step is that Session (lab Redesign "Open session"). */}
@@ -742,13 +746,15 @@ function RedesignFlowSheet({
       }
     >
       <Stack gap="medium">
+        <Field label={say('plugins.design.ui.redesignFrom', 'From')}>
         <Select
-          label={say('plugins.design.ui.redesignSource', 'Redesign source')}
+          label={say('plugins.design.ui.redesignFrom', 'From')}
           presentation="segmented"
+          fill
           options={[
             { value: 'url', label: 'URL' },
-            { value: 'image', label: say('plugins.design.ui.chooseImage', 'Choose image') },
-            { value: 'window', label: say('plugins.design.ui.captureAppWindow', 'Capture app window') },
+            { value: 'image', label: say('plugins.design.ui.image', 'Image') },
+            { value: 'window', label: say('plugins.design.ui.app', 'App') },
           ]}
           value={kind}
           onChange={value => {
@@ -759,6 +765,7 @@ function RedesignFlowSheet({
           }}
           disabled={sending}
         />
+        </Field>
         {kind === 'url' ? <TextField
           label={say('plugins.design.ui.pageUrl', 'Page URL')}
           placeholder="example.com/pricing"
@@ -1057,14 +1064,17 @@ export function DesignHomePage({
       ].filter(Boolean).join(' · ');
     };
     return {
-      // A grid card's face is its cover; the list keeps the kind's mark.
+      // A grid card's face is its cover; a list row leads with the same picture, small.
       glyph: (row) =>
         view === 'grid' ? null : (
-          <Stack>
-            <Icon name={row.kind === 'work' ? 'edit' : 'book'} />
+          <Stack align="center" justify="center" style={LIST_PICTURE_STYLE}>
+            {row.cover?.kind === 'work'
+              ? <DesignWorkCoverView cover={row.cover.cover} aspect={1} size="mini" testID={`design.home.picture.${row.id}`} />
+              : <Icon name={row.kind === 'work' ? 'edit' : 'book'} />}
             {row.cover ? null : <DesignCoverInView row={row} covers={covers} />}
           </Stack>
         ),
+      ...(view === 'list' ? { glyphPicture: LIST_PICTURE } : {}),
       title: (row) => row.title,
       description: (row) => description(row, false),
       preview: (row) => usesNativeCovers && row.kind === 'work'

@@ -17773,6 +17773,7 @@ it.each([
                 };
                 const openPicker = async () => {
                     await domAct(async () => element.querySelector<HTMLButtonElement>('[aria-label="Existing Work: rename or link to a Project"]')!.click());
+                    await domAct(async () => element.querySelector<HTMLButtonElement>('.dce-workrows [aria-label^="Project"]')!.click());
                     return [...element.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
                 };
                 const beforeWork = artifacts.read(created.artifactId)!;

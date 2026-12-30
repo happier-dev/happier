@@ -28,7 +28,7 @@ import {
 import { isColor } from './designEditorParts.js';
 import { Field } from './designField.js';
 import { DesignIcon } from './designIcons.js';
-import { DesignMenu } from './DesignMenu.js';
+import { DesignMenu, DesignMenuHead } from './DesignMenu.js';
 import { designColorLabel, designTokenLabel } from './designWorkProjection.js';
 import { useDesignPointerDrag } from './useDesignPointerDrag.js';
 import { say } from '../designText.js';
@@ -180,6 +180,7 @@ export function DesignFillRow({
       role="dialog"
       triggerLabel={say('plugins.design.ui.fill2', 'Fill: {label}', { label })}
       align="end"
+      side="beside"
       disabled={!write}
       triggerClassName="dce-fillrow"
       menuClassName="dce-fillpop"
@@ -192,7 +193,10 @@ export function DesignFillRow({
         </>
       }
     >
-      {() => <DesignFillEditor fill={fill} tokens={tokens} onPatch={write!} {...(onPreview ? { onPreview } : {})} />}
+      {(close) => <>
+        <DesignMenuHead title={say('plugins.design.ui.fill', 'Fill')} onClose={close} />
+        <DesignFillEditor fill={fill} tokens={tokens} onPatch={write!} {...(onPreview ? { onPreview } : {})} />
+      </>}
     </DesignMenu>
   );
 }

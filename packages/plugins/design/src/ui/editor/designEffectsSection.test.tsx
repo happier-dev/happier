@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { inlineDesignCascade } from '../../artifacts/designCode.js';
 import { exportDesignCode } from '../../artifacts/designExport.js';
+import { designProgressiveBlurOf } from './designEffects.js';
 import { attachDesignFrameRenderer } from '../../render/renderDesignFrame.js';
 import { designGradingOf } from './designGrading.js';
 import {
@@ -172,6 +173,20 @@ const stylesOf = (call: [string, DesignLayerEditV1[]] | undefined) =>
   (call?.[1][0] as Extract<DesignLayerEditV1, { op: 'set_styles' }>).styles;
 
 describe('Inspector v2 Effects', () => {
+  it.each([[undefined, '100'], ['0.45', '45'], ['45%', '45']])('sets how solid a layer is beside its blend mode (%s)', (written, shown) => {
+    const work = launchCard();
+    const layer = work.frames.slide!.layerTree.nodes.glass!;
+    if (layer.kind !== 'element') throw new Error('Expected element');
+    if (written) layer.styles = { ...layer.styles, opacity: written };
+    const { container, onEdit } = mount(work, 'glass');
+    const field = byLabel(container, 'Opacity') as HTMLInputElement;
+    expect(field.value).toBe(shown);
+    commit(field, '60');
+    expect(stylesOf(onEdit.mock.calls.at(-1))).toEqual({ opacity: '0.6' });
+    commit(field, '140');
+    expect(stylesOf(onEdit.mock.calls.at(-1))).toEqual({ opacity: '1' });
+  });
+
   it.each(['slider', 'reset'])('keeps the angle at zero over a stylesheet rotation via %s', (method) => {
     const work = launchCard();
     work.frames.slide!.stylesheet = 'div { rotate: 37deg; scale: -1 1 }';
@@ -530,6 +545,26 @@ describe('Inspector v2 Effects', () => {
     ]);
     const work = editDesignWorkLayers(launchCard(), 'slide', batch, 2).work;
     expect(DesignWorkV1Schema.safeParse(work).success).toBe(true);
+  });
+
+  it('dragging an end of the fade ramp writes the fade once, on release', () => {
+    const blurred = mount(launchCard(), 'glass');
+    click(byLabel(blurred.container, 'Add effect'));
+    click(menuItem('Progressive blur'));
+    const work = editDesignWorkLayers(launchCard(), 'slide', blurred.onEdit.mock.calls.at(-1)![1], 2).work;
+    const { container, onEdit } = mount(work, 'glass');
+    const [clear] = container.querySelectorAll<HTMLInputElement>('.dce-fade input');
+    const drag = (value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(clear, value);
+      clear!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    drag('20');
+    drag('30');
+    expect(onEdit).not.toHaveBeenCalled();
+    act(() => { clear!.dispatchEvent(new Event('pointerup', { bubbles: true })); });
+    expect(onEdit).toHaveBeenCalledTimes(1);
+    const next = editDesignWorkLayers(work, 'slide', onEdit.mock.calls[0]![1], 3).work;
+    expect(designProgressiveBlurOf(next.frames.slide!.layerTree, 'glass')?.fade.from).toBe(30);
   });
 });
 

@@ -988,6 +988,7 @@ describe('hosted Design editor mounted observation', () => {
         await click('Export / Code');
         expect(host.textContent).toContain('--sc-checkout-ink: blue');
         token = 'green';
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-band-more')!.click());
         await click('Refresh checkout');
         expect(drawnToken()).toBe('green');
         expect(host.textContent).toContain('--sc-checkout-ink: green');
@@ -2199,7 +2200,7 @@ describe('hosted Design editor mounted observation', () => {
             // A photo that can't load leaves the initials, never a broken picture.
             await act(async () => { pin?.querySelector('img')?.dispatchEvent(new Event('error')); });
             expect(pin?.querySelector('img')).toBeNull();
-            expect(pin?.textContent).toBe('DO');
+            expect(pin?.querySelector('span')?.textContent).toBe('DO');
             expect([...host.querySelectorAll('.dce-thread .dce-av img')].map(img => img.getAttribute('src')))
                 .toEqual([ownerAvatar, reviewerAvatar]);
             expect(host.querySelector('.dce-thread')?.textContent).toContain('Former member');
@@ -3717,36 +3718,35 @@ describe('hosted Studio parity', () => {
             await act(async () => button('Export / Code', menu()).click());
             expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.exportCode, expect.objectContaining({ ref }), expect.anything());
             await act(async () => button('Close', host.querySelector('[role=dialog][aria-label=Export]')!).click());
-            await act(async () => more().click());
-            await act(async () => button('History', menu()).click());
-        } else {
-            await act(async () => button('More', host.querySelector('.dce-band')!).click());
-            await act(async () => button('History', host.querySelector('[role=menu][aria-label=More]')!).click());
         }
+        await act(async () => button('Pricing: rename or link to a Project').click());
+        await act(async () => button('Version history').click());
         expect(executeAction).toHaveBeenCalledWith('artifact.revisions.list', { artifactId: 'work', projection: 'headers' }, expect.anything());
         const history = host.querySelector('[role=dialog][aria-label=History]')!;
-        const version1 = () => [...history.querySelectorAll('button')].find(item => item.textContent?.startsWith('Version 1'))!;
+        // On a desk the versions stand in the Inspector's rail and the open one is handled over the canvas.
+        if (chrome === 'studio') expect(history.closest('.dce-rail.r')).not.toBeNull();
+        const version1 = () => history.querySelector<HTMLButtonElement>('button[data-version="1"]')!;
         expect(version1().querySelector('time')?.dateTime).toBe('2026-12-24T12:05:00.000Z');
         expect(version1().querySelector('time')?.textContent).toContain('Dec 24, 2026');
         expect(version1().textContent).toContain('Saved by Bob');
         await act(async () => version1().click());
-        expect(history.textContent).toContain('Original pricing');
+        expect(version1().getAttribute('aria-checked')).toBe('true');
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref, revision: prior }, expect.anything());
         const canvas = host.querySelector('[aria-label="Design canvas"]')!;
         const retainedCanvas = () => canvas.querySelector('[aria-label="Historical version 1"]');
         expect(retainedCanvas()?.querySelector('.dpc-host')?.shadowRoot?.textContent).toContain('Start a Team');
         expect(history.querySelector('.dpc-preview')).toBeNull();
-        await act(async () => button('Back to current', history).click());
+        await act(async () => (chrome === 'studio' ? button('Back to current', retainedCanvas()!) : button('Current', history)).click());
         expect(retainedCanvas()).toBeNull();
         expect(host.querySelector('[data-dce-placement]')?.shadowRoot?.textContent).toContain('Start a Team');
         await act(async () => version1().click());
-        await act(async () => button('Restore version 1', history).click());
+        await act(async () => button('Restore this version', chrome === 'studio' ? retainedCanvas()! : history).click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.restore,
             { ref, expectedRevision: revision, bodyVersion: 1 }, expect.anything());
         if (refuseRestore) {
             expect(host.querySelector('[role=dialog][aria-label=History]')).toBe(history);
-            expect(history.querySelector('[role=alert]')?.textContent).toBe('The Work has changed.');
-            expect(history.textContent).toContain('Original pricing');
+            expect(history.querySelector('[role=alert]')?.textContent).toContain('Nothing was overwritten.');
+            expect(retainedCanvas()).not.toBeNull();
             expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.restore)).toHaveLength(1);
             refuseRestore = false;
             await act(async () => button('Retry restore', history).click());
@@ -3776,11 +3776,11 @@ describe('hosted Studio parity', () => {
         }); });
         const press = (name: string, scope: string) => act(async () => [...host.querySelectorAll<HTMLButtonElement>(`${scope} button`)]
             .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === name)!.click());
-        await press('More', '.dce-band');
-        await press('History', '[role=menu][aria-label=More]');
-        const version = () => [...host.querySelectorAll('[aria-label=History] button')].find(item => item.textContent?.startsWith('Version 1'))!;
-        await act(async () => (version() as HTMLButtonElement).click());
-        expect(version().querySelector('.dce-history-meta')?.lastElementChild?.textContent).toBe(label);
+        await press('Pricing: rename or link to a Project', '.dce-band');
+        await press('Version history', '.dce-workmenu');
+        const version = () => host.querySelector<HTMLButtonElement>('[aria-label=History] button[data-version="1"]')!;
+        await act(async () => version().click());
+        expect(version().querySelector('.x > span')?.textContent).toBe(label);
     });
 
     it('opens a private Session draft for anchored feedback outside a Session', async () => {
@@ -4773,6 +4773,7 @@ describe('Studio tools on a brand-new Work', () => {
         };
         await openWorkMenu();
         if (edit === 'a rename') {
+            await press('Rename');
             const name = studio.host.querySelector<HTMLInputElement>('input[name=title]');
             expect(name, 'Work name field').not.toBeNull();
             await act(async () => {
@@ -6123,6 +6124,7 @@ describe('Studio editing commands', () => {
         const second = layer().style.translate;
         expect(second).not.toBe(first);
         await act(async () => titleButton('Pricing')!.click());
+        await act(async () => f.host.querySelector<HTMLButtonElement>('button[aria-label="Rename"]')!.click());
         const field = f.host.querySelector<HTMLInputElement>('[role="dialog"][aria-label="Name and Project"] input[name="title"]')!;
         field.value = 'Pricing 2027';
         await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
@@ -6636,6 +6638,7 @@ describe('Studio editing commands', () => {
             .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!;
         const rename = async (title: string) => {
             await act(async () => button('Pricing: rename or link to a Project').click());
+            await act(async () => button('Rename').click());
             const field = f.host.querySelector<HTMLInputElement>('[role="dialog"][aria-label="Name and Project"] input[name="title"]')!;
             field.value = title;
             await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));

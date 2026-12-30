@@ -124,7 +124,7 @@ async function mount(
 const librarySheet = '[data-testid=design-save-to-library]';
 const button = (root: ParentNode, text: string) =>
   [...root.querySelectorAll<HTMLButtonElement>('button,[role=button]')].find(
-    (element) => element.textContent?.trim() === text,
+    (element) => element.textContent?.trim() === text || element.getAttribute('aria-label') === text,
   );
 
 describe('A template put into the design', () => {
@@ -308,15 +308,15 @@ describe('Studio component library', () => {
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
     await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
     const dialog = host.querySelector(librarySheet)!;
-    const exclude = dialog.querySelector<HTMLInputElement>('input[aria-label="Hero subtitle"]');
-    expect(exclude?.checked).toBe(true);
+    const exclude = dialog.querySelector<HTMLElement>('[role=switch][aria-label="Hero subtitle"]');
+    expect(exclude?.getAttribute('aria-checked')).toBe('true');
     await act(async () => exclude!.click());
     const save = button(dialog, 'Save to library')!;
     expect(create).not.toHaveBeenCalled();
     expect(dialog.querySelector('button[aria-label="Save to: Personal library"]')).not.toBeNull();
     expect(dialog.textContent).toContain('Only you see how you file');
     expect(dialog.textContent).toContain('AccessOnly you');
-    await act(async () => button(dialog, 'None')!.click());
+    await act(async () => [...dialog.querySelectorAll<HTMLButtonElement>('button')].filter(control => control.textContent?.trim() === 'None').at(-1)!.click());
     expect(dialog.textContent).toContain('Launch / Components');
     expect(save.getAttribute('aria-disabled')).not.toBe('true');
     await act(async () => save.click());
@@ -387,6 +387,7 @@ describe('Studio component library', () => {
     expect(field('Name').value).toBe('Launch card');
     expect(sheet().querySelector('[aria-label="Category: Campaign"]')).not.toBeNull();
 
+    await act(async () => sheet().querySelector<HTMLButtonElement>('button[aria-label^="Save to:"]')!.click());
     await act(async () => button(sheet(), 'New library')!.click());
     await enter('Library name', 'Launch assets');
     await resize(1440);
@@ -488,6 +489,7 @@ describe('Studio component library', () => {
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
     await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
     const dialog = host.querySelector(librarySheet)!;
+    await act(async () => dialog.querySelector<HTMLButtonElement>('button[aria-label^="Save to:"]')!.click());
     const choice = button(dialog, option);
     expect(choice).toBeDefined();
     await act(async () => choice!.click());
@@ -557,7 +559,8 @@ describe('Studio component library', () => {
     }));
     expect(panel.querySelector('[role=status]')?.textContent).toContain('Added Hero CTA.');
     // The placed block is what the person works on next: it can cover a layer that was already there.
-    expect(host.querySelector('[role=region][aria-label="Library block"]')?.textContent).toContain('Hero CTA');
+    expect(host.querySelector('[role=region][aria-label="Library block"]')?.textContent).toContain('Hero CTA · v3');
+    expect(host.querySelector('.dce-ih')?.textContent).toContain('HeroLibrary component · v3');
     expect(host.querySelector<HTMLButtonElement>('button[aria-label="Undo"]')?.disabled).toBe(false);
   });
 

@@ -6,9 +6,8 @@
  * hands off to the hosted Studio through `openSurface`, carrying this Project's facts.
  */
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Badge,
   Button,
   EmptyState,
   ErrorState,
@@ -23,6 +22,7 @@ import {
   TextField,
   Toggle,
   defineUiSurface,
+  usePluginTheme,
   useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import { usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui/data';
@@ -92,6 +92,7 @@ import {
 } from './designNativeActions.js';
 import { DesignCreateWorkSheet } from './DesignCreateWorkSheet.js';
 import { useReadOnReturn } from './useReadOnReturn.js';
+import { ProjectDesignGroup } from './ProjectDesignGroup.js';
 import { ProjectDesignComponents } from './ProjectDesignComponents.js';
 import { ProjectRepositoryDesigns } from './ProjectRepositoryDesigns.js';
 import { ProjectSharedFoldersSection } from './ProjectSharedFoldersSection.js';
@@ -273,81 +274,63 @@ function SystemSection({
     const refreshNote =
       refresh.state === 'current'
         ? { tone: 'secondary' as const, text: say('plugins.design.ui.alreadyMatchesTheRepo', 'Already matches the repo.') }
-        : refresh.state === 'failed'
-          ? { tone: 'danger' as const, text: refresh.message }
-          : null;
+        : refresh.state === 'reading'
+          ? { tone: 'secondary' as const, text: say('plugins.design.ui.reading2', 'Reading {name}', { name: project.name }) }
+          : refresh.state === 'failed'
+            ? { tone: 'danger' as const, text: refresh.message }
+            : null;
     body = (
       <Item
         title={card.title}
         subtitle={`${card.provenance} · ${designCount(card.face.tokenCount, 'token')}`}
+        icon={<DesignSystemSpecimen face={card.face} layout="mini" testID="design.project.specimen" />}
         testID="design.project.system"
-        accessoryBelow
+        accessoryWraps
+        accessoryOutsidePressable
         accessory={
-          <Stack gap="small">
-            <DesignSystemSpecimen face={card.face} layout="band" testID="design.project.specimen" />
-            <Row gap="xsmall" wrap testID="design.project.files">
-              {card.face.markdownSections ? (
-                <Badge tone="neutral">{`DESIGN.md · ${designCount(card.face.markdownSections, 'section')}`}</Badge>
-              ) : null}
-              <Badge tone="neutral">{['tokens.css', designCount(card.face.tokenCount, 'token')].join(' · ')}</Badge>
-            </Row>
-            <Text
-              variant="meta"
-              tone="secondary"
-              value={say('plugins.design.ui.everyNewSessionInThis', 'Every new session in this Project starts with it, for everyone here and every agent. Sessions already running keep the version they started with.')}
+          <Row gap="xsmall" align="center" wrap>
+            <Button
+              title={say('plugins.design.ui.openPreview', 'Open preview')}
+              variant="secondary"
+              size="small"
+              icon={<Icon name="preview" size="small" />}
+              onPress={() => onPreview(card)}
+              testID="design.project.preview"
             />
-            <Row gap="small" wrap>
+            {refreshable ? (
               <Button
-                title={say('plugins.design.ui.openPreview', 'Open preview')}
-                variant="secondary"
-                size="small"
-                onPress={() => onPreview(card)}
-                testID="design.project.preview"
-              />
-              {refreshable ? (
-                <Button
-                  title={say('plugins.design.ui.refreshFromRepo', 'Refresh from repo')}
-                  variant="plain"
-                  size="small"
-                  icon={<Icon name="refresh" size="small" />}
-                  busy={refresh.state === 'reading'}
-                  disabled={refresh.state === 'reading'}
-                  onPress={() => onRefresh(card)}
-                  testID="design.project.refresh"
-                />
-              ) : null}
-              <Button
-                title={say('plugins.design.ui.reExtract', 'Re-extract')}
+                title={say('plugins.design.ui.refreshFromRepo', 'Refresh from repo')}
                 variant="plain"
                 size="small"
-                onPress={() => onFlow(hasRepo ? 'create-repo' : 'create')}
-                testID="design.project.reextract"
-              />
-              <Button
-                title={say('plugins.design.ui.change', 'Change')}
-                variant="plain"
-                size="small"
-                onPress={() => onFlow('registry')}
-                testID="design.project.change"
-              />
-            </Row>
-            {refreshNote ? (
-              <Text
-                variant="meta"
-                tone={refreshNote.tone}
-                value={refreshNote.text}
-                testID="design.project.refresh.note"
+                icon={<Icon name="refresh" size="small" />}
+                busy={refresh.state === 'reading'}
+                disabled={refresh.state === 'reading'}
+                onPress={() => onRefresh(card)}
+                testID="design.project.refresh"
               />
             ) : null}
-          </Stack>
+            <Button
+              title={say('plugins.design.ui.change', 'Change')}
+              variant="plain"
+              size="small"
+              onPress={() => onFlow('registry')}
+              testID="design.project.change"
+            />
+          </Row>
         }
-      />
+        secondaryActions={[{ id: 'reextract', label: say('plugins.design.ui.reExtract', 'Re-extract') }]}
+        onSecondaryAction={() => onFlow(hasRepo ? 'create-repo' : 'create')}
+      >
+        {refreshNote ? (
+          <Text variant="meta" tone={refreshNote.tone} value={refreshNote.text} testID="design.project.refresh.note" />
+        ) : null}
+      </Item>
     );
   }
   return (
     <ItemGroup
       title={say('plugins.design.ui.designSystem', 'Design system')}
-      description={say('plugins.design.ui.sessionsInThisProjectDesign', 'Sessions in this Project design with it.')}
+      description={say('plugins.design.ui.howProjectLooks', 'How {name} looks. Every session here builds UI with it.', { name: project.name })}
       {...(actions ? { action: actions } : {})}
     >
       {body}
@@ -374,6 +357,8 @@ function BreakpointsSection({
   onChange(next: readonly number[]): void;
   onAlwaysInclude(next: boolean): void;
 }>) {
+  const theme = usePluginTheme();
+  const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState('');
   const view = resolveBreakpointView({
     project: project ? [...project] : undefined,
@@ -392,73 +377,85 @@ function BreakpointsSection({
     if (Number.isInteger(width) && width > 0)
       onChange([...new Set([...projectWidths, width])].sort((a, b) => b - a));
     setDraft('');
+    setAdding(false);
   };
+  const tile = { minHeight: 52, paddingHorizontal: 12, borderRadius: 14, borderWidth: 1, borderColor: theme.colors.border } as const;
+  const everyDesign = say('plugins.design.ui.widthsEveryNewDesign', 'The widths every new design here starts with.');
   return (
     <ItemGroup
+      surface="none"
       title={say('plugins.design.ui.defaultBreakpoints', 'Default breakpoints')}
-      description={breakpointLevelNote(view.level)}
+      description={view.level === 'project' ? everyDesign : `${everyDesign} ${breakpointLevelNote(view.level)}`}
     >
-      {view.chips.map((chip) => (
-        <Item
-          key={`${chip.width}-${chip.personal}`}
-          icon={<DesignDeviceGlyph device={chip.device} testID={`design.project.breakpoint.${chip.width}`} />}
-          title={`${chip.width}`}
-          identifier
-          subtitle={chip.personal ? say('plugins.design.ui.yours2', '{label} · yours', { label: chip.label }) : chip.label}
-          {...(canEdit && !chip.personal && projectWidths.length > 1
-            ? {
-                accessory: (
-                  <Button
-                    accessibilityLabel={say('plugins.design.ui.remove3', 'Remove {width}', { width: chip.width })}
-                    variant="plain"
-                    size="small"
-                    disabled={saving}
-                    icon={<Icon name="close" size="small" />}
-                    onPress={() =>
-                      onChange(
-                        projectWidths.filter((width) => width !== chip.width),
-                      )
-                    }
-                  />
-                ),
-              }
-            : {})}
-        />
-      ))}
-      {canEdit ? (
-        <Item
-          title={say('plugins.design.ui.addAWidth', 'Add a width')}
-          accessoryBelow
-          accessory={
-            <Row gap="small" align="center">
-              <Stack grow>
-                <TextField
-                  presentation="field"
-                  label={say('plugins.design.ui.widthInPixels', 'Width in pixels')}
-                  placeholder={say('plugins.design.ui.width', 'Width')}
-                  keyboardType="numeric"
-                  value={draft}
-                  onChange={(value) => setDraft(value.replace(/[^0-9]/gu, ''))}
-                  testID="design.project.breakpoint.width"
-                />
-              </Stack>
+      <Row gap="small" align="center" wrap>
+        {view.chips.map((chip) => (
+          <Row key={`${chip.width}-${chip.personal}`} gap="small" align="center" style={tile}>
+            <DesignDeviceGlyph device={chip.device} testID={`design.project.breakpoint.${chip.width}`} />
+            <Stack gap="none" style={{ minWidth: 64 }}>
+              <Text variant="label" emphasis="semiBold" value={`${chip.width}`} />
+              <Text variant="meta" tone="secondary"
+                value={chip.personal ? say('plugins.design.ui.yours2', '{label} · yours', { label: chip.label }) : chip.label} />
+            </Stack>
+            {canEdit && !chip.personal && projectWidths.length > 1 ? (
               <Button
-                title={say('plugins.design.ui.add', 'Add')}
-                accessibilityLabel={say('plugins.design.ui.addAWidth', 'Add a width')}
-                variant="secondary"
+                accessibilityLabel={say('plugins.design.ui.remove3', 'Remove {width}', { width: chip.width })}
+                variant="plain"
                 size="small"
-                disabled={!draft || saving}
-                onPress={add}
-                testID="design.project.breakpoint.add"
+                disabled={saving}
+                icon={<Icon name="close" size="small" />}
+                onPress={() => onChange(projectWidths.filter((width) => width !== chip.width))}
               />
-            </Row>
-          }
-        />
-      ) : null}
+            ) : null}
+          </Row>
+        ))}
+        {!canEdit ? null : adding ? (
+          <Row gap="small" align="center">
+            <Stack style={{ width: 120 }}>
+              <TextField
+                presentation="field"
+                label={say('plugins.design.ui.widthInPixels', 'Width in pixels')}
+                placeholder={say('plugins.design.ui.width', 'Width')}
+                keyboardType="numeric"
+                value={draft}
+                onChange={(value) => setDraft(value.replace(/[^0-9]/gu, ''))}
+                testID="design.project.breakpoint.width"
+              />
+            </Stack>
+            <Button
+              title={say('plugins.design.ui.add', 'Add')}
+              variant="primary"
+              size="small"
+              disabled={!draft || saving}
+              onPress={add}
+              testID="design.project.breakpoint.add"
+            />
+            <Button
+              title={say('plugins.design.ui.cancel', 'Cancel')}
+              variant="plain"
+              size="small"
+              onPress={() => {
+                setDraft('');
+                setAdding(false);
+              }}
+            />
+          </Row>
+        ) : (
+          <Row align="center" style={{ ...tile, borderStyle: 'dashed', paddingHorizontal: 4 }}>
+            <Button
+              title={say('plugins.design.ui.addAWidth', 'Add a width')}
+              variant="plain"
+              size="small"
+              icon={<Icon name="add" size="small" />}
+              onPress={() => setAdding(true)}
+              testID="design.project.breakpoint.open"
+            />
+          </Row>
+        )}
+      </Row>
       {personal.length ? (
         <Item
           title={say('plugins.design.ui.alwaysIncludeMyPersonalBreakpoints', 'Always include my personal breakpoints')}
-          subtitle={say('plugins.design.ui.yours3', 'Yours: {join}.', { join: personal.join(', ') })}
+          subtitle={say('plugins.design.ui.yoursChangeInSettings', 'Yours: {join}. Change them in Design settings.', { join: personal.join(', ') })}
           accessory={
             <Toggle
               label={say('plugins.design.ui.alwaysIncludeMyPersonalBreakpoints', 'Always include my personal breakpoints')}
@@ -506,7 +503,7 @@ function WorkMark(props: Readonly<{ row: DesignCatalogRow; cover: DesignCover | 
 }
 
 /** One linked Work; its cover redraws this row only. */
-function WorkItem(props: Readonly<{ row: DesignCatalogRow; covers: DesignCovers; onOpen(id: string): void }>) {
+function WorkItem(props: Readonly<{ row: DesignCatalogRow; covers: DesignCovers; divided: boolean; onOpen(id: string): void }>) {
   const { row, covers } = props;
   const cover = useDesignCover(covers, row);
   return (
@@ -520,6 +517,7 @@ function WorkItem(props: Readonly<{ row: DesignCatalogRow; covers: DesignCovers;
         .filter(Boolean)
         .join(' · ')}
       icon={<WorkMark row={row} cover={cover} covers={covers} />}
+      showDivider={props.divided}
       showChevron
       onPress={() => props.onOpen(row.id)}
       testID={`design.project.work.${row.id}`}
@@ -535,6 +533,7 @@ function WorksSection({
   onCreate,
   onMore,
   onRetry,
+  repository,
 }: Readonly<{
   works: WorksState;
   covers: DesignCovers;
@@ -543,10 +542,13 @@ function WorksSection({
   onCreate(): void;
   onMore(): void;
   onRetry(): void;
+  /** The checkout's own designs, listed before the Account's. */
+  repository: ReactNode;
 }>) {
   return (
     <ItemGroup
-      title={say('plugins.design.ui.accountWorks', 'Account Works')}
+      surface="none"
+      title={say('plugins.design.ui.linkedDesignWorks', 'Linked design works')}
       description={say('plugins.design.ui.madeForThisProjectIn', 'Made for this Project in Design.')}
       action={
         <Button
@@ -561,33 +563,41 @@ function WorksSection({
         />
       }
     >
-      {works.rows.map((row) => <WorkItem key={row.id} row={row} covers={covers} onOpen={onOpen} />)}
-      {works.state === 'ready' && !works.rows.length ? (
-        <EmptyState
-          layout="line"
-          title={say('plugins.design.ui.noWorksYet', 'No works yet')}
-          description={say('plugins.design.ui.canvasesAndScreensYouMake', 'Canvases and screens you make for this Project appear here.')}
-        />
-      ) : null}
-      {works.state === 'loading' && !works.rows.length ? (
-        <LoadingState title={say('plugins.design.ui.loadingDesignWorks', 'Loading design works')} layout="line" />
-      ) : null}
-      {works.state === 'failed' ? (
-        <ErrorState
-          layout="line"
-          title={say('plugins.design.ui.designWorksCouldNotBe', 'Design works could not be listed')}
-          description={works.message}
-          onRetry={onRetry}
-        />
-      ) : null}
-      {works.cursor && works.state === 'ready' ? (
-        <Item
-          title={say('plugins.design.ui.showMore', 'Show more')}
-          showChevron
-          onPress={onMore}
-          testID="design.project.more"
-        />
-      ) : null}
+      {repository}
+      <ProjectDesignGroup
+        title={say('plugins.design.ui.accountWorks', 'Account Works')}
+        {...(works.state === 'ready' && !works.cursor && works.rows.length ? { count: works.rows.length } : {})}
+      >
+        {works.rows.map((row, index) => (
+          <WorkItem key={row.id} row={row} covers={covers} divided={index < works.rows.length - 1} onOpen={onOpen} />
+        ))}
+        {works.state === 'ready' && !works.rows.length ? (
+          <EmptyState
+            layout="line"
+            title={say('plugins.design.ui.noWorksYet', 'No works yet')}
+            description={say('plugins.design.ui.canvasesAndScreensYouMake', 'Canvases and screens you make for this Project appear here.')}
+          />
+        ) : null}
+        {works.state === 'loading' && !works.rows.length ? (
+          <LoadingState title={say('plugins.design.ui.loadingDesignWorks', 'Loading design works')} layout="line" />
+        ) : null}
+        {works.state === 'failed' ? (
+          <ErrorState
+            layout="line"
+            title={say('plugins.design.ui.designWorksCouldNotBe', 'Design works could not be listed')}
+            description={works.message}
+            onRetry={onRetry}
+          />
+        ) : null}
+        {works.cursor && works.state === 'ready' ? (
+          <Item
+            title={say('plugins.design.ui.showMore', 'Show more')}
+            showChevron
+            onPress={onMore}
+            testID="design.project.more"
+          />
+        ) : null}
+      </ProjectDesignGroup>
     </ItemGroup>
   );
 }
@@ -950,13 +960,6 @@ export function ProjectDesignPage({
           onRefresh={(card) => void refreshFromRepo(card)}
           onRetry={() => void loadSystem(source)}
         />
-        {system.state === 'ready' ? (
-          <ProjectDesignComponents
-            blocks={system.card.blocks}
-            modes={system.card.componentModes}
-            onOpen={() => go(designStudioSystemPath(system.card.artifactId), { ...launch, systemTab: 'components' })}
-          />
-        ) : null}
         <BreakpointsSection
           project={source?.designBreakpoints}
           preferences={preferences}
@@ -969,21 +972,13 @@ export function ProjectDesignPage({
           onChange={(next) => void updateProjectBreakpoints(next)}
           onAlwaysInclude={(next) => void setAlwaysInclude(next)}
         />
-        {project.checkout ? (
-          <ProjectRepositoryDesigns
-            key={JSON.stringify([accountScope?.serverId, accountScope?.accountId, project.checkout.serverId,
-              project.checkout.workspaceId, project.checkout.machineId, project.checkout.rootPath])}
-            hostApi={hostApi}
-            checkout={project.checkout}
-            onOpen={openRepoWork}
+        {system.state === 'ready' ? (
+          <ProjectDesignComponents
+            blocks={system.card.blocks}
+            modes={system.card.componentModes}
+            onOpen={() => go(designStudioSystemPath(system.card.artifactId), { ...launch, systemTab: 'components' })}
           />
         ) : null}
-        <ProjectSharedFoldersSection
-          key={JSON.stringify([accountScope?.serverId, accountScope?.accountId, project.projectKey])}
-          hostApi={hostApi}
-          projectKey={project.projectKey}
-          onOpenWork={(id) => go(designStudioWorkPath(id))}
-        />
         <WorksSection
           works={works}
           covers={covers}
@@ -992,6 +987,21 @@ export function ProjectDesignPage({
           onCreate={() => setCreateWorkOpen(true)}
           onMore={() => void loadWorks(works.cursor)}
           onRetry={() => void loadWorks()}
+          repository={project.checkout ? (
+            <ProjectRepositoryDesigns
+              key={JSON.stringify([accountScope?.serverId, accountScope?.accountId, project.checkout.serverId,
+                project.checkout.workspaceId, project.checkout.machineId, project.checkout.rootPath])}
+              hostApi={hostApi}
+              checkout={project.checkout}
+              onOpen={openRepoWork}
+            />
+          ) : null}
+        />
+        <ProjectSharedFoldersSection
+          key={JSON.stringify([accountScope?.serverId, accountScope?.accountId, project.projectKey])}
+          hostApi={hostApi}
+          projectKey={project.projectKey}
+          onOpenWork={(id) => go(designStudioWorkPath(id))}
         />
       </Stack>
       {createWorkOpen ? (
