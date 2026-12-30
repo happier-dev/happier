@@ -58,16 +58,18 @@ describe('scoped Automation daemon admission', () => {
     { agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, r41d: true },
     { agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, r41d: true, differentMachine: true },
     { agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, r41d: true, secondOpinion: true },
+    { agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, r41d: true, secondOpinion: true, explicitAcpOpinion: true },
     { agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, stoppedGuest: true },
     ...(['matching', 'different-machine', 'moved-project'] as const).map(sourcePlacement => ({
       agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       r41d: true, sourcePlacement,
     })),
-  ])('materializes scoped built-in roles from the authenticated $agentId origin Session engine ($r41d, differentMachine=$differentMachine, secondOpinion=$secondOpinion, stoppedGuest=$stoppedGuest, sourcePlacement=$sourcePlacement)', async ({ agentId, target, ...scenario }) => {
+  ])('materializes scoped built-in roles from the authenticated $agentId origin Session engine ($r41d, differentMachine=$differentMachine, secondOpinion=$secondOpinion, explicitAcpOpinion=$explicitAcpOpinion, stoppedGuest=$stoppedGuest, sourcePlacement=$sourcePlacement)', async ({ agentId, target, ...scenario }) => {
     const r41d = 'r41d' in scenario;
     const differentMachine = 'differentMachine' in scenario;
     const stoppedGuest = 'stoppedGuest' in scenario;
     const secondOpinion = 'secondOpinion' in scenario;
+    const explicitAcpOpinion = 'explicitAcpOpinion' in scenario;
     const sourcePlacement = 'sourcePlacement' in scenario ? scenario.sourcePlacement : undefined;
     const sourceDirectory = sourcePlacement ? await mkdtemp(join(tmpdir(), 'happier-source-placement-')) : tmpdir();
     if (sourcePlacement) onTestFinished(() => rm(sourceDirectory, { recursive: true, force: true }));
@@ -80,9 +82,8 @@ describe('scoped Automation daemon admission', () => {
       'happier.agent.claude/claude-subscription': { source: 'connected' as const,
         selection: 'profile' as const, profileId: 'beee2181-b6ad-463c-8c96-5922f24555cd' },
     } };
-    // R41d's available second family was configured ACP, even with the
-    // optional second opinion disabled. Admission still resolves that leaf. This
-    // Agent can't be limited to reading files, which matters only once it is asked.
+    // The alternate ACP Agent cannot be held to reading files. The default may
+    // fall back to the origin Agent, while an explicit selection must be checked.
     const secondOpinionTarget = { kind: 'agent' as const, identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1,
       definitionId: 'qa-c-exact-args' };
     const secondOpinionKey = buildBackendTargetKeyV2(secondOpinionTarget);
@@ -151,7 +152,9 @@ describe('scoped Automation daemon admission', () => {
       if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
       if (path === `${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`) return { status: 200, data: { status: 'absent' } };
       if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [{
-        key: 'role-overrides', revision: 1, content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } },
+        key: 'role-overrides', revision: 1, content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1,
+          overrides: explicitAcpOpinion ? { second_opinion: { roleId: 'second_opinion', engine: { agentTargetKey: secondOpinionKey } } } : {},
+        } } },
       }] } };
       throw new Error(`Unexpected scoped admission HTTP read ${path}`);
     });
@@ -243,7 +246,7 @@ describe('scoped Automation daemon admission', () => {
       expect(await resolveWorkflowSessionConversation({ credentials, sessionId, machineId })).toBeNull();
       return;
     }
-    if (secondOpinion) {
+    if (explicitAcpOpinion) {
       await expect(admission).resolves.toMatchObject({
         state: 'failed', reason: 'role_policy_unenforceable', blockId: 'second-opinion', admission: 'refused',
       });
@@ -275,12 +278,9 @@ describe('scoped Automation daemon admission', () => {
     if (r41d) expect(snapshots[0]).toMatchObject({
       inputs: { automationId: 'automation-1', triggerId: 'bb164669-1aca-4e9f-b1b2-8b21a9459240' },
       materializedLeaves: expect.arrayContaining([
-      expect.objectContaining({ blockId: 'second-opinion', selection: expect.objectContaining({ agentTarget: secondOpinionTarget }),
-        role: expect.objectContaining({ engine: { agentTargetKey: secondOpinionKey } }) }),
-    ]) });
-    if (r41d) {
-      const accepted = snapshots[0];
-      expect(accepted.materializedLeaves.find(leaf => leaf.blockId === 'second-opinion')?.selection.connectedServices).toBeUndefined();
-    }
+        expect.objectContaining({ blockId: 'second-opinion', selection: expect.objectContaining({ agentTarget: target }),
+          role: expect.objectContaining({ engine: expect.objectContaining({ agentTargetKey: targetKey }), workspaceWrites: 'deny' }) }),
+      ]),
+    });
   });
 });
