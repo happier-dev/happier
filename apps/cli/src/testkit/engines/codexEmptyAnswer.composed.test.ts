@@ -15,10 +15,15 @@ it.each([['Session', openSession], ['Run', startRun]] as const)(
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
       await engine.vendor.replay!([completed]);
-      expect(await conversation.outcome()).toEqual({
-        status: 'failed',
-        reason: expect.stringContaining('The agent finished without returning an answer.'),
-      });
+      const missingAnswer = expect.stringContaining('The agent finished without returning an answer.');
+      if ('readAppRun' in conversation) {
+        const localInputId = 'input-1';
+        expect(await conversation.readAppRun(localInputId)).toMatchObject({ run: { inputTurns: { last: {
+          inputIds: [localInputId], state: 'failed', error: { message: missingAnswer },
+        } } } });
+      } else {
+        expect(await conversation.outcome()).toEqual({ status: 'failed', reason: missingAnswer });
+      }
     } finally { await conversation.dispose(); }
   }),
 );
