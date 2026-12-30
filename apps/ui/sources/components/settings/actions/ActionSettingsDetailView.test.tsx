@@ -564,6 +564,47 @@ describe('ActionSettingsDetailView', () => {
         });
     });
 
+
+    it('keeps the inherited Ask and Off when a person saves Decision bounds', async () => {
+        const actionId = 'session.user_action.answer';
+        const id = 'inherited-ask-bounds-profile';
+        account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
+            ...account.persistedSettings.actionsSettingsV1,
+            actions: { [actionId]: { approvalRequiredSurfaces: ['agent', 'cli'], disabledSurfaces: ['voice'] } },
+        } }));
+        const content = ApprovalProfileArtifactV1Schema.parse({
+            kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+            profile: { name: 'Inherited Ask', unlistedDefault: 'inherit' },
+        });
+        account.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+            id, isDecrypted: true, title: content.profile.name, rawHeader: buildApprovalProfileArtifactHeaderV1(content),
+            body: JSON.stringify(content), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, account.scope.accountId));
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { readBoundApprovalProfile, readApprovalProfileCatalog } = await import('@/sync/engine/settings/approvalProfileCatalog');
+        const { resolveProfiledActionsSettingsV1 } = await import('@happier-dev/protocol/actions/approvalProfiles');
+        const context = await captureLazyActionAccountContext(account.scope.serverId);
+        await readApprovalProfileCatalog(context);
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId={actionId} target={{ kind: 'profile', id }} />);
+        const kinds = () => renderedProps(MultiSelectField).find(props => props.testID === 'settings-actions:session-attention:kinds');
+        await vi.waitFor(() => expect(kinds()).toBeDefined());
+        await React.act(async () => { await (kinds()?.onCommit as (ids: string[]) => Promise<void>)(['decision']); });
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        await screen.pressByTestIdAsync('settings-actions:approval-profile-draft:save');
+        await vi.waitFor(() => {
+            const saved = ApprovalProfileArtifactV1Schema.parse(JSON.parse(account.artifacts.readPlainBody(id)!));
+            expect(saved.profile.actions?.[actionId]?.sessionAttention?.allowedAttentionKinds).toEqual(['decision']);
+        });
+        await screen.unmount();
+        const reopened = await readBoundApprovalProfile(context, id);
+        const effective = resolveProfiledActionsSettingsV1(account.persistedSettings.actionsSettingsV1, id, { boundProfile: reopened });
+        expect(effective.settings.actions[actionId]).toMatchObject({
+            approvalRequiredSurfaces: ['agent', 'cli'], disabledSurfaces: ['voice'],
+        });
+    });
+
     it.each(['off', 'inherit'] as const)('labels and saves an Action reset for a profile starting %s', async (unlistedDefault) => {
         const actionId = 'review.start';
         const id = 'reset-action-profile';

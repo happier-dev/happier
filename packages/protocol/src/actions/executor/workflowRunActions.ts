@@ -104,7 +104,7 @@ import { confirmWorkflowRunTeamV1, isRetainedWorkflowRunCensusV1, prepareWorkflo
 import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowAuthoredOccurrencesV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
   projectWorkflowSeedInvocationBindingV1, resolveWorkflowInvocationStructureV1,
   resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
-import { readWorkflowStepResult, storeWorkflowCodeResult, storeWorkflowStepResult } from '../../workflows/workflowResultFieldsV1.js';
+import { readWorkflowCodeResultValueError, readWorkflowStepResult, resolveWorkflowCodeResultContract, storeWorkflowCodeResult, storeWorkflowStepResult } from '../../workflows/workflowResultFieldsV1.js';
 import { decodeExecutionRunResultObservation, validateExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '../../execution/runs/resultContract.js';
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
 import { isWorkflowRepositorySourceRefusalCodeV1 } from '../../workflows/workflowDefinitionRefV1.js';
@@ -4418,7 +4418,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   };
 
   const reviewResultContract = (opened: OpenedRun, structure: Awaited<ReturnType<typeof reviewStructure>>): ExecutionRunProfileResultContract | undefined => {
-    if (structure.leaf.kind === 'code') return structure.leaf.output;
+    if (structure.leaf.kind === 'code') return resolveWorkflowCodeResultContract(structure.leaf).effective;
     if (structure.leaf.kind !== 'action') return structure.leaf.result;
     const frozen = opened.accepted.materializedLeaves.find(entry => entry.sourceKey === structure.sourceKey
       && entry.blockId === structure.leaf.id && entry.kind === 'action');
@@ -4551,6 +4551,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         return;
       }
       if (value === undefined) throw workflowError('invalid_input');
+      if (structure.leaf.kind === 'code' && readWorkflowCodeResultValueError(value) !== undefined) throw workflowError('invalid_input');
       const decoded = decodeExecutionRunResultObservation({ encoding: 'typed', value }, contract);
       if (!decoded.ok) throw workflowError('invalid_input');
     };

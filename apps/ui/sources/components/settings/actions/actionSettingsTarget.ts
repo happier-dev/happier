@@ -1,7 +1,10 @@
 import * as React from 'react';
 import {
+  addApprovalProfileActionsV1,
+  resetApprovalProfileActionV1,
   setApprovalProfileActionPolicyV1,
 } from '@happier-dev/protocol/actions/actionAudiencePolicy';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/sameStrictJsonValue';
 import type { ActionPolicySetInput } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isActionAllowedByProfileDefaultV1, type ApprovalProfileActionDefaultV1,
@@ -161,11 +164,20 @@ export function resolveActionSettingsTargetWrite(
   if ('edit' in input) return { profileChange: { kind: 'update', id: row.id, expectedRevision: row.revision,
     profile: toApprovalProfileContentV1(input.edit(profile, account)) } };
   if ('sessionAttention' in input) {
-    const { [input.actionId]: currentRow, ...actions } = profile.actions ?? {};
+    const profileWithAction = input.sessionAttention === null
+      ? profile : addApprovalProfileActionsV1(account, profile, [input.actionId]);
+    const { [input.actionId]: currentRow, ...actions } = profileWithAction.actions ?? {};
     const { sessionAttention: _previous, ...otherPolicy } = currentRow ?? {};
     const nextRow: ApprovalProfileActionRowV1 = input.sessionAttention === null
       ? otherPolicy
       : { ...otherPolicy, sessionAttention: input.sessionAttention };
+    // Setting bounds lists the Action with its Account answer; clearing them drops a row that still says only that.
+    const listed = addApprovalProfileActionsV1(account, resetApprovalProfileActionV1(profile, input.actionId), [input.actionId]);
+    const saysAccountAnswer = input.sessionAttention === null
+      && sameStrictJsonValue(nextRow, listed.actions?.[input.actionId])
+      && sameStrictJsonValue(profile.approvalWaivedSurfaces?.[input.actionId] ?? [], listed.approvalWaivedSurfaces?.[input.actionId] ?? []);
+    if (saysAccountAnswer) return { profileChange: { kind: 'update', id: row.id, expectedRevision: row.revision,
+      profile: toApprovalProfileContentV1(resetApprovalProfileActionV1(profile, input.actionId)) } };
     if (Object.keys(nextRow).length > 0) actions[input.actionId] = nextRow;
     return {
       profileChange: {
@@ -173,7 +185,7 @@ export function resolveActionSettingsTargetWrite(
         id: row.id,
         expectedRevision: row.revision,
         profile: toApprovalProfileContentV1({
-          ...profile,
+          ...profileWithAction,
           actions: Object.keys(actions).length > 0 ? actions : undefined,
         }),
       },

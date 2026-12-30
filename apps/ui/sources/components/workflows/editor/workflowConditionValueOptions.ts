@@ -1,6 +1,6 @@
 import { readWorkflowMetricSeriesValueTypeV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import { WORKFLOW_STEP_FAILURE_FIELDS, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, resolveWorkflowDraftResultPathTarget, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import {
   projectWorkflowBlockResultFields,
@@ -192,16 +192,19 @@ export function resolveWorkflowConditionValueFacts(
       return input === undefined ? UNKNOWN : factsForInput(input);
     }
     case 'result': {
-      const block = findWorkflowBlock(draft, reference.producer.blockId);
-      const metricType = block?.kind === 'action'
-        ? readWorkflowMetricSeriesValueTypeV1(block.actionId, reference.path) : undefined;
+      const target = resolveWorkflowDraftResultPathTarget(draft, reference.producer.blockId, reference.path);
+      if (!target) return UNKNOWN;
+      const { block, pathIndex } = target;
+      const path = reference.path.slice(pathIndex);
+      const metricType = block.kind === 'action'
+        ? readWorkflowMetricSeriesValueTypeV1(block.actionId, path) : undefined;
       if (metricType !== undefined) return { type: metricType };
-      const projection = block === null ? null : projectWorkflowBlockResultFields(block);
-      if (reference.path.length === 0) return factsForWholeResult(projection, block?.kind);
+      const projection = projectWorkflowBlockResultFields(block);
+      if (path.length === 0) return factsForWholeResult(projection, block.kind);
       if (projection === null) return UNKNOWN;
-      if (sameStrictJsonValue(reference.path, projection.valuePath)) return factsForResultAnswer(projection);
+      if (sameStrictJsonValue(path, projection.valuePath)) return factsForResultAnswer(projection);
       const field = projection.kind === 'fields'
-        ? projection.fields.find((candidate) => sameStrictJsonValue(candidate.path, reference.path))
+        ? projection.fields.find((candidate) => sameStrictJsonValue(candidate.path, path))
         : undefined;
       return field === undefined ? UNKNOWN : factsForField(field);
     }
@@ -232,9 +235,10 @@ export function resolveWorkflowConditionValueFacts(
 /** Whether the definition says this value is a list or a set of named fields, which no one-value field can take. */
 export function workflowValueHoldsSeveral(draft: WorkflowEditorDraft, reference: WorkflowValueReference): boolean {
   if (resolveWorkflowConditionValueFacts(draft, reference).type === 'list') return true;
-  if (reference.kind !== 'result' || reference.path.length > 0) return false;
-  const block = findWorkflowBlock(draft, reference.producer.blockId);
-  if (block === null) return false;
+  if (reference.kind !== 'result') return false;
+  const target = resolveWorkflowDraftResultPathTarget(draft, reference.producer.blockId, reference.path);
+  if (!target || target.pathIndex !== reference.path.length) return false;
+  const { block } = target;
   const contract = block.kind === 'code' ? block.output : block.kind === 'step' || block.kind === 'wait' ? block.result : undefined;
   if (contract?.kind === 'json' && (contract.schema.type === 'array' || contract.schema.type === 'object')) return true;
   const projection = projectWorkflowBlockResultFields(block);

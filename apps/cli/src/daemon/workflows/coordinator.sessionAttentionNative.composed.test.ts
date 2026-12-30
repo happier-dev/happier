@@ -166,7 +166,10 @@ function createCoordinator(native: Awaited<ReturnType<typeof createPendingNative
   executeStep: Parameters<typeof createTestWorkflowCoordinator>[0]['executeStep'], ownStepWithoutProfile = false, ask = false) {
   const profile = ApprovalProfileV1Schema.parse({ id: 'native-safe', name: 'Native safe', actions: {
     'session.user_action.answer': { sessionAttention: { allowedAttentionKinds: ['decision'], allowDanger: false } },
-    'session.permission.respond': { sessionAttention: { allowedAttentionKinds: ['approval'], allowDanger: true } },
+    'session.permission.respond': {
+      sessionAttention: { allowedAttentionKinds: ['approval'], allowDanger: true },
+      ...(ask ? { approvalRequiredSurfaces: ['agent'] } : {}),
+    },
   } });
   const store = createInMemoryWorkflowCoordinatorStore();
   const artifactId = 'native-answer-approval';
@@ -334,6 +337,30 @@ describe('D3 native request producer → Workflow → registered permission owne
       await expect(workflow.run(permissionDefinition(decision))).resolves.toMatchObject({ state: 'succeeded' });
       await expect(native.nativeResult).resolves.toMatchObject({ decision: expected });
       expect(native.session.getAgentStateSnapshot()?.completedRequests?.['native-request']).toMatchObject({ status: expected });
+    } finally { await native.close(); }
+  });
+
+  it('carries the triggering permission occurrence through deferred approval and settlement', async () => {
+    const native = await createPendingNativeRequest('permission');
+    try {
+      const requestId = 'native-request';
+      const originalRequest = native.session.getAgentStateSnapshot()!.requests![requestId]!;
+      const workflow = createCoordinator(native, createClassifierTransport('error').executeStep, false, true);
+      const definition = permissionDefinition('deny');
+
+      await expect(workflow.run(definition)).resolves.toMatchObject({ state: 'paused', reason: 'approval_required' });
+      expect(workflow.readApproval()).toMatchObject({
+        status: 'open',
+        actionArgs: { requestId, sessionId, turnId, requestCreatedAt: originalRequest.createdAt },
+      });
+      expect(await workflow.approve()).toMatchObject({ ok: true });
+      expect(workflow.readApproval()).toMatchObject({ execution: { ok: true } });
+      await expect(workflow.run(definition)).resolves.toMatchObject({ state: 'succeeded' });
+      await expect(native.nativeResult).resolves.toMatchObject({ decision: 'denied' });
+      expect(boundary.rpc).toHaveBeenCalledWith(expect.objectContaining({
+        method: `${sessionId}:session.permission.respond`,
+        request: expect.objectContaining({ id: requestId, turnId, requestCreatedAt: originalRequest.createdAt }),
+      }));
     } finally { await native.close(); }
   });
 

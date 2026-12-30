@@ -262,7 +262,7 @@ export function WorkflowStepIoOverlay(
     props.onTestStep !== undefined && canTestWorkflowStepOccurrence(draft, occurrence),
   );
   const invocationId = cut ? cut.sourceAttemptId : found?.fact.id;
-  const sourceUnresolved = props.runId !== null && previousSource == null && !cut
+  const sourceUnresolved = props.runId !== null && previousSource == null
     && (selectedDetail === null || (!invocationId && (props.runHistory.pending || props.runHistory.failure !== null)));
   const livePins = useWorkflowPinnedOutputs(
     props.pinScope?.scope ?? null,
@@ -501,11 +501,11 @@ export function WorkflowStepIoOverlay(
               setMissingResultsAsked(true);
               return;
             }
-            const acceptedContext = selectedSeed ? selectedDetail?.acceptedContext : undefined;
+            // A recorded occurrence supplies its accepted inputs even when this editor cannot attach a replay seed.
             const sourceInputs = retainedSource
               ? selectedDetail?.acceptedContext.inputs ?? retainedSource.sourceInputs
-              : acceptedContext?.inputs;
-            const acceptedProject = acceptedContext?.workspaceTarget?.project;
+              : invocationId ? selectedDetail?.acceptedContext.inputs : undefined;
+            const acceptedProject = selectedSeed ? selectedDetail?.acceptedContext.workspaceTarget?.project : undefined;
             const sourceProject = retainedSource?.sourceProject
               ?? (acceptedProject === undefined ? undefined : projectAcceptedWorkflowRunTarget(acceptedProject));
             props.onTestStep?.({

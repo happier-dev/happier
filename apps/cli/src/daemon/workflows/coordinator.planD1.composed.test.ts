@@ -1441,6 +1441,69 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     }
   });
 
+  it.each(['fresh', 'reclaimed', 'result index'] as const)('compares a completed for-each item fingerprint before downstream work (%s)', async (mode) => {
+    const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+    const dynamicIndex = mode === 'result index';
+    const index = dynamicIndex
+      ? { kind: 'result', producer: { blockId: 'selection', scope: { kind: 'current' } }, path: [] }
+      : { kind: 'literal', value: 1 };
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      inputs: [],
+      defaults: { agentTarget },
+      observationFingerprint: { kind: 'result', path: [],
+        producer: { blockId: 'check', scope: { kind: 'item', loopBlockId: 'checks', index } } },
+      blocks: [
+        { kind: 'loop', id: 'checks',
+          repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'fail_stop',
+            items: { kind: 'literal', value: ['first', 'second'] } },
+          body: [{ kind: 'step', id: 'check', document: { text: 'Read observation', references: [], attachments: [] },
+            input: [{ kind: 'item', field: 'value' }], result: { kind: 'text' } }] },
+        ...(dynamicIndex ? [
+          { kind: 'step', id: 'selection', document: { text: 'Select which reading', references: [], attachments: [] },
+            input: [], result: { kind: 'json', schema: { type: 'number' } } },
+        ] : []),
+        { kind: 'step', id: 'follow-up', document: { text: 'Use new reading', references: [], attachments: [] },
+          input: [], result: { kind: 'text' } },
+      ],
+    });
+    expect(validateWorkflowDefinition(definition).valid).toBe(true);
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const steps: string[] = [];
+    const readings: JsonValue[] = [];
+    const base = {
+      resolveWorkspace: async () => ({ ok: true as const, workspace }),
+      executeStep: (async ({ step, input, beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        steps.push(step.id);
+        if (step.id === 'selection') return { kind: 'completed', resultEncoding: 'typed', result: 1 };
+        return { kind: 'completed', result: String(input.values[0] ?? 'followed up') };
+      }) satisfies Parameters<typeof createTestWorkflowCoordinator>[0]['executeStep'],
+    };
+    const run = (withInterruption = false) => createTestWorkflowCoordinator({
+      ...base,
+      store: withInterruption ? { ...store, commitFrontier: async (frontier) => {
+        await store.commitFrontier(frontier);
+        if (frontier.nextBlockOrdinal === 1) throw new WorkflowRuntimeInterruption();
+      } } : store,
+    }).run({
+      runId: 'for-each-observation', definition, inputs: {}, executionTarget: { kind: 'session' },
+      authorization: { principal: { kind: 'host' } },
+      reserveObservation: async fingerprint => {
+        readings.push(fingerprint);
+        return fingerprint !== 'second';
+      },
+    });
+
+    if (mode === 'reclaimed') {
+      await expect(run(true)).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+      expect(readings).toEqual([]);
+    }
+    await expect(run()).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    expect(readings).toEqual(['second']);
+    expect(steps).toEqual(['check', 'check', ...(dynamicIndex ? ['selection'] : [])]);
+  });
+
   it('D1-R1: consumes observationFingerprint via persistent checkpoint handoff (skip unchanged, bypass, revision change, uncommitted on failure)', async () => {
     const definition = {
       version: 1 as const,

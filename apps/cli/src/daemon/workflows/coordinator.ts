@@ -33,11 +33,12 @@ import {
 import { logger } from '@/ui/logger';
 import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBlock, WorkflowAcceptedAuthorizationV1, WorkflowCheckpointEnvelopeV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1, WorkflowFinalResultV1, WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowContainerProgressV1, WorkflowContainerResultSelectorV1, WorkflowInvocationFrameV1, WorkflowLoopSourceSelectionV1, WorkflowLoopOutcomeV1, WorkflowRunExecutionTargetV1, WorkflowProgressEnvelopeV1, WorkflowUsageV1, WorkflowStep, WorkflowWaitLeafV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStepExecutionSelection, WorkflowValueReference, WorkflowWorkspaceDescriptorV1, WorkflowWorkspaceProgressV1, WorkflowWorkspaceResolutionV1 } from '@happier-dev/protocol/workflows';
-import { readWorkflowStepResult, storeWorkflowStepResult, workflowBlockResultValuePath, workflowCodeDecisionOutput } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { readWorkflowStepResult, resolveWorkflowCodeResultContract, storeWorkflowStepResult, workflowBlockResultValuePath, workflowCodeDecisionOutput } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
 import { decideWorkflowMetricAlertObservation, formatWorkflowMetricAlertPeriod } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { findWorkflowResultPathProducer, resolveWorkflowResultPathTarget } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { listWorkflowMetricSeriesSeasonalities } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
@@ -130,6 +131,7 @@ import {
   readWorkflowProducerAtLocation,
   workflowStepsBeforeInvocation,
   resolveWorkflowProducerInFrame,
+  findWorkflowRootReferenceCompletionIndex,
   resolveWorkflowInvocationStructure,
   type WorkflowInvocationBindingRow,
   type WorkflowProducerBinding,
@@ -919,7 +921,8 @@ function createResolutionRuntime(
       }
       const { row, block } = await binding.resolveWithBlock(producer);
       const value = await readInvocationResultPath(requireResultProducer(row), path, store, frame, sessionContext, missingPathCode);
-      return projectWorkflowComparisonOperand(value, block, path);
+      const target = resolveWorkflowResultPathTarget(block, path);
+      return target ? projectWorkflowComparisonOperand(value, target.block, path.slice(target.pathIndex)) : value;
     },
     resolveWorkspace: async (producer) => {
       const record = await binding.resolve(producer);
@@ -932,7 +935,10 @@ function createResolutionRuntime(
       let loopFrame: WorkflowScopeFrame | undefined = frame;
       while (loopFrame && !loopFrame.loop) loopFrame = loopFrame.parent;
       if (!loopFrame?.loop) throw new WorkflowInputResolutionError('invalid_reference_scope');
-      const producer = loopFrame.blocks.find(block => block.id === reference.producer.blockId);
+      const target = resolveWorkflowResultPathTarget(
+        findWorkflowResultPathProducer(loopFrame.blocks, reference.producer.blockId), reference.path,
+      );
+      const valuePath = target ? reference.path.slice(target.pathIndex) : undefined;
       let count = 0;
       for (let index = loopFrame.loop.index; index >= 0; index -= 1) {
         const body = index === loopFrame.loop.index ? loopFrame
@@ -943,7 +949,8 @@ function createResolutionRuntime(
           const value = await resolveWorkflowValueReference({ kind: 'result', producer: reference.producer, path: reference.path }, {
             inputs, resolveResult: async () => await resultOf(record), resolveWorkspace: async () => { throw new WorkflowInputResolutionError('missing_reference'); },
           });
-          if (!sameStrictJsonValue(projectWorkflowComparisonOperand(value, producer, reference.path), reference.equals)) break;
+          const projected = target && valuePath ? projectWorkflowComparisonOperand(value, target.block, valuePath) : value;
+          if (!sameStrictJsonValue(projected, reference.equals)) break;
           count += 1;
         } catch (error) {
           if (error instanceof WorkflowInputResolutionError && (error.code === 'missing_reference' || error.code === 'invalid_reference_scope')) break;
@@ -1525,9 +1532,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           ? observationFingerprintRef.producer
           : undefined;
         const observationEvaluatesBeforeBody = observationFingerprintRef !== undefined && observationProducer === undefined;
-        const observationProducerIndex = observationProducer === undefined
-          ? -1
-          : definition.blocks.findIndex((b) => b.id === observationProducer.blockId);
+        const observationProducerIndex = findWorkflowRootReferenceCompletionIndex(definition.blocks, observationFingerprintRef);
         const evaluateObservationFingerprint = async (): Promise<void> => {
           const reference = observationFingerprintRef;
           if (reference === undefined || resolvedObservationFingerprint !== undefined) return;
@@ -3765,9 +3770,8 @@ async function executeCodeBlock(
   let committedOutput: WorkflowJsonValue = codeResult.output as WorkflowJsonValue;
   let validatedOk = true;
   let validationIssues: WorkflowProgressEnvelopeV1['validationIssues'];
-  // A legacy Text declaration does not validate the object returned by Code.
-  const resultContract = block.output?.kind === 'text' ? undefined : block.output;
-  if (resultContract?.kind === 'json' && !isWorkflowJsonObject(resultContract.schema)) {
+  const { declared, effective } = resolveWorkflowCodeResultContract(block);
+  if (declared?.kind === 'json' && !isWorkflowJsonObject(declared.schema)) {
     await context.deps.store.commitFact({
       key: admitted.key,
       lifecycle: 'failed',
@@ -3775,8 +3779,8 @@ async function executeCodeBlock(
     });
     throw new WorkflowLeafFailure('failed', 'schema_mismatch', true);
   }
-  if (resultContract !== undefined) {
-    const validated = validateExecutionRunProfileResult(committedOutput, resultContract);
+  if (declared !== undefined) {
+    const validated = validateExecutionRunProfileResult(committedOutput, declared);
     if (validated.ok) {
       committedOutput = validated.value;
     } else {
@@ -3810,7 +3814,7 @@ async function executeCodeBlock(
       ...(validatedOk
         ? { result: committedOutput, review: { resultSource: { kind: 'execution_input' as const } } }
         : { reason: 'schema_mismatch', ...(validationIssues ? { validationIssues } : {}) }),
-      resultContract: resultContract ?? { kind: 'json', schema: { type: 'object', additionalProperties: true } },
+      resultContract: effective,
     }, context);
     admitted = await awaitReviewedInvocation(admitted, context);
     if (holdReadiness(admitted) === 'generate') throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');

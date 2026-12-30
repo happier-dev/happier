@@ -34,7 +34,7 @@ import type { PluginActionContributionV2 } from '../../plugins/actions/v2.js';
 import { isDatabaseActionIdV1 } from '../actionIdsDatabaseV1.js';
 import { databaseActionMetadata } from '../databaseActionMetadata.js';
 import { ComputerSelectedTargetResponseV1Schema, type ComputerApprovalDisplayV1 } from '../../computer/v1.js';
-import { PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { DeploymentActionInputSchemasV1, DeploymentDeployInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentEnvironmentCreateInputV1Schema,
   DeploymentEnvironmentCreationReviewV1Schema, DeploymentTeardownPreparedInputV1Schema, DeploymentPromoteInputV1Schema,
@@ -756,7 +756,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   const widgetLibraryName = fragmentAction.success
     ? libraryItem?.name ?? readWidgetLayoutFragmentApprovalNameV1(params.input) : null;
   const summaryInput = libraryItem ? { ...readRecord(params.input), fragment: { name: libraryItem.name } } : params.input;
-  const nativePermissionAnswer = params.actionId === 'session.permission.respond'
+  const nativePermissionAnswer = params.actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1
     && readRecord(params.input).nativeChoice !== undefined;
   const questionAnswer = params.actionId === 'session.user_action.answer' && readRecord(params.input).answers !== undefined;
   let sessionPermissionRequest: Record<string, unknown> | null = null;
@@ -971,9 +971,13 @@ export async function prepareApprovalRequest(params: Readonly<{
     return { actionArgs: confirmedSetupInput, preview, confirmedSetupInput };
   }
 
-  if (params.actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 && readRecord(params.input).disposition !== 'pass_up') {
+  const attentionRequestKind = params.actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1
+    && readRecord(params.input).disposition !== 'pass_up' ? 'user_action'
+    : params.actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1 && !nativePermissionAnswer ? 'permission'
+    : undefined;
+  if (attentionRequestKind) {
     // The approval outlives the trigger context. Replay answers the same occurrence.
-    const requestCreatedAt = readTriggeredSessionAttentionCreatedAt(params.input, params.context, 'user_action');
+    const requestCreatedAt = readTriggeredSessionAttentionCreatedAt(params.input, params.context, attentionRequestKind);
     if (requestCreatedAt !== undefined) {
       return { actionArgs: { ...readRecord(params.actionArgs), requestCreatedAt }, preview };
     }

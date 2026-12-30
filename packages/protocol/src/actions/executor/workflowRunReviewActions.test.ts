@@ -797,4 +797,58 @@ describe('Account review Actions', () => {
     })).resolves.toMatchObject({ disposition: 'completed' });
     expect(legacy.progress().result).toEqual({ decision: 'stop' });
   });
+
+  it.each([
+    { title: 'without a declaration', output: undefined },
+    { title: 'with a legacy Text declaration', output: { kind: 'text' } },
+    { title: 'with an explicit open JSON declaration', output: { kind: 'json', schema: { type: 'object', additionalProperties: true } } },
+  ])('uses the Code object contract in Review $title', async ({ output }) => {
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      inputs: [],
+      defaults: {},
+      blocks: [{ kind: 'code', id: 'draft', code: 'return { outcome: "no_work" };', ...(output === undefined ? {} : { output }), pauseForReview: true }],
+    });
+    const result = { outcome: 'no_work', summary: 'Original' };
+    const codeReview = () => harness({
+      definition,
+      progress: { blockKind: 'code', result },
+      materializedLeaves: [{
+        sourceKey: '$root',
+        blockId: 'draft',
+        kind: 'code',
+        selection: {},
+        authoredWorkspace: { kind: 'inherit' },
+        executionTarget: { kind: 'session' },
+      }],
+    });
+    const unchanged = codeReview();
+    await expect(unchanged.owner.execute({
+      actionId: 'workflow.run.invocations.complete_review',
+      input: { ...target, mode: 'use_result' },
+      context: actor,
+    })).resolves.toMatchObject({ disposition: 'completed' });
+    expect(unchanged.progress().result).toEqual(result);
+
+    const publication = codeReview();
+    const publish = (value: string | Record<string, string | boolean>) => publication.owner.execute({
+      actionId: 'workflow.run.invocations.publish_draft',
+      input: { ...target, value },
+      context: actor,
+    });
+    await expect(publish(JSON.stringify(result))).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(publish({ outcome: false })).rejects.toMatchObject({ code: 'invalid_input' });
+    const edited = { outcome: 'done', summary: 'Edited' };
+    await publish(edited);
+    expect(publication.progress().result).toEqual(edited);
+
+    const usePublished = () => publication.owner.execute({
+      actionId: 'workflow.run.invocations.complete_review',
+      input: { ...target, expectedContentRevision: '5', mode: 'use_result' },
+      context: actor,
+    });
+    await expect(usePublished()).resolves.toMatchObject({ disposition: 'completed' });
+    await expect(usePublished()).resolves.toMatchObject({ disposition: 'completed' });
+    expect(publication.progress().result).toEqual(edited);
+  });
 });

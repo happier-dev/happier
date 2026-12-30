@@ -1461,7 +1461,7 @@ describe('editor workflow composer', () => {
         }
     });
 
-    it.each(['repository', 'quick sentence'] as const)('reuses submitted inputs for the next Test Step in %s', async editor => {
+    it.each(['repository', 'quick sentence', 'first repository Test from recorded inputs'] as const)('reuses submitted inputs for the next Test Step in %s', async editor => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
@@ -1477,7 +1477,8 @@ describe('editor workflow composer', () => {
             inputs: [{ name: 'branch', valueType: 'string', required: false, default: 'main' }],
             blocks: [{ kind: 'code', id: 'check', code: 'return input;', input: [{ kind: 'input', name: 'branch' }] }],
         });
-        const repository = editor === 'repository';
+        const fromRecordedRun = editor === 'first repository Test from recorded inputs';
+        const repository = editor !== 'quick sentence';
         const prefix = repository ? 'workflow-repository-editor' : 'workflow-builder';
         const runOrigin = new URL(appliedHome.serverUrl).origin;
         const path = '.happier/workflows/test-draft.yaml';
@@ -1495,10 +1496,37 @@ describe('editor workflow composer', () => {
                 async handle(url, init) { return await read.handle(url, init) ?? start.handle(url, init); } });
         }
         runStart.mockImplementation(async request => ({ admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId }) }));
-        home.answer(appliedHome.serverId, storageRoute, { status: 404, body: { error: 'run_not_found' } });
+        const occurrencePath = { blockId: 'check', scope: [] };
+        const originalRunId = '8fab3a81-5e64-4000-8000-000000000311';
+        const debugRun = { runId: originalRunId, sourceAttemptId: 'original-check', fromOccurrencePath: occurrencePath };
+        const { createDeferred } = await import('@/dev/testkit');
+        const releaseRecordedDetail = createDeferred<void>();
+        if (fromRecordedRun) {
+            const originalRun = createWorkflowRunSummaryFixture({ id: originalRunId, machineId: project.machineId, origin: { kind: 'direct' } });
+            const storage = await acceptedStorage({ run: originalRun, definition, authoredDefinition: definition, callerAccess: { canEdit: true },
+                checkpoint: null, acceptedContext: { startedBy: 'user', source: { kind: 'repo', workflow, digest: 'a'.repeat(64) },
+                    inputs: { branch: 'recorded-branch' }, machineId: project.machineId,
+                    executionTarget: { kind: 'session' }, origin: { kind: 'direct' }, materializedLeaves: [], frozenChildren: {},
+                    workspaceTarget: { project: { ...project, checkoutRootPath: project.directory } },
+                } });
+            home.answer(appliedHome.serverId, storageRoute, { select: async raw => {
+                const input = raw as { operation: string; runId?: string };
+                if (input.runId === originalRunId) {
+                    if (input.operation === 'get') {
+                        await releaseRecordedDetail.promise;
+                        return { body: storage };
+                    }
+                    if (input.operation === 'run-key.census') return { body: storage.keyCensus };
+                    if (input.operation === 'invocations.list') return { body: { invocations: [], parentRevision: 1, keyCensus: storage.keyCensus } };
+                }
+                return { status: 404, body: { error: 'run_not_found' } };
+            } });
+        } else {
+            home.answer(appliedHome.serverId, storageRoute, { status: 404, body: { error: 'run_not_found' } });
+        }
         const restorePopover = withPopoverWebGlobals();
         const screen = await renderScreen(<AppPaneProvider>{repository
-            ? <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow, project }, lifetime)} lifetime={lifetime} />
+            ? <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow, project, ...(fromRecordedRun ? { debugRun } : {}) }, lifetime)} lifetime={lifetime} />
             : <WorkflowSentenceBuilder anchorRef={React.createRef<View>()} accountLifetime={lifetime} onRequestClose={() => {}}
                 intent={{ name: 'Check work', definition, project, trigger: { kind: 'schedule', enabled: true,
                     schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null } } }} />}
@@ -1509,11 +1537,21 @@ describe('editor workflow composer', () => {
             }),
         });
         try {
-            if (!repository) await screen.pressByTestIdAsync(`${prefix}-sentence-step:check`);
-            const options = `${prefix}-code-check-options`;
-            await waitForHomeGovernance(() => expect(screen.findHostByTestId(options)).not.toBeNull());
-            await screen.pressByTestIdAsync(options);
             const testStep = `${prefix}-step-io-test-step`;
+            if (fromRecordedRun) {
+                const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
+                try {
+                    await waitForHomeGovernance(() => expect(screen.findHostByTestId(testStep)?.props.disabled).toBe(true));
+                } finally {
+                    releaseRecordedDetail.resolve();
+                }
+                await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowStepIoOverlay)[0]?.props.runDetail?.run.id).toBe(originalRunId));
+            } else {
+                if (!repository) await screen.pressByTestIdAsync(`${prefix}-sentence-step:check`);
+                const options = `${prefix}-code-check-options`;
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId(options)).not.toBeNull());
+                await screen.pressByTestIdAsync(options);
+            }
             const openTest = async () => {
                 await screen.pressByTestIdAsync(testStep);
                 await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
@@ -1521,10 +1559,18 @@ describe('editor workflow composer', () => {
             };
             await openTest();
             const input = screen.root.findByType(WorkflowRunComposer).findByType(AgentInput);
-            await act(async () => invokeTestInstanceHandler(input, 'onChangeText', 'accepted-branch'));
+            if (fromRecordedRun) {
+                expect(input.props.value).toBe('recorded-branch');
+            } else {
+                await act(async () => invokeTestInstanceHandler(input, 'onChangeText', 'accepted-branch'));
+            }
             await screen.pressByTestIdAsync('workflow-run-inputs-run');
             await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(1));
-            expect(startRequests()[0]?.inputs).toEqual({ branch: 'accepted-branch' });
+            expect(startRequests()[0]?.inputs).toEqual({ branch: fromRecordedRun ? 'recorded-branch' : 'accepted-branch' });
+            if (fromRecordedRun) {
+                expect(startRequests()[0]?.source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath: occurrencePath } });
+                return;
+            }
             await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(0));
             await screen.pressByTestIdAsync(`${prefix}-step-io-centre-tabs:step`);
             const code = screen.findAllByType(CodeEditor).find(node => node.props.testID === `${prefix}-step-io-code-editor`);

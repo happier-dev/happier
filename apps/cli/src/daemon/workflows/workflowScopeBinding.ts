@@ -1,7 +1,8 @@
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { findWorkflowResultPathProducer } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { selectWorkflowLexicalScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { readWorkflowSequenceMemberV1, resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
-import type { WorkflowAuthoredProducerRef, WorkflowScopeFrameV1, WorkflowInvocationBindingRowV1, WorkflowInvocationBindingParamsV1, WorkflowBlock, WorkflowStep, WorkflowValueReference, WorkflowDefinitionV1, WorkflowResolvedInputsV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowAuthoredProducerRef, WorkflowScopeFrameV1, WorkflowInvocationBindingRowV1, WorkflowInvocationBindingParamsV1, WorkflowBlock, WorkflowParallelBranch, WorkflowStep, WorkflowValueReference, WorkflowDefinitionV1, WorkflowResolvedInputsV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
 import { resolveWorkflowValueReference, WorkflowInputResolutionError } from './input';
 export type WorkflowScopeFrame = WorkflowScopeFrameV1;
@@ -123,6 +124,25 @@ export async function readWorkflowLoopBodyFrame<T extends ProducerInvocation>(pa
     loop: { ...frame.loop, index } } : undefined;
 }
 
+/** The root frontier at which a result or workspace reference, including its item selection, can be read. */
+export function findWorkflowRootReferenceCompletionIndex(
+  blocks: readonly WorkflowBlock[],
+  reference: WorkflowValueReference | undefined,
+): number {
+  let completionIndex = -1;
+  while (reference?.kind === 'result' || reference?.kind === 'workspace') {
+    const { producer } = reference;
+    const selection = selectWorkflowLexicalScope([{ blocks }], producer.scope);
+    if (selection.kind === 'item' && producer.scope.kind === 'item') {
+      completionIndex = Math.max(completionIndex, blocks.indexOf(selection.loop));
+      reference = producer.scope.index;
+    } else {
+      return Math.max(completionIndex, blocks.findIndex(block => block.id === producer.blockId));
+    }
+  }
+  return completionIndex;
+}
+
 export function createWorkflowProducerBinding<T extends ProducerInvocation>(params: Readonly<{
   runId: string;
   store: ProducerStore<T>;
@@ -131,7 +151,7 @@ export function createWorkflowProducerBinding<T extends ProducerInvocation>(para
   readItemMock?: (path: WorkflowCoordinatorInvocation['path']) => T | undefined;
   resolveIndex?: (reference: WorkflowValueReference) => Promise<unknown>;
 }>): WorkflowProducerBinding<T> & Readonly<{
-  resolveWithBlock: (producer: WorkflowAuthoredProducerRef) => Promise<{ row: T | undefined; block: WorkflowBlock | undefined }>;
+  resolveWithBlock: (producer: WorkflowAuthoredProducerRef) => Promise<{ row: T | undefined; block: WorkflowBlock | WorkflowParallelBranch | undefined }>;
 }> {
   const resolve = async <R>(producer: WorkflowAuthoredProducerRef, project: (row: T | undefined, blocks?: readonly WorkflowBlock[]) => R): Promise<R> => {
     const levels: WorkflowScopeFrame[] = [];
@@ -175,7 +195,7 @@ export function createWorkflowProducerBinding<T extends ProducerInvocation>(para
   return {
     resolve: producer => resolve(producer, row => row),
     resolveWithBlock: producer => resolve(producer, (row, blocks) => ({
-      row, block: blocks?.find(block => block.id === producer.blockId),
+      row, block: blocks === undefined ? undefined : findWorkflowResultPathProducer(blocks, producer.blockId),
     })),
   };
 }

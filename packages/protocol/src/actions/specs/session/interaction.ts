@@ -34,6 +34,7 @@ export const SessionPermissionRespondInputSchema = lazyZodSchema(() => z.looseOb
   // Optional only at the released action compatibility boundary. Current UI
   // producers stamp it and current host requests require an exact match.
   turnId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  requestCreatedAt: z.optional(SessionQuestionRequestCreatedAtSchema),
   reason: SessionPermissionRespondPayloadV1Schema.shape.reason,
   mode: SessionPermissionRespondPayloadV1Schema.shape.mode,
   allowedTools: SessionPermissionRespondPayloadV1Schema.shape.allowedTools,
@@ -285,7 +286,7 @@ function createSessionInteractionActionSpecs() {
   return Object.freeze([
   {
     id: 'session.permission.respond', executionPlacement: 'session', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'] }, approval: {result: 'optional',flow: 'deferred'},
-    approvalPresentation: { technicalInputPaths: ['requestId', 'turnId'] },
+    approvalPresentation: { technicalInputPaths: ['requestId', 'requestCreatedAt', 'turnId'] },
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     prompting: { voiceHotPath: true, voiceToolSchema: 'inline' },
     title: 'Answer the permission request',

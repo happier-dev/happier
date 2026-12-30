@@ -86,6 +86,7 @@ export function findWorkflowBlock(draft: WorkflowDraftLists, blockId: string): W
 
 type WorkflowDraftBlockIndex = Readonly<{
   blocksById: ReadonlyMap<string, WorkflowBlock>;
+  branchesById: ReadonlyMap<string, WorkflowParallelBranch>;
   placeByBlockId: ReadonlyMap<string, WorkflowBlockSlot>;
   parentBlockIdByBlockId: ReadonlyMap<string, string>;
   hasPositionalBranches: boolean;
@@ -99,6 +100,7 @@ export function getWorkflowDraftBlockIndex(draft: WorkflowDraftLists): WorkflowD
   if (cached) return cached;
 
   const blocksById = new Map<string, WorkflowBlock>();
+  const branchesById = new Map<string, WorkflowParallelBranch>();
   const placeByBlockId = new Map<string, WorkflowBlockSlot>();
   const parentBlockIdByBlockId = new Map<string, string>();
   let hasPositionalBranches = false;
@@ -112,6 +114,7 @@ export function getWorkflowDraftBlockIndex(draft: WorkflowDraftLists): WorkflowD
     switch (block.kind) {
       case 'parallel':
         for (const branch of block.branches) {
+          if (!branchesById.has(branch.id)) branchesById.set(branch.id, branch);
           visitList(branch.blocks, { kind: 'parallelBranch', parallelId: block.id, branchId: branch.id }, block.id);
         }
         break;
@@ -145,7 +148,7 @@ export function getWorkflowDraftBlockIndex(draft: WorkflowDraftLists): WorkflowD
   if (draft.onRunFailure) visitList(draft.onRunFailure, { kind: 'onRunFailure' });
   if (draft.alwaysAtEnd) visitList(draft.alwaysAtEnd, { kind: 'alwaysAtEnd' });
 
-  const index = { blocksById, placeByBlockId, parentBlockIdByBlockId, hasPositionalBranches };
+  const index = { blocksById, branchesById, placeByBlockId, parentBlockIdByBlockId, hasPositionalBranches };
   draftBlockIndexes.set(draft, index);
   return index;
 }
@@ -627,67 +630,91 @@ function createWorkflowResultPathWalker(blocks: Iterable<WorkflowBlock>) {
     producers.set(block.id, block);
     if (block.kind === 'parallel') for (const branch of block.branches) producers.set(branch.id, branch);
   }
-  const child = (blocks: readonly WorkflowBlock[], id: string | number | undefined) => {
-    for (const block of blocks) {
-      if (block.id === id) return block;
-      if (block.kind === 'parallel') {
-        const branch = block.branches.find((branch) => branch.id === id);
-        if (branch !== undefined) return branch;
-      }
-    }
-    return undefined;
-  };
   return (ref: WorkflowResultPathReference, visitChild?: (id: string, index: number) => void) => {
-    let producer = producers.get(ref.producer.blockId);
-    let pathIndex = 0;
-    const selectChild = (blocks: readonly WorkflowBlock[]) => {
-      const index = pathIndex++;
-      const selected = child(blocks, ref.path[index]);
-      if (selected !== undefined) visitChild?.(selected.id, index);
-      return selected;
-    };
-    while (producer !== undefined && pathIndex < ref.path.length) {
-      if (!('kind' in producer)) {
-        producer = selectChild(producer.blocks);
-        continue;
+    const target = resolveWorkflowResultPathTarget(producers.get(ref.producer.blockId), ref.path, visitChild);
+    if (!target || target.pathIndex === ref.path.length) return null;
+    const { block, pathIndex: valueStart } = target;
+    let pathIndex = valueStart;
+    const valuePath = workflowBlockResultValuePath(block);
+    for (const segment of valuePath) {
+      const actual = ref.path[pathIndex];
+      if (actual === WORKFLOW_IMAGE_RESULT_COUNT_FIELD && pathIndex === ref.path.length - 1) return null;
+      if (actual !== segment) {
+        return { producerBlockId: block.id, field: String(actual), pathIndex, outsideAnswer: true as const };
       }
-      switch (producer.kind) {
-        case 'loop': {
-          const iteration = ref.path[pathIndex++];
-          if (typeof iteration !== 'number' && iteration !== 'last') return null;
-          if (producer.repetition.kind === 'items' && ref.path[pathIndex++] !== 'results') return null;
-          producer = selectChild(producer.body);
-          break;
-        }
-        case 'parallel': {
-          const index = ref.path[pathIndex++];
-          if ((typeof index !== 'number' && index !== 'last') || ref.path[pathIndex++] !== 'results') return null;
-          producer = index === 'last' ? producer.branches.at(-1) : producer.branches[index];
-          break;
-        }
-        case 'if':
-          producer = selectChild([...producer.then, ...producer.otherwise]);
-          break;
-        case 'group':
-          producer = selectChild(workflowGroupInvocationBlocksV1(producer));
-          break;
-        default: {
-          const valuePath = workflowBlockResultValuePath(producer);
-          for (const segment of valuePath) {
-            const actual = ref.path[pathIndex];
-            if (actual === WORKFLOW_IMAGE_RESULT_COUNT_FIELD && pathIndex === ref.path.length - 1) return null;
-            if (actual !== segment) {
-              return { producerBlockId: producer.id, field: String(actual), pathIndex, outsideAnswer: true as const };
-            }
-            pathIndex++;
-          }
-          const field = ref.path[pathIndex];
-          return typeof field === 'string' ? { producerBlockId: producer.id, field, pathIndex } : null;
-        }
-      }
+      pathIndex++;
     }
-    return null;
+    const field = ref.path[pathIndex];
+    return typeof field === 'string' ? { producerBlockId: block.id, field, pathIndex } : null;
   };
+}
+
+export function findWorkflowResultPathProducer(
+  blocks: readonly WorkflowBlock[],
+  id: string | number | undefined,
+): WorkflowBlock | WorkflowParallelBranch | undefined {
+  for (const block of blocks) {
+    if (block.id === id) return block;
+    if (block.kind === 'parallel') {
+      const branch = block.branches.find(branch => branch.id === id);
+      if (branch !== undefined) return branch;
+    }
+  }
+  return undefined;
+}
+
+/** Locate the authored output that owns the remaining path segments. */
+export function resolveWorkflowResultPathTarget(
+  producer: WorkflowBlock | WorkflowParallelBranch | undefined,
+  path: readonly (string | number)[],
+  visitChild?: (id: string, index: number) => void,
+): { block: WorkflowBlock; pathIndex: number } | null {
+  let pathIndex = 0;
+  const selectChild = (blocks: readonly WorkflowBlock[]) => {
+    const index = pathIndex++;
+    const selected = findWorkflowResultPathProducer(blocks, path[index]);
+    if (selected !== undefined) visitChild?.(selected.id, index);
+    return selected;
+  };
+  while (producer !== undefined && pathIndex < path.length) {
+    if (!('kind' in producer)) {
+      producer = selectChild(producer.blocks);
+      continue;
+    }
+    switch (producer.kind) {
+      case 'loop': {
+        const iteration = path[pathIndex++];
+        if (typeof iteration !== 'number' && iteration !== 'last') return null;
+        if (producer.repetition.kind === 'items' && path[pathIndex++] !== 'results') return null;
+        producer = selectChild(producer.body);
+        break;
+      }
+      case 'parallel': {
+        const index = path[pathIndex++];
+        if ((typeof index !== 'number' && index !== 'last') || path[pathIndex++] !== 'results') return null;
+        producer = index === 'last' ? producer.branches.at(-1) : producer.branches[index];
+        break;
+      }
+      case 'if':
+        producer = selectChild([...producer.then, ...producer.otherwise]);
+        break;
+      case 'group':
+        producer = selectChild(workflowGroupInvocationBlocksV1(producer));
+        break;
+      default:
+        return { block: producer, pathIndex };
+    }
+  }
+  return producer !== undefined && 'kind' in producer ? { block: producer, pathIndex } : null;
+}
+
+export function resolveWorkflowDraftResultPathTarget(
+  draft: WorkflowDraftLists,
+  producerId: string,
+  path: readonly (string | number)[],
+): ReturnType<typeof resolveWorkflowResultPathTarget> {
+  const { blocksById, branchesById } = getWorkflowDraftBlockIndex(draft);
+  return resolveWorkflowResultPathTarget(blocksById.get(producerId) ?? branchesById.get(producerId), path);
 }
 
 /** Resolve an authored result path through container outputs to its leaf field. */

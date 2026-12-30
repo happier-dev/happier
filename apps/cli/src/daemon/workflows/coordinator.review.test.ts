@@ -147,6 +147,32 @@ describe('workflow review pipeline', () => {
     await expect(coordinator.run({ runId, definition: workflow, inputs: {}, executionTarget, authorization }))
       .resolves.toMatchObject({ state: 'succeeded' });
   });
+  it('compares a recorded Wait choice without a result contract after resuming', async () => {
+    const runId = 'choice-without-result-contract';
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const workflow = definition([
+      { kind: 'wait', id: 'ready-check', document: { text: 'Confirm readiness', references: [], attachments: [] },
+        choices: [{ id: 'ready', label: 'Ready' }, { id: 'retry', label: 'Retry' }] },
+      { kind: 'if', id: 'route', when: { kind: 'compare', operator: 'eq',
+        left: { kind: 'result', producer: { blockId: 'ready-check', scope: { kind: 'current' } }, path: [] },
+        right: { kind: 'literal', value: 'ready' } },
+        then: [{ kind: 'finish', id: 'ready', outcome: 'no_work' }], otherwise: [] },
+    ]);
+    const coordinator = createWorkflowCoordinator({
+      store, resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async () => { throw new Error('Wait and Finish must not launch an Agent'); },
+    });
+    const run = () => coordinator.run({ runId, definition: workflow, inputs: {}, executionTarget, authorization });
+
+    await expect(run()).resolves.toMatchObject({ state: 'waiting_for_review' });
+    const held = store.list().find(row => row.blockId === 'ready-check');
+    expect(held).toMatchObject({ lifecycle: 'waiting_for_review' });
+    if (!held) throw new Error('Expected the persisted Wait hold');
+    await store.commitFact({ key: held.key, lifecycle: 'completed', result: 'ready',
+      review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
+
+    await expect(run()).resolves.toMatchObject({ state: 'skipped', skippedReason: 'no_work' });
+  });
   it('releases the retained conversation gate at durable entry before notification while keeping the draft fixed', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const notificationDelivered = deferred<void>();

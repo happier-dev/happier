@@ -926,6 +926,48 @@ describe('unresolved editor create identity (FIX194)', () => {
         await reopened.unmount();
     });
 
+    it('saves the original after discarding a refused Copy in place', async () => {
+        await renderRunEditor(<WorkflowEditorHostScreen source={newSource('Original workflow')} />);
+        await saveDirectlyFromUi();
+        const originalId = createdDefinitionId();
+        const source = { kind: 'saved', definitionId: originalId } as const;
+        await expectStored(originalId, 'Original workflow');
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+        const baseline = readBodyProps()!.draftStore.get();
+        await act(async () => {
+            readBodyProps()!.onChange({ ...baseline, name: 'Abandoned Copy' }, 'Rename');
+            readBodyProps()!.onCommitChange?.();
+        });
+        refuseArtifactCreate = true;
+        await copy();
+        expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'failed' });
+        expect(createdRows().map(row => row.id)).toEqual([originalId]);
+
+        await screen.pressByTestIdAsync('workflow-editor-menu.trigger');
+        await vi.waitFor(() => expect(screen.findHostByTestId('workflow-editor-menu-discard-changes')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflow-editor-menu-discard-changes');
+        await vi.waitFor(() => expect(readBodyProps()!.draftStore.get()).toEqual(baseline));
+        await act(async () => {
+            readBodyProps()!.onChange({ ...baseline, name: 'New edit to the source' }, 'Rename');
+            readBodyProps()!.onCommitChange?.();
+        });
+        refuseArtifactCreate = false;
+        definitionActions.create.mockClear();
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved' }));
+
+        expect(definitionActions.create).not.toHaveBeenCalled();
+        expect(definitionActions.update).toHaveBeenCalledTimes(1);
+        expect(definitionActions.update.mock.calls[0]?.[0]).toMatchObject({
+            definitionId: originalId, metadata: { title: 'New edit to the source' },
+        });
+        await expectStored(originalId, 'New edit to the source');
+        await screen.unmount();
+        const reopened = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get().name).toBe('New edit to the source'));
+        await reopened.unmount();
+    });
+
     it('retires a refused create when discarding from a retained tab', async () => {
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={newSource('Retained draft')} />);
         refuseArtifactCreate = true;

@@ -33,6 +33,29 @@ export function findInvalidWorkflowCodeResultFields(readType: (field: string) =>
   });
 }
 
+export function readWorkflowCodeResultValueError(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return 'Code step output must be a JSON object.';
+  }
+  const record = value as Record<string, unknown>;
+  const [invalid] = findInvalidWorkflowCodeResultFields(name => {
+    const field = record[name];
+    return field === undefined ? undefined : field === null ? 'null' : typeof field;
+  });
+  return invalid && `Code step output field "${invalid.name}" must be ${invalid.description} when present.`;
+}
+
+const DEFAULT_WORKFLOW_CODE_RESULT_CONTRACT = {
+  kind: 'json',
+  schema: { type: 'object', additionalProperties: true },
+} as const satisfies WorkflowResultContract;
+
+/** Legacy Text and omitted declarations both describe Code's open object output. */
+export function resolveWorkflowCodeResultContract(block: Extract<WorkflowBlock, { kind: 'code' }>) {
+  const declared = block.output?.kind === 'text' ? undefined : block.output;
+  return { effective: declared ?? DEFAULT_WORKFLOW_CODE_RESULT_CONTRACT, declared };
+}
+
 const DECISION_RESULT_FIELD = 'decision';
 
 export function workflowCodeDecisionOutput(block: WorkflowBlock | undefined) {
@@ -235,9 +258,7 @@ function projectWorkflowBlockAnswerFields(
   ] };
   if (block.kind === 'step' || block.kind === 'wait') return projectWorkflowResultFields(block.result);
   if (block.kind !== 'code') return null;
-  // Code may return any JSON unless it declares more than the default Text, which no Run checks.
-  const output = projectWorkflowResultFields(block.output);
-  return output.kind === 'text' ? { kind: 'advanced' } : output;
+  return projectWorkflowResultFields(resolveWorkflowCodeResultContract(block).effective);
 }
 
 const IMAGE_RESULT_VALUE = 'value';

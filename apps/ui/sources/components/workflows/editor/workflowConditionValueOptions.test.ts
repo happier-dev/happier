@@ -229,6 +229,28 @@ describe('workflow prompt reference scope', () => {
         });
     });
 
+    it('uses the declared Decision operands under two nested Groups', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'nested-decision', blocks: [
+            { kind: 'group', id: 'outer', body: [{ kind: 'group', id: 'inner', body: [{
+                ...step('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] },
+            }] }] }, step('next'),
+        ] });
+        const producer = { blockId: 'outer', scope: { kind: 'current' } } as const;
+        expect(resolveWorkflowConditionValueFacts(draft, { kind: 'result', producer, path: ['inner', 'judge'] }))
+          .toEqual({ type: 'choice', choices: ['continue', 'stop'] });
+    });
+
+    it('uses the declared Decision operands from a named Parallel branch', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'branch-decision', blocks: [
+            { kind: 'parallel', id: 'parallel', branches: [{ id: 'review', blocks: [{
+                ...step('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] },
+            }] }] }, step('next'),
+        ] });
+        const producer = { blockId: 'review', scope: { kind: 'current' } } as const;
+        expect(resolveWorkflowConditionValueFacts(draft, { kind: 'result', producer, path: ['judge'] }))
+          .toEqual({ type: 'choice', choices: ['continue', 'stop'] });
+    });
+
     it('offers the Code decision field as a choice and the whole object as a separate result', () => {
         const choices = ['continue', 'stop'];
         const code: WorkflowCodeLeafV1 = { kind: 'code', id: 'check', code: 'return { decision: "continue" };',

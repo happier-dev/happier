@@ -2831,6 +2831,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (!lifetime?.isCurrent()) return { status: 'unavailable' };
         const before = snapshotRef.current;
         if (before === null) return { status: 'refused', reason: 'draft_retired' };
+        pendingDefinitionCreatesRef.current = { save: null, copy: null };
         // After a conflict the saved version is the one saved elsewhere, so one Undo spans the whole discard.
         if (saveConflict?.currentDraft) {
             savedDraftRef.current = { ...saveConflict.currentDraft, draftId: before.draft.draftId };

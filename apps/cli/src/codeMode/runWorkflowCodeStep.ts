@@ -3,7 +3,7 @@ import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { readUnexpectedActionErrorDiagnosticV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { findInvalidWorkflowCodeResultFields } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { readWorkflowCodeResultValueError } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -121,20 +121,9 @@ function validateStructuredOutput(serialized: string):
     return { ok: false, error: `Invalid JSON output: ${error instanceof Error ? error.message : String(error)}` };
   }
 
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return { ok: false, error: 'Code step output must be a JSON object.' };
-  }
-
-  const record = parsed as Record<string, unknown>;
-  const [invalid] = findInvalidWorkflowCodeResultFields(name => {
-    const value = record[name];
-    return value === undefined ? undefined : value === null ? 'null' : typeof value;
-  });
-  if (invalid) {
-    return { ok: false, error: `Code step output field "${invalid.name}" must be ${invalid.description} when present.` };
-  }
-
-  return { ok: true, output: record as WorkflowCodeStepOutput };
+  const error = readWorkflowCodeResultValueError(parsed);
+  if (error !== undefined) return { ok: false, error };
+  return { ok: true, output: parsed as WorkflowCodeStepOutput };
 }
 
 function reportWorkerCleanupFailure(error: unknown): void {

@@ -94,6 +94,21 @@ describe('building a condition as one sentence', () => {
             right: { kind: 'literal', value: '1000' } }, runtime)).resolves.toBe(true);
     });
 
+    it('edits a number from a Step inside two saved Groups', async () => {
+        const outer = { kind: 'group', id: 'outer', body: [{ kind: 'group', id: 'inner', body: [check] }] } satisfies WorkflowBlock;
+        const left = { ...passed, producer: { ...passed.producer, blockId: outer.id }, path: ['inner', check.id, 'tests'] };
+        const condition: WorkflowCondition = { kind: 'compare', operator: 'eq', left, right: { kind: 'literal', value: 1 } };
+        const changed = vi.fn();
+        const reopened = buildWorkflowEditorDraftFromDefinition({ draftId: 'nested', name: 'Nested',
+            definition: createWorkflowDefinitionFixture({ blocks: [outer, { ...consumer, when: condition }] }) });
+        const gate = reopened.blocks[1];
+        if (gate?.kind !== 'if') throw new Error('The saved comparison did not reopen');
+        const screen = await renderScreen(<WorkflowConditionEditor label="If" condition={gate.when} draft={reopened}
+            consumerBlockId={gate.id} onChange={changed} testIDPrefix="cond" />);
+        await act(async () => screen.changeTextByTestId('cond-right-literal', '5'));
+        expect(changed.mock.lastCall?.[0]).toMatchObject({ left, right: { kind: 'literal', value: 5 } });
+    });
+
     it('adds an anomaly condition once its series is chosen, starting from the usual score', async () => {
         const changed = vi.fn();
         const screen = await renderScreen(<WorkflowConditionEditor label="Only run when" condition={undefined} draft={draft}

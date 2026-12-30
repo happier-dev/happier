@@ -32,6 +32,35 @@ const closingOutcome = (store: ReturnType<typeof createInMemoryWorkflowCoordinat
   [...store.records.values()].find((row) => row.blockId === 'rounds' && !row.frame)?.container?.closing;
 
 describe('workflow loop outcomes', () => {
+
+  it('branches and counts the declared Decision through two nested Groups', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const producer = { blockId: 'outer', scope: { kind: 'current' as const } };
+    const path = ['inner', 'judge'];
+    const stopWhen = { kind: 'compare' as const, operator: 'eq' as const,
+      left: { kind: 'result' as const, producer, path }, right: { kind: 'literal' as const, value: 'stop' } };
+    const definition = workflow([{ kind: 'loop', id: 'rounds', repetition: { kind: 'until', maxIterations: 2, stopWhen },
+      body: [{ kind: 'group', id: 'outer', body: [{ kind: 'group', id: 'inner', body: [
+        { ...step('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] } },
+      ] }] }, { kind: 'if', id: 'choose', when: stopWhen,
+        then: [{ ...step('matched'), input: [{ kind: 'loop_trailing_count', producer, path, equals: 'stop' }] }],
+        otherwise: [step('wrong')] }] }]);
+    const json = serializeWorkflowDocumentJsonV1({ kind: 'happier.workflow', version: 1, definition });
+    const parsed = await parseWorkflowDocumentYamlIngressV1(await serializeWorkflowDocumentYamlV1(parseWorkflowDocumentJsonV1(json)));
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed));
+    const ran: string[] = [];
+    const execute: WorkflowStepExecutor = async ({ step: current, beforeInputAdmission, input }) => {
+      await beforeInputAdmission();
+      ran.push(current.id);
+      if (current.id === 'matched') expect(input.values).toEqual([1]);
+      return current.id === 'judge'
+        ? { kind: 'completed', resultEncoding: 'typed', result: { decision: 'stop', reason: 'ready' } }
+        : { kind: 'completed', result: current.id };
+    };
+    await expect(createWorkflowCoordinator(deps(store, execute)).run(run(parsed.document.definition)))
+      .resolves.toMatchObject({ state: 'succeeded' });
+    expect(ran).toEqual(['judge', 'matched']);
+  });
   it('keeps within-budget siblings when a wider item index exhausts the prompt budget', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const items = Array.from({ length: 11 }, () => null);
@@ -321,10 +350,10 @@ describe('workflow loop outcomes', () => {
       .run(invalid)).resolves.toMatchObject({ state: 'failed', reason: 'invalid_input' });
   });
   it.each([false, true])('skips a guarded evaluator and keeps repeating (later match: %s)', async (laterMatch) => {
-    const authored = setWorkflowBlockOnlyWhen(workflow([{ kind: 'loop', id: 'rounds', body: [step('work')], repetition: {
+    const { name: _name, ...authored } = setWorkflowBlockOnlyWhen({ name: 'Rounds', ...workflow([{ kind: 'loop', id: 'rounds', body: [step('work')], repetition: {
       kind: 'evaluate', maxIterations: 2, history: 'all',
       evaluator: { ...step('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] } },
-    } }]), 'judge', {
+    } }]) }, 'judge', {
       kind: 'compare', operator: 'eq',
       left: { kind: 'result', producer: { blockId: 'work', scope: { kind: 'current' } }, path: [] },
       right: { kind: 'literal', value: 'ready' },
@@ -369,7 +398,8 @@ describe('workflow loop outcomes', () => {
       const index = params.iteration!.index;
       if (params.step.id === 'work' && interrupt && index === 2) throw new Error('restart after two decisions');
       await params.beforeInputAdmission();
-      if (params.step.id === 'work') return { kind: 'completed', resultEncoding: 'typed', result: index === 1 ? { picture } : {} };
+      const pictured: Record<string, typeof picture> = index === 1 ? { picture } : {};
+      if (params.step.id === 'work') return { kind: 'completed', resultEncoding: 'typed', result: pictured };
       const count = index === 1 ? 1 : 0;
       expect(params.input.imageInputs ?? []).toEqual(count ? [picture] : []);
       if (index === 2) expect(params.input.values).toContainEqual({ kind: 'evaluation_history', evaluations: [
