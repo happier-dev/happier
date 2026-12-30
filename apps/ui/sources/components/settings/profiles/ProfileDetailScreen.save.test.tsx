@@ -574,12 +574,13 @@ describe('Profile editor acknowledged save', () => {
         const { buildSessionCreationCorrespondence } = await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
         const { buildCommittedLaunchMetadata } = await import('../../../../../cli/src/agent/runtime/createSessionMetadata');
         const { NewProfileRoute } = await import('@/app/(app)/settings/profiles/new');
+        const { ProviderConnectionIdSchema } = await import('@happier-dev/protocol/providers/ids');
         const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
         const targetKey = 'agent:happier.agent.claude/claude';
         const directory = '/work/releases';
         const modelSelection = { v: 2, updatedAt: 12, ref: {
             source: 'account_provider_connection', agentTargetKey: targetKey,
-            providerConnectionId: 'release-provider', modelId: 'release-model',
+            providerConnectionId: ProviderConnectionIdSchema.parse('release-provider'), modelId: 'release-model',
         } } as const;
         const configuration = {
             model: { value: 'release-model', updatedAtMs: 12 }, mode: { value: null, updatedAtMs: 12 },

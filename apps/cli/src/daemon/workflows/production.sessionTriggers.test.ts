@@ -657,8 +657,9 @@ describe('scoped workflow claim admission', () => {
     }
     const execute: typeof storage.execute = async (operation, options) => {
       if (operation.operation === 'observation.reserve' && observation) {
-        const reserved = !observation.seen.includes(operation.key);
-        observation.seen.push(operation.key);
+        const key = String(operation.key);
+        const reserved = !observation.seen.includes(key);
+        observation.seen.push(key);
         return reserved ? { reserved, runId } : { reserved, runId: previousRunId };
       }
       if (operation.operation === 'initialize') {
@@ -797,6 +798,7 @@ describe('scoped workflow claim admission', () => {
       expect(storage.rows().map(({ index }) => index.lifecycle)).toContain('waiting_for_review');
     }
     if (refused) expect(resolveAccountEncryption).not.toHaveBeenCalled();
+    return undefined;
   }
 
   it.each(restrictedRoutingCases)('admits only content-free Restricted routing with its scoped key ($mode, $step)',
