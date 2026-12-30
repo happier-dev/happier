@@ -143,7 +143,7 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
                 {headerActions ? <View style={styles.headerActions}>{headerActions}</View> : null}
             </View>}
 
-            <View style={[styles.preview, chrome === 'card' ? styles.previewCard : null]}>
+            <View style={[styles.preview, chrome === 'card' || props.answersInFoot ? styles.previewCard : null]}>
                 <PresentedQuestionRequest.Provider value={presentedQuestion}>
                     <LazyToolInlineBody
                         mode="timeline"
