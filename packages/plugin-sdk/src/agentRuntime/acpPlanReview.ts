@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto';
-
 import type { AgentSessionRuntimeContext } from './context.js';
 
 /** Ask for explicit approval of a plan already interpreted by the calling Agent. */
@@ -25,7 +23,7 @@ export async function requestAcpPlanReview(
       ...(input.toolCallId === undefined ? {} : { toolCallId: input.toolCallId }),
     },
     nativeChoices: {
-      requirementId: input.toolCallId ?? input.requestId ?? randomUUID(),
+      requirementId: input.toolCallId ?? input.requestId ?? globalThis.crypto.randomUUID(),
       source: input.source,
       choices: [
         { id: 'approve', label: 'Approve plan', decision: 'approved', scope: 'once', response: { approved: true } },
