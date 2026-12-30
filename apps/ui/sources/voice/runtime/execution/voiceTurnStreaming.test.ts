@@ -356,7 +356,12 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
                 const backendTarget = convertBackendTargetRefV2ToV1(readBackendTargetRefV2(request.start.backendTarget));
                 const started = await startExecutionRun({
                     ...bridge,
-                    params: { ...request.start, backendTarget, sessionId: 'picture-session' },
+                    params: {
+                        ...request.start, backendTarget, sessionId: 'picture-session',
+                        readNativeOfferedModel: async () => {
+                            throw Object.assign(new Error('Fixture catalog unavailable'), { code: 'model_catalog_unavailable' });
+                        },
+                    },
                     parentProvider: 'claude', createRuntime, sendAcp: async () => {}, streamedTranscriptSession: null,
                     budgetRegistry: null, enqueueMarkerWrite: async () => {}, finishRun: async () => {},
                     executeBoundedRun: async () => {}, send: async () => ({ ok: true }),
@@ -704,17 +709,22 @@ describe('Voice streaming through retained initialization, execution transport a
         const nativeCanReturn = createDeferred<void>();
         let clicks = 0;
         const target = { kind: 'window', displayId: ':0', pid: 10, windowId: 20 } as const;
+        const capture = { captureId: 'native-picture', png: Buffer.from([1, 2, 3]),
+            geometry: { captureWidth: 40, captureHeight: 30, nativeWidth: 40, nativeHeight: 30,
+                originX: 0, originY: 0, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 40, height: 30 } },
+            accessibility: { complete: true, nodes: [] } };
+        let boundCaptureId: string | undefined;
         const computer = createComputerCaptureSource({
             sourceIdentity: { kind: 'machine-person', personId: accountId }, target, access: 'use',
             createDriver: async () => ({
                 checkPermissions: async () => ({ capture: 'granted', input: 'granted' }),
-                async capture() {
-                    return { captureId: 'native-picture', png: Buffer.from([1, 2, 3]),
-                        geometry: { captureWidth: 40, captureHeight: 30, nativeWidth: 40, nativeHeight: 30,
-                            originX: 0, originY: 0, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 40, height: 30 } },
-                        accessibility: { complete: true, nodes: [] } };
+                capture: async () => capture,
+                async prepareCapture(target) {
+                    return { capture, binding: { target, captureId: capture.captureId, geometry: capture.geometry, elementTokens: {} } };
                 },
-                async input(_target, _captureId, operation, options) {
+                bindCapture(binding) { boundCaptureId = binding.captureId; },
+                async input(_target, captureId, operation, options) {
+                    expect(captureId).toBe(boundCaptureId);
                     expect(operation).toEqual({ kind: 'click', x: 23, y: 16 });
                     clicks++;
                     options?.signal?.addEventListener('abort', () => takeoverReachedNative.resolve(undefined), { once: true });
