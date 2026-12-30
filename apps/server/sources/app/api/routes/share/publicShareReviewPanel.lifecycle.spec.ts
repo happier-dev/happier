@@ -287,6 +287,78 @@ it.each([true, false])("removes a withdrawn earlier row without losing admitted 
   }
 });
 
+it.each(["changed", "restored", "displaced"] as const)(
+  "recovers a withdrawn edit only when the refreshed pages cover its row (%s)", async scenario => {
+    const panel = document.createElement("aside");
+    const controller = new AbortController();
+    const rows = Array.from({ length: 100 }, (_, index) => {
+      const seq = 100 - index;
+      return { seq, comment: plainComment(`row-${seq}`, `Comment ${seq}`, seq) };
+    });
+    let admitted = rows.slice(30);
+    const getCursors: (string | null)[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>(async url => {
+      const before = new URL(String(url)).searchParams.get("beforeSeq");
+      getCursors.push(before);
+      const available = before === null ? admitted : admitted.filter(({ seq }) => seq < Number(before));
+      const selected = available.slice(0, 30);
+      return Response.json({ ...openReview, nextBeforeSeq: available.length > 30 ? selected.at(-1)?.seq : null,
+        comments: selected.map(({ comment }) => comment) });
+    });
+    const row = (seq: number) => panel.querySelector<HTMLElement>(`[data-comment-thread="row-${seq}"]`);
+    const recovered = () => panel.querySelectorAll<HTMLTextAreaElement>('[data-comment-draft="withdrawn-edit"]');
+    const enter = (area: HTMLTextAreaElement, value: string) => {
+      area.value = value;
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    try {
+      mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+        encrypted: false, storage: null, signal: controller.signal });
+      await vi.waitFor(() => expect(row(70)).not.toBeNull());
+      const rootDraft = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
+      enter(rootDraft, "Independent comment draft");
+      clickButton(row(70)!, "Edit");
+      const editor = row(70)!.querySelector("textarea")!;
+      enter(editor, "Unsent edit");
+      if (scenario === "restored") enter(editor, "Comment 70");
+
+      admitted = scenario === "displaced" ? rows : admitted.slice(1);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.waitFor(() => {
+        expect(row(70)).toBeNull();
+        expect(row(scenario === "displaced" ? 100 : 40)).not.toBeNull();
+      });
+      if (scenario === "changed") {
+        expect(recovered()).toHaveLength(1);
+        expect(recovered()[0]).toMatchObject({ readOnly: true, value: "Unsent edit" });
+        expect(recovered()[0]?.parentElement?.querySelector("[data-primary]")).toBeNull();
+      } else {
+        expect(recovered()).toHaveLength(0);
+      }
+      expect(rootDraft.value).toBe("Independent comment draft");
+      expect(getCursors).toEqual([null, null]);
+
+      if (scenario === "displaced") {
+        clickButton(panel, "Load earlier comments");
+        await vi.waitFor(() => expect(row(70)?.querySelector("textarea")?.value).toBe("Unsent edit"));
+      } else {
+        clickButton(panel, "Load earlier comments");
+        await vi.waitFor(() => expect(row(39)).not.toBeNull());
+        expect(recovered()).toHaveLength(scenario === "changed" ? 1 : 0);
+        admitted = rows.slice(30);
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.waitFor(() => expect(row(70)).not.toBeNull());
+        expect(row(70)?.querySelector("textarea")).toBeNull();
+        clickButton(row(70)!, "Edit");
+        expect(row(70)?.querySelector("textarea")?.value).toBe("Comment 70");
+        expect(recovered()).toHaveLength(scenario === "changed" ? 1 : 0);
+      }
+    } finally {
+      controller.abort();
+    }
+  },
+);
+
 it("does not restore the old text of an earlier comment edited during a held range read", async () => {
   const panel = document.createElement("aside");
   const controller = new AbortController();
@@ -1357,7 +1429,7 @@ it("uses the same unavailable copy when a real next-action client receives publi
   }
 });
 
-it.each(["retry the root", "cancel and reopen the reply"] as const)("keeps each guest post identity when they %s", async journey => {
+it.each(["retry the root", "add a trailing space before retrying the root", "cancel and reopen the reply"] as const)("keeps each guest post identity when they %s", async journey => {
   const panel = document.createElement("aside");
   const controller = new AbortController();
   const existing = { ...plainComment("existing", "Earlier comment", 1), author: "guest" };
@@ -1387,7 +1459,8 @@ it.each(["retry the root", "cancel and reopen the reply"] as const)("keeps each 
       field.value = value;
       field.dispatchEvent(new Event("input", { bubbles: true }));
     };
-    change(panel.querySelector<HTMLInputElement>('input[autocomplete="name"]')!, "Guest");
+    const name = panel.querySelector<HTMLInputElement>('input[autocomplete="name"]')!;
+    change(name, "Guest");
     const root = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
     const submitRoot = () => panel.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
     const earlier = () => threadFor(panel, "Earlier comment");
@@ -1397,7 +1470,7 @@ it.each(["retry the root", "cancel and reopen the reply"] as const)("keeps each 
     };
     const submitReply = () => earlier().querySelector<HTMLButtonElement>("[data-primary]")!.click();
     const lostResponse = () => vi.waitFor(() => expect(panel.querySelector("[data-comments-status]")?.textContent).toContain("Try again"));
-    if (journey === "retry the root") {
+    if (journey !== "cancel and reopen the reply") {
       change(root, "New root");
       submitRoot();
       await lostResponse();
@@ -1406,6 +1479,7 @@ it.each(["retry the root", "cancel and reopen the reply"] as const)("keeps each 
       await vi.waitFor(() => expect(earlier().textContent).toContain("Follow-up"));
       expect(root.value).toBe("New root");
       await vi.waitFor(() => expect(panel.querySelectorAll('[data-comment-thread="saved-1"]')).toHaveLength(1));
+      if (journey === "add a trailing space before retrying the root") change(name, "Guest ");
       submitRoot();
       await vi.waitFor(() => expect(root.value).toBe(""));
       expect(posts[2]).toEqual(posts[0]);

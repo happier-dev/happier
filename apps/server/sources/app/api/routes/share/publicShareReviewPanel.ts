@@ -163,10 +163,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         client.discardPostDraft();
         updatePost();
     });
-    on(nameInput, 'input', () => {
-        client.discardPostDraft();
-        updatePost();
-    });
+    on(nameInput, 'input', updatePost);
     on(emailInput, 'input', () => client.discardPostDraft());
     on(composer, 'submit', event => { event.preventDefault(); void submit(); });
     panel.replaceChildren(head, mode, list, footer, status);
@@ -598,12 +595,16 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (hadFocus) area.focus();
         return true;
     }
-    function reconcileMissingDrafts(previousPage: readonly PublicShareGuestComment[], complete: boolean) {
+    function reconcileMissingDrafts(
+        previousPage: readonly PublicShareGuestComment[],
+        coverage: 'all' | 'previously-visible' | 'narrowed-audience',
+    ) {
         const admitted = new Set(comments.map(comment => comment.id));
         // After narrowing, only known other-guest rows lose draft eligibility on a
         // partial read. Our comments and owner answers may be admitted on an earlier page.
-        const excluded = complete ? null : new Set(previousPage
-            .filter(comment => !comment.mine && comment.author === 'guest').map(comment => comment.id));
+        const excluded = coverage === 'all' ? null : new Set(previousPage
+            .filter(comment => coverage === 'previously-visible' || (!comment.mine && comment.author === 'guest'))
+            .map(comment => comment.id));
         const isMissing = (id: string) => !admitted.has(id) && (!excluded || excluded.has(id));
         for (const id of editDrafts.keys()) {
             if (isMissing(id)) keepWithdrawnEdit(id, previousPage.find(comment => comment.id === id)?.opened?.text);
@@ -704,7 +705,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             const previousPage = comments;
             comments = [...comments, ...result.value.comments.filter(comment => !known.has(comment.id))];
             nextBeforeSeq = result.value.nextBeforeSeq;
-            if (nextBeforeSeq === null) reconcileMissingDrafts(previousPage, true);
+            if (nextBeforeSeq === null) reconcileMissingDrafts(previousPage, 'all');
         }
         render();
     }
@@ -728,11 +729,14 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (!admitted.has(deleting ?? '')) deleting = null;
         if (!admitted.has(reacting ?? '')) reacting = null;
         closeReactorList();
-        reconcileMissingDrafts(previouslyVisible, false);
+        reconcileMissingDrafts(previouslyVisible, 'narrowed-audience');
         render();
     }
 
-    function acceptNewest(newest: PublicShareReviewPage, previous: PublicShareReviewOpenV1 | null) {
+    function acceptNewest(
+        newest: PublicShareReviewPage & { coversLoadedRange?: boolean },
+        previous: PublicShareReviewOpenV1 | null,
+    ) {
         const previouslyVisible = comments;
         comments = newest.comments;
         loaded = true;
@@ -745,8 +749,12 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                 || JSON.stringify(before) !== JSON.stringify(after)) closeReactorList();
         }
         nextBeforeSeq = newest.nextBeforeSeq;
-        if (nextBeforeSeq === null || previous?.commentVisibility === 'everyone' && newest.review.commentVisibility === 'own_and_replies') {
-            reconcileMissingDrafts(previouslyVisible, nextBeforeSeq === null);
+        if (nextBeforeSeq === null) {
+            reconcileMissingDrafts(previouslyVisible, 'all');
+        } else if (newest.coversLoadedRange) {
+            reconcileMissingDrafts(previouslyVisible, 'previously-visible');
+        } else if (previous?.commentVisibility === 'everyone' && newest.review.commentVisibility === 'own_and_replies') {
+            reconcileMissingDrafts(previouslyVisible, 'narrowed-audience');
         }
         if (visibilityChanged || nextBeforeSeq === null) {
             if (!comments.some(comment => comment.id === selected)) selected = null;
@@ -822,7 +830,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             admitted.push(...earlier.value.comments);
             cursor = earlier.value.nextBeforeSeq;
         }
-        return { ok: true as const, value: { ...newest, comments: admitted, nextBeforeSeq: cursor } };
+        return { ok: true as const, value: { ...newest, comments: admitted, nextBeforeSeq: cursor, coversLoadedRange: true } };
     }
     render();
     void refresh();
