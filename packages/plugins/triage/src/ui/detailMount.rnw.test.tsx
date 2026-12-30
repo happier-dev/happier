@@ -5184,9 +5184,10 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     onOpenTaskGraphDestination?: (subPath: string) => void;
     onNotification?: (notification: Readonly<{ message: string; severity?: string }>) => void;
     renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
+    hostedDetail?: boolean;
     parentMenu?: boolean;
 } = {}) {
-    return await mountShell({ taskGraph, taskInventory: options.query !== undefined, sharedTask: true, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, accountData: true, noScannedEntries: true,
+    return await mountShell({ taskGraph, taskInventory: options.query !== undefined, sharedTask: true, hostedDetail: options.hostedDetail, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, accountData: true, noScannedEntries: true,
         automaticDemandOnly: options.query === undefined,
         watchAccountData: options.watchAccountData,
         readSession: options.readSession,
@@ -5222,6 +5223,39 @@ function graphPiSession(failed = false): NonNullable<PluginUiTestkitHostHandlers
         settled: true, pendingPermissions: [],
     });
 }
+
+describe.each([
+    { layout: 'wide', hostedDetail: true },
+    { layout: 'pinned phone foot', hostedDetail: false },
+])('Task Start in the $layout', ({ hostedDetail }) => {
+    it.each([
+        { answer: 'open', state: 'backlog', inMenu: true },
+        { answer: 'taken', state: 'started', inMenu: true },
+        { answer: 'not_now', state: 'backlog', inMenu: false },
+        { answer: 'absent', state: 'backlog', inMenu: false },
+    ] as const)('places Start according to the $answer ask in $state', async ({ answer, state, inMenu }) => {
+        const graph = await graphFixture();
+        try {
+            const { parentId: _parent, ...task } = graph.readStored('old');
+            const ask = { to: 'colleague', by: graph.viewer.accountId, at: 2,
+                ...(answer === 'taken' || answer === 'not_now' ? { answer, answeredAt: 3 } : {}) };
+            graph.rows.get('todo.old')!.value = { ...task, state, ...(answer === 'absent' ? {} : { ask }) };
+            const page = await openGraphPage(graph, 'old', { hostedDetail });
+            await page.findByRole('heading', { name: task.title });
+            const more = await page.findByRole('button', { name: 'More actions' });
+            const foot = document.querySelector('[data-testid="triage-detail-footer"]');
+            expect(foot !== null).toBe(!hostedDetail);
+            const start = (await page.queryAllByRole('button')).find(({ name }) => /^Start(?: with .+)?$/.test(name ?? ''));
+            if (inMenu) {
+                expect(start).toBeUndefined();
+                await act(async () => { await page.press(more); });
+                await expect(page.findByRole('menuitem', { name: 'Start' })).resolves.toBeDefined();
+            } else {
+                expect(start).toBeDefined();
+            }
+        } finally { await graph.kit.dispose(); }
+    });
+});
 
 it('shows FOLLOW readiness once on the Task page while keeping the saved status in the menu', async () => {
     const graph = await graphFixture();
@@ -5728,6 +5762,21 @@ it('asks again for a version that came back after an accepted one', async () => 
         expect(document.body.textContent).toContain('An earlier version was accepted. This one is new.');
         expect(document.body.textContent).not.toContain('You accepted it.');
         await expect(page.getByRole('button', { name: 'Accept' })).resolves.toBeDefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each(['view', 'edit'] as const)('shows Task Session controls only when the reader can edit (%s)', async (access) => {
+    const graph = await graphFixture({ childOnly: true, access });
+    try {
+        const page = await openGraphPage(graph, 'old');
+        await page.findByRole('heading', { name: 'Existing task' });
+        for (const name of ['Start a Session', 'Send to a Session…']) {
+            if (access === 'edit') {
+                await expect(page.findByRole('button', { name })).resolves.toBeDefined();
+            } else {
+                await expect(page.queryByRole('button', { name })).resolves.toBeUndefined();
+            }
+        }
     } finally { await graph.kit.dispose(); }
 });
 

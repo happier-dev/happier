@@ -1765,12 +1765,16 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // The action row's agent Start/Send, published by its one start controller, offered again in the empty agent chapter.
   const [jobMenu, setJobMenu] = React.useState<readonly TriageJobMenuItem[]>(NO_JOB_MENU);
   const [agentEntry, setAgentEntry] = React.useState<TriageAgentEntryV1 | null>(null);
+  const storyAgentEntry = isInternalTaskReferenceV1(row.entryRef) && !canWriteTask ? null : agentEntry;
   // The action row's manual Review start, lent to the source's Overview for a pull request whose Review was skipped.
   const [manualReviewStart, setManualReviewStart] = React.useState<Readonly<{ start(): void }> | null>(null);
   // Action-local state (including prompt typing) must not rerender the source's detail body: the body is built here,
   // under the task's edit owner, and handed to the action region's placement as an already-made element.
   const personTaskRef = readTriageTaskShareRefV1(row.entryRef, context.accountScope);
-  const hasAsk = taskReview?.ask !== undefined;
+  const ask = taskReview?.ask;
+  const hasAsk = ask !== undefined;
+  const personHasTask = hasAsk && (ask.answer === undefined
+    || (ask.answer === 'taken' && taskReview?.state === 'started' && !startedTaskReadyForReview));
   const sourceInstanceId = selected?.sourceInstanceId;
   const taskTitle = snapshot?.title;
   const attachmentTitle = actionPresentation?.label;
@@ -1824,9 +1828,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         returnedBy={linkedSessionStates.get(taskReview?.earlierResult?.by.sessionId ?? '')?.state?.agent?.displayName}
         // The agent section holds a place only for work to show or an agent entry to offer, so the story draws no
         // hairline over an empty section.
-        renderAgentStep={() => header.linkedSessions.length === 0 && agentEntry === null ? null : (
+        renderAgentStep={() => header.linkedSessions.length === 0 && storyAgentEntry === null ? null : (
           <TriageAgentStep
-            entry={agentEntry}
+            entry={storyAgentEntry}
             onSelectSession={selectInlineSession}
             sessions={header.linkedSessions}
             hasMore={header.linkedSessionsHasMore}
@@ -2210,7 +2214,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
             // Somebody has begun: what comes next is known once the Task is read, and it's seldom another Start.
             || (detail?.kind === 'reading' && snapshot?.state.presentation === 'active' && snapshot.state.stage === 'started'))) ? null
             : job.model !== null ? <TriageJobLead model={job.model} isPhase={job.path.length > 0} />
-              : isInternalTaskReferenceV1(row.entryRef) && task.relations.subTasks !== null ? null : undefined}
+              : personHasTask || (isInternalTaskReferenceV1(row.entryRef) && task.relations.subTasks !== null) ? null : undefined}
           sourceChangesOpen={sourceChangesOpen}
           actionsNavigation={actionsNavigation}
           {...(sourcePrimaryWrite === null ? {} : { sourcePrimaryWrite })}
