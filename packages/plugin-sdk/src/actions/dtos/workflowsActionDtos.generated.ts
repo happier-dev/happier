@@ -353,7 +353,7 @@ export type WorkflowsActionInputById = {
     };
     readonly "workflow.run.edit": {
         runId: string;
-        workCapacityShare: number;
+        workCapacityShare: null | number;
     };
     readonly "workflow.run.pause": ActionDtoShape_8ac0191ccc2a24e4;
     readonly "workflow.run.resume": {
@@ -1996,7 +1996,7 @@ export type WorkflowsActionResultById = {
     readonly "workflow.run.edit": {
         originSessionId: string;
         runId: string;
-        workCapacityShare: number;
+        workCapacityShare: null | number;
     };
     readonly "workflow.run.pause": ActionDtoShape_2fbf11927511be56;
     readonly "workflow.run.resume": ActionDtoShape_2fbf11927511be56;

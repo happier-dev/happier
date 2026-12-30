@@ -145,16 +145,15 @@ export type ReviewReadsActionResultById = {
                 comparisonCapture?: undefined | {
                     target: ActionDtoShape_9e6789bc090fd334;
                     input: {
-                        workspace?: unknown;
                         cwd: string;
                         comparisonId: string;
                         source: ScmComparisonSource;
+                        sessionId?: string | undefined;
                         commitSelection?: ActionDtoShape_352404a0da56eeca;
                         backendPreference?: ActionDtoShape_35743730220635d7;
                         turnId?: string | undefined;
                         checkpointReceiptId?: string | undefined;
                         turnEvidenceMode?: 'agent_reported' | 'checkpoint' | 'reconciled' | undefined;
-                        sessionId?: string | undefined;
                         projection?: undefined;
                     };
                 };

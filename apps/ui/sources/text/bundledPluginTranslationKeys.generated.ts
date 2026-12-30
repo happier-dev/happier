@@ -5434,6 +5434,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.keepAll'
     | 'plugins.documentPreviews.officePage.leaveIt'
     | 'plugins.documentPreviews.officePage.moreRows'
+    | 'plugins.documentPreviews.officePage.newWords'
     | 'plugins.documentPreviews.officePage.next'
     | 'plugins.documentPreviews.officePage.noMessage'
     | 'plugins.documentPreviews.officePage.notAdded'
@@ -5445,6 +5446,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.previous'
     | 'plugins.documentPreviews.officePage.quickView'
     | 'plugins.documentPreviews.officePage.quote'
+    | 'plugins.documentPreviews.officePage.restAsWas'
     | 'plugins.documentPreviews.officePage.selection'
     | 'plugins.documentPreviews.officePage.slideNamed'
     | 'plugins.documentPreviews.officePage.thePicture'
@@ -5510,6 +5512,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.unavailable'
     | 'plugins.documentPreviews.unsupported'
     | 'plugins.documentPreviews.word'
+    | 'plugins.documentPreviews.word.contents'
     | 'plugins.documentPreviews.workbook'
     | 'plugins.droid.text.factoryApiKey'
     | 'plugins.elevenlabs.text.bringYourOwnElevenlabsAccount'
@@ -17692,6 +17695,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.keepAll",
   "plugins.documentPreviews.officePage.leaveIt",
   "plugins.documentPreviews.officePage.moreRows",
+  "plugins.documentPreviews.officePage.newWords",
   "plugins.documentPreviews.officePage.next",
   "plugins.documentPreviews.officePage.noMessage",
   "plugins.documentPreviews.officePage.notAdded",
@@ -17703,6 +17707,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.previous",
   "plugins.documentPreviews.officePage.quickView",
   "plugins.documentPreviews.officePage.quote",
+  "plugins.documentPreviews.officePage.restAsWas",
   "plugins.documentPreviews.officePage.selection",
   "plugins.documentPreviews.officePage.slideNamed",
   "plugins.documentPreviews.officePage.thePicture",
@@ -17768,6 +17773,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.unavailable",
   "plugins.documentPreviews.unsupported",
   "plugins.documentPreviews.word",
+  "plugins.documentPreviews.word.contents",
   "plugins.documentPreviews.workbook",
   "plugins.droid.text.factoryApiKey",
   "plugins.elevenlabs.text.bringYourOwnElevenlabsAccount",

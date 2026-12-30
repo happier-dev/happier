@@ -736,6 +736,7 @@ export type ExecutionRunStartFailureDetailsV1 = {
         roleLeftOut?: Readonly<ActionDtoShape_75da57637b28b496> | undefined;
         cause?: Readonly<any & ActionDtoShape_424b7021024ce822> | undefined;
         rule?: ActionDtoShape_d76d4665820d7771;
+        workflowShares?: Record<string, number> | undefined;
     } & ActionDtoShape_424b7021024ce822> | undefined;
     executionRunPreflight?: undefined | {
         phase: 'capabilities.describe';
