@@ -139,7 +139,7 @@ function flowWaitNote(task: BigJobFixtureTask, before: readonly string[]): strin
     if (state === 'needs_you') return 'Waits for your answer';
     if (state === 'done') return 'Done';
 
-    const waitingOn = before.map(key => TASKS.get(key)).filter(task => task !== undefined && task[3] !== 'done');
+    const waitingOn = before.map(key => TASKS.get(key)).filter(task => task !== undefined).filter(task => task[3] !== 'done');
     const names = waitingOn.slice(0, 2).map(task => quoteTask(task[1]));
     if (names.length === 0) return 'Can start';
     return `After ${names.join(' and ')}${waitingOn.length > 2 ? ` and ${waitingOn.length - 2} more` : ''}`;
