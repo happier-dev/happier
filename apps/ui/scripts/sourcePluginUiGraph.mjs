@@ -11,19 +11,20 @@ const CONTRIBUTION_CATALOG = '@happier-dev/protocol/plugins/contributions/catalo
 // every source file in an SDK dependency as an input of every plugin UI.
 // Installed packages stay external here; `installedImports` names each one with
 // the package.json it resolves from, so its installed content keys the bundle.
+// `pluginDirectory` may name several plugins: one pass reads a file they share once.
 export async function readSourcePluginUiGraph({ repoDir, compiler, pluginDirectory, packages, resolveSourceImport, inventory = false }) {
-  const owner = packages.get(`@happier-dev/plugins-${pluginDirectory}`);
+  const owners = [pluginDirectory].flat().map(directory => packages.get(`@happier-dev/plugins-${directory}`)).filter(Boolean);
   const entries = compiler ? [
     inventory ? 'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs'
       : 'packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts.ts',
-  ].map(path => resolve(repoDir, path)).filter(existsSync) : owner ? [
+  ].map(path => resolve(repoDir, path)).filter(existsSync) : owners.flatMap(owner => [
     // The caller fingerprints the evaluated manifest value separately. Its
     // authoring graph does not become executable code in a UI artifact.
     ...(inventory && owner.manifest.exports?.['./manifest']
       ? [resolveWorkspaceSource(packages, `${owner.manifest.name}/manifest`)] : []),
     ...listBundledPluginUiArtifactExports(owner.manifest).map(path =>
       resolveWorkspaceSource(packages, `${owner.manifest.name}${path.slice(1)}`)),
-  ] : [];
+  ]);
   if (entries.length === 0) return { files: [], installedImports: [] };
   const { build } = await import('esbuild');
   const options = await sourcePluginUiBuildOptions({ repoRoot: repoDir, packages, resolveSourceImport });

@@ -69,7 +69,7 @@ test('source inventory discovers every watched input with one compiler graph in 
     } finally {
       active -= 1;
       completed += 1;
-      if (completed === 3) finishDiscovery();
+      if (completed === 2) finishDiscovery();
     }
   };
   const boundary = mock.module('esbuild', { namedExports: { ...esbuild, build },
@@ -85,13 +85,13 @@ test('source inventory discovers every watched input with one compiler graph in 
   });
   t.after(() => subscription.close());
   await discovered;
-  assert.equal(completed, 3, 'compiler and both plugin graphs contribute their watched inputs');
+  assert.equal(completed, 2, 'one graph for the compiler and one for all plugins, however many there are');
   for (const path of ['apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs',
     'packages/plugins/alpha/src/ui.ts', 'packages/plugins/alpha/src/second.ts',
-    'packages/plugins/alpha/src/shared.ts', 'packages/plugins/beta/src/ui.ts']) {
+    'packages/plugins/alpha/src/shared.ts', 'packages/plugins/beta/src/ui.ts', 'packages/plugins/beta/src/shared.ts']) {
     assert.ok(graphInputs.has(join(root, path)), `real compiler graph includes ${path}`);
   }
-  assert.deepEqual(sharedPayloadCopies, [1, 1], 'each watched plugin graph links its shared module once');
+  assert.deepEqual(sharedPayloadCopies, [2], 'each plugin links its shared module once');
   const { readSourcePluginUiBuildInputs } = await import('../../stack/scripts/utils/fs/workspaceBuildInputs.mjs');
   await write(join(root, 'packages/plugins/alpha/src/ui.ts'), 'export { view } from "./detail";');
   await write(join(root, 'packages/plugins/alpha/src/detail.ts'), 'export const view = 2;');

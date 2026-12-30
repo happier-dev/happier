@@ -129,7 +129,7 @@ export async function readSourcePluginUiBuildInputs({ repoDir, pluginDirectory, 
   // Executable inputs come from the resolved UI graph above. Retain shipped
   // Resources and hosted-static files without treating every daemon source
   // edit in this plugin as a UI change. Explicitly shipped sources still count.
-  for (const name of compiler ? [] : [`@happier-dev/plugins-${pluginDirectory}`]) {
+  for (const name of compiler ? [] : [pluginDirectory].flat().map(directory => `@happier-dev/plugins-${directory}`)) {
     if (!packages.has(name)) continue;
     const { root } = packages.get(name);
     const includeShippedFiles = true;

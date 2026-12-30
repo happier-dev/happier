@@ -244,13 +244,17 @@ export function watchUiSourcePluginInventory({ metroServer, metroConfig, uiPacka
     const packages = await readWorkspacePackages(repoRoot);
     const cli = JSON.parse(await readFile(resolve(repoRoot, 'apps/cli/package.json'), 'utf8'));
     const packageInputs = new Map();
-    // Discovery shares Expo's esbuild service; retain only one graph in flight.
+    const startedAt = Date.now();
+    // Discovery shares Expo's process and esbuild service, and no change is
+    // looked at until it ends. Read all plugins in one pass: a pass per plugin
+    // read the shared files once for each and took up to an hour here.
     const groups = [await readSourcePluginUiBuildInputs({ repoDir: repoRoot,
       compiler: true, inventory: true, packages, includeDirectories: true, packageInputs })];
-    for (const name of (cli.bundledDependencies ?? []).filter(name => name.startsWith('@happier-dev/plugins-'))) {
-      groups.push(await readSourcePluginUiBuildInputs({ repoDir: repoRoot,
-        pluginDirectory: name.slice('@happier-dev/plugins-'.length), inventory: true, packages, includeDirectories: true, packageInputs }));
-    }
+    const pluginDirectory = (cli.bundledDependencies ?? []).filter(name => name.startsWith('@happier-dev/plugins-'))
+      .map(name => name.slice('@happier-dev/plugins-'.length));
+    groups.push(await readSourcePluginUiBuildInputs({ repoDir: repoRoot,
+      pluginDirectory, inventory: true, packages, includeDirectories: true, packageInputs }));
+    logger.info?.(`[source-ui] phase=plugin-ui-inputs elapsedMs=${Date.now() - startedAt} plugins=${pluginDirectory.length}`);
     const sourceInputs = readSourceUiAssetsRecord(resolveSourceUiAssetsRecordPath(inventoryPath))?.inputPaths ?? [];
     const pluginPaths = new Set([...groups.flat(), 'apps/cli/package.json', 'apps/ui/package.json'].map(path => resolve(repoRoot, path)));
     const paths = new Set([...pluginPaths, ...sourceInputs, ...sourceInputs.map(path => dirname(path))].map(path => resolve(repoRoot, path)));
