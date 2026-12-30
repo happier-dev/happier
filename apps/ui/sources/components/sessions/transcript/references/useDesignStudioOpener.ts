@@ -1,8 +1,7 @@
 import * as React from 'react';
-import { DESIGN_PLUGIN_ID, DESIGN_STUDIO_ID, resolveDesignStudioArtifactPath } from '@happier-dev/plugins-design';
-import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { projectPluginUiOpenSurfaceFailureCauseV1, type PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 
+import { buildDesignStudioOpenRequest } from '@/components/artifacts/designStudioOpenRequest';
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
@@ -24,15 +23,16 @@ export function useDesignStudioOpener(design: Readonly<{ serverId: string; artif
     const source = useOptionalSessionTranscriptSource();
     const openSurface = usePluginSurfaceDestinationNavigationBinding()?.openSurface;
     const [refusal, setRefusal] = React.useState<string | null>(null);
-    const subPath = resolveDesignStudioArtifactPath(DESIGN_WORK_ARTIFACT_KIND_V1, design.artifactId);
     const activeHome = useActiveServerAccountScopeLifetime();
     const onActiveHome = activeHome !== null && areServerProfileIdentifiersEquivalent(design.serverId, activeHome.scope.serverId);
-    if (source?.kind !== 'app' || !openSurface || !subPath || !onActiveHome) return { refusal };
+    if (source?.kind !== 'app' || !openSurface || !onActiveHome) return { refusal };
     return { refusal, open: (input) => {
+        const request = buildDesignStudioOpenRequest(design.artifactId, input);
+        if (!request) return;
         setRefusal(null);
         // The page owner opens the design, or says why it can't. Naming the Home the press was made on lets it refuse
         // once that Home is no longer the active one.
-        fireAndForget(Promise.resolve(openSurface({ destination: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_STUDIO_ID }, subPath, input }, activeHome.scope)).then((opened) => {
+        fireAndForget(Promise.resolve(openSurface(request, activeHome.scope)).then((opened) => {
             if (!opened.ok) setRefusal(resolveActionExecutionFailureMessage({ ok: false, errorCode: opened.code,
                 failureCause: projectPluginUiOpenSurfaceFailureCauseV1(opened.reason) },
             t('pluginSurfaces.openRefusal.plugin_surface_open_unavailable')));

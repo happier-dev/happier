@@ -1,3 +1,5 @@
+import { createElement, Fragment } from 'react';
+import { renderScreen } from '@/dev/testkit';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
@@ -24,11 +26,17 @@ installHomeGovernanceBoundaries(homes);
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
     renderCustomModals: true, confirmResult: true,
 }).module);
-const navigation = vi.hoisted(() => ({ push: vi.fn(), external: vi.fn() }));
+const navigation = vi.hoisted(() => ({ push: vi.fn(), external: vi.fn(), openSurface: vi.fn(async () => ({ ok: true })) }));
+vi.mock('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation', () => ({
+    usePluginSurfaceDestinationNavigationBinding: () => ({ openSurface: navigation.openSurface }),
+}));
 vi.mock('@/components/appShell/workspace/destinationRoute', () => ({ useRouter: () => ({ push: navigation.push }) }));
 vi.mock('@/utils/url/requestOpenExternalUrl', () => ({ requestOpenExternalUrlResult: navigation.external }));
 import { prepareDeploymentTestStart, privateTestDraft } from './testStartComparison';
 
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+const { VersionDesignLink } = await import('./TestLinks');
 const { useDeploymentTestLinks } = await import('./useDeploymentTestLinks');
 const { createDeploymentReadTransport } = await import('../deploymentReadTransport');
 const { useDeploymentChanges, useDeploymentVersionActions } = await import('./useDeploymentVersions');
@@ -186,12 +194,19 @@ describe('the Deployment Changes Home read', () => {
         const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const writer = await captureLazyActionAccountContext(serverId);
         const versions = [{ id: 'old', value: { kind: 'text', text: 'unchanged' } },
-            { id: 'new', value: { kind: 'text', text: 'improved' } }];
+            { id: 'new', value: { kind: 'text', text: 'improved' } },
+            { id: 'other', value: { kind: 'text', text: 'alternate' } }];
         const links = {
             session: { id: 'build-session', title: 'Build the offer' },
             pullRequest: { url: 'https://code.example.test/shop/pull/17', providerId: 'git.example/forge' },
-            designs: [{ versionId: 'new', ref: { serverId, artifactId: 'design-offer' },
-                revision: { headerVersion: 2, bodyVersion: 3 }, buildNumber: 5 }],
+            designs: [
+                { versionId: 'new', ref: { serverId, artifactId: 'design-offer' },
+                    revision: { headerVersion: 2, bodyVersion: 3 }, buildNumber: 5 },
+                { versionId: 'other', ref: { serverId, artifactId: 'design-offer' },
+                    revision: { headerVersion: 2, bodyVersion: 3 }, buildNumber: 8 },
+                { versionId: 'old', ref: { serverId, artifactId: 'design-offer' },
+                    revision: { headerVersion: 2, bodyVersion: 3 } },
+            ],
             release: { id: 'release-offer', title: 'Offer release' },
         };
         const items = [];
@@ -220,8 +235,8 @@ describe('the Deployment Changes Home read', () => {
                 items: [{
                 key: 'offers/été', title: 'Preview draft', sentence: 'Only in the Artifact',
                 environments: [
-                    { environmentId: 'preview', choices: [{ name: null }, { name: 'Preview draft' }], audience: { share: 40 }, publishedAtMs: 5, serving: items[0].serving },
-                    { environmentId: 'production', choices: [{ name: null }, { name: 'Production draft' }], audience: { share: 40 } },
+                    { environmentId: 'preview', choices: [{ name: null }, { name: 'Preview draft' }, { name: null }], audience: { share: 40 }, publishedAtMs: 5, serving: items[0].serving },
+                    { environmentId: 'production', choices: [{ name: null }, { name: 'Production draft' }, { name: null }], audience: { share: 40 } },
                 ],
             }] } });
             const snapshot = lease.getSnapshot();
@@ -234,11 +249,24 @@ describe('the Deployment Changes Home read', () => {
             const rows = hook.getCurrent();
             expect(rows.map(({ kind, id }) => ({ kind, id }))).toEqual([
                 { kind: 'session', id: links.session.id }, { kind: 'pullRequest', id: links.pullRequest.url },
-                { kind: 'design', id: 'new' }, { kind: 'release', id: links.release.id },
+                { kind: 'design', id: 'new' }, { kind: 'design', id: 'other' },
+                { kind: 'design', id: 'old' }, { kind: 'release', id: links.release.id },
             ]);
             const design = rows.find(row => row.kind === 'design');
             expect(design).toMatchObject({ versionId: 'new', built: true, title: 'Production draft' });
-            design?.open();
+            navigation.openSurface.mockClear();
+            const screen = await renderScreen(createElement(Fragment, null, ...['new', 'other', 'old'].map(versionId =>
+                createElement(VersionDesignLink, { key: versionId, links: rows, versionId }))));
+            try {
+                await act(async () => { screen.pressByTestId('visitor-links.design.new'); });
+                await act(async () => { screen.pressByTestId('visitor-links.design.other'); });
+                await act(async () => { screen.pressByTestId('visitor-links.design.old'); });
+            } finally { await screen.unmount(); }
+            expect(navigation.openSurface.mock.calls).toEqual([5, 8].map(number => [
+                { destination: { pluginId: 'happier.design', localId: 'design-studio' },
+                    subPath: 'work/design-offer', input: { built: { number } } },
+                scope,
+            ]));
             expect(navigation.push).toHaveBeenLastCalledWith(expect.stringMatching(/^\/artifacts\/design-offer\?.*bodyVersion=3/));
             rows.find(row => row.kind === 'session')?.open();
             rows.find(row => row.kind === 'pullRequest')?.open();
