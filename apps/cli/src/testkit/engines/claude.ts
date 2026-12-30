@@ -71,6 +71,9 @@ export const withClaudeEngine = (
   run: (engine: SimulatedEngine & { vendor: ClaudeVendor }) => Promise<void>,
   terminal = false,
   init: Readonly<{
+    beforePromptWrite?: (text: string) => Promise<void>;
+    beforePromptRead?: (text: string) => Promise<void>;
+    afterPromptRead?: (text: string) => Promise<void>;
     tools?: readonly string[];
     mcp_servers?: readonly object[];
     apiKeySource?: string;
@@ -78,7 +81,7 @@ export const withClaudeEngine = (
   }> = {},
   acknowledgePrompts = true,
 ) => withTempDir('happier-engine-claude-', async cwd => {
-  const { initializeAccount, ...sessionInit } = init;
+  const { initializeAccount, beforePromptWrite, beforePromptRead, afterPromptRead, ...sessionInit } = init;
   const sdk = createSdkExecFixture({ providerExitOwnership: 'direct', acknowledgePrompts, initializeAccount });
   let args: readonly string[] = [];
   let sessionId = '';
@@ -142,7 +145,9 @@ export const withClaudeEngine = (
       if (refusal !== null) { void sdk.exitWith({ exitCode: 1, signal: null, stderr: refusal }); return; }
       // The hooks answer over the same stdio, so the vendor does not hold its input for them.
       void (async () => {
+        if (beforePromptRead) await beforePromptRead(text);
         await acceptPrompt(text);
+        if (afterPromptRead) await afterPromptRead(text);
         if (!withholdPromptIdentity) {
           await sdk.emit({ type: 'system', subtype: 'init', session_id: sessionId, uuid: randomUUID(), cwd, tools: [], mcp_servers: [], model: flag(args, '--model'), ...sessionInit });
         }
@@ -224,6 +229,9 @@ export const withClaudeEngine = (
         && isRecord(value.request) && value.request.subtype === 'initialize') {
         await sdk.exitWith({ exitCode: 47, signal: null, stderr: initializationRefusal });
         return;
+      }
+      if (beforePromptWrite && isRecord(value) && value.type === 'user' && isRecord(value.message)) {
+        await beforePromptWrite(readText(value.message.content));
       }
       await client.client.write(value);
     } } };

@@ -16,7 +16,7 @@ import { resolveTrackedSessionRunnerIdentity } from '../sessions/sessionReportCo
 import { resolveTrackedSessionRunnerActivity } from '../sessionRunnerRuntime/resolveRuntimeState';
 import type { RestartSessionRunnerCompletion } from './restartSessionRunnerOnCurrentRuntime';
 import type { OwnerRemainderCapture } from '../processes/endOwnerRemainder';
-import { SessionRunnerRestartAdmissionUnsupportedError, type SessionRunnerRestartAdmissionRelease } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
+import { SessionRunnerRestartAdmissionBusyError, SessionRunnerRestartAdmissionUnsupportedError, type SessionRunnerRestartAdmissionRelease } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { isCurrentTrackedSession, type ReadonlyTrackedSessionMap, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 type RestartCompletionWaiter = Readonly<{
@@ -83,6 +83,7 @@ class PlannedRunnerRestartExecution {
     signaled: boolean;
     notSignaledReason?: PlannedRunnerRestartNotSignaledReason;
     completionPromise?: Promise<RestartSessionRunnerCompletion>;
+    foregroundBoundary?: Promise<boolean>;
   }>) {}
 }
 
@@ -139,11 +140,13 @@ export async function requestPlannedRunnerRestart(
     params.restartRequestedSessions.delete(trackingKey);
     params.clearRestartIntent?.(trackingKey, message);
   };
+  let foregroundBoundary: Promise<boolean> | undefined;
   const captureExecution = () => new PlannedRunnerRestartExecution({
     tracked: params.tracked,
     deferral: params.deferral,
     signaled,
     ...(notSignaledReason ? { notSignaledReason } : {}),
+    ...(foregroundBoundary ? { foregroundBoundary } : {}),
     ...(completionState.promise ? { completionPromise: completionState.promise } : {}),
   });
   const runSwitch = async (
@@ -259,6 +262,12 @@ export async function requestPlannedRunnerRestart(
         let release: SessionRunnerRestartAdmissionRelease | null;
         try { release = await params.prepareSignal(signal); }
         catch (error) {
+          if (error instanceof SessionRunnerRestartAdmissionBusyError) {
+            notSignaledReason = 'turn_in_progress';
+            foregroundBoundary = error.waitForBoundary;
+            acknowledgeBoundary?.();
+            return false;
+          }
           if (!(error instanceof SessionRunnerRestartAdmissionUnsupportedError)) throw error;
           params.tracked.runnerRestartAdmissionUnsupportedPid = receivingPid;
           notSignaledReason = 'restart_admission_unsupported';
@@ -460,7 +469,8 @@ export async function requestPlannedRunnerRestart(
     return { signaled: true, completion };
   }
   if (!signaled && notSignaledReason === 'turn_in_progress' && params.deferral.kind === 'connected_service_switch'
-    && params.deferral.turnDeferralQueue.isTurnInFlight?.(params.sessionId)) {
+    && (selected.foregroundBoundary ? await selected.foregroundBoundary
+      : params.deferral.turnDeferralQueue.isTurnInFlight?.(params.sessionId))) {
     // A turn began between the boundary and the signal. The queue holds the request until that turn's boundary.
     return await requestPlannedRunnerRestart(params);
   }

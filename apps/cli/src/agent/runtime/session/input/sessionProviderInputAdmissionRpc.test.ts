@@ -16,6 +16,7 @@ import {
   requestSessionProviderInputAdmission,
   createSessionRunnerRestartAdmission,
   prepareSessionRunnerRestartAdmission,
+  SessionRunnerRestartAdmissionBusyError,
 } from './sessionProviderInputAdmissionRpc';
 
 async function cancelHeldCreation(rpc: RpcHandlerManager, method: string = SESSION_RPC_METHODS.EXECUTION_RUN_START) {
@@ -50,6 +51,64 @@ describe('session provider-input admission RPC composition', () => {
       await held;
       expect(await creating).toEqual({ admitted: true });
     } finally { owner.abort(); await held; await creating; }
+  });
+
+  it('lets a foreground turn settle the deferred replacement when a paused Run start finishes its old admission read', async () => {
+    const rpc = new RpcHandlerManager({ scopePrefix: 'session', encryptionMode: 'plain', logger: () => {} });
+    rpc.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_START, async () => ({ admitted: true }));
+    const queue = new MessageQueue2<string>(() => 'mode');
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue: queue,
+      session: { waitForMetadataUpdate: async () => false },
+    });
+    const readStarted = Promise.withResolvers<void>();
+    const currentness = Promise.withResolvers<boolean>();
+    const materializing = Promise.withResolvers<void>();
+    const finishMaterialization = Promise.withResolvers<void>();
+    const owner = new AbortController();
+    const paused = vi.spyOn(rpc, 'pauseRequestAdmission');
+    const admission = createSessionRunnerRestartAdmission(() => rpc, {
+      observeForegroundInputBoundary: consumer.observeForegroundInputBoundary,
+      readHoldCurrent: () => {
+        readStarted.resolve();
+        return currentness.promise;
+      },
+    });
+    const taken = rpc.runSessionPendingInput(owner.signal, async () => {
+      materializing.resolve();
+      await finishMaterialization.promise;
+      queue.pushImmediate('the foreground message', 'mode');
+      return await consumer.waitForNextInput({ abortSignal: owner.signal });
+    });
+    let preparing: Promise<unknown> | undefined;
+    let starting: Promise<unknown> | undefined;
+    try {
+      await materializing.promise;
+      preparing = prepareSessionRunnerRestartAdmission({
+        expectedPid: process.pid,
+        signal: owner.signal,
+        boundarySignal: owner.signal,
+        callRpc: admission,
+      }).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(paused).toHaveBeenCalledOnce());
+      starting = rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {}, { signal: owner.signal });
+      await readStarted.promise;
+      finishMaterialization.resolve();
+      await taken;
+      const decision = await preparing;
+      expect(decision).toBeInstanceOf(SessionRunnerRestartAdmissionBusyError);
+      if (!(decision instanceof SessionRunnerRestartAdmissionBusyError)) throw new Error('Expected the foreground boundary');
+      currentness.resolve(false); // The daemon has already given up this hold.
+      await expect(starting).resolves.toEqual({ admitted: true });
+      consumer.releaseInputBatch();
+      await expect(decision.waitForBoundary).resolves.toBe(true);
+    } finally {
+      paused.mockRestore();
+      owner.abort();
+      finishMaterialization.resolve();
+      currentness.resolve(false);
+      await Promise.allSettled([taken, preparing, starting]);
+    }
   });
 
   it.each(['local cancel', 'relayed cancel', 'target disconnect'] as const)(

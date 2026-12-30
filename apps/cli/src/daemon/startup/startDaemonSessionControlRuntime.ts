@@ -133,7 +133,7 @@ import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG } from '@happier-dev/protocol
 import type { PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { readTrackedSessionInputLiveWorkRequired } from '../lifecycle/readTrackedSessionInputLiveWork';
 import { endRunnerForItsPerson } from '../plannedRunnerRestart/endRunnerForItsPerson';
-import { prepareSessionRunnerRestartAdmission, SessionRunnerRestartAdmissionUnsupportedError } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
+import { prepareSessionRunnerRestartAdmission, SessionRunnerRestartAdmissionBusyError, SessionRunnerRestartAdmissionUnsupportedError } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { readTrackedSessionMaterializedStateObservationBinding } from '../sessions/trackedSessionFromMarker';
 import { rm } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
@@ -6498,7 +6498,7 @@ export async function startDaemonSessionControlRuntime(
       return 'activity_observation_unavailable';
     }
   };
-  const prepareSessionRunnerSignal = async (sessionId: string, expectedPid: number, signal: AbortSignal) => {
+  const prepareSessionRunnerSignal = async (sessionId: string, expectedPid: number, signal: AbortSignal, boundarySignal?: AbortSignal) => {
     try {
       return await withSessionProcessContext(sessionId, async (accountContext) =>
         await withSessionAccountHome(accountContext, async () => {
@@ -6508,7 +6508,7 @@ export async function startDaemonSessionControlRuntime(
           await assertSessionProcessCurrent(sessionId, accountContext);
           const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
           if (!tracked || (tracked.sessionRunnerPid ?? tracked.pid) !== expectedPid) return null;
-          return await prepareSessionRunnerRestartAdmission({ expectedPid, signal,
+          return await prepareSessionRunnerRestartAdmission({ expectedPid, signal, boundarySignal,
             onHold: attempt => {
               tracked.plannedRestartAdmission = attempt;
               attempt.signal.addEventListener('abort', () => {
@@ -6523,7 +6523,8 @@ export async function startDaemonSessionControlRuntime(
             }) });
         }), undefined, signal);
     } catch (error) {
-      if (error instanceof SessionRunnerRestartAdmissionUnsupportedError) throw error;
+      if (error instanceof SessionRunnerRestartAdmissionBusyError
+        || error instanceof SessionRunnerRestartAdmissionUnsupportedError) throw error;
       return null;
     }
   };
@@ -6622,7 +6623,8 @@ export async function startDaemonSessionControlRuntime(
         reason: input.restartDiagnostic.reason ?? input.restartDiagnostic.trigger,
         hasKnownRuntimeAuthRecovery: input.hasKnownRuntimeAuthRecovery,
         prepareSignal: signal => prepareSessionRunnerSignal(input.sessionId, input.tracked.sessionRunnerPid ?? input.tracked.pid,
-          AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal])),
+          AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]),
+          input.signal ? AbortSignal.any([input.signal, shutdownCancellationDomains.daemonWorkSignal]) : shutdownCancellationDomains.daemonWorkSignal),
         sessionId: input.sessionId,
         tracked: input.tracked,
         // Keep transition custody through the existing exact-predecessor

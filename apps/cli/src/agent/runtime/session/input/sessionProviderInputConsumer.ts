@@ -52,6 +52,7 @@ export class PendingQueueMaterializationAuthError extends Error {
 export type SessionProviderInputConsumerOptions<Mode, Message> = Readonly<{
   messageQueue: MessageQueue2<Mode, Message>;
   session: SessionProviderInputConsumerSession;
+  readInputLocalIds?: (message: Message) => readonly string[];
   beforeCollectQueuedBatch?: (() => void | Promise<void>) | null;
   readQueuedFollowWakeLocalIds?: () => readonly string[];
   beforePendingMaterialize?: (() => boolean | Promise<boolean>) | null;
@@ -226,7 +227,9 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   let settledAt: number | undefined;
   let observedUnsettled = false;
   let priorLiveWorkSignature: string | null = null;
+  let wakeForegroundBoundary: (() => void) | undefined;
   const notifyLiveWorkChanged = (): void => {
+    wakeForegroundBoundary?.();
     if (liveWorkListeners.size === 0) {
       // Retire an unobserved custody edge without querying Activity on the input path.
       settledAt = undefined;
@@ -270,6 +273,17 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   /** The Agent never got the held message, and rows behind it wait at the Home: the next host takes them all. */
   const canHandOverInput = (): boolean => preparationRetryLocalIds !== null && !hasOtherInputCustody()
     && opts.session.holdsOnlyUndispatchedProviderInput?.(preparationRetryLocalIds) === true;
+  const isTakingForegroundInput = (): boolean => {
+    if (activeProviderInputDispatches > 0) return true;
+    if (readAdmission() === null && preparationRetryLocalIds === null) {
+      return releasedInputBatch !== null || hasLocalInputCustody();
+    }
+    // A parked input cannot reach this Agent. Retiring the runner returns its
+    // undispatched claims to Pending, but a batch that reached the Agent must settle here.
+    if (!releasedInputBatch) return false;
+    const localIds = preparationRetryLocalIds ?? opts.readInputLocalIds?.(releasedInputBatch.message) ?? [];
+    return opts.session.holdsOnlyUndispatchedProviderInput?.(localIds) !== true;
+  };
   const readLiveWorkInput = (pending: PendingQueueState | undefined): SessionInputLiveWork['input'] =>
     // Held (blocked) rows wait for their person, and so does everything behind them.
     hasAcceptedInputCustody() || (pending?.known && pending.pendingBlockedCount === 0 && pending.pendingCount > 0)
@@ -619,6 +633,28 @@ export function createSessionProviderInputConsumer<Mode, Message>(
           priorLiveWorkSignature = null;
         }
       };
+    },
+    observeForegroundInputBoundary(signal) {
+      if (!isTakingForegroundInput()) return null;
+      let batch = releasedInputBatch;
+      return new Promise<boolean>(resolve => {
+        const finish = (settled: boolean) => {
+          if (wakeForegroundBoundary === onChange) wakeForegroundBoundary = undefined;
+          signal.removeEventListener('abort', onAbort);
+          resolve(settled);
+        };
+        const onChange = () => {
+          if ((batch && batch !== releasedInputBatch) || !isTakingForegroundInput()) {
+            finish(true);
+          } else {
+            batch ??= releasedInputBatch;
+          }
+        };
+        const onAbort = () => finish(false);
+        wakeForegroundBoundary = onChange;
+        signal.addEventListener('abort', onAbort, { once: true });
+        if (signal.aborted) onAbort();
+      });
     },
     releaseInputBatch() {
       if (releasedInputBatch === null) return;

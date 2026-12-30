@@ -208,6 +208,7 @@ import { resolveAttachedRunRuntimeContext } from '@/agent/runtime/resolveAttache
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import {
+  normalizePermissionModeQueuedPromptLocalIds,
   type PermissionModeQueuedPrompt,
   type PermissionModeQueuedPromptMode,
 } from '@/agent/runtime/permissions/queuedPrompt';
@@ -2903,6 +2904,7 @@ async function runHostedSessionRuntime(
   const { commitHostEvent: commitContextOnlyHostEvent, commitContextOnlyWorkerEvents, commitWorkerUpdateEvents } = workerUpdatePublication;
   inputConsumer = createSessionProviderInputConsumer({
     messageQueue,
+    readInputLocalIds: normalizePermissionModeQueuedPromptLocalIds,
     session: createSessionProviderInputConsumerSessionAdapter(currentLifecycleSession, {
       readNativeRuntimeActivitySnapshot: () => runtimeActivityProjection?.readAgentRuntimeSnapshot()
         ?? { state: 'unknown', activeCount: 0 },
@@ -3099,7 +3101,9 @@ async function runHostedSessionRuntime(
   };
   await clearSessionGuardStateOnRunnerStart(guardNotice);
   recordStartupPhase('host_input_setup');
-  const runnerRestartAdmission = createSessionRunnerRestartAdmission(() => session.rpcHandlerManager);
+  const runnerRestartAdmission = createSessionRunnerRestartAdmission(() => session.rpcHandlerManager, {
+    observeForegroundInputBoundary: inputConsumer.observeForegroundInputBoundary,
+  });
   registerSessionProviderInputAdmissionRpc({
     consumer: inputConsumer,
     runnerRestartAdmission,

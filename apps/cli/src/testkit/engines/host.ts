@@ -29,6 +29,10 @@ import { createTestGitScmBackendRegistry } from '@/testkit/scm/gitScmBackendRegi
 import type { ExecutionRunHostRuntimeMessageHandler } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { StoredCredentials } from '@/persistence';
+import { createRpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtime/waitForNextPermissionModeMessage';
+import { createSessionRunnerRestartAdmission, registerSessionProviderInputAdmissionRpc } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -59,6 +63,7 @@ import type { HostSessionRuntimeHookRuntime } from '@/agent/runtime/session/loop
 import { readReplaySeedV1FromMetadata } from '@/agent/runtime/replaySeed/replaySeedV1';
 import { createSessionProviderInputOutcomeBinding, normalizeHostProviderInputOutcome, projectSessionProviderInputRuntimeIssue, type HostProviderInputOutcomeEvidence } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
+import { normalizePermissionModeQueuedPromptLocalIds } from '@/agent/runtime/permissions/queuedPrompt';
 import { resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendRunResources';
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
@@ -421,6 +426,8 @@ type EngineSessionConversation = EngineConversation & {
 /** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. Without a text it only opens, as for a turn that goes on. */
 export async function openSession(
   engine: SimulatedEngine & {
+    onRunnerRestartAdmission?: (handler: ReturnType<typeof createSessionRunnerRestartAdmission>) => void;
+    onRunnerInputQueue?(queue: ReturnType<typeof createPermissionModeQueueState>['messageQueue']): void;
     onAgentState?(state: AgentState): void;
     beforeInputMetadataRefresh?(): Promise<void>;
     managedQuietIntervalMs?: number | null;
@@ -561,6 +568,13 @@ export async function openSession(
     getWorkspaceWrites: () => undefined, getMcpToolContext: () => MCP_TOOLS, onAbortRequested: () => stopTurn?.() });
   const readState = () => session.getAgentStateSnapshot() ?? {};
   // Happier's own instructions have their own owner and tests; without them the vendor gets just the person's text.
+  if (homeSession && engine.beforeInputMetadataRefresh) {
+    const refresh = session.refreshScopedModelBindingBeforeInput.bind(session);
+    session.refreshScopedModelBindingBeforeInput = async () => {
+      await engine.beforeInputMetadataRefresh!();
+      return await refresh();
+    };
+  }
   const resolveFreshSessionSystemPrompt = (async () => '') as unknown as SessionPromptPlanResolver;
   const bound = providerHandoff?.sessionBindingMetadata;
   const configured = await readConfigured(engine);
@@ -661,6 +675,28 @@ export async function openSession(
     accepted.observeProviderInputOutcome(outcome);
     if (outcome.type === 'input-custody-unknown') outcomes.push({ status: 'failed', reason: 'It is unknown whether the message arrived' });
   });
+  engine.onRunnerInputQueue?.(queue.messageQueue);
+  const inputConsumer = engine.onRunnerRestartAdmission ? createSessionProviderInputConsumer({
+    messageQueue: queue.messageQueue,
+    readInputLocalIds: normalizePermissionModeQueuedPromptLocalIds,
+    session: createSessionProviderInputConsumerSessionAdapter(session),
+    reconcileWhenEmpty: 'skip',
+    refreshBeforeQueuedBatch: false,
+  }) : undefined;
+  if (engine.onRunnerRestartAdmission) {
+    const restartRpc = homeSession?.client.rpcHandlerManager ?? createRpcHandlerManager({
+      scopePrefix: session.sessionId, encryptionMode: 'plain', encryptionVariant: 'dataKey',
+      encryptionKey: new Uint8Array(32), logger: () => undefined,
+    });
+    const restartAdmission = createSessionRunnerRestartAdmission(() => restartRpc, {
+      readHoldCurrent: async () => true,
+      observeForegroundInputBoundary: inputConsumer?.observeForegroundInputBoundary,
+    });
+    if (inputConsumer && homeSession) registerSessionProviderInputAdmissionRpc({
+      consumer: inputConsumer, rpcHandlerRegistrar: restartRpc, runnerRestartAdmission: restartAdmission,
+    });
+    engine.onRunnerRestartAdmission(restartAdmission);
+  }
   const restoreHttp = homeSession ? () => undefined : installEmptyProjectAccountRowsHttpBoundary();
   const registry = await pluginReloadController.acquireRuntimeRegistry({
     resolveRuntimeRegistry: async () => resolveExecutablePluginRuntimeRegistry({ contributes: contributions, pluginIds: [] }),
@@ -675,6 +711,7 @@ export async function openSession(
     ...(engine.managedQuietIntervalMs === undefined ? {} : { tellLeadWhenQuietAfterMs: engine.managedQuietIntervalMs }),
     ...(configured ? { backendTarget: configured.agentTarget } : {}) }, session, runtime: operations, hookRuntime: operations, permissionHandler, permissionModeState: queue,
     registerProviderAcceptedEffect: accepted.registerProviderAcceptedEffect,
+    inputConsumer,
     readConnectedServiceReplacement: homeSession?.readConnectedServiceReplacement,
     resolveFreshSessionSystemPrompt, runtimeDirectory: engine.cwd, initialResumeId: resume ?? '',
     setAbortRequestedCallback: callback => { stopTurn = callback; },
