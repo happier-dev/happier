@@ -3600,7 +3600,7 @@ describe('Growth → Social → New post', () => {
     // A time still being looked up is not sent with the old one.
     await page.press(await page.getByRole('button', { name: 'Next available slot' }));
     expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
-    slot.resolve({ scheduledAt: Date.now() + 2 * 86_400_000 });
+    await act(async () => { slot.resolve({ scheduledAt: Date.now() + 2 * 86_400_000 }); });
     await vi.waitFor(() => expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).not.toBe('true'));
     await page.press(await buttonNamed(page, 'Schedule 2 posts'));
     expect(locked()).not.toContain(false);
