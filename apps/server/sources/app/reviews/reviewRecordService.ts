@@ -86,7 +86,7 @@ async function endReplacedReviewRoundRuns(reviewId: string, currentRoundOrdinal:
         select: { id: true, accountId: true } });
     for (const { id: runId, accountId } of runs) {
         try {
-            const waiting = await db.automationRun.findFirst({ where: { id: runId, AND: [workflowRunAttentionWhere(accountId)] },
+            const waiting = await db.automationRun.findFirst({ where: { id: runId, AND: [workflowRunAttentionWhere(accountId, { includeInterruptedFailure: false })] },
                 select: { state: true, revision: true, finishedAt: true } });
             if (!waiting) continue;
             if (waiting.state !== 'failed') await cancelWorkflowRun({ accountId, runId, expectedRevision: waiting.revision });

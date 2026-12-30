@@ -1,4 +1,4 @@
-import { WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, mergeWorkflowNotificationConditionV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, type WorkflowNotificationConditionV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, mergeWorkflowNotificationConditionV1, workflowRunPresentedFailureAt, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, type WorkflowNotificationConditionV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunPrivateMetadataV1, WorkflowRunGetResultV1, WorkflowInvocationGetResultV1, WorkflowRunReadStateSetRequestV1Schema, WorkflowRunReadStateSetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -739,17 +739,24 @@ function selectCurrentSummaryProjection(
     // revision. A delayed pre-acknowledgement read cannot undo the committed fact.
     const storedSeen = stored.summary.attentionSeenFailureAt;
     const incomingSeen = incoming.summary.attentionSeenFailureAt;
-    const sameFailure = incoming.summary.state === 'failed' && stored.summary.state === 'failed'
-        && incoming.summary.finishedAt === stored.summary.finishedAt;
+    const storedFailure = workflowRunPresentedFailureAt(stored.summary);
+    const incomingFailure = workflowRunPresentedFailureAt(incoming.summary);
+    const sameFailure = stored.summary.state === incoming.summary.state && storedFailure === incomingFailure
+        && (stored.summary.state === 'failed' || storedFailure !== null);
     const incomingAckNewer = sameFailure && incomingSeen !== null && (storedSeen === null || incomingSeen > storedSeen);
     const storedAckNewer = sameFailure && storedSeen !== null && (incomingSeen === null || incomingSeen < storedSeen);
+    const olderInterruptedRead = incoming.summary.revision === stored.summary.revision && stored.summary.state === 'interrupted'
+        && incoming.summary.state === 'interrupted' && storedFailure !== null && (incomingFailure === null || incomingFailure < storedFailure);
     const failureSource = incomingAckNewer ? incoming.summary
-        : !parentCurrent || storedAckNewer ? stored.summary : incoming.summary;
+        : !parentCurrent || storedAckNewer || olderInterruptedRead ? stored.summary : incoming.summary;
     const invocationAttentionRequired = parentCurrent ? incoming.summary.invocationAttentionRequired : stored.summary.invocationAttentionRequired;
     const attentionRequired = failureSource.failureUnseen || invocationAttentionRequired;
     if (summary.failureUnseen !== failureSource.failureUnseen || summary.attentionSeenFailureAt !== failureSource.attentionSeenFailureAt
+        || summary.interruptedFailureAt !== failureSource.interruptedFailureAt
         || summary.invocationAttentionRequired !== invocationAttentionRequired || summary.attentionRequired !== attentionRequired) {
-        summary = { ...summary, failureUnseen: failureSource.failureUnseen,
+        const { interruptedFailureAt: _previousFailure, ...rest } = summary;
+        summary = { ...rest, failureUnseen: failureSource.failureUnseen,
+            ...(failureSource.interruptedFailureAt ? { interruptedFailureAt: failureSource.interruptedFailureAt } : {}),
             attentionSeenFailureAt: failureSource.attentionSeenFailureAt, invocationAttentionRequired, attentionRequired };
     }
     // Private list projections are opened by the authorized list host, including
@@ -1043,13 +1050,16 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
         applyWorkflowRunFailureSeenReceipt: (scope, request, receipt) =>
             set(state => {
                 const { runId, attentionSeenFailureAt } = receipt;
-                if (runId !== request.runId || attentionSeenFailureAt !== request.failedAt) return state;
+                if (runId !== request.runId) return state;
                 const key = workflowRunStoreKey(runId, scope);
                 const row = state.workflowRunsById[key];
                 const summary = row?.summary;
                 // Custody can advance independently of the acknowledged failure.
-                if (!summary || summary.ownerAccountId !== scope.accountId || summary.state !== 'failed'
-                    || summary.finishedAt !== request.failedAt || summary.revision < request.revision) return state;
+                if (!summary || summary.ownerAccountId !== scope.accountId || summary.revision < request.revision
+                    || workflowRunPresentedFailureAt(summary) !== request.failedAt) return state;
+                const readAt = toEpochMilliseconds(attentionSeenFailureAt);
+                const failedAt = toEpochMilliseconds(request.failedAt);
+                if (summary.state === 'interrupted' ? readAt < failedAt : readAt !== failedAt) return state;
                 const workflowRunsById = mergeWorkflowRunBodies(state.workflowRunsById, [{ ...row, summary: {
                     ...summary, attentionSeenFailureAt, failureUnseen: false, attentionRequired: summary.invocationAttentionRequired,
                 } }], scope);

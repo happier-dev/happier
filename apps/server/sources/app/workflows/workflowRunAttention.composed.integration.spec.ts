@@ -1,8 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, WorkflowRunSummaryV1Schema,
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol";
 import { db, prismaRuntime } from "@/storage/db";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 import { buildInboxWorkGroups } from "../../../../ui/sources/activity/presentation/buildInboxWorkGroups";
@@ -13,11 +14,12 @@ import { projectSessionAwarenessV1 } from "@happier-dev/protocol/sessions/awaren
 import type { InboxSessionAttentionEntry } from "../../../../ui/sources/activity/presentation/buildInboxSessionPresentation";
 import { listAutomationRuns } from "../automations/automationCrudService";
 import { workflowRunAttentionSql, workflowRunAttentionWhere, workflowRunSqlIdentifier } from "./workflowRunAttention";
-import { deleteWorkflowRun, listWorkflowRuns } from "./workflowRunService";
+import { deleteWorkflowRun, listWorkflowRuns, setWorkflowRunReadState } from "./workflowRunService";
 
 describe("workflow Run attention to Inbox through SQLite", () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: "happier-workflow-attention-" }); }, 120_000);
+    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: "happier-workflow-attention-",
+        env: { HAPPIER_SQL_TELEMETRY: "1", HAPPIER_SQL_TELEMETRY_FINGERPRINTS: "1" } }); }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
     it("indexes only human attention and keeps SQL summaries consistent with relational membership", async () => {
@@ -27,7 +29,7 @@ describe("workflow Run attention to Inbox through SQLite", () => {
         const scenarios: ReadonlyArray<{ state: string; lifecycle: string; attention: boolean; seen?: Date | null; finishedAt?: Date }> = [
             { state: "cancelled", lifecycle: "cancel_requested", attention: false },
             { state: "cancelled", lifecycle: "waiting_for_review", attention: false },
-            { state: "interrupted", lifecycle: "failed", attention: false },
+            { state: "interrupted", lifecycle: "running", attention: false },
             { state: "interrupted", lifecycle: "cancel_requested", attention: false },
             { state: "interrupted", lifecycle: "needs_attention", attention: true },
             { state: "interrupted", lifecycle: "outcome_uncertain", attention: true },
@@ -91,6 +93,103 @@ describe("workflow Run attention to Inbox through SQLite", () => {
         const runItems = inbox.flatMap(group => group.items).filter(item => item.kind === "workflow_run");
         expect(new Set(runItems.map(item => item.runId))).toEqual(expectedIds);
         expect(runItems.filter(item => item.row.summary?.heldCount === 1)).toHaveLength(1);
+    });
+
+    it.each(["plain", "e2ee"] as const)("refreshes only the starter's current failed manual step in %s Accounts", async mode => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: mode } });
+        const other = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: mode } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: "{}" } });
+        const automation = await db.automation.create({ data: { accountId: account.id, name: "Workflow",
+            templateCiphertext: "unopened-private-definition" } });
+        const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+            definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: "wait", id: "step",
+                document: { text: "Review", references: [], attachments: [] } }] },
+            context: { source: { kind: "automation", automationId: automation.id }, inputs: {}, machineId: machine.id,
+                executionTarget: { kind: "session" }, workspaceTarget: { project: { machineId: machine.id, directory: "/repo",
+                    checkoutRootPath: "/repo" } }, authorization: { principal: { kind: "host" } } },
+        });
+        const failureAt = new Date("2026-10-23T10:00:00.000Z");
+        const createRun = async (cause: "manual" | "schedule" | "sessionLifecycle", lifecycle: "failed" | "running") => {
+            const runId = randomUUID();
+            const binding = { v: 1, purpose: "accepted_snapshot", accountId: account.id, runId } as const;
+            const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1(
+                mode === "plain" ? { mode, acceptedSnapshot, binding }
+                    : { mode, acceptedSnapshot, binding, runDataKey: randomBytes(32), randomBytes },
+            ));
+            const run = await db.automationRun.create({ data: { id: runId, accountId: account.id,
+                originKind: "automation", automationId: automation.id, causeOccurredAt: failureAt,
+                ...(cause === "manual" ? { causeKind: "manual" } : {
+                    causeKind: "trigger", triggerId: randomUUID(), causeTriggerKind: cause, causeTriggerRevision: 0,
+                    occurrenceKey: randomBytes(32).toString("base64url"),
+                    ...(cause === "schedule" ? { causeScheduledFor: failureAt } : {
+                        causeSessionLifecycleEvent: "sessionStarted", causeSourceSessionId: randomUUID(),
+                        causeSessionLifecyclePolicyKind: "everyMatch",
+                    }),
+                }),
+                workflowAcceptedSnapshotEnvelope: envelope, workflowCustodyState: "pending", state: "interrupted",
+                scheduledAt: failureAt, dueAt: failureAt, assignments: { create: { machineId: machine.id, priority: 0 } } } });
+            const root = await db.workflowRunInvocation.create({ data: { id: randomUUID(), runId, sequence: 0n,
+                memberOrdinal: 0n, lifecycle: "running", contentEnvelope: "unopened-root-progress" } });
+            const step = await db.workflowRunInvocation.create({ data: { id: randomUUID(), runId, sequence: 1n,
+                parentRecordId: root.id, memberOrdinal: 0n, lifecycle, contentEnvelope: "unopened-private-progress", updatedAt: failureAt } });
+            return { run, step };
+        };
+        const { run, step } = await createRun("manual", "failed");
+        await createRun("schedule", "failed");
+        await createRun("sessionLifecycle", "failed");
+        await createRun("manual", "running");
+
+        const request = { accountId: account.id, attention: "required" as const, projection: "membership" as const,
+            pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES };
+        const attention = () => listWorkflowRuns(request);
+        const sqlAttention = async () => {
+            const id = workflowRunSqlIdentifier;
+            return (await db.$queryRaw<Array<{ id: string }>>(prismaRuntime.sql`
+                SELECT r.${id("id")} AS ${id("id")} FROM ${id("AutomationRun")} r
+                WHERE r.${id("accountId")} = ${account.id} AND ${workflowRunAttentionSql(account.id)}`)).map(row => row.id);
+        };
+        const measured = await captureSqlTelemetry(attention);
+        const firstPage = measured.result;
+        expect(firstPage.runs.map(row => row.id)).toEqual([run.id]);
+        const observed = WorkflowRunSummaryV1Schema.parse(firstPage.runs[0]);
+        expect(observed.interruptedFailureAt).toBe(failureAt.toISOString());
+        expect(await sqlAttention()).toEqual([run.id]);
+        expect((await listWorkflowRuns({ ...request, accountId: other.id })).runs).toEqual([]);
+
+        const workGroups = buildInboxWorkGroups({ workflowRuns: [workflowRunRowFromSummary(observed, null)],
+            workflowServerId: "home", sessionEntries: [], automationRuns: [], automationServerId: "home",
+            openApprovals: [], stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
+        const items = buildInboxItems({ workGroups, viewerAccountId: account.id, workflowServerId: "home", accountServerId: "home",
+            notices: [], sessionPresentation: { sessionsNeedingAttention: [], readySessions: [], markAllReadTargets: [], pendingRequestHydrationTargets: [] } });
+        const rows = items.filter(item => item.source.kind === "workflow_run");
+        expect(rows).toHaveLength(1);
+        const source = rows[0]?.source;
+        const ack = { runId: run.id, revision: run.revision, failedAt: failureAt.toISOString() };
+        expect(source).toMatchObject({ workflowFailureSeen: ack });
+        const acknowledge = { accountId: account.id, ...ack };
+        await setWorkflowRunReadState(acknowledge);
+        expect((await attention()).runs).toEqual([]);
+        expect(await sqlAttention()).toEqual([]);
+        const persisted = await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { attentionSeenFailureAt: true } });
+        expect(persisted.attentionSeenFailureAt!.getTime()).toBeGreaterThan(failureAt.getTime());
+        const later = new Date(persisted.attentionSeenFailureAt!.getTime() + 1);
+        await db.workflowRunInvocation.update({ where: { id: step.id }, data: { updatedAt: later } });
+        expect((await attention()).runs.map(row => row.id)).toEqual([run.id]);
+        await db.workflowRunInvocation.update({ where: { id: step.id }, data: { lifecycle: "superseded" } });
+        expect((await attention()).runs).toEqual([]);
+        await db.workflowRunInvocation.create({ data: { id: randomUUID(), runId: run.id, sequence: 2n,
+            parentRecordId: step.parentRecordId, memberOrdinal: 0n, attempt: 1n, lifecycle: "failed",
+            contentEnvelope: "unopened-retry-progress", updatedAt: later } });
+        expect((await attention()).runs.map(row => row.id)).toEqual([run.id]);
+        expect(await sqlAttention()).toEqual([run.id]);
+        await expect(setWorkflowRunReadState(acknowledge)).rejects.toMatchObject({ code: "currentness_conflict" });
+        expect((await attention()).runs.map(row => row.id)).toEqual([run.id]);
+
+        for (let index = 0; index < 5; index++) await createRun("manual", "failed");
+        const crowded = await captureSqlTelemetry(attention);
+        expect(crowded.result.runs).toHaveLength(6);
+        expect(measured.summary?.sqlCount).toBeGreaterThan(0);
+        expect(crowded.summary?.sqlCount).toBe(measured.summary?.sqlCount);
     });
 
     it("surfaces each failed managed occurrence once through Workflow attention, including without any Session", async () => {

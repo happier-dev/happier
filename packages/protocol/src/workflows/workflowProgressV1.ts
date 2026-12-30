@@ -340,6 +340,8 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   /** Current server attention membership, combining the owner notice and genuine invocation holds. */
   attentionRequired: z.boolean(),
   failureUnseen: z.boolean(),
+  /** Owner-private timestamp of the current failed invocation of an interrupted manual Run. */
+  interruptedFailureAt: z.optional(z.string().check(z.iso.datetime())),
   invocationAttentionRequired: z.boolean(),
   /** Owner-private acknowledgement; non-owner projections redact it to null. */
   attentionSeenFailureAt: z.nullable(z.string().check(z.iso.datetime())),
@@ -374,6 +376,11 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   finishedAt: z.nullable(z.string().check(z.iso.datetime())),
 }));
 export type WorkflowRunSummaryV1 = z.infer<typeof WorkflowRunSummaryV1Schema>;
+
+export function workflowRunPresentedFailureAt(summary: Pick<WorkflowRunSummaryV1, 'state' | 'finishedAt' | 'interruptedFailureAt'>): string | null {
+  if (summary.state === 'failed') return summary.finishedAt;
+  return summary.state === 'interrupted' ? summary.interruptedFailureAt ?? null : null;
+}
 
 /** Latest-started Run facts shared by Automation and selected-trigger summaries. */
 export const WorkflowRunLastStartedSummaryV1Schema = lazyZodSchema(() => z.strictObject({

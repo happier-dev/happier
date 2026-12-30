@@ -1,7 +1,7 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { WorkflowInvocationCompleteReviewRequestV1Schema, WorkflowInvocationCompleteReviewResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListRequestV1Schema, WorkflowInvocationListResultV1Schema, WorkflowInvocationPublishDraftRequestV1Schema, WorkflowInvocationPublishDraftResultV1Schema, WorkflowInvocationRetryResultV1Schema, WorkflowRunControlResultV1Schema, WorkflowRunDeleteResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunGetRequestV1Schema, type WorkflowInvocationCompleteReviewRequestV1, type WorkflowInvocationCompleteReviewResultV1, type WorkflowInvocationGetResultV1, type WorkflowInvocationListResultV1, type WorkflowInvocationPublishDraftRequestV1, type WorkflowInvocationPublishDraftResultV1, type WorkflowInvocationRetryResultV1, type WorkflowRunControlResultV1, type WorkflowRunDeleteResultV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import type { WorkflowInvocationLifecycleV1, WorkflowInvocationRetryInputV1, WorkflowResumeInputV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { workflowRunPresentedFailureAt, type WorkflowInvocationLifecycleV1, type WorkflowInvocationRetryInputV1, type WorkflowResumeInputV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { callWorkflowAction, type WorkflowActionExecute } from './callWorkflowAction';
 
@@ -70,9 +70,9 @@ export interface WorkflowRunDetailActions {
 
 export function readWorkflowRunFailureSeenInput(summary: WorkflowRunSummaryV1 | null | undefined, accountId: string | null | undefined):
     Parameters<WorkflowRunDetailActions['markFailureSeen']>[0] | null {
-    if (!summary?.failureUnseen || summary.state !== 'failed' || summary.finishedAt === null
-        || summary.ownerAccountId !== accountId) return null;
-    return { runId: summary.id, revision: summary.revision, failedAt: summary.finishedAt };
+    if (!summary?.failureUnseen || summary.ownerAccountId !== accountId) return null;
+    const failedAt = workflowRunPresentedFailureAt(summary);
+    return failedAt ? { runId: summary.id, revision: summary.revision, failedAt } : null;
 }
 
 export function createWorkflowRunDetailActions(dependencies: Readonly<{

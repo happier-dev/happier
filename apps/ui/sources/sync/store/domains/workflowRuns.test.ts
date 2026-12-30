@@ -119,6 +119,35 @@ describe('workflow run body store', () => {
             revision: 3, failureUnseen: false, attentionSeenFailureAt: failedAt, attentionRequired: false,
         });
     });
+    it('clears only the acknowledged interrupted failure and accepts a later failed attempt', () => {
+        const scope = { serverId: 'home-a', accountId: 'starter' };
+        const failedAt = '2026-10-23T10:00:00.000Z';
+        const readAt = '2026-10-23T10:00:01.000Z';
+        const secondFailure = '2026-10-23T10:00:02.000Z';
+        const unseen = { ...createWorkflowRunSummaryFixture({ id: 'interrupted', ownerAccountId: scope.accountId,
+            state: 'interrupted', finishedAt: null, revision: 2, failureUnseen: true, attentionRequired: true }),
+            interruptedFailureAt: failedAt };
+        const harness = createHarness();
+        const observed = () => harness.get().workflowRunsById[workflowRunStoreKey(unseen.id, scope)]?.summary;
+        const request = { runId: unseen.id, revision: unseen.revision, failedAt };
+        const receipt = { runId: unseen.id, attentionSeenFailureAt: readAt };
+        const attentionWindow = workflowRunListWindowStoreKey('attention', scope);
+        harness.get().applyWorkflowRunListPage({ scope, windowId: attentionWindow, runs: [unseen], mode: 'replace', nextCursor: null });
+        expect(harness.get().workflowRunListWindows[attentionWindow]?.runIds).toEqual([unseen.id]);
+        harness.get().applyWorkflowRunFailureSeenReceipt(scope, request, receipt);
+        expect(observed()).toMatchObject({ failureUnseen: false, attentionSeenFailureAt: readAt });
+        expect(harness.get().workflowRunListWindows[attentionWindow]?.runIds).toEqual([]);
+        harness.get().upsertWorkflowRuns([workflowRunRowFromSummary(unseen)], scope);
+        expect(observed()?.failureUnseen).toBe(false);
+        harness.get().upsertWorkflowRuns([workflowRunRowFromSummary({ ...unseen,
+            interruptedFailureAt: secondFailure, attentionSeenFailureAt: readAt })], scope);
+        harness.get().applyWorkflowRunFailureSeenReceipt(scope, request, receipt);
+        harness.get().upsertWorkflowRuns([workflowRunRowFromSummary(unseen)], scope);
+        expect(observed()).toMatchObject({
+            failureUnseen: true, interruptedFailureAt: secondFailure, attentionSeenFailureAt: readAt,
+        });
+    });
+
     it('retains unrelated window and invocation maps when removing an exact-only Run', () => {
         const store = createStore<State>()((set, get) => createWorkflowRunsDomain({ set, get }));
         store.getState().upsertWorkflowRuns([workflowRunRowFromSummary(summary({ id: 'exact-only' }))], null);

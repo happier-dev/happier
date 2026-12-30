@@ -9,10 +9,7 @@ import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { getWorkflowPublicationAudienceInTx } from "./workflowPublicationAudience";
 import { publishWorkflowRunMachineWakeInTx } from "./workflowRunMachineRouting";
 import { readWorkflowRunFrontierContinuationsInTx } from "./workflowRunFrontierContinuation";
-import {
-    readWorkflowRunInvocationAttentionInTx,
-    readWorkflowRunInvocationHoldIndexInTx,
-} from "./workflowRunAttention";
+import { readWorkflowRunAttentionIndexInTx } from "./workflowRunAttention";
 import { listWorkflowRunInvocations } from "./workflowRunService";
 
 function countTableSql(
@@ -227,13 +224,14 @@ describe("W10-A server Workflow SQL cost and portable-bind contracts (sqlite)", 
             { id: eligibleRunId, state: "interrupted", workflowCustodyState: "pending" },
             ...fillerIds.map((id) => ({ id, state: "interrupted", workflowCustodyState: "pending" })),
         ];
-        const attentionRunIds = [attentiveRunId, ...fillerIds];
+        const attentionRuns = [attentiveRunId, ...fillerIds].map(id => ({
+            id, accountId: ownerId, originKind: "direct", causeKind: null, state: "interrupted",
+        }));
 
         const [eligible, attentive, holds] = await inReadSnapshot(async (tx) => {
             const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, frontierRuns);
-            const attentionSet = await readWorkflowRunInvocationAttentionInTx(tx, attentionRunIds);
-            const holdRows = await readWorkflowRunInvocationHoldIndexInTx(tx, attentionRunIds);
-            return [continuation, attentionSet, holdRows] as const;
+            const { attentionIds, holdIndex } = await readWorkflowRunAttentionIndexInTx(tx, attentionRuns, ownerId);
+            return [continuation, attentionIds, holdIndex] as const;
         });
 
         expect(eligible.has(eligibleRunId)).toBe(true);
