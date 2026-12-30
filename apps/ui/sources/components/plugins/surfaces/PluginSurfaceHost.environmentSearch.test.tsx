@@ -15,7 +15,7 @@ import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { PLUGIN_UI_PRIVATE_SURFACE_ENTRY_PROVIDER_KEY } from '@/components/plugins/pluginUiPrivateCarrierKeys';
 import type { PluginReactNativeSurfaceModule } from '@/components/plugins/reactNative/PluginReactNativeSurface';
-import { act, createPlainAccountEncryptionCurrentnessFixture, renderScreen } from '@/dev/testkit';
+import { act, createDeferred, createPlainAccountEncryptionCurrentnessFixture, renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
@@ -91,7 +91,7 @@ it('updates Search on the Environment Overview without a Machine supply', async 
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (path === '/v1/features' || path === '/v1/features/authenticated') {
                 return Response.json(createRootLayoutFeaturesResponse({
-                    features: { plugins: { enabled: true, ui: { enabled: true, reactNativeBundles: { enabled: true } } } },
+                    features: { plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } } },
                 }));
             }
             return createEmptyAccountBootstrapHttpResponse(path, init) ?? new Response('{}', { status: 404 });
@@ -117,6 +117,9 @@ it('updates Search on the Environment Overview without a Machine supply', async 
     const target = { kind: 'deploymentEnvironment', serverId: lifetime.scope.serverId,
         environmentId: FATHOM.environmentId!, controllerMachineId: 'deployment-controller', projectSourceId: 'project-source' } as const;
     const site = { ...FATHOM, serverId: target.serverId };
+    const reviewed = AUDIT;
+    if (!reviewed.crawl) throw new Error('Expected a finished crawl in the audit fixture');
+    const { crawl } = reviewed;
     let audit = AUDIT;
     const snapshot = (value: unknown) => {
         const bytes = new TextEncoder().encode(JSON.stringify(value));
@@ -127,7 +130,7 @@ it('updates Search on the Environment Overview without a Machine supply', async 
     const history = () => snapshot(crawls());
     type HistoryListener = Parameters<PluginUiHostApi['watchResource']>[1];
     const histories = new Set<HistoryListener>();
-    const historyAvailable = Promise.withResolvers<void>();
+    const historyAvailable = createDeferred<void>();
     const localId = (reference: unknown) => reference && typeof reference === 'object' && 'localId' in reference
         ? reference.localId : undefined;
     const readResource: PluginUiHostApi['readResource'] = async reference => {
@@ -202,10 +205,10 @@ it('updates Search on the Environment Overview without a Machine supply', async 
                 for (const listener of histories) listener({ version: 1, kind: 'invalidated', subscriptionId: 'history', digest: history().digest });
             });
         }
-        await publish({ ...AUDIT, crawl: { ...AUDIT.crawl!, crawlId: 'clean-crawl' }, findings: [], extensions: [] });
+        await publish({ ...reviewed, crawl: { ...crawl, crawlId: 'clean-crawl' }, findings: [], extensions: [] });
         await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Fix with agent'));
         expect(screen.getTextContent()).toContain('Open in SEO');
-        await publish({ ...AUDIT, crawl: { ...AUDIT.crawl!, crawlId: 'next-fault' } });
+        await publish({ ...reviewed, crawl: { ...crawl, crawlId: 'next-fault' } });
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Fix with agent'));
     } finally {
         historyAvailable.resolve();
