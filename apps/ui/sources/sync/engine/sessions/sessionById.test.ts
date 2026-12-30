@@ -1745,6 +1745,7 @@ describe('fetchAndApplySessionById', () => {
       'AskUserQuestion',
       { question: 'Pick a color' },
       undefined,
+      1,
     );
     } finally {
       storage.setState(initialState, true);
@@ -1816,6 +1817,7 @@ describe('fetchAndApplySessionById', () => {
       'AskUserQuestion',
       { question: 'Pick a color' },
       undefined,
+      1,
     );
     } finally {
       storage.setState(initialState, true);
