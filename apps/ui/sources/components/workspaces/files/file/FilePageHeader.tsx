@@ -524,6 +524,8 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
             savedInEditor separated={separated} testID="file-page-connected-editor-saved" />
         : null;
     const trailingSeparated = separated || savedInEditor !== null;
+    // A phone's one line has room for what happens in the file now, or for where it lies.
+    const activityAlone = phoneBand && Boolean(props.activityFact);
     const attribution = props.deletion ? <FilePageDeletionFact {...props.deletion} separated={trailingSeparated} />
         : props.writing ? <FilePageAttributionFact agentName={props.writing.agentName} requesterName={null} updatedAt={null}
             writing={props.writing} separated={trailingSeparated} />
@@ -543,10 +545,10 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
                     </>
                 ) : undefined}
                 leading={props.fileName ? <FileIcon fileName={props.fileName} size={18} appearance="line" /> : undefined}
-                metaLeading={props.activityFact ? <>{breadcrumb}{props.activityFact}</> : breadcrumb ?? undefined}
+                metaLeading={activityAlone ? props.activityFact : props.activityFact ? <>{breadcrumb}{props.activityFact}</> : breadcrumb ?? undefined}
                 metaLeadingText={breadcrumb && !props.activityFact ? readFilePageCrumbsText(props.filePath!, props.breadcrumbRoot) : undefined}
-                meta={meta}
-                metaTrailing={savedInEditor ? <>{savedInEditor}{attribution}</> : attribution}
+                meta={activityAlone ? undefined : meta}
+                metaTrailing={activityAlone ? undefined : savedInEditor ? <>{savedInEditor}{attribution}</> : attribution}
                 actions={bandControls}
                 actionsFit={hosted ? 'compact' : undefined}
                 buttons={buttons}

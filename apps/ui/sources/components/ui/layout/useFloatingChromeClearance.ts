@@ -36,6 +36,9 @@ type PageBottomBarSeat = Readonly<{
     top: number;
     keptTop: number;
     report: (id: string, top: number | null, placement: PageBottomBarPlacement) => void;
+    /** The page itself says what the running turn does, so the capsule over it does not say it again. */
+    tellsTurn: boolean;
+    setTellsTurn: (tells: boolean) => void;
 }>;
 type PageBottomBarReport = Readonly<{ top: number; placement: PageBottomBarPlacement }>;
 const PageBottomBarSeatContext = React.createContext<PageBottomBarSeat | null>(null);
@@ -64,14 +67,17 @@ export function PageBottomBarSeatProvider(props: Readonly<{ children: React.Reac
                 : { ...current, [id]: { top: rounded, placement } };
         });
     }, []);
+    const [tellsTurn, setTellsTurn] = React.useState(false);
     const value = React.useMemo(() => {
         const all = Object.values(reports);
         return {
             top: Math.max(0, ...all.map((entry) => entry.top)),
             keptTop: Math.max(0, ...all.filter((entry) => entry.placement === 'kept').map((entry) => entry.top)),
             report,
+            tellsTurn,
+            setTellsTurn,
         };
-    }, [report, reports]);
+    }, [report, reports, tellsTurn]);
     return React.createElement(PageBottomBarSeatContext.Provider, { value }, props.children);
 }
 
@@ -85,6 +91,21 @@ export function usePageBottomSeat(edgeBottom: number, above: 'all' | 'kept' = 'a
     const seat = React.useContext(PageBottomBarSeatContext);
     const top = (above === 'kept' ? seat?.keptTop : seat?.top) ?? 0;
     return top > 0 ? Math.max(edgeBottom, top + theme.space.s8) : edgeBottom;
+}
+
+/** Whether the page under a floating companion already says what the running turn does. */
+export function usePageTellsTurn(): boolean {
+    return React.useContext(PageBottomBarSeatContext)?.tellsTurn ?? false;
+}
+
+/** A page that shows the running turn itself reports it here for as long as it does. */
+export function useReportPageTellsTurn(tells: boolean): void {
+    const setTellsTurn = React.useContext(PageBottomBarSeatContext)?.setTellsTurn;
+    React.useEffect(() => {
+        if (!tells || !setTellsTurn) return;
+        setTellsTurn(true);
+        return () => setTellsTurn(false);
+    }, [setTellsTurn, tells]);
 }
 
 /**

@@ -7,12 +7,15 @@ import { resolveWorkspaceSubpathV1, workspaceAddressFromRefV2 } from '@happier-d
 
 import { readSessionAgentLabel } from '@/components/sessions/companion/summary/useSessionSummaryModel';
 import { alertComposerError } from '@/components/sessions/composer/alertComposerFailure';
+import { usePhoneComposerDock } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { useReportPageTellsTurn } from '@/components/ui/layout/useFloatingChromeClearance';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { derivePendingRequestFlagsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
@@ -26,10 +29,12 @@ import { readActiveOfficeSelectionMessage, resolveActiveOfficeSelectionFile } fr
 const execute = createFrontDoorActionExecute();
 
 /** Both Office status placements read the same active turn and the same exact checkout. */
-export function OfficeFileActivity({ scope, sessionId, path, children }: Readonly<{
+export function OfficeFileActivity({ scope, sessionId, path, active, children }: Readonly<{
     scope: WorkspaceScopeBase;
     sessionId: string;
     path: string;
+    /** The file the person looks at; a page kept behind it says nothing. */
+    active: boolean;
     children: (activity?: React.ReactNode) => React.ReactNode;
 }>) {
     const phone = useSurfaceStateSize() === 'phone';
@@ -47,7 +52,12 @@ export function OfficeFileActivity({ scope, sessionId, path, children }: Readonl
         const session = selectHomeQualifiedSession(state, sessionId, scope.serverId, binding?.scope.serverId);
         if (!session) return null;
         const message = readActiveOfficeSelectionMessage(session, state.sessionMessages[sessionId]);
-        return message ? { message, agent: readSessionAgentLabel(session), canStop: hasSessionAgentInputAccess(session) } : null;
+        if (!message) return null;
+        const asks = derivePendingRequestFlagsFromSession(session);
+        return {
+            message, agent: readSessionAgentLabel(session), canStop: hasSessionAgentInputAccess(session),
+            asks: asks.hasPendingPermissionRequests || asks.hasPendingUserActionRequests,
+        };
     }), { sessions: [sessionId], sessionMessages: [sessionId] });
     const message = activity?.message ?? null;
     const place = React.useMemo(() => resolveActiveOfficeSelectionFile(message, file), [file, message]);
@@ -61,9 +71,13 @@ export function OfficeFileActivity({ scope, sessionId, path, children }: Readonl
             if (binding.isCurrent()) alertComposerError(error);
         }
     };
-    const status = place ? t('files.agentChangingOfficePlace', {
+    // While it asks the person something it changes nothing, and the question needs the room.
+    const status = place && !activity?.asks ? t('files.agentChangingOfficePlace', {
         agent: activity?.agent ?? t('session.collaboration.readiness.facts.agent'), place,
     }) : null;
+    // The question stands in the composer docked under the file; without that dock the capsule has to bring it.
+    const docked = usePhoneComposerDock();
+    useReportPageTellsTurn(active && phone && place !== null && (status !== null || docked));
     return <>
         {children(status ? <View style={styles.fact} testID="office-file-activity-header">
             {phone ? null : <Text variant="meta" accessible={false}>·</Text>}

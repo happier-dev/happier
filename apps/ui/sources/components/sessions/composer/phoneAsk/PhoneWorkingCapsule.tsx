@@ -10,7 +10,7 @@ import {
   useCoreCapsuleColors,
 } from '@/components/ui/status/capsuleHost';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
-import { useFloatingChromeClearance, usePageBottomSeat } from '@/components/ui/layout/useFloatingChromeClearance';
+import { useFloatingChromeClearance, usePageBottomSeat, usePageTellsTurn } from '@/components/ui/layout/useFloatingChromeClearance';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -177,7 +177,8 @@ export function resolvePhoneWorkingCapsuleKind(
  * After Send from the phone Ask sheet (lab ask Ap2): one capsule over the File page says the agent is on it,
  * "{agent} is working · View", "Queued input · View" while the message waits for the Session to run, or
  * amber "Needs you" when the Session waits on the person. View opens the
- * Session. It reads the Session's canonical status and leaves once that status settles.
+ * Session. It reads the Session's canonical status and leaves once that status settles. A page that says all
+ * this itself keeps the capsule away.
  */
 export function PhoneWorkingCapsule(
   props: Readonly<{
@@ -191,6 +192,7 @@ export function PhoneWorkingCapsule(
   const capsuleSession = usePhoneWorkingCapsuleSession(working ? props.sessionId : '', props.serverId);
   const status = useSessionStatus(capsuleSession?.session ?? null, { subscribeToSession: false });
   const kind = status ? resolvePhoneWorkingCapsuleKind(status.state) : null;
+  const pageTellsTurn = usePageTellsTurn();
 
   // The capsule follows one turn: once the Session has been seen working, a settled status ends it.
   const seenRef = React.useRef(false);
@@ -203,7 +205,7 @@ export function PhoneWorkingCapsule(
     else if (seenRef.current) sheet?.finish();
   }, [kind, sheet, working]);
 
-  if (!working || !kind || !capsuleSession) return null;
+  if (!working || !kind || !capsuleSession || pageTellsTurn) return null;
   const agentId = capsuleSession.agentId;
   return (
     <PhoneWorkingCapsuleView

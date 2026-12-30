@@ -565,7 +565,7 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
             } : undefined} />
         );
         return office && host?.targetKind === 'session' && props.sessionId
-            ? <OfficeFileActivity scope={scope} sessionId={props.sessionId} path={filePath}>{renderPage}</OfficeFileActivity>
+            ? <OfficeFileActivity scope={scope} sessionId={props.sessionId} path={filePath} active={context.details.active}>{renderPage}</OfficeFileActivity>
             : renderPage();
     }, [binding, scope, filePath, fileRootPath, breadcrumbRoot, onOpenFolder, textContent, requestEdit, onRevealInFilesTree,
         originalBuiltinTab, originalBuiltinTabState, props.sessionId, props.workspaceRefId, host]);
