@@ -5,9 +5,9 @@ import Svg, { Circle, Path } from 'react-native-svg';
 
 import {
     VISITOR_DOT_COUNT,
-    VISITOR_STREAM_HEIGHT_PX,
     visitorStreamDot,
     visitorStreamDotOpacity,
+    visitorStreamHeightPx,
     visitorStreamLaneAt,
     visitorStreamLanes,
     visitorStreamX,
@@ -25,9 +25,9 @@ export type VisitorStreamProps = Readonly<{
 
 const STEPS = 12;
 
-function lanePath(lane: VisitorStreamLane): string {
+function lanePath(lane: VisitorStreamLane, height: number): string {
     const at = (across: number, step: number) =>
-        `${visitorStreamX(lane, across, step / STEPS).toFixed(1)} ${(step / STEPS * VISITOR_STREAM_HEIGHT_PX).toFixed(1)}`;
+        `${visitorStreamX(lane, across, step / STEPS).toFixed(1)} ${(step / STEPS * height).toFixed(1)}`;
     const left = Array.from({ length: STEPS + 1 }, (_, step) => at(0, step));
     const right = Array.from({ length: STEPS + 1 }, (_, step) => at(1, STEPS - step));
     return `M${[...left, ...right].join('L')}Z`;
@@ -37,16 +37,17 @@ function lanePath(lane: VisitorStreamLane): string {
 export const VisitorStream = React.memo(function VisitorStream({ shares, widthPx, weights }: VisitorStreamProps) {
     const { theme } = useUnistyles();
     const lanes = React.useMemo(() => visitorStreamLanes(shares, widthPx, weights), [shares, weights, widthPx]);
+    const height = visitorStreamHeightPx(widthPx);
     return (
-        <View style={{ height: VISITOR_STREAM_HEIGHT_PX }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <View style={{ height }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
             {lanes.length === 0 ? null : (
-                <Svg width={widthPx} height={VISITOR_STREAM_HEIGHT_PX}>
+                <Svg width={widthPx} height={height}>
                     {lanes.map((lane, index) => lane.part === 0 ? null
-                        : <Path key={index} d={lanePath(lane)} fill={theme.colors.surface.inset} />)}
+                        : <Path key={index} d={lanePath(lane, height)} fill={theme.colors.surface.inset} />)}
                     {Array.from({ length: VISITOR_DOT_COUNT }, (_, index) => {
                         const dot = visitorStreamDot(index);
                         const lane = lanes[visitorStreamLaneAt(lanes, dot.place)]!;
-                        return <Circle key={index} cx={visitorStreamX(lane, dot.across, dot.down)} cy={dot.down * VISITOR_STREAM_HEIGHT_PX}
+                        return <Circle key={index} cx={visitorStreamX(lane, dot.across, dot.down)} cy={dot.down * height}
                             r={dot.radius} fill={theme.colors.text.primary} opacity={visitorStreamDotOpacity(dot.down)} />;
                     })}
                 </Svg>

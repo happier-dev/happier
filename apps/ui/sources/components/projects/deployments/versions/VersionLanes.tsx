@@ -10,7 +10,7 @@ import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { VersionBadge } from './VersionBadge';
 import { VersionPicture } from './VersionPicture';
 import { VisitorStream } from './VisitorStream';
-import { VERSION_LANE_GAP_PX, VISITOR_STREAM_HEIGHT_PX, versionLaneBoxes } from './visitorStreamGeometry';
+import { versionLaneBoxes, versionLaneGapPx, visitorStreamHeightPx } from './visitorStreamGeometry';
 import { versionName, versionSpokenName } from './versionWords';
 
 /** Below this a lane has room for its badge and its share, not for a name. */
@@ -67,10 +67,10 @@ export const VersionLanes = React.memo(function VersionLanes({ choices, shares, 
     return (
         <View testID={testID} onLayout={onLayout}>
             {grid ? null : <><Text variant="body" style={styles.source}>{before}{count === null ? null : <Text variant="body" emphasis="semiBold" style={styles.strong}>{count}</Text>}{after}</Text>
-            <View style={styles.stream}>
+            <View style={[styles.stream, { height: visitorStreamHeightPx(width) }]}>
                 {width > 0 ? <VisitorStream shares={arriving} widthPx={width} weights={weights} active={active} /> : null}
             </View></>}
-            <View style={[styles.lanes, grid ? styles.lanesGrid : null]}>
+            <View style={[styles.lanes, grid ? styles.lanesGrid : { gap: versionLaneGapPx(width) }]}>
                 {lanes.map(({ version, index }) => {
                     const name = versionName(version);
                     const words = line(version, index);
@@ -107,8 +107,8 @@ export const VersionLanes = React.memo(function VersionLanes({ choices, shares, 
 
 const styles = StyleSheet.create((theme) => ({
     source: { color: theme.colors.text.secondary, textAlign: 'center' },
-    stream: { height: VISITOR_STREAM_HEIGHT_PX, marginTop: theme.space.s4, marginBottom: theme.space.s6 },
-    lanes: { flexDirection: 'row', gap: VERSION_LANE_GAP_PX, alignItems: 'flex-start' },
+    stream: { marginTop: theme.space.s4, marginBottom: theme.space.s6 },
+    lanes: { flexDirection: 'row', alignItems: 'flex-start' },
     lanesGrid: { flexWrap: 'wrap', columnGap: GRID_GAP_PX, rowGap: theme.space.s24 },
     lane: { flexShrink: 1, flexBasis: 0, minWidth: 0 },
     winner: { borderRadius: theme.borderRadius.lg + 3, borderWidth: 2, borderColor: theme.colors.state.success.foreground, margin: -3, padding: 1 },

@@ -1,6 +1,8 @@
 /** The visitors run down from one place into the versions below them, as many into each as it gets. */
-export const VISITOR_STREAM_HEIGHT_PX = 76;
-export const VERSION_LANE_GAP_PX = 16;
+/** On a phone the lanes stand closer and the way down is shorter. */
+const PHONE_LANES_PX = 480;
+export const visitorStreamHeightPx = (widthPx: number): number => widthPx > 0 && widthPx < PHONE_LANES_PX ? 64 : 76;
+export const versionLaneGapPx = (widthPx: number): number => widthPx > 0 && widthPx < PHONE_LANES_PX ? 8 : 16;
 export const VISITOR_DOT_COUNT = 170;
 
 /** Both edges of one lane, above and below, and its part of the visitors. */
@@ -9,12 +11,13 @@ export type VisitorStreamLane = Readonly<{ top: readonly [number, number]; botto
 /** Left edge and width of every lane; a lane with twice the weight is twice as wide. */
 export function versionLaneBoxes(count: number, widthPx: number, weights?: readonly number[]): readonly Readonly<{ left: number; width: number }>[] {
     const all = weights?.reduce((sum, weight) => sum + weight, 0) ?? count;
-    const room = widthPx - VERSION_LANE_GAP_PX * (count - 1);
+    const gap = versionLaneGapPx(widthPx);
+    const room = widthPx - gap * (count - 1);
     let left = 0;
     return Array.from({ length: count }, (_, index) => {
         const width = room * (weights?.[index] ?? 1) / all;
         const box = { left, width };
-        left += width + VERSION_LANE_GAP_PX;
+        left += width + gap;
         return box;
     });
 }

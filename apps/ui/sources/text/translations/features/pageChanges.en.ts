@@ -74,6 +74,7 @@ export const pageChanges = createPageChangesTranslations({
     manyVersions: "{count} versions",
     forWhat: "What it is for",
     forPlace: "For {place}",
+    siteSignUp: "Sign up for our newsletter",
     siteNews: "News from the kiln",
     siteLetter: "This is what\nyou get",
     siteNewPieces: "See new pieces\na week early",

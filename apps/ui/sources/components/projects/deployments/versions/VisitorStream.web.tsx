@@ -6,9 +6,9 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import type { VisitorStreamProps } from './VisitorStream';
 import {
     VISITOR_DOT_COUNT,
-    VISITOR_STREAM_HEIGHT_PX,
     visitorStreamDot,
     visitorStreamDotOpacity,
+    visitorStreamHeightPx,
     visitorStreamLaneAt,
     visitorStreamLanes,
     visitorStreamX,
@@ -16,7 +16,6 @@ import {
 
 const RUN_MS = 2600;
 const SHIFT_MS = 420;
-const HEIGHT = VISITOR_STREAM_HEIGHT_PX;
 
 type Dot = { across: number; down: number; speed: number; radius: number; lane: number };
 
@@ -24,6 +23,7 @@ type Dot = { across: number; down: number; speed: number; radius: number; lane: 
 export const VisitorStream = React.memo(function VisitorStream({ shares, widthPx, weights, active }: VisitorStreamProps) {
     const { theme } = useUnistyles();
     const reducedMotion = useReducedMotionPreference();
+    const height = visitorStreamHeightPx(widthPx);
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
     const shownRef = React.useRef<readonly number[]>(shares);
     const dotsRef = React.useRef<Dot[] | null>(null);
@@ -35,7 +35,7 @@ export const VisitorStream = React.memo(function VisitorStream({ shares, widthPx
         if (!canvas || !context || widthPx <= 0) return;
         const scale = Math.min(2, window.devicePixelRatio || 1);
         canvas.width = Math.round(widthPx * scale);
-        canvas.height = Math.round(HEIGHT * scale);
+        canvas.height = Math.round(height * scale);
         // The theme's colours may be custom properties; the element resolves them.
         const style = getComputedStyle(canvas);
         const ink = style.color;
@@ -49,7 +49,7 @@ export const VisitorStream = React.memo(function VisitorStream({ shares, widthPx
             const { across, down, speed, radius, place } = visitorStreamDot(index);
             return { across, down, speed, radius, lane: visitorStreamLaneAt(firstLanes, place) };
         });
-        const fade = context.createLinearGradient(0, 0, 0, HEIGHT);
+        const fade = context.createLinearGradient(0, 0, 0, height);
         // The same colour without its strength: "transparent" is black there and would darken the way.
         fade.addColorStop(0, pale.replace(/^rgba?\(([^,]+,[^,]+,[^,)]+).*$/, 'rgba($1, 0)'));
         fade.addColorStop(0.25, pale);
@@ -62,13 +62,13 @@ export const VisitorStream = React.memo(function VisitorStream({ shares, widthPx
             });
             const lanes = visitorStreamLanes(shownRef.current, widthPx, weights);
             context.setTransform(scale, 0, 0, scale, 0, 0);
-            context.clearRect(0, 0, widthPx, HEIGHT);
+            context.clearRect(0, 0, widthPx, height);
             context.fillStyle = fade;
             for (const lane of lanes) {
                 if (lane.part < 0.004) continue;
                 context.beginPath();
-                for (let step = 0; step <= 16; step += 1) context.lineTo(visitorStreamX(lane, 0, step / 16), step / 16 * HEIGHT);
-                for (let step = 16; step >= 0; step -= 1) context.lineTo(visitorStreamX(lane, 1, step / 16), step / 16 * HEIGHT);
+                for (let step = 0; step <= 16; step += 1) context.lineTo(visitorStreamX(lane, 0, step / 16), step / 16 * height);
+                for (let step = 16; step >= 0; step -= 1) context.lineTo(visitorStreamX(lane, 1, step / 16), step / 16 * height);
                 context.fill();
             }
             context.fillStyle = ink;
@@ -84,7 +84,7 @@ export const VisitorStream = React.memo(function VisitorStream({ shares, widthPx
                 if (!lane || lane.part < 0.004) continue;
                 context.globalAlpha = Math.max(0, visitorStreamDotOpacity(dot.down));
                 context.beginPath();
-                context.arc(visitorStreamX(lane, dot.across, dot.down), dot.down * HEIGHT, dot.radius, 0, 7);
+                context.arc(visitorStreamX(lane, dot.across, dot.down), dot.down * height, dot.radius, 0, 7);
                 context.fill();
             }
             context.globalAlpha = 1;
@@ -120,12 +120,12 @@ export const VisitorStream = React.memo(function VisitorStream({ shares, widthPx
             document.removeEventListener('visibilitychange', sync);
             if (frame !== 0) cancelAnimationFrame(frame);
         };
-    }, [running, shares, theme, weights, widthPx]);
+    }, [height, running, shares, theme, weights, widthPx]);
 
     return <canvas ref={canvasRef} aria-hidden="true" style={{
         display: 'block',
         width: '100%',
-        height: HEIGHT,
+        height,
         color: theme.colors.text.primary,
         outlineColor: theme.colors.surface.inset,
         pointerEvents: 'none',

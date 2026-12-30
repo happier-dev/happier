@@ -74,6 +74,7 @@ export const pageChanges = createPageChangesTranslations({
     manyVersions: "{count} 个版本",
     forWhat: "用于哪里",
     forPlace: "用于 {place}",
+    siteSignUp: "订阅我们的资讯",
     siteNews: "窑里的新消息",
     siteLetter: "您会\n收到什么",
     siteNewPieces: "提前一周\n看到新品",

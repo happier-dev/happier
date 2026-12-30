@@ -75,6 +75,7 @@ export type PageChangesCopy = Readonly<{
     manyVersions: string;
     forWhat: string;
     forPlace: string;
+    siteSignUp: string;
     siteNews: string;
     siteLetter: string;
     siteNewPieces: string;

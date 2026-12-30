@@ -129,7 +129,7 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
     const foundDrafts = !onOpenDraft || person !== null || (state !== null && state !== 'nobody') ? NO_DRAFTS
         : drafts.filter((draft) => [changeTitle(draft), draft.key, draft.sentence, ...draft.choices.map((choice) => choice.name)].filter(Boolean).join(' ').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
     if (changes.length === 0 && drafts.length === 0) {
-        return <VersionsEmpty kind="flags" visible={visible} onNew={onNew} />;
+        return <VersionsEmpty kind="flags" visible={visible} />;
     }
     const bars = (change: DeploymentChangeView) => environments.map((environment) => {
         const version = change.environments.find((candidate) => candidate.environmentId === environment.id);
