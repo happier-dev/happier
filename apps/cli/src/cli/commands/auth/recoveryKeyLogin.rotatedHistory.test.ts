@@ -264,9 +264,9 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
         expect(await f.countReads(() => fresh.store.read(id))).toMatchObject({
           value: { header: { title: written.title }, body: 'original body' }, historyReads: 1 });
       }
-      // What the fresh sign-in writes needs no history.
+      // The new item's ID isn't one the current key made, so one read asks whether an earlier key of this Account did.
       const { artifactId: newId } = await fresh.store.create({ header: { ...written, title: 'Written after' }, body: 'new body' });
-      expect(await f.countReads(() => fresh.store.read(newId))).toMatchObject({ value: { header: { title: 'Written after' } }, historyReads: 0 });
+      expect(await f.countReads(() => fresh.store.read(newId))).toMatchObject({ value: { header: { title: 'Written after' } }, historyReads: 1 });
       // The daemon's start registers the Machine this sign-in registered, under the same content key.
       const [freshMachineId] = [...f.home.state.machines.keys()].filter(id => id !== originalMachineId);
       expect((await f.registerSavedMachine(freshDevice)).registered).toMatchObject({ machineId: freshMachineId, rotated: false });
