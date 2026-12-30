@@ -264,7 +264,7 @@ describe('ExitPlanToolView', () => {
         });
 
         expect(sessionDeny).toHaveBeenCalledTimes(1);
-        expect(sessionDeny).toHaveBeenCalledWith({ id: 'perm1', approved: false, requestCreatedAt: 1 });
+        expect(sessionDeny).toHaveBeenCalledWith({ id: 'perm1', approved: false, requestCreatedAt: 1, reason: expect.stringContaining('decided against this plan') });
         expect(sendMessage).toHaveBeenCalledTimes(0);
     });
 
@@ -313,7 +313,7 @@ describe('ExitPlanToolView', () => {
         });
 
         expect(sessionDeny).toHaveBeenCalledTimes(1);
-        expect(sessionDeny).toHaveBeenCalledWith({ id: 'toolu_reconnect', approved: false, requestCreatedAt: 1 });
+        expect(sessionDeny).toHaveBeenCalledWith({ id: 'toolu_reconnect', approved: false, requestCreatedAt: 1, reason: expect.stringContaining('decided against this plan') });
         expectNoAlert(tree);
     });
 
