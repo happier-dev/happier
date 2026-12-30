@@ -20,6 +20,7 @@ import { ConnectedServiceBindingsV2Schema, convertBackendTargetRefV2ToV1, Provid
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE } from '@happier-dev/protocol/providers/refusalTextV1';
 import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
 
@@ -871,10 +872,18 @@ it.each([
 });
 
 it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automatic attached',
-  'Automatic owned', 'Automatic mixed', 'Automatic named default', 'Review named default'] as const)(
+  'Automatic owned', 'Automatic mixed', 'Automatic named default', 'Review named default',
+  'Automatic named pool', 'Automatic named pool with a model', 'Automatic named mixed-member pool with a model',
+  'Review named pool with a model', 'Named pool reopened', 'Named pool restored after restart', 'Named owned pool without a model'] as const)(
   'pays for a Run on the owner\'s %s with the shared account active in its pool', async road => {
-  const automatic = road.startsWith('Automatic') || road === 'Review named default';
-  const review = road === 'Review named default';
+  const reopensNamedPool = road === 'Named pool reopened' || road === 'Named pool restored after restart';
+  const restartsService = road === 'Named pool restored after restart';
+  const ownsUnpinnedPool = road === 'Named owned pool without a model';
+  const automatic = reopensNamedPool || ownsUnpinnedPool || road.startsWith('Automatic') || road.startsWith('Review');
+  const review = road.startsWith('Review');
+  const namesPool = reopensNamedPool || ownsUnpinnedPool || (road.includes('named') && road.includes('pool'));
+  const namesModel = road.endsWith('with a model');
+  const keepsOwnedMember = road === 'Automatic named mixed-member pool with a model';
   const named = road.endsWith('named default');
   const owned = road === 'Automatic owned';
   const mixed = road === 'Automatic mixed';
@@ -979,8 +988,8 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
       savedGateway = { ...catalog.catalog, connections: catalog.catalog.connections.map(connection => ({ ...connection,
         purposeBindingDefaults: { upstream: { kind: 'group', service, groupId: 'source-pool' } } })) };
       setActiveAccountSettingsSnapshot({ ...fixture.snapshot, source: 'network', rawSettings: {}, scopeKey: resolveAccountSettingsScopeKey(credentials) });
+      if (named || namesPool) await writeCredentialsTokenOnly(credentials);
       if (named) {
-        await writeCredentialsTokenOnly(credentials);
         savedPurpose = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
           agentId: fixture.agentId, contributions: fixture.contributes,
           catalogEntry: fixture.contributes.catalogEntriesById[fixture.agentId],
@@ -1003,24 +1012,34 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
         endpoint: { id: template.id, protocol: template.protocol, capabilities: template.capabilities },
         credential: facts.credential, compatibilityOverrides: facts.compatibilityOverrides,
       });
-      if (automatic) offered = [TeamCredentialProviderModelCatalogEntryV1Schema.parse({
-        selection: { kind: 'team_credential_provider_model', agentTargetKey: fixture.agentTargetKey, ...borrowed },
-        descriptor: { id: 'example', name: 'Example' }, application, sourceRevision: 'source-v1', availability: 'available', sourceFacts,
-      })];
-      const attached = road === 'Automatic attached' || named ? createMutableApiSessionClientFixture({
+      const offer = (modelIds: string[]) => modelIds.map(modelId =>
+        TeamCredentialProviderModelCatalogEntryV1Schema.parse({
+          selection: { kind: 'team_credential_provider_model', agentTargetKey: fixture.agentTargetKey, ...borrowed, modelId },
+          descriptor: { id: modelId, name: modelId }, application, sourceRevision: 'source-v1', availability: 'available', sourceFacts,
+        }));
+      if (automatic) offered = offer(namesModel ? ['alternative', 'example'] : ['example']);
+      const attached = road === 'Automatic attached' || road === 'Automatic named pool' || named ? createMutableApiSessionClientFixture({
         sessionId: 'parent-team-pool', metadata: createTestMetadata({ path: homeDir }),
         overrides: { enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: true }) },
       }) : undefined;
       let readHost: () => ExecutionRunHostBridge | null = () => null;
       const registrations: ReturnType<typeof readConnectedServiceChildSelectionsFromEnv>[] = [];
-      const daemon = automatic ? await createPoolRunMaterializer({
+      const startDaemon = () => createPoolRunMaterializer({
         fixture, credentials, parentSessionId: attached?.sessionId ?? null,
         listAccounts: ({ service: requested }) => buildQualifiedPluginContributionKey(requested) === buildQualifiedPluginContributionKey(siblingService)
           ? sibling.listAccounts() : pool!.listAccounts(),
         nativeUrl: host.nativeUrl!,
         readHost: () => readHost(),
         onRegistered: env => registrations.push(readConnectedServiceChildSelectionsFromEnv(env)),
-      }) : null;
+      });
+      let daemon = automatic ? await startDaemon() : null;
+      const stopDaemon = async () => {
+        if (!daemon) return;
+        const closed = daemon.close();
+        daemon.server.closeAllConnections();
+        daemon = null;
+        await closed;
+      };
       const opened: unknown[] = [];
       const readAccountSettingsSnapshot = createExecutionRunAccountSettingsSnapshotResolver({ machineId: fixture.machineId,
         serverHttpBaseUrl: homeUrl, readCredentials: async () => credentials, isOwnerCurrent: () => true, onSettings() {} });
@@ -1037,10 +1056,13 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
             descriptor: { id: 'example', name: 'Example' }, application, sourceRevision: 'source-v1', availability: 'available' })),
         modelSettingsMutation: unused });
       const inSession = road === 'pool in a Session' || road === 'Automatic attached';
-      const bridge: ExecutionRunHostBridge = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: homeDir, happyHomeDir: homeDir,
+      const createBridge = (): ExecutionRunHostBridge => new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: homeDir, happyHomeDir: homeDir,
         machineId: fixture.machineId, runtimeAccountId: 'owner', sendAcp: async () => {},
         ...(attached ? { sessionInteractionHost: { session: attached, machineId: fixture.machineId,
           permissionHandler: new ProviderEnforcedPermissionHandler(attached, { logPrefix: '[Team pool fixture]' }),
+          ...(namesPool ? { readAppliedChildSelection: () => ({ status: 'applied' as const,
+            backendTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
+            modelId: 'example', connectedServices: null }) } : {}),
           prepareRunTeamCredentialProviderBinding: async () => null,
         } } : {}),
         resolveAccountSettingsSnapshot: readAccountSettingsSnapshot,
@@ -1085,8 +1107,9 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
             openTunnel: async () => ({ localPort: brokerAddress.port, localCapability: 'c'.repeat(64), observedPath: 'relay',
               retire: async () => {}, close: async () => {} }) });
         } });
+      let bridge = createBridge();
       readHost = () => bridge;
-      const choice = road === 'gateway' ? { providerConnectionId: 'run-gateway', agentTargetKey: fixture.agentTargetKey, modelId: 'example' }
+      const choice = road === 'gateway' ? { providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), agentTargetKey: fixture.agentTargetKey, modelId: 'example' }
         : automatic ? { providerConnectionId: null, agentTargetKey: fixture.agentTargetKey, modelId: 'default' }
           : { source: 'connected_account' as const, purpose, endpointTemplateId: 'api', agentTargetKey: fixture.agentTargetKey, modelId: 'example' };
       // A gateway names its pool itself; the Run binds no Account.
@@ -1102,9 +1125,12 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
           roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} },
         })!, requestedBy: 'account_owner' as const } : {}),
         instructions: turn,
-        ...(direct ? { teamCredentialModel: direct } : { modelSelection: choice, ...(named
+        ...(direct ? { teamCredentialModel: direct } : namesPool ? {
+          connectedServices,
+          ...(namesModel ? { modelSelection: { providerConnectionId: null, agentTargetKey: fixture.agentTargetKey, modelId: 'example' } } : {}),
+        } : { modelSelection: choice, ...(named
           ? { connectedServicesDefaultServiceIds: [buildQualifiedPluginContributionKey(service)] } : { connectedServices }) }),
-        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: automatic ? 'bounded' : 'long_lived',
+        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: automatic && !reopensNamedPool ? 'bounded' : 'long_lived',
         ioMode: 'request_response', requesterWorkAttributionV1: { serverId: 'home', accountId, machineId: fixture.machineId, installationId: 'installation' } });
         started.push(run.runId);
         return run;
@@ -1112,6 +1138,54 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
       const answered = async (count: number) => await vi.waitFor(() => expect(brokerBodies.length + vendorKeys.length,
         JSON.stringify({ runs: started.map(id => bridge.get(id)?.error ?? bridge.get(id)?.status), homeReads, opened })).toBe(count), { timeout: 15_000 });
       try {
+        if (ownsUnpinnedPool) {
+          const { runId } = await start('owner', 'Ask the Agent without selecting a model');
+          await bridge.waitForTerminal(runId);
+          expect(bridge.get(runId)).toMatchObject({ status: 'succeeded', summary: 'The owned account answered.' });
+          expect(bridge.getPublic(runId)?.resolvedSelection?.modelSelection).toBeUndefined();
+          expect(vendorKeys).toEqual(['Bearer key-first']);
+          expect(brokerBodies).toEqual([]);
+          return;
+        }
+        if (reopensNamedPool) {
+          pool.makeBorrowedActive();
+          const { runId } = await start('owner', 'Initial turn with no model');
+          const waitForIdleTurn = async (count: number) => {
+            await answered(count);
+            await vi.waitFor(() => expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: false }));
+          };
+          await waitForIdleTurn(1);
+          expect(brokerBodies.map(body => JSON.parse(body).model)).toEqual(['example']);
+
+          if (restartsService) {
+            await bridge.dispose();
+            await stopDaemon();
+            daemon = await startDaemon();
+            bridge = createBridge();
+            offered = offer(['alternative']);
+            const reopened = await bridge.send(runId, { message: 'Reopen from the retained Run', resume: true });
+            expect(reopened, JSON.stringify({ reopened, models: brokerBodies.map(body => JSON.parse(body).model) }))
+              .toMatchObject({ ok: false, errorCode: 'provider_model_not_found' });
+            expect(brokerBodies).toHaveLength(1);
+            expect(vendorKeys).toEqual([]);
+            return;
+          }
+
+          await bridge.stop(runId);
+          await bridge.waitForTerminal(runId);
+          offered = offer(['alternative', 'example']);
+          const reopened = await bridge.send(runId, { message: 'First turn after reopen', resume: true });
+          expect(reopened, JSON.stringify(reopened)).toMatchObject({ ok: true });
+          await waitForIdleTurn(2);
+          expect(await bridge.send(runId, { message: 'Second turn after reopen' })).toMatchObject({ ok: true });
+          await waitForIdleTurn(3);
+          expect(brokerBodies.map(body => JSON.parse(body).model)).toEqual(Array(3).fill('example'));
+          expect(vendorKeys).toEqual([]);
+          expect(bridge.getPublic(runId)?.resolvedSelection).toMatchObject({ connectedServices, modelSelection: {
+            providerConnectionId: null, agentTargetKey: fixture.agentTargetKey, modelId: 'example',
+          } });
+          return;
+        }
         if (owned) {
           const run = await start('owner', 'Ask the owned account');
           await bridge.waitForTerminal(run.runId);
@@ -1122,7 +1196,7 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
           return;
         }
         if (automatic) {
-          pool.removeMember('first');
+          if (!keepsOwnedMember) pool.removeMember('first');
           pool.removeMember('second');
           pool.makeBorrowedActive();
           const run = await start('owner', 'Ask the borrowed account');
@@ -1214,11 +1288,7 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
         expect(brokerBodies.length + vendorKeys.length).toBe(7);
       } finally {
         await bridge.dispose();
-        if (daemon) {
-          const closed = daemon.close();
-          daemon.server.closeAllConnections();
-          await closed;
-        }
+        await stopDaemon();
         resetActiveAccountSettingsSnapshotForTests();
         runtimeRegistry.mockRestore();
         activeRuntime.mockRestore();

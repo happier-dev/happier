@@ -1,4 +1,4 @@
-import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { AcpConfigOptionOverridesV1, ConnectedServiceBindingsV2, SecretReferenceOverlayV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 import { readPersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, RUN_CARRIED_PROVIDER_EFFORT_AT } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -47,11 +47,11 @@ export type ExecutionRunResumeBackendOptions = Readonly<{
 export function readChosenTeamCredentialModel(
   launch: ExecutionRunState['launch'] | null | undefined,
 ): Pick<NonNullable<ExecutionRunState['launch']>, 'teamCredentialModel'> {
-  const fromPool = launch?.modelSelection
-    ? isSessionModelRefSourceBound(launch.modelSelection)
-    : !launch?.modelId && Object.values(launch?.connectedServicesSelection?.bindingsByServiceId ?? {}).some(
-        binding => binding.source === 'connected' && binding.selection === 'group',
-      );
+  // An admitted personal model and a Team payer can coexist only when a pool supplied the payer.
+  const fromPool = launch?.modelSelection !== undefined
+    || (!launch?.modelId && Object.values(launch?.connectedServicesSelection?.bindingsByServiceId ?? {}).some(
+      binding => binding.source === 'connected' && binding.selection === 'group',
+    ));
   return launch?.teamCredentialModel && !fromPool ? { teamCredentialModel: launch.teamCredentialModel } : {};
 }
 

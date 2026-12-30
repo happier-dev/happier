@@ -186,8 +186,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
     /** With a pool as the model source: which account in it pays, decided when this runtime opens. */
     resolvePoolTeamAccount?: (signal: AbortSignal) => Promise<Awaited<ReturnType<typeof resolvePoolRunTeamAccount>>>;
-    prepareAutomaticPoolTeamAccount?: (member: ConnectedServiceRunTeamPoolMember, bindings: ConnectedServiceBindingsV2,
-        signal: AbortSignal) => Promise<Readonly<{ teamCredentialModel: TeamCredentialProviderModelSelectionV1; connectedServices: ConnectedServiceBindingsV2 | null }>>;
+    preparePoolTeamAccount?: (member: ConnectedServiceRunTeamPoolMember, bindings: ConnectedServiceBindingsV2,
+        modelId: string | undefined, signal: AbortSignal) => Promise<Readonly<{ teamCredentialModel: TeamCredentialProviderModelSelectionV1; connectedServices: ConnectedServiceBindingsV2 | null }>>;
     onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
@@ -514,7 +514,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable);
                 }
                 let teamPoolMember: ConnectedServiceRunTeamPoolMember | undefined;
-                const prepareTeamPool = opts.prepareAutomaticPoolTeamAccount;
+                const prepareTeamPool = opts.preparePoolTeamAccount;
+                const modelId = opts.teamCredentialModel?.modelId
+                    ?? boundedOpenInputs?.configuration.model.value ?? opts.modelSelection?.modelId ?? opts.modelId;
                 connectedServicesEnv = await trace('connected_services_materialization', () => resolveExecutionRunConnectedServicesEnv({
                     signal,
                     runId: connectedServicesRunKey,
@@ -539,7 +541,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         ? member => { teamPoolMember = member; }
                         : undefined,
                     cwd: opts.cwd,
-                    modelId: opts.teamCredentialModel?.modelId ?? boundedOpenInputs?.configuration.model.value ?? opts.modelSelection?.modelId ?? opts.modelId,
+                    modelId,
                     ...(memberTarget && materializeForMember ? { requestMaterialization: (request, options) =>
                         materializeForMember(request, { signal: options?.signal, target: memberTarget,
                             receive(material) { memberAccountMaterial = material; } }) } : {}),
@@ -547,7 +549,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 activeConnectedServicesEnv = connectedServicesEnv;
                 signal.throwIfAborted();
                 if (teamPoolMember && prepareTeamPool && effectiveBackendTarget && materializedConnectedServicesSelection) {
-                    const chosen = await prepareTeamPool(teamPoolMember, materializedConnectedServicesSelection.bindings, signal);
+                    const chosen = await prepareTeamPool(teamPoolMember, materializedConnectedServicesSelection.bindings, modelId, signal);
                     opts = { ...opts, ...chosen };
                     providerLaunch = await prepareProviderLaunch(effectiveBackendTarget, chosen.teamCredentialModel, chosen.connectedServices);
                     const teamModel = providerLaunch.providerBinding?.model;
@@ -1071,8 +1073,8 @@ export function createExecutionRunRuntime(opts: Readonly<{
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
     /** With a pool as the model source: which account in it pays, decided when this runtime opens. */
     resolvePoolTeamAccount?: (signal: AbortSignal) => Promise<Awaited<ReturnType<typeof resolvePoolRunTeamAccount>>>;
-    prepareAutomaticPoolTeamAccount?: (member: ConnectedServiceRunTeamPoolMember, bindings: ConnectedServiceBindingsV2,
-        signal: AbortSignal) => Promise<Readonly<{ teamCredentialModel: TeamCredentialProviderModelSelectionV1; connectedServices: ConnectedServiceBindingsV2 | null }>>;
+    preparePoolTeamAccount?: (member: ConnectedServiceRunTeamPoolMember, bindings: ConnectedServiceBindingsV2,
+        modelId: string | undefined, signal: AbortSignal) => Promise<Readonly<{ teamCredentialModel: TeamCredentialProviderModelSelectionV1; connectedServices: ConnectedServiceBindingsV2 | null }>>;
     onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
@@ -1187,7 +1189,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
                 ? { teamCredentialModel: opts.teamCredentialModel }
                 : {}),
             ...(opts.resolvePoolTeamAccount ? { resolvePoolTeamAccount: opts.resolvePoolTeamAccount } : {}),
-            ...(opts.prepareAutomaticPoolTeamAccount ? { prepareAutomaticPoolTeamAccount: opts.prepareAutomaticPoolTeamAccount } : {}),
+            ...(opts.preparePoolTeamAccount ? { preparePoolTeamAccount: opts.preparePoolTeamAccount } : {}),
             ...(opts.sessionConfigOptionOverrides
                 ? { sessionConfigOptionOverrides: opts.sessionConfigOptionOverrides }
                 : {}),

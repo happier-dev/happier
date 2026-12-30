@@ -1104,7 +1104,7 @@ export function createExecutionRunConnectedServicesBridge(
                         materializationKey: runKey,
                         sessionDirectory: input.cwd,
                         vendorResumeId: nativeResumeId,
-                        ...(!input.modelId && !input.recovery && !runner.lentConnectedAccounts
+                        ...(!input.recovery && !runner.lentConnectedAccounts
                             && !runner.requesterSessionBootstrap && runner.lentAccountsOwnMachine === true ? {
                                 admitTeamGroupMember: async (member, soleSelection) => {
                                     teamHandoff.selected = { member, soleSelection };

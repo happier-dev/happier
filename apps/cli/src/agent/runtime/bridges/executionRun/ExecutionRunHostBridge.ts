@@ -2596,7 +2596,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       && attachedReviewBinding && isAdmittedReviewStartBindingV1(attachedReviewBinding)
       ? resolveAccountSettingsScopeKeyForAccount(attachedReviewBinding.accountId)
       : undefined;
-    const accountSnapshotResolver = attachedReviewProviderScope
+    const accountSnapshotResolver: AccountSettingsSnapshotResolver | undefined = attachedReviewProviderScope
       ? Object.assign(async () => null, { admittedAccountScopeKey: attachedReviewProviderScope })
       : usesSessionAccount
       ? (launchAuthority !== 'requester' || carriesRequester ? sessionAccountSnapshotResolver : undefined)
@@ -2650,17 +2650,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const poolRef = opts.modelSelection && isSessionModelRefSourceBound(opts.modelSelection) ? opts.modelSelection : undefined;
     const contributes = opts.engineRegistry?.contributions;
     const canUsePool = opts.runId && canUseInstalledAccount && (launchAuthority === 'installed_account' || isUnnamedOwnerExecutionRun(run));
-    const automaticPoolAgent = !opts.modelSelection && !opts.modelId && !opts.teamCredentialModel
+    const nativePoolAgent = !poolRef && !opts.teamCredentialModel
       ? opts.runnerAgentTarget ?? opts.backendTarget
       : undefined;
-    const recordPoolTeamAccount = (selection: TeamCredentialProviderModelSelectionV1 | undefined) => {
+    const recordPoolTeamAccount = (selection: TeamCredentialProviderModelSelectionV1 | undefined, nativeModel?: PersonalSessionModelRef) => {
       const current = this.runs.get(opts.runId!);
       if (!selection && !current?.launch?.teamCredentialModel) return;
       // The Home asks this owner to attest the account while the broker opens.
       if (!current || current.status !== 'running') throw new Error('Execution-run pool account has no live run owner');
       const { teamCredentialModel: _previous, ...launch } = current.launch ?? {};
       this.runs.set(current.runId, { ...current, launch: { ...launch,
-        ...(selection ? { teamCredentialModel: selection } : {}) } });
+        ...(selection ? { teamCredentialModel: selection } : {}),
+        ...(nativeModel && !launch.modelSelection ? { modelSelection: nativeModel } : {}),
+      } });
     };
     const runtime = createExecutionRunBridgeRuntime({
       launchAuthority,
@@ -2762,10 +2764,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           return decided;
         },
       } : {}),
-      ...(automaticPoolAgent && contributes && canUsePool ? {
-        prepareAutomaticPoolTeamAccount: async (member, connectedServices, signal) => {
-          const agentId = resolveExecutionRunRuntimeBackendId(automaticPoolAgent);
-          const agentTargetKey = resolveExecutionRunCanonicalBackendTargetKey(automaticPoolAgent, contributes);
+      ...(nativePoolAgent && contributes && canUsePool ? {
+        preparePoolTeamAccount: async (member, connectedServices, modelId, signal) => {
+          const agentId = resolveExecutionRunRuntimeBackendId(nativePoolAgent);
+          const agentTargetKey = resolveExecutionRunCanonicalBackendTargetKey(nativePoolAgent, contributes);
           if (!agentTargetKey) throw new SessionTeamCredentialLaunchUnavailableError();
           const [{ preparePoolTeamCredentialLaunch }, { createAccountServerActionDeps }, { pluginReloadController }] = await Promise.all([
             import('@/session/services/poolTeamCredentialLaunch'), import('@/api/accountServerActionDeps'), import('@/plugins/runtime/reload/singleton'),
@@ -2775,12 +2777,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           const lease = pluginReloadController.tryAcquireRuntimeRegistry();
           if (!lease) throw new SessionTeamCredentialLaunchUnavailableError();
           try {
-            const { teamModelRow, agentConnectedServices } = await preparePoolTeamCredentialLaunch({
+            const ref = modelId ? { providerConnectionId: null, agentTargetKey, modelId } : undefined;
+            const { teamModelRow, agentConnectedServices, modelSelection } = await preparePoolTeamCredentialLaunch({
               active: member.resource, target: { kind: 'group', service: member.service, groupId: member.groupId },
+              ref,
               connectedServices, lease, homeDomainAction: createAccountServerActionDeps({ token: credentials.token, credentials }).homeDomainAction,
               directory: cwd, agentId, agentTargetKey, executionMachineId: this.machineId ?? undefined, signal,
             });
-            recordPoolTeamAccount(teamModelRow.selection);
+            const { agentTargetKey: nativeAgentTargetKey, modelId: nativeModelId } = modelSelection.ref;
+            recordPoolTeamAccount(teamModelRow.selection, {
+              providerConnectionId: null, agentTargetKey: nativeAgentTargetKey, modelId: nativeModelId,
+            });
             return { teamCredentialModel: teamModelRow.selection, connectedServices: agentConnectedServices };
           } finally {
             await lease.release().catch(error => logger.warnLocalFile('Could not release the Run model catalog lease', error));
@@ -2858,7 +2865,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             // below: the Home asks this owner to attest the Run's own direct
             // Team material while that materialization is still running.
             onConnectedServicesSelection: (selection: ExecutionRunConnectedServicesSelectionReport) => {
-              if (automaticPoolAgent && canUsePool) recordPoolTeamAccount(undefined);
+              if (nativePoolAgent && canUsePool) recordPoolTeamAccount(undefined);
               const run = this.runs.get(opts.runId!);
               if (!run || run.status !== 'running') {
                 throw new Error('Execution-run connected-services selection has no live run owner');
@@ -2895,7 +2902,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                   ...run,
                   launch: {
                     ...(run.launch ?? {}),
-                    ...((opts.modelSelection && 'source' in opts.modelSelection) || (automaticPoolAgent && run.launch?.teamCredentialModel)
+                    ...((opts.modelSelection && 'source' in opts.modelSelection) || (nativePoolAgent && run.launch?.teamCredentialModel)
                       ? {} : { connectedServicesSelection: registration.connectedServicesBindings }),
                     connectedServicesRegistration: registration,
                   },
