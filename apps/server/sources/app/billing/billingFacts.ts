@@ -4,6 +4,7 @@ import { isSandboxPlanSource } from "@/app/plans/accountPlanState";
 
 import type { DerivedBillingFacts, DerivedPlanFacts } from "./reconcileBilling";
 import type { PolarSubscription } from "./polarClient";
+import type { RevenueCatSubscriptionReceiptRange } from "./revenueLedger";
 import { awaitsStoreRenewal, type RevenueCatSubscriber, type RevenueCatSupporterRefund } from "./revenueCatClient";
 import type { SubscriberTerm } from "./subscriberIntake";
 import { latestDate, type PaidSubscriptionFacts } from "./subscriberPeriods";
@@ -70,6 +71,7 @@ export function combineBillingFacts(facts: readonly DerivedBillingFacts[], planO
             ...(support.some((item) => item.refundWithoutPurchaseDate) ? { refundWithoutPurchaseDate: true as const } : {}),
             refundedPolarSupporterPurchaseDates: support.flatMap((item) => item.refundedPolarSupporterPurchaseDates ?? []),
             refundedPeriodStarts: support.flatMap((item) => item.refundedPeriodStarts ?? []),
+            storeReceiptRanges: support.flatMap((item) => item.storeReceiptRanges ?? []),
             recurringActive: support.some((item) => item.recurringActive),
             kind: support.find((item) => item.earned && item.kind === "supporter_monthly")?.kind
                 ?? support.find((item) => item.earned && item.kind === "supporter_once")?.kind
@@ -297,6 +299,13 @@ export function deriveRevenueCatFacts(
                     firstStartedAt: ownPurchase.original_purchase_date ? new Date(ownPurchase.original_purchase_date) : null });
             }
         }
+        const firstStorePurchaseAt = ownPurchase?.original_purchase_date ? new Date(ownPurchase.original_purchase_date) : null;
+        const latestStorePurchaseAt = ownPurchase ? new Date(ownPurchase.purchase_date) : null;
+        // The original date bounds the Store receipt search. Only the receipts prove which periods paid.
+        const storeReceiptRange: RevenueCatSubscriptionReceiptRange | null =
+            firstStorePurchaseAt && latestStorePurchaseAt && firstStorePurchaseAt < latestStorePurchaseAt
+                ? { productId: entitlement.product_identifier, firstPurchaseAt: firstStorePurchaseAt, latestPurchaseAt: latestStorePurchaseAt }
+                : null;
         const snapshotRevoked = Boolean(productionSubscription?.refunded_at) || purchases.some((item) => item.refunded_at);
         facts.push({
             plan: live ? candidate : null,
@@ -307,6 +316,7 @@ export function deriveRevenueCatFacts(
                 ...(refundWithoutPurchaseDate ? { refundWithoutPurchaseDate: true as const } : {}),
                 ...(productionSubscription?.refunded_at
                     ? { refundedPeriodStarts: [Date.parse(productionSubscription.purchase_date)] } : {}),
+                ...(storeReceiptRange ? { storeReceiptRanges: [storeReceiptRange] } : {}),
                 recurringActive: live && productionSubscription !== null,
                 kind: plan ? "plan" : "supporter_once",
                 firstPurchaseAt: dates.length ? new Date(Math.min(...dates)) : null,

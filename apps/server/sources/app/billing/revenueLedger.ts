@@ -636,6 +636,35 @@ const latestNativeCorrection = {
     select: { kind: true },
 } satisfies NonNullable<Prisma.BillingRevenueEntrySelect['corrections']>;
 
+export type RevenueCatSubscriptionReceiptRange = Readonly<{
+    productId: string;
+    firstPurchaseAt: Date;
+    latestPurchaseAt: Date;
+}>;
+
+/** Read settled receipts before the current periods, which the Store snapshot covers. */
+export async function readEarlierRevenueCatPaidPeriodsInTx(
+    tx: Tx, accountId: string, ranges: readonly RevenueCatSubscriptionReceiptRange[], grantAt: Date | null,
+): Promise<Readonly<{ earliestPaidAt: Date | null; grantRefunded: boolean }>> {
+    const receipts = await tx.billingRevenueEntry.findMany({
+        where: {
+            accountId, provider: 'revenuecat', kind: SETTLED_REVENUECAT_PURCHASE, grossCents: { gt: 0 },
+            OR: ranges.map(({ productId, firstPurchaseAt, latestPurchaseAt }) => ({
+                featureKey: productId, occurredAt: { gte: firstPurchaseAt, lt: latestPurchaseAt },
+            })),
+        },
+        select: { occurredAt: true, corrections: latestNativeCorrection },
+        orderBy: { occurredAt: 'asc' },
+    });
+    const grantTime = grantAt?.getTime();
+    const paid = receipts.filter(receipt => receipt.corrections[0]?.kind !== 'refund');
+    return {
+        earliestPaidAt: paid[0]?.occurredAt ?? null,
+        grantRefunded: receipts.some(receipt => receipt.occurredAt.getTime() === grantTime)
+            && !paid.some(receipt => receipt.occurredAt.getTime() === grantTime),
+    };
+}
+
 async function earnNativeReferralRewardInTx(tx: Tx, accountId: string, chain: string, productId: string) {
     const attribution = await tx.accountReferralAttribution.findUnique({
         where: { accountId, source: 'customer' }, select: { referralCode: true, createdAt: true },

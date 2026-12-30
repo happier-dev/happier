@@ -88,6 +88,7 @@ type ReconcileBillingDeps = Readonly<{
     polar?: PolarClient | null;
     revenueCat?: RevenueCatClient | null;
     supporterRefund?: RevenueCatSupporterRefund;
+    storeReceiptCorrected?: boolean;
     env: NodeJS.ProcessEnv;
     now?: () => Date;
     paidCheckout?: PaidPolarCheckout;
@@ -605,6 +606,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     accountId: account?.id ?? null,
                     code: account ? null : id,
                     facts: facts.supporter,
+                    storeReceiptCorrected: id === first && deps.storeReceiptCorrected,
                     refundedStandalonePurchaseDates: id === refundSource?.id || (id === first && movedFrom === refundSource?.id)
                         ? transferRefundDates : revenueCat.refundedStandaloneSupporterPurchaseDates,
                     now,

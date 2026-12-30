@@ -3327,6 +3327,114 @@ describe("RevenueCat billing on SQLite", () => {
         }
     });
 
+    it.each([false, true])("dates a refunded Supporter grant from a surviving Store receipt (earlier payment refunded: %s)", async (earlierRefunded) => {
+        const { id: accountId } = await db.account.create({ data: { publicKey: randomUUID() } });
+        const product = PLUS.prices[0].storeProductId;
+        const firstStorePayment = Date.now() - 100 * DAY_MS;
+        const firstSupporterPayment = firstStorePayment - DAY_MS;
+        const transactions = [randomUUID(), randomUUID()];
+        const period = (month: number, refunded = false) => {
+            const purchaseDate = new Date(firstStorePayment + month * 30 * DAY_MS).toISOString();
+            const expiresDate = new Date(firstStorePayment + (month + 1) * 30 * DAY_MS).toISOString();
+            return {
+                entitlements: { plus: { product_identifier: product, expires_date: expiresDate, purchase_date: purchaseDate } },
+                subscriptions: { [product]: { purchase_date: purchaseDate, expires_date: expiresDate,
+                    original_purchase_date: new Date(firstStorePayment).toISOString(),
+                    store: "app_store", is_sandbox: false, refunded_at: refunded ? purchaseDate : null } },
+                non_subscriptions: {},
+            };
+        };
+        const purchase = order(accountId, "supporter", "paid");
+        purchase.created_at = new Date(firstSupporterPayment).toISOString();
+        const polar = createFakePolar();
+        polar.state.orders.push(purchase);
+        let subscriber: ReturnType<typeof period> | undefined;
+        const auth = "Bearer webhook-test";
+        const app = createAuthenticatedTestApp({ authentication: "real" });
+        billingRoutes(app, {
+            env: { ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "rc-test-secret", REVENUECAT_WEBHOOK_AUTH: auth },
+            fetchImpl: (input, init) => new URL(String(input)).hostname === "api.revenuecat.com"
+                ? Promise.resolve(subscriber ? Response.json({ subscriber }) : new Response(null, { status: 404 }))
+                : polar.fetchImpl(input, init),
+        });
+        const polarNotice = async (type: "order.paid" | "order.refunded") => {
+            const payload = JSON.stringify({ type, data: purchase });
+            const result = await app.inject({ method: "POST", url: "/v1/billing/polar",
+                headers: signedWebhookHeaders(payload), payload });
+            expect(result.statusCode, result.body).toBe(200);
+        };
+        const storeNotice = async (type: "INITIAL_PURCHASE" | "RENEWAL" | "CANCELLATION" | "REFUND_REVERSED", month: 0 | 1) => {
+            const purchasedAt = firstStorePayment + month * 30 * DAY_MS;
+            const refund = type === "CANCELLATION";
+            const reversal = type === "REFUND_REVERSED";
+            const result = await app.inject({ method: "POST", url: "/v1/billing/revenuecat", headers: { authorization: auth },
+                payload: { event: {
+                    id: `${transactions[month]}:${type}`, type, environment: "PRODUCTION", app_user_id: accountId,
+                    store: "APP_STORE", product_id: product, transaction_id: transactions[month], original_transaction_id: transactions[0],
+                    purchased_at_ms: purchasedAt, expiration_at_ms: purchasedAt + 30 * DAY_MS,
+                    event_timestamp_ms: refund || reversal ? firstStorePayment + (reversal ? 73 : 72) * DAY_MS : purchasedAt,
+                    currency: "USD", price_in_purchased_currency: refund ? -6.99 : 6.99,
+                    is_family_share: false, entitlement_ids: ["plus"], ...(refund ? { cancel_reason: "CUSTOMER_SUPPORT" } : {}),
+                } } });
+            expect(result.statusCode, result.body).toBe(200);
+        };
+        const lookup = async (code: string) => {
+            const result = await app.inject({ method: "POST", url: "/v1/supporter/lookup", payload: { code } });
+            expect(result.statusCode, result.body).toBe(200);
+            return result.json();
+        };
+
+        try {
+            await polarNotice("order.paid");
+            const { code, number } = await db.supporterRecord.findUniqueOrThrow({ where: { accountId } });
+            expect(await lookup(code)).toMatchObject({ number: expect.any(Number), kind: "supporter_once",
+                grantedAt: firstSupporterPayment, revokedAt: null });
+
+            subscriber = period(0);
+            await storeNotice("INITIAL_PURCHASE", 0);
+            if (earlierRefunded) {
+                subscriber = period(0, true);
+                await storeNotice("CANCELLATION", 0);
+            }
+            subscriber = period(1);
+            await storeNotice("RENEWAL", 1);
+            expect(await lookup(code)).toMatchObject({ number, grantedAt: firstSupporterPayment, revokedAt: null });
+
+            purchase.status = "refunded";
+            const grantedAt = firstStorePayment + (earlierRefunded ? 30 * DAY_MS : 0);
+            const earned = { number, kind: "plan", grantedAt, revokedAt: null };
+            for (let delivery = 0; delivery < 2; delivery++) {
+                await polarNotice("order.refunded");
+                expect.soft(await lookup(code)).toMatchObject(earned);
+            }
+
+            subscriber = period(1, true);
+            await storeNotice("CANCELLATION", 1);
+            const afterRenewalRefund = await lookup(code);
+            expect.soft(afterRenewalRefund).toMatchObject({ ...earned, recurringActive: false,
+                revokedAt: earlierRefunded ? expect.any(Number) : null });
+            await storeNotice("CANCELLATION", 1);
+            expect(await lookup(code)).toEqual(afterRenewalRefund);
+
+            if (!earlierRefunded) {
+                // The subscriber response still names the refunded renewal. Only the signed notice names month zero.
+                await storeNotice("CANCELLATION", 0);
+                const revoked = await lookup(code);
+                expect.soft(revoked).toMatchObject({ ...earned, revokedAt: expect.any(Number) });
+                await storeNotice("CANCELLATION", 0);
+                expect(await lookup(code)).toEqual(revoked);
+
+                await storeNotice("REFUND_REVERSED", 0);
+                expect(await lookup(code)).toMatchObject(earned);
+                // A stale redelivery cannot undo the later reversal.
+                await storeNotice("CANCELLATION", 0);
+                expect(await lookup(code)).toMatchObject(earned);
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
     it.each([
         { restored: false, oldRefund: false },
         { restored: true, oldRefund: false },

@@ -27,7 +27,7 @@ import { isBillingRef, reconcileBillingForRef } from "./reconcileBilling";
 import { polarCheckoutUnavailable, readPolarCheckoutForCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { reconcileTeamBilling } from "./reconcileTeamBilling";
 import type { PolarPaidOrderNotice } from "@/app/voice/voicePacksConfig";
-import { createRevenueCatClient, readRevenueCatSupporterRefund, RevenueCatRequestError, RevenueCatWebhookEventSchema, type RevenueCatClient, type RevenueCatSupporterRefund } from "./revenueCatClient";
+import { createRevenueCatClient, isRevenueCatRefund, readRevenueCatSupporterRefund, RevenueCatRequestError, RevenueCatWebhookEventSchema, type RevenueCatClient, type RevenueCatSupporterRefund } from "./revenueCatClient";
 import { registerSupporterRoutes } from "./registerSupporterRoutes";
 import { qualifyTeamBillingOwnerInTx, registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
 import { registerPolarSessions } from "./registerPolarSessions";
@@ -162,7 +162,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
 
     const reconcile: BillingReconcile = async (ref, request, options) =>
         await reconcileBillingForRef(ref, {
-            polar, revenueCat, supporterRefund: options?.supporterRefund,
+            polar, revenueCat, supporterRefund: options?.supporterRefund, storeReceiptCorrected: options?.storeReceiptCorrected,
             env: deps.env ?? await readRequestHomeEnv(request),
         }, options?.transferFrom);
 
@@ -251,6 +251,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
 type BillingReconcile = (ref: string, request: object, options?: Readonly<{
     transferFrom?: readonly string[];
     supporterRefund?: RevenueCatSupporterRefund;
+    storeReceiptCorrected?: boolean;
 }>) => Promise<unknown>;
 
 /** RevenueCat sends a configured Authorization header with the event. */
@@ -278,9 +279,13 @@ function registerRevenueCatWebhookRoute(
                     await Promise.all([...new Set([...sources, ...destinations])].map((ref) => reconcile(ref, request)));
                 }
             } else if (type !== "TEST" && app_user_id) {
-                await reconcile(app_user_id, request, { supporterRefund: readRevenueCatSupporterRefund(parsed.data.event) });
+                const { event } = parsed.data;
+                const storeReceiptCorrected = isRevenueCatRefund(event) || type === "REFUND_REVERSED";
+                const options = { supporterRefund: readRevenueCatSupporterRefund(event), storeReceiptCorrected };
+                // The latest subscriber view may omit the corrected period. Settle the receipt before reconciling it.
+                if (!storeReceiptCorrected) await reconcile(app_user_id, request, options);
                 const env = deps.env ?? await readRequestHomeEnv(request);
-                const effect = await recordRevenueCatEvent(parsed.data.event, env);
+                const effect = await recordRevenueCatEvent(event, env);
                 if (effect?.kind === 'revoke') {
                     await removeRevokedPolarReferralCredits(deps.polar, [effect.orderId]);
                 } else if (effect?.kind === 'schedule') {
@@ -292,6 +297,7 @@ function registerRevenueCatWebhookRoute(
                         await schedulePlayReferralCredits(deps.revenueCat, config, referrers, new Date());
                     }
                 }
+                if (storeReceiptCorrected) await reconcile(app_user_id, request, options);
             }
         } catch (error) {
             if (!isProviderError(error)) throw error;

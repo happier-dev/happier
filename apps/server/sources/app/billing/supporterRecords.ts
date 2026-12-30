@@ -10,6 +10,8 @@ import {
 import { importContributorPassInTx } from "@/app/supporter/contributorRecords";
 import type { Tx } from "@/storage/inTx";
 
+import { readEarlierRevenueCatPaidPeriodsInTx, type RevenueCatSubscriptionReceiptRange } from "./revenueLedger";
+
 /**
  * Owner of `SupporterRecord`, the one supporter fact (plans-and-support PROGRAM, State).
  *
@@ -151,6 +153,8 @@ export type SupporterPurchaseFacts = Readonly<{
     refundedPolarSupporterPurchaseDates?: readonly number[];
     /** Starts of the refunded subscription periods, also while another purchase earns the status. */
     refundedPeriodStarts?: readonly number[];
+    /** Store periods whose earlier receipts can be matched to the current purchase. */
+    storeReceiptRanges?: readonly RevenueCatSubscriptionReceiptRange[];
     recurringActive: boolean;
     kind: SupporterKindV1;
     /** When support started, from the provider's earliest purchase. */
@@ -172,6 +176,7 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
     facts: SupporterPurchaseFacts;
     /** Verified Store purchase refunds for this grant, including evidence from a transfer counterpart. */
     refundedStandalonePurchaseDates?: readonly number[];
+    storeReceiptCorrected?: boolean;
     now: Date;
 }>): Promise<Readonly<{ changed: boolean; revokedNow: boolean }>> {
     const existing = params.accountId
@@ -179,9 +184,7 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
         : await tx.supporterRecord.findUnique({ where: { code: params.code ?? "" }, select: { id: true, ...SUPPORTER_RECORD_SELECT } });
     const { facts } = params;
     if (facts.revokesExistingOnly && existing?.number == null) return { changed: false, revokedNow: false };
-    // A refunded purchase was still a purchase: it reserves the number, shown again if paid later.
-    const purchased = facts.earned || facts.revoked;
-    if (!existing && !purchased) return { changed: false, revokedNow: false };
+    if (!existing && !facts.earned && !facts.revoked) return { changed: false, revokedNow: false };
     // Billing can withdraw its own purchase, but a verified sponsorship earned the Pack independently.
     const independentlyEarned = existing?.kind === "github_sponsor" && existing.revokedAt === null;
     // An empty provider read cannot restore a refunded purchase. Keep its revocation until
@@ -194,13 +197,29 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
         && facts.refundedPeriodStarts?.includes(existing.grantedAt.getTime()) === true;
     const grantPolarPurchaseRefunded = existing?.grantedAt != null
         && facts.refundedPolarSupporterPurchaseDates?.includes(existing.grantedAt.getTime()) === true;
-    const grantRefunded = grantStandaloneRefunded || grantPeriodRefunded || grantPolarPurchaseRefunded;
-    const revoke = !facts.earned && (grantRefunded
+    const snapshotRefundedGrant = grantStandaloneRefunded || grantPeriodRefunded || grantPolarPurchaseRefunded;
+    const grantAt = existing?.grantedAt ?? null;
+    const ranges = facts.storeReceiptRanges ?? [];
+    const grantCouldBeEarlierStorePeriod = grantAt !== null && ranges.some(({ firstPurchaseAt, latestPurchaseAt }) =>
+        firstPurchaseAt <= grantAt && grantAt < latestPurchaseAt);
+    // The subscriber response cannot report corrections to a previous Store period. Use the Account's receipts.
+    const storeHistory = params.accountId && !independentlyEarned && ranges.length > 0
+        && (snapshotRefundedGrant || (grantCouldBeEarlierStorePeriod && (params.storeReceiptCorrected || facts.refundedPeriodStarts?.length)))
+        ? await readEarlierRevenueCatPaidPeriodsInTx(tx, params.accountId, ranges, grantAt) : null;
+    const grantRefunded = snapshotRefundedGrant || storeHistory?.grantRefunded === true;
+    const earlierStorePurchaseAt = grantRefunded || existing?.revokedAt != null ? storeHistory?.earliestPaidAt ?? null : null;
+    const earned = facts.earned || earlierStorePurchaseAt !== null;
+    // A refunded purchase was still a purchase: it reserves the number, shown again if paid later.
+    const purchased = earned || facts.revoked;
+    const revoke = !earned && (grantRefunded
         || (facts.revoked && (existing?.grantedAt == null || facts.refundWithoutPurchaseDate === true)));
     let revokedAt = existing?.revokedAt ?? null;
     if (revoke && !independentlyEarned) revokedAt ??= params.now;
-    else if (facts.earned) revokedAt = null;
-    const grantedAt = facts.firstPurchaseAt ?? params.now;
+    else if (earned) revokedAt = null;
+    const snapshotPurchaseAt = facts.earned ? facts.firstPurchaseAt : null;
+    const grantedAt = earlierStorePurchaseAt && (!snapshotPurchaseAt || earlierStorePurchaseAt < snapshotPurchaseAt)
+        ? earlierStorePurchaseAt : facts.firstPurchaseAt ?? params.now;
+    const kind = !facts.earned && earlierStorePurchaseAt ? "plan" : facts.kind;
     const recurringSince = facts.recurringActive ? facts.latestRecurringPurchaseAt ?? null : null;
 
     if (!existing) {
@@ -229,10 +248,10 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
         revokedAt?: Date | null;
     } = {};
     if (purchased && existing.number === null) data.number = await allocateSupporterNumberInTx(tx);
-    if ((facts.earned || (revoke && existing.kind === null)) && !independentlyEarned
-        && existing.kind !== facts.kind) data.kind = facts.kind;
+    if ((earned || (revoke && existing.kind === null)) && !independentlyEarned
+        && existing.kind !== kind) data.kind = kind;
     // When the purchase that earned the grant was refunded, the one that earns it now dates it, under the same number.
-    if (purchased && (existing.grantedAt === null || (facts.earned && !independentlyEarned
+    if (purchased && (existing.grantedAt === null || (earned && !independentlyEarned
         && (existing.revokedAt !== null || grantRefunded) && existing.grantedAt.getTime() !== grantedAt.getTime()))) data.grantedAt = grantedAt;
     if (existing.recurringActive !== facts.recurringActive) {
         data.recurringActive = facts.recurringActive;
