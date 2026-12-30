@@ -2104,39 +2104,64 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                         : candidateArchivedMembership;
                 }
 
-                const previousOrdinaryMembershipSet = new Set(previousOrdinaryMembership);
-                const nextOrdinaryMembershipSet = new Set(nextOrdinaryMembership);
-                const addedOrdinarySessionIds = nextOrdinaryMembership.filter(
-                    (sessionId) => !previousOrdinaryMembershipSet.has(sessionId),
-                );
-                const removedOrdinarySessionIds = previousOrdinaryMembership.filter(
-                    (sessionId) => !nextOrdinaryMembershipSet.has(sessionId),
-                );
-                const publishedChangedSessionIds = [...new Set([
-                    ...changedSessionIds,
-                    ...addedOrdinarySessionIds,
-                ])];
+                const membershipUnchanged = nextOrdinaryMembership === previousOrdinaryMembership;
+                let previousOrdinaryMembershipSet: Set<string> | null = null;
+                let nextOrdinaryMembershipSet: Set<string> | null = null;
+                let addedOrdinarySessionIds: string[];
+                let removedOrdinarySessionIds: string[];
+                let publishedChangedSessionIds: string[];
+                if (membershipUnchanged) {
+                    addedOrdinarySessionIds = [];
+                    removedOrdinarySessionIds = [];
+                    publishedChangedSessionIds = changedSessionIds.length > 1
+                        ? [...new Set(changedSessionIds)]
+                        : changedSessionIds;
+                } else {
+                    previousOrdinaryMembershipSet = new Set(previousOrdinaryMembership);
+                    nextOrdinaryMembershipSet = new Set(nextOrdinaryMembership);
+                    addedOrdinarySessionIds = nextOrdinaryMembership.filter(
+                        (sessionId) => !previousOrdinaryMembershipSet!.has(sessionId),
+                    );
+                    removedOrdinarySessionIds = previousOrdinaryMembership.filter(
+                        (sessionId) => !nextOrdinaryMembershipSet!.has(sessionId),
+                    );
+                    publishedChangedSessionIds = [...new Set([
+                        ...changedSessionIds,
+                        ...addedOrdinarySessionIds,
+                    ])];
+                }
                 const settings = resolveSessionListIndexRebuildSettings(state.settings);
                 let listViewFieldChangeCount = addedOrdinarySessionIds.length + removedOrdinarySessionIds.length;
                 let didAnyImmediateWarmCacheRelevantRenderableChange = addedOrdinarySessionIds.length > 0
                     || removedOrdinarySessionIds.length > 0;
                 let didAnyDeferredWarmCacheRelevantRenderableChange = false;
-                let needsOrdinaryIndexRebuild = nextOrdinaryMembership !== previousOrdinaryMembership
+                let needsOrdinaryIndexRebuild = !membershipUnchanged
                     || (previousIndex != null && previousIndexKey !== serverId);
-                for (const { previous, next } of changedRows) {
-                    if (!previousOrdinaryMembershipSet.has(next.id) && !nextOrdinaryMembershipSet.has(next.id)) continue;
-                    const impact = resolveSessionListRenderableChangeImpact(previous, next, {
-                        sessionListIndexSettings: settings,
-                    });
-                    if (impact.needsSessionListIndexRebuild) {
-                        needsOrdinaryIndexRebuild = true;
-                        listViewFieldChangeCount += 1;
-                    }
-                    if (impact.didWarmCacheRelevantRenderableChange) {
-                        if (!impact.needsSessionListIndexRebuild && impact.isWarmCacheProgressOnlyChange) {
-                            didAnyDeferredWarmCacheRelevantRenderableChange = true;
-                        } else {
-                            didAnyImmediateWarmCacheRelevantRenderableChange = true;
+                if (changedRows.length > 0) {
+                    const unchangedMembershipSet = membershipUnchanged && changedRows.length > 2
+                        ? new Set(nextOrdinaryMembership)
+                        : null;
+                    for (const { previous, next } of changedRows) {
+                        if (membershipUnchanged) {
+                            if (unchangedMembershipSet
+                                ? !unchangedMembershipSet.has(next.id)
+                                : !nextOrdinaryMembership.includes(next.id)) continue;
+                        } else if (!previousOrdinaryMembershipSet!.has(next.id) && !nextOrdinaryMembershipSet!.has(next.id)) {
+                            continue;
+                        }
+                        const impact = resolveSessionListRenderableChangeImpact(previous, next, {
+                            sessionListIndexSettings: settings,
+                        });
+                        if (impact.needsSessionListIndexRebuild) {
+                            needsOrdinaryIndexRebuild = true;
+                            listViewFieldChangeCount += 1;
+                        }
+                        if (impact.didWarmCacheRelevantRenderableChange) {
+                            if (!impact.needsSessionListIndexRebuild && impact.isWarmCacheProgressOnlyChange) {
+                                didAnyDeferredWarmCacheRelevantRenderableChange = true;
+                            } else {
+                                didAnyImmediateWarmCacheRelevantRenderableChange = true;
+                            }
                         }
                     }
                 }
