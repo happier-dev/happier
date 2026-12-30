@@ -213,15 +213,21 @@ it('preserves composed source settings and closes the source before accepting a 
       await backend.requestExtension('test/hold-close', {});
       const cancel = backend.cancel('owned');
       await expect.poll(() => old.signal.aborted).toBe(true);
-      await expect(backend.sendPrompt('owned', 'during cancellation')).rejects.toThrow();
+      await expect.poll(async () => (await backend.requestExtension<{ closes: number }>('test/status', {})).closes).toBe(1);
+      const successor = backend.sendPrompt('owned', 'during cancellation');
+      void successor.catch(() => undefined);
       const joined = backend.cancel('owned');
-      await backend.requestExtension('test/release-close', {});
-      await Promise.all([cancel, joined]);
+      try {
+        expect(await backend.requestExtension('test/status', {})).toMatchObject({ prompts: 0 });
+      } finally {
+        await backend.requestExtension('test/release-close', {});
+        await Promise.all([cancel, joined]);
+      }
       expect(host!.env).toMatchObject({ SOURCE_EXPLICIT: 'first' });
       expect(host!.env).not.toBe(old.env);
       expect(await backend.requestExtension('test/status', {})).toMatchObject({ closes: 1, loads: 1 });
       expect(old.beginContinuation({ id: 'stale', turnId: '1' })).toBeNull();
-      await backend.sendPrompt('owned', 'after');
+      await expect(successor).resolves.toMatchObject({ kind: 'submitted_to_transport' });
       await backend.waitForResponseComplete();
     } finally { await backend.dispose(); vi.unstubAllEnvs(); }
   });
@@ -298,12 +304,14 @@ it('closes native work before waiting for a held provider observer', async () =>
     const gate = createDeferred();
     setDispose(() => gate.promise);
     const cancellation = backend.cancel('owned');
+    const successor = backend.sendPrompt('owned', 'successor');
+    void successor.catch(() => undefined);
     try {
       await expect.poll(async () => (await backend.requestExtension<{ closes: number }>('test/status', {})).closes).toBe(1);
       expect(oldHost.beginContinuation({ id: 'stale', turnId: '1' })).toBeNull();
-      await expect(backend.sendPrompt('owned', 'too soon')).rejects.toThrow();
+      expect(await backend.requestExtension('test/status', {})).toMatchObject({ prompts: 0 });
     } finally { gate.resolve(); await cancellation; }
-    await backend.sendPrompt('owned', 'successor');
+    await expect(successor).resolves.toMatchObject({ kind: 'submitted_to_transport' });
     await backend.waitForResponseComplete();
   });
 });
