@@ -10,6 +10,7 @@ import { SessionGoalValueItem } from '@/components/sessions/workState/SessionGoa
 import { WorkFlatSheet } from '@/components/sessions/work/WorkSection';
 import { Item } from '@/components/ui/lists/Item';
 import type { SessionWorkStateItem } from '@/sync/domains/session/workState/sessionWorkStateTypes';
+import { SessionWorkMapDetailsView } from '@/components/sessions/work/SessionWorkMapDetailsView';
 import { SessionWorkMapView } from '@/components/sessions/work/SessionWorkMapView';
 import { WorkItemRow } from '@/components/sessions/work/WorkItemRow';
 import { WorkSection } from '@/components/sessions/work/WorkSection';
@@ -145,6 +146,19 @@ const savedJobSources = (hold: object | null): SessionWorkSources => {
 };
 const openJob = savedJobSources(null);
 const heldJob = savedJobSources({ at: 1, by: { kind: 'person', accountId: 'nora' }, reason: 'Until Sam has read it' });
+/** The same job over the whole page (lab s=7): its menu, and the pause beside its number. */
+const WIDE_PIECES = ['Code field', 'The amount', 'Two pages', 'The letter', 'The reminder', 'Remaining money', 'Hours', 'Holidays', 'Prices'] as const;
+const wideJob = projectWork({
+  sessionId: 'coordinator', reportSessions: [report('checkout', 'Checkout', 'in_progress', 4), report('page', 'Page', 'in_progress', 9)],
+  pieceSources: WIDE_PIECES.map((title, index) => ({
+    ref: { kind: 'task', ownerAccountId: 'nora', taskId: `wide-${index}` }, title, href: '/dev/work-sections',
+    classification: { state: index < 4 ? 'completed' : index < 6 ? 'started' : 'unstarted', readiness: { ready: false, reason: 'task_terminal' } },
+    workerKeys: index < 6 ? [index % 2 ? 'session:page' : 'session:checkout'] : [], ...(index < 6 ? {} : { pause: 'held' }),
+  })),
+  agentEntries: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+  describeAgentStatus: (entry) => entry.status, describeProgress: ({ completed, total }) => `${completed} of ${total}`,
+});
+const wideSources = { ...heldJob, projection: wideJob, agentActivity: { subagents: [] } } as unknown as SessionWorkSources;
 function SavedJobHead(props: Readonly<{ id: string; sources: SessionWorkSources }>) {
   const { action, line } = useWorkJobPause(props.sources);
   return (
@@ -245,6 +259,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface.base,
   },
   paneWide: { width: 500 },
+  widePage: { alignSelf: 'stretch', height: 620 },
   paneBody: {
     paddingHorizontal: HAPPIER_WORK_PANE_METRICS.contentInsetPx,
     paddingTop: theme.space.s8,
@@ -273,6 +288,16 @@ function TopRows() {
         <SessionGoalValueItem key={entry.id} goal={entry.goal} entry={GOAL_ENTRY} testID={`specimen-goal-${entry.id}`} />
       ))}
     </WorkFlatSheet>
+  );
+}
+
+function WidePausedJob() {
+  return (
+    <View testID="specimen-work-job-wide" style={styles.widePage}>
+      <SessionWorkSourcesProvider value={wideSources}>
+        <SessionWorkMapDetailsView sessionId="coordinator" serverId="specimen" scopeId="specimen" />
+      </SessionWorkSourcesProvider>
+    </View>
   );
 }
 
@@ -338,6 +363,7 @@ export function WorkStatesSpecimen() {
         title="Show the no-rule coordinator notice" onPress={showNoRuleNotice} />
       <WorkPane />
       <WorkPane wide />
+      <WidePausedJob />
     </ScrollView>
   );
 }

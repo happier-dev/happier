@@ -13,7 +13,7 @@ import { groupWorkForBoard } from './workBoardEntries';
 import { useWorkHold, WorkPauseLine } from './WorkPauseLine';
 
 /** New work of the whole saved job, held and allowed again from the lead's own chat, as on the job's page. */
-export function useWorkJobPause(sources: SessionWorkSources | null | undefined): Readonly<{ action: ItemAction | null; line: React.ReactElement | null }> {
+export function useWorkJobPause(sources: SessionWorkSources | null | undefined): Readonly<{ action: ItemAction | null; line: React.ReactElement | null; paused: boolean; refused: boolean }> {
     const jobs = React.useMemo(() => readSavedJobPauses(sources?.taskItems), [sources?.taskItems]);
     const { busy, error, hold, sayWhy } = useWorkHold(sources?.operationBinding, sources?.sessionId, jobs.map(({ title }) => ({ name: title })));
     const latestHold = React.useRef(hold);
@@ -29,11 +29,11 @@ export function useWorkJobPause(sources: SessionWorkSources | null | undefined):
             : { ...entry, icon: 'pause', title: t('stayInCharge.pauseNew'), subtitle: t('stepIn.pause.agentsFinish'),
                 onPress: () => latestHold.current(open.map(({ address }) => address), {}) };
     }, [busy, jobs]);
-    if (jobs.length === 0 || (!paused && !error)) return { action, line: null };
+    if (jobs.length === 0 || (!paused && !error)) return { action, line: null, paused, refused: false };
     const id = (held[0] ?? jobs[0]!).address.taskId;
     const own = held.filter(({ pausedByMe }) => pausedByMe).map(({ address }) => address);
     const working = sources && paused ? groupWorkForBoard(sources.projection, 'agents').filter(({ group }) => group === 'working').length : 0;
-    return { action, line: (
+    return { action, paused, refused: error !== null, line: (
         <View testID={`session-work-paused:${id}`} style={styles.line}>
             {paused ? <View style={styles.said}>
                 <Text variant="label">{t('stayInCharge.newPaused')}</Text>

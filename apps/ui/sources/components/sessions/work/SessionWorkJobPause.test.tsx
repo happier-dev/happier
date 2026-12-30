@@ -29,6 +29,7 @@ const { PaneHeaderSlotProvider, PaneHeaderSlotScope, usePublishedPaneHeaderConte
 const { useSessionAgentActivity } = await import('@/hooks/session/useSessionAgentActivity');
 const { SessionWorkSourcesProvider, useSessionWorkSourcesOwner } = await import('./sessionWorkSources');
 const { SessionWorkView } = await import('./SessionWorkView');
+const { SessionWorkMapDetailsView } = await import('./SessionWorkMapDetailsView');
 const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
 const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { ensureSessionDraftRepositoryHydrated, resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
@@ -79,7 +80,7 @@ afterEach(async () => {
     await connection.dispose();
 });
 
-function Pane(props: Readonly<{ saved: boolean; ledBy: string }>) {
+function Pane(props: Readonly<{ saved: boolean; ledBy: string; wide?: boolean }>) {
     const { serverId } = connection;
     const [, again] = React.useReducer((count: number) => count + 1, 0);
     changed = again;
@@ -96,7 +97,8 @@ function Pane(props: Readonly<{ saved: boolean; ledBy: string }>) {
         <AppPaneProvider><PaneHeaderSlotProvider>
             <Menu />
             <PaneHeaderSlotScope slotKey="work">
-                <SessionWorkView sessionId="lead" serverId={serverId} scopeId={createSessionPaneScopeId('lead', serverId)} />
+                {props.wide ? <SessionWorkMapDetailsView sessionId="lead" serverId={serverId} scopeId={createSessionPaneScopeId('lead', serverId)} />
+                    : <SessionWorkView sessionId="lead" serverId={serverId} scopeId={createSessionPaneScopeId('lead', serverId)} />}
             </PaneHeaderSlotScope>
         </PaneHeaderSlotProvider></AppPaneProvider>
     </SessionWorkSourcesProvider>;
@@ -109,7 +111,7 @@ function Menu() {
 }
 const entry = () => menu.find(({ inlineTestID }) => inlineTestID === MENU);
 const press = () => act(async () => { entry()!.onPress!(); });
-const open = ({ saved = true, ledBy = 'lead' } = {}) => renderScreen(<Pane saved={saved} ledBy={ledBy} />, {
+const open = ({ saved = true, ledBy = 'lead', wide = false } = {}) => renderScreen(<Pane saved={saved} ledBy={ledBy} wide={wide} />, {
     wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider> });
 const edits = () => execute.mock.calls.filter(([action]) => action === 'tasks.internal.edit').map(([, input]) => input);
 const edit = (hold: unknown) => ({ ownerAccountId: 'nora', taskId: 'job', fields: { hold } });
@@ -164,4 +166,25 @@ it('offers it only for a saved job that this chat leads and that still has work'
     done = true;
     await act(async () => { changed(); });
     expect(entry()).toBeUndefined();
+});
+
+it('offers the pause over the whole page, says there that it holds, and why it was refused', async () => {
+    const screen = await open({ wide: true });
+    await act(async () => { screen.findHostByTestId('session-work-wide-width')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 900, height: 0 } } }); });
+    const choose = async () => {
+        await screen.pressByTestIdAsync('session-work-wide-more');
+        await screen.pressByTestIdAsync('work.pauseNew');
+    };
+    expect(screen.getTextContent()).not.toContain('stayInCharge.newPaused');
+    await choose();
+    expect(edits()).toEqual([edit({})]);
+    expect(screen.getTextContent()).toContain('stayInCharge.newPaused');
+    execute.mockResolvedValueOnce({ ok: true, result: { status: 'refused', reason: 'task_version_conflict' } });
+    await choose();
+    expect(screen.getTextContent()).toContain('session.planOutput.saveConflict');
+    await choose();
+    expect(hold).toBeNull();
+    expect(screen.getTextContent()).not.toContain('stayInCharge.newPaused');
+    await screen.update(<Pane saved={false} ledBy="lead" wide />);
+    expect(screen.findByTestId('session-work-wide-more')).toBeNull();
 });

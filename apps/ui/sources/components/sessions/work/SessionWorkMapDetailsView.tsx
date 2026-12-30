@@ -7,6 +7,7 @@ import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReduce
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { usePageScroller } from '@/components/ui/lists/pageScroller';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -20,6 +21,7 @@ import { SessionWorkOverview } from './SessionWorkOverview';
 import { SessionWorkTimeline } from './SessionWorkTimeline';
 import { useSessionWorkMap } from './useSessionWorkMap';
 import { filterWorkProjection } from './workPieces';
+import { useWorkJobPause } from './useWorkJobPause';
 import { useWorkShow } from './WorkShowFilter';
 import { useWorkViewPreference } from './workViewPreference';
 import { WORK_MESSAGE_FIELD_SPACE, WorkMessageField } from './WorkMessageField';
@@ -55,6 +57,7 @@ const stylesheet = StyleSheet.create(() => ({
     clearsField: { paddingBottom: WORK_MESSAGE_FIELD_SPACE },
     content: { paddingHorizontal: 16, paddingBottom: 16, gap: 16 },
     tabs: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
+    more: { marginLeft: 'auto' },
     timelineTabs: { paddingHorizontal: 16, paddingBottom: 12 },
 }));
 
@@ -75,6 +78,9 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     const view = preferred === 'map' || preferred === 'timeline' || (preferred === 'flow' && hasFlow) ? preferred : 'board';
     const { show, filter: showFilter } = useWorkShow(projection, lifetime?.scope ?? null, props.sessionId);
     const shownWork = React.useMemo(() => projection && filterWorkProjection(projection, show), [projection, show]);
+    const pause = useWorkJobPause(presented && projection ? sources : null);
+    /** The page's one menu, in the order it is read. */
+    const actions = pause.action ? [pause.action] : [];
     const scrollRef = React.useRef<ScrollView>(null);
     const page = usePageScroller({ presentation: 'page', style: styles.scroll, scrollRef });
     const { map, leadTitle, leadAgentId, openItem, canOpenItem } = useSessionWorkMap({
@@ -123,12 +129,16 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
                 onSelectTab={setView}
             />
             {view === 'flow' ? null : showFilter}
+            {actions.length > 0 ? <View style={styles.more}>
+                <ItemRowActions title={t('sessionWork.title')} actions={actions} overflowOnly overflowTriggerTestID="session-work-wide-more" />
+            </View> : null}
         </View>
     );
     const messageField = field ? <WorkMessageField sessionId={props.sessionId} lifetime={lifetime} ground={theme.colors.surface.base} /> : null;
     if (view === 'timeline') return (
         <View style={styles.frame}>
             <View style={styles.timelineTabs}>{tabs}</View>
+            {pause.refused ? pause.line : null}
             <View testID="session-work-wide-width" onLayout={onWidth} />
             {width === 0 ? null : <SessionWorkTimeline fills endSpace={field ? WORK_MESSAGE_FIELD_SPACE : undefined} lead={lead} live={projection.summary.outstanding > 0} projection={shownWork} size={wide ? 'page' : 'pane'}
                 sessionId={props.sessionId} serverId={props.serverId ?? null} lifetime={presented ? lifetime : null} onOpenItem={openItem} canOpenItem={canOpenItem} />}
@@ -141,9 +151,10 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
         <ScrollView ref={scrollRef} style={[...page.style]} contentContainerStyle={field ? [styles.content, styles.clearsField] : styles.content} {...pageHandlers}
             {...(onWheel ? { onWheel } as object : {})}>
             {tabs}
+            {pause.refused ? pause.line : null}
             <View testID="session-work-wide-width" onLayout={onWidth} />
             {width === 0 && view !== 'map' ? null : view === 'board' ? <>
-                <SessionWorkOverview projection={projection} size={wide ? 'page' : 'pane'} onOpenItem={openItem} />
+                <SessionWorkOverview projection={projection} size={wide ? 'page' : 'pane'} paused={pause.paused} onOpenItem={openItem} />
                 <SessionWorkBoard projection={projection} show={show} layout={wide ? 'columns' : 'stacked'} onOpenItem={openItem} />
             </>
                 : view === 'flow' ? <SessionWorkFlow projection={projection} onOpenItem={openItem} />

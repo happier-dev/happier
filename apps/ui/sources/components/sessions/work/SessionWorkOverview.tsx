@@ -29,9 +29,11 @@ const LONG_MS = 15 * 60_000;
 export const SessionWorkOverview = React.memo(function SessionWorkOverview(props: Readonly<{
     projection: WorkProjection;
     size: 'pane' | 'page';
+    /** New work of the whole job is held: said where it otherwise says how many work. */
+    paused?: boolean;
     onOpenItem: (item: WorkItem) => void;
 }>) {
-    const { onOpenItem, projection } = props;
+    const { onOpenItem, paused, projection } = props;
     const theme = useWorkTheme();
     const page = props.size === 'page';
     const agents = React.useMemo(() => groupWorkForBoard(projection, 'agents'), [projection]);
@@ -83,13 +85,14 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
         if (mark && 'ref' in mark) openPiece(mark, readPieceWorkers(mark, indexWorkItems(projection)));
         else if (mark && 'item' in mark && mark.item) onOpenItem(mark.item);
     }, [markByKey, onOpenItem, openPiece, projection]);
-    if (marks.length < WORK_OVERVIEW_MIN) return null;
-    const done = String(marks.filter(({ group }) => group === 'done').length);
     const working = agents.filter(({ group }) => group === 'working').length;
+    const said = [...(paused ? [t('stayInCharge.newPaused')] : []), ...(working > 0 ? [t('sessionWork.overview.agentsWorking', { count: working })] : [])].join('. ');
+    if (marks.length < WORK_OVERVIEW_MIN) return paused ? <Text variant="body" style={styles.quiet}>{said}</Text> : null;
+    const done = String(marks.filter(({ group }) => group === 'done').length);
     const total = String(marks.length);
     const sentence = pieces.length === 0 ? t('sessionWork.overview.ofAgents', { total })
         : t(OF_PIECES[readWorkPieceNoun(pieces)], { total });
-    const workers = working === 0 ? null : <Text variant="body" style={[styles.quiet, page ? null : styles.beside]}>{t('sessionWork.overview.agentsWorking', { count: working })}</Text>;
+    const workers = said === '' ? null : <Text variant="body" style={[styles.quiet, page ? null : styles.beside]}>{said}</Text>;
     const computers = <SessionWorkComputersLine projection={projection} size={props.size} />;
     return (<>
         <View testID="session-work-overview" style={page ? styles.page : styles.pane}>
