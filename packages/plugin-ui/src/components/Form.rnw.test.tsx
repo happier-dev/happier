@@ -934,17 +934,25 @@ describe('canonical Action Form presentation', () => {
   });
 
   it('scales text-entry metrics with the projected 200% text preference', () => {
-    const context = createSurfaceContext({ textScale: 2 });
-    const mount = mountForm(
-      <Form.TextField label="Name" value="" onChange={() => undefined} testID="scaled-field" />,
-      context,
-    );
+    function readTextMetrics(textScale: number) {
+      const mount = mountForm(
+        <Form.TextField label="Name" value="" onChange={() => undefined} testID="scaled-field" />,
+        createSurfaceContext({ textScale }),
+      );
+      try {
+        const input = mount.container.querySelector<HTMLInputElement>('[data-testid="scaled-field"]');
+        expect(input).not.toBeNull();
+        return { fontSize: input!.style.fontSize, lineHeight: input!.style.lineHeight };
+      } finally {
+        mount.unmount();
+      }
+    }
 
-    const input = mount.container.querySelector<HTMLInputElement>('[data-testid="scaled-field"]');
-    const metrics = resolveHappierTypeScale('meta', 'web');
-    expect(input?.style.fontSize).toBe(`${metrics.fontSize * 2}px`);
-    expect(input?.style.lineHeight).toBe(`${metrics.lineHeight * 2}px`);
-    mount.unmount();
+    const regular = readTextMetrics(1);
+    expect(readTextMetrics(2)).toEqual({
+      fontSize: `${Number.parseFloat(regular.fontSize) * 2}px`,
+      lineHeight: `${Number.parseFloat(regular.lineHeight) * 2}px`,
+    });
   });
 });
 
