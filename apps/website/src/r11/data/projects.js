@@ -36,7 +36,7 @@ export default {
       ...scene(windows, [
         ['Without an agent', 'Read the code, stage lines, commit and open a terminal. Start a <a href="/features/sessions">session</a> when you need one. <a href="/use-cases/inherited-project">Take over a project nobody can explain</a>.'],
         ['As you left it', 'Your tabs, panels, drafts and the copy you were working in are there when you come back.'],
-        ['An overview of your own', 'Branch, changes, scripts, sessions and the README as widgets. Arrange them, or make a second dashboard and share it.'],
+        ['Since you were here', 'The overview starts with what needs you, what didn’t work and what came back, from every session of the project. Answer a question right there. Below it stand changes, scripts, sessions and the README as widgets: arrange them, or make a second dashboard and share it.'],
         ['On your phone, too', 'Each page gets the whole screen, for the same project and the same copy of the code.'],
       ]),
     },
@@ -237,6 +237,7 @@ export default {
         ['What is a Git worktree?', 'A second folder of the same repository, with another branch checked out. Both folders share the history, so a commit made in one is known in the other. Git has had them for years. Happier creates them with a session, shows them in one list, gives them ports and helps you get rid of them.'],
         ['Do I have to write a project file?', 'No. Add a folder, and you have its files, changes, terminal and sessions. Happier also finds scripts by itself. The file helps when you want one start for everything: tools, setup, dev servers and their ports.'],
         ['Does opening a project start an agent?', 'No. You look, edit, commit and run scripts by yourself. An agent starts when you start a session.'],
+        ['Where is everything my agents gave back?', 'Under <b>All results</b>, in the project’s menu and beside <b>Came back</b> in its overview: every page, picture and file that came back to one of its sessions. Each opens in the version the agent gave back, even when its computer is off. See <a href="/features/artifacts#sources">Artifacts</a>.'],
         ['I just cloned something from the internet. Can it run commands on my computer?', 'Not through its project file. Happier reads the file and shows you the commands. The setup and the scripts run after you approved them, as your own user on that computer, so read them as you would read any script.'],
         ['Can two agents work in the same folder after all?', 'Yes, if you want that, for example when one writes and the other reviews. You choose for each session. There is also a setting that gives a new session its own worktree while another one is working in the folder.'],
         ['How does the work get back into main?', 'As always with Git: commit in the worktree, push its branch, open a pull request and merge it. You can do all of it in <a href="/features/files">Files and Git</a>, or let the agent do it. Then the copy is offered for removal.'],

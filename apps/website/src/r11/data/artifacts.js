@@ -136,7 +136,7 @@ export default {
       lede: 'Save from a chat, a file or anything an agent built. The original stays where it is, just as it was.',
       html: `${copier.html}${facts([
         ['Ask the agent to keep it', 'The plan, report or app lands in your Artifacts, named and versioned, and every later save adds a version. It is marked <b>Saved by agent session</b>, so you always get back to the chat it came from.'],
-        ['What an agent gives back is kept', 'Files and pages an agent lists in its report are kept by themselves. They open in the version it gave back, even when the agent is gone and its computer is off. <b>All results</b> lists every one that came back to a session.'],
+        ['What an agent gives back is kept', 'Files and pages an agent lists in its report are kept by themselves. They open in the version it gave back, even when the agent is gone and its computer is off. <b>All results</b> lists every one that came back to a session or a project.'],
         ['Save any file from your machines', `<b>Save as Artifact…</b> in ${a('/features/files', 'Files')} takes Markdown, code, PDFs and images. People read the copy on any device, without access to the machine. The saved copy shows the original path and the date it was copied. Select the path to return to the file when you can open its Session or Project.`],
         ['Keep what an agent drew', `Save any chart, table or HTML app, make it your own ${a('/features/boards', 'widget')} for Home, a Project or a board, copy it into another session or share it by link. The session keeps its own.`],
       ])}`,
