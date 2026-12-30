@@ -13,6 +13,7 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { WorkflowActionLeafV1, WorkflowAgentLeafV1, WorkflowDefinitionV1, WorkflowNestedLeafV1, WorkflowWaitLeafV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowTestOutcomeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -79,10 +80,11 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     const workspace = { machineId: 'machine', directory: root, checkoutRootPath: root };
     const open = (commandId = 'open', viewId = 'v') => ({ kind: 'openView', commandId, browserSessionId: 'b', viewId, platform: 'web', engineOverride: 'managed',
       target: { kind: 'externalUrl', targetId: 'p', url: address + '/page' } });
-    const leaf = (id: string, actionId: string, input: Record<string, unknown>): any => ({ id, kind: 'action', actionId,
+    const leaf = (id: string, actionId: string,
+      input: Record<string, Extract<WorkflowActionLeafV1['input'][string], { kind: 'literal' }>['value']>): WorkflowActionLeafV1 => ({ id, kind: 'action', actionId,
       input: Object.fromEntries(Object.entries(input).map(([k, value]) => [k, { kind: 'literal', value }])) });
     const set = leaf('prepare', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, { browserSessionId: 'b', rules });
-    const wait = { kind: 'wait', id: 'ask', document: { text: 'Go on?', references: [], attachments: [] } } as any;
+    const wait: WorkflowWaitLeafV1 = { kind: 'wait', id: 'ask', document: { text: 'Go on?', references: [], attachments: [] } };
     const msg = (id: string) => leaf(id, 'session.message.send', { sessionId: 'd', reply: 'none', message: id });
     const sent: string[] = [];
     const store = createInMemoryWorkflowCoordinatorStore();
@@ -106,10 +108,10 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       }
       return execute(args);
     },
-      sessionSendMessage: async (a: any) => { sent.push(a.message);
+      sessionSendMessage: async (a) => { sent.push(a.message);
         // Emulate the Session transport's terminal refusal for the sibling's failing check.
         if (a.message === 'alwaysFailed') return { ok: false, errorCode: 'test_check_failed', error: 'Check failed' };
-        return { status: 'accepted', localId: 'm' }; } } as any);
+        return { status: 'accepted', localId: 'm' }; } });
     let verifyMiss = false;
     const agentInputs: string[] = [];
     const coordinator = (s: WorkflowCoordinatorStore = store, rootInvocationRecordId?: string, observeApproval?: NonNullable<Parameters<typeof createWorkflowCoordinator>[0]['action']>['observeApproval']) => createWorkflowCoordinator({ store: s, rootInvocationRecordId, browserAccountId: approvalDeps ? 'account' : 'workflow-requester',
@@ -121,7 +123,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       }, resolveWorkspace: async () => ({ ok: true, workspace }),
       executeStep: async params => {
         await params.beforeInputAdmission();
-        if (params.conversationBinding.kind !== 'existing_session') throw new Error('Expected the frozen existing Session');
+        if (params.conversationBinding?.kind !== 'existing_session') throw new Error('Expected the frozen existing Session');
         const sessionId = params.conversationBinding.sessionId;
         agentInputs.push(sessionId);
         await params.onInputAccepted({ kind: 'session', sessionId, localInputId: 'agent-input' });
@@ -137,19 +139,21 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         actionsSettings: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined), actionId: 'browser.view.open', surface: 'agent', approvalRequired: approvalDeps !== undefined }) }),
         observeRun: async () => { throw new Error('none'); } } });
     const childRef = randomUUID();
-    const accept = async (definition: any, child?: any, sibling?: { id: string; definition: any }) => {
+    const accept = async (definition: WorkflowDefinitionV1, child?: WorkflowDefinitionV1, sibling?: { id: string; definition: WorkflowDefinitionV1 }) => {
       const a = await materializeWorkflowAcceptedSnapshotV1({ definition,
-        context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine', executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace }, authorization: { principal: { kind: 'host' } } } as any,
-        admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true, readWorkflowDefinition: async (ref: any) => sibling && ref.artifactId === sibling.id
+        context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine', executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace }, authorization: { principal: { kind: 'host' } } },
+        admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true, readWorkflowDefinition: async ref => sibling && ref.kind === 'artifact' && ref.artifactId === sibling.id
             ? { definition: sibling.definition, sourceKey: sibling.id } : child ? { definition: child, sourceKey: childRef } : null,
-          resolveSessionTarget: async (sessionId: any) => ({ address: { serverId: 'home', sessionId }, machineId: 'machine' }),
-          readActionContract: async (id: any) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } as any });
+          resolveSessionTarget: async sessionId => typeof sessionId === 'string'
+            ? { address: { serverId: 'home', sessionId }, machineId: 'machine' } : null,
+          readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } });
       if (!a.ok) throw new Error(JSON.stringify(a.error));
       return a.snapshot;
     };
     const answer = async () => { const row = store.list().find(r => r.blockId === 'ask')!;
-      await store.commitFact({ key: row.key, lifecycle: 'completed', review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } } as any); };
-    const def = (blocks: any[], more = {}) => ({ version: 1, defaults: {}, inputs: [], blocks, ...more });
+      await store.commitFact({ key: row.key, lifecycle: 'completed', review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } }); };
+    const def = (blocks: WorkflowDefinitionV1['blocks'], more: Partial<WorkflowDefinitionV1> = {}): WorkflowDefinitionV1 =>
+      ({ version: 1, defaults: {}, inputs: [], blocks, ...more });
     const rows = () => store.list().map(r => [r.blockId, r.lifecycle, r.reason]);
     const readBody = async (browserSessionId: string, viewId: string, expected: string) => {
       await vi.waitFor(async () => {
@@ -193,7 +197,8 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     let completedHistoryReads = 0;
     const readAdmission = createWorkflowActionAdmissionReader({ nativeAccountId: accountId,
       storage: { execute: (operation, options) => {
-        if (rowsUnavailable && operation.operation === 'invocations.list' && operation.lifecycles?.includes('completed')) {
+        if (rowsUnavailable && operation.operation === 'invocations.list'
+          && Array.isArray(operation.lifecycles) && operation.lifecycles.includes('completed')) {
           completedHistoryReads++;
           throw new Error('Home unavailable');
         }
@@ -394,10 +399,10 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
   it.each(['same runtime', 'restarted runtime', 'ordinary child'])('refuses an open after a question with preparations from a prior dispatch (%s)', async kind => {
     const t = await setup();
     try {
-      const firstBlock = kind === 'ordinary child' ? { kind: 'workflow', id: 'nested', workflowRef: t.childRef, input: {} } : t.set;
+      const firstBlock: WorkflowActionLeafV1 | WorkflowNestedLeafV1 = kind === 'ordinary child' ? { kind: 'workflow', id: 'nested', workflowRef: t.childRef, input: {} } : t.set;
       const snap = await t.accept(t.def([firstBlock, t.wait, t.leaf('open', 'browser.view.open', t.open())],
         { ...(kind === 'ordinary child' ? {} : { purpose: 'test' }), alwaysAtEnd: [t.msg('cleanup')] }), kind === 'ordinary child' ? t.def([t.set]) : undefined);
-      const run = { ...snap, runId: randomUUID(), observesRunFromStart: true } as any;
+      const run = { ...snap, runId: randomUUID(), observesRunFromStart: true };
       expect((await t.coordinator().run(run)).state).toBe('waiting_for_review');
       if (kind === 'restarted runtime') await t.restart();
       await t.answer();
@@ -439,7 +444,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
   ])('uses the caller’s prepared Browser in a called test ($purpose, question: $question)', async ({ purpose, question }) => {
     const t = await setup();
     try {
-      const called = { kind: 'workflow', id: 'calledTest', workflowRef: t.childRef, input: {} };
+      const called: WorkflowNestedLeafV1 = { kind: 'workflow', id: 'calledTest', workflowRef: t.childRef, input: {} };
       const child = t.def([t.leaf('open', 'browser.view.open', t.open())], { purpose: 'test' });
       const parent = t.def([
         ...(question === 'before Set' ? [t.wait] : []),
@@ -472,10 +477,10 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     const t = await setup();
     try {
       const reads = { lists: 0, rows: 0 };
-      const store = {
+      const store: WorkflowCoordinatorStore = {
         ...t.store,
-        listByLifecycle: async (request: Parameters<typeof t.store.listByLifecycle>[0]) => {
-          const rows = await t.store.listByLifecycle(request);
+        listByLifecycle: request => {
+          const rows = t.store.listByLifecycle(request);
           reads.lists++;
           reads.rows += rows.length;
           return rows;
@@ -509,7 +514,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         ...(kind === 'test' || kind === 'miss before question' ? { purpose: 'test' } : {}),
         alwaysAtEnd: [...(kind === 'end steps' ? [t.wait] : []), t.msg('cleanup')],
       });
-      const run = { ...await t.accept(definition), runId: randomUUID(), observesRunFromStart: true } as any;
+      const run = { ...await t.accept(definition), runId: randomUUID(), observesRunFromStart: true };
       let result = await t.coordinator().run(run);
       if (kind !== 'miss before question') {
         expect(result.state).toBe('waiting_for_review');
@@ -550,7 +555,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       const t = await setup();
       try {
         const browser = automaticBrowserActions(t);
-        const prepare = kind === 'ordinary helper'
+        const prepare: WorkflowActionLeafV1 | WorkflowNestedLeafV1 = kind === 'ordinary helper'
           ? { kind: 'workflow', id: 'helper', workflowRef: t.childRef, input: {} }
           : browser.set;
         const body = kind === 'wait after open'
@@ -666,7 +671,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     const t = await setup();
     try {
       const sessionId = 'b';
-      const agent = {
+      const agent: WorkflowAgentLeafV1 = {
         kind: 'step', id: 'agent', document: { text: 'Open the page', references: [], attachments: [] },
         input: [], result: { kind: 'text' },
         execution: { conversation: { kind: 'existing_session', sessionId, machineId: 'machine' } },
@@ -674,7 +679,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       const definition = t.def([...(prepared ? [t.set] : []), t.wait, agent], {
         defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }, alwaysAtEnd: [t.msg('cleanup')],
       });
-      const run = { ...await t.accept(definition), runId: randomUUID(), observesRunFromStart: true } as any;
+      const run = { ...await t.accept(definition), runId: randomUUID(), observesRunFromStart: true };
       expect((await t.coordinator().run(run)).state).toBe('waiting_for_review');
       await t.restart();
       await t.answer();
@@ -710,7 +715,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         ...(question ? [t.wait] : [])], { purpose: 'test', alwaysAtEnd: [t.msg('cleanup')] });
       const redRef = randomUUID();
       const red = t.def([t.msg('alwaysFailed')], { purpose: 'test' });
-      const called = [
+      const called: WorkflowNestedLeafV1[] = [
         { kind: 'workflow', id: 'checkedTest', workflowRef: t.childRef, input: {}, onFailure: { then: 'continue' } },
         { kind: 'workflow', id: 'redTest', workflowRef: redRef, input: {}, onFailure: { then: 'continue' } },
       ];
