@@ -51,6 +51,26 @@ describe('createClaudeGoalWorkStateSource', () => {
       status: 'active', title: 'R58 objective', vendorRef: 'native-sentinel',
     })] })] : []);
   });
+  it.each([
+    { name: 'as set when its own echo follows', parentUuid: 'goal-row', controls: ['set'] },
+    { name: 'as found when another echo follows', parentUuid: 'other-row', controls: [undefined] },
+    { name: 'as found when no echo ever comes', parentUuid: null, controls: [undefined] },
+  ])('publishes a Goal that Claude wrote before the echo of its command only once, $name', ({ parentUuid, controls }) => {
+    const publications: Array<{ title: string | undefined; control: 'set' | 'clear' | undefined }> = [];
+    const source = createClaudeGoalWorkStateSource({ backendId: 'claude', getCurrentClaudeSessionId: () => 's1',
+      publishWorkStateSnapshot(snapshot, control) { publications.push({ title: snapshot.items[0]?.title, control }); } });
+    source.beginGoalCommandObservation('sdk-command');
+    source.recordGoalSetIntent();
+    source.observeTranscriptMessage({ type: 'attachment', uuid: 'goal-row', sessionId: 's1',
+      attachment: { type: 'goal_status', sentinel: true, met: false, condition: 'Sell the planters' } });
+    // In an empty conversation Claude lists its commands only now.
+    source.observeTranscriptMessage({ type: 'system', sessionId: 's1', slash_commands: ['goal'] });
+    // Saving the Goal here would leave the conditions of the same command nothing to be saved with.
+    expect(publications).toEqual([]);
+    if (parentUuid) source.observeTranscriptMessage({ type: 'user', uuid: 'sdk-command', sessionId: 's1', parentUuid });
+    source.beginGoalCommandObservation(null);
+    expect(publications).toEqual(controls.map(control => ({ title: 'Sell the planters', control })));
+  });
   it('publishes one fresh receipt after the exact command echo when its sentinel preceded that echo', () => {
     const publications: Array<{ snapshot: SessionWorkStateV1; control: 'set' | 'clear' | undefined }> = [];
     const source = createClaudeGoalWorkStateSource({

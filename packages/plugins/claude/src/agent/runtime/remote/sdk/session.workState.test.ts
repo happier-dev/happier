@@ -401,14 +401,13 @@ describe('Claude agent-SDK session work-state ingress', () => {
       const sentinel = (id: string) => ({ type: 'attachment', uuid: id, sessionId: providerSessionId,
         attachment: { type: 'goal_status', sentinel: true, met: false, condition: 'Same objective' } });
       await appendFile(transcriptPath, `${JSON.stringify(sentinel('old-sentinel'))}\n`);
-      await vi.waitFor(() => expect(snapshots.some(snapshot => snapshot.items.some(item => item.vendorRef === 'old-sentinel'))).toBe(true));
       expect(settled).toBe(false);
       await appendFile(transcriptPath, [sentinel('new-sentinel'), {
         type: 'user', uuid, sessionId: providerSessionId, parentUuid: 'new-sentinel',
         message: { role: 'user', content: '<command-name>/goal</command-name><command-args>Same objective</command-args>' },
       }].map(row => JSON.stringify(row)).join('\n') + '\n');
       await expect(goal).resolves.toBeUndefined();
-      expect(snapshots.at(-1)?.items).toEqual([expect.objectContaining({ vendorRef: 'new-sentinel', title: 'Same objective' })]);
+      expect(snapshots.map(snapshot => snapshot.items)).toEqual([[expect.objectContaining({ vendorRef: 'new-sentinel', title: 'Same objective' })]]);
     } finally {
       await operations.disposeProviderSession();
       await rm(baseDir, { recursive: true, force: true });

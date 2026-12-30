@@ -188,8 +188,12 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
   // guard is a no-op (accept), matching happy's behavior when the claude session id is still unknown.
   let observedClaudeSessionId: string | null = null;
   let goalCommandUserMessageId: string | null = null;
+  let goalCommandSentAtMs = 0;
   let goalCommandObserved = false;
   let goalCommandEvidencePublished = false;
+  // Claude writes a new Goal's row before the echo of the command that set it. The host saves the
+  // person's conditions with the publication marked 'set', so this Goal waits for its echo instead
+  // of being saved first without them.
   let preEchoGoal: Readonly<{ uuid: string; snapshot: SessionWorkStateV1 }> | null = null;
   let lastInjectedClaudeSessionId = params.getCurrentClaudeSessionId();
   const resolveCurrentClaudeSessionId = (): string | null => {
@@ -199,7 +203,7 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
     // new file's sentinel, which precedes its establishing command echo.
     if (current !== lastInjectedClaudeSessionId) {
       observedClaudeSessionId = null;
-      preEchoGoal = null;
+      releasePreEchoGoal();
       lastInjectedClaudeSessionId = current;
     }
     return observedClaudeSessionId ?? current;
@@ -247,6 +251,18 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
     }
   };
 
+  const releasePreEchoGoal = (goalControl?: 'set'): void => {
+    const held = preEchoGoal;
+    preEchoGoal = null;
+    publish(held?.snapshot ?? null, goalControl);
+  };
+
+  /** A refresh of the waiting Goal waits with it. */
+  const publishRefreshedGoal = (snapshot: SessionWorkStateV1 | null): void => {
+    if (snapshot && preEchoGoal) preEchoGoal = { ...preEchoGoal, snapshot };
+    else publish(snapshot);
+  };
+
   // G-3/E: on a turn boundary, fold the accrued turn tokens + elapsed wall-time into the active goal.
   const foldTurnUsageOnBoundary = (message: unknown): void => {
     // Subagent rows contribute neither tokens nor a completion boundary to the parent Goal.
@@ -273,25 +289,14 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
       timeUsedSeconds: elapsedSeconds,
     });
     pendingTurnTokens = 0;
-    // NB: bypass the lifecycle-tracking `publish` — a usage fold never changes the goal's active
-    // status, and routing it through `publish` would be harmless but the direct call keeps the
-    // wall-time basis untouched.
-    if (snapshot) {
-      try {
-        void params.publishWorkStateSnapshot(snapshot)?.catch((error) => {
-          params.logError?.('failed to publish Claude goal usage snapshot (non-fatal)', error);
-        });
-      } catch (error) {
-        params.logError?.('failed to publish Claude goal usage snapshot (non-fatal)', error);
-      }
-    }
+    publishRefreshedGoal(snapshot);
   };
 
   const applySlashCommands = (slashCommands: unknown): void => {
     // A non-array carries no capability info: leave the current `/goal` support untouched rather than
     // flipping it off. The `goal`/`/goal` shape parity lives in the shared protocol helper (D2).
     if (!Array.isArray(slashCommands)) return;
-    publish(tracker.setGoalCommandSupported(isSlashCommandSupported(slashCommands, 'goal'), {
+    publishRefreshedGoal(tracker.setGoalCommandSupported(isSlashCommandSupported(slashCommands, 'goal'), {
       updatedAt: Date.now(),
       currentClaudeSessionId: resolveCurrentClaudeSessionId(),
     }));
@@ -301,14 +306,15 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
   return {
     beginGoalCommandObservation(nativeUserMessageId) {
       goalCommandUserMessageId = nativeUserMessageId;
+      goalCommandSentAtMs = Date.now();
       goalCommandObserved = false;
       goalCommandEvidencePublished = false;
-      preEchoGoal = null;
+      releasePreEchoGoal();
     },
     resetGoalCommandObservation() {
       goalCommandObserved = false;
       goalCommandEvidencePublished = false;
-      preEchoGoal = null;
+      releasePreEchoGoal();
     },
     observeTranscriptMessage(message) {
       resolveCurrentClaudeSessionId();
@@ -328,11 +334,9 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
         // Claude persists the Set sentinel before the supplied SDK UUID echo.
         // Its parent link proves this is the command's evidence, even when no
         // further active attachment arrives before native completion (R58).
-        if (preEchoGoal && record.parentUuid === preEchoGoal.uuid) {
-          goalCommandEvidencePublished = true;
-          publish(preEchoGoal.snapshot, 'set');
-        }
-        preEchoGoal = null;
+        const isCommandGoal = preEchoGoal !== null && record.parentUuid === preEchoGoal.uuid;
+        if (isCommandGoal) goalCommandEvidencePublished = true;
+        releasePreEchoGoal(isCommandGoal ? 'set' : undefined);
       }
 
       const event = parseClaudeGoalStatusAttachment(message);
@@ -342,16 +346,19 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
           currentClaudeSessionId: resolveCurrentClaudeSessionId(),
           republishUnchanged: goalCommandObserved && !goalCommandEvidencePublished,
         });
-        preEchoGoal = goalCommandUserMessageId && !goalCommandObserved
+        // A row from before the command is an earlier Goal, read again.
+        const waitsForEcho = goalCommandUserMessageId !== null && !goalCommandObserved
+          && !(Date.parse(String(record?.timestamp)) < goalCommandSentAtMs)
           && record?.isSidechain !== true && event.attachment.sentinel === true
           && !event.attachment.met && event.sourceSessionId === params.getCurrentClaudeSessionId()
-          && snapshot?.items.some(item => item.kind === 'goal' && item.status === 'active')
-          ? { uuid: event.uuid, snapshot } : null;
+          && snapshot?.items.some(item => item.kind === 'goal' && item.status === 'active');
+        if (snapshot) preEchoGoal = waitsForEcho ? { uuid: event.uuid, snapshot } : null;
         if (snapshot && goalCommandObserved) goalCommandEvidencePublished = true;
         const observedSet = (goalCommandObserved || terminalGoalAdmission)
           && snapshot?.items.some(item => item.kind === 'goal' && item.status === 'active');
         if (observedSet) terminalGoalAdmission = false;
-        publish(snapshot, observedSet ? 'set' : undefined);
+        if (waitsForEcho) goalSetAtMs ??= now();
+        else publish(snapshot, observedSet ? 'set' : undefined);
       }
       // The system/init record carries the `slash_commands` list on the same
       // transcript stream; gate `/goal` capability (fail-closed) from it.

@@ -1423,7 +1423,7 @@ describe('native Agent session host adapter', () => {
             }
         }));
     });
-    it.skipIf(process.platform === 'win32').each(['unified', 'sdk', 'sdk-goal-first', 'sdk-goal-first-failed', 'sdk-goal-first-stop', 'sdk-startup-goal-replacement', 'sdk-startup-goal-stop', 'sdk-compound-goal', 'sdk-inflight-compound-goal', 'sdk-inflight-conflicting-compound-goal', 'sdk-revision-checked-goal', 'sdk-inflight-goal', 'sdk-inflight-goal-stop', 'sdk-inflight-goal-wrong-echo', 'sdk-sentinel-before-echo',
+    it.skipIf(process.platform === 'win32').each(['unified', 'sdk', 'sdk-goal-first', 'sdk-goal-first-failed', 'sdk-goal-first-stop', 'sdk-startup-goal-replacement', 'sdk-startup-goal-stop', 'sdk-compound-goal', 'sdk-sentinel-before-echo-compound-goal', 'sdk-inflight-compound-goal', 'sdk-inflight-conflicting-compound-goal', 'sdk-revision-checked-goal', 'sdk-inflight-goal', 'sdk-inflight-goal-stop', 'sdk-inflight-goal-wrong-echo', 'sdk-sentinel-before-echo',
         'sdk-history-active', 'sdk-history-cancelled', 'sdk-history-complete', 'sdk-history-failed', 'sdk-history-wrong-echo'] as const)('prepares the captured Claude Session through its real host owner (%s)', async scenario => {
         const selectedMode = scenario === 'unified' ? 'unified' : 'sdk';
         await withTempDir('native-selected-claude-host-', async directory => await withHerdrApi(async api => {
@@ -1492,7 +1492,7 @@ describe('native Agent session host adapter', () => {
                                 const nativePrompt = prompt.startsWith('/goal ')
                                     ? `<command-name>/goal</command-name>\n<command-message>goal</command-message>\n<command-args>${prompt.slice('/goal '.length)}</command-args>` : prompt;
                                 // Real Claude writes the Set sentinel before its supplied user UUID echo.
-                                const sentinelBeforeEcho = (['sdk', 'sdk-sentinel-before-echo'].includes(scenario) || scenario.startsWith('sdk-goal-first')) && prompt.startsWith('/goal ') && prompt !== '/goal clear';
+                                const sentinelBeforeEcho = (scenario === 'sdk' || scenario.startsWith('sdk-sentinel-before-echo') || scenario.startsWith('sdk-goal-first')) && prompt.startsWith('/goal ') && prompt !== '/goal clear';
                                 if (sentinelBeforeEcho) {
                                     await appendFile(capturedTranscript, `${JSON.stringify(goalRow(`native-sentinel-${sdkUserPrompts.length}`))}\n`);
                                 }
@@ -1870,16 +1870,16 @@ describe('native Agent session host adapter', () => {
                         }
                         if (scenario === 'sdk-history-wrong-echo') {
                             await appendFile(capturedTranscript, `${JSON.stringify(goalRow('new-active-with-misbound-echo'))}\n`);
-                            await vi.waitFor(async () => {
-                                await expect(session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_GET, {})).resolves.toMatchObject({
-                                    workState: { items: [expect.objectContaining({ vendorRef: 'new-active-with-misbound-echo', status: 'active' })] },
-                                });
-                            });
-                            expect(settled, 'fresh active evidence from a different command cannot acknowledge Set').toBe(false);
                         }
                         if (scenario === 'sdk-history-complete' || scenario === 'sdk-history-failed' || scenario === 'sdk-history-wrong-echo') {
                             await Promise.all(pendingSdkGoalResults.splice(0).map(complete => complete(scenario === 'sdk-history-failed')));
                             await expect(receipt).resolves.toMatchObject({ ok: false, errorCode: 'session_goal_control_work_state_unavailable' });
+                            // Fresh active evidence from a different command cannot acknowledge Set; the Goal shows once this Set is over.
+                            if (scenario === 'sdk-history-wrong-echo') await vi.waitFor(async () => {
+                                await expect(session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_GET, {})).resolves.toMatchObject({
+                                    workState: { items: [expect.objectContaining({ vendorRef: 'new-active-with-misbound-echo', status: 'active' })] },
+                                });
+                            });
                         } else {
                             await appendFile(capturedTranscript, `${JSON.stringify(goalRow('new-cancelled-goal', true))}\n`);
                             await vi.waitFor(async () => {
