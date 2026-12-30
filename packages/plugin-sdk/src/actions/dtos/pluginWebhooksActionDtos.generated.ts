@@ -355,6 +355,7 @@ export type PluginWebhooksActionResultById = {
                 claimed: number;
                 deadLetter: number;
                 oldestPendingAtMs: null | number;
+                retryErrorCode?: string | undefined;
             };
             providerSigningSecretRequired?: true | undefined;
             revokedAt?: number | undefined;
