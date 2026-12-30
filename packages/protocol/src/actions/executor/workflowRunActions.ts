@@ -1968,9 +1968,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       : requestedDiscussion ? undefined : args.context.defaultSessionId ?? undefined;
     // An event or a schedule started this Run without a Session, so a Session's Agent can repeat it like anybody else.
     if (originSessionId && replaySource && !replayDiscussion && args.context.defaultSessionId && args.context.defaultSessionId !== originSessionId) throw workflowError('invalid_input');
+    const approvalOrigin = args.context.approvedActionReplay?.origin;
+    const approvedOriginCaller = approvalOrigin?.surface === 'agent' && approvalOrigin.authority !== 'present_user'
+      && approvalOrigin.caller.kind === 'session' && approvalOrigin.caller.sessionId === originSessionId
+      ? approvalOrigin.caller : undefined;
+    const sessionAsked = approvedOriginCaller !== undefined || (args.context.surface === 'agent'
+      && args.context.authority !== 'present_user' && args.context.actionCaller?.kind !== 'workflowRun');
     const resultDelivery = executionAdmission ? undefined : input.onComplete ?? (replaySource?.accepted.resultDelivery
-      ? { kind: replaySource.accepted.resultDelivery.kind } : undefined) ?? (args.context.surface === 'agent'
-      && args.context.authority !== 'present_user' && args.context.actionCaller?.kind !== 'workflowRun' && originSessionId
+      ? { kind: replaySource.accepted.resultDelivery.kind } : undefined) ?? (sessionAsked && originSessionId
       ? { kind: 'originating_session' as const }
       : undefined);
     if (resultDelivery?.kind === 'originating_session' && !originSessionId
@@ -2895,6 +2900,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const repositoryDigests = reviewedFiles.length > 0
         ? Object.fromEntries(reviewedFiles.map(file => [file.workflow, file.digest])) : (reviewedSnapshot ?? replaySnapshot)?.repositoryDigests;
       const snapshot = { ...materialized.snapshot, ...(repositoryDigests ? { repositoryDigests } : {}),
+        ...(approvedOriginCaller ? { startedBy: resolveWorkflowRunStartedByForActionCallerV1(approvedOriginCaller) } : {}),
         ...(executionSeed ? { executionSeed } : {}),
         ...(openedSeed?.triggerEventValues === undefined ? {} : { triggerEventValues: openedSeed.triggerEventValues }) };
       const preparedRun = { kind: 'prepared' as const, snapshot,
@@ -3033,7 +3039,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           recipientKeyEnvelopes: prepared.recipientKeyEnvelopes,
           ...(census ? { visibleTeamId: census.visibleTeamId } : visibleTeamId !== undefined ? { visibleTeamId } : {}),
           ...(executionAdmission ? { executionAdmission } : {}),
-          ...(resultDelivery ? { resultDelivery } : {}),
+          ...(accepted.resultDelivery ? { resultDelivery: { kind: accepted.resultDelivery.kind } } : {}),
           ...(discussionRound ? { discussionRoundPattern: discussionRound.pattern } : {}),
           ...(discussionOrigin ? { discussionTargetSessionIds: [...new Set(accepted.materializedLeaves
             .flatMap(listWorkflowAcceptedLeafSelectionsV1).flatMap(leaf => leaf.kind === 'step'

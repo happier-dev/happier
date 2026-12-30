@@ -37,7 +37,7 @@ import { SessionPullRequestUpdateV1Schema } from '@happier-dev/channels-protocol
 import { getAgentCliRuntimeSpec } from '@happier-dev/agents/cli/runtime';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildConfiguredAcpBackendSessionMetadata } from '@/agent/acp/catalog/configured/sessionMetadata';
-import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1,
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1,
   WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -3720,6 +3720,90 @@ describe('composed Workflow front door and claimed execution', () => {
       state: 'succeeded', workflowCustodyState: 'settled',
       originDeliveryAckRevision: 0,
     });
+  });
+
+  it.each([
+    { mode: 'plain', withdrawn: false }, { mode: 'e2ee', withdrawn: false }, { mode: 'e2ee', withdrawn: true },
+  ] as const)('returns an approved guest Workflow to its asking Session ($mode, withdrawn $withdrawn)', async ({ mode, withdrawn }) => {
+    const requesterId = 'guest-account';
+    const runId = randomUUID();
+    const directory = await projectDirectory();
+    const { encryption, admissionCensus, homeId } = await createDirectRunKeyFixture(mode, 1, requesterId);
+    const definitionId = randomUUID();
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [step('work')],
+      finalOutput: { kind: 'result', producer: { blockId: 'work', scope: { kind: 'current' } }, path: [] } };
+    const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId: requesterId,
+      origin: { kind: 'direct', originSessionId: sessionId }, keyCensus: admissionCensus(runId) });
+    const owner = createWorkflowRunActionOwner({ storage: kit,
+      resolveAccountId: async () => requesterId,
+      definitions: { get: async () => ({ definitionId, revision, definition, metadata: { title: 'Guest report' } }) },
+      resolveEncryption: async () => encryption,
+      resolveRunReportPolicy: async () => ({ preset: 'important' }),
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    });
+    // The App's verified approval replay is this Action owner's input boundary.
+    const approved = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+      defaultSessionId: sessionId, serverIdentityId: homeId, runtimeAccountId: requesterId,
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } },
+      approvedActionReplay: { origin: { surface: 'agent', authority: 'account_automation', accountId: requesterId,
+        caller: { kind: 'session', sessionId } } },
+    } as const;
+    await expect(owner.execute({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+      input: { runId, source: { kind: 'saved', definitionId, revision } }, context: approved,
+    })).resolves.toMatchObject({ admission: 'created' });
+    expect(kit.calls.find(operation => operation.operation === 'admit')).toMatchObject({ origin: { originSessionId: sessionId } });
+    const sessionCurrent = !withdrawn;
+    await expect(workflowDaemonProcess({ directory, storage: kit, accountId: requesterId, encryption, sessionInput: sessionInputBoundary(),
+      credentials: { token: 'guest-session-token', encryption: null },
+    })({ runId, attempt: 0, expectedRevision: kit.run().revision, accountCurrentness: encryption.witness,
+      acceptedEnvelope: kit.acceptedEnvelope()!,
+    })).resolves.toMatchObject({ state: 'succeeded' });
+
+    // The Home storage boundary serves the real committed envelope and honours its admission marker.
+    const acknowledgements: number[] = [];
+    const openGuestSession = () => createWorkflowOriginContextInputPort({ accountId: requesterId, originSessionId: sessionId, machineId,
+      resolveEncryption: async () => encryption, isCurrent: async () => sessionCurrent,
+      readOriginBinding: async () => sessionCurrent,
+      readDispatchFact: async () => 'not_dispatched', onDispatchedInput: () => undefined, onError: error => { throw error; },
+      storage: { execute: async operation => {
+        if (operation.operation === 'delivery.pull') {
+          expect(operation.originSessionId).toBe(sessionId);
+          const run = kit.run();
+          const ack = acknowledgements.at(-1) ?? run.originDeliveryAckRevision;
+          return { runs: ack !== null && ack < run.revision
+            ? [{ run: { ...run, originDeliveryAckRevision: ack }, acceptedEnvelope: kit.acceptedEnvelope(), resultEnvelope: kit.resultEnvelope() }]
+            : [], nextCursor: null };
+        }
+        if (operation.operation === 'delivery.ack') {
+          expect(sessionCurrent).toBe(true);
+          expect(operation.runId).toBe(runId);
+          const revision = Number(operation.revision);
+          acknowledgements.push(revision);
+          return { acknowledgedRevision: revision };
+        }
+        return await kit.execute(operation);
+      } },
+    });
+    const signal = new AbortController().signal;
+    const port = openGuestSession();
+    if (withdrawn) {
+      expect(await port.take(signal)).toBeNull();
+      expect(await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
+      expect(acknowledgements).toEqual([]);
+      await expect(owner.execute({ actionId: WORKFLOW_RUN_GET_ACTION_ID_V1, input: { runId }, context: approved }))
+        .resolves.toMatchObject({ run: { state: 'succeeded' }, result: 'work' });
+      return;
+    }
+    expect(await port.take(signal)).toMatchObject({ kind: 'worker_update', update: { workerId: runId, ownerState: 'succeeded' } });
+    const reports = await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 });
+    expect(reports).toHaveLength(1);
+    expect(acknowledgements).toEqual([]);
+    reports[0]!.acknowledgeAccepted();
+    expect(await port.take(signal)).toBeNull();
+    expect(acknowledgements).toEqual([kit.run().revision]);
+    expect(await openGuestSession().take(signal)).toBeNull();
   });
 
   it.each<{

@@ -7926,6 +7926,8 @@ definition:
     { surface: 'agent', authority: 'account_automation', originSessionId: 'origin-1', explicit: false, delivery: true },
     { surface: 'agent', authority: 'present_user', originSessionId: 'origin-1', explicit: false, delivery: false },
     { surface: 'ui', authority: 'present_user', originSessionId: 'origin-1', explicit: false, delivery: false },
+    { surface: 'ui', authority: 'present_user', originSessionId: 'origin-1', explicit: false, delivery: true, approvedSessionId: 'origin-1' },
+    { surface: 'ui', authority: 'present_user', originSessionId: 'origin-1', explicit: false, delivery: false, approvedSessionId: 'another-session' },
     { surface: 'ui', authority: 'present_user', originSessionId: 'origin-1', explicit: true, delivery: true },
     { surface: 'agent', authority: 'account_automation', originSessionId: undefined, explicit: false, delivery: false },
     // A Workflow's step starts as an Agent too, but the Session's own Agent didn't ask for it.
@@ -7960,6 +7962,10 @@ definition:
       input: { runId, source: { kind: 'inline' as const, definition },
         ...(scenario.explicit ? { onComplete: { kind: 'originating_session' as const } } : {}) },
       context: { surface: scenario.surface, authority: scenario.authority, callerPermissionMode: 'safe-yolo',
+        ...('approvedSessionId' in scenario ? { approvedActionReplay: { origin: {
+          authority: 'account_automation' as const, surface: 'agent' as const, accountId: 'account-1',
+          caller: { kind: 'session' as const, sessionId: scenario.approvedSessionId },
+        } } } : {}),
         ...('step' in scenario ? { actionCaller: { kind: 'workflowRun' as const, runId: 'parent-run', authorization: {
           principal: { kind: 'host' as const }, admittedPermissionCeiling: 'safe-yolo' as const } } } : {}),
         ...(scenario.originSessionId ? { defaultSessionId: scenario.originSessionId } : {}),
@@ -7969,8 +7975,8 @@ definition:
       envelope: parseWorkflowStoredContentEnvelopeV1(committed!.acceptedEnvelope)!,
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId } });
     if (opened.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
-    // These requests have the canonical host caller even on the agent transport.
-    expect(opened.content).toMatchObject({ startedBy: 'step' in scenario ? 'agent' : 'user' });
+    expect(opened.content).toMatchObject({ startedBy: 'step' in scenario
+      || ('approvedSessionId' in scenario && scenario.delivery) ? 'agent' : 'user' });
     const acceptedDelivery = 'resultDelivery' in opened.content ? opened.content.resultDelivery : undefined;
     expect(acceptedDelivery).toEqual(scenario.delivery
       ? { kind: 'originating_session', originSessionId: scenario.originSessionId, reportPolicy: { preset: 'quiet' } } : undefined);
