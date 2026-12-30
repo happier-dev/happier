@@ -53,7 +53,7 @@ type Applied = Extract<HostAnswer<'applyComposer'>, { status: 'applied' }>;
 export type AddOfficeSelectionResult =
     | Exclude<HostAnswer<'readComposer'>, { status: 'ready' }>
     | Exclude<HostAnswer<'applyComposer'>, Applied>
-    | (Applied & Readonly<{ focus: HostAnswer<'focusComposer'> | null }>)
+    | (Applied & Readonly<{ focus: HostAnswer<'focusComposer'> | null; composer: ComposerRefV1; attachmentKey: string }>)
     | NonNullable<HostAnswer<'updateEntityDragDrop'>['outcome']>
     | Readonly<{ status: 'cancelled' | 'composerUnavailable' }>;
 
@@ -98,7 +98,7 @@ export async function addOfficeSelectionToMessage(
     });
     if (result.status === 'applied') {
         const focus = await host.focusComposer(composer).catch(() => null);
-        return { ...result, focus };
+        return { ...result, focus, composer, attachmentKey: key };
     }
     return result;
 }

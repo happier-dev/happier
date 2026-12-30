@@ -454,6 +454,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         copyTrackedChanges: () => (trackedCopy ? active.current?.copyTrackedChanges(trackedCopy) : undefined) ?? Promise.resolve(copyFailed),
         showPart: (index: number) => active.current?.adapter()?.showPart(index) ?? Promise.resolve(),
         goTo: (place: OfficePlace) => active.current?.adapter()?.goTo(place) ?? Promise.resolve(),
+        clearSelection: () => active.current?.adapter()?.clearSelection?.(),
         previousChange: () => active.current?.showChange(shown => shown - 1) ?? Promise.resolve(),
         nextChange: () => active.current?.showChange(shown => shown + 1) ?? Promise.resolve(),
         showChange: (index: number) => active.current?.showChange(index) ?? Promise.resolve(),

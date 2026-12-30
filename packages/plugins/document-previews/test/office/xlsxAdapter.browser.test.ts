@@ -155,6 +155,7 @@ test.each([['held by one cell', (bytes: Uint8Array) => bytes], ['held by two cel
 test('a finger pulls the corner of the selected cells, also past the edge, and scrolls the sheet everywhere else', async () => {
     await withWorkbook(await readFile(workbook), `
         window.said = [];
+        window.unselect = () => office.clearSelection();
         office.onSelect(value => { window.said.push(value ? value.place.range : null); });`, async page => {
         await page.setViewportSize({ width: 390, height: 844 });
         const viewer = page.locator('#workbook');
@@ -190,7 +191,13 @@ test('a finger pulls the corner of the selected cells, also past the edge, and s
         const columnB = (await page.getByTestId('xlsx-column-headers').locator('[data-col="1"]').boundingBox())!;
         const b = columnB.x + columnB.width / 2;
 
-        await page.touchscreen.tap(b, await rowMiddle(4));
+        const fourth = await rowMiddle(4);
+        // The row headers follow the scrolled sheet a moment later; a press aimed before that lands on another row.
+        const toTop = async () => {
+            await page.getByTestId('xlsx-scroll').evaluate(element => { element.scrollTop = 0; });
+            await expect.poll(() => rowMiddle(4)).toBe(fourth);
+        };
+        await page.touchscreen.tap(b, fourth);
         await expect.poll(picked).toBe('B4');
 
         // Wider: the bar's selection is withheld on the way and comes back with the whole range.
@@ -211,12 +218,22 @@ test('a finger pulls the corner of the selected cells, also past the edge, and s
         expect(await picked()).toBe('B5:B6');
 
         // B9 lies below the edge: holding the corner there brings it up.
-        await page.getByTestId('xlsx-scroll').evaluate(element => { element.scrollTop = 0; });
+        await toTop();
         await page.touchscreen.tap(b, await rowMiddle(4));
         await expect.poll(picked).toBe('B4');
         const box = (await viewer.boundingBox())!;
         await drag(await middle('end'), { x: b, y: box.y + box.height - 6 }, async () => { await expect.poll(scrolled, { timeout: 5000 }).toBeGreaterThan(60); });
         const range = await expect.poll(picked).toMatch(/^B4:B\d+$/).then(picked);
         expect(Number(range!.slice(4))).toBeGreaterThanOrEqual(9);
+
+        // Taken back, no frame stays; the very same cell can be pointed at again.
+        await toTop();
+        for (let time = 0; time < 2; time += 1) {
+            await page.touchscreen.tap(b, await rowMiddle(4));
+            await expect.poll(picked).toBe('B4');
+            await page.evaluate(() => (window as unknown as { unselect: () => void }).unselect());
+            await expect.poll(picked).toBeNull();
+            expect(await corner('end').count()).toBe(0);
+        }
     });
 }, 60_000);

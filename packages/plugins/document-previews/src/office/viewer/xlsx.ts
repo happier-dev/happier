@@ -105,6 +105,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     const clearFind = () => container.removeAttribute('data-find-match');
     const point = () => { clearFind(); setPointed(true); };
     container.addEventListener('pointerdown', point, { capture: true, signal });
+    // Pointing at the cell the viewer already holds changes nothing there, yet it is a selection again.
+    container.addEventListener('click', () => { if (context) update(context); }, { signal });
     container.addEventListener('keydown', point, { capture: true, signal });
     const partListeners = new Set<(value: OfficeParts) => void>();
     const selectionListeners = new Set<(value: OfficeSelection | null) => void>();
@@ -463,6 +465,10 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                     onError: fail,
                 }));
             });
+        },
+        clearSelection() {
+            setPointed(false);
+            if (context) update(context);
         },
         onSelect(listener) {
             selectionListeners.add(listener);

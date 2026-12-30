@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { defineUiSurface, ErrorState, LoadingState, formatHappierDataBytes, useSurfaceContext, type PassiveDocumentProps } from '@happier-dev/plugin-ui';
-import { buildArtifactHtmlDocumentV1, HARD_OPENABLE_CONTENT_MAX_BYTES_V1, type RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { buildArtifactHtmlDocumentV1, HARD_OPENABLE_CONTENT_MAX_BYTES_V1, type ComposerRefV1, type RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { OfficeSource } from '../../office/address.js';
 import { addOfficeSelectionToMessage } from '../../office/composer/addOfficeSelectionToMessage.js';
 import { useOfficeDocument, type OfficeDocumentOptions } from '../../office/page/useOfficeDocument.js';
@@ -72,9 +72,34 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const office = useOfficeDocument({ host: context.hostApi, file, container, beforeLabel: copy('officePage.before'), loadAdapter, makeTrackedCopy, watchFile, locale });
     const { content, viewer, selection, parts, missingFonts, fontSubstitutions, review } = office;
     const [message, setMessage] = useState<{ of: OfficeSelection; adding: boolean; status: string | null } | null>(null);
-    const [dismissed, setDismissed] = useState<OfficeSelection | null>(null);
-    const pointed = selection && selection !== dismissed ? selection : null;
+    // The viewer reports the same place anew whenever it moves on the screen: a place stays dismissed until somebody points again.
+    const [dismissed, setDismissed] = useState<string | null>(null);
+    useEffect(() => {
+        if (!container) return;
+        const point = () => setDismissed(null);
+        container.addEventListener('click', point);
+        return () => container.removeEventListener('click', point);
+    }, [container]);
+    const pointed = selection && JSON.stringify(selection.place) !== dismissed ? selection : null;
     const current = message && message.of === selection ? message : null;
+    const unselect = useRef(() => {});
+    unselect.current = () => { setDismissed(selection && JSON.stringify(selection.place)); office.clearSelection(); };
+    // The place stays named while it stands in the message; once that is sent, or the place taken out, it is no longer pointed at.
+    const [inMessage, setInMessage] = useState<Readonly<{ composer: ComposerRefV1; key: string }> | null>(null);
+    useEffect(() => {
+        if (!inMessage) return;
+        const watching = new AbortController();
+        const { composer, key } = inMessage;
+        void context.hostApi.watchComposer(composer, snapshot => {
+            if (watching.signal.aborted || snapshot.attachments.some(attachment => attachment.key === key)) return;
+            setInMessage(null);
+            unselect.current();
+        }, { signal: watching.signal }).then(watch => {
+            if (watching.signal.aborted) void watch.dispose();
+            else watching.signal.addEventListener('abort', () => { void watch.dispose(); }, { once: true });
+        }, () => undefined);
+        return () => watching.abort();
+    }, [context.hostApi, inMessage]);
     const delta = review?.state === 'prepared' ? review.change?.changes[review.index] : undefined;
     const paragraph = file.format === 'docx' && delta?.place.format === 'docx' ? delta : null;
     const paragraphNamed = paragraph?.place.format === 'docx' && office.changedParagraph?.paragraph === paragraph.place.paragraph
@@ -169,13 +194,18 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
             }, target ?? context.surface.target);
         })().catch(() => ({ status: 'failed' as const }));
         // On a phone the message field takes the bar's room; on a wide page the place stays named where it is.
-        if (result.status === 'applied') { setMessage(null); if (narrow) setDismissed(pointed); return; }
+        if (result.status === 'applied') {
+            setMessage(null);
+            if (narrow) setDismissed(JSON.stringify(pointed.place));
+            if ('composer' in result) setInMessage({ composer: result.composer, key: result.attachmentKey });
+            return;
+        }
         if (result.status === 'cancelled') { setMessage(null); return; }
         setMessage({ of: pointed, adding: false, status: copy(result.status === 'composerUnavailable' ? 'officePage.noMessage' : 'officePage.notAdded') });
     };
 
     const copyable = pointed ? selectedText(pointed) : null;
-    const dismiss = useCallback(() => setDismissed(pointed), [pointed]);
+    const dismiss = useCallback(() => unselect.current(), []);
 
     const failed = content.status === 'failed' ? content : null;
     const tooLarge = failed?.code === 'tooLarge' && failed.sizeBytes !== undefined;

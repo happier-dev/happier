@@ -89,6 +89,8 @@ export type OfficeAdapter = Readonly<{
     /** Called again with newer bytes: the document stays at the same place on the screen. */
     open(bytes: Uint8Array): Promise<void>;
     onSelect(listener: (selection: OfficeSelection | null) => void): () => void;
+    /** Takes the viewer's own frame around the selection away, until somebody points again. */
+    clearSelection?(): void;
     onParts(listener: (parts: OfficeParts) => void): () => void;
     showPart(index: number): Promise<void>;
     goTo(place: OfficePlace): Promise<void>;

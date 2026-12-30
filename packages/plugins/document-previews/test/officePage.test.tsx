@@ -414,6 +414,11 @@ it('puts a copy of a kept letter beside the message when only a colleague\'s com
         ? { status: 'attached', workspaceId: 'letters', machineId: 'colleague-computer', path: 'uploads/Letter.docx', sha256 }
         : { status: 'chooseSession' });
     const applyComposer = vi.fn(async (_composer: unknown, _transaction: unknown) => ({ status: 'applied', revision: 2 }));
+    let message: ((snapshot: { attachments: readonly { key: string }[] }) => void) | undefined;
+    const watchComposer = vi.fn(async (_composer: unknown, listener: typeof message) => {
+        message = listener;
+        return { dispose: () => { message = undefined; } };
+    });
     const point = async (launchInput: Parameters<typeof readOfficeFile>[0]['launchInput'],
         target: Parameters<typeof createSurfaceContextFixture>[0]['target'] = { kind: 'app' }) => {
         const bound = readOfficeFile({ launchInput });
@@ -425,7 +430,7 @@ it('puts a copy of a kept letter beside the message when only a colleague\'s com
             surface: createSurfaceContextFixture({ target }), launchInput,
             plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
             hostApi: { ...page.options.host, attachOpenableContentToSession: attach, selectActionInput: chooseSession,
-                activeComposer: async () => null, readResource: vi.fn(), applyComposer, focusComposer: async () => null,
+                activeComposer: async () => null, readResource: vi.fn(), applyComposer, watchComposer, focusComposer: async () => null,
                 readComposer: async () => ({ status: 'ready', snapshot: { revision: 1 } }) } as unknown as RenderContext['hostApi'],
         })));
         await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe('ready'));
@@ -445,6 +450,19 @@ it('puts a copy of a kept letter beside the message when only a colleague\'s com
     expect(attach.mock.calls.map(([request]) => request.sessionId)).toEqual([undefined, 'chosen']);
     // On a wide page the place stays named at the file after it is in the message.
     await settle(() => expect(wide.querySelector('[data-testid="office-add-to-message"]')?.getAttribute('aria-busy')).not.toBe('true'));
+    expect(wide.querySelector('[data-testid="office-add-to-message"]')).not.toBeNull();
+    // Writing the message changes nothing here; once it is sent, nothing is pointed at any more.
+    await settle(() => expect(message).toBeDefined());
+    const key = (applyComposer.mock.calls[0]![1] as { operations: readonly [{ value: { key: string } }] }).operations[0].value.key;
+    await act(async () => { message!({ attachments: [{ key }] }); });
+    expect(wide.querySelector('[data-testid="office-add-to-message"]')).not.toBeNull();
+    await act(async () => { message!({ attachments: [] }); });
+    await settle(() => expect(wide.querySelector('[data-testid="office-add-to-message"]')).toBeNull());
+    expect(message).toBeUndefined();
+    // The viewer names the place anew when it moves on the screen; only pointing at it again brings the bar back.
+    await page.select({ kind: 'paragraph', place, rects: [], cells: [] });
+    expect(wide.querySelector('[data-testid="office-add-to-message"]')).toBeNull();
+    await act(async () => { wide.querySelector<HTMLElement>('.office-viewer')!.click(); });
     expect(wide.querySelector('[data-testid="office-add-to-message"]')).not.toBeNull();
     attach.mockClear();
     // Somebody who can't save the letter sends no copy of it anywhere.
