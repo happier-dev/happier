@@ -3616,6 +3616,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/todos/todoReadinessGraphV1': () => require('@happier-dev/protocol/todos/todoReadinessGraphV1'),
     '@happier-dev/protocol/todos/todoRemovalV1': () => require('@happier-dev/protocol/todos/todoRemovalV1'),
     '@happier-dev/protocol/todos/todoSessionLinkV1': () => require('@happier-dev/protocol/todos/todoSessionLinkV1'),
+    '@happier-dev/protocol/todos/todoWorkSpendingV1': () => require('@happier-dev/protocol/todos/todoWorkSpendingV1'),
     '@happier-dev/protocol/tools/autoApprovedNames.generated': () => require('@happier-dev/protocol/tools/autoApprovedNames.generated'),
     '@happier-dev/protocol/tools/formatCompactToolSignatureV1': () => require('@happier-dev/protocol/tools/formatCompactToolSignatureV1'),
     '@happier-dev/protocol/tools/happierToolAutoApprovalV1': () => require('@happier-dev/protocol/tools/happierToolAutoApprovalV1'),
