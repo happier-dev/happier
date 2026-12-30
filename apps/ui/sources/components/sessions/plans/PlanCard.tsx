@@ -462,7 +462,7 @@ function PlanCardEditor(props: Readonly<{ draft: PlanCardContent; goalEditor: Re
 function footerNote(model: PlanCardModel): string | null {
     switch (model.state.kind) {
         case 'waiting': return t('session.planOutput.nothingStarted');
-        case 'sending': return t('session.planOutput.starting');
+        case 'sending': return t(model.state.starts ? 'session.planOutput.starting' : 'session.planOutput.sending');
         case 'queued': return t('session.planOutput.startQueued');
         case 'delivered': return t('session.askRecord.sent');
         case 'started': return null;
@@ -499,7 +499,7 @@ function PlanFooter(props: Readonly<{
     const sending = state.kind === 'sending';
     const saveLeads = model.primary === 'save' && model.onSave !== undefined;
     const start = decidable && model.onStart ? (
-        <RoundButton key="start" controlRef={saveLeads ? undefined : props.primaryControlRef} testID={`${testID}-start`} size="small" display={saveLeads ? 'secondary' : 'default'} loading={sending} disabled={sending || model.startHeld}
+        <RoundButton key="start" controlRef={saveLeads ? undefined : props.primaryControlRef} testID={`${testID}-start`} size="small" display={saveLeads ? 'secondary' : 'default'} loading={state.kind === 'sending' && state.starts} disabled={sending || model.startHeld}
             title={model.startSaves ? t('session.planOutput.saveAndStart') : t('session.planOutput.startWork')} action={async () => model.onStart?.()} />
     ) : null;
     const save = decidable && model.onSave ? (

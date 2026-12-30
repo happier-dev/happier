@@ -37,7 +37,8 @@ export type PlanCardOption = Readonly<{
 /** Where the plan stands. The source decides it; the card only shows it. */
 export type PlanCardState =
     | Readonly<{ kind: 'waiting' }>
-    | Readonly<{ kind: 'sending' }>
+    /** The answer is leaving this device; `starts` is false for a decline or a change. */
+    | Readonly<{ kind: 'sending'; starts: boolean }>
     /** The answer or message is on its way, for instance while the computer is off. */
     | Readonly<{ kind: 'queued' }>
     | Readonly<{ kind: 'delivered' }>

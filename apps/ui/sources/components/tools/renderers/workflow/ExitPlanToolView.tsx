@@ -398,7 +398,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         : tool.permission?.status === 'denied' || tool.permission?.status === 'canceled' ? { kind: 'closed' }
         : tool.permission?.status === 'approved' ? { kind: 'started' }
         : showAnswer ? { kind: 'delivered' }
-        : isApproving || isRejecting || attempt?.status === 'sending' ? { kind: 'sending' }
+        : isApproving || isRejecting || attempt?.status === 'sending' ? { kind: 'sending', starts: !isRejecting }
         : attempt?.status === 'unconfirmed' ? { kind: 'notSent', reason: t('errors.permissionAnswerUnconfirmed') }
         : attempt?.status === 'not_sent' ? { kind: 'notSent', reason: getErrorMessage(attempt.error) }
         : canInteract ? { kind: 'waiting' }

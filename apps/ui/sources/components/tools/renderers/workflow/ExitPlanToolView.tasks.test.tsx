@@ -479,6 +479,18 @@ it('declines an offered plan on a phone', async () => {
     } finally { window.mockRestore(); }
 });
 
+// Seen live 12-30: "Don't do this" read "Starting…", with the Start button turning, until the Agent had the answer.
+it('does not say that a declined plan starts while the answer is on its way', async () => {
+    const { screen, respondToPermission } = await renderPlan({ graph: tasks, offered: true });
+    let arrive = () => {};
+    respondToPermission.mockImplementationOnce(() => new Promise<void>(resolve => { arrive = resolve; }));
+    await act(async () => { void screen.findByTestId('plan-card-decline')!.props.onPress(); });
+    expect(collectHostText(screen.tree)).toContain('session.planOutput.sending');
+    expect(collectHostText(screen.tree)).not.toContain('session.planOutput.starting');
+    await act(async () => { arrive(); });
+    expect(collectHostText(screen.tree)).toContain('session.askRecord.sent');
+});
+
 // Seen live 12-30: after a reload the stored answer names no person, and a changed plan read "Permission denied" in red.
 it.each([
     { name: 'a started plan', status: 'approved', result: undefined, shown: 'session.planOutput.youStarted' },

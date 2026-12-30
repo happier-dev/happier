@@ -194,7 +194,7 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
             case 'queued': return { kind: 'queued' };
             case 'delivered': return { kind: 'delivered' };
             case 'overtaken': return { kind: 'overtaken' };
-            case 'sending': return { kind: 'sending' };
+            case 'sending': return { kind: 'sending', starts: true };
             case 'unconfirmed': return { kind: 'notSent', reason: t('errors.permissionAnswerUnconfirmed') };
             case 'not_sent': return { kind: 'notSent', reason: getErrorMessage(state.error) || t('session.planOutput.failedToAdopt') };
             case 'waiting': return { kind: props.canSendMessages ? 'waiting' : 'readOnly' };
