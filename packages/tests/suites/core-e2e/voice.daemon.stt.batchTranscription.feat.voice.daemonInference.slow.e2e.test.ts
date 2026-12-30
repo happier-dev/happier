@@ -1,7 +1,6 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { randomBytes, randomUUID } from 'node:crypto';
+import type { Server } from 'node:http';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -26,14 +25,11 @@ import { createSession, fetchAllMessages } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { fetchJson } from '../../src/testkit/http';
+import { startSherpaModelManifestServer } from '../../src/testkit/voice/sherpaModelManifestServer';
 import { readVoiceFixture } from '../../src/testkit/voice/voiceFixture';
 
 
 const run = createRunDirs({ runLabel: 'core' });
-
-function sha256Hex(value: Uint8Array): string {
-    return createHash('sha256').update(value).digest('hex');
-}
 
 async function createFakeVoiceInferenceRuntimeModule(params: Readonly<{
     filePath: string;
@@ -63,66 +59,6 @@ async function createFakeVoiceInferenceRuntimeModule(params: Readonly<{
     );
 }
 
-async function startManifestServer(params: Readonly<{
-    packId: string;
-    modelBytes: Uint8Array;
-}>): Promise<Readonly<{ server: Server; manifestUrl: string }>> {
-    const requiredFiles = ['encoder.onnx', 'decoder.onnx', 'joiner.onnx', 'tokens.txt'] as const;
-    const server = createServer((request, response) => {
-        const address = server.address();
-        if (!address || typeof address === 'string') {
-            response.statusCode = 500;
-            response.end('missing-address');
-            return;
-        }
-
-        if (request.url === '/manifest.json') {
-            response.statusCode = 200;
-            response.setHeader('content-type', 'application/json');
-            response.end(JSON.stringify({
-                packId: params.packId,
-                kind: 'stt_sherpa',
-                model: 'sherpa',
-                version: '2026-04-17',
-                files: requiredFiles.map((path) => (
-                    {
-                        path,
-                        url: `http://127.0.0.1:${address.port}/${path}`,
-                        sha256: sha256Hex(params.modelBytes),
-                        sizeBytes: params.modelBytes.byteLength,
-                    }
-                )),
-            }));
-            return;
-        }
-
-        if (requiredFiles.some((path) => request.url === `/${path}`)) {
-            response.statusCode = 200;
-            response.setHeader('content-length', String(params.modelBytes.byteLength));
-            response.end(Buffer.from(params.modelBytes));
-            return;
-        }
-
-        response.statusCode = 404;
-        response.end('not-found');
-    });
-
-    await new Promise<void>((resolveStart, rejectStart) => {
-        server.listen(0, '127.0.0.1', () => resolveStart());
-        server.once('error', rejectStart);
-    });
-
-    const address = server.address();
-    if (!address || typeof address === 'string') {
-        throw new Error('voice_inference_manifest_server_address_missing');
-    }
-
-    return {
-        server,
-        manifestUrl: `http://127.0.0.1:${(address as AddressInfo).port}/manifest.json`,
-    };
-}
-
 describe('core e2e: daemon STT batch transcription', () => {
     let server: StartedServer | null = null;
     let daemon: StartedDaemon | null = null;
@@ -148,10 +84,7 @@ describe('core e2e: daemon STT batch transcription', () => {
             expectedText: expectedTranscriptionText,
         });
 
-        const manifest = await startManifestServer({
-            packId: sttPackId,
-            modelBytes: Buffer.from('fake-stt-model'),
-        });
+        const manifest = await startSherpaModelManifestServer(sttPackId);
         manifestServer = manifest.server;
 
         server = await startServerLight({ testDir, dbProvider: 'sqlite' });
@@ -210,9 +143,8 @@ describe('core e2e: daemon STT batch transcription', () => {
                 'daemon voice inference model install',
             ),
         );
-        expect(install).toMatchObject({ ok: true });
-        if (install.ok !== true) {
-            throw new Error('daemon voice inference model install failed');
+        if (!install.ok) {
+            throw new Error(`daemon voice inference model install failed: ${install.errorCode} (${install.error})`);
         }
         expect(install.model.packId).toBe(sttPackId);
         expect(install.model.installState).toBe('installed');
