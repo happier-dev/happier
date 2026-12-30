@@ -11,6 +11,7 @@ import * as executionRunRegistry from './executionRunRegistry';
 import { createManagedActivityInventory } from './lifecycle/managedActivity';
 import { projectMachineWorkSummary } from './machines/machineWorkSummary';
 import { logger } from '@/ui/logger';
+import { createDeferred } from '@/testkit/async/deferred';
 
 const markerEntry = (runId: string) => `run-${createHash('sha256').update(JSON.stringify([runId])).digest('hex')}.json`;
 
@@ -577,7 +578,7 @@ describe('executionRunRegistry', () => {
     const sidechainId = 'run-sidechain';
     const inputTurns = { occurrenceId: 'occurrence-one', current: { turnId: 'turn-one', inputIds: ['input-one'], state: 'active' } } as const;
     const guestAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-step-reader-admission', binding: {
-      serverIdentityId: 'home', accountId: 'requester', custodianAccountId: 'custodian', accountEncryptionMode: 'plain',
+      serverIdentityId: 'home', accountId: 'requester', custodianAccountId: 'owner', accountEncryptionMode: 'plain',
       authentication: { kind: 'account', tokenEpoch: 0 }, machineId: 'machine', installationId: 'installation',
       actionId: 'execution.run.start', requestId: 'original-request', requestEnvelopeDigest: 'a'.repeat(43),
       target: { kind: 'machine', machineId: 'machine' },
@@ -609,11 +610,29 @@ describe('executionRunRegistry', () => {
     expect((await registry.readRetainedExecutionRunRecord(runId))?.state).toMatchObject({ status: 'running', inputTurns });
     expect(await Promise.all(observed)).toEqual([{ runId, steps: ['tool-started', 'tool-finished'] }]);
     observed.length = 0;
+
+    const firstPublication = createDeferred<void>();
+    const publications: { id: string; token?: string }[] = [];
+    const publishGuest = createDetachedExecutionRunTranscriptPublisher(runId, sidechainId, {
+      run: { executionAuthorization: guestAuthorization }, installedAccountId: 'owner',
+      onTranscriptChanged: (id: string, token?: string) => {
+        publications.push({ id, token });
+        return publications.length === 1 ? firstPublication.promise : Promise.resolve();
+      },
+    });
+    const guestRow = (id: string) => publishGuest('codex', { type: 'tool-call', id, callId: id, name: 'Read', input: { file_path: 'log.txt' } });
+    const expectedPublication = { id: runId, token: guestAuthorization.token };
+    try {
+      await guestRow('guest-first');
+      expect(publications).toEqual([expectedPublication]);
+      await Promise.all(Array.from({ length: 10 }, (_, index) => guestRow(`guest-${index}`)));
+      expect(await readStepIds()).toContain('guest-9');
+      expect(publications).toEqual([expectedPublication]);
+      firstPublication.resolve();
+      await vi.waitFor(() => expect(publications).toEqual([expectedPublication, expectedPublication]));
+    } finally { firstPublication.resolve(); }
+
     const nonOwner: NonNullable<Parameters<typeof createDetachedExecutionRunTranscriptPublisher>[2]>['run'][] = [
-      { executionAuthorization: guestAuthorization },
-      { executionAuthorization: { ...ownerAuthorization, binding: { ...ownerAuthorization.binding, custodianAccountId: 'colleague' } } },
-      { executionAuthorization: { ...ownerAuthorization, binding: { ...ownerAuthorization.binding, restrictedTarget: true } } },
-      { admittedAccountId: 'owner', hadRetainedExecutionAuthorization: true },
       { admittedAccountId: 'other' },
       {},
     ];
@@ -621,7 +640,8 @@ describe('executionRunRegistry', () => {
       const publishStorageOnly = createDetachedExecutionRunTranscriptPublisher(runId, sidechainId, { run, installedAccountId: 'owner', onTranscriptChanged });
       await publishStorageOnly('codex', { type: 'tool-call', id: `tool-local-${index}`, callId: 'inspect-log', name: 'Read', input: { file_path: 'log.txt' } });
     }
-    expect(await readStepIds()).toEqual(['tool-started', 'tool-finished', ...nonOwner.map((_, index) => `tool-local-${index}`)]);
+    expect(await readStepIds()).toEqual(['tool-started', 'tool-finished', 'guest-first',
+      ...Array.from({ length: 10 }, (_, index) => `guest-${index}`), ...nonOwner.map((_, index) => `tool-local-${index}`)]);
     expect(observed).toEqual([]);
   });
 

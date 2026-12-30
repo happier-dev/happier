@@ -10,7 +10,7 @@ export const ExecutionRunMachineActivityV1Schema = lazyZodSchema(() => z.strictO
   runId: id,
   transcriptChanged: z.optional(z.literal(true)),
   executionAuthorizationToken: z.optional(z.string().check(z.minLength(1))),
-}).check(z.refine(frame => !frame.transcriptChanged || !frame.executionAuthorizationToken)));
+}));
 export type ExecutionRunMachineActivityV1 = z.infer<typeof ExecutionRunMachineActivityV1Schema>;
 
 /** The Account reader re-reads only this demanded exact source. */

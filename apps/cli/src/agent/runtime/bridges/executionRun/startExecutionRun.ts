@@ -112,7 +112,7 @@ import { resolveExecutionRunRuntimeSettings } from './runtimeSettings';
 import { executionRunPermissionIntentV1 as permissionMode } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
-import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import type { DetachedExecutionRunTranscriptChanged, ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { createDetachedExecutionRunTranscriptPublisher, buildExecutionRunTranscriptCall, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
@@ -447,7 +447,7 @@ type StartExecutionRunArgs = Readonly<{
   }>) => Promise<SessionInputAdmissionResultV1>;
   voiceAgentManager: VoiceAgentManager;
   onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
-  onDetachedRunTranscriptChanged?: (runId: string) => void;
+  onDetachedRunTranscriptChanged?: DetachedExecutionRunTranscriptChanged;
   /**
    * Attach this exact retained Run occurrence to canonical target-aware Session
    * input. The bridge owns the composition; start only knows when a retained

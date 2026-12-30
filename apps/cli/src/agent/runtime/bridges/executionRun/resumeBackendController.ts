@@ -19,7 +19,7 @@ import {
 } from '@/agent/executionRuns/profiles/intentRegistry';
 import { createExecutionRunSidechainStreamText, resolveExecutionRunPageOutput } from './sidechainStreamText';
 import { createStreamedTranscriptWriter, type StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
-import { createDetachedExecutionRunTranscriptPublisher, type ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import { createDetachedExecutionRunTranscriptPublisher, type DetachedExecutionRunTranscriptChanged, type ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
 import type { ExecutionRunPermissionRequestStoreProvider } from './executionRunPermissionResponseTarget';
 import { cancelExecutionRunController, isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
@@ -123,7 +123,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
   runId: string;
   run: ExecutionRunState;
   installedAccountId?: string;
-  onDetachedRunTranscriptChanged?: (runId: string) => void;
+  onDetachedRunTranscriptChanged?: DetachedExecutionRunTranscriptChanged;
   runs: Map<string, ExecutionRunState>;
   controllers: Map<string, ExecutionRunController>;
   budgetRegistry: ExecutionBudgetRegistry | null;

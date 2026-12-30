@@ -1305,12 +1305,24 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         }
     });
 
-    it.each(['execution-run-updated', 'scm-diff-summary-result-updated'] as const)('delivers %s only to the signed requester from its admitted Machine publisher', async event => {
+    it.each([
+        { event: 'execution-run-updated', kind: 'lifecycle', mode: 'plain', accessClass: 'full' },
+        { event: 'scm-diff-summary-result-updated', kind: 'lifecycle', mode: 'plain', accessClass: 'full' },
+        { event: 'execution-run-updated', kind: 'transcript', mode: 'plain', accessClass: 'full' },
+        { event: 'execution-run-updated', kind: 'transcript', mode: 'plain', accessClass: 'restricted' },
+        { event: 'execution-run-updated', kind: 'transcript', mode: 'e2ee', accessClass: 'full' },
+        { event: 'execution-run-updated', kind: 'transcript', mode: 'e2ee', accessClass: 'restricted' },
+    ] as const)('delivers $event $kind only to the signed requester ($mode, $accessClass)', async ({ event, kind, mode, accessClass }) => {
         const custodian = await db.account.create({ data: { publicKey: `hint-custodian-${randomUUID()}`, encryptionMode: 'plain' } });
-        const requester = await db.account.create({ data: { publicKey: `hint-requester-${randomUUID()}`, encryptionMode: 'plain' } });
+        const requester = await db.account.create({ data: { publicKey: `hint-requester-${randomUUID()}`, encryptionMode: mode } });
+        const otherGuest = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const colleague = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await createMachine(custodian.id);
+        await db.machine.update({ where: { id: machine.id }, data: { accessClass } });
         expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
             principal: { kind: 'account', accountId: requester.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+        expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
+            principal: { kind: 'account', accountId: otherGuest.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
         const envelope = { v: 1 as const, requestId: randomUUID(), target: { kind: 'machine' as const, machineId: machine.id },
             input: { cwd: '/workspace' } };
         const executionAuthorization = await auth.mintExternalActionExecutionAuthorization({ accountId: requester.id,
@@ -1323,7 +1335,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
             authentication: { kind: 'account', tokenEpoch: custodian.tokenEpoch }, serverIdentityId: await getOrCreateServerIdentityId(),
             machineId: otherMachine.id, actionId: 'execution.run.start', target: otherEnvelope.target, requestId: otherEnvelope.requestId,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(otherEnvelope) }, { input: otherEnvelope.input });
-        const readers = [custodian, requester].map(account => {
+        const readers = [custodian, requester, otherGuest, colleague].map(account => {
             const socket = Object.assign(createFakeSocket({ id: `hint-reader-${account.id}`, data: { clientType: 'user-scoped' } }),
                 { disconnect: vi.fn() });
             const connection: ClientConnection = { userId: account.id, connectionType: 'user-scoped', socket: socket as unknown as Socket };
@@ -1336,32 +1348,45 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
             ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 },
         } });
         const identity = event === 'execution-run-updated' ? { runId: 'requester-run' } : { resultId: 'requester-result', revision: 2 };
-        const payload = { machineId: machine.id, installationId: machine.installationId, ...identity,
+        const activity = kind === 'transcript' ? { transcriptChanged: true } : {};
+        const outboundType = kind === 'transcript' ? EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 : event;
+        const payload = { machineId: machine.id, installationId: machine.installationId, ...identity, ...activity,
             executionAuthorizationToken: executionAuthorization.token };
         const updates = (index: number) => readers[index]!.socket.emit.mock.calls
             .filter(([name, value]) => name === 'ephemeral'
                 && (value?.type === event || value?.type === EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1)).map(([, value]) => value);
         try {
             const publish = getSocketHandler(publisher, event);
-            await publish({ machineId: machine.id, installationId: machine.installationId, ...identity });
-            expect(updates(0)).toEqual([{ type: event, machineId: machine.id, ...identity }]);
+            await publish({ machineId: machine.id, installationId: machine.installationId, ...identity, ...activity });
+            expect(updates(0)).toEqual([{ type: outboundType, machineId: machine.id, ...identity }]);
             expect(updates(1)).toEqual([]);
             readers[0]!.socket.emit.mockClear();
-            await publish(payload);
-            expect(updates(1)).toEqual([{ type: event, machineId: machine.id, ...identity }]);
+            const acknowledge = vi.fn();
+            await publish(payload, acknowledge);
+            expect(updates(1)).toEqual([{ type: outboundType, machineId: machine.id, ...identity }]);
             expect(updates(0)).toEqual([]);
+            expect(updates(2)).toEqual([]);
+            expect(updates(3)).toEqual([]);
+            if (kind === 'transcript') expect(acknowledge).toHaveBeenCalledOnce();
             readers[1]!.socket.emit.mockClear();
             // The opaque token is the existing signed admission; the daemon never supplies a recipient.
             for (const invalid of [
                 { ...payload, executionAuthorizationToken: otherAuthorization.token },
                 { ...payload, executionAuthorizationToken: 'invalid' },
                 { ...payload, executionAuthorizationToken: executionAuthorization.token.slice(0, -8) },
-                ...(event === 'execution-run-updated' ? [{ ...payload, transcriptChanged: true }] : []),
                 { ...payload, installationId: 'another-installation' },
                 { ...payload, recipientAccountId: custodian.id },
             ]) await publish(invalid);
             expect(updates(1)).toEqual([]);
             expect(updates(0)).toEqual([]);
+            if (kind === 'transcript') {
+                expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
+                    principal: { kind: 'account', accountId: requester.id } }))).toMatchObject({ kind: 'removed' });
+                acknowledge.mockClear();
+                await publish(payload, acknowledge);
+                expect(acknowledge).toHaveBeenCalledOnce();
+                for (const index of readers.keys()) expect(updates(index)).toEqual([]);
+            }
         } finally {
             for (const reader of readers) eventRouter.removeConnection(reader.accountId, reader.connection);
         }

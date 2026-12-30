@@ -224,7 +224,7 @@ import type {
 } from '@/agent/runtime/session/contextOnly/hostContextOnlyInput';
 import { deriveExecutionRunIdFromActionRequestId, omitExecutionRunRoleCompositionContext, projectExistingExecutionRunStartResult, resolveExecutionRunNotifyParent, startExecutionRun } from './startExecutionRun';
 import { cancelCurrentExecutionRunTurn } from './cancelCurrentExecutionRunTurn';
-import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import type { DetachedExecutionRunTranscriptChanged, ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { buildExecutionRunTranscriptCall, buildRetainedExecutionRunTranscriptResult, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
 import { readNativeRuntimeActivity } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
@@ -520,7 +520,7 @@ export type ExecutionRunHostBridgeOptions = Readonly<{
     }>) => Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
   }>;
   onPublicStateUpdated?: (run: ExecutionRunPublicState) => void;
-  onDetachedRunTranscriptChanged?: (runId: string) => void;
+  onDetachedRunTranscriptChanged?: DetachedExecutionRunTranscriptChanged;
   onVoiceAgentWelcomed?: (run: ExecutionRunPublicState, welcomedEpoch: number) => void | Promise<void>;
   getNowMs?: () => number;
   boundedTimeoutMs?: number;
@@ -750,7 +750,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     | NonNullable<ExecutionRunHostBridgeOptions['resolveExecutionRunProfileCatalog']>
     | null;
   private readonly onPublicStateUpdated: ((run: ExecutionRunPublicState) => void) | null;
-  private readonly onDetachedRunTranscriptChanged?: (runId: string) => void;
+  private readonly onDetachedRunTranscriptChanged?: DetachedExecutionRunTranscriptChanged;
   private readonly publishedBackendReadiness = new WeakMap<ExecutionRunBackendController, boolean | undefined>();
   private readonly checkpointedHostWork = new WeakSet<ExecutionRunBackendController>();
   private readonly onVoiceAgentWelcomed: ((run: ExecutionRunPublicState, welcomedEpoch: number) => void | Promise<void>) | null;
@@ -3551,7 +3551,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     this.runs.set(runId, { ...record.state, ...(projectSetup ? { projectSetup } : {}), ...(workflowUsage ? { workflowUsage } : {}),
       ...(broughtStartContent ? { broughtStartContent, startContentOmissions: known?.startContentOmissions } : {}),
       ...(record.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: record.requesterWorkAttributionV1 } : {}),
-      ...(record.state.sessionId === null && record.executionAuthorizationToken ? { hadRetainedExecutionAuthorization: true } : {}),
+      ...(record.state.sessionId === null && record.executionAuthorizationToken
+        ? { retainedExecutionAuthorizationToken: record.executionAuthorizationToken } : {}),
       ...(record.guestWorkKey ? { guestWorkKey: record.guestWorkKey } : {}),
     });
     if (!known || known.status === 'running') this.settleLostReviewRound(this.runs.get(runId)!);
@@ -4135,6 +4136,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         this.runTranscriptSecrets.delete(runId);
         // Evict live-only transient host closures, credentials, and settings on settlement so
         // completed runs never pin accountSettings, SCM handles, setup watchers, or auth tokens.
+        // A retained requester proof stays: without it a later resume could pass for the owner's own Run.
         if (this.runs.get(runId) === completedRun) {
           const {
             runtimeSettings: _runtimeSettings,

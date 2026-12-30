@@ -17,7 +17,7 @@ import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/ru
 
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { ExecutionRunRequestBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
-import type { ExecutionRunTranscriptPublisher } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
+import type { DetachedExecutionRunTranscriptChanged, ExecutionRunTranscriptPublisher } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
 import type {
   ExecutionRunProfileContributionCatalog,
 } from '@/agent/executionRuns/profiles/intentRegistry';
@@ -162,7 +162,7 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   sessionInteractionHost?: NativeAgentSessionInteractionHostBinding;
   prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
   onExecutionRunPublicStateUpdated?: (run: ExecutionRunPublicState) => void;
-  onDetachedRunTranscriptChanged?: (runId: string) => void;
+  onDetachedRunTranscriptChanged?: DetachedExecutionRunTranscriptChanged;
   onExecutionRunVoiceAgentWelcomed?: (run: ExecutionRunPublicState, welcomedEpoch: number) => void | Promise<void>;
   resolveAccountSettings?: (actionId?: ActionId, demand?: Readonly<{ allowCacheFallback?: boolean | 'stored' }>) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;
   readRetainedCrewRunStarts?: (signal?: AbortSignal) => Promise<import('@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1').RetainedCrewRunStartsV1 | null | undefined>;

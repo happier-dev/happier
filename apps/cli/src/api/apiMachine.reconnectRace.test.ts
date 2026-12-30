@@ -136,7 +136,10 @@ describe('ApiMachineClient reconnect race handling', () => {
             pair.client.emitDetachedRunTranscriptChanged('lifecycle-first');
             pair.client.emitDetachedRunTranscriptChanged('transcript-first');
             pair.client.emitExecutionRunSourceUpdated('transcript-first', 'requester-last');
+            await pair.client.emitDetachedRunTranscriptChanged('requester-run', 'requester-proof');
             const publications = (socket: ApiSessionSocketStub) => socket.emit.mock.calls
+                .filter(([event]) => event === 'execution-run-updated').map(([, payload]) => payload);
+            const signedTranscripts = (socket: ApiSessionSocketStub) => socket.emitWithAck.mock.calls
                 .filter(([event]) => event === 'execution-run-updated').map(([, payload]) => payload);
             const frame = { machineId: 'machine-1', installationId };
             const expected = [
@@ -145,9 +148,12 @@ describe('ApiMachineClient reconnect race handling', () => {
                 { ...frame, runId: 'transcript-first', transcriptChanged: true },
                 { ...frame, runId: 'transcript-first', executionAuthorizationToken: 'requester-last' },
             ];
+            const expectedSigned = [{ ...frame, runId: 'requester-run', transcriptChanged: true, executionAuthorizationToken: 'requester-proof' }];
             expect(publications(pair.first)).toEqual(expected);
+            expect(signedTranscripts(pair.first)).toEqual(expectedSigned);
             await reconnect(pair);
             expect(publications(pair.second)).toEqual(expected);
+            expect(signedTranscripts(pair.second)).toEqual(expectedSigned);
         } finally { identity.mockRestore(); }
     });
 

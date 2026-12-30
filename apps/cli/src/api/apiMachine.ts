@@ -3422,7 +3422,7 @@ export class ApiMachineClient {
                 },
                 currentServerId: configuration.activeServerId,
                 ...(executionRunRuntimeAccountId ? { executionRunRuntimeAccountId } : {}),
-                onDetachedRunTranscriptChanged: runId => this.emitDetachedRunTranscriptChanged(runId),
+                onDetachedRunTranscriptChanged: (runId, token) => this.emitDetachedRunTranscriptChanged(runId, token),
                 executionRunApprovalDeps,
                 materializeMemberRunConnectedServices: this.materializeMemberRunConnectedServices,
                 executionRunAccountSettings: {
@@ -5650,26 +5650,29 @@ export class ApiMachineClient {
         this.publishExecutionRunSourceUpdate(runId, { executionAuthorizationToken });
     }
 
-    emitDetachedRunTranscriptChanged(runId: string): void {
-        this.publishExecutionRunSourceUpdate(runId, { transcriptChanged: true });
+    emitDetachedRunTranscriptChanged(runId: string, executionAuthorizationToken?: string): void | Promise<void> {
+        return this.publishExecutionRunSourceUpdate(runId, { transcriptChanged: true, executionAuthorizationToken });
     }
 
-    private publishExecutionRunSourceUpdate(runId: string, options: Readonly<
-        { executionAuthorizationToken?: string; transcriptChanged?: never }
-        | { transcriptChanged: true; executionAuthorizationToken?: never }
-    >): void {
+    private publishExecutionRunSourceUpdate(runId: string, options: Readonly<Pick<
+        ExecutionRunMachineActivityV1, 'executionAuthorizationToken' | 'transcriptChanged'
+    >>): void | Promise<void> {
         const installationId = this.machineRuntimeInstallationId;
         if (this.projectionSchedulingClosed || configuration.activeServerId !== this.machineRuntimeServerId
             || !installationId) return;
         const payload: ExecutionRunMachineActivityV1 = { machineId: this.machine.id, installationId, runId,
             ...(options.executionAuthorizationToken ? { executionAuthorizationToken: options.executionAuthorizationToken } : {}),
             ...(options.transcriptChanged ? { transcriptChanged: true } : {}) };
-        // A supplemental owner hint cannot replace a lifecycle hint, which can have a different requester.
+        // A transcript hint cannot replace a lifecycle hint, which can have a different requester.
         this.executionRunUpdateReplay.remember(`${options.transcriptChanged ? 'transcript' : 'lifecycle'}:${runId}`, payload);
-        if (this.socket?.connected) this.sendExecutionRunSourceUpdate(this.socket, payload);
+        if (this.socket?.connected) return this.sendExecutionRunSourceUpdate(this.socket, payload);
     }
 
-    private sendExecutionRunSourceUpdate(socket: NonNullable<ApiMachineClient['socket']>, payload: ExecutionRunMachineActivityV1): void {
+    private sendExecutionRunSourceUpdate(socket: NonNullable<ApiMachineClient['socket']>, payload: ExecutionRunMachineActivityV1): void | Promise<void> {
+        if (payload.transcriptChanged && payload.executionAuthorizationToken) {
+            // Hold the trailing publication until Home handles this frame or the socket disconnects.
+            return socket.emitWithAck('execution-run-updated', payload).then(() => undefined, () => undefined);
+        }
         socket.emit('execution-run-updated', payload);
     }
 

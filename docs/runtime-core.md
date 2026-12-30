@@ -6733,12 +6733,14 @@ still read the Run endpoint. Review surfaces consuming findings keep their
 authorized result reads: a retained reviewer can publish findings while its Run
 remains running.
 
-After a detached Run owned by the installed Account commits a transcript row,
-it can send a content-free Machine hint for that Run. Only open Run Details on
-that Account re-reads the existing authorized transcript source. Machine
-inventories and Follow stay quiet. Requester-scoped Runs and retained Runs
-without established owner custody keep their existing lifecycle notifications
-and catch up when opened or reloaded.
+After a detached Run commits a transcript row, it can send a content-free
+Machine hint for that Run. Home delivers an installed Account's hint directly.
+For requester-scoped Runs with their original signed authorization, Home uses
+the lifecycle publication check to choose the requester and verify the current
+Machine share. The daemon coalesces rows while a signed hint is in flight.
+Open Run Details reads the exact authorized transcript source. Machine
+inventories and Follow stay quiet. Runs without either publication basis catch
+up through their existing lifecycle notifications and authorized reads.
 
 For an attached Run, the Session host builds its executable engine adapter
 registry. The daemon snapshot service serves profile declarations from the

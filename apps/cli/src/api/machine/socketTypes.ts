@@ -73,7 +73,7 @@ export interface DaemonToServerEvents {
     cb: (answer: TeamCredentialExternalProviderOperationRetireResponseV1) => void,
   ) => void;
   'machine-alive': (data: { machineId: string; time: number; workSummaryChanged?: true; managedActivityChanged?: true; managedActivity?: ManagedActivityPresenceV1 }) => void;
-  'execution-run-updated': (data: ExecutionRunMachineActivityV1) => void;
+  'execution-run-updated': (...args: [data: ExecutionRunMachineActivityV1] | [data: ExecutionRunMachineActivityV1, ack: () => void]) => void;
   'session-end': (data: { sid: string; time: number; exit?: any }) => void;
   [ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1]: (data: ActionOperationRevisionEphemeralV1) => void;
   'external-session-transcript-invalidated': (data: ExternalSessionTranscriptInvalidationV1) => void;

@@ -15060,7 +15060,10 @@ In unreleased 0.3, a detached Run transcript hint uses `transcriptChanged: true`
 on the daemon's existing Machine `execution-run-updated` event. Home emits it on
 the same Account socket as `execution-run-transcript-updated`. This distinct
 payload type prevents older tolerant readers from treating the hint as general
-Run activity. Use matching builds for live detached transcript refresh.
+Run activity. For signed requester hints, the daemon sends the original Run
+authorization on the same event. Home acknowledges handling and routes the
+exact Machine and Run IDs through its existing requester publication check.
+Use matching builds for live detached transcript refresh.
 Lifecycle notifications and authorized Run Details reads on open and reload
 keep their existing shape and behavior.
 

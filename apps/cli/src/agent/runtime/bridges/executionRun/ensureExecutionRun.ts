@@ -16,7 +16,7 @@ import {
 import { createExecutionRunResumeMaterialization, resumeBackendControllerForResumableRun, type ExecutionRunResumeMaterializationHooks } from './resumeBackendController';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
-import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import type { DetachedExecutionRunTranscriptChanged, ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
 import type { RegisterExecutionRunOccurrence } from './runOccurrenceWitness';
 import type { ExecutionRunPermissionRequestStoreProvider } from './executionRunPermissionResponseTarget';
@@ -46,7 +46,7 @@ export type ExecutionRunEnsureResult =
 export async function ensureExecutionRun(args: Readonly<{
   runId: string;
   installedAccountId?: string;
-  onDetachedRunTranscriptChanged?: (runId: string) => void;
+  onDetachedRunTranscriptChanged?: DetachedExecutionRunTranscriptChanged;
   params: Readonly<{
     projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
     actionInvocation?: ExecutionRunState['actionInvocation'];

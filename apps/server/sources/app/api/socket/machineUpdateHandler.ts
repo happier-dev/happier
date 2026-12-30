@@ -1050,7 +1050,7 @@ export function machineUpdateHandler(
         }
     });
 
-    socket.on('execution-run-updated', async (data: unknown) => {
+    socket.on('execution-run-updated', async (data: unknown, ack?: () => void) => {
         try {
             websocketEventsCounter.inc({ event_type: 'execution-run-updated' });
             const parsed = ExecutionRunMachineActivityV1Schema.safeParse(data);
@@ -1067,6 +1067,8 @@ export function machineUpdateHandler(
         } catch {
             log({ module: 'websocket', level: 'error', event: 'execution-run-updated', errorCode: 'internal_error' },
                 'Machine Run activity handling failed.');
+        } finally {
+            if (typeof ack === 'function') ack();
         }
     });
 
