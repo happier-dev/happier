@@ -15167,7 +15167,8 @@ export async function startDaemonSessionControlRuntime(
 
   const withScopedRunnerHeldAfterTurn = async (
     sessionId: string, tracked: TrackedSession, attemptSignal: AbortSignal,
-    acknowledgeForegroundWait: () => void, apply: (signal: AbortSignal) => Promise<unknown>,
+    acknowledgeForegroundWait: () => void,
+    apply: (signal: AbortSignal, admission: SessionRunnerRestartAdmissionRelease) => Promise<unknown>,
   ): Promise<unknown> => {
     const signal = AbortSignal.any([attemptSignal, shutdownCancellationDomains.daemonWorkSignal]);
     const refusal = () => ({ ok: false, errorCode: signal.aborted ? 'switch_cancelled' : 'restart_failed' });

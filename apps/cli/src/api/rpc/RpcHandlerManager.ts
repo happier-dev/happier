@@ -855,7 +855,7 @@ export class RpcHandlerManager {
             const homeAdmittedArchiveStop = binding.actionId === 'session.archive' && effectActionId === 'session.stop'
                 && stopAuthorization?.kind === 'session.write' && stopAuthorization.authority === 'sessionOwner';
             const admittedStop = stopAuthorization?.kind === 'session.write' && stopAuthorization.authority === 'sessionOwner'
-                && readAdmittedSessionStopRpcV1(binding, effectActionId, request.method, request.params);
+                && readAdmittedSessionStopRpcV1(binding, effectActionId ?? undefined, request.method, request.params);
             const homeAdmittedExactSessionStop = admittedStop && binding.target.kind === 'session'
                 && admittedStop.sessionId === binding.target.sessionId && admittedStop.sessionId === stopAuthorization?.sessionId;
             return binding.machineId === this.scopePrefix && binding.machineId === this.localMachineId
