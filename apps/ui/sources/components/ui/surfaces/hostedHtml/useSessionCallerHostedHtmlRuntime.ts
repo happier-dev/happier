@@ -173,6 +173,7 @@ export function useSessionCallerHostedHtmlRuntimeState(
             serverIdentityId,
             accountId: binding.accountId,
             accountEncryptionMode: mode,
+            workScope: binding.scope,
             isRequestReady,
             openSessionWork: () => workNavigation.current.openSessionWork(),
             subscribeRequestReadiness: (listener) => {

@@ -10,6 +10,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 type MountedOwner = Readonly<{ scope: ServerAccountScope; isCurrent: () => boolean }>;
 type WorkReadOwner = MountedOwner & Readonly<{
     sessionId: string;
+    fallback?: symbol;
     read: () => Readonly<{ projection: WorkProjection; transcriptLoaded: boolean;
         managedRuns: Readonly<{ phase: 'idle' | 'loading' | 'loaded' | 'failed'; refreshFailed: boolean }> }>;
     readGuest?: () => ReturnType<WorkReadOwner['read']>;
@@ -27,7 +28,7 @@ const workOwners = new Set<WorkReadOwner>();
 const inboxOwners = new Set<InboxReadOwner>();
 const addressListeners = new Set<() => void>();
 let mountedReadAddresses: readonly MountedReadAddress[] = [];
-function publishMountedReadAddresses(): void {
+function publishMountedReadAddresses(workOwnerChanged = false): void {
     const next: MountedReadAddress[] = [];
     for (const owner of workOwners) if (!next.some(address => address.actionId === 'session.work.get'
         && address.sessionId === owner.sessionId && areServerAccountScopesEqual(address.scope, owner.scope))) {
@@ -35,12 +36,13 @@ function publishMountedReadAddresses(): void {
     }
     for (const owner of inboxOwners) if (!next.some(address => address.actionId === 'inbox.get'
         && areServerAccountScopesEqual(address.scope, owner.scope))) next.push({ scope: owner.scope, actionId: 'inbox.get' });
-    if (next.length === mountedReadAddresses.length && next.every((address, index) => {
+    const unchanged = next.length === mountedReadAddresses.length && next.every((address, index) => {
         const previous = mountedReadAddresses[index];
         return previous?.actionId === address.actionId && previous.sessionId === address.sessionId
             && areServerAccountScopesEqual(previous.scope, address.scope);
-    })) return;
-    mountedReadAddresses = next;
+    });
+    if (!unchanged) mountedReadAddresses = next;
+    if (unchanged && !workOwnerChanged) return;
     for (const listener of addressListeners) listener();
 }
 export const getMountedWorkReadAddresses = (): readonly MountedReadAddress[] => mountedReadAddresses;
@@ -51,16 +53,17 @@ export function subscribeMountedWorkReadOwners(listener: () => void): () => void
 export function registerMountedWorkReadOwner(owner: WorkReadOwner): () => void {
     const mountedOwner = { ...owner, isCurrent: () => workOwners.has(mountedOwner) && owner.isCurrent() };
     workOwners.add(mountedOwner);
-    publishMountedReadAddresses();
-    return () => { workOwners.delete(mountedOwner); publishMountedReadAddresses(); };
+    publishMountedReadAddresses(true);
+    return () => { workOwners.delete(mountedOwner); publishMountedReadAddresses(true); };
 }
 export function findMountedWorkReadOwner(scope: ServerAccountScope, sessionId: string): WorkReadOwner | undefined {
-    // Retained routes and opened panes may mount the same canonical semantic producer.
-    // Any current source at its exact address answers; mounts never merge or own new state.
+    let fallback: WorkReadOwner | undefined;
     for (const owner of workOwners) {
-        if (owner.sessionId === sessionId && areServerAccountScopesEqual(owner.scope, scope) && owner.isCurrent()) return owner;
+        if (owner.sessionId !== sessionId || !areServerAccountScopesEqual(owner.scope, scope) || !owner.isCurrent()) continue;
+        if (owner.fallback === undefined) return owner;
+        fallback ??= owner;
     }
-    return undefined;
+    return fallback;
 }
 export function registerMountedInboxReadOwner(owner: InboxReadOwner): () => void {
     inboxOwners.add(owner);

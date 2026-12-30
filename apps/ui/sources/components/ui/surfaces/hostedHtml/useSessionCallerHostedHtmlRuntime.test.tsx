@@ -4,6 +4,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionAccessFixture, createSessionFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import {
     createLegacyAccountEncryptionCurrentnessFixture,
@@ -21,6 +22,12 @@ import type { HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { readPresentationNotices, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { loadPluginUiHostSupport } from '@/components/plugins/hostApi/loadPluginUiHostSupport';
+
+import { findMountedWorkReadOwner } from '@/sync/ops/actions/mountedWorkReadAction';
+import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { useSessionWorkSourcesOwner } from '@/components/sessions/work/sessionWorkSources';
+import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 const platformState = vi.hoisted(() => ({ current: 'web' }));
 const frameAvailability = vi.hoisted(() => ({ current: true }));
@@ -262,6 +269,84 @@ describe('useSessionCallerHostedHtmlRuntime', () => {
         expect(await resolveServerCredentialAccountScope('srv_home-a')).toMatchObject({
             kind: 'bound', scope: { serverId: 'srv_home-a', accountId: 'account:srv_home-a' },
         });
+    });
+
+    it('serves and releases the visible Work page when its Board stands alone', async () => {
+        const scope = { serverId: 'srv_home-a', accountId: 'account:srv_home-a' };
+        const address = { serverId: scope.serverId, sessionId: 'session-a' };
+        const owner = () => findMountedWorkReadOwner(scope, address.sessionId);
+        const row = createSessionListRenderableSessionFixture({ id: 'report', serverId: scope.serverId,
+            manager: { sessionId: address.sessionId }, metadata: { name: 'Initial report', path: '', host: '' } });
+        const publish = (name: string) => storage.setState({ sessionListRowsByServerId: {
+            [scope.serverId]: { report: { ...row, metadata: { ...row.metadata!, name } } },
+        } });
+        const previousHome = getAppliedActiveServerSnapshot();
+        const wasAvailable = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot({ ...scope, serverUrl: 'https://srv_home-a.example.test', generation: 1 });
+        storage.setState(state => ({ profileScope: scope, settingsScope: scope, settingsVersion: 1,
+            settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }) } }));
+        publish('Initial report');
+        const resource = { hostRead: 'session.work.get', input: {} };
+        const page = (presented: boolean, declaresWork = true) => <PluginSurfaceFocusEligibilityProvider active={presented}>
+            <CallerSurface runtime={pluginRuntime} value="work" requestedCapabilities={declaresWork ? {
+                hostMethods: ['readResource', 'watchResource'], resources: [resource],
+            } : contextCapabilities} />
+        </PluginSurfaceFocusEligibilityProvider>;
+        const primary = await renderHook((enabled: boolean) => {
+            const activity = useSessionAgentActivity(address);
+            return useSessionWorkSourcesOwner({ ...address, accountScope: scope, ownerMetadata: null,
+                agentActivity: activity, enabled });
+        }, { initialProps: true });
+        const initialOwner = owner();
+        const screen = await renderScreen(page(true));
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('physical-caller-frame')).not.toBeNull());
+            const guest = readFrame(frames.at(-1)!);
+            const events: Array<{ payload?: { kind?: string; requestId?: string; result?: { bytesBase64: string } } }> = [];
+            const detach = guest.bridge.attachHostMessages(event => events.push(event as (typeof events)[number]));
+            let sequence = 1;
+            const send = (payload: Record<string, PluginUiJsonValueV1>) => guest.send({ version: 1, identity: guest.identity,
+                sequence: ++sequence, kind: 'hostApi', payload: { wireVersion: 1, identity: guest.identity, ...payload } });
+            await act(async () => {
+                await guest.send({ version: 1, identity: guest.identity, sequence, kind: 'ready', payload: { ready: true } });
+                await send({ kind: 'negotiate', apiRange: '^1.0.0' });
+                await send({ kind: 'subscribe', requestId: 'watch', method: 'watchResource', subscriptionId: 'work', payload: { resource } });
+            });
+            const read = async () => {
+                const requestId = String(sequence);
+                const reply = await send({ kind: 'request', requestId, method: 'readResource', payload: { resource } });
+                const result = events.find(event => event.payload?.requestId === requestId)?.payload?.result;
+                expect(result, JSON.stringify(reply)).toMatchObject({ bytesBase64: expect.any(String) });
+                return JSON.parse(Buffer.from(result!.bytesBase64, 'base64').toString());
+            };
+            expect(initialOwner).toBeDefined();
+            expect(owner()).toBe(initialOwner);
+            expect(await read()).toMatchObject({ status: 'ready', rows: [{ title: 'Initial report' }] });
+            await primary.rerender(false);
+            expect(await read()).toMatchObject({ status: 'ready', rows: [{ title: 'Initial report' }] });
+            const fallback = owner();
+            events.length = 0;
+            await act(async () => { publish('Updated report'); });
+            expect(JSON.stringify(events)).toContain('"invalidated"');
+            expect(await read()).toMatchObject({ status: 'ready', rows: [{ title: 'Updated report' }] });
+            await primary.rerender(true);
+            expect(owner()).toBeDefined();
+            expect(fallback?.isCurrent()).toBe(false);
+            await primary.rerender(false);
+            expect(owner()).toBeDefined();
+            await screen.update(page(false));
+            expect(owner()).toBeUndefined();
+            await screen.update(page(true, false));
+            expect(owner()).toBeUndefined();
+            await screen.update(page(true));
+            expect(owner()).toBeDefined();
+            detach();
+        } finally {
+            await screen.unmount();
+            await primary.unmount();
+            publishAppliedActiveServerSnapshot(previousHome, wasAvailable);
+        }
+        expect(owner()).toBeUndefined();
     });
 
     it.each(['fixed', 'auto'] as const)('reserves the declared %s approval height while account mode is pending', async (mode) => {

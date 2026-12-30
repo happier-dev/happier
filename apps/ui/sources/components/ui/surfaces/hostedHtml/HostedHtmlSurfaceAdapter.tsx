@@ -27,6 +27,8 @@ import { UiSurfaceRendererHost } from '@/components/ui/surfaces/UiSurfaceRendere
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useBodyHeightWithLine } from '@/components/ui/surfaces/useBodyHeightWithLine';
 import { t } from '@/text';
+import { SessionWorkPageOwner } from '@/components/sessions/work/sessionWorkSources';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import type { HostedInlineDocumentFrameUnavailableCode } from '@/components/plugins/hostedWeb/hostedInlineDocumentFrameTypes';
 import {
@@ -86,6 +88,7 @@ export type CallerHostedHtmlRuntime = Readonly<{
     accountEncryptionMode: SurfaceContext['accountEncryptionMode'];
     hostOrigin: string;
     purpose?: 'questionPage';
+    workScope?: ServerAccountScope;
     isHostOffline?: () => boolean;
     isRequestReady?: () => boolean;
     subscribeRequestReadiness?: (listener: () => void) => () => void;
@@ -550,8 +553,11 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
     }
     if (!bridge || !bridgeConfig || !bootstrapConfig || !securityPolicy) return null;
 
+    const workScope = props.runtime.workScope;
     const hostedHtmlRenderer = () => (
         <View style={widgetViewportHeight === undefined ? CALLER_SURFACE_STYLE : { height: widgetViewportHeight }}>
+          {workInSession && presentationActive && workScope && props.sessionId !== undefined
+            ? <SessionWorkPageOwner accountScope={workScope} sessionId={props.sessionId} /> : null}
           <View style={CALLER_SURFACE_STYLE}>
           <HostedFrameHost
             title={props.title}

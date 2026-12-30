@@ -5,7 +5,9 @@ import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/fo
 import { useShallow } from 'zustand/react/shallow';
 
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
-import type { SessionAgentActivityState } from '@/hooks/session/useSessionAgentActivity';
+import { useSessionAgentActivity, type SessionAgentActivityState } from '@/hooks/session/useSessionAgentActivity';
+import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { resolveAgentActivityEntryStatus } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import {
     useSessionManagedWorkflowRuns,
@@ -68,7 +70,7 @@ import {
 } from '@/sync/domains/server/serverProfiles';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { isPendingOutboxProjectionVisible } from '@/sync/engine/pending/pendingOutboxProjectionIdentity';
-import { registerMountedWorkReadOwner } from '@/sync/ops/actions/mountedWorkReadAction';
+import { findMountedWorkReadOwner, registerMountedWorkReadOwner, subscribeMountedWorkReadOwners } from '@/sync/ops/actions/mountedWorkReadAction';
 export { sessionInstructionsActions } from '@/sync/ops/promptLibrary/sessionInstructions';
 
 import {
@@ -302,6 +304,26 @@ function describeOperationStatus(operation: ActionOperationProjection): string {
     return describeActionOperationStatusLabel(label);
 }
 
+type SessionWorkPageAddress = Readonly<{ accountScope: ServerAccountScope; sessionId: string }>;
+
+export function SessionWorkPageOwner(props: SessionWorkPageAddress) {
+    const [fallback] = React.useState(() => Symbol());
+    const shouldMount = React.useSyncExternalStore(subscribeMountedWorkReadOwners, () => {
+        const owner = findMountedWorkReadOwner(props.accountScope, props.sessionId);
+        return owner === undefined || owner.fallback === fallback;
+    }, () => false);
+    return shouldMount ? <SessionWorkPageSources {...props} fallback={fallback} /> : null;
+}
+
+function SessionWorkPageSources({ accountScope, sessionId, fallback }: SessionWorkPageAddress & { fallback: symbol }) {
+    const { serverId } = accountScope;
+    const session = useSessionViewShellSession(sessionId, serverId);
+    const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
+    const agentActivity = useSessionAgentActivity({ sessionId, serverId, session });
+    useSessionWorkSourcesOwner({ sessionId, serverId, accountScope, ownerMetadata, agentActivity, fallback });
+    return null;
+}
+
 /**
  * Mounts the Work sources for one Session and projects them once.
  *
@@ -314,6 +336,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     agentActivity: SessionAgentActivityState;
     accountScope?: ServerAccountScope | null;
     runningWorkCount?: number;
+    fallback?: symbol;
     enabled?: boolean;
 }>): SessionWorkSources {
     const enabled = params.enabled ?? true;
@@ -567,7 +590,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         if (!operationBinding?.isCurrent() || !lifetime?.isCurrent()
             || !areServerAccountScopesEqual(operationBinding.scope, lifetime.scope)) return;
         const unregister = registerMountedWorkReadOwner({
-            scope: operationBinding.scope, sessionId: params.sessionId,
+            scope: operationBinding.scope, sessionId: params.sessionId, fallback: params.fallback,
             isCurrent: () => operationBinding.isCurrent() && lifetime.isCurrent(),
             read: readWork,
             readGuest: () => readGuestWork(operationBinding.scope.serverId),
@@ -587,7 +610,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             for (const listener of listeners) listener();
             listeners.clear();
         };
-    }, [lifetime, listeners, operationBinding, params.sessionId, readGuestWork, readWork]);
+    }, [lifetime, listeners, operationBinding, params.fallback, params.sessionId, readGuestWork, readWork]);
 
     return React.useMemo(() => ({
         sessionId: params.sessionId,
