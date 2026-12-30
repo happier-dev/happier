@@ -69,6 +69,7 @@ export async function requestTriageNewSessionAuthoringV1(
         actionDefault?: TriageNewSessionSeedV1['actionDefault'];
         creationReview?: TriageNewSessionSeedV1['creationReview'];
         taskComposer?: TriageNewSessionSeedV1['taskComposer'];
+        pageOwned?: TriageNewSessionSeedV1['pageOwned'];
         comparisonDestination?: TriageEntrySessionStartRequestV1['comparisonDestination'];
         attachments?: readonly TriageEntryAttachmentDraftV1[];
         promptText: string | null;
@@ -151,6 +152,7 @@ export async function requestTriageNewSessionAuthoringV1(
             ...(input.actionDefault === undefined ? {} : { actionDefault: input.actionDefault }),
             ...(input.creationReview === undefined ? {} : { creationReview: input.creationReview }),
             ...(input.taskComposer === undefined ? {} : { taskComposer: input.taskComposer }),
+            ...(input.pageOwned === undefined ? {} : { pageOwned: input.pageOwned }),
             ...(input.profileId === null ? {} : { profileId: input.profileId }),
             ...(input.agentTarget === undefined ? {} : { agentTarget: input.agentTarget }),
             ...(input.teamModelFromSessionId === undefined ? {} : { teamModelFromSessionId: input.teamModelFromSessionId }),

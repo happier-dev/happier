@@ -17,7 +17,7 @@ import { NewSessionWebDismissal } from '@/components/sessions/new/components/New
 import { NewBotDraftHeader } from '@/components/sessions/bots/NewBotDraftHeader';
 import type { NewSessionBotCreationModel } from '@/components/sessions/new/hooks/newSessionScreenModelTypes';
 import { NewSessionLaunchSurface } from '@/components/sessions/new/components/NewSessionLaunchSurface';
-import { useNewSessionScreenModel, type NewSessionStatusTrailingActions } from '@/components/sessions/new/hooks/useNewSessionScreenModel';
+import { useNewSessionScreenModel, type NewSessionStatusTrailingActions, type NewSessionPageOwnedDelete } from '@/components/sessions/new/hooks/useNewSessionScreenModel';
 import { useNewSessionDraftPresentation } from '@/components/sessions/new/hooks/useNewSessionDraftPresentation';
 import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
 import { NewSessionDraftIntro } from '@/components/sessions/new/components/NewSessionDraftIntro';
@@ -96,6 +96,7 @@ const NewSessionScreenInner = React.memo(function NewSessionScreenInner(props: R
     draftOrigin?: 'ordinary' | null;
     statusBadges?: ReadonlyArray<AgentInputStatusBadge>;
     renderStatusTrailingActions?: NewSessionStatusTrailingActions;
+    pageOwnedDelete?: NewSessionPageOwnedDelete;
     onStartAnother?: () => void;
     launchHandOffRef?: React.MutableRefObject<(() => void) | null>;
     automationExactTurnRetarget?: ExactTurnAutomationPrefill | null;
@@ -225,6 +226,7 @@ function NewSessionContent(props: Readonly<{
     draftOrigin?: 'ordinary' | null;
     statusBadges?: ReadonlyArray<AgentInputStatusBadge>;
     renderStatusTrailingActions?: NewSessionStatusTrailingActions;
+    pageOwnedDelete?: NewSessionPageOwnedDelete;
     onStartAnother?: () => void;
     launchHandOffRef?: React.MutableRefObject<(() => void) | null>;
     automationExactTurnRetarget?: ExactTurnAutomationPrefill | null;
@@ -259,7 +261,7 @@ function NewSessionContent(props: Readonly<{
         }
     }, [shouldHideActivity]);
     const renderStatusTrailingActions = React.useMemo(() => (
-        floatingComposer || hostActions
+        embeddedHost?.pageOwned ? undefined : floatingComposer || hostActions
             ? (state: Parameters<NewSessionStatusTrailingActions>[0]) => (
                 <>
                     {renderDraftActions?.(state)}
@@ -270,7 +272,7 @@ function NewSessionContent(props: Readonly<{
                 </>
             )
             : renderDraftActions
-    ), [floatingComposer, hostActions, renderDraftActions]);
+    ), [embeddedHost?.pageOwned, floatingComposer, hostActions, renderDraftActions]);
 
     const body = props.presentation === 'screen' ? (
         <AtmosphereSurfaceFrame surface="new-session" showLook={!floatingComposer}>
@@ -478,12 +480,14 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
         focusNextDraftRef.current = false;
         return focusNewSessionComposerWhenPresented(draftIdentity.draftId);
     }, [draftIdentity.draftId]);
+    const closePageOwned = useNewSessionEmbeddedHost()?.onClosePageOwned;
     const deleteDraft = useEventCallback(async (draftAction: Parameters<NewSessionStatusTrailingActions>[0]['draftAction']) => {
         const deleted = await draftAction.deleteDraft();
         if (!deleted || !draftScope || !draftAction.isCurrent()) return;
         clearOrdinaryNewSessionDraftIdExact(draftScope, draftIdentity.draftId);
         if (committedDraftIdRef.current === draftIdentity.draftId) {
-            openDraft(resolveOrdinaryEntry({ forceFresh: true }));
+            if (closePageOwned) closePageOwned();
+            else openDraft(resolveOrdinaryEntry({ forceFresh: true }));
         }
     });
 
@@ -566,6 +570,10 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
             : undefined
     ), [deleteDraft, launchInCustody, showDraftActions, startAnother]);
 
+    const pageOwnedDelete = React.useMemo(() => closePageOwned && showDraftActions
+        ? { disabled: launchInCustody, run: deleteDraft } : undefined,
+    [closePageOwned, deleteDraft, launchInCustody, showDraftActions]);
+
     return (
         <NewSessionContent
             // The model and its Composer custody are initialized for one exact draft.
@@ -578,6 +586,7 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
             draftId={draftIdentity.draftId}
             draftOrigin={draftIdentity.draftOrigin}
             statusBadges={statusBadges}
+            pageOwnedDelete={pageOwnedDelete}
             renderStatusTrailingActions={renderStatusTrailingActions}
             onStartAnother={startAnotherAfterSend}
             launchHandOffRef={launchHandOffRef}

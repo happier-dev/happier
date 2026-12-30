@@ -203,7 +203,8 @@ import { AgentInputSubmitButton } from './components/AgentInputSubmitButton';
 import { usePermissionRedirectDraftPresent, type MountedPermissionComposer } from '@/components/sessions/composer/sessionPermissionComposer';
 import { resolveComposerStopPlacement } from './composerStopPlacement';
 import { useAgentInputActionMenuControls } from './controls/useAgentInputActionMenuControls';
-import { AGENT_INPUT_COMPACT_CONTROL_IDS } from './controls/agentInputControlRegistry';
+import type { AgentInputActionMenuRow } from './actionMenuActions';
+import { AGENT_INPUT_COMPACT_CONTROL_IDS, getPageOwnedAgentInputPinnedControls } from './controls/agentInputControlRegistry';
 import { useAgentInputCoreControlHandlers } from './controls/useAgentInputCoreControlHandlers';
 import { useRenderedAgentInputControlRows } from './controls/useRenderedAgentInputControlRows';
 import { useSessionAuthoringControls, type SessionAuthoringControlsInput } from '@/components/sessions/authoring/controls/useSessionAuthoringControls';
@@ -648,7 +649,8 @@ interface AgentInputProps {
      * A1). The composer contains only where it runs and which model answers, on one rail; every
      * other choice keeps the new session's default. Default `full`.
      */
-    controlPreset?: 'full' | 'compact';
+    controlPreset?: 'full' | 'compact' | 'pageOwned';
+    trailingActionMenuActions?: readonly AgentInputActionMenuRow[];
     /**
      * `document`: the composer is one card in a document (a workflow step), not the floating
      * composer of a conversation. It draws the plain hairline card the read-only presentation
@@ -1473,7 +1475,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // Interactive local samples have conversation presentation without live Session runtime authority.
     const localSampleSource = transcriptSource?.kind === 'readOnly' && transcriptSource.actions !== null ? transcriptSource : null;
     const isConversation = Boolean(props.sessionId || localSampleSource);
-    const compactControls = props.controlPreset === 'compact';
+    const pageOwnedControls = props.controlPreset === 'pageOwned';
+    const compactControls = props.controlPreset === 'compact' || pageOwnedControls;
+    const narrowPageOwnedControls = pageOwnedControls && isMobileLayoutWidth(screenWidth);
     const column = resolveAgentInputColumn({
         screenWidth,
         ...(props.contentPaddingHorizontal === undefined ? {} : { contentPaddingHorizontal: props.contentPaddingHorizontal }),
@@ -4062,7 +4066,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     });
 
     const promptLibraryControlAvailable = promptLibraryAvailable && dictationEditable && !controlsOnly;
-    const expressionControlAvailable = dictationEditable && !controlsOnly && !compactControls;
+    const expressionControlAvailable = dictationEditable && !controlsOnly && (!compactControls || pageOwnedControls);
     const accessoryPlacements = React.useMemo(() => ({
         promptLibrary: promptLibraryControlAvailable ? getAgentInputFieldAccessoryPlacement('promptLibrary') : null,
         dictate: ownsFieldDictation ? getAgentInputFieldAccessoryPlacement('dictate', dictationActive) : null,
@@ -4085,10 +4089,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         accessories: AGENT_INPUT_FIELD_ACCESSORY_REGISTRY.flatMap(({ id }) => accessoryPlacements[id] ?? []),
         phone: phoneHardware,
         newSession: placementContext === 'newSession',
-        ...(compactControls ? { containedControlIds: AGENT_INPUT_COMPACT_CONTROL_IDS } : {}),
+        ...(pageOwnedControls
+            ? { pinnedControlIds: getPageOwnedAgentInputPinnedControls(narrowPageOwnedControls) }
+            : compactControls ? { containedControlIds: AGENT_INPUT_COMPACT_CONTROL_IDS } : {}),
     }), [hasAgent, showPermissionChip, shouldRenderSessionModeChip, hasProfile, hasEnvVars, hasMachine, hasPath, hasResume, hasFiles,
         isConversation, props.machineName, folderChipState.kind, extraActionChips, accessoryPlacements, phoneHardware, compactControls, placementContext,
-        readOnly, fixedEngine, props.agentType, props.engineLabel]);
+        readOnly, fixedEngine, props.agentType, props.engineLabel, pageOwnedControls, narrowPageOwnedControls]);
     const resolvedControls = React.useMemo(() => resolveAgentInputControlLines({
         controls: placementDescriptors,
         preferences: composerPlacementPreferences,
@@ -4145,8 +4151,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // corner for them and the prompt takes every point they do not.
     const fieldInputPaddingRight = embeddedPanel ? undefined : Math.max(fieldAccessoryGeometry.paddingRight ?? 0,
         shouldReserveInputExpansionToggleSpace ? INPUT_EXPANSION_TOGGLE_INPUT_PADDING_RIGHT : 0) || undefined;
+    const [expressionMenuOpen, setExpressionMenuOpen] = React.useState(false);
     const accessoryMenuChips = React.useMemo<readonly AgentInputExtraActionChip[]>(() => {
-        const { promptLibrary, dictate } = accessoryPlacements;
+        const { promptLibrary, dictate, expression } = accessoryPlacements;
         return [
         ...(promptLibrary ? [{ key: 'promptLibrary', controlId: 'shortcuts' as const,
             placement: promptLibrary,
@@ -4164,10 +4171,18 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 onPress: () => { dismiss(); void handleDictationPress(); },
             }),
         }] : []),
+        ...(expression && pageOwnedControls ? [{ key: 'expression', controlId: 'shortcuts' as const,
+            placement: expression,
+            render: () => null,
+            collapsedAction: ({ dismiss, tint }: Parameters<NonNullable<AgentInputExtraActionChip['collapsedAction']>>[0]) => ({
+                id: 'expression', label: expression.title, icon: <Icon name={expression.icon} size={16} color={tint} />,
+                onPress: () => { dismiss(); setExpressionMenuOpen(true); },
+            }),
+        }] : []),
         ];
-    }, [accessoryPlacements, openPromptPicker, handleDictationPress]);
+    }, [accessoryPlacements, openPromptPicker, handleDictationPress, pageOwnedControls]);
     const menuActionChips = React.useMemo(() => [...extraActionChips, ...accessoryMenuChips], [extraActionChips, accessoryMenuChips]);
-    const actionBarShouldScroll = effectiveActionBarLayout === 'scroll';
+    const actionBarShouldScroll = pageOwnedControls || effectiveActionBarLayout === 'scroll';
     const actionChipTransientStyles = React.useMemo(() => ({
         iconOnly: AGENT_INPUT_ACTION_CHIP_ICON_ONLY_STYLE,
         pressed: AGENT_INPUT_ACTION_CHIP_PRESSED_STYLE,
@@ -4349,7 +4364,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     }, [toggleSelectionOverlay]);
     // "Customize composer…" belongs to a composer the person can edit here: never read-only, controls-only,
     // locked or disabled, and never where the embedding host narrowed placement away.
-    const canCustomizeComposer = props.allowPlacementCustomization !== false && !readOnly && !controlsOnly
+    const canCustomizeComposer = !pageOwnedControls && props.allowPlacementCustomization !== false && !readOnly && !controlsOnly
         && props.disabled !== true && !composerInputEditLocked;
     const customizeDescriptors = resolvedControls.controls;
     const handleCustomizeComposer = React.useCallback(() => {
@@ -4375,6 +4390,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         hasActionMenuPopoverSections,
     } = useAgentInputActionMenuControls({
         resolvedControls,
+        trailingActions: props.trailingActionMenuActions,
         canCustomizeComposer,
         permissionLabel: permissionChipLabel,
         onPermissionClick: showPermissionChip ? handleActionMenuPermissionClick : undefined,
@@ -4458,7 +4474,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         overlayAnchorRef,
         onToggleExtraChipCollapsedPopover: handleToggleExtraChipCollapsedPopover,
         themeTint: chipTint,
-        showChipLabels: readOnly || showChipLabels,
+        showChipLabels: pageOwnedControls || readOnly || showChipLabels,
+        permissionIconOnly: pageOwnedControls,
+        machineIconOnly: narrowPageOwnedControls,
         showAutoHideChipLabels: readOnly || showAutoHideChipLabels,
         chipStyle,
         chipStyleAutoHide,
@@ -4496,7 +4514,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         agentId: engineChipAgentId,
         agentIdentityIcon: engineChipIdentityIcon,
         agentLabel: resolvedAgentLabel,
-        engineLabel: engineChipLabel,
+        engineLabel: pageOwnedControls ? resolvedAgentLabel ?? engineChipLabel : engineChipLabel,
         onAgentPress: handleAgentPress,
         machineChipAnchorRef,
         onMachinePress: handleMachinePress,
@@ -4533,7 +4551,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // takes its own row under the rail instead of squeezing the rail; a wrapping rail carries it on its
     // last line (`trailingClusterRidesRail`). A Send the host names ("Create automation") fills a row of its own
     // under either rail, so every chip above it stays readable (lab `fAuto` setp).
-    const namedSubmitFillsRow = submitEnabled && props.submitLabel !== undefined && isMobileLayoutWidth(screenWidth);
+    const namedSubmitFillsRow = !pageOwnedControls && submitEnabled && props.submitLabel !== undefined && isMobileLayoutWidth(screenWidth);
     const submitOwnsRow = namedSubmitFillsRow || (submitEnabled
         && (props.armedContinuationTarget != null || props.armedRouteContinuation != null)
         && stopPlacement !== 'trailing'
@@ -4921,15 +4939,17 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         </View>
     ) : null;
     // The field tools (prompt library, dictation): in the field's top-right corner, or on an embedded line.
+    const expressionControl = showExpressionButton || (pageOwnedControls && expressionMenuOpen) ? (
+        <ExpressionComposerControl size={AGENT_INPUT_QUIET_ICON_SIZE_PX} interactiveTargetEdgesPx={AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX}
+            onInsertText={insertComposerText} onExpressionAttachment={props.onExpressionAttachment}
+            mediaDelivery={props.expressionMediaDelivery} accountLifetime={props.expressionAccountLifetime}
+            onSheetHeightChange={reportExpressionSheetHeight}
+            menu={pageOwnedControls ? { anchorRef: actionMenuAnchorRef, open: expressionMenuOpen, onOpenChange: setExpressionMenuOpen } : undefined} />
+    ) : null;
     const fieldAccessories = (
         <AgentInputFieldAccessories showLibrary={showPromptLibraryButton} onOpenLibrary={openPromptPicker} libraryOpen={promptPicker.isOpen}
             accessory={fieldAccessory}
-            expression={showExpressionButton ? (
-                <ExpressionComposerControl size={AGENT_INPUT_QUIET_ICON_SIZE_PX} interactiveTargetEdgesPx={AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX}
-                    onInsertText={insertComposerText} onExpressionAttachment={props.onExpressionAttachment}
-                    mediaDelivery={props.expressionMediaDelivery} accountLifetime={props.expressionAccountLifetime}
-                    onSheetHeightChange={reportExpressionSheetHeight} />
-            ) : null}
+            expression={showExpressionButton ? expressionControl : null}
             orderedIds={resolvedControls.accessories} belowToggle={shouldShowInputExpansionToggle}
             placement={embeddedPanel ? 'inline' : 'corner'} />
     );
@@ -5261,6 +5281,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 ...(column.maxWidth === undefined ? [] : [{ maxWidth: column.maxWidth }]),
             ]} ref={overlayAnchorRef}>
                 {overlayLayer}
+                {pageOwnedControls ? expressionControl : null}
                 {activePastedTextRow?.pastedText && pastedTextEditor ? (
                     <PastedTextAttachmentEditor
                         key={pastedTextEditor.attachmentId}

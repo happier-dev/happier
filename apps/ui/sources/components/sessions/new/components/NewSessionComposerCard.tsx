@@ -29,6 +29,7 @@ import type { NewSessionSimplePanelProps } from '@/components/sessions/new/compo
 import { useNewSessionWorkflowStart } from '../hooks/useNewSessionWorkflowStart';
 import { NewSessionManagedRunSlot } from './NewSessionManagedRunSlot';
 import { NewSessionAutomationStatusLine } from './NewSessionAutomationStatusLine';
+import { NewSessionComposerCloseButton } from './NewSessionComposerCloseButton';
 import { useNewSessionEmbeddedHost, useNewSessionHostNavigation } from '../navigation/newSessionHost';
 import { router as appRouter, type Href } from 'expo-router';
 import { useNewSessionBackgroundLaunchStatus } from './useNewSessionBackgroundLaunchStatus';
@@ -293,7 +294,10 @@ export function NewSessionComposerCard(input: Readonly<{
                         engineControls={input.engineControls}
                         {...(input.voiceAffordance === 'none' ? { voiceAffordance: 'none' as const } : {})}
                         {...(offersOwnerTools ? {} : { promptLibrary: 'none' as const, allowPlacementCustomization: false })}
-                        {...(input.controlPreset ? { controlPreset: input.controlPreset } : {})}
+                        controlPreset={embeddedHost?.pageOwned ? 'pageOwned' : input.controlPreset}
+                        trailingActionMenuActions={props.trailingActionMenuActions}
+                        trailingAccessory={embeddedHost?.onClosePageOwned
+                            ? <NewSessionComposerCloseButton inComposerRail onPress={embeddedHost.onClosePageOwned} /> : undefined}
                         // A Side Chat is a narrow card its host sizes: its chips wrap whole, as an embedded Session's do.
                         {...(sideChat ? { hostActionBarLayout: 'wrap' as const } : {})}
                         isSendDisabled={(props.automationSubmit?.disabled ?? !props.canCreate) || (props.composerDocument?.composerInputLock ?? null) !== null}

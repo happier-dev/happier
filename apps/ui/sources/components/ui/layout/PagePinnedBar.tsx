@@ -8,6 +8,8 @@ import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAre
 import { FloatingChromeClearanceReservedContext, useFloatingChromeClearanceReservation } from '@/components/ui/layout/useFloatingChromeClearance';
 import { PageBarFoldedChrome, useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 import { resolveTabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
+import { useDestinationPathname } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { usePageOwnedNewSessionPath } from '@/components/sessions/new/navigation/pageOwnedNewSessionPath';
 import { useSetting } from '@/sync/domains/state/storage';
 
 /**
@@ -50,7 +52,9 @@ function PageNavigationPinnedBar(props: Omit<PagePinnedBarProps, 'appearance'>) 
     const materialColor = useHappierMaterialColorResolver();
     const insets = useChromeSafeAreaInsets();
     const { clearance, reserved } = useFloatingChromeClearanceReservation();
-    const claimsBottom = useClaimPhoneBottomForPageBar();
+    const covered = usePageOwnedNewSessionPath() === useDestinationPathname();
+    const claimsBottom = useClaimPhoneBottomForPageBar(true, covered);
+    const hidden = claimsBottom && covered;
     const gutter = React.useContext(PagePinnedBarGutterContext);
     // The folded tab's widest ink (its label, "Overview") starts on the page gutter, as the contents' own inset does:
     // the tab's padding is taken back from that gutter, so a label wider than its tab's floor never reaches the edge.
@@ -59,7 +63,9 @@ function PageNavigationPinnedBar(props: Omit<PagePinnedBarProps, 'appearance'>) 
         ? theme.space.s12 + clearance
         : Math.max(theme.space.s12, insets.bottom);
     return (
-        <View testID={props.testID} style={[styles.bar, { paddingBottom, backgroundColor: props.edge === 'none' ? 'transparent' : materialColor(theme.colors.surface.base, 'transparent') },
+        <View testID={props.testID} accessibilityElementsHidden={hidden || undefined}
+            importantForAccessibility={hidden ? 'no-hide-descendants' : undefined}
+            aria-hidden={hidden || undefined} style={[styles.bar, hidden ? { display: 'none' } : null, { paddingBottom, backgroundColor: props.edge === 'none' ? 'transparent' : materialColor(theme.colors.surface.base, 'transparent') },
             props.edge === 'none' ? styles.noEdge : null, gutter === 0 ? null : { marginHorizontal: -gutter }]}>
             <View style={styles.row}>
                 {claimsBottom ? <PageBarFoldedChrome style={[styles.folded, { paddingLeft: theme.space.s16 - foldedTabPadding }]} /> : null}

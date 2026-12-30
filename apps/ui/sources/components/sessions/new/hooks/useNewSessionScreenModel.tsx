@@ -146,7 +146,8 @@ import { AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS } from '@/agents/registry/agentSc
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
-import { NewSessionActionDefaults } from '@/components/sessions/new/components/NewSessionActionDefaults';
+import { canSaveNewSessionActionDefaults, NewSessionActionDefaults } from '@/components/sessions/new/components/NewSessionActionDefaults';
+import type { AgentInputActionMenuRow } from '@/components/sessions/agentInput/actionMenuActions';
 import { NewSessionEngineOptionDetail } from '@/components/sessions/new/components/NewSessionEngineOptionDetail';
 import { mergeOptionPickerProbes } from '@/components/sessions/pickers/mergeOptionPickerProbes';
 import { describeInheritedDefaultSource } from '@/components/settings/teams/defaults/inheritedDefaultSourceLabel';
@@ -597,6 +598,11 @@ export type TemporaryComputerCreatorDependencies = Readonly<{
     }> | null>;
 }>;
 
+export type NewSessionPageOwnedDelete = Readonly<{
+    disabled: boolean;
+    run: (draftAction: Parameters<NewSessionStatusTrailingActions>[0]['draftAction']) => Promise<void>;
+}>;
+
 export type NewSessionStatusTrailingActions = (state: Readonly<{
     isCreating: boolean;
     shouldBottomAnchor: boolean;
@@ -619,6 +625,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     launchHandOffRef?: React.MutableRefObject<(() => void) | null>;
     /** Draft actions beside the composer; they read this model's own launch state. */
     renderStatusTrailingActions?: NewSessionStatusTrailingActions;
+    pageOwnedDelete?: NewSessionPageOwnedDelete;
     /**
      * Explicit "Use current turn" adoption for the mounted exact-turn
      * Automation binding (New Automation route). Applied through the incumbent
@@ -5726,6 +5733,31 @@ export function useNewSessionScreenModel(input?: Readonly<{
         [draftAction, isCreating, renderStatusTrailingActions, shouldBottomAnchor],
     );
 
+    const [pageOwnedDefaultsOpen, setPageOwnedDefaultsOpen] = React.useState(false);
+    const defaultsDisclosure = React.useMemo(() => embeddedHost?.pageOwned
+        ? { open: pageOwnedDefaultsOpen, setOpen: setPageOwnedDefaultsOpen } : undefined,
+    [embeddedHost?.pageOwned, pageOwnedDefaultsOpen]);
+    const canSavePageOwnedDefaults = canSaveNewSessionActionDefaults(persistedDraft?.actionDefault);
+    const pageOwnedDelete = input?.pageOwnedDelete;
+    const trailingActionMenuActions = React.useMemo<readonly AgentInputActionMenuRow[] | undefined>(() => {
+        if (!embeddedHost?.pageOwned) return undefined;
+        return [
+            ...(canSavePageOwnedDefaults ? [{
+                id: 'save-action-default',
+                testID: 'new-session-action-default-menu',
+                label: t('newSession.actionDefault.open'),
+                onPress: () => setPageOwnedDefaultsOpen(true),
+            }] : []),
+            ...(pageOwnedDelete ? [{
+                id: 'delete-draft',
+                testID: 'new-session-draft-delete-menu',
+                label: t('sessionDrafts.delete.action'),
+                disabled: pageOwnedDelete.disabled || isCreating,
+                onPress: () => fireAndForget(pageOwnedDelete.run(draftAction), { tag: 'NewSessionDraftComposerActions.delete' }),
+            }] : []),
+        ];
+    }, [canSavePageOwnedDefaults, draftAction, embeddedHost?.pageOwned, isCreating, pageOwnedDelete]);
+
     const failedProgram = profileLaunchFailure?.missingProgram;
     const failedPresetId = failedProgram ? profileLaunchFailure?.profileId : undefined;
     const failedPreset = failedPresetId ? profiles.find(profile => profile.id === failedPresetId) : undefined;
@@ -5947,8 +5979,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 checkoutCreationDraft={checkoutCreationDraft} quickCreateWorktreeRef={quickCreateWorktreeRef}
                 sameFolderSelectedRef={sameFolderSelectedRef} onProjectCheckoutChange={setProjectCheckout} /> : null}
         {draftScope && hasActionDefault ? <NewSessionActionDefaults key={`action-defaults:${draftId}`} scope={draftScope} draftId={draftId}
-            getCurrentDraft={buildCurrentPersistedDraft} checkoutCreationDraft={checkoutCreationDraft} execute={authoringExecution.executeValue} onProfileSaved={setSelectedProfileId} /> : null}
-    </>, [authoringExecution.executeValue, buildCurrentPersistedDraft, checkoutCreationDraft, cloudSelected, draftId, draftScope,
+            getCurrentDraft={buildCurrentPersistedDraft} checkoutCreationDraft={checkoutCreationDraft} execute={authoringExecution.executeValue} onProfileSaved={setSelectedProfileId} disclosure={defaultsDisclosure} /> : null}
+    </>, [authoringExecution.executeValue, buildCurrentPersistedDraft, checkoutCreationDraft, cloudSelected, defaultsDisclosure, draftId, draftScope,
         hasActionDefault, input?.composerBottomContent, managedMachineSelection, managedPlacementPreset, managedSessionDefaults.projectRead, managedWake,
         presetEdited, repoScmSnapshot, requestedTranscriptStorage, transcriptStorage, saveSetupAsPreset, selectedMachine?.metadata?.platform, selectedMachineHomeDir, selectedMachineId, selectedPath,
         setSelectedProfileId, targetServerId, theme.colors.text.secondary]);
@@ -6344,6 +6376,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             composerPickerRequest,
             composerBottomContent,
             statusTrailingActions,
+            trailingActionMenuActions,
         },
         agent: {
             agentInputExtraActionChips: composerExtraActionChips,

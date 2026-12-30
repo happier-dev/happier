@@ -1085,6 +1085,8 @@ export type SessionAuthoringOpenResultV1 = z.infer<typeof SessionAuthoringOpenRe
 export const PluginUiOpenNewSessionRequestV1Schema = lazyZodSchema(() => z.safeExtend(PluginUiNewSessionSeedV1Schema, {
   /** A Session within the mounted Account. It contributes only its qualified Team model and Agent. */
   teamModelFromSessionId: z.optional(asProtocolZod(SessionIdSchema)),
+  /** The open field belongs to its originating page. */
+  pageOwned: z.optional(z.literal(true)),
 }));
 export type PluginUiOpenNewSessionRequestV1 = z.infer<typeof PluginUiOpenNewSessionRequestV1Schema>;
 

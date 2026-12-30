@@ -3,6 +3,7 @@ import './configureZodLocale.js';
 import {
     PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1,
     PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1,
+    PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1,
 } from '@happier-dev/protocol/plugins/ui/client';
 import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
 import { createPluginUiHostApiClientFromTransport, PluginUiHostApiClientError } from './clientTransport.js';
@@ -41,7 +42,7 @@ export const createPluginUiHostApiClient = async (
         transport: bootstrap.transport,
         apiRange: options.preferFileHead
             ? PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1
-            : bootstrap.apiRange ?? PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1,
+            : hostedApiRange(bootstrap.apiRange),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
 };
@@ -84,7 +85,7 @@ export const createPluginUiRenderContext = async (
         transport: bootstrap.transport,
         apiRange: options.preferFileHead
             ? PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1
-            : bootstrap.apiRange ?? PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1,
+            : hostedApiRange(bootstrap.apiRange),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
         onDisconnected: (reason) => { retirement.abort(reason); },
         onContextActivity: (next) => { active = next.active; },
@@ -135,3 +136,9 @@ export const createPluginUiRenderContext = async (
     }
     return Object.freeze(context);
 };
+
+function hostedApiRange(range: string | undefined): string {
+    return range === undefined || range === PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1
+        ? PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1
+        : range;
+}

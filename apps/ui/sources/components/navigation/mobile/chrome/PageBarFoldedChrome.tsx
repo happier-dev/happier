@@ -14,14 +14,14 @@ import { CockpitBarFoldedContext, useReportPageBarFoldsChrome, useReportPageBarS
  * A page's own bottom bar takes the phone's bottom while it is the page on screen; a modal's bar never does.
  * `shown` is false while a bar that comes and goes (a selection bar with nothing selected) is away.
  */
-export function useClaimPhoneBottomForPageBar(shown = true): boolean {
+export function useClaimPhoneBottomForPageBar(shown = true, covered = false): boolean {
     const phone = useDeviceType() === 'phone';
     const inModal = useIsInsideModalBoundary();
     const presented = useLayoutPresentationActive();
     const focused = useDestinationFocus();
     const onScreen = shown && !inModal && presented && focused;
     const claims = onScreen && phone;
-    useReportPageBarShown(onScreen);
+    useReportPageBarShown(onScreen && !(phone && covered));
     useReportPageBarFoldsChrome(claims);
     return claims;
 }

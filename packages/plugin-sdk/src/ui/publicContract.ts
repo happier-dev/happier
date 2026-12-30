@@ -363,7 +363,7 @@ export type PluginUiNewSessionSeedV1 = DeepReadonly<{
 
 /** Input for the dedicated, navigation-owning `openNewSession` Host method. */
 export type PluginUiOpenNewSessionRequestV1 = PluginUiNewSessionSeedV1
-    & Pick<ProtocolPluginUiOpenNewSessionRequestV1, 'teamModelFromSessionId'>;
+    & Pick<ProtocolPluginUiOpenNewSessionRequestV1, 'teamModelFromSessionId' | 'pageOwned'>;
 export type PluginUiPreparedReviewWorkspaceResultV1 =
     DeepReadonly<ProtocolPluginUiPreparedReviewWorkspaceResultV1>;
 

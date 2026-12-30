@@ -92,6 +92,12 @@ export function getAgentInputFieldAccessoryPlacement<Id extends AgentInputFieldA
  * else keeps its default for the new session.
  */
 export const AGENT_INPUT_COMPACT_CONTROL_IDS = ['engine'] as const satisfies readonly AgentInputHostControlId[];
+const PAGE_OWNED_PHONE_CONTROL_IDS = [...AGENT_INPUT_COMPACT_CONTROL_IDS, 'permission', 'machine'] as const;
+const PAGE_OWNED_DESKTOP_CONTROL_IDS = [...PAGE_OWNED_PHONE_CONTROL_IDS, 'path'] as const;
+
+export function getPageOwnedAgentInputPinnedControls(phone: boolean): readonly AgentInputHostControlId[] {
+    return phone ? PAGE_OWNED_PHONE_CONTROL_IDS : PAGE_OWNED_DESKTOP_CONTROL_IDS;
+}
 
 const NEW_SESSION_CONTROL_REGISTRY: readonly AgentInputCatalogControlDescriptor[] = [
     {

@@ -40,15 +40,23 @@ export function ExpressionComposerControl(
     mediaDelivery?: ExpressionAttachmentDelivery;
     installedPacks?: readonly ExpressionInstalledPack[];
     onSheetHeightChange?: (height: number) => void;
+    menu?: Readonly<{
+      anchorRef: React.RefObject<View | null>;
+      open: boolean;
+      onOpenChange: (open: boolean) => void;
+    }>;
   }>,
 ): React.ReactElement {
-  const anchorRef = React.useRef<View>(null);
-  const [open, setOpen] = React.useState(false);
-  const close = React.useCallback(() => setOpen(false), []);
+  const ownAnchorRef = React.useRef<View>(null);
+  const [ownOpen, setOwnOpen] = React.useState(false);
+  const anchorRef = props.menu?.anchorRef ?? ownAnchorRef;
+  const open = props.menu?.open ?? ownOpen;
+  const setOpen = props.menu?.onOpenChange ?? setOwnOpen;
+  const close = React.useCallback(() => setOpen(false), [setOpen]);
   const { onInsertText, onExpressionAttachment, mediaDelivery = 'send' } = props;
   const onPick = React.useCallback(
     (choice: ComposeExpressionChoice, delivery: ExpressionAttachmentDelivery) => {
-      setOpen(false);
+      close();
       if (choice.kind === 'unicode') {
         onInsertText(choice.emoji);
         return;
@@ -65,11 +73,11 @@ export function ExpressionComposerControl(
         resolveExpressionAttachmentDelivery(delivery, mediaDelivery),
       );
     },
-    [mediaDelivery, onExpressionAttachment, onInsertText],
+    [close, mediaDelivery, onExpressionAttachment, onInsertText],
   );
   return (
-    <View ref={anchorRef} collapsable={false}>
-      <IconButton
+    <View ref={props.menu ? undefined : ownAnchorRef} collapsable={false}>
+      {props.menu ? null : <IconButton
         testID="agent-input-expression"
         icon={<ChromeGlyph name="smiley" size={16} />}
         accessibilityLabel={t('agentInput.expressions.open')}
@@ -80,8 +88,8 @@ export function ExpressionComposerControl(
         variant="plain"
         size={props.size}
         interactiveTargetEdgesPx={props.interactiveTargetEdgesPx}
-        onPress={() => setOpen((value) => !value)}
-      />
+        onPress={() => setOwnOpen((value) => !value)}
+      />}
       {/* Mounted only while open: a closed tool does no overlay or layout work. */}
       {open ? (
         <AgentInputContentPopover

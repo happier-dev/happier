@@ -11,12 +11,13 @@ import type { IconName } from '@/components/ui/icons/Icon';
 import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import type { AgentInputResolvedControlLines } from './agentInputControlTypes';
-import type { AgentInputActionMenuAction } from '../actionMenuActions';
+import type { AgentInputActionMenuAction, AgentInputActionMenuRow } from '../actionMenuActions';
 
 const EMPTY_ACTIONS: readonly AgentInputActionMenuAction[] = [];
 
 export function useAgentInputActionMenuControls(params: Readonly<{
     resolvedControls: AgentInputResolvedControlLines;
+    trailingActions?: readonly AgentInputActionMenuRow[];
     canCustomizeComposer?: boolean;
     /** The + menu is presented: opened on purpose, or held open by the picker its row opened beside it. */
     actionMenuOpen: boolean;
@@ -208,9 +209,18 @@ export function useAgentInputActionMenuControls(params: Readonly<{
         pickerControlIds,
     });
 
-    const actionMenuActions = React.useMemo(() => params.actionMenuOpen ? buildActionMenuActions() : EMPTY_ACTIONS,
-        [buildActionMenuActions, params.actionMenuOpen]);
-    const hasActionMenuPopoverSections = params.resolvedControls.collapsed.length > 0 || params.canCustomizeComposer === true;
+    const { trailingActions } = params;
+    const actionMenuActions = React.useMemo<readonly AgentInputActionMenuAction[]>(() => {
+        if (!params.actionMenuOpen) return EMPTY_ACTIONS;
+        const actions = buildActionMenuActions();
+        return trailingActions ? [...actions, ...trailingActions.map(row => ({
+            ...row,
+            section: 'start' as const,
+            onPress: row.onPress ? () => { dismissActionMenu(); row.onPress?.(); } : undefined,
+        }))] : actions;
+    }, [buildActionMenuActions, dismissActionMenu, params.actionMenuOpen, trailingActions]);
+    const hasActionMenuPopoverSections = params.resolvedControls.collapsed.length > 0
+        || Boolean(trailingActions?.length) || params.canCustomizeComposer === true;
 
     React.useEffect(() => {
         if (!hasActionMenuPopoverSections && params.actionMenuOpen) {

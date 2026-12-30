@@ -12,14 +12,16 @@
  */
 const HOST_API_GENERATION_1_13 = '1.13.0';
 export const PLUGIN_UI_HOST_API_FILE_HEAD_VERSION_V1 = '1.14.0';
-export const PLUGIN_UI_HOST_API_VERSIONS_V1 = Object.freeze(['1.0.0', '1.1.0', '1.2.0', '1.3.0', '1.4.0', '1.5.0', '1.6.0', '1.7.0', '1.8.0', '1.9.0', '1.10.0', '1.11.0', '1.12.0', HOST_API_GENERATION_1_13, PLUGIN_UI_HOST_API_FILE_HEAD_VERSION_V1] as const);
+export const PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1 = '1.15.0';
+export const PLUGIN_UI_HOST_API_VERSIONS_V1 = Object.freeze(['1.0.0', '1.1.0', '1.2.0', '1.3.0', '1.4.0', '1.5.0', '1.6.0', '1.7.0', '1.8.0', '1.9.0', '1.10.0', '1.11.0', '1.12.0', HOST_API_GENERATION_1_13, PLUGIN_UI_HOST_API_FILE_HEAD_VERSION_V1, PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1] as const);
 /** The pre-negotiation bootstrap carries no methods and retains its base shape. */
 export const PLUGIN_UI_HOST_API_BASE_VERSION_V1 = PLUGIN_UI_HOST_API_VERSIONS_V1[0];
-export const PLUGIN_UI_HOST_API_VERSION_V1 = PLUGIN_UI_HOST_API_VERSIONS_V1[14];
+export const PLUGIN_UI_HOST_API_VERSION_V1 = PLUGIN_UI_HOST_API_FILE_HEAD_VERSION_V1;
 
 /** The default compatibility request is derived from the one semantic version. */
 export const PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1 = `^${PLUGIN_UI_HOST_API_VERSION_V1}` as const;
 export const PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1 = `^${HOST_API_GENERATION_1_13}` as const;
+export const PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1 = `${PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1} || ${HOST_API_GENERATION_1_13}` as const;
 export const PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1 = `${PLUGIN_UI_HOST_API_FILE_HEAD_VERSION_V1} || ${HOST_API_GENERATION_1_13}` as const;
 
 /**

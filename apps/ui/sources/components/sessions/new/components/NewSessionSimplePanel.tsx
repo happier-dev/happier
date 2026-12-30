@@ -151,6 +151,7 @@ export type NewSessionSimplePanelProps = Readonly<{
     /** Below the composer card (a seeded draft's provenance footnote). */
     composerBottomContent?: React.ReactNode;
     statusTrailingActions?: React.ComponentProps<typeof AgentInput>['statusTrailingActions'];
+    trailingActionMenuActions?: React.ComponentProps<typeof AgentInput>['trailingActionMenuActions'];
     /** `null`: the Home has no machine yet, and the chip asks where to run ("Run on…"). */
     machineName: string | null | undefined;
     machinePopover?: React.ComponentProps<typeof AgentInput>['machinePopover'];

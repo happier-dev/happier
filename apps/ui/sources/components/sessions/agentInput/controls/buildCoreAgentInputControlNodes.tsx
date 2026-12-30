@@ -81,6 +81,8 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
     sourceControlWrapperStyle: any;
     tint: string;
     showChipLabels: boolean;
+    permissionIconOnly?: boolean;
+    machineIconOnly?: boolean;
     chipStyle: ChipStyle;
     textStyle: any;
     countTextStyle: any;
@@ -91,7 +93,7 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
     const permissionChip = pinnedIds.has('permission') && params.showPermissionChip ? createPermissionActionChip({
         anchorRef: params.permissionChipAnchorRef,
         tint: params.tint,
-        showLabel: params.showChipLabels,
+        showLabel: params.showChipLabels && !params.permissionIconOnly,
         label: params.permissionChipLabel,
         chipStyle: params.chipStyle,
         textStyle: params.textStyle,
@@ -161,7 +163,7 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
         anchorRef: params.machineChipAnchorRef,
         machineName: params.machineName,
         tint: params.tint,
-        showLabel: params.showChipLabels,
+        showLabel: params.showChipLabels && !params.machineIconOnly,
         chipStyle: params.chipStyle,
         textStyle: params.textStyle,
         onPress: params.onMachinePress,

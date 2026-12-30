@@ -43,6 +43,7 @@ type OpenNewSession = (params: Readonly<{
     isCurrent: () => boolean;
     /** The control that asked, so a docked New Session seats in that control's pane. */
     origin?: unknown;
+    pageOwned?: true;
 }>) => Promise<SessionNewSessionSeedOutcome>;
 
 function failure(outcome: Exclude<SessionNewSessionSeedOutcome, Readonly<{ kind: 'opened' }>>): PluginUiJsonValueV1 {
@@ -184,7 +185,7 @@ export function createPluginOpenNewSessionHandler(input: PluginOpenNewSessionBin
                 return errorPayload('invalid_payload', 'prepared_review_workspace_selection_unexpected');
             }
             const openDraft = async (): Promise<SessionNewSessionSeedOutcome> => {
-                const { teamModelFromSessionId, ...seed } = settledSeed;
+                const { teamModelFromSessionId, pageOwned, ...seed } = settledSeed;
                 const scope = input.accountLifetime.scope;
                 const mayOpen = admittedRequestId ? input.accountLifetime.isCurrent : isCurrent;
                 const openSignal = admittedRequestId ? undefined : signal;
@@ -212,6 +213,7 @@ export function createPluginOpenNewSessionHandler(input: PluginOpenNewSessionBin
                     scope,
                     ...(openSignal ? { signal: openSignal } : {}),
                     isCurrent: mayOpen,
+                    ...(pageOwned === undefined ? {} : { pageOwned }),
                     ...(input.origin === undefined ? {} : { origin: input.origin }),
                 });
             };

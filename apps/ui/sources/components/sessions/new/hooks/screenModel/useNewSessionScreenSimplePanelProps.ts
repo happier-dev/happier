@@ -81,6 +81,7 @@ export function useNewSessionScreenSimplePanelProps(params: Readonly<{
         | 'composerPickerRequest'
         | 'composerBottomContent'
         | 'statusTrailingActions'
+        | 'trailingActionMenuActions'
     >;
     agent: Pick<
         NewSessionSimplePanelProps,

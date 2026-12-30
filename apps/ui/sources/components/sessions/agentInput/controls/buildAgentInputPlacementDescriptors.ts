@@ -42,6 +42,7 @@ type ProjectionInput = Readonly<{
     phone?: boolean;
     newSession?: boolean;
     containedControlIds?: readonly AgentInputControlId[];
+    pinnedControlIds?: readonly AgentInputControlId[];
 }>;
 
 export function resolveAgentInputPlacementContext(
@@ -70,7 +71,10 @@ function projectDescriptors(params: ProjectionInput, definitions: readonly Admit
         if (!control && !isAgentInputPluginControlId(controlId)) return;
         if (seen.has(placement.id)) throw new Error(`Duplicate composer placement id: ${placement.id}`);
         seen.add(placement.id);
-        const allowedPlacements = params.newSession && (controlId === 'machine' || controlId === 'path')
+        const presetPlacement = params.pinnedControlIds
+            ? (params.pinnedControlIds.includes(controlId) ? 'pinned' : 'overflow')
+            : undefined;
+        const allowedPlacements = presetPlacement ? [presetPlacement] : params.newSession && (controlId === 'machine' || controlId === 'path')
             ? ['pinned', 'overflow'] as const
             : fieldAllowedPlacements ?? control?.allowedPlacements;
         const menu = control?.menu || placement.menu ? { ...control?.menu, ...placement.menu } : undefined;
@@ -80,12 +84,12 @@ function projectDescriptors(params: ProjectionInput, definitions: readonly Admit
             controlId,
             line: placement.line ?? control?.line ?? 'primary',
             slot,
-            defaultPlacement: (params.phone ? control?.phoneDefaultPlacement : undefined)
+            defaultPlacement: presetPlacement ?? (params.phone ? control?.phoneDefaultPlacement : undefined)
                 ?? placement.defaultPlacement
                 ?? control?.defaultPlacement
                 ?? 'overflow',
             ...(allowedPlacements ? { allowedPlacements } : {}),
-            pending: placement.pending === true,
+            pending: placement.pending === true && presetPlacement !== 'overflow',
         });
     };
     for (const core of params.coreControls) {

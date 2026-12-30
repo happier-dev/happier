@@ -406,7 +406,8 @@ describe('hosted-web UI client bootstrap', () => {
 
         const office = await authoredClient.createPluginUiRenderContext({ preferFileHead: true });
         expect(office.surface).toEqual(surface);
-        expect(negotiated).toEqual(['1.13.0', hostVersion]);
+        // The current App gives an ordinary page the version that knows its own New Session field.
+        expect(negotiated).toEqual([withHead ? '1.15.0' : '1.13.0', hostVersion]);
         if (!withHead) {
             expect(office.hostApi.setHead).toBeUndefined();
             expect(office.hostApi.onHeadPress).toBeUndefined();

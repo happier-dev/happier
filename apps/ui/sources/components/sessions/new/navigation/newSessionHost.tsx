@@ -77,6 +77,8 @@ export type NewSessionEmbeddedHost = Readonly<{
      * close capsule).
      */
     statusTrailingActions?: React.ReactNode;
+    pageOwned?: true;
+    onClosePageOwned?: () => void;
     /** Chips for what this host's start is about, after the draft's own. */
     extraActionChips?: readonly AgentInputExtraActionChip[];
     /** The page around the composer says what the draft is for and wrote its Instructions: no origin line, no note under it, no warning on them. */

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1, PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/client';
+import { PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1, PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1, PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1, PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/client';
 
 import { PLUGIN_UI_HOST_METHODS_V1, PluginUiExecuteActionRequestV1Schema, PluginUiHostApiSurfaceContextV1Schema, PluginUiSelectActionInputResultV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { getActionSpec } from '@happier-dev/protocol';
@@ -86,6 +86,32 @@ describe('Host API negotiation admission', () => {
             },
         } })).rejects.toMatchObject({ code: 'invalid_negotiation' });
     });
+});
+
+it.each([
+    { apiVersion: PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1, fields: { pageOwned: true, taskComposer: 'instructions' } },
+    { apiVersion: '1.13.0', fields: {} },
+])('opens the draft with the fields Host API $apiVersion supports', async ({ apiVersion, fields }) => {
+    let receive: ((message: unknown) => void) | undefined;
+    const sent: PluginUiHostApiWireEnvelopeV1[] = [];
+    const api = await createPluginUiHostApiClientFromTransport({
+        identity, apiRange: PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1,
+        transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                sent.push(message);
+                if (message.kind === 'negotiate') {
+                    receive?.({ wireVersion: 1, kind: 'negotiated', identity, apiVersion, methods: ['openNewSession'] });
+                } else if (message.kind === 'request') {
+                    receive?.({ wireVersion: 1, kind: 'result', identity, requestId: message.requestId, method: message.method, result: null });
+                }
+            },
+        },
+    });
+    await expect(api.openNewSession({ prompt: 'Check the cache', taskComposer: 'instructions', pageOwned: true })).resolves.toBeUndefined();
+    expect(sent[1]).toMatchObject({ kind: 'request', method: 'openNewSession' });
+    const request = sent[1];
+    expect(request?.kind === 'request' && request.payload).toEqual({ prompt: 'Check the cache', ...fields });
 });
 
 describe('host Action refusal evidence', () => {

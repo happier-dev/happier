@@ -386,7 +386,9 @@ const DockedComposer = React.memo(function DockedComposer({ shown, reportPageCov
         onLeavePendingLaunch: fold,
         composerPanelRef: panelRef,
         // After the draft's own actions, on its title line (a Bot's name) or else its status row.
-        statusTrailingActions: <DockedHostActions phone={phone} onFold={fold} onClose={dismiss} />,
+        ...(shell.host.pageOwned
+            ? { onClosePageOwned: dismiss }
+            : { statusTrailingActions: <DockedHostActions phone={phone} onFold={fold} onClose={dismiss} /> }),
     }), [dismiss, fold, openCreated, panelRef, phone, shell.host, shell.retained]);
     const draftId = typeof shell.host.params.draftId === 'string' ? shell.host.params.draftId : null;
     const activeBefore = React.useRef(active);

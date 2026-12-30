@@ -170,6 +170,7 @@ export type TriageEntrySessionStartRequestV1 = Readonly<{
     comparisonDestination?: PluginActionInputById['session.open']['destination'];
     linkedSessionIds?: readonly string[];
     teamModelFromSessionId?: string;
+    pageOwned?: true;
     comparisonSource?: ScmComparisonSource;
     entryRef: TriageEntryRefV1;
     display: TriageStartEntrySessionInputV1['display'];
@@ -1210,7 +1211,7 @@ export function createTriageEntrySessionStartController(
                         && authoredPrompt === null && (request.requestedTask === undefined || request.requestedTask === 'fix');
                     const seeded = await requestTriageNewSessionAuthoringV1(host, {
                         entries: [request], linkEntry: request, promptText: useTaskDefault ? null : promptText,
-                        taskComposer, profileId: action.profileId,
+                        taskComposer, pageOwned: request.pageOwned, profileId: action.profileId,
                         ...(takeForDraft !== undefined && 'expectedVersion' in takeForDraft ? { take: takeForDraft } : {}),
                         actionDefault: triageActionDefaultSeedV1(request.savedAction ?? action),
                         ...(request.comparisonDestination === undefined

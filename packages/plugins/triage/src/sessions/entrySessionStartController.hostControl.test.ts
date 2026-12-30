@@ -24,6 +24,7 @@ describe('Session start host-control preparation', () => {
         sourceInstance: { source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1.sourceInstanceId },
         resolvedReferences: { status: 'resolved' },
         taskVersion: 4,
+        pageOwned: true,
     } as const;
 
     it.each([
@@ -57,6 +58,7 @@ describe('Session start host-control preparation', () => {
             await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
             const seed = openNewSession.mock.calls[0]?.[0];
             expect(seed?.taskComposer).toBe(taskComposer);
+            expect(seed?.pageOwned).toBe('pageOwned' in entry ? true : undefined);
             expect(seed?.prompt).toBe(prompt);
             expect(seed?.postCreateAction?.input).toHaveProperty('entryRef', entry.entryRef);
             const claim = seed?.postCreateAction?.input as { take?: unknown } | undefined;
@@ -76,6 +78,7 @@ describe('Session start host-control preparation', () => {
             await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
             const seed = openNewSession.mock.calls[0]?.[0];
             expect(seed?.taskComposer).toBe('question');
+            expect(seed?.pageOwned).toBe(true);
             expect(seed?.prompt).toBeUndefined();
             expect(seed?.postCreateAction?.input).not.toHaveProperty('take');
             expect(seed?.attachments).toHaveLength(1);

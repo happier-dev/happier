@@ -6,6 +6,7 @@ import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/prov
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { loadPreparedSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
+const dimensions = vi.hoisted(() => ({ width: 1440, pathname: '/' }));
 const WINDOW_HEIGHT = 900;
 const DOCK_HEIGHT = 184;
 
@@ -31,15 +32,11 @@ vi.hoisted(() => {
   Range.prototype.getBoundingClientRect ??= () => document.body.getBoundingClientRect();
 });
 
-vi.mock('react-native', async () => ({
-  ...(await (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock()),
-  useWindowDimensions: () => ({
-    width: 1440,
-    height: WINDOW_HEIGHT,
-    scale: 1,
-    fontScale: 1,
-  }),
-}));
+vi.mock('react-native', async () => {
+  const mock = await (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock();
+  const windowSize = () => ({ width: dimensions.width, height: WINDOW_HEIGHT, scale: 1, fontScale: 1 });
+  return { ...mock, useWindowDimensions: windowSize };
+});
 vi.mock(
   '@/components/ui/forms/MultiTextInput',
   async () => await import('@/components/ui/forms/MultiTextInput.web'),
@@ -63,10 +60,10 @@ vi.mock('react-native-safe-area-context', async () =>
 );
 vi.mock(
   'expo-router',
-  async () =>
-    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-      pathname: '/',
-    }).module,
+  async () => ({
+    ...(await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/' }).module,
+    usePathname: () => dimensions.pathname,
+  }),
 );
 vi.mock('expo-linear-gradient', () => ({ LinearGradient: 'div' }));
 vi.mock('@react-native-masked-view/masked-view', () => ({ default: 'div' }));
@@ -76,6 +73,11 @@ vi.mock('@expo/vector-icons', async () =>
   (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock(),
 );
 
+vi.mock('@/utils/web/radixCjs', async () => {
+  const { createRadixCjsRealModule } = await import('@/dev/testkit/mocks/radixCjs');
+  return await createRadixCjsRealModule();
+});
+
 const account = createProviderSettingsAccountHarness();
 await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: true });
 const { NewSessionDockedHost } = await import('./NewSessionDockedHost');
@@ -83,10 +85,11 @@ const {
   NewSessionShellHostProvider,
   useNewSessionShellHost,
   useOpenNewSession,
+  interceptNewSessionEntry,
 } = await import('../navigation/newSessionEntry');
 const { NavigationContext } = await import('@react-navigation/native');
 const { HeaderHeightContext } = await import('@react-navigation/elements');
-const { Text } = await import('react-native');
+const { Dimensions, Text } = await import('react-native');
 const { SessionCockpitChromeRegistryProvider } =
   await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
 const { KeyboardShortcutProvider } =
@@ -126,6 +129,150 @@ function bottomPadding(host: HTMLElement): number {
   const content = scroller.firstElementChild as HTMLElement;
   return Number.parseFloat(content.style.paddingBottom || '0');
 }
+
+it('opens and closes Save as default from the page-owned + menu and persists the current instructions', async () => {
+  const { t } = await import('@/text');
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+  const { answerSourceDeclaredAccountPluginForHome, prepareSourceDeclaredAccountPluginsForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+  const {
+    PluginAccountStorageMutationRequestV1Schema, PluginAccountStorageMutationResponseV1Schema,
+    PluginAccountStorageReadResponseV1Schema, PluginAccountStorageRowV1Schema,
+  } = await import('@happier-dev/protocol/plugins/data/accountKvV1');
+  const { PromptDocBodyV1Schema } = await import('@happier-dev/protocol/prompts/library/promptDocV2');
+  const { PROMPT_LIBRARY_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+  const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+  const {
+    PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1,
+    ProfileRowMutationV1Schema, ProfileRowMutationResponseV1Schema, ProfileRowReadRequestV1Schema,
+  } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+  const { PROFILE_TRANSFER_ROUTE_V1 } = await import('@happier-dev/protocol/profiles/profileTransferV1');
+  const { TRIAGE_PLUGIN } = await import('../../../../../../../packages/plugins/triage/src/definition');
+  const { createTestkitAccountKv } = await import('../../../../../../../packages/plugins/triage/src/settings/testkit/accountKv.test-support');
+  const { administerTriageAction } = await import('../../../../../../../packages/plugins/triage/src/actions/actionsCatalog');
+  const { parseTriageActions, TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } = await import('../../../../../../../packages/plugins/triage/src/settings/actions');
+  const installTriage = await prepareSourceDeclaredAccountPluginsForTest([{
+    manifest: TRIAGE_PLUGIN.manifest,
+    activate: TRIAGE_PLUGIN.activateAccount,
+    packageName: '@happier-dev/plugins-triage',
+  }]);
+  const restoreLayout = mockPageOwnedMenuBrowserLayout();
+  let page: Awaited<ReturnType<typeof renderDockedPage>> | undefined;
+  let installed: Awaited<ReturnType<typeof installTriage>> | undefined;
+  try {
+    const label = 'Investigate from this page';
+    const prompt = 'Keep these instructions for future investigations';
+    const actionId = 'investigate';
+    const testCatalog = createTestkitAccountKv();
+    const seeded = await administerTriageAction({
+      v: 1, kind: 'update', actionId, expectedRevision: 'absent', label, enabled: true, appliesTo: ['other'],
+      profileId: null, workspaceMode: 'reference_only', target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
+    }, { catalog: testCatalog.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1), mintActionId: () => actionId });
+    expect(seeded.status).toBe('applied');
+    const entry = await testCatalog.kv.get(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1);
+    if (!entry) throw new Error('Expected a seeded Triage Action');
+    const serverIdentityId = 'srv_page_owned_save';
+    const httpAnswers: Record<string, import('@/dev/testkit/harness/homeGovernanceHarness').HomeDomainAnswer> = {};
+    answerSourceDeclaredAccountPluginForHome({ answer(_serverId, path, answer) {
+      httpAnswers[path] = answer;
+    } }, serverIdentityId, TRIAGE_PLUGIN.manifest.id);
+    const path = `/v1/account/plugin-storage/${encodeURIComponent(TRIAGE_PLUGIN.manifest.id)}`;
+    let revision = 1;
+    let row = PluginAccountStorageRowV1Schema.parse({ v: 1, values: { [TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1]: entry } });
+    httpAnswers[`GET ${path}`] = { select: () => ({ body: PluginAccountStorageReadResponseV1Schema.parse({
+      status: 'present', revision, content: { t: 'plain', v: row },
+    }) }) };
+    httpAnswers[`POST ${path}`] = { select: body => {
+      const mutation = PluginAccountStorageMutationRequestV1Schema.parse(body);
+      if (mutation.content?.t !== 'plain') throw new Error('Expected a plain catalog mutation');
+      expect(mutation.expectedRevision).toBe(revision);
+      row = mutation.content.v;
+      return { body: PluginAccountStorageMutationResponseV1Schema.parse({ status: 'updated', revision: ++revision }) };
+    } };
+    let profile: ReturnType<typeof ProfileRowMutationV1Schema.parse>['content'] = null;
+    httpAnswers[`GET ${PROFILE_ROWS_ROUTE_V1}`] = { select: () => ({ body: {
+      status: 'listed', rows: profile?.t === 'plain' ? [{ id: profile.v.id, revision: 1, content: profile }] : [],
+      nextCursor: null, complete: true, referenceGuardRevision: profile ? 1 : 'absent',
+      transferControl: { status: 'absent' }, diagnostics: [],
+    } }) };
+    httpAnswers[`GET ${PROFILE_REFERENCE_GUARD_ROUTE_V1}`] = { select: () => ({ body: {
+      status: 'ready', revision: profile ? 1 : 'absent',
+    } }) };
+    const transferControl = { status: 'absent' } as const;
+    httpAnswers[`GET ${PROFILE_TRANSFER_ROUTE_V1}`] = { body: transferControl };
+    httpAnswers[`POST ${PROFILE_RECORD_READ_ROUTE_V1}`] = { select: body => {
+      const { id } = ProfileRowReadRequestV1Schema.parse(body);
+      return { body: { row: profile?.t === 'plain' && profile.v.id === id
+        ? { status: 'present', revision: 1, content: profile } : { status: 'absent' }, transferControl } };
+    } };
+    httpAnswers[`POST ${PROFILE_RECORDS_ROUTE_V1}`] = { select: body => {
+      const mutation = ProfileRowMutationV1Schema.parse(body);
+      if (profile || mutation.content?.t !== 'plain') throw new Error('Expected to create a plain Profile');
+      profile = mutation.content;
+      return { body: ProfileRowMutationResponseV1Schema.parse({ status: 'updated', revision: 1, cursor: 1, referenceGuardRevision: 1 }) };
+    } };
+    const shortcuts = createPromptLibraryCatalogBoundary();
+    const shortcutRowPath = `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/invocations`;
+    for (const [method, path] of [['GET', PROMPT_LIBRARY_ROWS_ROUTE_V1], ['GET', shortcutRowPath], ['POST', shortcutRowPath]] as const) {
+      httpAnswers[`${method} ${path}`] = { select: async input => {
+        const response = await shortcuts.handle(path, { method, ...(method === 'POST' ? { body: JSON.stringify(input) } : {}) });
+        if (!response) throw new Error(`Unanswered prompt catalog request ${method} ${path}`);
+        return { status: response.status, body: await response.json() };
+      } };
+    }
+    page = await renderDockedPage(null, {
+      accountId: 'page-owned-defaults',
+      currentAccount: true,
+      serverIdentityId,
+      machines: [],
+      features: createRootLayoutFeaturesResponse({
+        features: { plugins: { enabled: true, ui: { enabled: true, reactNativeBundles: { enabled: true } } } },
+        capabilities: { serverIdentity: { serverIdentityId } },
+      }),
+      httpAnswers,
+    });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the mounted Account');
+    const { serverId } = lifetime.scope;
+    installed = await installTriage({ accountLifetime: lifetime, publishProjection: true });
+    const readDraft = await openPageOwnedMenuTestDraft({
+      prompt,
+      actionDefault: { pluginId: TRIAGE_PLUGIN.manifest.id, configuredActionId: actionId, label, launchMode: 'review' },
+    });
+    expect(findPageOwnedMenuTestElement('new-session-action-default-open')).toBeNull();
+    await pressPageOwnedMenuTestElement('agent-input-action-menu-button');
+    await pressPageOwnedMenuTestElement('new-session-action-default-menu');
+    await pressPageOwnedMenuTestElement('new-session-action-default-open');
+    expect(findPageOwnedMenuTestElement('new-session-action-default-save')).toBeNull();
+    expect(revision).toBe(1);
+
+    await pressPageOwnedMenuTestElement('agent-input-action-menu-button');
+    await pressPageOwnedMenuTestElement('new-session-action-default-menu');
+    await pressPageOwnedMenuTestElement('new-session-action-default-save');
+    await vi.waitFor(() => {
+      expect(findPageOwnedMenuTestElement('new-session-action-default-feedback')?.textContent).toBe(t('newSession.actionDefault.saved'));
+      const entry = row.values[TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1];
+      if (!entry || !('value' in entry)) throw new Error('Expected the saved Triage catalog');
+      const action = parseTriageActions(entry.value).value.actions.find(action => action.actionId === actionId);
+      expect(action?.label).toBe(label);
+      if (!action?.savedDefaults) throw new Error('Expected the saved default references');
+      expect(profile?.t === 'plain' ? profile.v.id : null).toBe(action.savedDefaults.profileId);
+      const invocations = shortcuts.read('invocations');
+      if (invocations.key !== 'invocations') throw new Error('Expected the saved shortcut catalog');
+      expect(invocations.value.entries.find(entry => entry.id === action.savedDefaults?.promptInvocationId)?.target)
+        .toEqual({ kind: 'doc', artifactId: action.savedDefaults.promptDocumentId });
+      const body = account.home.artifacts(serverId).readPlainBody(action.savedDefaults.promptDocumentId);
+      if (!body) throw new Error('Expected the saved instructions');
+      expect(PromptDocBodyV1Schema.parse(JSON.parse(body)).markdown).toBe(prompt);
+    });
+    expect(findPageOwnedMenuTestElement('new-session-action-default-save')).toBeNull();
+    expect(readDraft()?.input).toBe(prompt);
+  } finally {
+    await page?.close();
+    await installed?.dispose();
+    restoreLayout();
+  }
+});
 
 it('lets a scrolling page under the open dock scroll its last row clear of the docked stack, and gives it back on fold and on close', async () => {
   await account.restore({
@@ -195,9 +342,10 @@ it('lets a scrolling page under the open dock scroll its last row clear of the d
   }
 });
 
-async function renderDockedPage(page: React.ReactNode) {
-  await account.restore({
-    settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' },
+async function renderDockedPage(page: React.ReactNode, options?: Parameters<typeof account.restore>[0]) {
+  const scope = await account.restore({
+    ...options,
+    settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid', ...options?.settings },
   });
   const host = document.createElement('div');
   document.body.appendChild(host);
@@ -216,7 +364,7 @@ async function renderDockedPage(page: React.ReactNode) {
     </NavigationContext.Provider>,
   ));
   await render(page);
-  return { host, render, close: async () => {
+  return { host, render, scope, close: async () => {
     await React.act(async () => root.unmount());
     host.remove();
     shell = null;
@@ -340,5 +488,242 @@ it('keeps the dock clearance and scroll room in the column that opened it', asyn
     await page.close();
     rect.mockRestore();
     offsetHeight.mockRestore();
+  }
+});
+
+it.each([390, 1440])('gives the page-owned composer the bottom only at %ipx and restores the same footer on close', async (width) => {
+  dimensions.width = width;
+  dimensions.pathname = '/first-task';
+  const footer = <PagePinnedBar testID="page-owned-bar"><button type="button">Continue</button></PagePinnedBar>;
+  const viewport = vi.spyOn(Dimensions, 'get').mockImplementation(() => ({
+    width, height: WINDOW_HEIGHT, scale: 1, fontScale: 1,
+  }));
+  let page: Awaited<ReturnType<typeof renderDockedPage>> | undefined;
+  try {
+    page = await renderDockedPage(footer);
+    const dock = page;
+    const bar = dock.host.querySelector<HTMLElement>('[data-testid="page-owned-bar"]')!;
+    await React.act(async () => { expect(interceptNewSessionEntry('/new?draftId=page-owned-test', null, true)).toBe(true); });
+    await vi.waitFor(() => expect(dock.host.querySelector('[data-testid="new-session-docked-host"]')).not.toBeNull());
+    expect(dock.host.querySelector('[data-testid="page-owned-bar"]')).toBe(bar);
+    expect(getComputedStyle(bar).display === 'none').toBe(width === 390);
+    expect(bar.getAttribute('aria-hidden') === 'true').toBe(width === 390);
+    if (width === 390) {
+      dimensions.pathname = '/other';
+      await page.render(<PagePinnedBar testID="another-page-bar"><button type="button">Other</button></PagePinnedBar>);
+      expect(getComputedStyle(dock.host.querySelector('[data-testid="another-page-bar"]')!).display).not.toBe('none');
+      dimensions.pathname = '/first-task';
+      await page.render(footer);
+      expect(getComputedStyle(bar).display).toBe('none');
+    }
+    const dismiss = dock.host.querySelector<HTMLElement>('[data-testid="new-session-composer-close"]');
+    const send = dock.host.querySelector('[data-testid="new-session-composer-send"]');
+    expect(dismiss?.closest('[data-testid="agent-input-composer"]')).not.toBeNull();
+    expect(dismiss!.compareDocumentPosition(send!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await React.act(async () => dismiss!.click());
+    await vi.waitFor(() => expect(getComputedStyle(bar).display).not.toBe('none'));
+    expect(bar.getAttribute('aria-hidden')).not.toBe('true');
+    if (width === 390) {
+      await React.act(async () => { expect(interceptNewSessionEntry('/new?draftId=page-owned-test', null, true)).toBe(true); });
+      expect(getComputedStyle(bar).display).toBe('none');
+      await React.act(async () => shell!.beginLeaving());
+      await React.act(async () => shell!.collapse());
+      expect(getComputedStyle(bar).display).not.toBe('none');
+    }
+  } finally {
+    await page?.close();
+    viewport.mockRestore();
+    dimensions.width = 1440;
+    dimensions.pathname = '/';
+  }
+});
+
+
+it.each([false, true])('restores the originating phone footer only when Send hands off the draft (accepted=%s)', async (accepted) => {
+  const [{ createProviderSettingsHarness, installProviderSettingsRpcBoundary, installBundledProviderDeclarationsRpcBoundary },
+    { createExistingSessionDirectoryPreflightResult, createPlainSessionByIdResponseFixture, createSessionFixture },
+    { RPC_METHODS }, { socketRpcCodec },
+    { SessionSpawnNewResultV1Schema }, { openOrdinaryNewSessionSeed },
+    { SESSION_SPAWN_NEW_ACTION_ID_V1 }] = await Promise.all([
+    import('@/dev/testkit/harness/providerSettingsHarness'),
+    import('@/dev/testkit/fixtures/sessionFixtures'),
+    import('@happier-dev/protocol/rpc'),
+    import('@happier-dev/sync-client/rpc/socketRpcCodec'),
+    import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1'),
+    import('../newSessionSeedNavigation'),
+    import('@happier-dev/protocol/actions'),
+  ]);
+  const rpc = createProviderSettingsHarness();
+  installProviderSettingsRpcBoundary(rpc);
+  installBundledProviderDeclarationsRpcBoundary(rpc);
+  const machine = rpc.state.machines[0]!;
+  const sessionId = 'page-owned-created-session';
+  const prompt = 'Keep this Task draft when the start is refused';
+  const spawn = vi.fn<(input: unknown) => void>();
+  const onPhone = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: WINDOW_HEIGHT, scale: 1, fontScale: 1 });
+  dimensions.width = 390;
+  dimensions.pathname = '/first-task';
+  const footer = <PagePinnedBar testID="page-owned-bar"><button type="button">Continue</button></PagePinnedBar>;
+  let page: Awaited<ReturnType<typeof renderDockedPage>> | undefined;
+  try {
+    page = await renderDockedPage(footer, {
+      machines: [machine],
+      waivedActions: [SESSION_SPAWN_NEW_ACTION_ID_V1],
+      httpAnswers: {
+        [`/v2/sessions/${sessionId}`]: { body: createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId })) },
+      },
+      captureSocket(socket) {
+        const ordinaryReply = socket.emitWithAck;
+        socket.emitWithAck = async (event: string, payload: unknown) => {
+          if (event !== 'rpc-call' || !payload || typeof payload !== 'object'
+            || !('method' in payload) || typeof payload.method !== 'string' || !('params' in payload)) {
+            return ordinaryReply.call(socket, event, payload);
+          }
+          const method = payload.method.slice(payload.method.indexOf(':') + 1);
+          if (method !== RPC_METHODS.SESSION_SPAWN_NEW && method !== RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
+            return ordinaryReply.call(socket, event, payload);
+          }
+          const content = { mode: 'plain' as const };
+          const request = await socketRpcCodec.decodeRequestParams(content, payload.params, payload.method);
+          if (method === RPC_METHODS.SESSION_SPAWN_NEW) spawn(request.params);
+          const result = method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT
+            ? createExistingSessionDirectoryPreflightResult(request.params)
+            : SessionSpawnNewResultV1Schema.parse(accepted ? {
+              type: 'success', disposition: 'created', sessionId,
+              executionTarget: { serverId: account.serverId, machineId: machine.id },
+              organizationPlacement: { folderId: null, tagIds: [] },
+              initialInput: { status: 'accepted', localId: 'page-owned-input' },
+            } : { type: 'error', code: 'permission_denied', retryable: false });
+          return { ok: true, result: await socketRpcCodec.encodeResponse(content, result, request.callId) };
+        };
+      },
+    });
+    const dock = page;
+    const find = (id: string) => dock.host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+    await React.act(async () => {
+      const result = await openOrdinaryNewSessionSeed({
+        seed: { prompt, placement: { kind: 'exactTarget', serverId: dock.scope.serverId, machineId: machine.id, directory: '/Users/tester' } },
+        scope: dock.scope, isCurrent: () => true, pageOwned: true,
+      });
+      expect(result.kind).toBe('opened');
+    });
+    const bar = find('page-owned-bar');
+    const send = () => find('new-session-composer-send');
+    const composer = () => find('new-session-composer-input');
+    await vi.waitFor(() => {
+      expect(composer()?.textContent).toBe(prompt);
+      expect(getComputedStyle(bar).display).toBe('none');
+      expect(send()?.getAttribute('aria-disabled')).not.toBe('true');
+    });
+    await React.act(async () => send().click());
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledWith(expect.objectContaining({
+      initialInput: expect.objectContaining({ text: prompt }),
+    })));
+    if (accepted) {
+      await vi.waitFor(() => expect(getComputedStyle(bar).display).not.toBe('none'));
+      expect(bar.getAttribute('aria-hidden')).not.toBe('true');
+    } else {
+      await vi.waitFor(() => {
+        expect(find('new-session-start-failure-details')).toBeTruthy();
+        expect(send()?.getAttribute('aria-disabled')).not.toBe('true');
+      });
+      expect(composer().textContent).toBe(prompt);
+      expect(getComputedStyle(bar).display).toBe('none');
+      expect(bar.getAttribute('aria-hidden')).toBe('true');
+    }
+  } finally {
+    await page?.close();
+    dimensions.width = 1440;
+    dimensions.pathname = '/';
+    onPhone.mockRestore();
+  }
+});
+
+const pageOwnedMenuTestLayout = {
+  width: 1440,
+  height: WINDOW_HEIGHT,
+  scale: 1,
+  fontScale: 1,
+};
+
+function mockPageOwnedMenuBrowserLayout() {
+  const size = vi.spyOn(Dimensions, 'get').mockReturnValue(pageOwnedMenuTestLayout);
+  const originalMeasure = HTMLElement.prototype.getBoundingClientRect;
+  const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.dataset.testid === 'agent-input-action-menu-button') return new DOMRect(800, 700, 40, 40);
+    return originalMeasure.call(this);
+  });
+  return () => {
+    measure.mockRestore();
+    size.mockRestore();
+  };
+}
+
+function findPageOwnedMenuTestElement(testId: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+}
+
+async function pressPageOwnedMenuTestElement(testId: string) {
+  const element = await vi.waitFor(() => {
+    const matched = findPageOwnedMenuTestElement(testId);
+    if (!matched) throw new Error(`Expected rendered control ${testId}`);
+    return matched;
+  });
+  await React.act(async () => element.click());
+}
+
+async function openPageOwnedMenuTestDraft(payload: { prompt: string; actionDefault?: {
+  pluginId: string; configuredActionId: string; label: string; launchMode: 'review' | 'start';
+} }) {
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  const { createPluginOpenNewSessionHandler } = await import('@/components/plugins/surfaces/pluginOpenNewSessionHostApi');
+  const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+  const lifetime = captureActiveServerAccountScopeLifetime();
+  if (!lifetime) throw new Error('Expected the mounted Account');
+  const openNewSession = createPluginOpenNewSessionHandler({
+    pluginId: payload.actionDefault?.pluginId ?? 'happier.triage',
+    contributionLocalId: 'page-owned-composer-test',
+    accountLifetime: lifetime,
+    isCurrent: lifetime.isCurrent,
+    executeSelectedOperation: async () => { throw new Error('No workspace preparation is requested'); },
+  });
+  await React.act(async () => {
+    expect(await openNewSession({ ...payload, pageOwned: true })).toBeNull();
+  });
+  const draftId = shell?.host.params.draftId;
+  if (typeof draftId !== 'string') throw new Error('Expected the dock to own the seeded draft');
+  return () => readNewSessionDraftFromRepository({ scope: lifetime.scope, draftId });
+}
+
+it('cancels and then confirms deleting a page-owned draft from the + menu', async () => {
+  const { ModalProvider } = await import('@/modal/ModalProvider');
+  const restoreLayout = mockPageOwnedMenuBrowserLayout();
+  let page: Awaited<ReturnType<typeof renderDockedPage>> | undefined;
+  try {
+    page = await renderDockedPage(<ModalProvider>{null}</ModalProvider>);
+    const prompt = 'The draft that can be deleted from this page';
+    const readDraft = await openPageOwnedMenuTestDraft({ prompt });
+    const openConfirmation = async () => {
+      await pressPageOwnedMenuTestElement('agent-input-action-menu-button');
+      await pressPageOwnedMenuTestElement('new-session-draft-delete-menu');
+      await vi.waitFor(() => expect(findPageOwnedMenuTestElement('actions.confirmation-review.decision-approve')).toBeTruthy());
+    };
+
+    await openConfirmation();
+    expect(readDraft()?.input).toBe(prompt);
+    await pressPageOwnedMenuTestElement('actions.confirmation-review.decision-reject');
+    await vi.waitFor(() => expect(findPageOwnedMenuTestElement('actions.confirmation-review.decision-approve')).toBeNull());
+    expect(readDraft()?.input).toBe(prompt);
+    expect(shell?.visible).toBe(true);
+
+    await openConfirmation();
+    await pressPageOwnedMenuTestElement('actions.confirmation-review.decision-approve');
+    await vi.waitFor(() => {
+      expect(readDraft()).toBeNull();
+      expect(shell?.visible).toBe(false);
+    });
+  } finally {
+    await page?.close();
+    restoreLayout();
   }
 });

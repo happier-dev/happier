@@ -634,6 +634,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     const taskVersion = createdStart === undefined ? props.snapshot?.version : createdStart.expectedVersion;
     const startRequest = {
       ...(createdStart === undefined ? {} : { finalOpen: 'suppressed' as const }),
+      ...(isInternalTaskReferenceV1(request.entryRef) ? { pageOwned: true as const } : {}),
       ...(taskVersion === undefined ? {} : { taskVersion }),
       ...(request.fixButton === undefined ? {} : { fixButton: true as const }),
       ...(namedAgent === undefined ? {} : { resolvedAgentTarget: namedAgent }),

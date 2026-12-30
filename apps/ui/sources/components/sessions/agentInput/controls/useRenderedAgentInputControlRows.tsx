@@ -24,6 +24,8 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
     onToggleExtraChipCollapsedPopover: (chipKey: string) => void;
     themeTint: string;
     showChipLabels: boolean;
+    permissionIconOnly?: boolean;
+    machineIconOnly?: boolean;
     showAutoHideChipLabels: boolean;
     chipStyle: ChipStyle;
     chipStyleAutoHide: ChipStyle;
@@ -180,6 +182,8 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
             sourceControlWrapperStyle: params.sourceControlWrapperStyle,
             tint: params.themeTint,
             showChipLabels: params.showChipLabels,
+            permissionIconOnly: params.permissionIconOnly,
+            machineIconOnly: params.machineIconOnly,
             chipStyle: params.chipStyle,
             textStyle: params.textStyle,
             countTextStyle: params.countTextStyle,
@@ -264,6 +268,8 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
         params.showAbortButton,
         params.showAutoHideChipLabels,
         params.showChipLabels,
+        params.permissionIconOnly,
+        params.machineIconOnly,
         params.showPermissionChip,
         params.sourceControlCompact,
         params.sourceControlWrapperStyle,

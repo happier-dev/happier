@@ -72,6 +72,7 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
     isCurrent: () => boolean;
     /** The control that asked; a docked New Session seats in the pane that holds it. */
     origin?: unknown;
+    pageOwned?: true;
 }>): Promise<OrdinaryNewSessionSeedOutcome> {
     try {
         const [{ seedAndOpenNewSession }, { router }, { interceptNewSessionEntry }] = await Promise.all([
@@ -99,7 +100,7 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
                     return;
                 }
                 const href = buildNewSessionSeedRoute({ dataId, draftId, worktree, spawnServerId, machineId, directory }, params.scope, params.afterSend);
-                if (!interceptNewSessionEntry(href, params.origin)) router.push(href);
+                if (!interceptNewSessionEntry(href, params.origin, params.pageOwned)) router.push(href);
             },
         });
         if (outcome.kind === 'opened' && params.media) {
