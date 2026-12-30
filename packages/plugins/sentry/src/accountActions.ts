@@ -105,9 +105,11 @@ export const SENTRY_ACCOUNT_ACTIONS = {
     },
     [SENTRY_ACTION_IDS.scan]: {
         execution: ACCOUNT_EXECUTION,
+        readOnly: true,
         title: 'Scan Sentry issues',
         description: 'Reads one page of the configured Sentry organization issue walk.',
-        surfaces: sources.operations.scan.declaration.surfaces,
+        surfaces: [...sources.operations.scan.declaration.surfaces, 'agent'],
+        placementBindings: [],
         dangerLevel: sources.operations.scan.declaration.dangerLevel,
         inputSchema: TriageSourceConnectedAccountInputsV1.scan.jsonSchema,
         resultSchema: sources.operations.scan.declaration.resultSchema.jsonSchema,
@@ -170,6 +172,7 @@ export const SENTRY_ACCOUNT_ACTIONS = {
     },
     [SENTRY_ACTION_IDS.get]: {
         execution: ACCOUNT_EXECUTION,
+        readOnly: true,
         title: { key: 'plugins.sentry.text.readASentryIssue', fallback: 'Read a Sentry issue' },
         description: 'Reads one Sentry issue authoritatively through its configured organization.',
         surfaces: sources.operations.get.declaration.surfaces,
