@@ -71,6 +71,9 @@ function mergeGoalItem(
   standing?: GoalStandingWrite,
 ): SessionWorkStateItemV1 {
   const { revision: _incoming, conditions, conditionAnswers, conditionHistory: _history, ...fields } = item;
+  // An Agent that reads its own history again reports each earlier Goal on the way. The later one is current.
+  if (standing?.source === 'provider' && conditions === undefined && previous?.createdAt !== undefined
+    && previous.title !== item.title && item.createdAt !== undefined && item.createdAt < previous.createdAt) return previous;
   const previousConditions = previous?.conditions ?? [];
   const nextConditions = conditions ?? previous?.conditions;
   const proposed = conditions && new Map(conditions.map(condition => [condition.id, condition]));

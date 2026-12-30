@@ -759,6 +759,25 @@ describe('Happier Goal conditions on native Goals', () => {
     expect(renamed.sessionWorkStateV1.items[0]?.conditionAnswers).toBeUndefined();
   });
 
+  it('keeps the answers of the current Goal while an Agent reads its earlier Goals again', () => {
+    const looked = { ...condition, proof: 'person' } as const;
+    const other = { ...looked, id: 'other' };
+    const initial = mergeSessionWorkStateMetadataV1({ metadata: {},
+      nextOwned: { ...snapshot, items: [{ ...goal, createdAt: 20, updatedAt: 20, conditions: [looked, other] }] } });
+    const answered = writeSessionGoalConditionFieldsV1(initial, { conditionAnswer: { conditionId: looked.id,
+      revision: initial.sessionWorkStateV1.items[0]!.revision!, accountId: 'person', answeredAt: 25, answer: 'yes' } }, 25);
+    if (!answered.ok) throw new Error(answered.errorCode);
+    const before = readSessionWorkStatePrimaryGoalV1(readSessionWorkStateV1FromMetadata(answered.metadata));
+    const report = (metadata: Record<string, unknown>, item: object) => mergeSessionWorkStateMetadataV1({ metadata,
+      nextOwned: { ...snapshot, updatedAt: 30, items: [{ ...goal, updatedAt: 30, ...item }] } });
+
+    const earlier = report(answered.metadata, { title: 'Clean up first', createdAt: 10, status: 'complete', completedAt: 15 });
+    expect(earlier.sessionWorkStateV1.items[0]).toEqual(before);
+    expect(report(earlier, { createdAt: 20 }).sessionWorkStateV1.items[0]).toEqual({ ...before, updatedAt: 30 });
+    expect(report(earlier, { title: 'Another Goal', createdAt: 29 }).sessionWorkStateV1.items[0])
+      .toMatchObject({ title: 'Another Goal', conditionHistory: [{ answer: { conditionId: looked.id } }] });
+  });
+
   it('ends the conditions of a native Goal no later than the next sentence begins, when the Agent dates it', () => {
     const removedAt = (createdAt: number | undefined, title: string) => {
       const existing = mergeSessionWorkStateV1({ existing: undefined,
