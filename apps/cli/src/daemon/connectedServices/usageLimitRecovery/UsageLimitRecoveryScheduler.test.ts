@@ -586,12 +586,13 @@ describe('UsageLimitRecoveryScheduler', () => {
     });
   });
 
-  it('preserves a newer usage-limit intent when quota proof predates its recovery boundary', async () => {
+  it.each(['standard', 'off'] as const)('settles a fresh quota-only observation only with continuation off (%s)', async (resumePromptMode) => {
     const scheduler = new UsageLimitRecoveryScheduler({ nowMs: () => 2_000 });
     await scheduler.enable({
       sessionId: 'session-post-boundary',
       issueFingerprint: 'limit-current',
       resetAtMs: 3_000,
+      resumePromptMode,
       selectedAuth: {
         kind: 'group',
         serviceId: 'openai-codex',
@@ -611,10 +612,19 @@ describe('UsageLimitRecoveryScheduler', () => {
       status: 'waiting',
       issueFingerprint: 'limit-current',
     });
+    await scheduler.markProviderOutcomeProofForSession({
+      sessionId: 'session-post-boundary',
+      proofKind: 'quota_probe_fresh',
+      serviceId: 'openai-codex',
+      groupId: 'main',
+      profileId: 'fresh-member',
+      observedAtMs: 2_001,
+    });
     expect(scheduler.read('session-post-boundary')).toMatchObject({
-      status: 'waiting',
+      status: resumePromptMode === 'off' ? 'cancelled' : 'waiting',
       issueFingerprint: 'limit-current',
     });
+    scheduler.dispose();
   });
 
   it('re-runs group recovery on wake instead of retrying the old profile directly', async () => {
