@@ -6811,6 +6811,24 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `serverId` (text, required): Server id
 - `projectSourceId` (text, required): Project source id
 
+## `deployment.version.pause`
+
+**Pause a test with visitors** — Stop letting new visitors into a running test, or let them in again
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `serverId` (text, required): Server id
+- `environmentId` (text, required): Environment id
+- `key` (text, required): Key
+- `expectedRevision` (integer, required): Expected revision
+- `enrollmentPaused` (boolean, required): Enrollment paused
+
 ## `deployment.version.save`
 
 **Save deployment version** — Save deployment version
@@ -24837,6 +24855,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `tokenBudget` (text): Token budget
 - `resumeInactiveWithInitialGoal` (boolean): Resume inactive session with goal
 - `expectedRevision` (json): Expected revision
+- `conditions` (json): Conditions
+- `conditionChangeReason` (text): Condition change reason
 - `expectedContinuation` (json): Expected continuation
 
 ## `session.handoff`
@@ -32791,7 +32811,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `workflow.definition.capture`
 
-**Prepare an editable pattern** — Prepare an editable draft from selected authorized Discussion messages, or set kind to review and select a Review, round, reviewer, and exact scenario attempts. Check unresolved steps before previewing a test. Discussion capture uses choices to resolve unlinked messages, and Workflow-backed exchanges reuse their authored definition and source provenance. Capture returns unsaved drafts for the ordinary editor.
+**Prepare an editable pattern** — Set kind to session with an exact Session address to list recorded work. Send itemIds, name, and any choices with the same address for an unsaved draft and its open inputs. For a Discussion, select authorized message ids and use choices for unlinked messages. Workflow-backed exchanges reuse their authored definition and provenance. For Review evidence, set kind to review and select the Review, round, reviewer, and exact scenario attempts. Capture returns unsaved drafts for the ordinary editor.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -32803,13 +32823,15 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `discussion` (json): Source Discussion address — For Discussion capture, supply the qualified Home and Discussion containing the selected messages.
 - `messageIds` (json): Selected message ids — For Discussion capture, select exact messages from this Discussion.
-- `choices` (json): Reviewed capture choices — Resolve needs_review using the existing per-message input, step or exclude choices, dependencies, instructions and fixed/per-run participants.
-- `kind` (select): Review source
+- `choices` (json): Reviewed capture choices — Choose input, step, or exclude for an exact message or item. A choice can replace dependencies and the instruction. Discussion choices also support fixed or per-run participants.
+- `kind` (select): Capture source
+- `session` (json): Source Session address — For Session capture, supply the qualified Home and Session.
+- `itemIds` (json): Selected Session work ids — Use the ids returned by the source read. Omit itemIds and name to list the Session work.
+- `name` (text): Draft name — Name the unsaved draft when selecting Session items.
 - `reviewId` (text): Review id — For Review capture, select the authorized Review in this Home.
 - `roundOrdinal` (number): Review round
 - `reviewerId` (text): Reviewer id
 - `scenarios` (json): Selected scenarios — For Review capture, supply scenarioId, targetId, attempt and row when present.
-- `name` (json): Name
 
 ## `workflow.definition.create`
 
