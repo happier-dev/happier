@@ -4,7 +4,7 @@ import { runGitCheckpointCommand } from './gitCheckpointCommands';
 
 export type GitHeadReflogStart = Readonly<{
     cwd: string;
-    newestEntry: string;
+    newestEntry: string | null;
 }>;
 
 type GitHeadReflogEnd = Readonly<{
@@ -39,14 +39,14 @@ async function readGitHeadReflogPage(cwd: string, count: number, skip: number): 
     }
 }
 
-async function readGitHeadReflogBoundary(cwd: string, count: number): Promise<readonly string[] | undefined> {
+async function readGitHeadReflogBoundary(cwd: string, count: number) {
     try {
         // Git's reflog walk falls back to the symbolic branch if the checkout's HEAD log is missing.
-        const [exists, entries] = await Promise.all([
-            runGitCheckpointCommand({ cwd, args: ['reflog', 'exists', 'HEAD'] }),
+        const [reflog, entries] = await Promise.all([
+            runGitCheckpointCommand({ cwd, args: ['reflog', 'exists', 'HEAD'], env: { LC_ALL: 'C' } }),
             readGitHeadReflogPage(cwd, count, 0),
         ]);
-        return exists.success ? entries : undefined;
+        return { reflog, entries };
     } catch {
         return undefined;
     }
@@ -54,14 +54,28 @@ async function readGitHeadReflogBoundary(cwd: string, count: number): Promise<re
 
 export async function snapshotGitHeadReflog(cwd: string | undefined): Promise<GitHeadReflogStart | undefined> {
     if (!cwd) return undefined;
-    const newestEntry = (await readGitHeadReflogBoundary(cwd, 1))?.[0];
-    return newestEntry ? { cwd, newestEntry } : undefined;
+    const boundary = await readGitHeadReflogBoundary(cwd, 1);
+    if (!boundary) return undefined;
+    const { reflog, entries } = boundary;
+    if (reflog.success) return entries?.[0] ? { cwd, newestEntry: entries[0] } : undefined;
+    // Git positively identified a directory outside a repository.
+    if (reflog.exitCode === 128 && reflog.stderr.startsWith('fatal: not a git repository (or any of the parent directories):')) {
+        return { cwd, newestEntry: null };
+    }
+    // A missing log in an existing checkout is an empty boundary only when HEAD is also unborn.
+    if (reflog.exitCode !== 1 || entries?.length !== 0) return undefined;
+    try {
+        const head = await runGitCheckpointCommand({ cwd, args: ['rev-parse', '--verify', '--quiet', 'HEAD'] });
+        return head.exitCode === 1 && !head.stderr ? { cwd, newestEntry: null } : undefined;
+    } catch {
+        return undefined;
+    }
 }
 
 export async function snapshotGitHeadReflogEnd(start: GitHeadReflogStart | undefined): Promise<GitHeadReflogEnd | undefined> {
     if (!start) return undefined;
-    const entries = await readGitHeadReflogBoundary(start.cwd, REFLOG_PAGE_SIZE);
-    return entries && { start, entries };
+    const boundary = await readGitHeadReflogBoundary(start.cwd, REFLOG_PAGE_SIZE);
+    return boundary?.reflog.success && boundary.entries ? { start, entries: boundary.entries } : undefined;
 }
 
 function commitFromEntry(entry: string): string | undefined {
@@ -73,7 +87,7 @@ function commitFromEntry(entry: string): string | undefined {
     return parsed.success ? parsed.data : undefined;
 }
 
-/** Select the last commit/amend/merge entry before turn end and after the opening record. */
+/** Select the last commit/amend/merge entry before turn end and after the opening boundary. */
 export async function readGitTurnCommit(end: GitHeadReflogEnd | undefined): Promise<string | undefined> {
     if (!end) return undefined;
     const { cwd, newestEntry } = end.start;
@@ -81,7 +95,7 @@ export async function readGitTurnCommit(end: GitHeadReflogEnd | undefined): Prom
     let offset = 0;
     let latestCommit: string | undefined;
     while (true) {
-        const boundary = entries.indexOf(newestEntry);
+        const boundary = newestEntry === null ? -1 : entries.indexOf(newestEntry);
         for (const entry of (boundary === -1 ? entries : entries.slice(0, boundary))) {
             latestCommit ??= commitFromEntry(entry);
         }
@@ -94,6 +108,7 @@ export async function readGitTurnCommit(end: GitHeadReflogEnd | undefined): Prom
             }
             return latestCommit;
         }
+        if (newestEntry === null && latestCommit) return latestCommit;
         if (entries.length < REFLOG_PAGE_SIZE) return undefined;
         const last = entries.at(-1);
         offset += entries.length - 1;

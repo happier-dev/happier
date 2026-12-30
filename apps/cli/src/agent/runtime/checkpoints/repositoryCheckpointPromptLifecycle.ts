@@ -35,6 +35,7 @@ import type { WorktreeAttributionInterval, WorktreeAttributionRegistry } from '.
 type ActiveCheckpointBinding = Readonly<{
     scopeId: string;
     context?: GitCheckpointBackendContext;
+    directory: string;
     repoRoot?: string;
     /** The message-start commit this lifecycle captured; the turn-start alias and the diff base reuse it. */
     messageStartCommitSha?: string;
@@ -85,6 +86,7 @@ async function resolveGitCheckpointContext(input: Readonly<{
             }),
         }),
         receipts: [],
+        directory,
         unavailableReason: reason,
         unavailableError: message,
     });
@@ -112,6 +114,7 @@ async function resolveGitCheckpointContext(input: Readonly<{
     return {
         scopeId,
         context,
+        directory,
         repoRoot: context.detection.rootPath,
         refs: buildRepositoryCheckpointRefs({
             scopeId,
@@ -279,7 +282,7 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
             startRef: input.startRef,
             finalRef: input.finalRef,
         });
-        const repoRoot = input.binding.repoRoot;
+        const repoRoot = input.binding.repoRoot ?? (input.binding.turnCommitSha ? input.binding.directory : undefined);
         if (repoRoot) {
             try {
                 await runWithScmCommandRunner(params.scmCommandRunner, () => retainRepositoryCheckpointTurnEvidence({
@@ -352,10 +355,11 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
                     scopeId: context.scopeId,
                     messageId,
                 });
+                const reflogDirectory = context.repoRoot ?? (context.unavailableReason === 'not_repo' ? context.directory : undefined);
                 let binding: ActiveCheckpointBinding = {
                     ...context,
                     refs,
-                    headReflogStart: runWithScmCommandRunner(params.scmCommandRunner, () => snapshotGitHeadReflog(context.repoRoot)),
+                    headReflogStart: runWithScmCommandRunner(params.scmCommandRunner, () => snapshotGitHeadReflog(reflogDirectory)),
                 };
                 if (context.repoRoot) {
                     binding = {
@@ -368,7 +372,10 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
                 }
                 bindingsByMessageId.set(messageId, binding);
                 const messageStart = refs.messageStart;
-                if (!messageStart || !binding.context) return;
+                if (!messageStart || !binding.context) {
+                    await binding.headReflogStart;
+                    return;
+                }
                 const { captured } = await runCheckpointPhase(binding.context, { checkpointRef: messageStart });
                 await binding.headReflogStart;
                 binding = { ...binding, ...bindingsByMessageId.get(messageId) };
