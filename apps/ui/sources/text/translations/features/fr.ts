@@ -16728,6 +16728,7 @@ const fr: ReviewWalkthroughTranslations = {
         stopCount: 'Arrêter le comptage',
         countStopped: 'Comptage arrêté',
         countFailed: 'Impossible de compter les fichiers',
+        notStartedTitle: 'Impossible de démarrer la revue',
         countedFiles: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'fichier' : 'fichiers'}`,
         countedSlices: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'segment' : 'segments'}`,
         acceptEstimate: ({ engine, estimate }) => `Accepter l’estimation de ${estimate} de ${engine}`,

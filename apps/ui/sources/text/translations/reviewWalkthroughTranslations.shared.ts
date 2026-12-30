@@ -144,6 +144,7 @@ export type ReviewWalkthroughTranslations = {
         stopCount: string;
         countStopped: string;
         countFailed: string;
+        notStartedTitle: string;
         countedFiles: (params: Count, formatNumber: FormatNumber) => string;
         countedSlices: (params: Count, formatNumber: FormatNumber) => string;
         acceptEstimate: (params: Readonly<{ engine: string; estimate: string }>) => string;
@@ -648,6 +649,7 @@ export const en: ReviewWalkthroughTranslations = {
         stopCount: 'Stop count',
         countStopped: 'Count stopped',
         countFailed: 'Could not count files',
+        notStartedTitle: 'Couldn’t start the Review',
         countedFiles: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'file' : 'files'}`,
         countedSlices: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'slice' : 'slices'}`,
         acceptEstimate: ({ engine, estimate }) => `Accept ${engine}’s ${estimate} estimate`,

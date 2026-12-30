@@ -16585,6 +16585,7 @@ const zhHans: ReviewWalkthroughTranslations = {
         stopCount: '停止统计',
         countStopped: '已停止统计',
         countFailed: '无法统计文件',
+        notStartedTitle: '无法开始审查',
         countedFiles: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} 个文件`,
         countedSlices: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} 个分段`,
         acceptEstimate: ({ engine, estimate }) => `接受 ${engine} 的 ${estimate} 估算`,

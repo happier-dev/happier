@@ -16686,6 +16686,7 @@ const pt: ReviewWalkthroughTranslations = {
         stopCount: 'Parar contagem',
         countStopped: 'Contagem interrompida',
         countFailed: 'Não foi possível contar os arquivos',
+        notStartedTitle: 'Não foi possível iniciar a revisão',
         countedFiles: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'arquivo' : 'arquivos'}`,
         countedSlices: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'segmento' : 'segmentos'}`,
         acceptEstimate: ({ engine, estimate }) => `Aceitar a estimativa de ${estimate} de ${engine}`,

@@ -1815,7 +1815,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         });
     });
 
-    async function openReviewOptionMemoryFixture(options?: Record<string, unknown>, profileId = 'fixture.claude/review') {
+    async function openReviewOptionMemoryFixture(options?: Record<string, unknown>, profileId = 'fixture.claude/review',
+        props: Partial<React.ComponentProps<typeof SessionInteractiveExecutionRunDraftView>> = {}) {
         reviewProfileIds = { claude: profileId };
         executionRunProfiles = [{
             id: profileId, intent: 'review', title: 'Review', compatibleAgents: ['claude'], available: true,
@@ -1831,7 +1832,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             machineId: 'machine_1', rootPath: '/memory-project', createdAtMs: 1 }];
         await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/memory-project' },
             initialActionInput: { scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'claude',
-                ...(options === undefined ? {} : { options }) }] } });
+                ...(options === undefined ? {} : { options }) }] }, ...props });
         await loadProjectRows();
     }
 
@@ -1886,6 +1887,45 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         } finally {
             failingWrite.mockRestore();
         }
+    });
+
+    it.each(['accepted', 'refused', 'cancelled'] as const)('goes on with a Review whose page is left right after Start unless it is cancelled (%s)', async (outcome) => {
+        let footer: React.ReactNode;
+        await openReviewOptionMemoryFixture({ limit: 20 }, undefined, { sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() } });
+        if (outcome === 'refused') answerReviewStart = () => ({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' });
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        const footerScreen = await renderScreen(<>{footer}</>);
+        act(() => footerScreen.pressByTestId('review-start-footer-start'));
+        // The form has taken the press; its checks before the start still run.
+        for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+        if (outcome === 'cancelled') act(() => footerScreen.pressByTestId('review-execution-run-launch-cancel'));
+        // Nothing has reached the Home yet when the page goes.
+        expect(relayedReviewStarts).toEqual([]);
+        await screen.unmount();
+        if (outcome === 'cancelled') {
+            await new Promise(resolve => { setTimeout(resolve, 200); });
+            await settle();
+            expect(relayedReviewStarts).toEqual([]);
+        } else {
+            await waitFor(() => expect(relayedReviewStarts).toHaveLength(1));
+        }
+        await waitFor(() => expect(modal.alert).toHaveBeenCalledTimes(outcome === 'refused' ? 1 : 0));
+        expect(reviewRouterPush).not.toHaveBeenCalled();
+    });
+
+    it('ends a comparison Review with its page and says nothing', async () => {
+        await mount({ intent: 'review', comparisonReview: {
+            cwd: '/repo', comparison: { kind: 'workingTree' }, scopeLabel: 'Pending changes', defaultWalkthrough: false,
+        } });
+        await reviewers(['claude']);
+        await type('Look at the pending changes');
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        act(() => { void Promise.resolve(sendButton().props.onPress()).catch(() => undefined); });
+        await screen.unmount();
+        await new Promise(resolve => { setTimeout(resolve, 200); });
+        await settle();
+        expect(relayedReviewStarts).toEqual([]);
+        expect(modal.alert).not.toHaveBeenCalled();
     });
 
     it('uses defaults again after remembering a choice', async () => {

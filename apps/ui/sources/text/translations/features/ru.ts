@@ -16735,6 +16735,7 @@ const ru: ReviewWalkthroughTranslations = {
         stopCount: 'Остановить подсчёт',
         countStopped: 'Подсчёт остановлен',
         countFailed: 'Не удалось посчитать файлы',
+        notStartedTitle: 'Не удалось начать проверку',
         countedFiles: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count % 10 === 1 && count % 100 !== 11 ? 'файл' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'файла' : 'файлов'}`,
         countedSlices: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count % 10 === 1 && count % 100 !== 11 ? 'фрагмент' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'фрагмента' : 'фрагментов'}`,
         acceptEstimate: ({ engine, estimate }) => `Принять оценку ${engine}: ${estimate}`,

@@ -16645,6 +16645,7 @@ const ja: ReviewWalkthroughTranslations = {
         stopCount: '集計を停止',
         countStopped: '集計を停止しました',
         countFailed: 'ファイル数を数えられませんでした',
+        notStartedTitle: 'レビューを開始できませんでした',
         countedFiles: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ファイル`,
         countedSlices: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} 区分`,
         acceptEstimate: ({ engine, estimate }) => `${engine} の見積もり ${estimate} を承認`,

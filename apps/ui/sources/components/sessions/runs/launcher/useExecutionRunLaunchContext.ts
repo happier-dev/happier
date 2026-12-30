@@ -24,6 +24,8 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { useProfileCatalog } from '@/sync/store/useProfileCatalog';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useDetachedExecutionRunProtocolSupport } from './useDetachedExecutionRunProtocolSupport';
 import { admitExecutionRunLaunchTarget, isExecutionRunSessionProfileReady } from './executionRunLaunchAdmission';
@@ -178,14 +180,14 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
     const admitExactTarget = React.useCallback(async (requires: Readonly<{
         secretReferenceOverlay: boolean; teamCredentialModel: boolean; roleBinding?: boolean;
     }>, readinessOperationId: string, runBackendTargets?: readonly PersistedBackendTargetRefV2[], usesSessionSelection?: boolean,
-        explicitStart?: Readonly<{ actionId: ActionId; input: Record<string, unknown>; signal: AbortSignal }>) => {
+        explicitStart?: Readonly<{ actionId: ActionId; input: Record<string, unknown>; signal: AbortSignal }>, account: ServerAccountScopeLifetime | null = accountLifetime) => {
         const currentSettings = readExactSettings();
         const signal = explicitStart?.signal ?? executor.getSignal();
         const wakeDetachedMachine = explicitStart && startsDetachedMachine && accountLifetime && machineId
             ? () => wakeUiManagedMachineForRunLaunch({ scope: accountLifetime.scope, machineId, ...explicitStart,
                 power: powerInput => executor.execute(MANAGED_POWER_SET_ACTION_ID_V1, powerInput, { confirmed: true, signal }),
             }) : undefined;
-        await admitExecutionRunLaunchTarget({ sessionId, serverId, session, exactSettings: currentSettings, settings: currentSettings ?? settingsDefaults, accountLifetime,
+        await admitExecutionRunLaunchTarget({ sessionId, serverId, session, exactSettings: currentSettings, settings: currentSettings ?? settingsDefaults, accountLifetime: account,
             signal, wakeDetachedMachine,
             ...(workspace ? { cwd: workspace.cwd } : {}),
             machineId, ...(machineTarget ? { machineTarget } : {}), machineReachable, startsAsleepMachine, resumeCapabilityOptions,
@@ -199,8 +201,18 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         ...(sessionId === null && workspace ? { cwd: workspace.cwd } : {}),
     }), [sessionId, workspace?.cwd]);
     const withAdmittedStart = React.useCallback(async <T>(actionId: ActionId, input: Record<string, unknown>, readinessOperationId: string,
-        prepare: (start: (input: Record<string, unknown>, launchOrigin?: ExecutionRunLaunchOrigin) => Promise<ActionExecuteResult>, signal: AbortSignal) => Promise<T>) => {
-        const signal = executor.getSignal();
+        prepare: (start: (input: Record<string, unknown>, launchOrigin?: ExecutionRunLaunchOrigin) => Promise<ActionExecuteResult>, signal: AbortSignal) => Promise<T>,
+        /** A pressed start goes on after its page is left, until this signal or the Account ends it. Waking a sleeping computer before it stays with the page. */
+        continueUntil?: AbortSignal) => {
+        // The page's own binding ends with the page.
+        const account = continueUntil && accountLifetime ? readServerAccountScopeOwnerLifetime(accountLifetime) : null;
+        const retirement = new AbortController();
+        const subscription = account?.onRetire(() => retirement.abort());
+        const continued = account ? mergeAbortSignals([retirement.signal, continueUntil]) : null;
+        const signal = continued && !startsDetachedMachine && !startsAsleepMachine ? continued.signal : executor.getSignal();
+        const execute = account ? (id: ActionId, value: unknown, operation?: Parameters<typeof executor.execute>[2]) =>
+            executor.executeCaptured(account, id, value, { ...operation, signal: continued?.signal, retainEffectResult: true }) : executor.execute;
+        try {
         const rawTargets = actionId === 'execution.run.start' ? [input.backendTarget]
             : actionId === 'review.start' ? readReviewLauncherEngineIds(input) : input.backendTargetKeys;
         const runBackendTargets = Array.isArray(rawTargets) ? rawTargets.flatMap((value) => {
@@ -219,17 +231,21 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         const reviewers = actionId === 'review.start' ? readReviewLauncherReviewers(input) : [];
         await admitExactTarget({ secretReferenceOverlay: input.secretReferenceOverlay !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.secretReferenceOverlay !== undefined),
             teamCredentialModel: input.teamCredentialModel !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.teamCredentialModel !== undefined),
-            roleBinding: input.roleId !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.roleId !== undefined) }, readinessOperationId, runBackendTargets, actionId === 'execution.run.start' && input.intent === 'delegate', { actionId, input, signal });
+            roleBinding: input.roleId !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.roleId !== undefined) }, readinessOperationId, runBackendTargets, actionId === 'execution.run.start' && input.intent === 'delegate', { actionId, input, signal }, account ?? undefined);
         signal.throwIfAborted();
-        return prepare((preparedInput, launchOrigin) => executor.execute(actionId, prepareStartInput(actionId, preparedInput),
+        return await prepare((preparedInput, launchOrigin) => execute(actionId, prepareStartInput(actionId, preparedInput),
             { ...(sessionId ? { defaultSessionId: sessionId } : {}),
                 ...(machineId ? { executionRunTargetMachineId: machineId } : {}),
                 ...(launchOrigin ? { executionRunLaunchOrigin: launchOrigin } : {}),
                 ...(!sessionId && workspace ? { externalActionTarget: { kind: 'machine' as const, machineId: workspace.machineId } } : {}) }), signal);
-    }, [admitExactTarget, executor.execute, executor.getSignal, machineId, prepareStartInput, sessionId, workspace?.machineId]);
+        } finally {
+            subscription?.dispose();
+            continued?.dispose();
+        }
+    }, [accountLifetime, admitExactTarget, executor.execute, executor.executeCaptured, executor.getSignal, startsAsleepMachine, startsDetachedMachine, machineId, prepareStartInput, sessionId, workspace?.machineId]);
     const startAction = React.useCallback((actionId: ActionId, input: Record<string, unknown>, readinessOperationId: string,
-        launchOrigin?: ExecutionRunLaunchOrigin) => withAdmittedStart(actionId, input, readinessOperationId,
-        start => start(input, launchOrigin)), [withAdmittedStart]);
+        launchOrigin?: ExecutionRunLaunchOrigin, continueUntil?: AbortSignal) => withAdmittedStart(actionId, input, readinessOperationId,
+        start => start(input, launchOrigin), continueUntil), [withAdmittedStart]);
     const startSharedSessionDraft = React.useCallback(async (input: SharedSessionRunDraftStart, readinessOperationId: string, onIssued: () => void): Promise<ActionExecuteResult> => {
         if (!sessionId) throw new Error(t('common.unavailable'));
         await admitExactTarget({ secretReferenceOverlay: false, teamCredentialModel: false }, readinessOperationId, undefined, true);

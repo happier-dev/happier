@@ -16725,6 +16725,7 @@ const pl: ReviewWalkthroughTranslations = {
         stopCount: 'Zatrzymaj liczenie',
         countStopped: 'Liczenie zatrzymane',
         countFailed: 'Nie udało się policzyć plików',
+        notStartedTitle: 'Nie udało się rozpocząć przeglądu',
         countedFiles: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'plik' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'pliki' : 'plików'}`,
         countedSlices: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'fragment' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'fragmenty' : 'fragmentów'}`,
         acceptEstimate: ({ engine, estimate }) => `Akceptuję szacunek ${engine}: ${estimate}`,

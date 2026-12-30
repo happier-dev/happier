@@ -16700,6 +16700,7 @@ const it: ReviewWalkthroughTranslations = {
         stopCount: 'Interrompi il conteggio',
         countStopped: 'Conteggio interrotto',
         countFailed: 'Impossibile contare i file',
+        notStartedTitle: 'Impossibile avviare la revisione',
         countedFiles: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} file`,
         countedSlices: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'segmento' : 'segmenti'}`,
         acceptEstimate: ({ engine, estimate }) => `Accetta la stima di ${estimate} di ${engine}`,

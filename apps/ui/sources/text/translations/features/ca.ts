@@ -16692,6 +16692,7 @@ const ca: ReviewWalkthroughTranslations = {
         stopCount: 'Atura el recompte',
         countStopped: 'Recompte aturat',
         countFailed: 'No s’han pogut comptar els fitxers',
+        notStartedTitle: 'No s’ha pogut iniciar la revisió',
         countedFiles: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'fitxer' : 'fitxers'}`,
         countedSlices: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'segment' : 'segments'}`,
         acceptEstimate: ({ engine, estimate }) => `Accepta l’estimació de ${estimate} de ${engine}`,

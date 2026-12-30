@@ -182,6 +182,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { ExecutionRunProfileEstimateSchema } from '@happier-dev/protocol/plugins/contributions/executionRunProfiles';
 import { observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
 import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
 import { requestActionOperationStop } from '@/components/inbox/actionOperations/requestActionOperationStop';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -354,6 +355,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
 }>) => {
     const router = useRouter();
     const mounted = useMountedRef();
+    const reviewCancelRef = React.useRef<AbortController | null>(null);
     const destinationFocus = useDestinationFocusSignal();
     const isDestinationFocused = useDestinationInstance(destination => destination?.isFocused);
     const layoutPresentation = useLayoutPresentationSignal();
@@ -719,6 +721,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         childChoice.begin();
         setError(null);
         setPhase('starting');
+        // A comparison and a selection belong to their page; a plain Review start outlives it, except for Cancel.
+        const reviewCancel = boundedIntent === 'review' && !props.comparisonReview && !props.reviewSelectionProjection ? new AbortController() : null;
+        reviewCancelRef.current = reviewCancel;
+        let someStarted = false;
         const presentation = allSignals(destinationFocus, layoutPresentation);
         let stayedAtLaunch = presentation.get();
         const stopWatchingLaunch = boundedIntent === 'review' ? presentation.subscribe(() => {
@@ -760,7 +766,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 if (failure) throw createActionExecuteFailureError(failure);
                 throw new Error(comparison.ok ? t('common.requestFailed') : comparison.error);
             }
-            const result = comparisonStart?.actionResult ?? await startAction(options.actionId, input, identity.correlationId);
+            const result = comparisonStart?.actionResult ?? await startAction(options.actionId, input, identity.correlationId,
+                undefined, reviewCancel?.signal);
             const reviewStart = boundedIntent === 'review' ? readReviewStartActionResultV1(result, {
                 reviewers: readReviewLauncherReviewers(input), steps: readReviewLauncherSteps(input).filter(isStartedReviewStep),
             }) : null;
@@ -781,6 +788,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             // Each refused target asks its own question, one at a time: a choice is addressed to the one
             // Agent it names, so it resubmits that target alone while the others wait their turn.
             const startedRunId = members.find((member) => member.runId !== null)?.runId ?? retry?.startedRunId ?? null;
+            someStarted = startedRunId !== null;
             const refused = [...members.filter((member) => member.choice !== null), ...(retry?.waiting ?? [])];
             if (refused.length > 0) {
                 const [next, ...waiting] = refused;
@@ -839,6 +847,13 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             });
         } catch (cause) {
             setPhase('idle');
+            if (reviewCancel && !reviewCancel.signal.aborted && !mounted.current && !someStarted && readServerAccountScopeOwnerLifetime(accountLifetime).isCurrent()) {
+                // The page that would show this is gone, so the App says it.
+                const failure = readActionFailureEnvelope(cause);
+                alertActionFailure({ title: t('reviewWalkthrough.start.notStartedTitle'), code: failure?.errorCode ?? null, requestId: failure?.requestId,
+                    reason: failure ? presentActionExecutionFailure(failure).reason : t('common.requestFailed') });
+                throw new ParticipantComposerSubmissionHeld();
+            }
             if (cause instanceof ParticipantComposerSubmissionHeld) throw cause;
             const failureLabelKey = getSessionInputFailureLabelKey(cause);
             setError(readActionFailureEnvelope(cause) ?? (failureLabelKey
@@ -1710,7 +1725,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const reviewNarrator = React.useMemo(() => ({ plan: comparisonReview.fields.plan,
         onSelect: comparisonReview.fields.onSelectNarrator }), [comparisonReview.fields]);
     const sheetFooterChange = props.sheet?.onFooterChange;
-    const sheetCancel = props.sheet?.onCancel;
+    const closeSheet = props.sheet?.onCancel;
+    const sheetCancel = React.useMemo(() => closeSheet && (() => {
+        reviewCancelRef.current?.abort();
+        closeSheet();
+    }), [closeSheet]);
     const sheetHeadChange = props.sheet?.onHeadChange;
     const headMachine = machine.name;
     // A plain review's lead names the folder it reads; with testers it says what the sheet's head says.
