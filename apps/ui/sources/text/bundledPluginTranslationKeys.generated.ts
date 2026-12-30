@@ -11756,7 +11756,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.task'
     | 'plugins.triage.tasks.job.taskName'
     | 'plugins.triage.tasks.job.then'
-    | 'plugins.triage.tasks.job.unsure'
     | 'plugins.triage.tasks.job.view'
     | 'plugins.triage.tasks.job.viewBoard'
     | 'plugins.triage.tasks.job.viewFlow'
@@ -11767,7 +11766,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.waitsForMore.other'
     | 'plugins.triage.tasks.job.waitsUnseen'
     | 'plugins.triage.tasks.job.working'
-    | 'plugins.triage.tasks.job.writeFailed'
     | 'plugins.triage.tasks.labelColour.amber'
     | 'plugins.triage.tasks.labelColour.blue'
     | 'plugins.triage.tasks.labelColour.green'
@@ -23915,7 +23913,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.task",
   "plugins.triage.tasks.job.taskName",
   "plugins.triage.tasks.job.then",
-  "plugins.triage.tasks.job.unsure",
   "plugins.triage.tasks.job.view",
   "plugins.triage.tasks.job.viewBoard",
   "plugins.triage.tasks.job.viewFlow",
@@ -23926,7 +23923,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.waitsForMore.other",
   "plugins.triage.tasks.job.waitsUnseen",
   "plugins.triage.tasks.job.working",
-  "plugins.triage.tasks.job.writeFailed",
   "plugins.triage.tasks.labelColour.amber",
   "plugins.triage.tasks.labelColour.blue",
   "plugins.triage.tasks.labelColour.green",
