@@ -85,6 +85,8 @@ import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority
 import { digestApprovalReceiptValueV1 } from './approvalReceiptFactsV1.js';
 import { isApprovalRequestV2TerminalStatus } from './approvalRequestStatus.js';
 import { OpenProjectInputV1Schema, OpenProjectRefusalV1Schema, projectOpenProjectRefusalV1 } from '../projects/openProjectV1.js';
+import { PROJECT_COMPUTE_EXEC_ACTION_ID_V1, PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
+import { PROJECT_ENVIRONMENT_BINDING_UNAVAILABLE, ProjectEnvironmentBindingFailureDetailsV1Schema } from '../actions/projectSetupConsentFailure.js';
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '../local/services/actionIdsV1.js';
 import {
   DaemonLocalServiceLauncherStartRequestV1Schema,
@@ -529,6 +531,15 @@ function parseStrictApprovalFailure(input: Readonly<{
     return details.success ? { ...input.failure, details: details.data } : null;
   }
   const projectActionId = input.request.actionId;
+  if (input.failure.errorCode === PROJECT_ENVIRONMENT_BINDING_UNAVAILABLE
+    && (projectActionId === PROJECT_PREPARE_ACTION_ID_V1 || projectActionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1
+      || projectActionId === PROJECT_COMPUTE_EXEC_ACTION_ID_V1)) {
+    const schema = PROJECT_ACTION_INPUT_SCHEMAS_V1[projectActionId];
+    const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
+    const details = ProjectEnvironmentBindingFailureDetailsV1Schema.safeParse(input.failure.details);
+    return details.success && (admittedReceipt || args.success && args.data.workspace.serverId === input.request.executionOriginV1.serverId)
+      ? { ...input.failure, details: details.data } : null;
+  }
   if (projectActionId === 'projects.script.run' || projectActionId === 'projects.compute.exec') {
     const inputSchema = PROJECT_ACTION_INPUT_SCHEMAS_V1[projectActionId];
     const args = (storedRead ? createStoredReadSchema(inputSchema) : inputSchema)
@@ -672,10 +683,13 @@ function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 
   if (request.actionId === LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1) {
     const result = createStoredReadSchema(DaemonLocalServiceLauncherStartResponseV1Schema).safeParse(request.execution?.result);
     if (!result.success || result.data.status === 'succeeded' || !result.data.reasonCode) return null;
-    const { reasonCode, establishmentFailure, failureCause } = result.data;
+    const { reasonCode, establishmentFailure, failureCause, requirementNames } = result.data;
     return { ok: false, errorCode: reasonCode, error: reasonCode,
       ...(failureCause === undefined ? {} : { failureCause }),
-      ...(establishmentFailure === undefined ? {} : { details: { establishmentFailure } }) };
+      ...(establishmentFailure !== undefined || requirementNames !== undefined ? { details: {
+        ...(establishmentFailure !== undefined ? { establishmentFailure } : {}),
+        ...(requirementNames !== undefined ? { requirementNames } : {}),
+      } } : {}) };
   }
   if (isFilesystemActionId(request.actionId)) {
     const spec = getActionSpec(request.actionId);

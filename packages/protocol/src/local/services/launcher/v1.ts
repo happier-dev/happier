@@ -13,7 +13,7 @@ import { ProjectServiceDeclarationRefV1Schema, LocalServiceManagedServiceActionT
 import { WorkspaceRefV1WriteSchema, WorkspaceAddressV1Schema } from '../../../workspaces/workspaceRefV1.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { QualifiedProjectTrustProjectV1Schema } from '../../../workspaces/projectSetup/projectTrustRowV1.js';
-import { ProjectSetupReviewV1Schema } from '../../../actions/projectSetupConsentFailure.js';
+import { ProjectEnvironmentRequirementNamesV1Schema, ProjectSetupReviewV1Schema } from '../../../actions/projectSetupConsentFailure.js';
 import { ActionSurfaceSchema } from '../../../actions/metadata.js';
 import { ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '../../../actions/actionExecutionResult.js';
 import { PluginDiagnosticDataV1Schema } from '../../../daemon/pluginContributionIntrospection.js';
@@ -317,7 +317,9 @@ export { LocalServiceEstablishmentFailureV1Schema, type LocalServiceEstablishmen
 export const LocalServiceStartFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
   establishmentFailure: z.optional(LocalServiceEstablishmentFailureV1Schema),
   packageManagerVersion: z.optional(ProjectPackageManagerVersionV1Schema),
-}).check(z.refine(details => details.establishmentFailure !== undefined || details.packageManagerVersion !== undefined)));
+  requirementNames: z.optional(ProjectEnvironmentRequirementNamesV1Schema),
+}).check(z.refine(details => details.establishmentFailure !== undefined || details.packageManagerVersion !== undefined
+  || details.requirementNames !== undefined)));
 
 export const DaemonLocalServiceLauncherStartResponseV1Schema = lazyZodSchema(() => z.strictObject({
     failureCause: z.optional(ActionFailureCauseV1Schema),
@@ -329,6 +331,7 @@ export const DaemonLocalServiceLauncherStartResponseV1Schema = lazyZodSchema(() 
     prerequisite: z.optional(LocalServiceNativePrerequisiteV1Schema),
     establishmentFailure: z.optional(LocalServiceEstablishmentFailureV1Schema),
     packageManagerVersion: z.optional(ProjectPackageManagerVersionV1Schema),
+    requirementNames: z.optional(ProjectEnvironmentRequirementNamesV1Schema),
     reviewedEffect: z.optional(StrictJsonValueSchema),
     reviewedEffectDigest: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
     currentTarget: z.optional(LocalServiceManagedServiceActionTargetV1Schema),

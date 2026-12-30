@@ -2196,7 +2196,7 @@ const capabilityNoticeTranslations = {
     'il n’a pas pu être vérifié ; nouvel essai au prochain démarrage',
     'Le plugin {name} et ses outils sont absents', 'Les plugins n’ont pas pu être vérifiés ; leurs outils sont donc absents de cette session. Happier réessaiera au prochain démarrage.',
     'son secret enregistré a été modifié ou supprimé. Démarre une nouvelle session pour l’utiliser',
-    "Happier n’a pas pu charger ceci sur cet ordinateur : {name}.", "ils n’ont pas pu être lus au démarrage", "Variables et configuration du projet", "Prompts"]),
+    "Happier n’a pas pu charger ceci sur cet ordinateur : {name}.", "ils n’ont pas pu être lus au démarrage", "Variables et configuration du projet", "Prompts", "Il manque des valeurs au projet : {name}. Ajoutez-les dans les variables du projet."]),
 } as const;
 
 return { capabilityNoticeTranslations };

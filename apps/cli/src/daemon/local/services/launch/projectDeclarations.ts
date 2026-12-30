@@ -3,7 +3,7 @@ import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actio
 import { readFiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { logger } from '@/ui/logger';
-import { composeProjectLaunchEnvironment, prepareProjectLaunchEnvironment, type PreparedProjectLaunchInput } from '@/workspaces/projectSetup/projectLaunchEnvironment';
+import { composeProjectLaunchEnvironment, prepareProjectLaunchEnvironment, readMissingProjectConfigNames, type PreparedProjectLaunchInput } from '@/workspaces/projectSetup/projectLaunchEnvironment';
 import type { ProjectDotenvPreparation } from '@/workspaces/projectSetup/projectDotenv';
 import { createProjectRuntimeDotenvPreparation, isProjectCheckoutReadAsMember, withProjectMemberWorkspaceSource } from '@/workspaces/projectSetup/projectMemberWorkspaceSource';
 import { prepareProjectWorktreeRuntime } from '@/workspaces/execution/projectWorktreeRuntime';
@@ -206,7 +206,8 @@ type SourceReview = Readonly<{
 }>;
 class ServiceStartRefusal extends Error {
     constructor(readonly code: string, readonly review?: Readonly<{ reviewedEffect: JsonValue; reviewedEffectDigest: string }>,
-        readonly childFailure?: ActionExecuteFailure, readonly packageManagerVersion?: ProjectPackageManagerVersionV1) { super(code); }
+        readonly childFailure?: ActionExecuteFailure, readonly packageManagerVersion?: ProjectPackageManagerVersionV1,
+        readonly requirementNames?: readonly string[]) { super(code); }
 }
 const digest = (value: unknown) => createHash('sha256').update(createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(value))).digest('hex');
 const codeOf = (error: unknown) => readRpcErrorCode(error) ?? (error instanceof ServiceStartRefusal ? error.code
@@ -217,6 +218,8 @@ const refusal = (error: unknown, nativeCompose = false): Extract<LocalServiceLau
     const packageManagerVersion = error instanceof ServiceStartRefusal
         ? error.packageManagerVersion ?? ProjectPackageManagerVersionV1Schema.safeParse(details.packageManagerVersion).data
         : undefined;
+    const requirementNames = error instanceof ServiceStartRefusal
+        ? error.requirementNames ?? LocalServiceStartFailureDetailsV1Schema.safeParse(details).data?.requirementNames : undefined;
     const prerequisite = LocalServiceNativePrerequisiteV1Schema.safeParse(childFailure || (isPluginError(error) && error.code === 'native_tool_unavailable')
         ? details.prerequisite : undefined);
     const runtimeFailure = WorktreePortsUnavailableV1Schema.safeParse(error && typeof error === 'object' && 'runtimeFailure' in error ? error.runtimeFailure : undefined);
@@ -234,6 +237,7 @@ const refusal = (error: unknown, nativeCompose = false): Extract<LocalServiceLau
         ...(error instanceof ServiceStartRefusal && error.review ? error.review : {}),
         ...(failure.success ? { establishmentFailure: failure.data } : {}),
         ...(packageManagerVersion ? { packageManagerVersion } : {}),
+        ...(requirementNames ? { requirementNames: [...requirementNames] } : {}),
         ...(prerequisite.success ? { prerequisite: prerequisite.data } : {}) };
 };
 async function literalServiceCommand(source: Extract<ProjectCommandSourceV1, { kind: 'command' }>, root: string, os: string): Promise<Extract<SupportedServiceCommand, { kind: 'literal' }>> {
@@ -502,7 +506,8 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         assertNotCancelled();
         const prepared = await phase('setup_review', () => prepareProjectSetup(preparation));
         assertNotCancelled();
-        if (prepared.kind === 'refused') throw new ServiceStartRefusal(prepared.code, undefined, undefined, prepared.packageManagerVersion);
+        if (prepared.kind === 'refused') throw new ServiceStartRefusal(prepared.code, undefined, undefined,
+            prepared.packageManagerVersion, prepared.requirementNames);
         const plan = prepared.plan;
         if (approval?.setup && (approval.setup.reviewedEffectDigest !== plan.reviewedEffectDigest
             || !sameStrictJsonValue(approval.setup.project, plan.project))) {
@@ -818,9 +823,10 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 return outcome.status === 'succeeded' ? { ok: true, result: outcome }
                     : { ok: false, errorCode: outcome.reasonCode, error: outcome.reasonCode,
                         ...(outcome.failureCause ? { failureCause: outcome.failureCause } : {}),
-                        ...(outcome.establishmentFailure || outcome.packageManagerVersion ? { details: {
+                        ...(outcome.establishmentFailure || outcome.packageManagerVersion || outcome.requirementNames ? { details: {
                             ...(outcome.establishmentFailure ? { establishmentFailure: outcome.establishmentFailure } : {}),
                             ...(outcome.packageManagerVersion ? { packageManagerVersion: outcome.packageManagerVersion } : {}),
+                            ...(outcome.requirementNames ? { requirementNames: outcome.requirementNames } : {}),
                         } } : {}) };
             } catch (error) {
                 if (isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeToolchainUncertainError) {
@@ -1063,7 +1069,11 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                                 signal }),
                     } } : {}),
                 });
-                if (preparedEnvironment.kind !== 'prepared') throw new ServiceStartRefusal(preparedEnvironment.code);
+                if (preparedEnvironment.kind === 'refused') {
+                    const missingNames = readMissingProjectConfigNames(preparedEnvironment);
+                    throw new ServiceStartRefusal(preparedEnvironment.code, undefined, undefined, undefined,
+                        missingNames.length ? missingNames : undefined);
+                }
                 return preparedEnvironment.launchInput;
             };
             const checkout = classifyMachineWorkspaceCheckout(current.plan.workspace);
@@ -1168,6 +1178,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             ...(denied.failureCause ? { failureCause: denied.failureCause } : {}),
             ...(denied.establishmentFailure ? { establishmentFailure: denied.establishmentFailure } : {}),
             ...(denied.packageManagerVersion ? { packageManagerVersion: denied.packageManagerVersion } : {}),
+            ...(denied.requirementNames ? { requirementNames: denied.requirementNames } : {}),
             ...(denied.prerequisite ? { prerequisite: denied.prerequisite } : {}),
             ...(denied.reviewedEffect !== undefined ? { reviewedEffect: denied.reviewedEffect } : {}),
             ...(denied.reviewedEffectDigest ? { reviewedEffectDigest: denied.reviewedEffectDigest } : {}) }; }

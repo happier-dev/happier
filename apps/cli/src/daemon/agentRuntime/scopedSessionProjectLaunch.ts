@@ -35,6 +35,7 @@ export function createScopedSessionProjectLaunchOwner(input: ScopedSessionProjec
   /** Whether the Session comes back, or one of its Runs starts, with nobody to ask. */
   nobodyToAsk?(): boolean;
   onlyAgreedSetup?: true;
+  allowMissingProjectInputsForAgent?: true;
   signal: AbortSignal;
   /** The variables this start itself sets. They are in the launch environment and win over the Project's secrets. */
   startNames: readonly string[];
@@ -44,6 +45,7 @@ export function createScopedSessionProjectLaunchOwner(input: ScopedSessionProjec
   const { host, project, authorization } = input;
   return createProjectAgentNativeLaunchOwner({
     cwd: input.cwd, ingress: { signal: input.signal },
+    ...(input.allowMissingProjectInputsForAgent ? { allowMissingProjectInputsForAgent: true } : {}),
     ...(input.operation ? { operation: input.operation } : {}),
     ...(input.setupAnswers ? { setupAnswers: input.setupAnswers } : {}),
     // Only a start that brought its person's sign-in comes from an App that can answer this computer.

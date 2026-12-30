@@ -197,6 +197,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
                 if (scoped) owner = createScopedSessionProjectLaunchOwner({ ...scoped,
                     cwd: input.cwd, signal: input.signal, startNames, environment, assertCurrent,
                     ...(onlyAgreedSetup ? { onlyAgreedSetup } : {}),
+                    ...(input.followsSessionTurns ? { allowMissingProjectInputsForAgent: true } : {}),
                     ...(input.operation ? { operation: input.operation } : {}),
                     ...(input.setupAnswers ? { setupAnswers: input.setupAnswers } : {}),
                     // A Run can't put its question to another person. It starts without the steps that wait for one.
@@ -252,6 +253,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
                 await assertCurrent();
                 return current;
             } }, ingress, cwd: input.cwd,
+                ...(input.followsSessionTurns ? { allowMissingProjectInputsForAgent: true } : {}),
                 ...(input.setupAutostart ? { setupAutostart: input.setupAutostart } : {}),
                 ...(operation ? { operation } : {}),
                 ...(input.setupAnswers ? { setupAnswers: input.setupAnswers } : {}),

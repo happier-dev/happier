@@ -2153,7 +2153,7 @@ const capabilityNoticeTranslations = {
     '無法檢查，將在下次啟動時重試',
     '缺少外掛「{name}」及其工具', '無法檢查外掛，因此此工作階段缺少其工具。Happier 會在下次啟動時重試。',
     '其已儲存的密鑰已變更或刪除。請啟動新的工作階段以使用它',
-    "Happier 無法在這台電腦上載入：{name}。", "啟動時無法讀取這些伺服器", "專案變數和設定", "提示詞"]),
+    "Happier 無法在這台電腦上載入：{name}。", "啟動時無法讀取這些伺服器", "專案變數和設定", "提示詞", "專案缺少以下值：{name}。請在專案變數中新增。"]),
 } as const;
 
 return { capabilityNoticeTranslations };

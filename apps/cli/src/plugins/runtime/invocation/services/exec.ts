@@ -163,9 +163,7 @@ export type HostAgentNativeLaunchPreparation = (
     projectLaunch?: HostProjectNativeLaunchAdmission;
     nativeExecutableOwner?: ExecService;
     gitIdentity?: AgentLaunchGitIdentity;
-    /** The Project has setup steps that this start left out because nobody could be asked. */
-    setupLeftOut?: true;
-}> | undefined>;
+}> & Partial<NonNullable<AgentProjectPreparation>> | undefined>;
 
 /** Placement selected by native admission; callers cannot manufacture an identity. */
 export type HostAgentNativeMcpPlacement =
@@ -315,8 +313,11 @@ export function issueAgentNativeLaunchQualifierForHost(service: ExecService,
 
 /** The folder and environment an Agent's own process will start with. */
 export type AgentProjectLaunch = Readonly<{ cwd: string; env: Readonly<Record<string, string>> }>;
-/** Says so when this start left the Project's setup steps out. */
-export type AgentProjectPreparation = Readonly<{ setupLeftOut: true }> | null;
+/** Reports omitted setup steps and missing Project inputs to the Session host. */
+export type AgentProjectPreparation = Readonly<{
+    setupLeftOut?: true;
+    setupHold?: import('@/workspaces/projectSetup/projectSetupPreparation').ProjectSetupEnvironmentHold;
+}> | null;
 
 /**
  * Prepares the Session's Project before its Agent counts as opened, and asks the person who waits for the start

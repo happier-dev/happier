@@ -793,7 +793,7 @@ describe('Project environment preparation', () => {
         throw new Error(`Agent environment not observed: ${JSON.stringify({ launches, codes: [...new Set(codes)].slice(0, 60) })}`, { cause: error });
       });
     };
-    const spawnAndObserveAgent = async (expected: string, profileId?: string) => {
+    const spawnAndObserveAgent = async (expected: string | null, profileId?: string) => {
       const updatedAtMs = Date.now();
       const spawned = await account.execute('session.spawn_new', {
         executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
@@ -808,7 +808,16 @@ describe('Project environment preparation', () => {
       if (!spawned.ok) throw new Error(spawned.errorCode);
       const created = SessionSpawnNewActionResultV1Schema.parse(spawned.result);
       if (created.type !== 'success') throw new Error('Environment Agent did not start');
-      await observeAgentEnvironment(created.sessionId, expected);
+      if (expected !== null) {
+        await observeAgentEnvironment(created.sessionId, expected);
+      } else {
+        const withoutSecret = z.object({ DATABASE_URL: z.object({ present: z.literal(false) }) });
+        expect(await account.execute('session.message.send', {
+          sessionId: created.sessionId, message: 'Continue without the missing Project inputs.',
+        })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        await waitForFakeClaudeInvocation(agent.logPath, invocation =>
+          invocation.cwd === machine.workspaceDir && withoutSecret.safeParse(invocation.environmentAttestation).success);
+      }
     };
     await spawnAndObserveAgent('postgres://private-native-sentinel/next');
     const profileId = `environment-${randomUUID()}`;
@@ -832,11 +841,26 @@ describe('Project environment preparation', () => {
     // Plaintext in both the process and dotenv channels cannot satisfy a secret requirement.
     await writeFile(join(machine.workspaceDir, '.env.local'), 'DATABASE_URL=plaintext-is-not-a-reference\n');
     await writeFile(join(machine.workspaceDir, '.happier/project.json'), JSON.stringify({ version: 1,
-      environmentVariables: [{ name: 'DATABASE_URL', kind: 'secret', required: true }] }));
-    const missingSecret = await account.execute('projects.inspect', { workspace: opened.workspace, read: { kind: 'setup' } });
-    expect(missingSecret).toMatchObject({ ok: true, result: { setupReadiness: {
-      kind: 'needsReview', code: 'project_environment_binding_unavailable' } } });
-    expect(JSON.stringify(missingSecret)).not.toContain('plaintext-is-not-a-reference');
+      environmentVariables: [
+        { name: 'DATABASE_URL', kind: 'secret', required: true },
+        { name: 'PROJECT_TOKEN', kind: 'secret', required: true },
+        { name: 'TAX_REGION', kind: 'config', required: true },
+      ],
+      workspace: { setup: [{ kind: 'command', command: 'touch unexpected-setup' }] },
+    }));
+    await spawnAndObserveAgent(null);
+    const missing = await account.execute('projects.inspect', { workspace: opened.workspace, read: { kind: 'setup' } });
+    expect(missing).toMatchObject({ ok: true, result: { setupReadiness: {
+      kind: 'needsReview', code: 'project_environment_binding_unavailable',
+      requirementNames: ['DATABASE_URL', 'PROJECT_TOKEN', 'TAX_REGION'],
+    } } });
+    expect(JSON.stringify(missing)).not.toContain('plaintext-is-not-a-reference');
+    await expect(access(join(machine.workspaceDir, 'unexpected-setup'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await writeFile(join(machine.workspaceDir, '.env.local'), 'DATABASE_URL=plaintext-is-not-a-reference\nTAX_REGION=us-west\n');
+    expect(await account.execute('projects.inspect', { workspace: opened.workspace, read: { kind: 'setup' } }))
+      .toMatchObject({ ok: true, result: { setupReadiness: {
+        kind: 'needsReview', code: 'project_environment_binding_unavailable', requirementNames: ['DATABASE_URL', 'PROJECT_TOKEN'],
+      } } });
   });
 });
 

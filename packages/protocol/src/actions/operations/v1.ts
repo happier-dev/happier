@@ -39,7 +39,7 @@ import {
   SessionHandoffTargetImportFailureDetailsV1Schema,
 } from '../../sessions/control/handoff/handoffStatus.js';
 import { isProjectCheckoutRemovalActionIdV1 } from '../projectActionIdsV1.js';
-import { ProjectSetupConsentFailureDetailsV1Schema, ProjectScriptEffectChangedFailureDetailsV1Schema } from '../projectSetupConsentFailure.js';
+import { PROJECT_ENVIRONMENT_BINDING_UNAVAILABLE, ProjectSetupConsentFailureDetailsV1Schema, ProjectScriptEffectChangedFailureDetailsV1Schema } from '../projectSetupConsentFailure.js';
 import { ProjectWorkerNoAcceptanceFailureDetailsV1Schema, readProjectWorkerNoAcceptanceFailureV1 } from '../projectWorkerRefusal.js';
 import { ApprovalStaleFailureDetailsSchema } from '../../approvals/approvalStaleReason.js';
 import { WorkspaceAddressV1Schema } from '../../workspaces/workspaceRefV1.js';
@@ -355,7 +355,9 @@ export const ActionOperationFailureV1Schema: z.ZodMiniObject<{
 }).check(z.refine(failure => !failure.details || ('type' in failure.details
   ? failure.details.type === 'error' && failure.details.code === failure.errorCode
   : !('kind' in failure.details)
-  ? ('setupOutcome' in failure.details && !('remedy' in failure.details) && failure.effectAttempted === true)
+  ? ('requirementNames' in failure.details && failure.details.requirementNames !== undefined
+      && failure.errorCode === PROJECT_ENVIRONMENT_BINDING_UNAVAILABLE)
+    || ('setupOutcome' in failure.details && !('remedy' in failure.details) && failure.effectAttempted === true)
     || ('packageManagerVersion' in failure.details && failure.details.packageManagerVersion !== undefined
       && (failure.errorCode === 'native_tool_version_mismatch' || failure.errorCode === 'native_tool_version_unresolved'))
     || ('establishmentFailure' in failure.details && failure.details.establishmentFailure !== undefined) || 'domainId' in failure.details || ('state' in failure.details ? readDeploymentReceiptFailureCodeV1(failure.details.state) === failure.errorCode

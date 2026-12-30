@@ -1680,7 +1680,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           const nativeLaunchOperation = runSnapshot ? undefined : tracked.projectSetupOperation;
           let projectLaunchInvocation: ReturnType<typeof createRunnerAgentProjectLaunchInvocation> | undefined;
           let projectPrepared = false;
-          let setupLeftOut = false;
+          let agentProjectPreparation: import('@/plugins/runtime/invocation/services/exec').AgentProjectPreparation = null;
           const setupQuestion = runSnapshot ? createRunSetupQuestion() : undefined;
           const prepareAgentNativeLaunch: ReturnType<typeof createRunnerAgentProjectLaunchInvocation>['prepareAgentNativeLaunch'] = async (...args) => {
             if (!projectLaunchInvocation) {
@@ -1806,7 +1806,10 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             }
             const prepared = await projectLaunchInvocation.prepareAgentNativeLaunch(...args);
             projectPrepared = true;
-            if (prepared?.setupLeftOut) setupLeftOut = true;
+            if (prepared?.setupLeftOut || prepared?.setupHold) agentProjectPreparation = {
+              ...(prepared.setupLeftOut ? { setupLeftOut: true } : {}),
+              ...(prepared.setupHold ? { setupHold: prepared.setupHold } : {}),
+            };
             return prepared;
           };
           const readMemberTranscriptFilesystem = runSnapshot ? async () => {
@@ -1865,7 +1868,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             } satisfies typeof machineSettings } } : {}),
             prepareAgentNativeLaunch,
             ...(nativeLaunchOperation || !runSnapshot && tracked.reopensSession ? {
-              readAgentProjectToPrepare: () => projectPrepared ? undefined : prepareAgentNativeLaunch, isSetupLeftOut: () => setupLeftOut } : {}),
+              readAgentProjectToPrepare: () => projectPrepared ? undefined : prepareAgentNativeLaunch, readAgentProjectPreparation: () => agentProjectPreparation } : {}),
             ...(setupQuestion ? { watchProjectSetupQuestion: setupQuestion.watch } : {}),
             ...(prepareNativeOperation ? { prepareNativeOperation } : {}),
             ...(readMemberTranscriptFilesystem ? { readMemberTranscriptFilesystem } : {}),

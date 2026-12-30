@@ -214,13 +214,18 @@ export function assertProjectSecretReferenceRequirements(
   }
 }
 
-/** Project requirement policy over the same exact body used by Runs and Profiles. */
-export function resolveProjectSecretReferenceEnvironment(params: ProjectSecretReferenceEnvironmentInput): Readonly<Record<string, string>> {
+/** The exact binding and required-name owners share the same review for setup and native effects. */
+export function readProjectSecretReferenceEnvironment(params: ProjectSecretReferenceEnvironmentInput) {
   assertProjectSecretReferenceRequirements(params.requirements, params.secretReferenceOverlay);
   const environment = params.secretReferenceOverlay
     ? resolveSecretReferenceOverlayEnvironment({ ...params, secretReferenceOverlay: params.secretReferenceOverlay })
     : Object.freeze({});
-  const missing = listMissingProjectSecretRequirements(params.requirements, new Set(Object.keys(environment)));
-  if (missing.length > 0) throw new LaunchSecretReferenceOverlayError('reference_missing', missing[0]!);
+  const missingRequiredNames = listMissingProjectSecretRequirements(params.requirements, new Set(Object.keys(environment)));
+  return { environment, missingRequiredNames };
+}
+
+export function resolveProjectSecretReferenceEnvironment(params: ProjectSecretReferenceEnvironmentInput): Readonly<Record<string, string>> {
+  const { environment, missingRequiredNames } = readProjectSecretReferenceEnvironment(params);
+  if (missingRequiredNames.length > 0) throw new LaunchSecretReferenceOverlayError('reference_missing', missingRequiredNames[0]!);
   return environment;
 }

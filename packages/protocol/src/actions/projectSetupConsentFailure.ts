@@ -2,6 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { EnvVarRequirementSchema } from '../profiles/environmentVariables.js';
 import { ProjectPackageManagerVersionV1Schema } from '../workspaces/projectSetup/projectManifestV1.js';
 
 /** Requested human-review intent; neither scope is itself a setup grant. */
@@ -15,12 +16,20 @@ export const ProjectSetupReviewV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type ProjectSetupReviewV1 = z.infer<typeof ProjectSetupReviewV1Schema>;
 
+export const PROJECT_ENVIRONMENT_BINDING_UNAVAILABLE = 'project_environment_binding_unavailable';
+export const ProjectEnvironmentRequirementNamesV1Schema = lazyZodSchema(() =>
+  z.array(EnvVarRequirementSchema.shape.name).check(z.minLength(1)));
+export const ProjectEnvironmentBindingFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  requirementNames: ProjectEnvironmentRequirementNamesV1Schema,
+}));
+
 /** Current reviewed target facts; retained operation completion is never a readiness input. */
 export const ProjectSetupReadinessV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('current'), reviewedEffectDigest: z.string().check(z.minLength(1)), completedAtMs: z.number().check(z.int(), z.nonnegative()) }),
   z.strictObject({ kind: z.literal('unprepared'), reviewedEffectDigest: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('notRequired'), reviewedEffectDigest: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('needsReview'), code: z.string().check(z.minLength(1)),
+    requirementNames: z.optional(ProjectEnvironmentRequirementNamesV1Schema),
     packageManagerVersion: z.optional(ProjectPackageManagerVersionV1Schema) }),
   z.strictObject({ kind: z.literal('unknown'), code: z.string().check(z.minLength(1)) }),
 ]));

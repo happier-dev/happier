@@ -2132,7 +2132,7 @@ const capabilityNoticeTranslations = {
     '无法检查，将在下次启动时重试',
     '缺少插件“{name}”及其工具', '无法检查插件，因此此会话缺少其工具。Happier 会在下次启动时重试。',
     '其已保存的机密已更改或删除。请启动新会话以使用它',
-    "Happier 无法在这台电脑上加载：{name}。", "启动时无法读取这些服务器", "项目变量和设置", "提示词"]),
+    "Happier 无法在这台电脑上加载：{name}。", "启动时无法读取这些服务器", "项目变量和设置", "提示词", "项目缺少以下值：{name}。请在项目变量中添加。"]),
 } as const;
 
 return { capabilityNoticeTranslations };

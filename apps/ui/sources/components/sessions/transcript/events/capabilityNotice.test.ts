@@ -94,6 +94,14 @@ describe('describeCapabilityNotice reasons', () => {
       .toBe('Happier couldn’t load your Skills, prompts, and MCP servers on this computer.');
   });
 
+  it('names the values a project is missing on one line', () => {
+    const missing = (name: string) => ({ kind: 'project_setup', name, code: 'project_environment_binding_unavailable' });
+    const presentation = describeCapabilityNotice(notice([missing('TOKEN'), missing('API_KEY')]));
+    expect(presentation?.lines).toHaveLength(1);
+    expect(presentation?.lines[0]).toContain('TOKEN, API_KEY');
+    expect(presentation?.href).toBe('/projects');
+  });
+
   it('shows a distinct reason for each Pi MCP startup failure', () => {
     const causes = ['mcp_spawn_failed', 'mcp_initialize_failed', 'mcp_list_failed'];
     const server = { kind: 'mcp_server', name: 'tracker', itemId: 'mcp-1' };

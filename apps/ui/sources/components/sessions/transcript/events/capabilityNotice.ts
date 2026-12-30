@@ -21,12 +21,17 @@ function describeReason(item: NoticeItem): string | null {
   return reason ? describeCapabilityNoticeReason(reason) : null;
 }
 
+function isMissingProjectValue(item: NoticeItem): boolean {
+  return item.kind === 'project_setup' && item.code === 'project_environment_binding_unavailable';
+}
+
 /** The item stands for everything of its kind, not for one named server, Skill or prompt with a cause of its own. */
 function isWholeKind(item: NoticeItem): boolean {
   switch (item.kind) {
     case 'git_identity':
-    case 'project_setup':
       return true;
+    case 'project_setup':
+      return !isMissingProjectValue(item);
     case 'mcp_server':
       return item.code === 'mcp_catalog_unavailable' && !item.itemId;
     case 'prompt_library':
@@ -44,7 +49,8 @@ export function describeCapabilityNotice(event: unknown): CapabilityNoticePresen
   const notice = readSessionCapabilityNoticeV1(event);
   if (!notice || notice.items.length === 0) return null;
   const wholeKinds = [...new Set(notice.items.filter(isWholeKind).map(item => item.kind))];
-  const itemLines = notice.items.filter(item => !isWholeKind(item)).map((item) => {
+  const missingValues = [...new Set(notice.items.filter(isMissingProjectValue).map(item => item.name))];
+  const itemLines = notice.items.filter(item => !isWholeKind(item) && !isMissingProjectValue(item)).map((item) => {
     if (item.code === 'plugin_account_list_failed') return t('capabilities.notice.pluginListUnchecked');
     const name = item.kind === 'skill' && item.itemId ? skillDisplayName(item.name, item.itemId) : item.name;
     const title = item.code === 'plugin_account_census_failed'
@@ -55,7 +61,8 @@ export function describeCapabilityNotice(event: unknown): CapabilityNoticePresen
     const reason = describeReason(item);
     return reason ? `${title} · ${reason}` : title;
   });
-  const lines = [...(wholeKinds.length ? [describeRunStartContentOmissions(wholeKinds)] : []), ...itemLines];
+  const lines = [...(wholeKinds.length ? [describeRunStartContentOmissions(wholeKinds)] : []),
+    ...(missingValues.length ? [t('capabilities.notice.projectValuesMissing', { name: missingValues.join(', ') })] : []), ...itemLines];
   const [first] = notice.items;
   const itemId = notice.items.length === 1 ? first.itemId : undefined;
   const technicalDetails = notice.items.flatMap(item => item.requestId ? [

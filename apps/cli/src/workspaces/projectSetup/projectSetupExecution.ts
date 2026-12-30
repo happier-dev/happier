@@ -282,6 +282,8 @@ export function createProjectNativeLaunchAdmission(input: Pick<ProjectSetupExecu
             requesterIdentity: input.requesterIdentity,
             assertLaunchCurrent: input.beforeNativeEffect });
     }
+    const requirements = plan.manifest?.environmentVariables ?? [];
+    const omittedNames = plan.setupHold?.requirementNames;
     return {
         status: 'ready' as const, reviewedEffectDigest: plan.reviewedEffectDigest,
         launchEnvironment: command?.kind === 'native'
@@ -298,7 +300,8 @@ export function createProjectNativeLaunchAdmission(input: Pick<ProjectSetupExecu
             lease: toolchainProduction, files: plan.toolchainReviewInputs,
         } } : {}),
         ...(input.preparation.secretEnvironment ? { secretReferences: {
-            ...input.preparation.secretEnvironment, requirements: plan.manifest?.environmentVariables ?? [],
+            ...input.preparation.secretEnvironment,
+            requirements: omittedNames ? requirements.filter(({ name }) => !omittedNames.includes(name)) : requirements,
             ...(input.preparation.environmentBindings ? { secretReferenceOverlay: input.preparation.environmentBindings } : {}),
         } } : {}),
     } satisfies HostProjectNativeLaunchAdmission;
@@ -463,7 +466,8 @@ async function executePreparedProjectSetup(input: ProjectSetupExecutionInput): P
     const prepared = await prepareProjectSetup(preparation);
     if (signal.aborted) return failure('cancelled');
     if (prepared.kind === 'refused') return failure(prepared.code,
-        prepared.packageManagerVersion ? { packageManagerVersion: prepared.packageManagerVersion } : undefined);
+        prepared.requirementNames ? { requirementNames: prepared.requirementNames }
+            : prepared.packageManagerVersion ? { packageManagerVersion: prepared.packageManagerVersion } : undefined);
     if (prepared.kind === 'pendingApproval') return failure(prepared.code, {
         kind: 'pendingApproval', code: prepared.code, reviewedEffectDigest: prepared.plan.reviewedEffectDigest,
         reviewedEffect: prepared.plan.reviewedEffect,

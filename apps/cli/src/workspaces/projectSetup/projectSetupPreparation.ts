@@ -15,7 +15,7 @@ import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actio
 import { normalizeActionsSettingsV1, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { SecretReferenceOverlayV1Schema, listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference, type SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 
-import { LaunchSecretReferenceOverlayError, isProjectSecretRequirement, listMissingProjectSecretRequirements, resolveProjectSecretReferenceEnvironment, type ProjectSecretReferenceEnvironmentInput } from '@/settings/secrets/secretReferenceOverlay';
+import { LaunchSecretReferenceOverlayError, isProjectSecretRequirement, listMissingProjectSecretRequirements, readProjectSecretReferenceEnvironment, type ProjectSecretReferenceEnvironmentInput } from '@/settings/secrets/secretReferenceOverlay';
 import type { ScmStatusSnapshotResponse } from '@happier-dev/protocol/scm';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import { runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog';
@@ -26,7 +26,7 @@ import { validateWorkspacePath } from '@/rpc/handlers/pathSecurity';
 import { resolveProjectToolchainSelection, inspectProjectNativeCommand, type ProjectNativeCommandIo, type ProjectNativeCommandResult, type ProjectNativeFileFact } from './projectNativeResolution';
 import { readProjectEffectiveDefinition } from './projectEffectiveDefinition';
 import type { ProjectSetupReadV1 } from '@happier-dev/protocol/projects/projectSetupV1';
-import { prepareProjectLaunchEnvironment, type PreparedProjectLaunchInput } from './projectLaunchEnvironment';
+import { prepareProjectLaunchEnvironment, readMissingProjectConfigNames, type PreparedProjectLaunchInput } from './projectLaunchEnvironment';
 import { createProjectDotenvPreparation, type ProjectDotenvPreparation } from './projectDotenv';
 import { readLiteralCommandExecutedFiles, type LiteralCommandFileFactV1 } from './literalCommandFiles';
 import { readWorkspaceSyncChildMachineFacts } from '@/workspaces/sync/workspaceSyncTargetAuthority';
@@ -67,6 +67,8 @@ export type ProjectSetupPreparationInput = Readonly<{
     /** Host-selected execution identity; never inferred from credentials or Action operands. */
     requesterIdentity?: HostRequesterExecutionIdentity;
     purpose: 'setup' | 'teardown';
+    /** Native launch of the primary Session Agent may leave dependent setup out. */
+    allowMissingProjectInputsForAgent?: true;
     platform: Readonly<{ os: string; arch: string }>;
     nativeIo: ProjectNativeCommandIo;
     environmentBindings?: SecretReferenceOverlayV1;
@@ -138,6 +140,8 @@ export type PreparedProjectSetupPlan = Readonly<{
     manifest: ProjectManifestV1 | null;
     fileBasis: ProjectManifestFileSnapshot['basis'];
     commands: readonly PreparedProjectSetupCommand[];
+    setupHold?: ProjectSetupEnvironmentHold;
+    setupLeftOut?: true;
     toolchain: ProjectToolchainSelectionV1;
     toolchainAdapterLease?: ProjectNativeAdapterLeaseV1;
     /** Host-private config facts consumed by the same selected adapter at final production. */
@@ -157,10 +161,16 @@ export type PreparedProjectSetupPlan = Readonly<{
     successBasis: ProjectSetupSuccessBasis;
 }>;
 
+export type ProjectSetupEnvironmentHold = Readonly<{
+    code: 'project_environment_binding_unavailable';
+    requirementNames: readonly string[];
+}>;
+
 export type ProjectSetupPreparationRefusal = Readonly<{
     kind: 'refused';
     code: string;
     packageManagerVersion?: ProjectPackageManagerVersionV1;
+    requirementNames?: readonly string[];
 }>;
 export type ProjectSetupPreparationOutcome = ProjectSetupPreparationRefusal
     | Readonly<{ kind: 'notRequired'; plan: PreparedProjectSetupPlan }>
@@ -306,7 +316,7 @@ export async function reviewProjectExecutionEnvironment(input: Omit<ProjectSetup
 
 async function reviewProjectEffect(input: ProjectSetupReviewInput,
     presentation: Pick<ProjectSetupReviewPresentation, 'provenance'> | undefined,
-    includeSetupEffects: boolean): Promise<ProjectSetupPreparationRefusal | Readonly<{ kind: 'reviewed'; plan: PreparedProjectSetupPlan }>> {
+    reviewSetupEffects: boolean): Promise<ProjectSetupPreparationRefusal | Readonly<{ kind: 'reviewed'; plan: PreparedProjectSetupPlan }>> {
     if (!associationMatches(input)) return refuse('project_workspace_association_mismatch');
     if (input.signal?.aborted) return refuse('project_setup_cancelled');
     const root = resolve(input.workspace.rootPath);
@@ -323,7 +333,63 @@ async function reviewProjectEffect(input: ProjectSetupReviewInput,
         const manifest = effectiveDefinition.effectiveManifest;
         const namespaceRefusal = input.withoutSetup ? null : await readProjectSetupNamespaceRefusal(input, manifest);
         if (namespaceRefusal) return namespaceRefusal;
-        const toolchainSelection = !input.withoutSetup && manifest?.toolchain || { kind: 'host' as const };
+        const overlay = input.environmentBindings === undefined ? undefined : SecretReferenceOverlayV1Schema.parse(input.environmentBindings);
+        const requirements = manifest?.environmentVariables ?? [];
+        const secretRequirements = requirements.filter(isProjectSecretRequirement);
+        const names = overlay ? listSecretReferenceOverlayV1BindingNames(overlay) : [];
+        const captured = input.admittedTeardownEnvironment;
+        let missingSecrets: string[] = [];
+        if (captured) {
+            const available = new Set(Object.keys(captured));
+            if (input.purpose !== 'teardown' || available.size !== names.length || names.some(name => !available.has(name))
+                || listMissingProjectSecretRequirements(secretRequirements, available).length) return refuse('project_environment_binding_unavailable');
+        } else if (overlay || secretRequirements.length) {
+            // Validate selected references through the exact owner. Missing bindings can be reported together;
+            // access errors still refuse and only the final launch owner retains materialized values.
+            missingSecrets = readProjectSecretReferenceEnvironment({
+                ...(input.secretEnvironment ?? { accountSettings: {}, settingsSecretsReadKeys: [], savedSecretMaterializer: null }),
+                requirements, ...(overlay ? { secretReferenceOverlay: overlay } : {}),
+            }).missingRequiredNames;
+        }
+        const bindings = overlay ? names.map(name => ({ name, ...readSecretReferenceOverlayV1Reference(overlay, name)! })) : [];
+        const displayBindings: ProjectSetupReviewPresentation['bindings'][number][] = [];
+        if (bindings.length > 0 && input.secretEnvironment) {
+            // The exact-reference owner above admitted every binding before presentation.
+            const materializer = input.secretEnvironment.savedSecretMaterializer!;
+            for (const binding of bindings) {
+                const description = materializer.describe(binding.ref);
+                if (description.status !== 'ready') return refuse('project_environment_binding_unavailable');
+                displayBindings.push({ ...binding, source: description.source, displayName: description.displayName });
+            }
+        }
+        const declaredConfigNames = new Set(requirements.filter(requirement => requirement.kind === 'config').map(requirement => requirement.name));
+        const configEnvironment = Object.freeze(Object.fromEntries(Object.entries(input.configEnvironment ?? {})
+            .filter(([name]) => declaredConfigNames.has(name))));
+        const originalEnvironment = input.originalEnvironment ?? process.env;
+        const dotenvPreparation = input.dotenvPreparation ?? createProjectDotenvPreparation(root, originalEnvironment);
+        const allowMissingProjectInputs = input.purpose === 'setup' && input.allowMissingProjectInputsForAgent;
+        const privateLaunch = await prepareProjectLaunchEnvironment({ workspace: input.workspace, requirements,
+            originalEnvironment, dotenvPreparation,
+            ...(allowMissingProjectInputs ? { allowMissingRequiredConfig: true } : {}),
+            runtimeEnvironment: input.runtimeEnvironment, projectEnvironment: configEnvironment,
+            profileEnvironment: input.profileEnvironment, invocationEnvironment: input.invocationEnvironment,
+            platform: input.platform.os === 'windows' ? 'win32' : input.platform.os as NodeJS.Platform });
+        if (privateLaunch.kind === 'refused') {
+            const missingConfig = readMissingProjectConfigNames(privateLaunch);
+            if (!missingConfig.length) return refuse(privateLaunch.code);
+            return { ...refuse(privateLaunch.code), requirementNames: [...new Set([...missingSecrets, ...missingConfig])] };
+        }
+        const missingNames = [...new Set([...missingSecrets, ...(privateLaunch.missingConfigNames ?? [])])];
+        if (missingNames.length && !allowMissingProjectInputs) {
+            return { ...refuse('project_environment_binding_unavailable'), requirementNames: missingNames };
+        }
+        const setupHold: ProjectSetupEnvironmentHold | undefined = missingNames.length
+            ? { code: 'project_environment_binding_unavailable', requirementNames: missingNames } : undefined;
+        const appliesToPlatform = (source: ProjectCommandSourceV1) =>
+            source.kind !== 'command' || !source.platforms || source.platforms.some(platform => platform === input.platform.os);
+        const setupLeftOut = setupHold && manifest?.workspace?.setup?.some(appliesToPlatform);
+        const includeSetupEffects = reviewSetupEffects && !setupHold;
+        const toolchainSelection = !(input.withoutSetup || setupHold) && manifest?.toolchain || { kind: 'host' as const };
         const selectedToolchain = await resolveProjectToolchainSelection({ root, selection: toolchainSelection });
         if (selectedToolchain.kind === 'refused') return refuse(selectedToolchain.code);
         // Unevaluated Nix is a passive inspection fact, not an unsupported
@@ -379,44 +445,6 @@ async function reviewProjectEffect(input: ProjectSetupReviewInput,
                 if (result) return result;
             }
         }
-        const overlay = input.environmentBindings === undefined ? undefined : SecretReferenceOverlayV1Schema.parse(input.environmentBindings);
-        const requirements = manifest?.environmentVariables ?? [];
-        const secretRequirements = requirements.filter(isProjectSecretRequirement);
-        const names = overlay ? listSecretReferenceOverlayV1BindingNames(overlay) : [];
-        const captured = input.admittedTeardownEnvironment;
-        if (captured) {
-            const available = new Set(Object.keys(captured));
-            if (input.purpose !== 'teardown' || available.size !== names.length || names.some(name => !available.has(name))
-                || listMissingProjectSecretRequirements(secretRequirements, available).length) return refuse('project_environment_binding_unavailable');
-        } else if ((overlay || secretRequirements.some(requirement => requirement.required)) && !input.secretEnvironment) {
-            return refuse('project_environment_binding_unavailable');
-        }
-        // Validate real binding availability; only the final launch owner retains materialized values.
-        if (!captured && (overlay || secretRequirements.length)) resolveProjectSecretReferenceEnvironment({
-            ...(input.secretEnvironment ?? { accountSettings: {}, settingsSecretsReadKeys: [], savedSecretMaterializer: null }), requirements, ...(overlay ? { secretReferenceOverlay: overlay } : {}),
-        });
-        const bindings = overlay ? names.map(name => ({ name, ...readSecretReferenceOverlayV1Reference(overlay, name)! })) : [];
-        const displayBindings: ProjectSetupReviewPresentation['bindings'][number][] = [];
-        if (bindings.length > 0 && input.secretEnvironment) {
-            // The exact-reference owner above admitted every binding before presentation.
-            const materializer = input.secretEnvironment.savedSecretMaterializer!;
-            for (const binding of bindings) {
-                const description = materializer.describe(binding.ref);
-                if (description.status !== 'ready') return refuse('project_environment_binding_unavailable');
-                displayBindings.push({ ...binding, source: description.source, displayName: description.displayName });
-            }
-        }
-        const declaredConfigNames = new Set(requirements.filter(requirement => requirement.kind === 'config').map(requirement => requirement.name));
-        const configEnvironment = Object.freeze(Object.fromEntries(Object.entries(input.configEnvironment ?? {})
-            .filter(([name]) => declaredConfigNames.has(name))));
-        const originalEnvironment = input.originalEnvironment ?? process.env;
-        const dotenvPreparation = input.dotenvPreparation ?? createProjectDotenvPreparation(root, originalEnvironment);
-        const privateLaunch = await prepareProjectLaunchEnvironment({ workspace: input.workspace, requirements,
-            originalEnvironment, dotenvPreparation,
-            runtimeEnvironment: input.runtimeEnvironment, projectEnvironment: configEnvironment,
-            profileEnvironment: input.profileEnvironment, invocationEnvironment: input.invocationEnvironment,
-            platform: input.platform.os === 'windows' ? 'win32' : input.platform.os as NodeJS.Platform });
-        if (privateLaunch.kind === 'refused') return refuse(privateLaunch.code);
         const privateConfigEnvironment = Object.fromEntries(requirements.filter(requirement => requirement.kind === 'config')
             .flatMap(requirement => privateLaunch.launchInput.environment[requirement.name] === undefined ? []
                 : [[requirement.name, privateLaunch.launchInput.environment[requirement.name]]]));
@@ -450,8 +478,8 @@ async function reviewProjectEffect(input: ProjectSetupReviewInput,
         const { commands, reviewedCommands } = phase;
         for (const source of phase.sources) {
             if (input.signal?.aborted) return refuse('project_setup_cancelled');
+            if (!appliesToPlatform(source)) continue;
             if (source.kind === 'command') {
-                if (source.platforms && !source.platforms.some(platform => platform === input.platform.os)) continue;
                 const cwd = await validateWorkspacePath((source.cwd ?? '.').replaceAll('\\', '/'), root);
                 if (!cwd.valid || !cwd.resolvedPath) return refuse('outside_root');
                 if (source.command.includes('\0')) return refuse('project_setup_command_invalid');
@@ -541,7 +569,8 @@ async function reviewProjectEffect(input: ProjectSetupReviewInput,
         const successBasis = { cwd: root, platform: input.platform, reviewedEffectDigest, setupInputsDigest,
             environmentBindingReferences: bindings.map(binding => createCanonicalJsonSigningInput(binding)) };
         return { kind: 'reviewed', plan: { workspace: input.workspace, project: input.projectAssociation.project, purpose: input.purpose, manifest,
-            fileBasis: snapshot.basis, commands, toolchain, toolchainReviewInputs,
+            fileBasis: snapshot.basis, commands, toolchain, toolchainReviewInputs, ...(setupHold ? { setupHold } : {}),
+            ...(setupLeftOut ? { setupLeftOut: true as const } : {}),
             toolchainInputFiles: [...toolchainReviewInputs.map(fact => admittedInputFile(fact.file)),
                 ...(selectedToolchain.executedFiles ?? [])], ...(toolchainAdapterLease ? { toolchainAdapterLease } : {}),
             privateConfigEnvironment, preparedLaunchInput: privateLaunch.launchInput, dotenvPreparation,
@@ -568,6 +597,7 @@ export async function inspectProjectSetup(input: ProjectSetupReviewInput, option
     if (input.purpose !== 'setup') return { setupReadiness: { kind: 'unknown', code: 'project_setup_review_unavailable' } };
     const reviewed = await reviewProjectSetupEffect(input);
     if (reviewed.kind === 'refused') return { setupReadiness: { kind: 'needsReview', code: reviewed.code,
+        ...(reviewed.requirementNames ? { requirementNames: [...reviewed.requirementNames] } : {}),
         ...(reviewed.packageManagerVersion ? { packageManagerVersion: reviewed.packageManagerVersion } : {}) } };
     // reviewedEffect is the canonical non-secret effect, not the private executable plan.
     const setupReview = ProjectSetupReviewV1Schema.parse({ reviewedEffect: projectNativeJsonValueForTransport(reviewed.plan.reviewedEffect),
@@ -678,7 +708,7 @@ export async function admitReviewedProjectSetup(input: ProjectSetupPreparationIn
     if (moveReview && moveReview.reviewedEffectDigest !== plan.reviewedEffectDigest) {
         return { kind: 'pendingApproval', code: 'project_setup_effect_changed', plan };
     }
-    if (input.skipForInvocation) return { kind: 'skippedForInvocation', plan };
+    if (input.skipForInvocation || plan.setupHold) return { kind: 'skippedForInvocation', plan };
     if (!hasProjectSetupAdmissionEffect(plan)) return { kind: 'notRequired', plan };
     try {
         const matchingCheckpoint = input.purpose === 'setup' && input.successHomeDir !== undefined

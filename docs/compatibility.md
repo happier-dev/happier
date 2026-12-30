@@ -20880,6 +20880,14 @@ also includes `workspaceMemory` when the effective workspace memory amount
 changes. A development client with the earlier enum rejects a summary carrying
 that kind. The matching development App shows the before and after values in
 Review. Released 0.2 has no shared Project setup inspection contract.
+Folder setup inspection can include declared `requirementNames` on
+`setupReadiness.needsReview`, in both overview and setup reads. The field
+contains names only. Updated readers accept results without it. Earlier strict
+0.3 development readers need matching App and Action host source.
+A primary Session can start with these Project inputs absent, leaving Project
+setup out of that launch. Explicit preparation, scripts and services still
+require their declared bindings. Launch-profile requirements keep their own
+admission contract.
 `projects.setup.set` is the acknowledged organization-CAS writer for shared
 selection and personal overrides. Personal edits and detaching Shared setup can
 succeed with `effectiveDefinition: null` and `compositionUnavailable` carrying

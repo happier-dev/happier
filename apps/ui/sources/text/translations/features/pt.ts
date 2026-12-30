@@ -2174,7 +2174,7 @@ const capabilityNoticeTranslations = {
     'não foi possível verificá-lo; nova tentativa no próximo início',
     'O plugin {name} e as suas ferramentas estão em falta', 'Não foi possível verificar os plugins, por isso as suas ferramentas estão em falta nesta sessão. O Happier tenta de novo no próximo início.',
     'o segredo guardado dele mudou ou foi eliminado. Inicie uma nova sessão para usá-lo',
-    "O Happier não conseguiu carregar o seguinte neste computador: {name}.", "não foi possível lê-los no arranque", "Variáveis e configuração do projeto", "Prompts"]),
+    "O Happier não conseguiu carregar o seguinte neste computador: {name}.", "não foi possível lê-los no arranque", "Variáveis e configuração do projeto", "Prompts", "Faltam valores do projeto: {name}. Adicione-os nas variáveis do projeto."]),
 } as const;
 
 return { capabilityNoticeTranslations };

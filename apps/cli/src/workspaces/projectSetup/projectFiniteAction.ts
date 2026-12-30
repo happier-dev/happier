@@ -929,7 +929,8 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                 acceptedSetup: targetDefinition.acceptedSetup }));
             await assertNotCancelled();
             if (prepared.kind === 'refused') return { kind: 'failed', result: failure(prepared.code,
-                prepared.packageManagerVersion ? { packageManagerVersion: prepared.packageManagerVersion } : undefined) };
+                prepared.requirementNames ? { requirementNames: prepared.requirementNames }
+                : prepared.packageManagerVersion ? { packageManagerVersion: prepared.packageManagerVersion } : undefined) };
             if (prepared.kind === 'pendingApproval') return { kind: 'failed', result: withRequestedConsentScope(failure(prepared.code, {
                 kind: 'pendingApproval', code: prepared.code, reviewedEffect: prepared.plan.reviewedEffect, reviewedEffectDigest: prepared.plan.reviewedEffectDigest,
             })) };

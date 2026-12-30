@@ -41,6 +41,7 @@ export type ProjectAgentLaunchPreparationInput = Readonly<{
     approvalContext?: ProjectSetupPreparationInput['approvalContext'];
     successHomeDir?: string;
     withoutSetup?: ProjectSetupPreparationInput['withoutSetup'];
+    allowMissingProjectInputsForAgent?: true;
     platform?: ProjectSetupPreparationInput['platform'];
     signal?: AbortSignal;
 }>;
@@ -120,6 +121,7 @@ export async function prepareProjectAgentLaunch(input: ProjectAgentLaunchPrepara
                 ...(input.configEnvironment ? { configEnvironment: input.configEnvironment } : {}),
                 ...(input.approvalContext ? { approvalContext: input.approvalContext } : {}),
                 ...(input.withoutSetup ? { withoutSetup: true } : {}),
+                ...(input.allowMissingProjectInputsForAgent ? { allowMissingProjectInputsForAgent: true } : {}),
                 ...(input.signal ? { signal: input.signal } : {}),
             };
             input.onPhase?.('setup_preparation');

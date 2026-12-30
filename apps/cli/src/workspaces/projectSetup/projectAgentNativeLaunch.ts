@@ -36,6 +36,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
     ingress: RpcHandlerContext;
     cwd: string;
     sessionId?: string;
+    allowMissingProjectInputsForAgent?: true;
     operation?: ProjectSetupOperationContext;
     setupAutostart?: ProjectSetupAutostartContext;
     /** Setup skipped once stays skipped for the same version: the Session and its Runs don't ask about it again. */
@@ -140,6 +141,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 ...(runtime.secretEnvironment ? { secretEnvironment: runtime.secretEnvironment } : {}),
                 ...(input.resolveSecretInputs ? { resolveSecretInputs: input.resolveSecretInputs } : {}),
                 ...(leavesSetupOut ? { withoutSetup: true } : {}),
+                ...(input.allowMissingProjectInputsForAgent ? { allowMissingProjectInputsForAgent: true } : {}),
                 ...(ingress.localActionContext ? { approvalContext: ingress.localActionContext } : {}), signal,
             }, presentation);
             let prepared = await read();
@@ -327,7 +329,10 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                     ? { ...admission.toolchain, configurationContent: plan.toolchainReviewInputs[0]?.content }
                     : admission.toolchain,
             } satisfies HostProjectNativeLaunchAdmission;
-            return { projectLaunch, ...(setupLeftOut ? { setupLeftOut: true as const } : {}), ...(projectLaunch.nativeAdapter
+            return { projectLaunch,
+                ...(setupLeftOut || plan.setupLeftOut ? { setupLeftOut: true as const } : {}),
+                ...(plan.setupHold ? { setupHold: plan.setupHold } : {}),
+                ...(projectLaunch.nativeAdapter
                 ? { nativeExecutableOwner: projectLaunch.nativeAdapter.lease.exec } : {}) };
         },
         async dispose() { try { await custody.release(); } finally { custody.dispose(); } },
