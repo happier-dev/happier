@@ -181,8 +181,8 @@ describe('pieces and agents in the views of a Session’s work', () => {
             sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
             agentEntries: [agent('writer', 'running')],
             pieceSources: [
-                task('Prices', 'completed'), task('Basket', 'started', ['writer']), task('Pictures', 'unstarted'),
-                waits('Checkout', ['Prices', 'Basket']), waits('Receipt', ['Checkout', 'Basket']),
+                waits('Receipt', ['Checkout', 'Basket']), waits('Checkout', ['Prices', 'Basket']),
+                task('Pictures', 'unstarted'), task('Basket', 'started', ['writer']), task('Prices', 'completed'),
             ],
             describeAgentStatus: entry => entry.status, describeProgress: () => '',
         });
@@ -200,6 +200,29 @@ describe('pieces and agents in the views of a Session’s work', () => {
         expect(drawn).not.toContain('Pictures');
         expect(drawn).toContain('sessionWork.pieces.waitForNothing');
         await flow.unmount();
+
+        // A phone draws the same without lines, so what waits stands after what it waits for.
+        const { Dimensions } = await import('react-native');
+        const window = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const phone = await renderScreen(<SessionWorkFlow projection={projection} onOpenItem={() => {}} />);
+        const order = ['Prices', 'Basket', 'Checkout', 'Receipt'].map(title => phone.getTextContent().indexOf(title));
+        expect(order.every(index => index >= 0)).toBe(true);
+        expect(order[2]).toBeGreaterThan(Math.max(order[0]!, order[1]!));
+        expect(order[3]).toBeGreaterThan(order[2]!);
+        await phone.unmount();
+        window.mockRestore();
+    }, 180_000);
+
+    it('draws an agent’s pieces at it on the Map, also where the agents stand side by side', async () => {
+        const { projectSessionWorkMap } = await import('./workMapProducer');
+        const { SessionWorkMapView } = await import('./SessionWorkMapView');
+        const { projection } = await setup();
+        const screen = await renderScreen(<SessionWorkMapView showFacts={false} testIDPrefix="map" projection={projection} onOpenItem={() => {}}
+            map={projectSessionWorkMap({ managerSessionId: 'lead', leadTitle: 'Lead', projection })} />);
+        await React.act(async () => screen.findHostByTestId('map')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 900, height: 400 } } }));
+        expect(screen.findHostByTestId('session-work-piece-marks:agent:writer')).not.toBeNull();
+        expect(screen.findHostByTestId('session-work-piece-marks:agent:reader')).toBeNull();
+        await screen.unmount();
     }, 180_000);
 
     it('leaves on the Map only whoever is on a piece, and who leads them', async () => {

@@ -49,7 +49,9 @@ export const SessionWorkFlow = React.memo(function SessionWorkFlow(props: Readon
     const previous = React.useRef<readonly WorkBoardEntry[] | undefined>(undefined);
     const entries = React.useMemo(() => groupWorkForBoard(projection, 'work', previous.current), [projection]);
     React.useEffect(() => { previous.current = entries; }, [entries]);
-    const items = React.useMemo(() => entries.filter((entry): entry is FlowEntry => entry.piece !== undefined && columns.has(entry.key)), [columns, entries]);
+    // First what others wait for: a phone draws no lines, so there the order alone says it.
+    const items = React.useMemo(() => entries.filter((entry): entry is FlowEntry => entry.piece !== undefined && columns.has(entry.key))
+        .sort((left, right) => columns.get(left.key)! - columns.get(right.key)!), [columns, entries]);
     const openPiece = useOpenWorkPiece(props.onOpenItem);
     const model = useHappierCollection<FlowEntry>({
         items, keyOf, selection: 'none', openKey: null, expandable: false,

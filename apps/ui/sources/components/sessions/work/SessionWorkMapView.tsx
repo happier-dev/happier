@@ -40,6 +40,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
     },
+    statusWithPieces: {
+        flexDirection: 'row',
+        flexShrink: 1,
+        alignItems: 'center',
+        gap: theme.space.s8,
+        minWidth: 0,
+    },
 }));
 
 export const SessionWorkMapView = React.memo((props: Readonly<{
@@ -74,8 +81,10 @@ export const SessionWorkMapView = React.memo((props: Readonly<{
                 : null,
         ].filter(Boolean).join(', ');
     }, [map]);
-    const renderStatus = React.useCallback((node: SessionWorkMapNode) => (
-        node.status ? (
+    // Its pieces are small marks at their agent, beside its state: a lane's narrow card has no other line.
+    const { piecesByWorkerKey } = projection;
+    const renderStatus = React.useCallback((node: SessionWorkMapNode) => {
+        const word = node.status ? (
             <Text
                 numberOfLines={1}
                 style={[
@@ -85,8 +94,10 @@ export const SessionWorkMapView = React.memo((props: Readonly<{
             >
                 {node.status.word}
             </Text>
-        ) : null
-    ), [styles]);
+        ) : null;
+        const pieces = piecesByWorkerKey.get(node.nodeId);
+        return pieces ? <View style={styles.statusWithPieces}>{word}<WorkPieceMarks workerKey={node.nodeId} pieces={pieces} /></View> : word;
+    }, [piecesByWorkerKey, styles]);
     const onOpen = React.useCallback((node: SessionWorkMapNode) => {
         const item = itemByKey.get(node.nodeId);
         if (item) onOpenItem(item);
@@ -108,12 +119,9 @@ export const SessionWorkMapView = React.memo((props: Readonly<{
     const renderLeading = React.useCallback((node: SessionWorkMapNode) => (
         <ExecutionRunAgentMark agentId={node.agentId} size={28} />
     ), []);
-    // Its pieces are small marks at their agent; without any, the wider Map has room for its facts.
-    const { piecesByWorkerKey } = projection;
     const renderSubtitle = React.useCallback((node: SessionWorkMapNode) => (
-        piecesByWorkerKey.has(node.nodeId) ? <WorkPieceMarks workerKey={node.nodeId} pieces={piecesByWorkerKey.get(node.nodeId)!} />
-            : showFacts && node.facts.length > 0 ? <Text numberOfLines={1} style={styles.subtitle}>{joinHappierFacts(...node.facts)}</Text> : null
-    ), [piecesByWorkerKey, showFacts, styles]);
+        node.facts.length > 0 ? <Text numberOfLines={1} style={styles.subtitle}>{joinHappierFacts(...node.facts)}</Text> : null
+    ), [styles]);
 
     // Finished work leaves the map and is named once under it (lab `session-A2`, `session-B`); List keeps it.
     const foldNote = React.useMemo(() => {
@@ -134,7 +142,7 @@ export const SessionWorkMapView = React.memo((props: Readonly<{
             accessibilityLabelForNode={accessibilityLabelForNode}
             renderStatus={renderStatus}
             renderLeading={renderLeading}
-            renderSubtitle={showFacts || piecesByWorkerKey.size > 0 ? renderSubtitle : undefined}
+            renderSubtitle={showFacts ? renderSubtitle : undefined}
             presentNode={presentNode}
             isNodeDisabled={isNodeDisabled}
             onOpen={onOpen}
