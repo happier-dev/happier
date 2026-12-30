@@ -14,6 +14,7 @@ import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputAutho
   type SessionInputRequestV1, type SessionMessageProvenanceV1 } from '../messages/sessionInputAdmission.js';
 import { isAuthoritativeHumanSessionFollowMessageV1 } from './sessionFollowUpdateEnvelopeV1.js';
 import { SessionIdSchema } from '../idsV1.js';
+import { resolveTranscriptBodySessionMessageRole } from '../messages/sessionMessageRole.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -103,7 +104,10 @@ export function readOpenedSessionFollowOriginalV1(input: Pick<SourceFacts, 'serv
     } else {
       if (row.data.messageRole === 'user') return { status: 'unavailable' };
       const content = body.data.content;
-      if (row.data.messageRole === 'agent' && !row.data.inputAdmissionReceipt && content.type === 'acp') {
+      // The notice names the person its lead acts for, so only the role its own host writes counts:
+      // Home lets another person's App leave an `event`, and an API token's plain record says `agent`.
+      if (!row.data.inputAdmissionReceipt && content.type === 'acp'
+        && row.data.messageRole === resolveTranscriptBodySessionMessageRole({ protocol: 'acp', body: content.data })) {
         helperQuiet = readSessionHelperQuietBodyV1(content.data);
       }
       event = content.type === 'acp' || content.type === 'codex'

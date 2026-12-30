@@ -5,6 +5,7 @@ import { readOpenedSessionFollowOriginalV1 } from '@happier-dev/protocol/session
 import { readAccountChangeRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { requireTranscriptMessageAppendProvenance } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
+import { resolveAcpSessionMessageRole } from '@/api/session/messageRole';
 import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -146,12 +147,14 @@ it('reopens a managed Session with its admitted quiet interval', async () => {
           body: { ...originalRow[1], summary: '[masked]' } }));
         const source = { sourceSessionId: 'engine-session', serverId: 'saved-home-profile', ownerAccountId: 'engine-account', origin: null };
         const row = { id: 'quiet-original', localId: originalRow[2].localId, seq: 1, createdAt: 1, updatedAt: 1,
-          messageRole: 'agent', content: { t: 'plain', v: opened } };
+          messageRole: resolveAcpSessionMessageRole(originalRow[1]), content: { t: 'plain', v: opened } };
         expect(readOpenedSessionFollowOriginalV1({ ...source, row, opened })).toMatchObject({
           status: 'occurrence', occurrence: { evidence: { event: { kind: 'helper_quiet' } } },
         });
-        expect(readOpenedSessionFollowOriginalV1({ ...source, row: { ...row, messageRole: 'user' }, opened }).status)
-          .not.toBe('occurrence');
+        for (const messageRole of ['user', 'event', 'agent'] as const) {
+          expect(readOpenedSessionFollowOriginalV1({ ...source, row: { ...row, messageRole }, opened }).status)
+            .not.toBe('occurrence');
+        }
         await vi.advanceTimersByTimeAsync(interval * 2);
         expect(countNotices()).toBe(1);
         await engine.vendor.say('The outline is open');
