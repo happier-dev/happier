@@ -10,6 +10,7 @@ import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
+import { refusalWords } from './PlanTaskSave';
 import type { PlanVersionChange, PlanVersionPhase } from './planTaskSaveState';
 
 /** What goes on is only said for reassurance, so a long list opens on a press. */
@@ -75,9 +76,9 @@ export function PlanVersionChangeView(props: Readonly<{
 /** The person pressed, and the job stayed as it was: why, and what the same press does now. */
 function Unchanged({ change, testID }: Readonly<{ change: PlanVersionChange; testID: string }>) {
     const styles = stylesheet;
-    const { readAgain, keeps } = change;
-    if (!readAgain && !keeps?.length) return null;
-    const words = keeps?.length ? keeps.map(({ title }) => t('session.planOutput.versionKeeps', { name: title })).join(' ')
+    const { readAgain, keeps, refused } = change;
+    if (!refused && !readAgain && !keeps?.length) return null;
+    const words = refused ? refusalWords(refused) : keeps?.length ? keeps.map(({ title }) => t('session.planOutput.versionKeeps', { name: title })).join(' ')
         : readAgain!.began.length === 0 ? t('session.planOutput.versionReadAgain')
         : t('session.planOutput.versionBegan', { names: joinList(readAgain!.began.map(name => t('session.planOutput.quotedTask', { name }))),
             began: readAgain!.began.length, count: change.gone.length, before: readAgain!.goneBefore });

@@ -76,6 +76,9 @@ function presentReply(reply: ActionReply | null, operation: Operation, prior = U
                 } } };
             }
         }
+        if (operation === 'revise' && prior.state.kind === 'changed' && prior.state.change) {
+            return { ...prior, state: { kind: 'changed', change: { ...prior.state.change, refused: reply.reason } } };
+        }
         if (operation === 'compare') return { state: { kind: 'changed', look: 'failed' }, openTaskId: prior.openTaskId };
         if (operation === 'lookup') return null;
         if (operation === 'check') return reply.reason === 'task_plan_not_saved' ? { state: { kind: 'absent' } } : UNSURE;

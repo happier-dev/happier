@@ -12,7 +12,7 @@ import type { PlanTaskSaveState } from './planTaskSaveState';
 
 type Line = Readonly<{ icon: IconName; title: string; detail?: string }>;
 
-function refusalWords(reason: string): string {
+export function refusalWords(reason: string): string {
     switch (reason) {
         case 'task_plan_batch_too_large': return t('session.planOutput.saveTooMany');
         case 'task_conflict': return t('session.planOutput.saveConflict');

@@ -559,7 +559,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
             // On the navigation plane (a side panel standing on the canvas) the band takes the plane's paint.
             { backgroundColor: onNavigationPlane ? 'transparent' : materialColor(theme.colors.surface.base, 'transparent') }]}>
             {large ? <><View style={styles.largeTop}>{contents}</View>
-                {path?.ruled ? <><View testID={`${testID}.rule`} style={styles.pathRule} />{lineView}</> : null}</> : columnMaxWidthPx === null ? contents : (
+                {path?.ruled ? <><View testID={`${testID}.rule`} style={[styles.pathRule, lineView ? null : styles.pathRuleLast]} />{lineView}</> : null}</> : columnMaxWidthPx === null ? contents : (
                 <View testID={`${testID}.column`} style={[styles.column, { maxWidth: columnMaxWidthPx }]}>{contents}</View>
             )}
             {props.shade === false ? null : <PaneHeaderShade />}
@@ -660,6 +660,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginHorizontal: -HAPPIER_PAGE_METRICS.pageTextInsetPx,
         backgroundColor: theme.colors.border.default,
     },
+    // With nothing beneath it the line is the header's own edge.
+    pathRuleLast: { marginBottom: -theme.space.s12 },
     // The mark's slot is one title line tall (height set from the title's line), the mark centred in it.
     largeMarkSlot: { flexShrink: 0, justifyContent: 'center', alignItems: 'center' },
     titleBlock: {

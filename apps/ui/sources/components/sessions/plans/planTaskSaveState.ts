@@ -27,6 +27,8 @@ export type PlanVersionChange = Readonly<{
         /** How many Tasks would have fallen away before. */
         goneBefore: number;
     }>;
+    /** Why the Home refused this change. The job is as it was, and the same press tries again. */
+    refused?: string;
     /** This Task has a discussion, so it stays in the job. */
     keeps?: readonly Readonly<{ id: string; title: string }>[];
 }>;

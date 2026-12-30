@@ -8,7 +8,7 @@ import { buildTriageEntryPageV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { useNavigationChromeShowsBack } from '@/components/ui/layout/navigationTitleChrome';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -116,7 +116,7 @@ function PlanChangeFrame(props: React.PropsWithChildren<Readonly<{
                 {props.title ? <PageHeader title={props.title} titleStatement alwaysShowTitle columnWidth="pane" description={props.reason} testID="plan-change-header" /> : null}
                 <View style={styles.body}>{props.children}</View>
             </ScrollView>
-            {phone && props.answers ? <PagePinnedBar testID="plan-change-foot"><View style={styles.foot}>{props.answers.map(answer => <View key={answer.key} style={styles.half}>{answer}</View>)}</View></PagePinnedBar> : null}
+            {phone && props.answers ? <PagePinnedBar testID="plan-change-foot"><RoundButtonSizeScope size="sheet" presentation="uniform"><View style={styles.foot}>{props.answers.map(answer => <View key={answer.key} style={styles.half}>{answer}</View>)}</View></RoundButtonSizeScope></PagePinnedBar> : null}
         </View>,
     );
 }
@@ -130,13 +130,13 @@ function tasksHref(): string {
 const styles = StyleSheet.create(theme => ({
     page: { flex: 1, minHeight: 0 },
     scroll: { flex: 1, minHeight: 0 },
-    content: { paddingTop: theme.space.s24, paddingBottom: HAPPIER_PAGE_METRICS.pagePaddingBottomPx, gap: HAPPIER_PAGE_METRICS.sectionGapPx },
+    content: { paddingTop: theme.space.s12, paddingBottom: HAPPIER_PAGE_METRICS.pagePaddingBottomPx, gap: HAPPIER_PAGE_METRICS.sectionGapPx },
     body: { paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx },
     answers: { flexDirection: 'row', gap: theme.space.s8 },
     foot: { flexDirection: 'row', gap: theme.space.s8 },
     half: { flex: 1, minWidth: 0 },
     reason: { flexDirection: 'row', gap: theme.space.s10, maxWidth: 720 },
-    reasonMark: { minHeight: 22, justifyContent: 'center' },
-    reasonWords: { flex: 1, minWidth: 0, color: theme.colors.text.secondary, ...Typography.variant('label') },
+    reasonMark: { alignSelf: 'flex-start', height: 21, justifyContent: 'center' },
+    reasonWords: { flex: 1, minWidth: 0, color: theme.colors.text.secondary, ...Typography.variant('reading') },
     words: { color: theme.colors.text.secondary, ...Typography.variant('body') },
 }));

@@ -82,3 +82,14 @@ it('changes nothing and says who began when the job moved on while the person wa
     expect(home.taskIds()).toContain(saved.tasks[1]!.taskId);
     expect(screen.findByTestId('plan-change-use')).toBeTruthy();
 });
+
+it('keeps the change in sight and says why when the Home refuses it', async () => {
+    const { home, screen, words } = await openChange();
+    home.onNextWrite(() => Response.json({ error: 'task_encryption_mode_mismatch' }, { status: 400 }));
+    await pressTestInstanceAsync(screen.findByTestId('plan-change-use')!);
+    await vi.waitFor(() => expect(screen.findByTestId('plan-change-note')).toBeTruthy());
+    expect(words()).toContain('Nothing was changed yet');
+    expect(words()).toContain('The tasks could not be saved. Try again.');
+    expect(words()).toContain('Show their payment page');
+    expect(screen.findByTestId('plan-change-use')).toBeTruthy();
+});
