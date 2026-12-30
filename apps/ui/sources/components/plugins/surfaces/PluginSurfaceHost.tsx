@@ -7,6 +7,7 @@ import { PluginCompanionOpenedFromContext } from '@/components/plugins/pages/plu
 import { resolveQualifiedPluginPageArtifact } from '@/components/plugins/pages/pluginPages';
 import { PluginSideColumnPluginContext, pluginSurfacePageOwnsMachineChip } from './pluginSurfaceMachineChip';
 import { readCurrentPluginUiRendererProjection, resolveBundledPluginUiRendererArtifact } from '@/sync/domains/plugins/availability/bundledPluginUiRendererArtifact';
+import { isPluginPageFromOwnComputer } from '@/sync/domains/plugins/availability/pluginCodeOrigin';
 import { useSupporterRingsForHome } from '@/components/account/useSupporterRingsForHome';
 import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import type { PluginPageLaunchOpen } from '@/components/plugins/pages/pluginPageNavigation';
@@ -26,7 +27,6 @@ import { readPluginUiAccountExecutableOrigin, type PluginUiAccountExecutableOrig
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { buildPluginDetailRoute, buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
-import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
 import { useAppShellPluginUiProjectionSubscription } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
@@ -3168,29 +3168,35 @@ function PluginSurfaceHostMount(props: Readonly<(
         projectedContribution: Readonly<Record<string, unknown>> | null,
         rendererKind: 'hostedWeb' | 'reactNative',
     ) => {
-        const contribution = resolveBundledPluginUiRendererArtifact(projectedContribution,
-            accountLifetime ? readCurrentPluginUiRendererProjection(accountLifetime.scope) : null);
+        const scope = accountLifetime?.scope;
+        const projections = scope ? readCurrentPluginUiRendererProjection(scope) : null;
+        const contribution = resolveBundledPluginUiRendererArtifact(projectedContribution, projections);
         const selectsMachineRenderer = (selectedSurfaceBinding?.targetKind === 'deploymentEnvironment' && accountExecutionOrigin === null)
             || (contribution?.artifactSelectionOwner === 'daemonProjection'
                 && props.contextualExecutionTarget?.installationId !== undefined);
-        if (!selectsMachineRenderer || !descriptor || !needsMachineExecution || (selectedSurfaceBinding?.kind !== 'destination' || selectedSurfaceBinding.container !== 'appPage')) {
-            return { contribution, exactSelectionMissing: false };
-        }
-        const exactContribution = resolveQualifiedPluginPageArtifact({
+        const exactPage = selectsMachineRenderer && needsMachineExecution
+            && selectedSurfaceBinding?.kind === 'destination' && selectedSurfaceBinding.container === 'appPage'
+            ? descriptor : null;
+        const candidate = exactPage ? resolveQualifiedPluginPageArtifact({
             projection: pluginExecution.machineProjection,
-            pagePlacementId: descriptor.id,
-            pluginId: descriptor.pluginId,
+            pagePlacementId: exactPage.id,
+            pluginId: exactPage.pluginId,
             occurrenceId: pluginExecution.selectedSupply?.occurrenceId ?? null,
             executionOrigin,
             rendererKind,
-        });
-        // Another person's computer does not replace the version the App or this Account already has.
-        if (contribution && accountLifetime && machineId
-            && readCurrentPluginUiRendererProjection(accountLifetime.scope).accountProjection?.installedPackagesById[descriptor.pluginId]
-            && isUiAccountActionForeignMachine(accountLifetime.scope, machineId)) {
-            return { contribution, exactSelectionMissing: false };
+        }) : contribution;
+        const candidateMachineId = (accountExecutionOrigin || exactPage)
+            ? readPluginUiContributionOrigin(candidate)?.machineId ?? (exactPage ? machineId : null)
+            : null;
+        // A renderer from another computer cannot replace code the App or Account already has.
+        const accountProjection = projections?.accountProjection;
+        if (candidateMachineId && accountProjection?.installedPackagesById[mountedPluginId]
+            && !isPluginPageFromOwnComputer({ kind: 'machine', machineId: candidateMachineId }, scope)) {
+            return { contribution: resolveBundledPluginUiRendererArtifact(projectedContribution, {
+                accountProjection, selectedProjection: accountProjection,
+            }), exactSelectionMissing: false };
         }
-        return { contribution: exactContribution, exactSelectionMissing: exactContribution === null };
+        return { contribution: candidate, exactSelectionMissing: Boolean(exactPage) && candidate === null };
     };
     const readHostedWebRenderer = (localId: string) => {
         if (selectedEmbeddedRenderer) {

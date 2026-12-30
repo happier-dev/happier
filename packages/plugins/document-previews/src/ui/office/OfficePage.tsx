@@ -1,0 +1,138 @@
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { defineUiSurface, ErrorState, LoadingState, formatHappierDataBytes, useSurfaceContext, type PassiveDocumentProps } from '@happier-dev/plugin-ui';
+import { buildArtifactHtmlDocumentV1, HARD_OPENABLE_CONTENT_MAX_BYTES_V1, type RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { addOfficeSelectionToMessage } from '../../office/composer/addOfficeSelectionToMessage.js';
+import { useOfficeDocument, type OfficeDocumentOptions } from '../../office/page/useOfficeDocument.js';
+import { hasTypingSeat, useOfficeTypingState } from '../../office/typing/useOfficeTyping.js';
+import type { OfficeRect, OfficeSelection } from '../../office/viewer/adapter.js';
+import { DocumentPreviewContents } from '../DocumentPreview.js';
+import { useDocumentPreviewCopy } from '../copy.js';
+import { OfficeChangeCard } from './OfficeChangeCard.js';
+import { OfficeParts } from './OfficeParts.js';
+import { OfficeSelectionBar } from './OfficeSelectionBar.js';
+import { OfficeTypingActions, OfficeTypingInPlace, OfficeTypingSeat } from './OfficeTyping.js';
+import { OfficeGlyph, useNarrowOfficePage } from './officeUi.js';
+import { officePlaceWords } from './placeWords.js';
+
+export type OfficePageProps = Readonly<{
+    context: RenderContext;
+    file: OfficeDocumentOptions['file'];
+    loadAdapter: OfficeDocumentOptions['loadAdapter'];
+    watchFile?: OfficeDocumentOptions['watchFile'];
+}>;
+
+/** On a wide page the bar stands at the selection; on a narrow one it keeps the bottom, under the thumb. */
+function selectionSeat(selection: OfficeSelection, container: HTMLElement): CSSProperties | undefined {
+    const rect = selection.rects[0];
+    if (!rect) return undefined;
+    const gap = 10, bar = 44;
+    const under = rect.y + rect.height + gap;
+    const top = under + bar < container.clientHeight ? under : Math.max(gap, rect.y - bar - gap);
+    return { top, left: Math.min(Math.max(gap, rect.x), Math.max(gap, container.clientWidth - 340)), right: 'auto', bottom: 'auto' };
+}
+
+/** One field over everything a selection covers: a paragraph can stand in several boxes. */
+function around(rects: OfficeSelection['rects']): OfficeRect {
+    const x = Math.min(...rects.map(rect => rect.x)), y = Math.min(...rects.map(rect => rect.y));
+    return { x, y, width: Math.max(...rects.map(rect => rect.x + rect.width)) - x, height: Math.max(...rects.map(rect => rect.y + rect.height)) - y };
+}
+
+function HostedOfficeQuickDocument({ bundle, title, testID }: PassiveDocumentProps) {
+    const document = useMemo(() => buildArtifactHtmlDocumentV1(bundle, { networkOff: true }), [bundle]);
+    return <iframe title={title} data-testid={testID} srcDoc={document} sandbox="" />;
+}
+
+export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePageProps) {
+    const copy = useDocumentPreviewCopy();
+    const { locale } = useSurfaceContext();
+    const narrow = useNarrowOfficePage();
+    const [container, setContainer] = useState<HTMLElement | null>(null);
+    const office = useOfficeDocument({ host: context.hostApi, file, container, loadAdapter, watchFile, locale });
+    const { content, viewer, selection, parts, missingFonts, fontSubstitutions, review } = office;
+    const [message, setMessage] = useState<{ of: OfficeSelection; adding: boolean; status: string | null } | null>(null);
+    const [dismissed, setDismissed] = useState<OfficeSelection | null>(null);
+    const pointed = selection && selection !== dismissed ? selection : null;
+    const current = message && message.of === selection ? message : null;
+    const ready = viewer.status === 'ready';
+    const seat = useMemo(() => pointed && container && !narrow ? selectionSeat(pointed, container) : undefined, [container, narrow, pointed]);
+
+    // A change that waits is answered first; until then nobody types over it.
+    const typed = useOfficeTypingState(ready && !review ? office.typing : null);
+    const { typing } = office;
+    const editing = typed?.editing ?? null;
+    const editable = editing?.editable;
+    // On a phone everything is typed under the file: a cell drawn that small has letters too small to type in.
+    const fieldInPlace = typed?.phase.kind === 'ready' && editable?.ok && !narrow
+        && pointed !== null && pointed.rects.length > 0 && JSON.stringify(pointed.place) === JSON.stringify(editing?.place);
+    // While editing, pressing another place opens that one.
+    useEffect(() => {
+        if (editing && typed?.phase.kind === 'ready' && pointed) void typing?.begin(pointed.place, officePlaceWords(copy, pointed.place));
+        // Only a new selection moves the field; the state it leads to must not.
+    }, [pointed, editing !== null]);
+
+    const add = async () => {
+        if (!pointed || content.status !== 'ready') return;
+        const label = officePlaceWords(copy, pointed.place, pointed.kind);
+        setMessage({ of: pointed, adding: true, status: null });
+        const result = await addOfficeSelectionToMessage(context.hostApi, {
+            address: { v: 1, source: file.source, sha256: content.sha256, place: pointed.place, label },
+            cells: [...pointed.cells ?? []], outline: [...parts?.labels ?? []],
+        }).catch(() => ({ status: 'failed' as const }));
+        if (result.status === 'applied') { setMessage(null); setDismissed(pointed); return; }
+        if (result.status === 'cancelled') { setMessage(null); return; }
+        setMessage({ of: pointed, adding: false, status: copy(result.status === 'composerUnavailable' ? 'officePage.noMessage' : 'officePage.notAdded') });
+    };
+
+    const failed = content.status === 'failed' ? content : null;
+    const tooLarge = failed?.code === 'tooLarge' && failed.sizeBytes !== undefined;
+    const password = failed?.code === 'office_password';
+    const unsupported = failed?.code === 'unsupported';
+    const failure = failed ? <ErrorState kind="unavailable" accessibilitySemantics="status" testID={tooLarge ? 'document-preview-tooLarge' : 'office-unavailable'}
+        title={copy(tooLarge ? 'tooLarge' : password ? 'officePage.password' : unsupported ? 'unsupported' : 'unavailable')}
+        description={tooLarge ? copy('tooLargeDescription', {
+            size: formatHappierDataBytes(failed.sizeBytes!, { kind: 'storage', locale }),
+            limit: formatHappierDataBytes(HARD_OPENABLE_CONTENT_MAX_BYTES_V1, { kind: 'storage', locale }),
+        }) : copy(password || unsupported ? 'handoff' : 'retryOrMenu')}
+        onRetry={tooLarge || password || unsupported ? undefined : () => { void office.checkReview(); }} /> : null;
+    return <div className="office-page" data-testid="office-page" data-format={file.format} data-viewer={viewer.status}>
+        {ready && (parts && parts.labels.length > 0 || typed) ? <div className="office-top">
+            {parts && parts.labels.length > 0 ? <OfficeParts labels={parts.labels} current={parts.current} onShow={index => { void office.showPart(index); }} /> : null}
+            {typed && typing ? <OfficeTypingActions typing={typing} state={typed} narrow={narrow} /> : null}
+        </div> : null}
+        <div className="office-document">
+            {/* The viewer starts behind today's preview and takes its place in one step. */}
+            <div ref={setContainer} className="office-viewer" data-ready={ready || undefined} aria-hidden={!ready} />
+            {failure ?? (ready ? null : content.status !== 'ready' || !content.preview
+                ? <LoadingState title={copy('reading')} testID="document-preview-loading" />
+                : <div className="office-quick"><DocumentPreviewContents preview={content.preview} format={file.format}
+                    DocumentPage={HostedOfficeQuickDocument} signal={context.signal} /></div>)}
+            <div className="office-selection-place" style={seat} data-floating={seat ? true : undefined}>
+                <OfficeSelectionBar
+                    place={ready && pointed && !editing ? officePlaceWords(copy, pointed.place) : null}
+                    adding={current?.adding ?? false}
+                    actions={!narrow && typed && typing && pointed && !pointed.readOnlyReason ? [{ id: 'type', label: copy('typing.type'), testID: 'office-type',
+                        renderIcon: (color, size) => <OfficeGlyph name="pencil" color={color} size={size} />,
+                        onPress: () => { void typing.begin(pointed.place, officePlaceWords(copy, pointed.place)); } }] : []}
+                    status={current?.status} onAdd={() => { void add(); }} onDismiss={() => setDismissed(pointed)} />
+            </div>
+            {typed && typing && pointed && fieldInPlace ? <OfficeTypingInPlace key={JSON.stringify(editing?.place)}
+                typing={typing} state={typed} rect={pointed.look?.rect ?? around(pointed.rects)} look={pointed.look} /> : null}
+        </div>
+        {viewer.status === 'failed' ? <p className="office-note">{copy('officePage.quickView')}</p>
+            : fontSubstitutions.length > 0 ? <p className="office-note" data-testid="office-missing-fonts">{fontSubstitutions.length === 1
+                ? copy('officePage.fontShown', { font: fontSubstitutions[0]!.wanted, shown: fontSubstitutions[0]!.shown })
+                : copy('officePage.fonts', { fonts: new Intl.ListFormat(locale).format(fontSubstitutions.map(font => font.wanted)) })}</p>
+            : missingFonts.length > 0 ? <p className="office-note" data-testid="office-missing-fonts">{missingFonts.length === 1
+                ? copy('officePage.font', { font: missingFonts[0]! })
+                : copy('officePage.fonts', { fonts: new Intl.ListFormat(locale).format(missingFonts) })}</p> : null}
+        {typing && hasTypingSeat(typed) ? <OfficeTypingSeat typing={typing} state={typed} narrow={narrow} /> : null}
+        {review ? <OfficeChangeCard key={review.change?.changeId} review={review}
+            onPrevious={() => { void office.previousChange(); }} onNext={() => { void office.nextChange(); }}
+            onShow={() => { const delta = review.change?.changes[review.index]; if (delta) void office.goTo(delta.place); }}
+            onUndo={() => { void office.undo(); }} onKeep={() => { void office.keep(); }}
+            onApplyAgain={() => { void office.applyAgain(); }} onCheckAgain={() => { void office.checkReview(); }} /> : null}
+    </div>;
+}
+
+/** What the hosted entry mounts: the page inside Happier's own provider, theme and words. */
+export const officeSurface = (props: Omit<OfficePageProps, 'context'>) => defineUiSurface(context => <OfficePage context={context} {...props} />);

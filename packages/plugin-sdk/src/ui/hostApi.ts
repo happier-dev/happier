@@ -156,6 +156,8 @@ import type {
     OpenableContentReadRequestInputV1,
     OpenableContentReadResultV1,
     OpenableContentRefV1,
+    OpenableContentSaveRequestV1,
+    OpenableContentSaveResultV1,
     OpenableContentStatResultV1,
     PluginUiContextEnrichmentV1,
     PluginUiContributionIdentityV1,
@@ -424,6 +426,8 @@ export type OpenableContentStatResult = OpenableContentStatResultV1;
 
 /** Typed bounded snapshot result; it never carries a byte array or a path. */
 export type OpenableContentReadResult = OpenableContentReadResultV1;
+export type OpenableContentSaveRequest = OpenableContentSaveRequestV1;
+export type OpenableContentSaveResult = OpenableContentSaveResultV1;
 
 /** Exact closed Protocol request: targeted selection or the one no-invoke Session literal. */
 export type SelectActionInputRequest = PluginUiSelectActionInputRequestV1;
@@ -682,13 +686,18 @@ export interface PluginUiHostApi {
     ): Promise<OpenableContentStatResult>;
     /**
      * Read one revision-bound, bounded snapshot for the exact opaque reference.
-     * The host owns currentness, cancellation, revision checks, and byte limits;
-     * this is read-only and deliberately has no write/editor counterpart.
+     * The host owns currentness, cancellation, revision checks, and byte limits.
      */
     readOpenableContent(
         request: OpenableContentReadRequest,
         options?: PluginCancellationOptions,
     ): Promise<OpenableContentReadResult>;
+
+    /** Save through the mounted file owner. Installed for writable bindings only. */
+    saveOpenableContent?(
+        request: OpenableContentSaveRequest,
+        options?: PluginCancellationOptions,
+    ): Promise<OpenableContentSaveResult>;
     /**
      * Select an exactly qualified destination, optionally with a bounded launch
      * argument and, for a full-page destination, a location under its page root.

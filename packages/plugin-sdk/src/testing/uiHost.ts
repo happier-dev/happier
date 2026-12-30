@@ -22,7 +22,7 @@ import { PluginUiDeviceStateRequestV1Schema, PluginUiDeviceStateResultV1Schema, 
 import { PluginUiSetPageNavigationRequestV1Schema, type PluginUiPageNavigationV1 } from '@happier-dev/protocol/plugins/ui/pageNavigation';
 import type { PluginUiHostApiWireEnvelopeV1 } from '@happier-dev/protocol/plugins/ui';
 import { DaemonPluginUiTargetedSurfaceMountsV1Schema, DaemonPluginUiTargetedSurfaceRendererAvailabilityV1Schema, readDaemonPluginUiTargetedSurfaceMountV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { OpenableContentReadRequestV1Schema, OpenableContentRefV1Schema, OpenableContentStatRequestV1Schema } from '@happier-dev/protocol/plugins/openableContent';
+import { OpenableContentReadRequestV1Schema, OpenableContentRefV1Schema, OpenableContentSaveRequestV1Schema, OpenableContentStatRequestV1Schema } from '@happier-dev/protocol/plugins/openableContent';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
@@ -49,6 +49,8 @@ import type {
     OpenableContentReadResult,
     OpenableContentReadRequest,
     OpenableContentRef,
+    OpenableContentSaveRequest,
+    OpenableContentSaveResult,
     OpenableContentStatResult,
     ComposerDecorationResultV1,
     ComposerDecorationSetV1,
@@ -445,6 +447,11 @@ export type PluginUiTestkitStatOpenableContentInput = Readonly<{
 }>;
 
 /** One revision-bound, bounded request parsed by the canonical Protocol owner. */
+export type PluginUiTestkitSaveOpenableContentInput = Readonly<{
+    request: OpenableContentSaveRequest;
+    signal: AbortSignal;
+}>;
+
 export type PluginUiTestkitReadOpenableContentInput = Readonly<{
     request: OpenableContentReadRequest & Readonly<{ maxBytes: number }>;
     signal: AbortSignal;
@@ -647,6 +654,9 @@ export type PluginUiTestkitHostHandlers = Readonly<{
     statOpenableContent?: (
         input: PluginUiTestkitStatOpenableContentInput,
     ) => OpenableContentStatResult | Promise<OpenableContentStatResult>;
+    saveOpenableContent?: (
+        input: PluginUiTestkitSaveOpenableContentInput,
+    ) => OpenableContentSaveResult | Promise<OpenableContentSaveResult>;
     readOpenableContent?: (
         input: PluginUiTestkitReadOpenableContentInput,
     ) => OpenableContentReadResult | Promise<OpenableContentReadResult>;
@@ -757,6 +767,7 @@ const hostMethodPolicies = {
     readResource: 'readResource',
     statOpenableContent: 'statOpenableContent',
     readOpenableContent: 'readOpenableContent',
+    saveOpenableContent: 'saveOpenableContent',
     watchOpenableContent: 'watchOpenableContent',
     watchResource: 'watchResource',
     openSurface: 'openSurface',
@@ -1615,6 +1626,14 @@ async function createPluginUiTestkitInternal<TSurface>(
                 const ref = OpenableContentRefV1Schema.safeParse(payload.ref);
                 if (!ref.success) throw fixtureError('invalid_payload', 'statOpenableContent reference is invalid.');
                 return await handlers.statOpenableContent({ ref: ref.data, signal });
+            }
+            case 'saveOpenableContent': {
+                if (!handlers.saveOpenableContent) {
+                    throw fixtureError('unsupported_method', 'saveOpenableContent is not installed.');
+                }
+                const request = OpenableContentSaveRequestV1Schema.safeParse(message.payload);
+                if (!request.success) throw fixtureError('invalid_payload', 'saveOpenableContent request is invalid.');
+                return await handlers.saveOpenableContent({ request: request.data, signal });
             }
             case 'readOpenableContent': {
                 if (!handlers.readOpenableContent) {

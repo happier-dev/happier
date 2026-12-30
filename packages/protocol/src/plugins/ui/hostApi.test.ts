@@ -371,3 +371,10 @@ it('negotiates openable file observation starting with host API 1.12', () => {
   expect(isPluginUiHostMethodSupportedInVersionV1('watchOpenableContent', '1.11.0')).toBe(false);
   expect(isPluginUiHostMethodSupportedInVersionV1('watchOpenableContent', '1.12.0')).toBe(true);
 });
+
+it('negotiates the openable save method only on host generation 1.12', () => {
+  expect(parseRequestEnvelopeMethod('saveOpenableContent')).toBe(true);
+  expect(parseWireRequestMethod('saveOpenableContent')).toBe(true);
+  expect(isPluginUiHostMethodSupportedInVersionV1('saveOpenableContent', '1.11.0')).toBe(false);
+  expect(isPluginUiHostMethodSupportedInVersionV1('saveOpenableContent', '1.12.0')).toBe(true);
+});

@@ -343,7 +343,8 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         <PaneLoadingFallback testID="artifact:bodyLoading" />
     ) : (
         <ArtifactBodyActionsProvider value={publishBodyActions}>
-            <ArtifactBody artifact={body.result?.artifact ?? artifact} prepared={body.result} onRetry={body.retry} margin={margin} lifetime={props.lifetime} />
+            <ArtifactBody artifact={body.result?.artifact ?? artifact} prepared={body.result} onRetry={body.retry} margin={margin} lifetime={props.lifetime}
+                canEdit={operations.canEdit && !props.earlier} />
         </ArtifactBodyActionsProvider>
     ));
 

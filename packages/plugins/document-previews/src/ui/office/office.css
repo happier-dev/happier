@@ -1,0 +1,82 @@
+.office-page {
+    --o-canvas: var(--happier-plugin-color-canvas); --o-text: var(--happier-plugin-color-text); --o-quiet: var(--happier-plugin-color-secondary-text);
+    --o-muted: var(--happier-plugin-color-muted-text); --o-edge: var(--happier-plugin-color-border); --o-line: var(--happier-plugin-color-divider);
+    --o-float: var(--happier-plugin-color-elevated-surface); --o-need: var(--happier-plugin-color-attention); --o-control: var(--happier-plugin-color-control);
+    --o-ease: cubic-bezier(.2, .8, .2, 1);
+    display: flex; flex-direction: column; height: 100dvh; min-height: 0; background: var(--o-canvas); color: var(--o-text);
+    font: 13px/18px var(--happier-plugin-text-body-family, system-ui), system-ui, sans-serif; -webkit-font-smoothing: antialiased;
+}
+.office-page p { margin: 0; }
+.office-parts { flex: none; display: flex; gap: 4px; padding: 6px 14px 8px; border-bottom: 1px solid var(--o-line); overflow-x: auto; scrollbar-width: none; }
+.office-part {
+    flex: none; height: 30px; padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--o-quiet);
+    font: 500 13px/18px var(--happier-plugin-text-body-family, system-ui), system-ui, sans-serif; cursor: pointer; transition: background-color .15s, color .15s;
+}
+.office-part:hover { color: var(--o-text); }
+.office-part[aria-selected=true] { background: var(--o-control); color: var(--o-text); font-weight: 600; }
+.office-part:focus-visible { outline: 2px solid var(--happier-plugin-color-focus); outline-offset: -2px; }
+.office-document { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+.office-viewer { position: absolute; inset: 0; visibility: hidden; }
+.office-viewer[data-ready] { visibility: visible; }
+/* The sheets stand above the document, in one place for the viewer and the simple view. */
+.office-viewer [data-testid="xlsx-sheet-tabs"] { display: none !important; }
+.office-quick { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 0 14px 14px; }
+.office-quick iframe { flex: 1; min-height: 0; width: 100%; border: 0; }
+.office-note { flex: none; padding: 8px 16px; color: var(--o-quiet); }
+
+/* The mark in the cell: old and new side by side; what follows is only underlined. The sheet is paper in both themes, so its marks are too. */
+.office-xlsx-mark {
+    --o-paper: #fff; --o-ink: #17191d; --o-ink-muted: #6b6f76; --o-paper-need: #9a5b00;
+    box-sizing: border-box; display: flex; align-items: flex-end; justify-content: flex-end; gap: .3em; padding: 0 2px; overflow: hidden;
+    white-space: nowrap; line-height: 1.2; font-variant-numeric: tabular-nums; color: var(--o-ink);
+}
+.office-xlsx-mark[data-align=left] { justify-content: flex-start; }
+.office-xlsx-mark s { color: var(--o-ink-muted); text-decoration-thickness: 1.5px; }
+.office-xlsx-mark b { font-weight: 700; }
+.office-xlsx-mark[data-kind=change] { background: color-mix(in srgb, var(--o-paper-need) 12%, var(--o-paper)); box-shadow: inset -1px -1px 0 rgb(0 0 0 / .12); }
+.office-xlsx-mark[data-kind=change][data-current=true] { box-shadow: inset 0 0 0 2px var(--o-paper-need); }
+.office-xlsx-mark[data-kind=change] s { animation: office-fade .3s backwards; }
+.office-xlsx-mark[data-kind=change] b { animation: office-rise .42s .1s cubic-bezier(.2, 1.3, .4, 1) backwards; }
+/* The new number stands in the sheet already; the mark only draws the line under it. */
+.office-xlsx-mark[data-kind=consequence] { padding-bottom: 0; }
+.office-xlsx-mark[data-kind=consequence] b { color: transparent; border-bottom: 2px dotted var(--o-paper-need); line-height: 1.15; animation: office-fade .42s .75s backwards; }
+
+.office-selection-place { position: absolute; z-index: 8; left: 10px; right: 10px; bottom: 10px; display: flex; justify-content: center; pointer-events: none; }
+.office-selection-place[data-floating] { justify-content: flex-start; max-width: calc(100% - 20px); }
+.office-selection-seat {
+    pointer-events: auto; min-width: 0; max-width: 100%;
+    filter: drop-shadow(0 0 .5px var(--o-muted)) drop-shadow(0 1px 1px rgb(0 0 0 / .06)) drop-shadow(0 8px 14px rgb(0 0 0 / .14));
+}
+
+.office-card {
+    flex: none; box-sizing: border-box; align-self: center; display: flex; align-items: center; gap: 8px; max-width: calc(100% - 40px); margin: 10px 20px 14px;
+    padding: 10px 10px 10px 16px; border-radius: 14px; background: var(--o-float); box-shadow: 0 0 0 1px var(--o-edge), 0 8px 24px rgb(0 0 0 / .12);
+    animation: office-in .32s var(--o-ease);
+}
+.office-card-words { flex: 1; min-width: 0; margin-right: 14px; display: flex; align-items: center; gap: 4px; }
+.office-card[data-many] .office-card-words { margin-right: 8px; }
+.office-card-place { flex: 1; min-width: 0; padding: 0; border: 0; border-radius: 9px; background: none; font: inherit; color: inherit; text-align: inherit; cursor: pointer; }
+.office-card[data-many] .office-card-place { min-width: 236px; padding: 3px 6px; text-align: center; }
+.office-card-place:hover { background: var(--o-control); box-shadow: 0 0 0 4px var(--o-control); }
+.office-card-place:focus-visible { outline: 2px solid var(--happier-plugin-color-focus); outline-offset: 3px; }
+.office-card-line { font-size: 15px; line-height: 21px; letter-spacing: -.15px; font-variant-numeric: tabular-nums; }
+.office-card-line s { color: var(--o-muted); text-decoration-thickness: 1.5px; }
+.office-card small { display: block; font-size: 12px; line-height: 17px; color: var(--o-quiet); font-variant-numeric: tabular-nums; }
+.office-card-before { flex: 1 0 100%; color: var(--o-quiet); }
+.office-card-problem { flex: 1 0 100%; color: var(--happier-plugin-color-danger); }
+.office-card-answers { flex: none; display: flex; gap: 8px; }
+
+@media (max-width: 600px) {
+    .office-parts { padding: 4px 10px 8px; }
+    .office-part { height: 36px; padding: 0 14px; }
+    .office-card { align-self: stretch; flex-wrap: wrap; max-width: none; margin: 8px 10px 10px; padding: 13px 12px 12px; }
+    .office-card .office-card-words { flex: 1 0 100%; box-sizing: border-box; margin: 0 0 4px; padding: 0 4px; }
+    .office-card[data-many] .office-card-words { padding: 0; }
+    .office-card[data-many] .office-card-place { min-width: 0; }
+    .office-card-answers { flex: 1 0 100%; }
+    .office-card-answers > * { flex: 1; }
+}
+@keyframes office-rise { from { opacity: 0; translate: 0 90%; } }
+@keyframes office-fade { from { opacity: 0; } }
+@keyframes office-in { from { opacity: 0; transform: translateY(16px); } }
+@media (prefers-reduced-motion: reduce) { .office-page *, .office-card { animation: none !important; } }

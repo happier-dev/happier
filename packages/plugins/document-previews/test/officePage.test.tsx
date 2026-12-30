@@ -1,0 +1,390 @@
+import { act, createElement } from 'react';
+import { JSDOM } from 'jsdom';
+import { createRoot } from 'react-dom/client';
+import { zipSync, strToU8, strFromU8, unzipSync } from 'fflate';
+import { afterEach, expect, it, vi } from 'vitest';
+import { computeSha256HexDigest } from '@happier-dev/plugin-sdk/protocol';
+import { useOfficeDocument, type OfficeDocumentOptions } from '../src/office/page/useOfficeDocument.js';
+import { PLUGIN_MANIFEST } from '../src/manifest.js';
+import { readOfficeFile } from '../src/office/page/readOfficeFile.js';
+import { officeSurface } from '../src/ui/office/OfficePage.js';
+import { createSurfaceContextFixture } from '../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
+import type { RenderContext, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
+
+const createHostedContext = vi.hoisted(() => vi.fn<() => Promise<RenderContext>>());
+vi.mock('@happier-dev/plugin-sdk/ui/client', async importOriginal => ({
+    ...await importOriginal<typeof import('@happier-dev/plugin-sdk/ui/client')>(),
+    createPluginUiRenderContext: createHostedContext,
+}));
+
+async function openHostedPage(launchInput?: RenderContext['launchInput'], fail = false) {
+    const { openOffice } = await import('../src/ui/hosted-web/office-xlsx/entry.js');
+    dom = new JSDOM('<main id="office"></main>');
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const controller = new AbortController();
+    const surface = createSurfaceContextFixture({ colorScheme: 'light' });
+    let update: ((value: SurfaceContext) => void) | undefined;
+    if (fail) createHostedContext.mockRejectedValueOnce(new Error('Host unavailable'));
+    else createHostedContext.mockResolvedValueOnce({ surface, launchInput, signal: controller.signal,
+        plugin: { id: 'com.acme.fixture', version: '1' }, hostApi: {
+            async readResource() { throw new Error('Unexpected Resource read'); },
+            async watchContext(listener: (value: SurfaceContext) => void) { update = listener; return { async dispose() {} }; },
+        } as RenderContext['hostApi'],
+    });
+    await act(async () => { await openOffice(); });
+    return { surface, setContext: (next: SurfaceContext) => act(async () => { update?.(next); }),
+        close: () => act(async () => { controller.abort(); }) };
+}
+
+it('updates the hosted document theme and language while the page is open', async () => {
+    const page = await openHostedPage();
+    try {
+        const element = document.documentElement;
+        expect(element.style.getPropertyValue('--happier-plugin-color-canvas')).toBe(page.surface.theme.colors.canvas);
+        expect(element.style.colorScheme).toBe('light');
+        await page.setContext({ ...page.surface, locale: 'fr', colorScheme: 'dark', translations: {
+            'plugins.documentPreviews.chooseFile': 'Choisissez un fichier',
+        }, theme: {
+            ...page.surface.theme, colors: { ...page.surface.theme.colors, canvas: '#123456' },
+        } });
+        expect(element.style.getPropertyValue('--happier-plugin-color-canvas')).toBe('#123456');
+        expect(element.style.colorScheme).toBe('dark');
+        expect(element.lang).toBe('fr');
+        expect(document.getElementById('office')?.textContent).toBe('Choisissez un fichier');
+    } finally { await page.close(); }
+});
+
+it.each([
+    [undefined, false, 'Choose a file in Files'],
+    [{ ref: { kind: 'workspaceFile', handle: 'opaque' }, workspaceFile: { workspaceId: 'ws', machineId: 'machine', path: 'report.doc' } }, false, 'Choose a file in Files'],
+    [undefined, true, 'Preview unavailable'],
+] as const)('shows a hosted page fallback when it cannot open %j', async (input, failure, text) => {
+    const page = await openHostedPage(input, failure);
+    try { expect(document.getElementById('office')?.textContent).toContain(text); }
+    finally { await page.close(); }
+});
+
+const source = { kind: 'workspaceFile', workspaceId: 'ws', machineId: 'machine', path: 'prices.xlsx' } as const;
+const file = { source, ref: { kind: 'workspaceFile', handle: 'opaque' }, format: 'xlsx' } as const;
+
+it('routes only workbooks to the hosted viewer and keeps the existing Artifact and quick previews', () => {
+    const workspaceFile = { workspaceId: source.workspaceId, machineId: source.machineId, path: 'Prices.XLSM' };
+    expect(readOfficeFile({ launchInput: { ref: file.ref, workspaceFile } })).toEqual({
+        ...file, source: { ...workspaceFile, kind: 'workspaceFile' },
+    });
+    const viewers = PLUGIN_MANIFEST.contributes.openableContentViewers;
+    for (const kind of ['project', 'session', 'app']) {
+        expect(viewers?.find(viewer => viewer.id === `xlsx-${kind}-file-viewer`)?.extensions).toContain('.xlsm');
+    }
+    for (const kind of ['project', 'session', 'app']) {
+        for (const format of ['docx', 'pptx', 'xlsx']) {
+            const view = PLUGIN_MANIFEST.contributes.ui?.views.find(candidate => candidate.id === `${format}-${kind}-file`);
+            const hosted = format === 'xlsx' && kind !== 'app';
+            expect(view).toMatchObject(hosted ? { renderer: 'office-xlsx', fallbackRenderers: ['xlsx'] } : { renderer: format });
+        }
+    }
+    expect(viewers?.find(viewer => viewer.id === 'xlsx-app-file-viewer')?.mimeTypes).toContain('application/vnd.ms-excel.sheet.macroEnabled.12');
+});
+const changeId = 'c0d0e0f0-1234-1234-1234-123456789012';
+const places = ['Prices', 'Other'].map(sheet => ({ format: 'xlsx' as const, sheet, range: 'B4' }));
+const sheetPart = 'xl/worksheets/sheet1.xml';
+const workbookWithValue = (cell: string) => zipSync({
+    'xl/workbook.xml': strToU8('<workbook xmlns:r="urn:rel"><sheets><sheet name="Prices" r:id="rId1"/></sheets></workbook>'),
+    'xl/_rels/workbook.xml.rels': strToU8('<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>'),
+    [sheetPart]: strToU8(`<worksheet><sheetData><row><c r="B4"><v>${cell}</v></c></row></sheetData></worksheet>`),
+});
+const workbook = workbookWithValue('12');
+const change = {
+    changeId, source, before: { sha256: 'a'.repeat(64) }, after: { sha256: 'b'.repeat(64) },
+    changes: places.map(place => ({ place, label: place.sheet, before: 12, after: 13 })),
+    consequences: [], notices: [],
+};
+
+const mounted: Array<ReturnType<typeof createRoot>> = [];
+let dom: JSDOM | undefined;
+afterEach(async () => {
+    await act(async () => { mounted.splice(0).forEach(root => root.unmount()); });
+    dom?.window.close();
+    dom = undefined;
+    vi.unstubAllGlobals();
+});
+
+async function setup() {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    dom = new JSDOM();
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    let watch: ((changeId?: string) => void) | undefined;
+    const container = document.createElement('div');
+    let bytes = workbook;
+    let revision = 'rev1';
+    const stat = vi.fn<OfficeDocumentOptions['host']['statOpenableContent']>(async () => ({
+        status: 'ready', sizeBytes: bytes.length, contentClass: 'binary', mimeType: 'application/octet-stream', revision,
+    }));
+    const read = vi.fn<OfficeDocumentOptions['host']['readOpenableContent']>(async () => ({
+        status: 'ready', revision, content: { kind: 'base64', base64: Buffer.from(bytes).toString('base64') },
+    }));
+    const action = vi.fn<OfficeDocumentOptions['host']['executeAction']>(async () => ({ kind: 'no_review' }));
+    let cell = '12';
+    const open = vi.fn(async (loaded: Uint8Array) => {
+        const sheet = unzipSync(loaded)[sheetPart];
+        if (sheet) cell = strFromU8(sheet).match(/<v>([^<]*)<\/v>/)?.[1] ?? '';
+    });
+    const goTo = vi.fn(async (_place: typeof places[number]) => {});
+    const dispose = vi.fn();
+    const loadAdapter = vi.fn<OfficeDocumentOptions['loadAdapter']>(async () => () => ({
+        open, goTo, dispose,
+        onSelect: () => () => {}, onParts: () => () => {}, showPart: async () => {},
+        mark() {},
+        async read() { return { ok: true, input: 'text', typed: cell, shown: cell }; },
+        async following() { return []; },
+        async edit(edit) {
+            if (edit.kind === 'setCells') cell = String(edit.cells[0].value);
+        },
+        async save() { return workbookWithValue(cell); },
+    }));
+    const save = vi.fn<NonNullable<OfficeDocumentOptions['host']['saveOpenableContent']>>(async request => {
+        expect(request.expectedRevision).toBe(revision);
+        revision = `saved-edition-${computeSha256HexDigest(Buffer.from(request.base64, 'base64'))}`;
+        bytes = new Uint8Array(Buffer.from(request.base64, 'base64'));
+        return { status: 'saved', revision };
+    });
+    const options: OfficeDocumentOptions = {
+        file, container, host: { statOpenableContent: stat, readOpenableContent: read, executeAction: action, saveOpenableContent: save }, loadAdapter,
+        watchFile(listener) {
+            watch = listener;
+            return () => { watch = undefined; };
+        },
+    };
+    let current!: ReturnType<typeof useOfficeDocument>;
+    function Probe() { current = useOfficeDocument(options); return null; }
+    let root: ReturnType<typeof createRoot>;
+    return {
+        options, stat, read, action, open, goTo, dispose, loadAdapter, save,
+        view: () => current,
+        async mount() {
+            root = createRoot(document.createElement('div'));
+            mounted.push(root);
+            await act(async () => root.render(createElement(Probe)));
+            await settle(() => expect(current.content.status).not.toBe('loading'));
+        },
+        changeFile: (changeId?: string) => act(async () => { revision = 'rev2'; watch?.(changeId); }),
+        close: () => act(async () => { mounted.splice(mounted.indexOf(root), 1); root.unmount(); }),
+        setBytes: (value: Uint8Array) => { bytes = value; },
+    };
+}
+
+async function settle(assertion: () => void) {
+    await vi.waitFor(async () => { await act(async () => {}); assertion(); });
+}
+
+it('keeps the workbook cells readable in the hosted quick preview when the interactive viewer fails', async () => {
+    const page = await setup();
+    page.open.mockRejectedValueOnce(new Error('Interactive viewer unavailable'));
+    window.matchMedia = vi.fn(() => ({
+        matches: false, addEventListener() {}, removeEventListener() {},
+    }) as MediaQueryList);
+    const controller = new AbortController();
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    const renderOffice = officeSurface({ file, loadAdapter: page.loadAdapter });
+    await act(async () => root.render(renderOffice({
+        surface: createSurfaceContextFixture({ colorScheme: 'light' }),
+        plugin: { id: 'com.acme.fixture', version: '1' },
+        signal: controller.signal,
+        hostApi: { ...page.options.host,
+            async readResource() { throw new Error('Unexpected Resource read'); },
+            async watchContext() { return { async dispose() {} }; },
+        } as RenderContext['hostApi'],
+    })));
+    await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe('failed'));
+    await settle(() => {
+        const preview = container.querySelector<HTMLIFrameElement>('iframe[title="Prices"]');
+        expect(preview?.hasAttribute('sandbox')).toBe(true);
+        expect(new window.DOMParser().parseFromString(preview!.srcdoc, 'text/html').body.textContent).toContain('12');
+    });
+});
+
+it('opens the preview and viewer from one returned body and follows a new edition only while open', async () => {
+    const page = await setup();
+    await page.mount();
+    expect(page.view().content).toMatchObject({ status: 'ready', revision: 'rev1', preview: { parts: [{ label: 'Prices' }] } });
+    expect(page.stat).toHaveBeenCalledTimes(1);
+    expect(page.read).toHaveBeenCalledTimes(1);
+    expect(page.open).toHaveBeenCalledWith(workbook);
+    await page.changeFile();
+    await settle(() => expect(page.view().content).toMatchObject({ status: 'ready', revision: 'rev2' }));
+    expect(page.read).toHaveBeenCalledTimes(2);
+    expect(page.loadAdapter).toHaveBeenCalledTimes(1);
+    await page.close();
+    await page.changeFile();
+    expect(page.read).toHaveBeenCalledTimes(2);
+    expect(page.dispose).toHaveBeenCalledTimes(1);
+});
+
+it('routes an outside revision to typing without reading or reopening over a draft', async () => {
+    const page = await setup();
+    await page.mount();
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    const typing = page.view().typing!;
+    await act(async () => { await typing.begin(places[0]); typing.type('mine'); });
+    await page.changeFile();
+    expect(typing.get()).toMatchObject({ phase: { kind: 'changed' }, drafts: [{ typed: 'mine' }] });
+    expect(page.view().content).toMatchObject({ status: 'ready', revision: 'rev1' });
+    expect(page.stat).toHaveBeenCalledTimes(2);
+    expect(page.read).toHaveBeenCalledTimes(1);
+    expect(page.open).toHaveBeenCalledTimes(1);
+});
+
+it('uses the returned revision on the next typing Save and reads the saved value when the page reopens', async () => {
+    const page = await setup();
+    await page.mount();
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    const typing = page.view().typing!;
+    await act(async () => { await typing.begin(places[0]); typing.type('19'); await typing.save(); });
+    const first = await page.save.mock.results[0]!.value;
+    await act(async () => { await typing.begin(places[0]); typing.type('20'); await typing.save(); });
+    const second = await page.save.mock.results[1]!.value;
+    expect(first.status).toBe('saved');
+    expect(second.status).toBe('saved');
+    if (first.status !== 'saved' || second.status !== 'saved') throw new Error('Expected both saves to succeed');
+    expect(page.save.mock.calls.map(([request]) => request.expectedRevision)).toEqual(['rev1', first.revision]);
+    expect(typing.get()).toMatchObject({ phase: { kind: 'saved' }, drafts: [] });
+    expect(page.view().content).toMatchObject({ status: 'ready', revision: second.revision });
+    expect(page.stat).toHaveBeenCalledTimes(1);
+    expect(page.read).toHaveBeenCalledTimes(1);
+
+    await page.close();
+    await page.mount();
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    const reopened = page.view().typing!;
+    expect(page.read).toHaveBeenLastCalledWith(expect.objectContaining({ ref: file.ref, expectedRevision: second.revision }), expect.anything());
+    await act(async () => { await reopened.begin(places[0]); });
+    expect(reopened.get()).toMatchObject({ drafts: [], editing: { editable: { shown: '20' } } });
+});
+
+it.each([
+    { status: 'refused', errorCode: 'permission_denied' },
+    { status: 'unconfirmed', current: 'unknown', canApplyAgain: false },
+] as const)('keeps the typing draft when a $status save is followed by a file-watch update', async result => {
+    const page = await setup();
+    await page.mount();
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    const typing = page.view().typing!;
+    page.save.mockResolvedValueOnce(result);
+    await act(async () => { await typing.begin(places[0]); typing.type('19'); await typing.save(); });
+    expect(typing.get()).toMatchObject({ phase: { kind: result.status }, drafts: [{ typed: '19' }] });
+    page.setBytes(workbookWithValue('25'));
+    await page.changeFile();
+    expect(page.view().typing).toBe(typing);
+    expect(typing.get().drafts).toMatchObject([{ before: '12', typed: '19' }]);
+    expect(page.view().content).toMatchObject({ status: 'ready', revision: 'rev1' });
+    expect(page.read).toHaveBeenCalledTimes(1);
+});
+
+it.each(['refusal', 'exception'] as const)('shows a workbook review after an inspection %s only when a change was requested', async failure => {
+    const page = await setup();
+    const code = failure === 'refusal' ? 'office_checkout_unavailable' : 'unavailable';
+    if (failure === 'refusal') page.action.mockResolvedValue({ kind: 'review', state: 'could_not_check', code });
+    else page.action.mockRejectedValue(Object.assign(new Error(), { code }));
+
+    await page.mount();
+    await act(async () => { await page.view().checkReview(); });
+    expect(page.view().content).toMatchObject({ status: 'ready', preview: { parts: [{ label: 'Prices' }] } });
+    expect(page.view().review).toBeNull();
+
+    await page.changeFile(changeId);
+    await settle(() => expect(page.view().review).toMatchObject({ state: 'could_not_check', code }));
+    await act(async () => { await page.view().checkReview(); });
+    expect(page.action).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ source, changeId }), expect.anything());
+});
+
+it.each(['prepared', 'original', 'changed', 'could_not_check'] as const)('reopens a review in the owner’s %s state', async state => {
+    const page = await setup();
+    page.action.mockResolvedValue({ kind: 'review', state, change, ...(state === 'could_not_check' ? { code: 'access_denied' } : {}) });
+    await page.mount();
+    await settle(() => expect(page.view().review).toMatchObject({ state, change }));
+    expect(page.action).toHaveBeenCalledWith(expect.anything(), {
+        source, observedSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+    }, expect.anything());
+    if (state === 'prepared') {
+        await act(async () => { await page.view().nextChange(); await page.view().previousChange(); });
+        expect(page.goTo.mock.calls).toEqual([[places[1]], [places[0]]]);
+    }
+    await act(async () => {
+        await (state === 'original' ? page.view().undo() : page.view().applyAgain());
+    });
+    expect(page.action).toHaveBeenCalledTimes(1);
+});
+
+it.each(['load', 'start'] as const)('keeps the usable preview if the adapter cannot %s', async mode => {
+    const page = await setup();
+    const failure = Object.assign(new Error(), { code: 'worker_unavailable' });
+    if (mode === 'load') page.loadAdapter.mockRejectedValueOnce(failure);
+    else page.open.mockRejectedValueOnce(failure);
+    await page.mount();
+    expect(page.view().content).toMatchObject({ status: 'ready', preview: { parts: [{ label: 'Prices' }] } });
+    await settle(() => expect(page.view().viewer).toEqual({ status: 'failed', code: 'worker_unavailable' }));
+});
+
+it.each(['access_denied', 'tooLarge', 'office_password'] as const)('surfaces %s before starting the adapter', async code => {
+    const page = await setup();
+    if (code === 'access_denied') page.read.mockResolvedValueOnce({ status: 'unavailable', errorCode: code });
+    if (code === 'tooLarge') page.stat.mockResolvedValueOnce({ status: 'tooLarge', sizeBytes: 10_000_001 });
+    if (code === 'office_password') page.setBytes(Buffer.concat([
+        Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.from('EncryptedPackage\0EncryptionInfo\0', 'utf16le'),
+    ]));
+    await page.mount();
+    expect(page.view().content).toMatchObject({ status: 'failed', code });
+    expect(page.loadAdapter).not.toHaveBeenCalled();
+});
+
+it('discovers the review of the next edited edition while the earlier review is open', async () => {
+    const page = await setup();
+    const next = { ...change, changeId: '01234567-1234-1234-1234-123456789012' };
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change });
+    await page.mount();
+    await settle(() => expect(page.view().review?.change).toEqual(change));
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change: next });
+    await page.changeFile();
+    await settle(() => expect(page.view().review?.change).toEqual(next));
+    expect(page.action.mock.calls[1][1]).toEqual({ source, observedSha256: expect.any(String) });
+});
+
+it('reconciles an unconfirmed Undo against the newly read bytes and permits explicit apply again', async () => {
+    const page = await setup();
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change });
+    await page.mount();
+    await settle(() => expect(page.view().review).toMatchObject({ state: 'prepared' }));
+    page.action.mockRejectedValueOnce(Object.assign(new Error(), { code: 'reply_lost' }));
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'original', change });
+    await act(async () => { await page.view().undo(); });
+    expect(page.view().review).toMatchObject({ state: 'original', code: 'reply_lost', busy: false });
+    expect(page.action.mock.calls.map(([, input]) => input)).toEqual([
+        expect.objectContaining({ source }), { changeId, operation: { kind: 'undo' } },
+        expect.objectContaining({ source, changeId }),
+    ]);
+});
+
+it('closes the acknowledged Undo review while the restored edition is still loading', async () => {
+    const page = await setup();
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change });
+    await page.mount();
+    await settle(() => expect(page.view().review?.state).toBe('prepared'));
+    let finishRead!: () => void;
+    page.stat.mockImplementationOnce(() => new Promise(resolve => {
+        finishRead = () => resolve({ status: 'ready', sizeBytes: workbook.length,
+            contentClass: 'binary', mimeType: 'application/octet-stream', revision: 'rev2' });
+    }));
+    page.action.mockResolvedValueOnce({ kind: 'undone', change });
+    let undo!: Promise<void>;
+    await act(async () => { undo = page.view().undo(); });
+    try {
+        expect(page.view().review).toBeNull();
+    } finally {
+        await act(async () => { finishRead(); await undo; });
+    }
+});

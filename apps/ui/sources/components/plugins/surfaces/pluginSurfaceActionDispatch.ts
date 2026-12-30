@@ -4010,10 +4010,16 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
     }) : undefined;
     const readForeignPage = () => readForeignPluginPage(input.callerPageOrigin,
         input.actionAccountLifetime?.scope ?? (openableHandlers ? input.accountLifetime?.scope : undefined));
-    const { watchOpenableContent, ...openableReadHandlers } = openableHandlers ?? {};
+    const { watchOpenableContent, saveOpenableContent, ...openableReadHandlers } = openableHandlers ?? {};
     const readOpenableHandlers = (): PluginSurfaceHostApiHandlers => readForeignPage()
         ? openableReadHandlers
-        : { ...openableReadHandlers, ...(watchOpenableContent ? { watchOpenableContent } : {}) };
+        : openableHandlers ?? {};
+    const refuseRequest = (request: PluginUiHostApiRequestEnvelopeV1) => {
+        if (openableHandlers && request.method !== 'saveOpenableContent' && !input.viewerMethods?.has(request.method)) return undefined;
+        const page = readForeignPage();
+        return page && refuseForeignPageHostRequest(request, page, input.mountedComposer,
+            () => createPluginSurfaceActionFailurePayload(projectHostActionFailure(createForeignPageRefusalV1())));
+    };
     if (openableHandlers && !input.viewerMethods?.size) {
         return createPluginSurfaceHostApi({
             surfaceContext: input.surfaceContext,
@@ -4024,6 +4030,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
             ...(input.isConnectionPending ? { isConnectionPending: input.isConnectionPending } : {}),
             ...(input.isCurrent ? { isCurrent: input.isCurrent } : {}),
             readHandlers: readOpenableHandlers,
+            refuseRequest,
             ...(input.disposeMountedHostApiHandlers
                 ? { onDispose: input.disposeMountedHostApiHandlers }
                 : {}),
@@ -4251,12 +4258,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
         return resourceResult ?? mountedResult;
     };
     const hostApi = createPluginSurfaceHostApi({ ...hostApiInput,
-        refuseRequest: request => {
-            if (openableHandlers) return undefined;
-            const page = readForeignPage();
-            return page && refuseForeignPageHostRequest(request, page, input.mountedComposer,
-                () => createPluginSurfaceActionFailurePayload(projectHostActionFailure(createForeignPageRefusalV1())));
-        },
+        refuseRequest,
         get admissionMethods() {
             if (openableHandlers && readForeignPage()) return [];
             refreshMachineBindings();

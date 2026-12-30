@@ -3250,7 +3250,28 @@ describe('plugin UI domain client transport adapter', () => {
         })).rejects.toMatchObject({ code: 'invalid_negotiation' });
     });
 
-    it('transports only an opaque openable-content ref and strictly decodes bounded stat/read results', async () => {
+    it('omits saving when a read-only mount or an older host does not advertise it', async () => {
+        for (const apiVersion of ['1.11.0', PLUGIN_UI_HOST_API_VERSION_V1] as const) {
+            let receive: ((message: unknown) => void) | undefined;
+            const api = await createPluginUiHostApiClientFromTransport({
+                apiRange: apiVersion,
+                authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+                identity,
+                transport: {
+                    subscribe(listener) { receive = listener; return { dispose: () => undefined }; },
+                    send(message) {
+                        if (message.kind === 'negotiate') receive?.({
+                            wireVersion: 1, kind: 'negotiated', identity, apiVersion,
+                            methods: ['statOpenableContent', 'readOpenableContent'],
+                        });
+                    },
+                },
+            });
+            expect(api.saveOpenableContent).toBeUndefined();
+        }
+    });
+
+    it('transports only an opaque openable-content ref for stat, read, and save', async () => {
         let receive: ((message: unknown) => void) | undefined;
         let requestNumber = 0;
         const sent: PluginUiHostApiWireEnvelopeV1[] = [];
@@ -3265,7 +3286,7 @@ describe('plugin UI domain client transport adapter', () => {
                     sent.push(message);
                     if (message.kind === 'negotiate') receive?.({
                         wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
-                        methods: ['statOpenableContent', 'readOpenableContent'],
+                        methods: ['statOpenableContent', 'readOpenableContent', 'saveOpenableContent'],
                     });
                 },
             },
@@ -3314,6 +3335,16 @@ describe('plugin UI domain client transport adapter', () => {
             },
         });
         await expect(malformed).rejects.toMatchObject({ code: 'invalid_payload' });
+
+        const payload = { ref, expectedRevision: 'revision-1', base64: 'aGVsbG8=', as: 'copy', copyNameSuffix: ', with changes' } as const;
+        const save = api.saveOpenableContent?.(payload);
+        expect(sent.at(-1)).toMatchObject({ kind: 'request', method: 'saveOpenableContent', payload });
+        const unconfirmed = { status: 'unconfirmed', current: 'original', canApplyAgain: true };
+        receive?.({
+            wireVersion: 1, kind: 'result', identity, requestId: 'openable-4', method: 'saveOpenableContent',
+            result: unconfirmed,
+        });
+        await expect(save).resolves.toEqual(unconfirmed);
     });
 
     it('rejects malformed resource bytes instead of silently decoding corrupted base64', async () => {

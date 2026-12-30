@@ -156,6 +156,7 @@ export type { OpenableContentBody } from './hostApi.js';
 export type { OpenableContentReadRequest } from './hostApi.js';
 export type { OpenableContentReadResult } from './hostApi.js';
 export type { OpenableContentRef } from './hostApi.js';
+export type { OpenableContentSaveRequest, OpenableContentSaveResult } from './hostApi.js';
 export type { OpenableContentStatResult } from './hostApi.js';
 export { HARD_OPENABLE_CONTENT_MAX_BYTES_V1, OpenableContentRefV1Schema } from './hostApi.js';
 export type { PluginHostedWebAccountDataBridgeChangeV1 } from './hostedWeb.js';

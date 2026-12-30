@@ -18,13 +18,19 @@
     },
     "./happier-plugin-ui/docx": "./src/ui/docx.ts",
     "./happier-plugin-ui/xlsx": "./src/ui/xlsx.ts",
+    "./happier-plugin-ui/office-selection": "./src/ui/office/OfficeSelectionCutout.tsx",
     "./happier-plugin-ui/pptx": "./src/ui/pptx.ts",
     "./happier-plugin-ui/zip": "./src/ui/zip.ts",
-    "./happier-plugin-ui/epub": "./src/ui/epub.ts"
+    "./happier-plugin-ui/epub": "./src/ui/epub.ts",
+    "./happier-plugin-ui/hosted-web/office-xlsx/index.html": "./src/ui/hosted-web/office-xlsx/index.html"
+  },
+  "happierPluginUi": {
+    "browserOnlyArtifacts": ["office-xlsx"]
   },
   "files": ["src", "dist", ".happier-plugin", ".happier-plugin-build", "package.json"],
   "scripts": {
-    "build": "node ../../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
+    "build": "node ../../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json --happier-staged-output-script build:ui",
+    "build:ui": "happier-plugin-build-ui",
     "build:finite": "pnpm --silent run build",
     "project:finite": "node --experimental-strip-types ../../../apps/cli/scripts/build-owned/checkBundledPluginWorkspace.mjs",
     "test": "../../../apps/stack/bin/hstack-exec --script=test:local",

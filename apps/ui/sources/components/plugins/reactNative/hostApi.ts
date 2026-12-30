@@ -92,6 +92,7 @@ import { FilesystemDownloadOutputSchema } from '@happier-dev/protocol/actions/fi
 import { randomUUID } from '@/platform/randomUUID';
 import {
     OpenableContentReadResultV1Schema,
+    OpenableContentSaveResultV1Schema,
     OpenableContentStatResultV1Schema,
 } from '@happier-dev/protocol/plugins/openableContent';
 import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -1015,6 +1016,23 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
         return Object.freeze({ dispose: wrapped });
     }
 
+    const saveOpenableContent: NonNullable<PluginUiHostApi['saveOpenableContent']> = async (request, options) => {
+        assertActive(options?.signal);
+        assertInstalled('saveOpenableContent');
+        const result = await transport.request('saveOpenableContent', {
+            ref: { kind: request.ref.kind, handle: request.ref.handle },
+            expectedRevision: request.expectedRevision,
+            base64: request.base64,
+            as: request.as,
+            ...(request.as === 'copy' && request.copyNameSuffix !== undefined
+                ? { copyNameSuffix: request.copyNameSuffix } : {}),
+        }, options?.signal ? { signal: options.signal } : undefined);
+        assertDeliveryActive(options?.signal);
+        const parsed = OpenableContentSaveResultV1Schema.safeParse(result);
+        if (!parsed.success) throwHostApiError('invalid_payload', ['openable_content_save_response_invalid']);
+        return parsed.data;
+    };
+
     // Subscription addresses, like request ids, are opaque wire correlation.
     // Mount/artifact/target identity stays in the admitted surface envelope;
     // embedding it here can exceed the daemon's existing subscription-id bound.
@@ -1341,6 +1359,9 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             }, options?.signal ? { signal: options.signal } : undefined);
             assertDeliveryActive(options?.signal);
             return readCanonicalOpenableContentStat(result);
+        },
+        get saveOpenableContent() {
+            return resolveNegotiatedMethods().includes('saveOpenableContent') ? saveOpenableContent : undefined;
         },
         readOpenableContent: async (request, options) => {
             assertActive(options?.signal);

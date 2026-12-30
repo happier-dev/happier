@@ -273,6 +273,7 @@ const GENERATED_DESTINATION_UNAVAILABLE_HOST_METHODS = new Set<PluginUiHostMetho
     'statOpenableContent',
     'readOpenableContent',
     'watchOpenableContent',
+    'saveOpenableContent',
     'openSurface',
     // Only an ephemeral-input mount installs the terminal settlement owner.
     // An ordinary generated destination must not advertise it.
@@ -2701,7 +2702,8 @@ async function mountEncryptedAccountHostedWeb(
     fixture: Awaited<ReturnType<typeof prepareEncryptedAccountHostedWebFixture>>,
     iframeSource?: ReturnType<typeof createOpaquePluginFrameSource>,
     observeProjection = false,
-    initialLaunch?: Readonly<{ mountInstanceKey: string; subPath: string; retainedVisible?: boolean }>,
+    initialLaunch?: Readonly<{ mountInstanceKey: string; subPath?: string; retainedVisible?: boolean;
+        binding?: { openableContent: PluginSurfaceOpenableContentBinding } }>,
     platform: 'web' | 'desktop' = 'web',
 ) {
     const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
@@ -9179,6 +9181,68 @@ describe('PluginSurfacePlacementHost', () => {
             await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
             expect(pluginDataTransport.request.mock.calls).toHaveLength(0);
         } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        ['workspaceFile', 'own'], ['workspaceFile', 'shared'],
+        ['artifact', 'own'], ['artifact', 'shared'], ['artifact', 'unknown'],
+    ] as const)('chooses the renderer for an Account %s viewer with a %s development computer', async (kind, computer) => {
+        const fixture = await prepareEncryptedAccountHostedWebFixture({ accountEncryptionMode: 'plain', bundled: true });
+        const scope = pluginSurfaceAccountLifetime.value!.scope;
+        const { storage } = await import('@/sync/domains/state/storage');
+        const machineId = 'viewer-development-computer';
+        if (computer !== 'unknown') {
+            const accountId = computer === 'own' ? scope.accountId : 'account-b';
+            const machine = createHydratedPlainMachineFixture({ id: machineId, accountId });
+            const shared = createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId: accountId, machine });
+            act(() => storage.getState().applyMachines([computer === 'own' ? machine : {
+                ...machine, isShared: true, access: shared.access,
+            }], true, { sourceServerId: scope.serverId }));
+        }
+
+        const development = createHostedWebFixturePackage({ pluginId: fixture.pluginId, bundleMarker: 'development-viewer' });
+        const id = `hostedWeb:${fixture.pluginId}:panel`;
+        const { projectPluginHostedWebArtifactEntryV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
+        const developmentEntry = projectPluginHostedWebArtifactEntryV1({
+            pluginId: fixture.pluginId, pluginVersion: development.version,
+            contributionId: 'panel', source: { kind: 'artifact', artifact: 'panel' },
+            artifact: development.graph, artifactSelectionOwner: 'daemonProjection', requiredHostMethods: [],
+            hostedWebPolicy: deriveGeneratedHostedWebAssetPolicyV1(development.graph),
+            runtime: { state: 'available', decision: { state: 'render', reason: 'available', diagnostics: [] },
+                diagnostics: [], artifactReadIdentity: { artifactDigest: development.graph.digest } },
+        });
+        const placement = { ...fixture.placement, binding: destinationBinding({
+            pluginId: fixture.pluginId, destinationId: fixture.placement.descriptorId, rendererId: 'panel',
+            container: 'detailsTab', target: { kind: 'app' },
+        }) };
+        const projection = {
+            ...fixture.projection,
+            surfacePlacementsById: { ...fixture.projection.surfacePlacementsById, [placement.id]: placement },
+            hostedWebById: { ...fixture.projection.hostedWebById, [id]: {
+                ...developmentEntry,
+                hostOrigin: { machineId, serverId: scope.serverId, phase: 'current' as const,
+                    interactionEnabled: true, executionOrigin: null },
+            } },
+        };
+        const ref = { kind, handle: 'opened-viewer' } as const;
+        const screen = await mountEncryptedAccountHostedWeb({ ...fixture, projection }, undefined, false, {
+            mountInstanceKey: 'file-viewer',
+            binding: { openableContent: {
+                ref,
+                stat: async () => ({ status: 'unavailable' }),
+                read: async () => ({ status: 'unavailable' }),
+            } },
+        });
+        try {
+            const { PluginHostedWebArtifactAdoptionPane } = await import('@/components/plugins/hostedWeb/ArtifactTransactionPanes');
+            const expected = computer === 'own' ? development.graph : fixture.graph;
+            await vi.waitFor(() => expect(
+                screen.root.findAllByType(PluginHostedWebArtifactAdoptionPane).at(-1)?.props.admission?.artifactGraph.digest,
+                surfaceFixtureDiagnostics(screen, fixture.pluginId),
+            ).toBe(expected.digest));
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it.each(['plain', 'e2ee'] as const)('renders %s web from the daemon materialization when Account hosting is disabled', async (accountEncryptionMode) => {

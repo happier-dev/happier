@@ -25,6 +25,7 @@ type ArtifactBodyProps = Readonly<{
     artifact: DecryptedArtifact;
     prepared: ArtifactViewRead | null;
     onRetry: () => void;
+    canEdit?: boolean;
     margin?: ArtifactPassageMargin;
     /** The Home this document was opened on, when its link names one. */
     lifetime?: ServerAccountScopeLifetime;
@@ -44,6 +45,9 @@ function ArtifactBodyFallback(props: ArtifactBodyProps) {
         const { readArtifactBinaryForAccount } = await import('@/sync/ops/actions/actionAccountContext');
         return readArtifactBinaryForAccount(lifetime.scope, artifactId, reference, signal);
     }, [lifetime]);
+    const writableRevision = React.useMemo(() => props.canEdit && artifact.bodyVersion !== undefined
+        ? { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } : undefined,
+    [props.canEdit, artifact.headerVersion, artifact.bodyVersion]);
     const assetPack = React.useMemo(() => parseInstalledAssetPackArtifact(artifact), [artifact]);
     if (assetPack) return <StoreAssetPackGallery pack={assetPack.pack} />;
     if (isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header)) return <ArtifactHtmlBody
@@ -54,7 +58,7 @@ function ArtifactBodyFallback(props: ArtifactBodyProps) {
         artifact={artifact} lifetime={props.lifetime} />;
     if (artifact.body !== null && typeof artifact.body === 'object') return <ArtifactBinaryBody
         artifactId={artifact.id} reference={artifact.body} bodyVersion={artifact.bodyVersion} name={artifact.title || t('artifacts.untitled')} readBytes={readBytes}
-        initialBytes={props.prepared?.binaryBytes} onRetry={props.onRetry} scope={props.lifetime?.scope} />;
+        initialBytes={props.prepared?.binaryBytes} onRetry={props.onRetry} scope={props.lifetime?.scope} writableRevision={writableRevision} />;
     const body = typeof artifact.body === 'string' ? artifact.body : '';
     const text = readArtifactBodyText(artifact, body);
     const language = readArtifactCodeLanguage(artifact);

@@ -635,11 +635,13 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
                     let body: Parameters<LazyActionAccountContext['updateArtifactDocument']>[0]['body'];
                     let staged: ReturnType<HostedWebArtifactBinary['consume']> | undefined;
+                    let onBinaryCommitted: Parameters<LazyActionAccountContext['updateArtifactDocument']>[0]['onBinaryCommitted'];
                     if ('uploadHandle' in args) {
                         const local = context.artifactBinaryTransfer?.consume?.(args);
+                        onBinaryCommitted = local?.committed;
                         staged = local ? undefined : options?.hostedArtifactBinary?.consume(args.uploadHandle, args, { ...context, signal });
                         const binary = local ?? staged;
-                        if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable' };
+                        if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable', effectAttempted: false };
                         body = { bytes: binary.bytes, mime: binary.mime };
                     } else {
                         body = 'uploadPath' in args ? await readUpload(context, args, signal) : 'body' in args ? args.body : undefined;
@@ -649,7 +651,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         artifactId: args.artifactId, expectedRevision: args.expectedRevision, header: args.header, body, savedBy, signal,
                         restoredFromBodyVersion: 'restoredFromBodyVersion' in args ? args.restoredFromBodyVersion : undefined,
                         ...(crewMutation ? { crewMutation } : {}),
-                        authorityCeiling,
+                        authorityCeiling, onBinaryCommitted,
                     }, openedArtifact);
                     if (result.ok) staged?.committed(result.revision);
                     return result.ok ? { artifactId: args.artifactId, revision: result.revision } : result;

@@ -13,6 +13,12 @@ const nonempty = string({ minLength: 1 });
 const changeId = string({ pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' });
 const value = union([string(), number(), literal(true), literal(false), literal(null)]);
 const cellRef = string({ pattern: '^[A-Za-z]+[1-9][0-9]*$' });
+export const OfficeCellExcerptSchema = object({
+    ref: cellRef,
+    value,
+    text: string().optional(),
+    name: string().optional(),
+}, closed);
 const delta = object({
     place: OfficePlaceSchema, label: nonempty, before: value, after: value,
     name: nonempty.optional(), beforeText: string().optional(), afterText: string().optional(),
@@ -27,6 +33,7 @@ export const OfficeChangeSchema = object({
 export const OfficeInspectInputSchema = union([
     object({ address: OfficeAddressSchema }, closed),
     object({ changeId }, closed),
+    object({ source: OfficeSourceSchema, changeId: changeId.optional(), observedSha256: OfficeHashSchema.optional() }, closed),
 ]);
 export const OfficeInspectResultSchema = union([
     object({ kind: literal('no_review') }, closed),

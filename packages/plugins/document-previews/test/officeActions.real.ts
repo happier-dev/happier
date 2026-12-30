@@ -95,9 +95,11 @@ async function fixture(name: string, onCleanup: (callback: () => Promise<void>) 
     const inspect = (opened = address) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address: opened }, { requesterAccount, surface: 'ui' });
     const review = (changeId: string, account = requesterAccount) =>
         kit.invokeAction(OFFICE_ACTION_IDS.inspect, { changeId }, { requesterAccount: account, surface: 'ui' });
+    const reopen = (observedSha256: string, account = requesterAccount) =>
+        kit.invokeAction(OFFICE_ACTION_IDS.inspect, { source, observedSha256 }, { requesterAccount: account, surface: 'ui' });
     const follow = (changeId: string, kind: 'undo' | 'keep' | 'applyAgain', account = requesterAccount) =>
         kit.invokeAction(OFFICE_ACTION_IDS.edit, { changeId, operation: { kind } }, { requesterAccount: account, surface: 'ui' });
-    return { address, edit, inspect, review, follow, original, path, writes: () => writes, reads: () => reads, launches: () => launches,
+    return { address, edit, inspect, review, reopen, follow, original, path, writes: () => writes, reads: () => reads, launches: () => launches,
         loseReply: (point?: 'before' | 'after') => { reply = point; } };
 }
 
@@ -125,11 +127,16 @@ test('PRICE edits workbook bytes once with cross-sheet consequences, then Undo a
         ],
     } });
     expect(book.writes()).toBe(1);
+    const readsBeforeReopen = book.reads();
+    expect(await book.reopen(sha256(after))).toMatchObject({ kind: 'review', state: 'prepared', change: { changeId: id } });
+    expect(await book.reopen(sha256(after), { accountId: 'installed-account' })).toEqual({ kind: 'no_review' });
+    expect(book.reads()).toBe(readsBeforeReopen);
     expect(await book.review(id, { accountId: 'installed-account' })).toEqual({ kind: 'no_review' });
     await expect(book.follow(id, 'undo', { accountId: 'installed-account' })).rejects.toMatchObject({ code: 'office_change_not_found' });
     expect(await book.follow(id, 'undo')).toMatchObject({ kind: 'undone' });
     expect(await readFile(book.path)).toEqual(book.original);
     expect(await book.review(id)).toEqual({ kind: 'no_review' });
+    expect(await book.reopen(sha256(book.original))).toEqual({ kind: 'no_review' });
     const second = randomUUID();
     await book.edit(second);
     expect(await book.follow(second, 'keep')).toEqual({ kind: 'kept' });
@@ -145,32 +152,51 @@ test('lost replies are resolved by hashes and stale Undo preserves another write
     const id = randomUUID();
     book.loseReply('before');
     await expect(book.edit(id)).rejects.toMatchObject({ code: 'reply_lost' });
-    expect(await book.review(id)).toMatchObject({ kind: 'review', state: 'original' });
+    expect(await book.reopen(sha256(await readFile(book.path)))).toMatchObject({ kind: 'review', state: 'original' });
     book.loseReply();
     await book.follow(id, 'applyAgain');
-    expect(await book.review(id)).toMatchObject({ state: 'prepared' });
-    await writeFile(book.path, book.original);
-    expect(await book.review(id)).toMatchObject({ state: 'original' });
-    expect(await readFile(book.path)).toEqual(book.original);
-    await book.follow(id, 'applyAgain');
+    const prepared = await readFile(book.path);
+
+    book.loseReply('before');
+    await expect(book.follow(id, 'undo')).rejects.toMatchObject({ code: 'reply_lost' });
+    expect(await readFile(book.path)).toEqual(prepared);
+    expect(await book.reopen(sha256(prepared))).toMatchObject({ state: 'prepared', change: { changeId: id } });
+
     book.loseReply('after');
     await expect(book.follow(id, 'undo')).rejects.toMatchObject({ code: 'reply_lost' });
-    expect(await book.review(id)).toMatchObject({ state: 'original' });
     expect(await readFile(book.path)).toEqual(book.original);
+    expect(await book.reopen(sha256(book.original))).toMatchObject({ state: 'original', change: { changeId: id } });
+
+    book.loseReply();
+    await book.follow(id, 'applyAgain');
+    // Drop delivery to the caller after the Action has restored the file and closed the review.
+    await expect(book.follow(id, 'undo').then(result => {
+        expect(result).toMatchObject({ kind: 'undone', change: { changeId: id } });
+        throw new PluginError({ code: 'reply_lost' });
+    })).rejects.toMatchObject({ code: 'reply_lost' });
+    expect(await readFile(book.path)).toEqual(book.original);
+    expect(await book.review(id)).toEqual({ kind: 'no_review' });
+    expect(await book.reopen(sha256(book.original))).toEqual({ kind: 'no_review' });
+
     const second = randomUUID();
     book.loseReply('after');
     await expect(book.edit(second)).rejects.toMatchObject({ code: 'reply_lost' });
-    expect(await book.review(second)).toMatchObject({ state: 'prepared' });
+    expect(await book.reopen(sha256(await readFile(book.path)))).toMatchObject({ state: 'prepared', change: { changeId: second } });
     book.loseReply();
-    const otherBytes = Buffer.from('second writer');
+    await writeFile(book.path, book.original);
+    expect(await book.reopen(sha256(await readFile(book.path)))).toMatchObject({ state: 'original', change: { changeId: second } });
+    expect(await readFile(book.path)).toEqual(book.original);
+    await book.follow(second, 'applyAgain');
+
+    const otherBytes = await readFile(new URL('sheet-priced.xlsx', samples));
     await writeFile(book.path, otherBytes);
     await expect(book.follow(second, 'undo')).rejects.toMatchObject({ code: 'hash_mismatch' });
-    expect(await book.review(second)).toMatchObject({ state: 'changed' });
+    expect(await book.reopen(sha256(await readFile(book.path)))).toMatchObject({ state: 'changed', change: { changeId: second } });
     expect(await readFile(book.path)).toEqual(otherBytes);
     const launched = book.launches();
     await expect(book.edit()).rejects.toMatchObject({ code: 'hash_mismatch' });
     expect(book.launches()).toBe(launched);
-    expect(book.writes()).toBe(4);
+    expect(book.writes()).toBe(6);
 });
 
 test('pivot edits and locked, macro or password refusals preserve the file as required', async ({ onTestFinished }) => {

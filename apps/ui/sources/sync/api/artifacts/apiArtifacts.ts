@@ -17,6 +17,7 @@ import { backoff } from '@/utils/timing/time';
 import { ARTIFACT_APPROVAL_PROFILE_RULES_CHANGE_QUERY_V1, type ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { Artifact, ArtifactCreateRequest, ArtifactUpdateRequest, ArtifactUpdateResponse, type ArtifactListItem } from '@/sync/domains/artifacts/artifactTypes';
 import { HappyError } from '@/utils/errors/errors';
+import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { createServerFetchForActiveServer, serverFetch, type ServerFetch } from '@/sync/http/client';
 import { encodeBase64 } from '@/encryption/base64';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, iterateArtifactUploadFrameV1,
@@ -59,16 +60,22 @@ export function encodeArtifactListCursor(row: Readonly<{ artifactId: string; upd
 }
 
 export async function uploadArtifactContent(credentials: AuthCredentials, destination: ArtifactUploadDestinationV1,
-    content: ArtifactBlobStoredContentV1, opts: Pick<ArtifactApiOptions, 'request' | 'signal'> & ArtifactWriteAuthorityOptions): Promise<Response> {
+    content: ArtifactBlobStoredContentV1, opts: Pick<ArtifactApiOptions, 'request' | 'signal' | 'retry'> & ArtifactWriteAuthorityOptions): Promise<Response> {
     throwIfAborted(opts.signal);
     const upload = await createBinaryUploadBody(iterateArtifactUploadFrameV1(destination, content), { signal: opts.signal });
+    let issued = false;
     try {
         return await (opts.request ?? serverFetch)(ARTIFACT_UPLOAD_PATH_V1, {
         method: 'POST', body: upload.body,
         headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1,
             ...(opts.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: opts.authorityCeiling } : {}) },
         ...(opts.signal ? { signal: opts.signal } : {}),
-        }, { includeAuth: false, retry: 'none' });
+        }, { includeAuth: false, retry: 'none', ...(opts.retry === 'none' ? { onIssued: () => { issued = true; } } : {}) });
+    } catch (error) {
+        if (issued && !opts.signal?.aborted && isTransientConnectivityError(error)) {
+            throw new HappyError('Artifact upload acknowledgement is unavailable', false, { code: 'outcome_unknown', cause: error });
+        }
+        throw error;
     } finally { await upload.dispose(); }
 }
 

@@ -1155,6 +1155,24 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         });
     }
 
+    it('exposes saving only on the writable mount', async () => {
+        const viewer = createAdapterOverHost({});
+        const save = vi.fn(async () => ({ status: 'saved', revision: 'new' } as const));
+        const editor = createAdapterOverHost({ saveOpenableContent: save });
+        try {
+            expect(viewer.api.saveOpenableContent).toBeUndefined();
+            const copy = {
+                ref: { kind: 'workspaceFile', handle: 'opened' }, expectedRevision: 'old', base64: '',
+                as: 'copy', copyNameSuffix: ', with changes',
+            } as const;
+            await expect(editor.api.saveOpenableContent?.(copy)).resolves.toEqual({ status: 'saved', revision: 'new' });
+            expect(save).toHaveBeenCalledWith(expect.objectContaining({ payload: copy }), undefined);
+        } finally {
+            viewer.dispose();
+            editor.dispose();
+        }
+    });
+
     it('tells the owner to stop an admitted Action control and settles once with the result the owner reports', async () => {
         const stop = new AbortController();
         const settled = vi.fn();

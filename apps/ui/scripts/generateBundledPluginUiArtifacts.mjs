@@ -1,5 +1,5 @@
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, utimes, writeFile } from 'node:fs/promises';
-import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,7 @@ import {
 } from '../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { PLUGIN_PACKAGE_PREFIX, pluginPackageNameToPackageId, readBundledPluginPackageNames } from '../../cli/scripts/build-owned/bundledPluginMembership.ts';
 import { readBundledPluginUiDeclarationSource, renderBundledPluginUiDeclarationSource } from './bundledPluginUiDeclarationSource.mjs';
+import { nativeBundledPluginUiInventoryPath } from './bundledPluginUiInventoryPaths.cjs';
 import { resolveBrandMarkOpticalScale } from './brandMarkOpticalScale.mjs';
 import { reapHistoricalTempRoots } from '../../stack/scripts/utils/dev_targets/historical_temp_roots.mjs';
 import { observePidLiveness } from '../../stack/scripts/utils/proc/pids.mjs';
@@ -77,7 +78,10 @@ function readBundledPluginUiArtifactsInventory(inventoryPath) {
 }
 
 export function resolveBundledPluginUiArtifactsInputPaths(inventoryPath) {
-  return readBundledPluginUiArtifactsInventory(inventoryPath)?.paths ?? null;
+  const browser = readBundledPluginUiArtifactsInventory(inventoryPath);
+  if (!browser) return null;
+  const native = readBundledPluginUiArtifactsInventory(nativeBundledPluginUiInventoryPath(inventoryPath));
+  return [...new Set([...browser.paths, ...(native?.paths ?? [])])];
 }
 
 /** Inventories own retained graph membership; the serving lifecycle owns when
@@ -94,7 +98,11 @@ export async function reapBundledPluginUiArtifactStore({ artifactStoreDir, inven
     return result;
   }
   const store = resolve(artifactStoreDir);
-  const inventories = [...new Set(inventoryPaths.map(path => resolve(path)))];
+  const inventories = [...new Set(inventoryPaths.flatMap(path => {
+    const browserPath = resolve(path);
+    const nativePath = nativeBundledPluginUiInventoryPath(browserPath);
+    return existsSync(nativePath) ? [browserPath, nativePath] : [browserPath];
+  }))];
   const isStage = name => name.startsWith('.happier-plugin-ui-stage-');
   const contains = (directory, path) => path === directory || path.startsWith(`${directory}${sep}`);
   let referenceSnapshot = null;
@@ -235,8 +243,18 @@ export function readBundledPluginUiArtifactsRetainedInventory(inventoryPath) {
  * the normal compiler can later replace this same file atomically for Metro.
  */
 export async function retainBundledPluginUiArtifactsInventory({ inventoryPath, outputPath }) {
-  const retained = readBundledPluginUiArtifactsInventory(inventoryPath);
-  if (!retained) return false;
+  const full = readBundledPluginUiArtifactsInventory(inventoryPath);
+  if (!full) return false;
+  const nativePath = nativeBundledPluginUiInventoryPath(inventoryPath);
+  const native = existsSync(nativePath) ? readBundledPluginUiArtifactsInventory(nativePath) : full;
+  if (!native) return false;
+  await relocateBundledPluginUiInventory({ retained: native,
+    inventoryPath: native === full ? inventoryPath : nativePath, outputPath: nativeBundledPluginUiInventoryPath(outputPath) });
+  await relocateBundledPluginUiInventory({ retained: full, inventoryPath, outputPath });
+  return true;
+}
+
+async function relocateBundledPluginUiInventory({ retained, inventoryPath, outputPath }) {
   let index = 0;
   let declarationIndex = 0;
   const output = retained.source.replace(INVENTORY_REQUIRE, (_match, prefix) => `${prefix}require(${JSON.stringify(retained.references[index++])});`)
@@ -256,7 +274,6 @@ export async function retainBundledPluginUiArtifactsInventory({ inventoryPath, o
   const temporaryPath = `${outputPath}.tmp.${process.pid}`;
   await writeFile(temporaryPath, output, 'utf8');
   await rename(temporaryPath, outputPath);
-  return true;
 }
 
 function parseJson(bytes, path) {
@@ -406,11 +423,17 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
     let pluginManifest;
     let packageName;
     let packageVersion;
+    let browserOnlyArtifacts;
     let pluginId = pluginManifests[pluginDirectory]?.id ?? `happier.${pluginDirectory}`;
     try {
       packageJson = parseJson(await readFile(packageJsonPath, 'utf8'), packageJsonPath);
       packageName = readRequiredString(packageJson, 'name', packageJsonPath);
       packageVersion = readRequiredString(packageJson, 'version', packageJsonPath);
+      const declaredBrowserOnlyArtifacts = packageJson.happierPluginUi?.browserOnlyArtifacts ?? [];
+      if (!Array.isArray(declaredBrowserOnlyArtifacts) || declaredBrowserOnlyArtifacts.some(id => typeof id !== 'string')) {
+        throw new Error(`Invalid happierPluginUi.browserOnlyArtifacts in ${packageJsonPath}`);
+      }
+      browserOnlyArtifacts = new Set(declaredBrowserOnlyArtifacts);
       if (!packageName.startsWith(PLUGIN_PACKAGE_PREFIX)) {
         throw new Error(`Bundled Plugin UI package '${packageName}' must use the '${PLUGIN_PACKAGE_PREFIX}' prefix`);
       }
@@ -505,7 +528,8 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
     if (!artifactsRoot && pluginResources.length === 0) break;
     for (const entry of entries) {
       const source = { packageName, packageVersion, pluginId, artifactId: entry.artifactId,
-        tier: entry.tier, digest: entry.digest, artifactGraph: entry };
+        tier: entry.tier, digest: entry.digest, artifactGraph: entry,
+        browserOnly: entry.tier === 'hostedWeb' && browserOnlyArtifacts.has(entry.artifactId) };
       if (retainedArtifactDirectories?.has(pluginDirectory)) {
         const files = entry.files.map(file => ({
           relativePath: file.relativePath,
@@ -885,19 +909,7 @@ export async function generateBundledPluginUiArtifacts({
       }
     }
   }
-  const declarationPaths = new Map();
-  const targetedDeclarationPaths = new Map();
-  for (const declaration of collected.declarations) {
-    declarationPaths.set(declaration.pluginId, await publishBundledDataAsset('declarations', 'declaration.json.bundle',
-      Buffer.from(renderBundledPluginUiDeclarationSource(declaration))));
-    const targetedPaths = [];
-    for (const targeted of projectBundledPluginUiTargetDeclarations(declaration)) {
-      const path = await publishBundledDataAsset('declarations', 'targeted-declaration.json.bundle',
-        Buffer.from(renderBundledPluginUiDeclarationSource(targeted.manifest)));
-      targetedPaths.push({ targetPluginId: targeted.targetPluginId, path });
-    }
-    targetedDeclarationPaths.set(declaration.pluginId, targetedPaths);
-  }
+
   const brandMarkAssetPaths = new Map();
   for (const mark of brands.marks) {
     brandMarkAssetPaths.set(
@@ -905,42 +917,65 @@ export async function generateBundledPluginUiArtifacts({
       await publishBundledDataAsset('hosted-ui-files', 'brand-mark.bundle', mark.bytes),
     );
   }
-  const output = await renderBundledPluginUiArtifactInventory(sources, collected.declarations, collected.packagedResources, declarationPaths,
-    targetedDeclarationPaths, collected.compilerRoots, brands.marks, brandMarkAssetPaths);
-  if (mode === 'check') {
-    let current = null;
-    try {
-      current = await readFile(outputPath, 'utf8');
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-    }
-    if (current !== output) {
-      throw new Error(
-        `Generated bundled Plugin UI app-preseed registry is out of date: ${relative(repoRoot, outputPath)}`,
-      );
-    }
-    return { outputPath, pluginFailures: collected.pluginFailures, diagnostics };
-  }
-
-  try {
-    if (await readFile(outputPath, 'utf8') === output) {
-      if (publicationMode === 'live') {
-        writeBundledPluginPublicationFailures(repoRoot, collected.pluginFailures);
+  const render = async (targetSources, declarations) => {
+    const declarationPaths = new Map();
+    const targetedDeclarationPaths = new Map();
+    for (const declaration of declarations) {
+      declarationPaths.set(declaration.pluginId, await publishBundledDataAsset('declarations', 'declaration.json.bundle',
+        Buffer.from(renderBundledPluginUiDeclarationSource(declaration))));
+      const targetedPaths = [];
+      for (const targeted of projectBundledPluginUiTargetDeclarations(declaration)) {
+        const path = await publishBundledDataAsset('declarations', 'targeted-declaration.json.bundle',
+          Buffer.from(renderBundledPluginUiDeclarationSource(targeted.manifest)));
+        targetedPaths.push({ targetPluginId: targeted.targetPluginId, path });
       }
-      return { outputPath, pluginFailures: collected.pluginFailures, diagnostics, artifactRoots: collected.artifactRoots };
+      targetedDeclarationPaths.set(declaration.pluginId, targetedPaths);
     }
+    return renderBundledPluginUiArtifactInventory(targetSources, declarations, collected.packagedResources,
+      declarationPaths, targetedDeclarationPaths, collected.compilerRoots, brands.marks, brandMarkAssetPaths);
+  };
+  const omitByPlugin = new Map();
+  for (const source of sources) {
+    if (!source.browserOnly) continue;
+    if (!omitByPlugin.has(source.pluginId)) omitByPlugin.set(source.pluginId, new Set());
+    omitByPlugin.get(source.pluginId).add(source.artifactId);
+  }
+  const nativeSources = sources.filter(source => !source.browserOnly);
+  const nativeDeclarations = await Promise.all(collected.declarations.map(declaration => {
+    const omitted = omitByPlugin.get(declaration.pluginId);
+    if (!omitted) return declaration;
+    return projectBundledPluginUiDeclaration({
+      packageName: declaration.packageName, packageVersion: declaration.pluginVersion,
+      manifest: declaration.normalizedManifest,
+      artifactGraphs: declaration.artifactGraphs.filter(artifact => artifact.tier !== 'hostedWeb' || !omitted.has(artifact.artifactId)),
+    });
+  }));
+  const browserOutput = await render(sources, collected.declarations);
+  const nativeOutput = omitByPlugin.size === 0 ? browserOutput : await render(nativeSources, nativeDeclarations);
+  await publishInventory(nativeBundledPluginUiInventoryPath(outputPath), nativeOutput, { mode, repoRoot });
+  await publishInventory(outputPath, browserOutput, { mode, repoRoot });
+  if (mode === 'write' && publicationMode === 'live') {
+    writeBundledPluginPublicationFailures(repoRoot, collected.pluginFailures);
+  }
+  return { outputPath, pluginFailures: collected.pluginFailures, diagnostics,
+    ...(mode === 'write' ? { artifactRoots: collected.artifactRoots } : {}) };
+}
+
+async function publishInventory(outputPath, output, { mode, repoRoot }) {
+  try {
+    if (await readFile(outputPath, 'utf8') === output) return;
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error;
   }
-
+  if (mode === 'check') {
+    throw new Error(
+      `Generated bundled Plugin UI app-preseed registry is out of date: ${relative(repoRoot, outputPath)}`,
+    );
+  }
   await mkdir(dirname(outputPath), { recursive: true });
   const temporaryPath = `${outputPath}.tmp.${process.pid}`;
   await writeFile(temporaryPath, output, 'utf8');
   await rename(temporaryPath, outputPath);
-  if (publicationMode === 'live') {
-    writeBundledPluginPublicationFailures(repoRoot, collected.pluginFailures);
-  }
-  return { outputPath, pluginFailures: collected.pluginFailures, diagnostics, artifactRoots: collected.artifactRoots };
 }
 
 function readMode(argv) {

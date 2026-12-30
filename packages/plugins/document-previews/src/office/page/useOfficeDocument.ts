@@ -1,0 +1,302 @@
+import { useEffect, useRef, useState } from 'react';
+import { computeSha256HexDigest } from '@happier-dev/plugin-sdk/protocol';
+import type { OpenableContentRef, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+
+import { previewOffice } from '../../formats/office.js';
+import { documentFailureCode, previewDocumentBytes, readDocumentBytes, type Preview } from '../../preview.js';
+import type { OfficePlace, OfficeSource } from '../address.js';
+import { OfficeEditResultSchema, OfficeInspectResultSchema, type OfficeChange } from '../contracts.js';
+import { OFFICE_ACTION_REFS } from '../officeActionIds.js';
+import { rejectPassword } from '../password.js';
+import { createOfficeTyping } from '../typing/createOfficeTyping.js';
+import type { OfficeTyping } from '../typing/typing.js';
+import type { CreateOfficeAdapter, OfficeAdapter, OfficeFontSubstitution, OfficeParts, OfficeSelection } from '../viewer/adapter.js';
+
+export type OfficeDocumentOptions = {
+    host: Pick<PluginUiHostApi, 'statOpenableContent' | 'readOpenableContent' | 'executeAction'>
+        & Partial<Pick<PluginUiHostApi, 'saveOpenableContent'>>;
+    file: Readonly<{
+        ref: OpenableContentRef;
+        source: Extract<OfficeSource, { kind: 'workspaceFile' }>;
+        format: 'xlsx';
+        changeId?: string;
+    }>;
+    container: HTMLElement | null;
+    loadAdapter: () => Promise<CreateOfficeAdapter>;
+    locale?: string;
+    watchFile?: (listener: (changeId?: string) => void) => () => void;
+};
+
+type Viewer =
+    | { status: 'loading' | 'ready' }
+    | { status: 'failed'; code: string };
+type Content =
+    | { status: 'loading' }
+    | { status: 'ready'; revision: string; sha256: string; preview: Preview | null }
+    | { status: 'failed'; code: string; sizeBytes?: number };
+type Review = {
+    state: 'prepared' | 'original' | 'changed' | 'could_not_check';
+    change?: OfficeChange;
+    code?: string;
+    index: number;
+    busy: boolean;
+};
+const empty = {
+    content: { status: 'loading' } as Content,
+    viewer: { status: 'loading' } as Viewer,
+    selection: null as OfficeSelection | null,
+    parts: null as OfficeParts | null,
+    missingFonts: [] as readonly string[],
+    fontSubstitutions: [] as readonly OfficeFontSubstitution[],
+    review: null as Review | null,
+    typing: null as OfficeTyping | null,
+};
+
+type ReviewOperation = 'undo' | 'keep' | 'applyAgain';
+
+export function useOfficeDocument({ host, file, container, loadAdapter, watchFile, locale }: OfficeDocumentOptions) {
+    const [state, setState] = useState(empty);
+    const active = useRef<{
+        adapter: () => OfficeAdapter | undefined;
+        navigate: (step: number) => Promise<void>;
+        operate: (kind: ReviewOperation) => Promise<void>;
+        checkReview: () => Promise<void>;
+    } | null>(null);
+    const fileKey = JSON.stringify([file.ref, file.source, file.format, file.changeId]);
+    const options = useRef({ file, host, loadAdapter, watchFile, locale });
+    options.current = { file, host, loadAdapter, watchFile, locale };
+
+    useEffect(() => {
+        if (!container) return;
+        const { file, host, loadAdapter, watchFile } = options.current;
+        const controller = new AbortController();
+        const { signal } = controller;
+        const cleanups: (() => void)[] = [];
+        let adapter: OfficeAdapter | undefined;
+        let typing: OfficeTyping | null = null;
+        let typingEdition: AbortController | undefined;
+        let openedRef = file.ref;
+        let revision: string | undefined;
+        let changeId = file.changeId;
+        let review: Review | null = null;
+        let observedSha256: string | undefined;
+        let opening: Promise<void> | undefined;
+        let dirty = false;
+        let actionPending = false;
+        setState(empty);
+
+        function publish(patch: Partial<typeof empty> | ((previous: typeof empty) => Partial<typeof empty>)) {
+            if (!signal.aborted) setState(previous => ({ ...previous, ...(typeof patch === 'function' ? patch(previous) : patch) }));
+        }
+
+        function closeTyping() {
+            typingEdition?.abort();
+            typing = null;
+        }
+
+        function makePreview(bytes: Uint8Array) {
+            return Promise.resolve().then(() => previewDocumentBytes(bytes,
+                (archive, signal) => previewOffice(file.format, archive, signal), signal)).catch(() => null);
+        }
+
+        function adoptTypedEdition(edition: { bytes: Uint8Array; revision: string; ref: OpenableContentRef }) {
+            const sha256 = computeSha256HexDigest(edition.bytes);
+            revision = edition.revision;
+            openedRef = edition.ref;
+            observedSha256 = sha256;
+            publish({ content: { status: 'ready', revision, sha256, preview: null } });
+            void makePreview(edition.bytes).then(preview => {
+                if (revision === edition.revision && observedSha256 === sha256) {
+                    publish({ content: { status: 'ready', revision, sha256, preview } });
+                }
+            });
+        }
+
+        function showReview(next: Review | null) {
+            review = next?.state === 'could_not_check' && !changeId ? null : next;
+            publish({ review });
+            const change = next?.state === 'prepared' ? next.change : undefined;
+            adapter?.mark(change ? [
+                ...change.changes.map((delta, index) => ({ ...delta, kind: 'change' as const, current: index === next?.index })),
+                ...change.consequences.map(delta => ({ ...delta, kind: 'consequence' as const })),
+            ] : []);
+        }
+
+        async function inspectReview(requested: string | undefined) {
+            if (signal.aborted) return;
+            const previous = changeId;
+            const selectedChange = requested;
+            const inspectedSha256 = observedSha256;
+            try {
+                const result = OfficeInspectResultSchema.parse(await host.executeAction(OFFICE_ACTION_REFS.inspect, {
+                    source: file.source, ...(selectedChange ? { changeId: selectedChange } : {}),
+                    ...(inspectedSha256 ? { observedSha256: inspectedSha256 } : {}),
+                }, { signal }));
+                if (signal.aborted || changeId !== previous || observedSha256 !== inspectedSha256) return;
+                if (result.kind === 'no_review') { changeId = undefined; showReview(null); return; }
+                if (result.kind !== 'review') throw new Error();
+                const change = result.change ?? review?.change;
+                const index = change && review?.change?.changeId === change.changeId ? review.index : 0;
+                changeId = change?.changeId ?? selectedChange ?? previous;
+                showReview({ ...result, change, index, busy: actionPending });
+            } catch (error) {
+                if (signal.aborted || changeId !== previous || observedSha256 !== inspectedSha256) return;
+                changeId = selectedChange ?? previous;
+                showReview({ ...review, state: 'could_not_check', index: review?.index ?? 0,
+                    code: documentFailureCode(error, 'office_review_unavailable'), busy: actionPending });
+            }
+        }
+
+        async function openEdition(requested: string | null) {
+            const result = await readDocumentBytes(host, openedRef, signal,
+                observed => observed === revision || typing?.fileChanged(observed) === true);
+            if (signal.aborted) return;
+            if (result.status === 'unchanged') return inspectReview(requested ?? changeId);
+            if (result.status !== 'ready') {
+                if (typing?.get().drafts.length) return;
+                closeTyping();
+                observedSha256 = undefined;
+                publish({ content: { status: 'failed', code: 'code' in result && result.code ? result.code : result.status,
+                    ...(result.status === 'tooLarge' ? { sizeBytes: result.sizeBytes } : {}) },
+                    selection: null, typing: null, viewer: { status: 'loading' } });
+                revision = undefined;
+                return inspectReview(requested ?? changeId);
+            }
+            if (typing?.fileChanged(result.revision)) return;
+
+            try {
+                rejectPassword(result.bytes);
+            } catch (error) {
+                closeTyping();
+                observedSha256 = undefined;
+                publish({ content: { status: 'failed', code: documentFailureCode(error, 'unsupported') },
+                    selection: null, typing: null, viewer: { status: 'loading' } });
+                revision = undefined;
+                return inspectReview(requested ?? changeId);
+            }
+            const sha256 = computeSha256HexDigest(result.bytes);
+            const preview = await makePreview(result.bytes);
+            if (signal.aborted) return;
+            if (typing?.fileChanged(result.revision) || result.revision === revision) return;
+            closeTyping();
+            revision = result.revision;
+            observedSha256 = sha256;
+            publish({
+                content: { status: 'ready', revision: result.revision, sha256, preview },
+                viewer: { status: 'loading' },
+                selection: null, missingFonts: [], fontSubstitutions: [], typing: null,
+            });
+            await Promise.all([startViewer(result), inspectReview(requested ?? undefined)]);
+        }
+
+        async function startViewer(edition: { bytes: Uint8Array; revision: string }) {
+            try {
+                if (!adapter) {
+                    const create = await loadAdapter();
+                    if (signal.aborted) return;
+                    adapter = create(container!, { signal, onMissingFonts: fonts => publish({
+                        missingFonts: fonts.map(font => typeof font === 'string' ? font : font.wanted),
+                        fontSubstitutions: fonts.filter((font): font is OfficeFontSubstitution => typeof font !== 'string'),
+                    }) });
+                    cleanups.push(adapter.onSelect(selection => publish({ selection })),
+                        adapter.onParts(parts => publish({ parts })));
+                }
+                await adapter.open(edition.bytes);
+                if (signal.aborted) return;
+                if (adapter.read && adapter.following) {
+                    typingEdition = new AbortController();
+                    typing = createOfficeTyping({ ...edition, adapter: { ...adapter, read: adapter.read, following: adapter.following },
+                        host, ref: openedRef, locale: options.current.locale ?? Intl.DateTimeFormat().resolvedOptions().locale,
+                        signal: typingEdition.signal, onOpened: adoptTypedEdition });
+                }
+                publish({ viewer: { status: 'ready' }, typing });
+                showReview(review);
+            } catch (error) {
+                publish({ viewer: { status: 'failed', code: documentFailureCode(error, 'office_viewer_unavailable') } });
+            }
+        }
+
+        let pendingChangeId = file.changeId ?? null;
+        function refresh(nextChangeId?: string): Promise<void> {
+            if (signal.aborted) return Promise.resolve();
+            if (nextChangeId) pendingChangeId = nextChangeId;
+            dirty = true;
+            if (opening) return opening;
+            opening = Promise.resolve().then(async () => {
+                while (dirty && !signal.aborted) {
+                    dirty = false;
+                    const requested = pendingChangeId;
+                    pendingChangeId = null;
+                    await openEdition(requested);
+                }
+            }).catch(error => {
+                publish({ content: { status: 'failed', code: documentFailureCode(error, 'unavailable') } });
+            }).finally(() => { opening = undefined; });
+            return opening;
+        }
+
+        active.current = {
+            adapter: () => adapter,
+            async navigate(step) {
+                if (!review?.change || !adapter) return;
+                const index = review.index + step;
+                const delta = review.change.changes[index];
+                if (!delta) return;
+                const before = review;
+                await adapter.goTo(delta.place);
+                if (before === review) showReview({ ...before, index });
+            },
+            async operate(kind) {
+                if (!changeId || !review || actionPending) return;
+                if (kind === 'undo' && (review.state !== 'prepared' || review.change?.notices.includes('earlier_version_gone'))) return;
+                if (kind === 'applyAgain' && review.state !== 'original') return;
+                const requested = changeId;
+                actionPending = true;
+                showReview({ ...review, busy: true });
+                try {
+                    const result = OfficeEditResultSchema.parse(
+                        await host.executeAction(OFFICE_ACTION_REFS.edit, { changeId: requested, operation: { kind } }, { signal }),
+                    );
+                    if (signal.aborted || changeId !== requested) return;
+                    if (result.kind === 'kept' || result.kind === 'undone') {
+                        changeId = undefined;
+                        showReview(null);
+                    }
+                    if (result.kind !== 'kept') await refresh();
+                } catch (error) {
+                    if (signal.aborted || changeId !== requested) return;
+                    await refresh();
+                    if (review?.change?.changeId === requested) {
+                        showReview({ ...review, code: documentFailureCode(error, 'office_edit_unavailable') });
+                    }
+                } finally {
+                    actionPending = false;
+                    if (review?.busy) showReview({ ...review, busy: false });
+                }
+            },
+            checkReview: () => refresh(),
+        };
+        const unwatch = watchFile?.(id => { void refresh(id); });
+        void refresh();
+        return () => {
+            active.current = null;
+            controller.abort();
+            closeTyping();
+            unwatch?.();
+            for (const cleanup of cleanups) cleanup();
+            adapter?.dispose();
+        };
+    }, [container, fileKey]);
+
+    return {
+        ...state,
+        showPart: (index: number) => active.current?.adapter()?.showPart(index) ?? Promise.resolve(),
+        goTo: (place: OfficePlace) => active.current?.adapter()?.goTo(place) ?? Promise.resolve(),
+        previousChange: () => active.current?.navigate(-1) ?? Promise.resolve(),
+        nextChange: () => active.current?.navigate(1) ?? Promise.resolve(),
+        undo: () => active.current?.operate('undo') ?? Promise.resolve(),
+        keep: () => active.current?.operate('keep') ?? Promise.resolve(),
+        applyAgain: () => active.current?.operate('applyAgain') ?? Promise.resolve(),
+        checkReview: () => active.current?.checkReview() ?? Promise.resolve(),
+    };
+}

@@ -1166,7 +1166,12 @@ export type ActionExecutorContext = Readonly<{
     opened?: (artifactId: string, bytes: Uint8Array) => void;
     retained?: Readonly<{ bodyVersion: number; opened: (artifactId: string, bytes: Uint8Array) => void }>;
     consume?: (destination: Readonly<{ artifactId: string; expectedRevision?: import('../../artifacts/artifactRevisionV1.js').ArtifactRevisionV1;
-      uploadHandle: string }>) => Readonly<{ bytes: Uint8Array; mime: string }> | undefined;
+      uploadHandle: string }>) => Readonly<{ bytes: Uint8Array; mime: string;
+        committed?: (edition: Readonly<{
+          revision: import('../../artifacts/artifactRevisionV1.js').ArtifactRevisionV1;
+          reference: import('../../artifacts/artifactBinaryV1.js').ArtifactBlobReferenceV1;
+        }>) => void;
+      }> | undefined;
     /** In-process scheduled-media custody; only the sealed result reaches the plugin. */
     scheduledMediaHandoff?: Readonly<{
       request: Readonly<{ requesterAccountId: string; teamId: string | null; scheduledPostId: string; scheduledAt: number;

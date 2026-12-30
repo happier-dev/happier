@@ -1,0 +1,95 @@
+import {
+    computeSha256HexDigest,
+    createCanonicalJsonSigningInput,
+    ProtocolComposerAttachmentAuthorValueV1Schema,
+} from '@happier-dev/plugin-sdk/protocol';
+import type { ComposerRefV1, PluginUiHostApi, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
+
+import { describeOfficeSelection, OFFICE_SELECTION_ATTACHMENT_LOCAL_ID, type OfficeSelectionAttachmentValue } from './officeSelectionAttachment.js';
+import { OFFICE_SELECTION_DRAG_SOURCE_ID } from './officeSelectionDragSource.js';
+
+function authorSelection(
+    selection: Omit<OfficeSelectionAttachmentValue, 'omittedCellCount'>,
+    key: string,
+) {
+    const { address, cells } = selection;
+    let outline = selection.outline;
+    const presentation = describeOfficeSelection(address);
+    const candidate = (count: number) => ({
+        key,
+        presentation,
+        value: { address, outline, cells: cells.slice(0, count),
+            ...(count < cells.length ? { omittedCellCount: cells.length - count } : {}) },
+    });
+    const fits = (value: ReturnType<typeof candidate>) =>
+        ProtocolComposerAttachmentAuthorValueV1Schema.safeParse(value).success;
+
+    if (!fits(candidate(0))) outline = [];
+    let best = candidate(0);
+    // Probe prefixes so that selecting a whole sheet never requires serializing the whole sheet.
+    let upper = 0;
+    while (upper < cells.length) {
+        upper = Math.min(cells.length, Math.max(1, upper * 2));
+        const next = candidate(upper);
+        if (!fits(next)) break;
+        best = next;
+    }
+    let lower = best.value.cells.length + 1;
+    while (lower < upper) {
+        const middle = Math.floor((lower + upper) / 2);
+        const next = candidate(middle);
+        if (fits(next)) {
+            best = next;
+            lower = middle + 1;
+        } else {
+            upper = middle;
+        }
+    }
+    return best;
+}
+
+export async function addOfficeSelectionToMessage(
+    host: Pick<PluginUiHostApi, 'activeComposer' | 'readComposer' | 'applyComposer' | 'focusComposer'>
+        & Partial<Pick<PluginUiHostApi, 'updateEntityDragDrop'>>,
+    selection: Omit<OfficeSelectionAttachmentValue, 'omittedCellCount'>,
+    target?: SurfaceContext['target'] | Extract<ComposerRefV1, { kind: 'session' }>,
+) {
+    const composer = target === undefined
+        ? await host.activeComposer()
+        : target.kind === 'session'
+            ? { kind: 'session' as const, sessionId: target.sessionId }
+            : null;
+    const { source, sha256, place } = selection.address;
+    const key = computeSha256HexDigest(createCanonicalJsonSigningInput([source, sha256, place]));
+    const attachment = authorSelection(selection, key);
+    if (!composer) {
+        const update = host.updateEntityDragDrop;
+        if (!update) return { status: 'composerUnavailable' } as const;
+        const mountId = `office-selection:${key}`;
+        const mounted = await update({ kind: 'mountSource', mountId, sourceId: OFFICE_SELECTION_DRAG_SOURCE_ID,
+            reference: { key, value: { ...attachment.value, outline: [...attachment.value.outline] } } });
+        if (!mounted.accepted) return { status: 'composerUnavailable' } as const;
+        try {
+            const result = await update({ kind: 'mentionInComposer', mountId });
+            return result.outcome ?? { status: result.accepted ? 'cancelled' : 'composerUnavailable' } as const;
+        } finally {
+            await update({ kind: 'unmount', mountId }).catch(() => undefined);
+        }
+    }
+    const read = await host.readComposer(composer);
+    if (read.status !== 'ready') return read;
+
+    const result = await host.applyComposer(composer, {
+        expectedRevision: read.snapshot.revision,
+        operations: [{
+            kind: 'attachment.add',
+            attachmentLocalId: OFFICE_SELECTION_ATTACHMENT_LOCAL_ID,
+            value: attachment,
+        }],
+    });
+    if (result.status === 'applied') {
+        const focus = await host.focusComposer(composer).catch(() => null);
+        return { ...result, focus };
+    }
+    return result;
+}

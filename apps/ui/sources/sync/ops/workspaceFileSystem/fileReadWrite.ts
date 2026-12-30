@@ -20,7 +20,7 @@ import { projectWorkspaceFileSystemRoute, type WorkspaceFileSystemTarget } from 
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { runTransferFinalizeRecovery } from '@/components/transfers/recovery/runTransferFinalizeRecovery';
 import { t } from '@/text';
-import { isTransferFinalizeRecoveryFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
+import { isTransferFinalizeRecoveryFailure, type TransferFinalizeRecoveryContinuation } from '@/sync/domains/transfers/runtime/transferRuntime';
 import type { WorkspaceFileUploadFinalizeResponse } from '@/sync/domains/transfers/runtime/transferRuntime/families/workspaceFileTransfers';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
@@ -208,7 +208,8 @@ export async function workspaceWriteFile(
     content: string | Uint8Array,
     expectedHash?: string | null,
     options?: Readonly<{ signal?: AbortSignal | null; accountId?: string | null;
-        onApprovalPending?: (registration: ActionApprovalContinuation) => void }>,
+        onApprovalPending?: (registration: ActionApprovalContinuation) => void;
+        onFinalizeRecovery?: (recovery: TransferFinalizeRecoveryContinuation<WorkspaceFileUploadFinalizeResponse>) => void }>,
 ): Promise<WorkspaceWriteFileResponse> {
     options?.signal?.throwIfAborted();
     const route = projectWorkspaceFileSystemRoute(target);
@@ -252,7 +253,9 @@ export async function workspaceWriteFile(
                 signal: context.signal,
             });
 
-            if (isTransferFinalizeRecoveryFailure<WorkspaceFileUploadFinalizeResponse>(upload)) {
+            if (isTransferFinalizeRecoveryFailure<WorkspaceFileUploadFinalizeResponse>(upload) && options?.onFinalizeRecovery) {
+                options.onFinalizeRecovery(upload.recovery);
+            } else if (isTransferFinalizeRecoveryFailure<WorkspaceFileUploadFinalizeResponse>(upload)) {
                 const recoveryResult = await runTransferFinalizeRecovery({
                     recovery: upload.recovery,
                     signal: recoveryObservation.signal,

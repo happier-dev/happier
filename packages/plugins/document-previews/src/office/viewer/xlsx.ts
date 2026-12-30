@@ -1,0 +1,407 @@
+import { createElement, useSyncExternalStore } from 'react';
+// Static: a dynamic import of this CommonJS module loses its named exports in the split hosted build.
+import { createRoot, type Root } from 'react-dom/client';
+import type {
+    XlsxAsyncEditorApi, XlsxAsyncEditorProps, XlsxPluginContext, XlsxPluginGeometry, XlsxPluginSelection,
+} from '@betteroffice/xlsx-react';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+
+import type { OfficePlace } from '../address.js';
+import { exportXlsxRows, xlsxRowLabel, xlsxTyping } from '../typing/xlsx.js';
+import type { CreateOfficeAdapter, OfficeMark, OfficeParts, OfficeSelection } from './adapter.js';
+
+type Cells = NonNullable<NonNullable<XlsxPluginSelection>['cells']>;
+type Range = NonNullable<Cells['range']>;
+type Cell = Cells['anchor'];
+type Sheet = Extract<Awaited<ReturnType<XlsxAsyncEditorApi['readCells']>>, { ok: true }>['sheets'][number];
+type XlsxPlace = Extract<OfficePlace, { format: 'xlsx' }>;
+type MarkStyle = Readonly<{ align: 'left' | 'right'; fontSize: number; fontFamily?: string }>;
+type PlacedMark = Readonly<{ mark: OfficeMark & { place: XlsxPlace }; range: Range; textStyle?: MarkStyle }>;
+
+function readCell(a1: string): Cell {
+    const match = /^\$?([A-Z]+)\$?([1-9]\d*)$/i.exec(a1);
+    if (!match) throw new PluginError({ code: 'office_place_unavailable' });
+    let col = 0;
+    for (const letter of match[1].toUpperCase()) col = col * 26 + letter.charCodeAt(0) - 64;
+    const row = Number(match[2]);
+    if (!Number.isSafeInteger(col) || !Number.isSafeInteger(row)) throw new PluginError({ code: 'office_place_unavailable' });
+    return { row: row - 1, col: col - 1 };
+}
+
+function bounds({ anchor, focus, range }: Cells): Range {
+    return range ?? { top: Math.min(anchor.row, focus.row), bottom: Math.max(anchor.row, focus.row),
+        left: Math.min(anchor.col, focus.col), right: Math.max(anchor.col, focus.col) };
+}
+
+function readRange(address: string): Cells {
+    const parts = address.split(':');
+    if (parts.length > 2) throw new PluginError({ code: 'office_place_unavailable' });
+    const anchor = readCell(parts[0]);
+    const focus = parts.length === 2 ? readCell(parts[1]) : anchor;
+    return { anchor, focus, ...(parts.length === 2 ? { range: bounds({ anchor, focus }) } : {}) };
+}
+
+function cellAddress(row: number, col: number): string {
+    let letters = '';
+    for (let index = col + 1; index > 0; index = Math.floor((index - 1) / 26)) {
+        letters = String.fromCharCode(65 + (index - 1) % 26) + letters;
+    }
+    return `${letters}${row + 1}`;
+}
+
+function rangeAddress(cells: Cells): string {
+    const { top, bottom, left, right } = bounds(cells);
+    const first = cellAddress(top, left);
+    return top === bottom && left === right ? first : `${first}:${cellAddress(bottom, right)}`;
+}
+
+async function readMarkStyle(instance: XlsxAsyncEditorApi, sheet: number, ref: string): Promise<MarkStyle | undefined> {
+    // Print metrics describe the page grid. The text command carries the cell's resolved font and alignment.
+    const printed = await instance.printDisplayList(sheet, ref, {
+        dpi: 96, maxDigitWidth: 7, defaultRowHeightPt: 15, fontSizePt: 11, fontFamily: 'Calibri', fontAscent: 11, fontDescent: 3,
+    }, false);
+    const list: unknown = printed;
+    if (!list || typeof list !== 'object' || !('commands' in list) || !Array.isArray(list.commands)) return undefined;
+    const command: unknown = (list.commands as unknown[]).find(op => op && typeof op === 'object' && 'op' in op && op.op === 'text');
+    if (!command || typeof command !== 'object' || !('fontSize' in command) || typeof command.fontSize !== 'number') return undefined;
+    return { fontSize: command.fontSize, ...('fontFamily' in command && typeof command.fontFamily === 'string' ? { fontFamily: command.fontFamily } : {}), align: 'align' in command && command.align === 'right' ? 'right' : 'left' };
+}
+
+const scrollSelector = '[data-testid="xlsx-scroll"]';
+const overlaySelector = '[data-testid="xlsx-overlay-host"]';
+const PHONE_WIDTH = 600;
+const PHONE_FIRST_VIEW = 'A1:Z60';
+const ROW_HEADER_WIDTH = 46;
+/** A column is as wide as so many digits of the sheet's own font. */
+const COLUMN_UNIT_WIDTH = 7;
+/** 11 pt text stays about 10 px tall. */
+const SMALLEST_PHONE_SCALE = 0.7;
+
+export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, onMissingFonts }) => {
+    let root: Root | undefined;
+    let api: XlsxAsyncEditorApi | undefined;
+    let context: XlsxPluginContext<null> | undefined;
+    let sheets: Sheet[] = [];
+    let current = -1;
+    let selection: OfficeSelection | null = null;
+    let selectionGeometry: OfficeSelection | null = null;
+    let selectionKey: string | undefined;
+    let selectionCells: OfficeSelection['cells'];
+    let edition: AbortController | undefined;
+    let marks: readonly PlacedMark[] = [];
+    let markBatch: object = {};
+    let disposed = false;
+    // The viewer always holds a selection, its own first cell included. It counts once a person points or types in the grid.
+    let pointed = false;
+    const point = () => { pointed = true; };
+    container.addEventListener('pointerdown', point, { capture: true, signal });
+    container.addEventListener('keydown', point, { capture: true, signal });
+    const partListeners = new Set<(value: OfficeParts) => void>();
+    const selectionListeners = new Set<(value: OfficeSelection | null) => void>();
+    const markListeners = new Set<() => void>();
+    const subscribeMarks = (listener: () => void) => {
+        markListeners.add(listener);
+        return () => { markListeners.delete(listener); };
+    };
+    const readMarks = () => marks;
+    const publishMarks = () => { for (const listener of markListeners) listener(); };
+
+    function readMarkStyles() {
+        if (!api || !edition) return;
+        const instance = api;
+        const opening = edition.signal;
+        const batch = markBatch;
+        void Promise.all(marks.map(async item => {
+            const sheet = sheets.findIndex(candidate => candidate.name === item.mark.place.sheet);
+            if (sheet < 0 || item.textStyle) return item;
+            const textStyle = await readMarkStyle(instance, sheet, cellAddress(item.range.top, item.range.left)).catch(() => undefined);
+            return textStyle ? { ...item, textStyle } : item;
+        })).then(styled => {
+            if (opening.aborted || batch !== markBatch) return;
+            marks = styled;
+            publishMarks();
+        });
+    }
+
+    function setParts(index: number) {
+        if (index === current) return;
+        current = index;
+        const parts = { labels: sheets.map(sheet => sheet.name), current };
+        for (const listener of partListeners) listener(parts);
+    }
+
+    function publishSelection() {
+        selection = selectionGeometry && { ...selectionGeometry, ...(selectionCells ? { cells: selectionCells } : {}) };
+        for (const listener of selectionListeners) listener(selection);
+    }
+
+    async function readSelection(instance: XlsxAsyncEditorApi, sheet: number, range: Range) {
+        const { top, bottom, left, right } = range;
+        const exported = await exportXlsxRows(instance, sheet, `A${top + 1}:${cellAddress(bottom, right)}`);
+        if (!exported.ok) return undefined;
+        const rows = new Map<number, { col: number; ref: string; value: NonNullable<OfficeSelection['cells']>[number]['value']; text: string; label?: string }[]>();
+        for (const cell of exported.content.sheets[0]?.cells ?? []) {
+            if (cell.anchor.kind !== 'cell' || (cell.value.kind === 'empty' && cell.formula === null)) continue;
+            const ref = cell.anchor.a1;
+            const { row, col } = readCell(ref);
+            const line = rows.get(row) ?? [];
+            if (!rows.has(row)) rows.set(row, line);
+            line.push({ col, ref, value: 'value' in cell.value ? cell.value.value : null,
+                text: cell.displayText, label: xlsxRowLabel(cell) });
+        }
+        const cells: NonNullable<OfficeSelection['cells']>[number][] = [];
+        for (const [row, line] of [...rows].sort(([a], [b]) => a - b)) {
+            let name: string | undefined;
+            for (const { col, ref, value, text, label } of line.sort((a, b) => a.col - b.col)) {
+                if (col >= left) cells.push({ ref, value, text, ...(name ? { name } : {}) });
+                if (label) name = label;
+            }
+            if (!cells.length && top === bottom && left === right) {
+                cells.push({ ref: cellAddress(row, left), value: null, text: '', ...(name ? { name } : {}) });
+            }
+        }
+        if (!cells.length && top === bottom && left === right) cells.push({ ref: cellAddress(top, left), value: null, text: '' });
+        return cells;
+    }
+
+    function update(ctx: XlsxPluginContext<null>) {
+        context = ctx;
+        const native = ctx.snapshot.selection;
+        const index = native ? sheets.findIndex(sheet => sheet.sheetId === native.sheetId) : -1;
+        if (index === -1) return;
+        setParts(index);
+        let next: OfficeSelection | null = null;
+        if (pointed && native?.cells) {
+            const sheet = sheets[index];
+            const geometry = ctx.geometry?.getAnchorGeometry({ kind: 'selection' });
+            const layer = container.querySelector(overlaySelector)?.getBoundingClientRect();
+            const frame = layer && container.getBoundingClientRect();
+            next = {
+                kind: 'cells', place: { format: 'xlsx', sheet: sheet.name, range: rangeAddress(native.cells) },
+                rects: geometry?.ok && layer && frame ? geometry.rects.map(rect => ({
+                    ...rect, x: rect.x + layer.left - frame.left, y: rect.y + layer.top - frame.top,
+                })) : [],
+                ...(sheet.kind && sheet.kind !== 'worksheet' ? { readOnlyReason: 'unsupported-sheet' } : {}),
+            };
+        }
+        const range = pointed ? native?.cells : undefined;
+        const key = range ? JSON.stringify([index, rangeAddress(range), ctx.snapshot.version]) : undefined;
+        const changed = key !== selectionKey;
+        if (changed) {
+            selectionKey = key;
+            selectionCells = undefined;
+        }
+        if (changed || JSON.stringify(selectionGeometry) !== JSON.stringify(next)) {
+            selectionGeometry = next;
+            publishSelection();
+        }
+        if (api && range && ctx.snapshot.selectionSettled && !selectionCells && key !== pendingSelection) {
+            const opening = edition?.signal;
+            pendingSelection = key;
+            void readSelection(api, index, bounds(range)).then(cells => {
+                if (!opening?.aborted && key === selectionKey) {
+                    selectionCells = cells;
+                    publishSelection();
+                }
+            }, () => {});
+        }
+    }
+
+    let pendingSelection: string | undefined;
+
+    function Overlay({ geometry }: { geometry: XlsxPluginGeometry }) {
+        return useSyncExternalStore(subscribeMarks, readMarks).map(({ mark, range, textStyle }, index) => {
+            const active = sheets.find(sheet => sheet.sheetId === geometry.layout.sheetId);
+            if (active?.name !== mark.place.sheet) return null;
+            const rect = geometry.getRangeRect({ sheetId: active.sheetId, range });
+            if (!rect) return null;
+            return createElement('div', {
+                key: index, className: 'office-xlsx-mark', 'aria-hidden': true,
+                'data-kind': mark.kind, 'data-sheet': mark.place.sheet, 'data-range': mark.place.range,
+                'data-before': JSON.stringify(mark.before), 'data-name': mark.name,
+                'data-current': mark.current ? 'true' : undefined,
+                'data-align': textStyle?.align ?? (typeof (mark.after ?? mark.before) === 'number' ? 'right' : 'left'),
+                style: { position: 'absolute', pointerEvents: 'none', left: rect.x, top: rect.y, width: rect.width, height: rect.height,
+                    ...(textStyle ? { fontSize: `${textStyle.fontSize * geometry.layout.zoom}pt`, fontFamily: textStyle.fontFamily } : {}) },
+            }, mark.kind === 'change' ? createElement('s', null, mark.beforeText ?? String(mark.before ?? '')) : null,
+            createElement('b', null, mark.afterText ?? String(mark.after ?? '')));
+        });
+    }
+
+    async function navigate(sheet: Sheet, cells?: Cells, focus = false) {
+        if (!context) throw new PluginError({ code: 'office_viewer_unavailable' });
+        let failure: string | undefined;
+        await context.run(async fresh => {
+            const options = { expectVersion: fresh.snapshot.version };
+            const result = cells ? await fresh.navigation.selectCells({ sheetId: sheet.sheetId, selection: cells }, { ...options, focus })
+                : await fresh.navigation.scrollToCell({ sheetId: sheet.sheetId, row: 0, col: 0 }, options);
+            if (!result.ok) failure = result.failure.code;
+        });
+        if (failure) throw new PluginError({ code: failure });
+    }
+
+    /** On a phone the columns that hold something at the top of the sheet fit the page, down to a size that still reads. */
+    async function fitPhone(instance: XlsxAsyncEditorApi, index: number) {
+        if (container.clientWidth > PHONE_WIDTH) return;
+        const [filled, layout] = await Promise.all([
+            exportXlsxRows(instance, index, PHONE_FIRST_VIEW),
+            instance.readSheetLayout({ sheetId: sheets[index].sheetId, columns: 'A:Z' }),
+        ]);
+        if (!filled.ok || !layout.ok) return;
+        const last = Math.max(-1, ...(filled.content.sheets[0]?.cells ?? []).map(cell => cell.anchor.kind !== 'cell'
+            || (cell.value.kind === 'empty' && cell.formula === null) ? -1 : readCell(cell.anchor.a1).col));
+        const width = layout.columns.reduce((sum, column) => sum
+            + (column.hidden || column.index > last ? 0 : column.width * COLUMN_UNIT_WIDTH), 0);
+        if (width === 0) return;
+        const scale = (container.clientWidth - ROW_HEADER_WIDTH) / width;
+        await instance.commands.execute('zoom', { scale: Math.min(1, Math.max(SMALLEST_PHONE_SCALE, scale)) });
+    }
+
+    function editor() {
+        if (!api) throw new PluginError({ code: 'office_viewer_unavailable' });
+        return api;
+    }
+
+    const typing = xlsxTyping(editor);
+
+    function dispose() {
+        if (disposed) return;
+        disposed = true;
+        signal.removeEventListener('abort', dispose);
+        edition?.abort();
+        typing.dispose();
+        const mounted = root;
+        root = undefined;
+        api = undefined;
+        context = undefined;
+        // This adapter can be disposed during the outer React root's unmount.
+        if (mounted) queueMicrotask(() => mounted.unmount());
+        partListeners.clear();
+        selectionListeners.clear();
+        markListeners.clear();
+    }
+    signal.addEventListener('abort', dispose, { once: true });
+
+    return {
+        async open(bytes) {
+            if (disposed || signal.aborted) throw new DOMException('Office viewer closed', 'AbortError');
+            edition?.abort();
+            edition = new AbortController();
+            pointed = false;
+            const opening = edition.signal;
+            typing.opened(bytes, opening);
+            const scroll = container.querySelector(scrollSelector);
+            const previous = { sheet: sheets[current]?.name, cells: context?.snapshot.selection?.cells,
+                top: scroll?.scrollTop ?? 0, left: scroll?.scrollLeft ?? 0 };
+            const [{ XlsxEditor, defineXlsxPlugin }, fonts] = await Promise.all([
+                import('@betteroffice/xlsx-react'), import('@betteroffice/fonts'),
+            ]);
+            opening.throwIfAborted();
+            fonts.configureFontCdn({ baseUrl: false, remote: 'off' });
+            root ??= createRoot(container);
+            api = undefined;
+            context = undefined;
+            selectionKey = undefined;
+            pendingSelection = undefined;
+            selectionCells = undefined;
+            marks = marks.map(({ mark, range }) => ({ mark, range }));
+            const missingFonts = new Set<string>();
+            const plugins = [defineXlsxPlugin({
+                id: 'happier-office', createState: () => null, initialize: update, onEvent: update,
+                cellEditable: () => false, overlay: Overlay,
+            })];
+            const leaf = root;
+            await new Promise<void>((resolve, reject) => {
+                const abort = () => reject(opening.reason);
+                opening.addEventListener('abort', abort, { once: true });
+                const ready = async (instance: XlsxAsyncEditorApi) => {
+                    const read = await instance.readCells({ ranges: [] });
+                    opening.throwIfAborted();
+                    if (!read.ok) throw new PluginError({ code: read.failure.code });
+                    api = instance;
+                    sheets = read.sheets;
+                    current = -1;
+                    const lastSheet = sheets.find(sheet => sheet.name === previous.sheet);
+                    if (lastSheet) {
+                        await navigate(lastSheet, previous.cells ?? undefined);
+                        opening.throwIfAborted();
+                        const scroller = container.querySelector(scrollSelector);
+                        if (scroller) {
+                            scroller.scrollTop = previous.top;
+                            scroller.scrollLeft = previous.left;
+                        }
+                    }
+                    if (context) update(context);
+                    if (current === -1 && sheets.length) setParts(0);
+                    if (sheets[current]) await fitPhone(instance, current).catch(() => {});
+                    opening.throwIfAborted();
+                    readMarkStyles();
+                };
+                const fail = (error: unknown) => {
+                    opening.removeEventListener('abort', abort);
+                    reject(error);
+                };
+                leaf.render(createElement<XlsxAsyncEditorProps>(XlsxEditor, {
+                    file: new Uint8Array(bytes), plugins, showToolbar: false, showSheetHeaders: true, fillHandle: false,
+                    onSaveRequest: () => false, remoteFonts: 'off',
+                    async loadFontFace({ family, bold, italic }) {
+                        const face = fonts.resolveBundledFamilyFace(family, bold, italic)
+                            ?? fonts.resolveMetricCompatFace(family, bold, italic);
+                        const available = face && await fonts.bundledFaceInstalled(face);
+                        if (!opening.aborted && !available && !missingFonts.has(family)) {
+                            missingFonts.add(family);
+                            onMissingFonts?.([...missingFonts]);
+                        }
+                        return null;
+                    },
+                    onReady: instance => {
+                        void ready(instance).then(() => {
+                            opening.removeEventListener('abort', abort);
+                            resolve();
+                        }, fail);
+                    },
+                    onError: fail,
+                }));
+            });
+        },
+        onSelect(listener) {
+            selectionListeners.add(listener);
+            return () => { selectionListeners.delete(listener); };
+        },
+        onParts(listener) {
+            partListeners.add(listener);
+            return () => { partListeners.delete(listener); };
+        },
+        async showPart(index) {
+            if (index === current) return;
+            const sheet = sheets[index];
+            if (sheet) await navigate(sheet);
+        },
+        async goTo(place) {
+            const sheet = place.format === 'xlsx' && sheets.find(sheet => sheet.name === place.sheet);
+            if (!sheet || place.format !== 'xlsx') throw new PluginError({ code: 'office_place_unavailable' });
+            pointed = false;
+            await navigate(sheet, readRange(place.range), true);
+        },
+        mark(next) {
+            const previous = marks;
+            markBatch = {};
+            marks = next.flatMap(mark => {
+                const place = mark.place;
+                if (place.format !== 'xlsx') return [];
+                const textStyle = previous.find(item => item.mark.place.sheet === place.sheet
+                    && item.mark.place.range === place.range)?.textStyle;
+                return [{ mark: { ...mark, place }, range: bounds(readRange(place.range)), textStyle }];
+            });
+            publishMarks();
+            if (marks.some(item => !item.textStyle)) readMarkStyles();
+        },
+        read: typing.read,
+        formatNumber: typing.formatNumber,
+        relocate: typing.relocate,
+        edit: typing.edit,
+        following: typing.following,
+        save: () => editor().save(),
+        dispose,
+    };
+};

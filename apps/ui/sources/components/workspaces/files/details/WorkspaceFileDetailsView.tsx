@@ -423,6 +423,7 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     sessionId?: string | null;
     workspaceRefId?: string | null;
     host: WorkspaceFileOpenableContentViewerHost | undefined;
+    writable: boolean;
     /** The built-in editor holds the body (or is about to): the selected plugin viewer waits until it is done. */
     builtinBodyRequired?: boolean;
     /** Ask the built-in tab to open straight into its editor (Edit in the plugin viewer's header). */
@@ -471,10 +472,11 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
         props.scope && host && hasViewerDemand
             ? createWorkspaceFileOpenableContentBinding({
                 target: workspaceFileSystemTargetFromScope(props.scope), filePath: props.filePath,
+                writable: props.writable && accountScope !== null, accountId: accountScope?.accountId,
                 retainOpenedEdition: resolveFileViewerKind({ path: props.filePath }).labelKey === 'files.kind.office',
             })
             : null
-    ), [hasViewerDemand, host?.targetKind, props.filePath, props.scope]);
+    ), [accountScope?.accountId, hasViewerDemand, host?.targetKind, props.filePath, props.scope, props.writable]);
     const [stat, setStat] = React.useState<OpenableContentStatResultV1 | null>(null);
 
     React.useEffect(() => {
@@ -2017,6 +2019,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                         filePath={filePath}
                         fileRootPath={props.initialView?.rootPath}
                         host={props.openableContentViewer}
+                        writable={!evidenceOnly}
                         builtinViewer={builtinViewer}
                         isBinaryContent={fileContent?.isBinary ?? fileEntry?.stats.isBinary}
                         candidates={viewerCandidates}

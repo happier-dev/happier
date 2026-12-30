@@ -1,0 +1,214 @@
+import { useId, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { Badge, Button } from '@happier-dev/plugin-ui';
+
+import type { OfficeConflictPlace, OfficeDraft, OfficeEditable, OfficeTyping, OfficeTypingState } from '../../office/typing/typing.js';
+import type { OfficeRect, OfficeTextLook } from '../../office/viewer/adapter.js';
+import { useDocumentPreviewCopy } from '../copy.js';
+
+type Editable = Extract<OfficeEditable, { ok: true }>;
+type Props = Readonly<{ typing: OfficeTyping; state: OfficeTypingState }>;
+
+const why = {
+    locked: 'typing.whyLocked', formula: 'typing.whyFormula', macros: 'typing.whyMacros',
+    layout: 'typing.whyLayout', unsupported: 'typing.whyUnsupported',
+} as const;
+const outcome = { original: 'typing.nowOriginal', unknown: 'typing.nowUnknown' } as const;
+
+function currentDraft(state: OfficeTypingState): OfficeDraft | undefined {
+    const place = state.editing?.place;
+    return place ? state.drafts.find(draft => JSON.stringify(draft.place) === JSON.stringify(place)) : undefined;
+}
+
+/** Edit, and on a wide page Cancel and Save, at the end of the row above the file. */
+export function OfficeTypingActions({ typing, state, narrow }: Props & Readonly<{ narrow: boolean }>) {
+    const copy = useDocumentPreviewCopy();
+    const saving = state.phase.kind === 'saving';
+    const asks = !saving && state.phase.kind !== 'ready';
+    if (!state.editing && state.drafts.length === 0) {
+        return <div className="office-typing-actions">
+            <Button testID="office-edit" variant="secondary" size="small" title={copy('typing.edit')} onPress={() => { void typing.begin(); }} />
+        </div>;
+    }
+    return <div className="office-typing-actions">
+        <span><Badge variant="tinted" testID="office-typing-badge" value={copy(state.drafts.length > 0 ? 'typing.unsaved' : 'typing.editing')} /></span>
+        {/* While the card below asks something, its answers are the way on; only Cancel stays here. */}
+        {asks ? <Button testID="office-typing-cancel" variant="secondary" size="small" title={copy('typing.cancel')} onPress={() => { void typing.cancel(); }} />
+            : narrow ? null : <CancelAndSave typing={typing} state={state} saving={saving} small />}
+    </div>;
+}
+
+function CancelAndSave({ typing, state, saving, small }: Props & Readonly<{ saving: boolean; small?: boolean }>) {
+    const copy = useDocumentPreviewCopy();
+    const size = small ? 'small' as const : 'normal' as const;
+    return <>
+        <Button testID="office-typing-cancel" variant="secondary" size={size} disabled={saving} title={copy('typing.cancel')} onPress={() => { void typing.cancel(); }} />
+        <Button testID="office-typing-save" size={size} busy={saving} disabled={state.drafts.length === 0} title={copy('typing.save')} onPress={() => { void typing.save(); }} />
+    </>;
+}
+
+function useTypedField({ typing, state }: Props, editable: Editable) {
+    const copy = useDocumentPreviewCopy();
+    const draft = currentDraft(state);
+    return {
+        value: draft?.typed ?? editable.typed,
+        autoFocus: true,
+        'data-testid': 'office-typing-field',
+        'data-input': editable.input,
+        'aria-label': draft?.name ?? editable.name ?? draft?.label ?? copy('typing.field'),
+        onChange: (event: { currentTarget: { value: string } }) => typing.type(event.currentTarget.value),
+        onFocus: (event: { currentTarget: HTMLInputElement | HTMLTextAreaElement }) => { if (editable.input !== 'lines') event.currentTarget.select(); },
+        onKeyDown: (event: KeyboardEvent) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === 'Escape') { event.preventDefault(); void typing.cancel(); }
+            if (event.key === 'Enter' && editable.input !== 'lines' && state.drafts.length > 0) { event.preventDefault(); void typing.save(); }
+        },
+    };
+}
+
+/** The field in the file, exactly over what is typed. */
+type InPlaceProps = Props & Readonly<{ rect: OfficeRect; look?: OfficeTextLook }>;
+
+export function OfficeTypingInPlace({ rect, look, ...props }: InPlaceProps) {
+    const editable = props.state.editing?.editable;
+    return editable?.ok ? <InPlace {...props} editable={editable} rect={rect} look={look} /> : null;
+}
+
+/** The field stands around the text's own box, so the words stay where they are when it opens. */
+const FIELD_EDGE = 2;
+
+function lineStyle(rect: OfficeRect, look: OfficeTextLook | undefined): CSSProperties {
+    // A slide's box has its own insets; a paragraph has none, so the field gives it some air on the outside.
+    const air = look?.padding ? 0 : 6;
+    const { top = air, right = air, bottom = air, left = air } = look?.padding ?? {};
+    const out = FIELD_EDGE + air;
+    return {
+        left: rect.x - out, top: rect.y - out, width: rect.width + 2 * out, minHeight: rect.height + 2 * out,
+        padding: `${top}px ${right}px ${bottom}px ${left}px`,
+        ...(look ? {
+            fontFamily: look.fontFamily, fontSize: look.fontSize, fontWeight: look.fontWeight,
+            fontStyle: look.italic ? 'italic' : undefined, lineHeight: look.lineHeight ? `${look.lineHeight}px` : undefined,
+            color: look.color, background: look.background, textAlign: look.align, direction: look.direction,
+            alignContent: look.vertical === 'middle' ? 'center' : look.vertical === 'bottom' ? 'end' : undefined,
+        } : {}),
+    };
+}
+
+function InPlace({ editable, rect, look, typing, state }: InPlaceProps & Readonly<{ editable: Editable }>) {
+    const field = useTypedField({ typing, state }, editable);
+    if (editable.input === 'lines') return <textarea className="office-typing-in-place" style={lineStyle(rect, look)} {...field} />;
+    // A cell's words stand at its foot, so what is typed doesn't jump.
+    return <input className="office-typing-in-place" autoComplete="off" {...field}
+        style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height, paddingTop: Math.max(0, rect.height - 24) }} />;
+}
+
+function UnderThumb({ editable, ...props }: Props & Readonly<{ editable: Editable }>) {
+    const copy = useDocumentPreviewCopy();
+    const field = useTypedField(props, editable);
+    const id = useId();
+    const draft = currentDraft(props.state);
+    if (editable.input === 'lines') return <textarea className="office-typing-value" rows={1} {...field} />;
+    return <div className="office-typing-row">
+        <label htmlFor={id}><b>{field['aria-label'] || copy('typing.field')}</b>{draft && draft.name ? <small>{draft.label}</small> : null}</label>
+        <input id={id} className="office-typing-value" inputMode={editable.input === 'number' ? 'decimal' : 'text'} autoComplete="off" {...field} />
+    </div>;
+}
+
+function useHint(state: OfficeTypingState, narrow: boolean): { text: ReactNode; need?: boolean } | null {
+    const copy = useDocumentPreviewCopy();
+    const editable = state.editing?.editable;
+    if (!editable) return { text: copy(narrow ? 'typing.tapPlace' : 'typing.clickPlace') };
+    if (!editable.ok) return { text: copy(why[editable.reason]) };
+    const broken = state.following.filter(item => item.broken);
+    if (broken.length > 0) return { text: copy(broken.some(item => item.total) ? 'typing.breaksTotal' : 'typing.breaks'), need: true };
+    const total = state.following.find(item => item.total);
+    return total ? { text: copy('typing.totalBecomes', { value: total.after }) } : null;
+}
+
+function Card({ kind, line, small, children }: Readonly<{ kind: string; line: ReactNode; small?: ReactNode; children?: ReactNode }>) {
+    return <section className="office-card" data-typing={kind} data-testid={`office-typing-${kind}`} role="status">
+        <div className="office-card-words"><div><p className="office-card-line">{line}</p>{small ? <small>{small}</small> : null}</div></div>
+        {children ? <div className="office-card-answers">{children}</div> : null}
+    </section>;
+}
+
+/** Under the file while somebody types, and what became of a save. It never covers the file. */
+export function OfficeTypingSeat({ typing, state, narrow }: Props & Readonly<{ narrow: boolean }>) {
+    const copy = useDocumentPreviewCopy();
+    const hint = useHint(state, narrow);
+    const { phase } = state;
+    const saveCopy = <Button testID="office-typing-save-copy" variant="secondary" title={copy('typing.saveCopy')} onPress={() => { void typing.saveCopy(); }} />;
+    const review = <Button testID="office-typing-review" title={copy('typing.reviewLatest')} onPress={() => { void typing.reviewLatest(); }} />;
+
+    if (phase.kind === 'changed') {
+        return phase.reviewing ? <WhichIsRight typing={typing} places={phase.places} />
+            : <Card kind="changed" line={copy('typing.changed')} small={copy('typing.kept')}>{saveCopy}{review}</Card>;
+    }
+    if (phase.kind === 'unconfirmed') {
+        return <Card kind="unconfirmed" line={copy(outcome[phase.current])}>
+            {phase.as === 'copy' ? saveCopy
+                : phase.current === 'original' && phase.canApplyAgain ? <Button testID="office-typing-apply-again" title={copy('typing.applyAgain')} onPress={() => { void typing.applyAgain(); }} />
+                : phase.current === 'original' ? <Button testID="office-typing-try-again" title={copy('typing.tryAgain')} onPress={() => { void typing.save(); }} />
+                : <Button testID="office-typing-check-again" title={copy('typing.checkAgain')} onPress={() => { void typing.checkAgain(); }} />}
+        </Card>;
+    }
+    if (phase.kind === 'refused') {
+        const waiting = phase.result.status === 'refused' && phase.result.approvalArtifactId !== undefined;
+        return <Card kind="refused" small={copy('typing.kept')}
+            line={copy(waiting ? 'typing.waiting' : phase.result.status === 'unavailable' ? 'typing.unreachable' : 'typing.notSaved')}>
+            {saveCopy}
+            {waiting ? null : <Button testID="office-typing-try-again" title={copy('typing.tryAgain')} onPress={() => { void typing.save(); }} />}
+        </Card>;
+    }
+    if (phase.kind === 'saved' && phase.broken) {
+        const number = phase.broken.words?.number;
+        return <Card kind="broken" line={copy('typing.cannotCount')} small={copy('typing.isWords', { words: phase.broken.typed })}>
+            <Button variant="secondary" title={copy('typing.leaveIt')} onPress={typing.dismiss} />
+            {number ? <Button testID="office-typing-use-number" title={copy('typing.makeIt', { value: number.shown })} onPress={() => { void typing.useNumber(); }} /> : null}
+        </Card>;
+    }
+    if (phase.kind === 'saved' && phase.copyName) {
+        return <Card kind="copied" line={copy('typing.savedCopy', { name: phase.copyName })}>
+            <Button variant="secondary" title={copy('officePage.ok')} onPress={typing.dismiss} />
+        </Card>;
+    }
+    if (!state.editing) return null;
+
+    const line = hint ? <p className="office-card-line" data-need={hint.need || undefined} data-testid="office-typing-hint" role="status">{hint.text}</p> : null;
+    if (!narrow) return hint ? <section className="office-card" data-typing="hint">{line}</section> : null;
+    const { editable } = state.editing;
+    return <section className="office-typing-seat" data-testid="office-typing-seat">
+        {line}
+        {editable?.ok ? <UnderThumb key={JSON.stringify(state.editing.place)} typing={typing} state={state} editable={editable} /> : null}
+        <div className="office-typing-row"><CancelAndSave typing={typing} state={state} saving={phase.kind === 'saving'} /></div>
+    </section>;
+}
+
+/** What was typed beside what the latest file says. One place: press the right one. Several: one list, one answer. */
+function WhichIsRight({ typing, places }: Readonly<{ typing: OfficeTyping; places: readonly OfficeConflictPlace[] }>) {
+    const copy = useDocumentPreviewCopy();
+    const [busy, setBusy] = useState(false);
+    const run = (work: () => Promise<void>) => () => { setBusy(true); void work().finally(() => setBusy(false)); };
+    const only = places.length === 1;
+    const words = (value: string, from: string) => <><b>{value}</b><small>{from}</small></>;
+    return <section className="office-card" data-typing="which" data-testid="office-typing-which" aria-label={copy('typing.changed')}>
+        <p className="office-card-line"><b>{only ? copy('typing.whichOne', { name: places[0]!.draft.name ?? places[0]!.draft.label }) : copy('typing.whichMany', { count: places.length })}</b></p>
+        <div className="office-which-places">{places.map(({ draft, now }) => {
+            const mine = words(draft.shown, copy('typing.youTyped'));
+            const latest = words(now ?? copy('typing.gone'), copy('typing.inLatest'));
+            return <div className="office-which" key={JSON.stringify(draft.place)}>
+                {only ? null : <small>{draft.name ?? draft.label}</small>}
+                <div className="office-which-two" data-long={draft.place.format !== 'xlsx' || undefined}>
+                    {only && now !== null ? <button type="button" data-testid="office-typing-mine" disabled={busy} onClick={run(typing.useMine)}>{mine}</button> : <div data-testid="office-typing-mine">{mine}</div>}
+                    {only ? <button type="button" data-testid="office-typing-latest" disabled={busy} onClick={run(typing.useLatest)}>{latest}</button> : <div data-testid="office-typing-latest">{latest}</div>}
+                </div>
+            </div>;
+        })}</div>
+        <div className="office-card-answers">
+            <Button testID="office-typing-save-copy" variant={only ? 'secondary' : 'plain'} disabled={busy} title={copy('typing.saveCopy')} onPress={run(typing.saveCopy)} />
+            {only ? null : <>
+                <Button testID="office-typing-use-latest" variant="secondary" disabled={busy} title={copy('typing.useLatest')} onPress={run(typing.useLatest)} />
+                <Button testID="office-typing-use-mine" busy={busy} disabled={places.every(place => place.now === null)} title={copy('typing.useMine')} onPress={run(typing.useMine)} />
+            </>}
+        </div>
+    </section>;
+}

@@ -1,0 +1,76 @@
+import { Button, IconButton } from '@happier-dev/plugin-ui';
+import type { OfficeChange } from '../../office/contracts.js';
+import { useDocumentPreviewCopy } from '../copy.js';
+import { OfficeGlyph } from './officeUi.js';
+import { officePlaceWords } from './placeWords.js';
+
+type Delta = OfficeChange['changes'][number];
+export type OfficeReview = Readonly<{
+    state: 'prepared' | 'original' | 'changed' | 'could_not_check';
+    change?: OfficeChange;
+    code?: string;
+    index: number;
+    busy: boolean;
+}>;
+
+const shown = (text: string | undefined, value: Delta['before']) => text ?? (value === null ? '' : String(value));
+
+/** Stands under the file, never over it: what changed, what follows from it, and the person's answer. */
+export function OfficeChangeCard({ review, onPrevious, onNext, onShow, onUndo, onKeep, onApplyAgain, onCheckAgain }: Readonly<{
+    review: OfficeReview;
+    onPrevious(): void;
+    onNext(): void;
+    onShow(): void;
+    onUndo(): void;
+    onKeep(): void;
+    onApplyAgain(): void;
+    onCheckAgain(): void;
+}>) {
+    const copy = useDocumentPreviewCopy();
+    const { change, index, busy, state } = review;
+    const delta = change?.changes[index];
+    if (state !== 'prepared' || !delta) {
+        const words = state === 'original' ? 'officePage.isOriginal' : state === 'changed' ? 'officePage.isChanged'
+            : state === 'prepared' ? 'officePage.isPrepared' : 'officePage.couldNotCheck';
+        return <section className="office-card" data-testid="office-review-state" data-state={state} role="status">
+            <div className="office-card-words"><p className="office-card-line">{copy(words)}</p></div>
+            <div className="office-card-answers">
+                {state === 'original' ? <Button title={copy('officePage.leaveIt')} variant="secondary" disabled={busy} onPress={onKeep} /> : null}
+                {state === 'original' ? <Button title={copy('officePage.applyAgain')} variant="primary" busy={busy} onPress={onApplyAgain} testID="office-change-apply-again" />
+                    : state === 'could_not_check' ? <Button title={copy('officePage.checkAgain')} variant="primary" busy={busy} onPress={onCheckAgain} testID="office-change-check-again" />
+                        : <Button title={copy('officePage.ok')} variant="primary" busy={busy} onPress={onKeep} />}
+            </div>
+        </section>;
+    }
+    const count = change.changes.length;
+    const oldText = shown(delta.beforeText, delta.before);
+    const newText = shown(delta.afterText, delta.after);
+    const follows = change.consequences[0];
+    const line = <p className="office-card-line">
+        <span>{delta.name ?? officePlaceWords(copy, delta.place)}</span>{' '}
+        {oldText ? <s aria-label={copy('officePage.was', { value: oldText })}>{oldText}</s> : null}{' '}
+        <b>{newText || copy('officePage.empty')}</b>
+    </p>;
+    return <section className="office-card" data-testid="office-change-card" data-many={count > 1 || undefined} aria-label={copy('officePage.change')}>
+        <div className="office-card-words">
+            {count > 1 ? <IconButton accessibilityLabel={copy('officePage.previous')} disabled={index === 0} onPress={onPrevious}
+                icon={<OfficeGlyph name="arrow-left" size={18} />} testID="office-change-previous" /> : null}
+            {/* The bar stays while the person looks elsewhere; its middle goes back to the place. */}
+            <button type="button" className="office-card-place" onClick={onShow} aria-live="polite">
+                {line}
+                {count > 1 ? <small>{copy('officePage.ofChanges', { number: index + 1, count })}</small>
+                    : follows ? <small data-testid="office-change-follows">{copy('officePage.follows', {
+                        name: follows.name ?? officePlaceWords(copy, follows.place),
+                        after: shown(follows.afterText, follows.after), before: shown(follows.beforeText, follows.before),
+                    })}</small> : null}
+            </button>
+            {count > 1 ? <IconButton accessibilityLabel={copy('officePage.next')} disabled={index === count - 1} onPress={onNext}
+                icon={<OfficeGlyph name="arrow-right" size={18} />} testID="office-change-next" /> : null}
+        </div>
+        {review.code ? <p className="office-card-problem" role="status">{copy('officePage.notUndone')}</p> : null}
+        <div className="office-card-answers">
+            <Button title={copy(count > 1 ? 'officePage.undoAll' : 'officePage.undo')} variant="secondary" disabled={busy} onPress={onUndo} testID="office-change-undo" />
+            <Button title={copy(count > 1 ? 'officePage.keepAll' : 'officePage.keep')} variant="primary" disabled={busy} onPress={onKeep} testID="office-change-keep" />
+        </div>
+    </section>;
+}

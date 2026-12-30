@@ -33,6 +33,7 @@ import type { ArtifactAccessActionTransportV1 } from '@happier-dev/protocol/acti
 import type { ArtifactActionInputV1, StorageInventoryInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { artifactHtmlBundleFromBodyV1, type ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { createArtifactBodyEnvelopeV1, type ArtifactBlobReferenceV1, type ArtifactSavedByV1, type ArtifactWorkspaceSourceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactPublicLinkKeyholdingResourceV1, WorkflowDefinitionArtifactOperations } from '@happier-dev/protocol/actions';
 import type { RoleArtifactStoreV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
@@ -155,6 +156,7 @@ type ArtifactUpdateOperation = Omit<Parameters<WorkflowDefinitionArtifactOperati
     reviewMetadata?: ReviewMetadataWriteV1;
     authorityCeiling?: Parameters<typeof updateArtifactWithHeaderViaApi>[0]['authorityCeiling'];
     submitUpdate?: Parameters<typeof updateArtifactWithHeaderViaApi>[0]['submitUpdate'];
+    onBinaryCommitted?: (edition: Readonly<{ revision: ArtifactRevisionV1; reference: ArtifactBlobReferenceV1 }>) => void;
     approvalProfileRulesChange?: ApprovalProfileRulesChangeV1;
     crewMutation?: true;
 }>;
@@ -1184,7 +1186,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             return { artifactId: created.id, artifact: created,
                 revision: { headerVersion: created.headerVersion, bodyVersion: created.bodyVersion } };
         };
-        const updateArtifactDocument = async ({ artifactId, expectedRevision, header, body, savedBy, restoredFromBodyVersion, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, crewMutation, signal: operationSignal }: ArtifactUpdateOperation,
+        const updateArtifactDocument = async ({ artifactId, expectedRevision, header, body, savedBy, restoredFromBodyVersion, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, crewMutation, onBinaryCommitted, signal: operationSignal }: ArtifactUpdateOperation,
             admittedArtifact?: DecryptedArtifact) => {
                 // The caller validated its change against an exact read, which published this row. While
                 // the scoped store still holds that revision it is the write's basis; the CAS fences it.
@@ -1204,6 +1206,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 try {
                     await updateArtifactWithHeaderViaApi({ ...await artifactParams(), artifactId, expectedRevision, signal: operationSignal ?? signal,
                         header: prepared.header, body, restoredFromBodyVersion, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy, basis: current,
+                        retry: onBinaryCommitted ? 'none' : undefined,
                         getArtifact: (id) => canPublish() ? storage.getState().artifacts[id] : undefined,
                         updateArtifact: (artifact, acknowledgement) => {
                             publication.artifact = artifact;
@@ -1213,8 +1216,11 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     });
                     const updated = publication.artifact;
                     if (!updated || updated.bodyVersion === undefined) throw artifactContentUnavailable();
-                    return { ok: true as const, revision: { headerVersion: updated.headerVersion, bodyVersion: updated.bodyVersion },
-                        approvalProfileConnectionsNeedUpdate: publication.approvalProfileConnectionsNeedUpdate };
+                    const revision = { headerVersion: updated.headerVersion, bodyVersion: updated.bodyVersion };
+                    if (onBinaryCommitted && updated.body && typeof updated.body !== 'string') {
+                        onBinaryCommitted({ revision, reference: updated.body });
+                    }
+                    return { ok: true as const, revision, approvalProfileConnectionsNeedUpdate: publication.approvalProfileConnectionsNeedUpdate };
                 } catch (error) {
                     if (error instanceof Error && 'code' in error && error.code === 'version_mismatch') {
                         return { ok: false as const, errorCode: 'version_mismatch', error: error.message };

@@ -4,6 +4,9 @@ import english from './i18n/en.json' with { type: 'json' };
 import { DOCUMENT_PREVIEWS_PLUGIN_ID } from './office/officeActionIds.js';
 import { officeActions, officeHostAccess } from './office/actions.js';
 import { betterOfficeDependencyId, betterOfficeVersion } from './office/betterOffice.js';
+import { OFFICE_SELECTION_ATTACHMENT_LOCAL_ID, OFFICE_SELECTION_RENDERER_ID, officeSelectionAttachment } from './office/composer/officeSelectionAttachment.js';
+import { OFFICE_SELECTION_DRAG_SOURCE_ID, OfficeSelectionDragReferenceSchema } from './office/composer/officeSelectionDragSource.js';
+import { officeFileExtensions } from './office/page/readOfficeFile.js';
 
 const formats = {
     docx: 'plugins.documentPreviews.word',
@@ -14,19 +17,23 @@ const formats = {
 } as const;
 const translations = (['ca', 'de', 'en', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh-Hans', 'zh-Hant'] as const)
     .map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` }));
-const officeMimeTypes: Readonly<Record<string, string>> = {
-    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+const officeMimeTypes: Readonly<Record<string, readonly string[]>> = {
+    docx: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+    xlsx: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel.sheet.macroEnabled.12'],
+    pptx: ['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
 };
+const officeHostMethods = ['context', 'watchContext', 'statOpenableContent', 'readOpenableContent', 'watchOpenableContent',
+    'executeAction', 'activeComposer', 'readComposer', 'applyComposer', 'focusComposer', 'updateEntityDragDrop'] as const;
 const viewFormats = Object.entries(formats).flatMap(([format, titleKey]) =>
     (['project', 'session', 'app'] as const).flatMap(kind => {
         if (kind === 'app' && !Object.hasOwn(officeMimeTypes, format)) return [];
+        const hostedRenderer = format === 'xlsx' && kind !== 'app' ? 'office-xlsx' : undefined;
         const detailsTab = {
             id: `${format}-${kind}-file`,
             title: { key: titleKey, fallback: english[titleKey] },
             icon: 'file',
-            renderer: format,
+            renderer: hostedRenderer ?? format,
+            ...(hostedRenderer ? { fallbackRenderers: [format] } : {}),
             instancePolicy: 'singleton',
         } as const;
         const view: PluginUiViewV2Input = kind === 'app'
@@ -55,23 +62,39 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         },
     },
     actions: officeActions,
+    composer: { attachments: { [OFFICE_SELECTION_ATTACHMENT_LOCAL_ID]: officeSelectionAttachment } },
+    dragSources: {
+        [OFFICE_SELECTION_DRAG_SOURCE_ID]: {
+            title: { key: 'office.selection', fallback: 'Office selection' },
+            composerAttachment: OFFICE_SELECTION_ATTACHMENT_LOCAL_ID,
+            referenceSchema: OfficeSelectionDragReferenceSchema.jsonSchema,
+            client: { artifactId: 'office-selection', exportName: 'activate' },
+            platforms: ['web', 'ios', 'android'],
+        },
+    },
     resources: Object.fromEntries(translations.map(({ locale, resourceId }) => [resourceId, {
         kind: 'asset' as const, path: `src/i18n/${locale}.json`, contentType: 'application/json',
     }])),
     openableContentViewers: Object.fromEntries(viewFormats.map(({ format, view, app }) => [`${view.id}-viewer`, {
         destination: view.id,
-        extensions: ['.' + format],
-        ...(app ? { mimeTypes: [officeMimeTypes[format]!] } : {}),
+        extensions: format === 'xlsx' ? [...officeFileExtensions.xlsx] : ['.' + format],
+        ...(app ? { mimeTypes: [...officeMimeTypes[format]!] } : {}),
         contentClasses: ['binary'] as const,
         defaultForExtensions: true,
     }])),
     ui: {
         translations,
         views: viewFormats.map(({ view }) => view),
-        renderers: Object.keys(formats).map(format => ({
+        renderers: [...Object.keys(formats).map(format => ({
             id: format, kind: 'reactNative' as const, artifact: format,
             requiredHostMethods: ['context', 'statOpenableContent', 'readOpenableContent'],
-        })),
+        })), {
+            id: OFFICE_SELECTION_RENDERER_ID, kind: 'reactNative', artifact: 'office-selection',
+        }, {
+            id: 'office-xlsx', kind: 'hostedWeb',
+            source: { kind: 'artifact', artifact: 'office-xlsx' }, mountedRender: true,
+            requiredHostMethods: officeHostMethods,
+        }],
     },
 });
 

@@ -305,6 +305,8 @@ export type {
     OpenableContentReadRequestInputV1,
     OpenableContentReadResultV1,
     OpenableContentRefV1,
+    OpenableContentSaveRequestV1,
+    OpenableContentSaveResultV1,
     OpenableContentStatResultV1,
 } from '@happier-dev/protocol/plugins/openableContent';
 

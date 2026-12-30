@@ -110,7 +110,7 @@
     "tauri:prepare:sidecar": "node ./scripts/prepareTauriSidecar.mjs",
     "iroh:generate-release-evidence": "node ../../packages/iroh-native/scripts/generate-native-release-evidence.mjs --package-root ../../packages/iroh-native --output-dir ../../packages/iroh-native/release-evidence",
     "tauri:prepare:dev": "pnpm --silent run tauri:prepare:sidecar && pnpm run start",
-    "tauri:prepare:build": "pnpm --silent run iroh:generate-release-evidence && pnpm --silent run tauri:prepare:sidecar && cross-env EXPO_UNSTABLE_WEB_MODAL=1 pnpm exec expo export --platform web --output-dir dist",
+    "tauri:prepare:build": "pnpm --silent run iroh:generate-release-evidence && pnpm --silent run tauri:prepare:sidecar && cross-env EXPO_UNSTABLE_WEB_MODAL=1 HAPPIER_UI_TAURI_EXPORT=1 pnpm exec expo export --platform web --output-dir dist",
     "ui:tauri": "pnpm --silent run ensure:workspace:built && node ../stack/scripts/tauri_dev.mjs",
     "tauri:dev": "pnpm --silent run ensure:workspace:built && node ../stack/scripts/tauri_dev.mjs",
     "tauri:qa": "pnpm --silent run ensure:workspace:built && node ./scripts/tauriMcpQa.mjs",

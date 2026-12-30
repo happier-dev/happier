@@ -3,7 +3,7 @@ import { Image } from 'react-native';
 import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1, OpenableContentRefV1Schema, type RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
     Button, EmptyState, ErrorState, LoadingState, PassiveDocument, ScrollArea, Stack, Tabs, Text, defineUiSurface, formatHappierDataBytes,
-    usePluginTranslation, useSurfaceContext,
+    usePluginTranslation, useSurfaceContext, type PassiveDocumentProps,
 } from '@happier-dev/plugin-ui';
 import {
     readDocumentPreview, type DocumentFormat, type PreparePreview, type Preview,
@@ -20,10 +20,11 @@ const failure = {
     tooLarge: { title: 'tooLarge', description: 'handoff' },
 } as const;
 
-function SelectedPage({ preview, part, signal }: Readonly<{
+function SelectedPage({ preview, part, signal, DocumentPage }: Readonly<{
     preview: Preview;
     part: PreviewPart;
     signal: AbortSignal;
+    DocumentPage: ComponentType<PassiveDocumentProps>;
 }>) {
     const copy = useDocumentPreviewCopy();
     const [page, setPage] = useState<PreviewPage>();
@@ -43,7 +44,7 @@ function SelectedPage({ preview, part, signal }: Readonly<{
     if (page === undefined) return <LoadingState title={copy('opening')} />;
     const label = previewPartLabel(copy, part.label);
     if (page.kind === 'document') {
-        return <PassiveDocument testID="document-preview-page" title={label} bundle={page.bundle} />;
+        return <DocumentPage testID="document-preview-page" title={label} bundle={page.bundle} />;
     }
     if (page.kind === 'image') {
         return <Image source={{ uri: page.uri }} resizeMode="contain" accessibilityLabel={label}
@@ -66,10 +67,11 @@ type ArchiveContents = ComponentType<Readonly<{
     onSelect(id: string): void;
 }>>;
 
-function PreviewContents({ preview, format, ArchiveContents, signal }: Readonly<{
+export function DocumentPreviewContents({ preview, format, ArchiveContents, DocumentPage = PassiveDocument, signal }: Readonly<{
     preview: Preview;
     format: DocumentFormat;
     ArchiveContents?: ArchiveContents;
+    DocumentPage?: ComponentType<PassiveDocumentProps>;
     signal: AbortSignal;
 }>) {
     const copy = useDocumentPreviewCopy();
@@ -79,7 +81,7 @@ function PreviewContents({ preview, format, ArchiveContents, signal }: Readonly<
         return <EmptyState title={title} />;
     }
     const part = preview.parts.find(candidate => candidate.id === selected);
-    const page = part ? <SelectedPage key={part.id} preview={preview} part={part} signal={signal} /> : null;
+    const page = part ? <SelectedPage key={part.id} preview={preview} part={part} signal={signal} DocumentPage={DocumentPage} /> : null;
     if (ArchiveContents) return <Stack gap="small">
         <ArchiveContents parts={preview.parts} selected={selected} onSelect={setSelected} />
         {page}
@@ -87,7 +89,7 @@ function PreviewContents({ preview, format, ArchiveContents, signal }: Readonly<
     if (format === 'docx' || selected === null) return page;
     const label = copy(format === 'xlsx' ? 'sheets' : format === 'pptx' ? 'slides' : 'chapters');
     return <Tabs value={selected} onValueChange={setSelected} ariaLabel={label} sharedPanel={page}
-        testID="document-preview-parts">
+        layout={DocumentPage === PassiveDocument ? undefined : "fill"} testID="document-preview-parts">
         {preview.parts.map(item => <Tabs.Item key={item.id} value={item.id} title={previewPartLabel(copy, item.label)} />)}
     </Tabs>;
 }
@@ -126,7 +128,7 @@ function DocumentPreview({
     if (ref === undefined) return <EmptyState title={copy('chooseFile')} />;
     if (state.status === 'ready') {
         return <ScrollArea testID="document-preview">
-            <PreviewContents preview={state.preview} format={format} ArchiveContents={ArchiveContents} signal={signal} />
+            <DocumentPreviewContents preview={state.preview} format={format} ArchiveContents={ArchiveContents} signal={signal} />
         </ScrollArea>;
     }
     if (state.status === 'loading') {

@@ -111,6 +111,8 @@ export const OpenableContentExtensionV1Schema = lazyZodSchema(() => z.pipe(z.str
 ))));
 export type OpenableContentExtensionV1 = z.output<typeof OpenableContentExtensionV1Schema>;
 
+const OpenableContentBase64V1Schema = lazyZodSchema(() => z.string().check(z.maxLength(MAX_OPENABLE_CONTENT_BASE64_CHARS_V1), z.refine(isCanonicalBase64WithinOpenableContentHardLimit, 'Openable binary content must be canonical base64 within the hard byte limit.')));
+
 /**
  * The only JSON-safe content representations. Byte arrays intentionally never
  * cross this public UI host boundary.
@@ -129,7 +131,7 @@ export const OpenableContentBodyV1Schema = lazyZodSchema(() => z.discriminatedUn
   }),
   z.strictObject({
     kind: z.literal('base64'),
-    base64: z.string().check(z.maxLength(MAX_OPENABLE_CONTENT_BASE64_CHARS_V1), z.refine(isCanonicalBase64WithinOpenableContentHardLimit, 'Openable binary content must be canonical base64 within the hard byte limit.')),
+    base64: OpenableContentBase64V1Schema,
   }),
 ]));
 export type OpenableContentBodyV1 = z.infer<typeof OpenableContentBodyV1Schema>;
@@ -184,3 +186,39 @@ export const OpenableContentReadResultV1Schema = lazyZodSchema(() => z.discrimin
 ]));
 export type OpenableContentReadResultV1 = z.infer<typeof OpenableContentReadResultV1Schema>;
 export type OpenableContentReadReadyV1 = Extract<OpenableContentReadResultV1, { status: 'ready' }>;
+
+/** Save bytes through the owner of the file bound to this mount. */
+export const OpenableContentSaveRequestV1Schema = lazyZodSchema(() => {
+  const fields = {
+    ref: OpenableContentRefV1Schema,
+    expectedRevision: OpenableContentRevisionV1Schema,
+    base64: OpenableContentBase64V1Schema,
+  };
+  return z.discriminatedUnion('as', [
+    z.strictObject({ ...fields, as: z.literal('replace') }),
+    z.strictObject({ ...fields, as: z.literal('copy'), copyNameSuffix: z.optional(z.literal(', with changes')) }),
+  ]);
+});
+export type OpenableContentSaveRequestV1 = z.infer<typeof OpenableContentSaveRequestV1Schema>;
+
+export const OpenableContentSaveResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('saved'),
+    revision: OpenableContentRevisionV1Schema,
+    name: z.optional(z.string()),
+    latest: z.optional(OpenableContentRefV1Schema),
+  }),
+  z.strictObject({ status: z.literal('changed'), latest: z.optional(OpenableContentRefV1Schema) }),
+  z.strictObject({
+    status: z.literal('unconfirmed'),
+    current: z.enum(['original', 'unknown']),
+    canApplyAgain: z.boolean(),
+  }),
+  z.strictObject({ status: z.enum(['unavailable', 'unsupported', 'cancelled']) }),
+  z.strictObject({
+    status: z.literal('refused'),
+    errorCode: z.optional(z.string()),
+    approvalArtifactId: z.optional(z.string()),
+  }),
+]));
+export type OpenableContentSaveResultV1 = z.infer<typeof OpenableContentSaveResultV1Schema>;

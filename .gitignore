@@ -76,6 +76,7 @@ __pycache__/
 # apps/ui prebuild projection of exact packaged Plugin UI artifact bytes.
 # Platform-specific siblings are retired and intentionally not ignored.
 /apps/ui/sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js
+/apps/ui/sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.native.js
 /apps/ui/sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.declarations.js
 /apps/ui/sources/sync/domains/plugins/availability/declarations/
 /apps/ui/sources/sync/domains/plugins/availability/hosted-ui-files/

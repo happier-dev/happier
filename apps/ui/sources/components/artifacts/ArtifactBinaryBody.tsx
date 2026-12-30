@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View, useWindowDimensions } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { ArtifactBlobReferenceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { FileViewerBody, type FileViewerStageHandle } from '@/components/workspaces/files/file/FileViewerBody';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -80,6 +81,7 @@ function ArtifactViewerMount({ bind, source, fallback, maxHeight, ...host }: Art
 export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: string; reference: ArtifactBlobReferenceV1;
     /** The version these bytes belong to: Download saves the same one, also after a newer save. */
     bodyVersion?: number;
+    writableRevision?: ArtifactRevisionV1;
     readBytes: (artifactId: string, reference: ArtifactBlobReferenceV1, signal?: AbortSignal) => Promise<Uint8Array>;
     /** Bytes opened by the parent view's completed finite Account operation. */
     initialBytes?: Uint8Array;
@@ -106,8 +108,8 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
         if (!projection || !scope || props.bodyVersion === undefined) return null;
         return resolveArtifactFileViewer({ artifactId: props.artifactId, bodyVersion: props.bodyVersion,
             name: props.name, mime: reference.mime, reference, readBytes: props.readBytes, initialBytes: props.initialBytes,
-            projection, platform, formFactor });
-    }, [projection, scope, props.artifactId, props.bodyVersion, props.name, props.readBytes,
+            scope, projection, platform, formFactor, writableRevision: props.writableRevision });
+    }, [projection, scope, props.artifactId, props.bodyVersion, props.name, props.writableRevision, props.readBytes,
         props.initialBytes, reference, platform, formFactor]);
     const window = useWindowDimensions();
     const [preview, setPreview] = React.useState<Preview>({ key, phase: 'loading' });
@@ -200,7 +202,7 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
                 action={readFailedForGood ? undefined : { label: t('common.retry'), onPress: props.onRetry ?? (() => setAttempt(value => value + 1)) }} />
             : binaryFallback ? pluginViewer ? <ArtifactViewerMount
                 key={JSON.stringify([scope?.serverId, scope?.accountId, key, props.bodyVersion, props.name,
-                    pluginViewer.placement.id])}
+                    pluginViewer.placement.id, props.writableRevision?.headerVersion])}
                 {...pluginViewer} pluginUiProjection={projection}
                 serverId={scope?.serverId} platform={platform} formFactor={formFactor}
                 fallback={binaryFallback} maxHeight={scrollingWellHeight} /> : binaryFallback : card}

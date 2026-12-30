@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { PluginInvocationContext, WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -92,11 +92,64 @@ function reviewState(change: OfficeChange, hash: string): 'prepared' | 'original
     return hash === change.before.sha256 ? 'original' : 'changed';
 }
 
+function sameWorkspaceFile(saved: OfficeSource, opened: WorkspaceSource): boolean {
+    return saved.kind === 'workspaceFile' && saved.workspaceId === opened.workspaceId
+        && saved.machineId === opened.machineId && saved.path === opened.path;
+}
+
+async function findWorkspaceReview(
+    base: string, source: WorkspaceSource, changeId: string | undefined,
+    observedSha256: string | undefined, signal: AbortSignal,
+): Promise<OfficeChange | undefined> {
+    if (changeId) {
+        const saved = await readChange(join(base, changeId));
+        return sameWorkspaceFile(saved.source, source) ? saved : undefined;
+    }
+
+    const entries = await readdir(base, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+    });
+    let newest: { change: OfficeChange; time: number; prepared: boolean } | undefined;
+    for (const entry of entries) {
+        signal.throwIfAborted();
+        if (!entry.isDirectory() || entry.name.startsWith('staged-')) continue;
+        const directory = join(base, entry.name);
+        try {
+            const change = await readChange(directory);
+            if (!sameWorkspaceFile(change.source, source)) continue;
+            // Prefer a change that produced the edition currently on the screen. Otherwise
+            // use the most recently prepared review for this file, including a lost reply.
+            const prepared = change.after.sha256 === observedSha256;
+            if (newest?.prepared && !prepared) continue;
+            const time = (await stat(join(directory, 'change.json'))).mtimeMs;
+            if (!newest || (prepared && !newest.prepared) || time > newest.time) {
+                newest = { change, time, prepared };
+            }
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT'
+                || error instanceof PluginError && error.code === 'office_change_not_found') continue;
+            throw error;
+        }
+    }
+    return newest?.change;
+}
+
 export async function inspectOffice(input: OfficeInspectInput, context: PluginInvocationContext): Promise<OfficeInspectResult> {
     if (!('address' in input)) {
         let change: OfficeChange | undefined;
         try {
             const base = await requesterDirectory(context);
+            if ('source' in input) {
+                const source = workspace(input.source);
+                await admit(context, source, 'read');
+                change = await findWorkspaceReview(base, source, input.changeId, input.observedSha256, context.signal);
+                if (!change) return { kind: 'no_review' };
+                // The digest describes the bytes on screen. Every write still uses guarded replacement.
+                return input.observedSha256
+                    ? { kind: 'review', state: reviewState(change, input.observedSha256), change }
+                    : { kind: 'review', state: 'could_not_check', code: 'office_content_unavailable', change };
+            }
             const saved = await readChange(join(base, input.changeId));
             const source = workspace(saved.source);
             const checkout = await admit(context, source, 'read');

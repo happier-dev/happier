@@ -41,6 +41,7 @@ const HOST_METHOD_INTRODUCTION_VERSION = Object.freeze({
   readResource: '1.0.0',
   statOpenableContent: '1.0.0',
   readOpenableContent: '1.0.0',
+  saveOpenableContent: '1.12.0',
   watchOpenableContent: '1.12.0',
   watchResource: '1.0.0',
   openSurface: '1.0.0',

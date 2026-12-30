@@ -2365,6 +2365,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
     getArtifact: (artifactId: string) => DecryptedArtifact | undefined;
     basis?: DecryptedArtifact | null;
     submitUpdate?: (update: ArtifactUpdateRequest) => Promise<ArtifactUpdateResponse & Readonly<{ writeCommitted?: false }>>;
+    retry?: ArtifactApiOptions['retry'];
     updateArtifact: (artifact: DecryptedArtifact, acknowledgement: Extract<ArtifactUpdateResponse, { success: true }>) => void;
 }): Promise<void> {
     const { credentials, artifactId, header, encryption, artifactDataKeys, getArtifact, updateArtifact } = params;
@@ -2525,7 +2526,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
     const response = params.submitUpdate ? await params.submitUpdate(updateRequest)
         : await updateArtifactApi(credentials, artifactId, updateRequest, { request: params.request, readTransport: params.readTransport,
             signal: params.signal, serverId: params.serverId, authorityCeiling: params.authorityCeiling,
-            approvalProfileRulesChange: params.approvalProfileRulesChange });
+            approvalProfileRulesChange: params.approvalProfileRulesChange, retry: params.retry });
 
     if (!response.success) {
         // Handle version mismatch

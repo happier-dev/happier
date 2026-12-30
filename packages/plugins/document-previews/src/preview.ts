@@ -24,29 +24,62 @@ export type PreviewResult =
     | Readonly<{ status: 'tooLarge'; sizeBytes: number }>
     | Readonly<{ status: 'cancelled' | 'changed' | 'unavailable' | 'unsupported' }>;
 
+type ContentHost = Pick<PluginUiHostApi, 'statOpenableContent' | 'readOpenableContent'>;
+
+export type DocumentBytesResult =
+    | Readonly<{ status: 'ready'; bytes: Uint8Array; revision: string }>
+    | Readonly<{ status: 'tooLarge'; sizeBytes: number }>
+    | Readonly<{ status: 'cancelled' | 'changed' | 'unavailable' | 'unsupported'; code?: string }>;
+
+export function documentFailureCode(error: unknown, fallback: string): string {
+    return error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+        ? error.code : fallback;
+}
+
+export async function readDocumentBytes(
+    host: ContentHost,
+    ref: OpenableContentRef,
+    signal?: AbortSignal,
+    currentRevision?: string | ((observedRevision: string) => boolean),
+): Promise<DocumentBytesResult | { status: 'unchanged' }> {
+    const options = signal ? { signal } : undefined;
+    try {
+        signal?.throwIfAborted();
+        const stat = await host.statOpenableContent(ref, options);
+        if (stat.status !== 'ready') return stat.status === 'unavailable' ? { status: stat.status, code: stat.errorCode } : stat;
+        const keepCurrent = typeof currentRevision === 'function' ? currentRevision(stat.revision) : stat.revision === currentRevision;
+        if (keepCurrent) return { status: 'unchanged' };
+        const read = await host.readOpenableContent({
+            ref, expectedRevision: stat.revision, maxBytes: HARD_OPENABLE_CONTENT_MAX_BYTES_V1,
+        }, options);
+        signal?.throwIfAborted();
+        if (read.status !== 'ready') return read.status === 'unavailable' ? { status: read.status, code: read.errorCode } : read;
+        if (read.content.kind !== 'base64') return { status: 'unsupported' };
+        return { status: 'ready', bytes: decodeBase64(read.content.base64, 'base64'), revision: read.revision };
+    } catch (error) {
+        return signal?.aborted ? { status: 'cancelled' }
+            : { status: 'unavailable', code: documentFailureCode(error, 'unavailable') };
+    }
+}
+
+export function previewDocumentBytes(bytes: Uint8Array, prepare: PreparePreview, signal?: AbortSignal): Preview | Promise<Preview> {
+    signal?.throwIfAborted();
+    return prepare(new DocumentArchive(bytes), signal);
+}
+
 export async function readDocumentPreview(
-    host: Pick<PluginUiHostApi, 'statOpenableContent' | 'readOpenableContent'>,
+    host: ContentHost,
     ref: OpenableContentRef,
     prepare: PreparePreview,
     signal?: AbortSignal,
 ): Promise<PreviewResult> {
-    const options = signal ? { signal } : undefined;
-    const maxBytes = HARD_OPENABLE_CONTENT_MAX_BYTES_V1;
-    let read: Awaited<ReturnType<PluginUiHostApi['readOpenableContent']>>;
-    try {
-        signal?.throwIfAborted();
-        const stat = await host.statOpenableContent(ref, options);
-        if (stat.status !== 'ready') return stat;
-        read = await host.readOpenableContent({ ref, expectedRevision: stat.revision, maxBytes }, options);
-    } catch {
-        return { status: signal?.aborted ? 'cancelled' : 'unavailable' };
+    const read = await readDocumentBytes(host, ref, signal);
+    if (read.status !== 'ready') {
+        if (read.status === 'tooLarge') return read;
+        return { status: read.status === 'unchanged' ? 'changed' : read.status };
     }
-    if (read.status !== 'ready') return read;
-    if (read.content.kind !== 'base64') return { status: 'unsupported' };
     try {
-        signal?.throwIfAborted();
-        const archive = new DocumentArchive(decodeBase64(read.content.base64, 'base64'));
-        const preview = await prepare(archive, signal);
+        const preview = await previewDocumentBytes(read.bytes, prepare, signal);
         return signal?.aborted ? { status: 'cancelled' } : { status: 'ready', preview };
     } catch {
         return { status: signal?.aborted ? 'cancelled' : 'unsupported' };
