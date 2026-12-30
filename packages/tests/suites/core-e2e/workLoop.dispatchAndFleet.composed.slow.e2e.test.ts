@@ -2,7 +2,7 @@ import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import type { WebSocket } from 'ws';
 import { connectUiPersonActionClient, readUiTargetedPluginProjection } from '@happier-tests/ui-action-client';
 import {
@@ -53,6 +53,10 @@ beforeAll(async () => {
     serverEnv: { DATABASE_URL: database.homeDatabaseUrl, ...features },
   });
 }, 0);
+
+afterEach(async () => {
+  await fixture?.stopDaemons();
+});
 
 afterAll(async () => {
   try { await fixture?.stop(); } finally { await database?.stop(); }
