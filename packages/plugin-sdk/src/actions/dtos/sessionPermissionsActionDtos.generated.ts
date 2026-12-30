@@ -74,6 +74,7 @@ export type SessionPermissionsActionInputById = {
         type: 'blocked' | 'decision';
         questions: (ActionDtoShape_27453561c7f19964)[];
         sessionId?: string | undefined;
+        questionKind?: 'customer_message' | 'money' | 'pictures' | 'wording' | undefined;
         assumption?: string | undefined;
         recommendation?: string | undefined;
         lasting?: boolean | undefined;

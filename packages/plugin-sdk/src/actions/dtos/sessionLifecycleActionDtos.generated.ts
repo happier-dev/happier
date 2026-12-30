@@ -165,7 +165,7 @@ export type SessionLifecycleActionInputById = {
                     templateVersion: number;
                     workflow: ActionDtoShape_52807e1ada1eaa02;
                     triggerEvidence: null;
-                    placement?: 'action_invocation' | undefined;
+                    placement?: 'action_invocation' | 'source_session' | undefined;
                     managedTarget?: null | undefined | ActionDtoShape_1cd782eb72bb7696;
                     presetTarget?: undefined | {
                         homeId: string;

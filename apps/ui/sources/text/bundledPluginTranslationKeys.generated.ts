@@ -3649,6 +3649,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.bringWhatYouLoveEach'
     | 'plugins.design.ui.bringWhatYouLoveTry'
     | 'plugins.design.ui.browseDesignSystems'
+    | 'plugins.design.ui.buildThese'
     | 'plugins.design.ui.bulk'
     | 'plugins.design.ui.bulkOutput'
     | 'plugins.design.ui.bulkRows'
@@ -4077,6 +4078,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.gifFilesCanBeImported'
     | 'plugins.design.ui.gifUnavailable'
     | 'plugins.design.ui.giveAgentsInASense'
+    | 'plugins.design.ui.goesOutWithYourNextRelease'
     | 'plugins.design.ui.goesToThisSessionAnd'
     | 'plugins.design.ui.googleFontsByName'
     | 'plugins.design.ui.gradient'
@@ -15910,6 +15912,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.bringWhatYouLoveEach",
   "plugins.design.ui.bringWhatYouLoveTry",
   "plugins.design.ui.browseDesignSystems",
+  "plugins.design.ui.buildThese",
   "plugins.design.ui.bulk",
   "plugins.design.ui.bulkOutput",
   "plugins.design.ui.bulkRows",
@@ -16338,6 +16341,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.gifFilesCanBeImported",
   "plugins.design.ui.gifUnavailable",
   "plugins.design.ui.giveAgentsInASense",
+  "plugins.design.ui.goesOutWithYourNextRelease",
   "plugins.design.ui.goesToThisSessionAnd",
   "plugins.design.ui.googleFontsByName",
   "plugins.design.ui.gradient",

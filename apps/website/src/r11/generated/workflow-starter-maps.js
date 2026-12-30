@@ -2323,7 +2323,7 @@ export const WORKFLOW_STARTER_MAPS = {
    "nodeId": "gate",
    "kind": "if",
    "parentNodeId": null,
-   "label": "If there is no triggering question"
+   "label": "If the triggering question needs a person"
   },
   {
    "nodeId": "gate#then",

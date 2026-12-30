@@ -372,8 +372,8 @@ export type AppShellActionResultById = {
                 operation: ActionDtoShape_01beb5e8ed1e0a53;
             };
             question?: undefined | {
-                mode: 'continue' | 'wait';
                 lasting: boolean;
+                mode: 'continue' | 'wait';
                 requestId: string;
                 currentHandler: {
                     kind: 'person';
