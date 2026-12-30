@@ -11,6 +11,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { selectSessionDisplayNameSource, storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useSessionOwnedByViewer } from '@/components/sessions/shell/sessionViewStableSession';
 import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 import { readSessionOwnTitle } from '@/utils/sessions/sessionUtils';
 
@@ -61,6 +62,7 @@ type Offer = {
 export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, title, tasks, visible, answered }: OfferedPlan) {
     const home = serverId ?? resolveServerIdForSessionIdFromLocalCache(sessionId);
     const { binding, executeValue, isCurrent, ready, resolution } = useMountedActionExecution(home);
+    const inOwnSession = useSessionOwnedByViewer(tasks.length > 0 ? sessionId : null, home);
     const scope = resolution.kind === 'bound' ? resolution.scope : null;
     const accountId = scope?.accountId;
     const scopedServerId = scope?.serverId;
@@ -155,6 +157,8 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         : null;
     return {
         state, saved,
+        /** Only the agent of the person's own Session can read and finish their Tasks. Elsewhere it gets neither them nor their addresses. */
+        inOwnSession,
         openHref, jobTitle: readJobTitle(),
         save: React.useCallback(() => run('save'), [run]),
         check: React.useCallback(() => run('check'), [run]),

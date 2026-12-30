@@ -154,7 +154,7 @@ export function useExitPlanApproval(
             const saved = await taskSave.save();
             if (!saved) return 'not_released';
             const { executeValue } = taskExecution;
-            const rows = await Promise.all(saved.tasks.map(({ taskId }) => readTask(executeValue, taskId)));
+            const rows = taskSave.inOwnSession ? await Promise.all(saved.tasks.map(({ taskId }) => readTask(executeValue, taskId))) : [];
             // Rejoin or refuse an existing claim before writing any new claims on this press.
             const claimed = rows.filter(({ todo }) => todo.readiness?.ready === false && todo.readiness.reason === 'task_claimed');
             const ready = rows.filter(({ todo }) => todo.readiness?.ready === true);

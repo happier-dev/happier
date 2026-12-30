@@ -47,7 +47,7 @@ const tasks = [
 beforeEach(async () => { await homes.reset(); await loadSyncSingletonForTests(); });
 afterEach(async () => { await standardCleanup(); await homes.reset(); clearPendingNavigationState(); });
 
-async function renderPlan(options: { graph?: unknown; offered?: boolean; refused?: boolean; milestones?: readonly unknown[]; watchOut?: readonly string[] } = {}) {
+async function renderPlan(options: { graph?: unknown; offered?: boolean; colleague?: boolean; refused?: boolean; milestones?: readonly unknown[]; watchOut?: readonly string[] } = {}) {
     const serverUrl = 'https://native-plan-tasks.test';
     const serverId = await homes.addHome({ name: 'Plan Tasks', serverUrl, accountId: 'owner', currentAccount: true });
     const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
@@ -91,7 +91,8 @@ async function renderPlan(options: { graph?: unknown; offered?: boolean; refused
         navigate,
         actions: { respondToPermission, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
     });
-    const session = createSessionFixture({ id: 'lead-session', serverId });
+    const session = createSessionFixture({ id: 'lead-session', serverId,
+        ...(options.colleague ? { accessLevel: 'edit' as const, canApprovePermissions: true } : {}) });
     storage.getState().applySessions([{ ...session, metadata: { ...session.metadata!, summary: { text: 'Move the project', updatedAt: 1 } } }]);
     const tool = makeToolCall({ name: 'ExitPlanMode', state: 'running', input,
         id: 'native-tool-call', completedAt: null, permission: { id: 'native-plan-request', status: 'pending', turnId: request.turnId } });
@@ -349,6 +350,21 @@ it.each([
     const screen = await renderWithSessionTranscriptSource(<>{renderToolPermissionFooter({ tool, toolName: 'ExitPlanMode',
         sessionId: 'lead-session', showPrompt: false, metadata: null, canApprovePermissions: true })}</>, createTestSessionTranscriptSource());
     expect(collectHostText(screen.tree)).toEqual(shown);
+});
+
+it('starts the plan in somebody else’s Session and leaves the Tasks not started in the list of the person who pressed', async () => {
+    const { screen, readTasks, respondToPermission } = await renderPlan({ graph: tasks, colleague: true });
+    await screen.pressByTestIdAsync('plan-card-start');
+    expect(respondToPermission).toHaveBeenCalledTimes(1);
+    expect(respondToPermission).toHaveBeenCalledWith(expect.objectContaining({ id: 'native-plan-request', approved: true }));
+    // That Session's agent can neither read nor finish them, so it must not hold them either.
+    const saved = readTasks().filter(row => !row.group);
+    expect(saved.map(row => row.title).sort()).toEqual(tasks.map(task => task.title).sort());
+    for (const row of saved) {
+        expect(row.assignee).toBeUndefined();
+        expect(row.attemptBinding).toBeUndefined();
+        expect(row.state ?? 'unstarted').toBe('unstarted');
+    }
 });
 
 it('keeps the winning approval’s Task when the device that first took it loses', async () => {

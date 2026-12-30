@@ -149,7 +149,10 @@ describe('PlanOutputMessageCard (selection)', () => {
     expect(screen.getTextContent()).not.toContain('opencode');
   });
 
-  it('sends the lead the committed Task addresses after leaving the plan during adoption', async () => {
+  it.each([
+    { session: 'one’s own Session', accessLevel: undefined },
+    { session: 'somebody else’s Session', accessLevel: 'edit' as const },
+  ])('saves the Tasks and tells the agent their addresses only in one’s own Session, also after leaving the plan ($session)', async ({ accessLevel }) => {
     await loadSyncSingletonForTests();
     const serverUrl = 'https://plan-adopt-tasks.test';
     const serverId = await homes.addHome({ name: 'Plan Home', serverUrl, accountId: 'owner', currentAccount: true });
@@ -159,7 +162,7 @@ describe('PlanOutputMessageCard (selection)', () => {
     const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
     if (!credentials) throw new Error('Home credentials unavailable');
     await restoreConnectionToActiveServer(credentials);
-    storage.getState().applySessions([createSessionFixture({ id: 's1', serverId,
+    storage.getState().applySessions([createSessionFixture({ id: 's1', serverId, ...(accessLevel ? { accessLevel } : {}),
       metadata: { ...createSessionFixture().metadata!, approvalProfileId: 'lead-default' },
     })]);
     const leadConsent = serializeSessionApprovalConsentsBodyV1('s1', [
@@ -219,22 +222,27 @@ describe('PlanOutputMessageCard (selection)', () => {
     const [command, body] = submitted.split('\n');
     expect(command).toBe('@happier/plan.adopt');
     const adopted = JSON.parse(body!);
-    expect(adopted).toMatchObject({ generatedAtMs: 10, tasks, taskIds: [
-      { planTaskId: 'implement', taskId: expect.stringMatching(/^plan-/) },
-      { planTaskId: 'verify', taskId: expect.stringMatching(/^plan-/) },
-    ] });
+    expect(adopted).toMatchObject({ generatedAtMs: 10, tasks });
     const writes = homes.requests.filter(request => request.method === 'POST' && request.path === '/v1/kv');
     expect(writes.map(write => write.serverId)).toEqual([serverId]);
     const { mutations } = writes[0]!.input as { mutations: { key: string; value: string }[] };
-    const [implementation, verification] = adopted.taskIds.map((row: { taskId: string }) => row.taskId);
     const taskRows = mutations.filter(row => row.key !== 'todo.index')
       .map(row => JSON.parse(Buffer.from(row.value, 'base64').toString('utf8')).v);
+    const [job, implementation, verification] = taskRows.map((row: { id: string }) => row.id);
     expect(taskRows).toMatchObject([
-      { id: adopted.jobTaskId, group: true },
-      { id: implementation, title: 'Implement', parentId: adopted.jobTaskId },
-      { id: verification, title: 'Verify', parentId: adopted.jobTaskId, blockedBy: [implementation],
-        planWorker: { baseFromTaskId: implementation } },
+      { id: expect.stringMatching(/^plan-/), group: true },
+      { title: 'Implement', parentId: job },
+      { title: 'Verify', parentId: job, blockedBy: [implementation], planWorker: { baseFromTaskId: implementation } },
     ]);
+    if (accessLevel) {
+      // The Tasks are in this person's list; the agent of somebody else's Session never hears of them.
+      for (const id of [job, implementation, verification]) expect(submitted).not.toContain(id);
+    } else {
+      expect(adopted).toMatchObject({ jobTaskId: job, taskIds: [
+        { planTaskId: 'implement', taskId: implementation },
+        { planTaskId: 'verify', taskId: verification },
+      ] });
+    }
     expect(JSON.stringify(taskRows)).not.toContain('tasks.internal.delete');
     expect(submitted).not.toContain('tasks.internal.delete');
   });

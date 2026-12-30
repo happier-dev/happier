@@ -178,13 +178,14 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
         fireAndForget(start(async () => {
             const saved = taskSave ? await taskSave.save() : null;
             if (taskSave && !saved) return 'not_released';
+            const forAgent = taskSave?.inOwnSession ? saved : null;
             const wire = {
                 ...props.payload,
                 kind: 'plan_output.v1',
                 risks: props.payload.risks ?? [],
                 milestones: props.payload.milestones ?? [],
-                taskIds: saved?.tasks,
-                jobTaskId: saved?.jobTaskId,
+                taskIds: forAgent?.tasks,
+                jobTaskId: forAgent?.jobTaskId,
             };
             const text = `@happier/plan.adopt\n${JSON.stringify(wire)}`;
             const delivery = await sync.submitMessage(props.sessionId, text, 'Adopt plan', undefined, {
