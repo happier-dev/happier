@@ -66,6 +66,7 @@ export type VisitorVersionsCopy = Readonly<{
     changedMeanwhile: string;
     unavailable: string;
     failed: string;
+    answerLost: string;
     asksFirst: string;
     openApproval: string;
     turnOff: string;
@@ -272,6 +273,7 @@ export type VisitorVersionsCopy = Readonly<{
     whyPage: string;
     whyPerson: string;
     whyPersonId: string;
+    whyGroups: string;
     whySomebody: string;
     whyTest: string;
     whyThis: string;
