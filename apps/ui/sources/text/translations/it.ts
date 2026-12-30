@@ -15432,6 +15432,7 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
         invalidActionTitle: "Azione non trovata",
         invalidActionSubtitle: "Questa azione non è più disponibile in questa build.",
         configureActionAccessibilityLabel: "Configura azione",
+        approvalDecisionHelpBody: '“Chiedi prima” lascia ogni richiesta in attesa della tua risposta. “Consentito” permette a quella superficie di rispondere alle richieste senza di te, ma mai alle proprie.',
         approvalHelpBody: "“Chiedi prima” mostra una conferma prima che questa azione venga eseguita da quella superficie. “Consentito” permette l’esecuzione da quella superficie senza richiesta di approvazione.",
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Chiede prima perché “${setting}” è attivo nelle impostazioni del controllo del codice sorgente.`,

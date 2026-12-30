@@ -15113,6 +15113,7 @@ deleteWarning: "Gespeicherte Anmeldungen und Website-Daten dieses Profils werden
         invalidActionTitle: 'Aktion nicht gefunden',
         invalidActionSubtitle: 'Diese Aktion gibt es in diesem Build nicht mehr.',
         configureActionAccessibilityLabel: 'Aktion einrichten',
+        approvalDecisionHelpBody: '„Erst fragen“ lässt jede Anfrage auf dich warten. „Erlaubt“ lässt diese Oberfläche Anfragen ohne dich beantworten, aber nie ihre eigenen.',
         approvalHelpBody: '„Erst fragen“ zeigt eine Bestätigung, bevor diese Aktion von dieser Oberfläche aus läuft. „Erlaubt“ lässt die Aktion ohne Freigabeabfrage laufen.',
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Fragt zuerst, weil „${setting}“ in den Quellcodeverwaltungs-Einstellungen aktiv ist.`,

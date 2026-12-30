@@ -15312,6 +15312,7 @@ deleteWarning: "Isso exclui os logins e dados de sites salvos no perfil e fecha 
         invalidActionTitle: 'Ação não encontrada',
         invalidActionSubtitle: 'Esta ação não está mais disponível nesta versão.',
         configureActionAccessibilityLabel: 'Configurar ação',
+        approvalDecisionHelpBody: '“Perguntar primeiro” deixa cada pedido à sua espera. “Permitido” deixa essa superfície responder a pedidos sem você, mas nunca aos próprios.',
         approvalHelpBody: '“Perguntar primeiro” mostra uma confirmação antes que esta ação seja executada nessa superfície. “Permitido” deixa a ação executar nessa superfície sem pedir aprovação.',
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Pergunta primeiro porque “${setting}” está ativado nas configurações de controle de código.`,

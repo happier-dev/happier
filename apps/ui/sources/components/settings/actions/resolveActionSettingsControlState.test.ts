@@ -493,6 +493,42 @@ describe('resolveActionSettingsTargetControlState', () => {
         });
     });
 
+    it.each(['agent', 'mcp', 'cli'] as const)('lets the person choose whether %s decides approval requests', (targetId) => {
+        const actionId = 'approval.request.decide';
+        const runtimeAsks = (settings: typeof DEFAULT_ACTIONS_SETTINGS_V1) => isApprovalRequiredByActionsSettings(
+            actionId, settings, { surface: targetId, authority: 'account_automation' });
+        // Without a choice the request stays with the person, and the row says so.
+        expect(runtimeAsks(DEFAULT_ACTIONS_SETTINGS_V1)).toBe(true);
+        expect(resolveControlState({ settings: DEFAULT_ACTIONS_SETTINGS_V1, actionId, targetId }))
+            .toMatchObject({ kind: 'approval', value: 'default', approvalRequiredByPolicy: true, approvalWaivable: true });
+
+        const allowed = applyControlState({ settings: DEFAULT_ACTIONS_SETTINGS_V1, actionId, targetId, value: 'allowed' });
+        expect(runtimeAsks(allowed)).toBe(false);
+        expect(resolveControlState({ settings: allowed, actionId, targetId }))
+            .toMatchObject({ kind: 'approval', value: 'allowed', approvalRequiredByPolicy: false });
+
+        const off = applyControlState({ settings: allowed, actionId, targetId, value: 'off' });
+        expect(resolveControlState({ settings: off, actionId, targetId })).toMatchObject({ kind: 'approval', value: 'off' });
+        for (const value of ['ask_first', 'allowed'] as const) {
+            const again = applyControlState({ settings: off, actionId, targetId, value });
+            expect(runtimeAsks(again)).toBe(value === 'ask_first');
+            expect(resolveControlState({ settings: again, actionId, targetId }))
+                .toMatchObject({ kind: 'approval', approvalRequiredByPolicy: value === 'ask_first' });
+        }
+    });
+
+    it.each(['contextual_ui', 'voice', 'api', 'foreign_session_html'] as const)('keeps a switch on %s, where a saved Allowed cannot decide approval requests', (targetId) => {
+        expect(resolveControlState({ settings: DEFAULT_ACTIONS_SETTINGS_V1, actionId: 'approval.request.decide', targetId }).kind).toBe('switch');
+    });
+
+    it('shows an approval profile that lets the Agent decide approval requests', () => {
+        const profile = ApprovalProfileV1Schema.parse({ id: '550e8400-e29b-41d4-a716-446655440000', name: 'Lead',
+            approvalWaivedSurfaces: { 'approval.request.decide': ['agent'] } });
+        expect(resolveControlState({ settings: applyApprovalProfileOverlayV1(DEFAULT_ACTIONS_SETTINGS_V1, profile, 'full'),
+            profilePreview: { account: DEFAULT_ACTIONS_SETTINGS_V1, profile }, actionId: 'approval.request.decide', targetId: 'agent' }))
+            .toMatchObject({ kind: 'approval', value: 'allowed', approvalRequiredByPolicy: false });
+    });
+
     it('preserves target preferences while resolving a globally disabled action', () => {
         const settings = actionSettingsTargets.setActionEnabled({
             settings: actionSettingsTargets.setActionTargetApprovalRequired({

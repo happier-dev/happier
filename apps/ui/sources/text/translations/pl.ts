@@ -15033,6 +15033,7 @@ deleteWarning: "Spowoduje to usunięcie zapisanych logowań i danych witryn prof
         invalidActionTitle: 'Nie znaleziono akcji',
         invalidActionSubtitle: 'Ta akcja nie jest już dostępna w tej wersji.',
         configureActionAccessibilityLabel: 'Skonfiguruj akcję',
+        approvalDecisionHelpBody: '„Najpierw zapytaj” zostawia każdą prośbę do Twojej decyzji. „Dozwolone” pozwala tej powierzchni odpowiadać na prośby bez Ciebie, ale nigdy na własne.',
         approvalHelpBody: '„Najpierw zapytaj” pokazuje potwierdzenie przed uruchomieniem tej akcji z tej powierzchni. „Dozwolone” pozwala uruchamiać akcję z tej powierzchni bez prośby o zatwierdzenie.',
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Najpierw pyta, bo w ustawieniach kontroli wersji włączono „${setting}”.`,

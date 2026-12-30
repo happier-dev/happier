@@ -16255,6 +16255,7 @@ const enSettingsActions = {
   invalidActionTitle: 'Action not found',
   invalidActionSubtitle: 'This action is no longer available in this build.',
   configureActionAccessibilityLabel: 'Configure action',
+  approvalDecisionHelpBody: '"Ask first" keeps every request waiting for you. "Allowed" lets that surface answer requests without you, but never its own.',
   approvalHelpBody:
     '"Ask first" shows a confirmation before this action runs from that surface. "Allowed" lets the action run from that surface without an approval prompt.',
   sourceControlAsks: ({ setting }: { setting: string }) =>

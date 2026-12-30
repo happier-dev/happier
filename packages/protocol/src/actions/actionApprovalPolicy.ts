@@ -453,6 +453,14 @@ function hasAdmittedDiscussionModelReservation(actionId: ActionSettingsActionId,
 }
 
 /**
+ * Where a caller other than the person may answer approval requests once the person saved Allowed for
+ * `approval.request.decide`. On every other surface that choice has no effect.
+ */
+export function followsSavedApprovalDecisionV1(surface: ActionExecutorContext['surface'] | null | undefined): boolean {
+  return surface === 'agent' || surface === 'mcp' || surface === 'cli';
+}
+
+/**
  * Generic approvals policy resolution rooted in persisted ActionsSettings.
  *
  * Notes:

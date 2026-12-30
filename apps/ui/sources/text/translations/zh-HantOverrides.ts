@@ -12873,6 +12873,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         invalidActionTitle: '找不到動作',
         invalidActionSubtitle: '此動作在此版本中不再可用。',
         configureActionAccessibilityLabel: '設定操作',
+        approvalDecisionHelpBody: '「先詢問」會讓每個請求等待你答覆。「允許」則讓該介面無需你參與即可答覆請求，但不能答覆它自己的請求。',
         approvalHelpBody: '「先詢問」會在此操作從該介面執行前顯示確認。「允許」則讓此操作從該介面執行，而不需要核准提示。',
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `因為原始碼控制設定中開啟了「${setting}」，所以會先詢問。`,

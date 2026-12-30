@@ -14,7 +14,7 @@ import { getActionSettingsTargetPreferenceSelected } from './actionSettingsTarge
 import {
     getActionTargetApprovalOverride,
     getActionTargetApprovalPolicy,
-    isActionSettingsApprovalAction,
+    hasActionSettingsApprovalChoice,
     resolveActionSettingsApprovalSurface,
     setActionTargetApprovalRequired,
     type ActionApprovalProfilePreview,
@@ -127,10 +127,11 @@ function resolveApprovalControlSurface(params: Readonly<{
     target?: ActionSettingsTargetDefinition;
     available: boolean;
 }>): ActionPolicyAudienceV1 | null {
-    if (!params.available || isActionSettingsApprovalAction(params.actionId) || params.actionId === 'capture.view') {
+    if (!params.available || params.actionId === 'capture.view') {
         return null;
     }
-    return resolveActionSettingsApprovalSurface(params.actionId, params.targetId, params.target);
+    const surface = resolveActionSettingsApprovalSurface(params.actionId, params.targetId, params.target);
+    return surface && hasActionSettingsApprovalChoice(params.actionId, surface) ? surface : null;
 }
 
 export function resolveActionSettingsTargetControlState(

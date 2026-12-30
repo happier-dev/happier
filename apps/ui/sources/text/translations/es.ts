@@ -15202,6 +15202,7 @@ deleteWarning: "Se borran los inicios de sesión y datos de sitios guardados en 
         invalidActionTitle: 'Acción no encontrada',
         invalidActionSubtitle: 'Esta acción ya no está disponible en esta compilación.',
         configureActionAccessibilityLabel: 'Configurar acción',
+        approvalDecisionHelpBody: '“Preguntar primero” deja cada solicitud esperándote. “Permitido” deja que esa superficie responda solicitudes sin ti, pero nunca las suyas.',
         approvalHelpBody: '“Preguntar primero” muestra una confirmación antes de que esta acción se ejecute desde esa superficie. “Permitido” deja que la acción se ejecute desde esa superficie sin pedir aprobación.',
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Pregunta primero porque “${setting}” está activado en los ajustes de control de código.`,

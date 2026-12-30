@@ -823,6 +823,25 @@ describe('ActionSettingsDetailView', () => {
         await vi.waitFor(() => expect(account.persistedSettings.actionsSettingsV1.actions['review.start']?.approvalRequiredSurfaces).toEqual(['cli']));
     });
 
+    it('keeps the person\'s Allowed for Decide approval request through Off and back', async () => {
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const actionId = 'approval.request.decide';
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId={actionId} />);
+        const prefix = `settings-actions:action:${actionId}:target:agent:mode`;
+        const checked = (mode: string) => screen.findByTestId(`${prefix}:${mode}`)?.props.accessibilityState.checked;
+        const waived = () => account.persistedSettings.actionsSettingsV1.approvalWaivedSurfaces?.[actionId];
+        expect(checked('ask_first')).toBe(true);
+        await screen.pressByTestIdAsync(`${prefix}:allowed`);
+        await vi.waitFor(() => expect(waived()).toEqual(['agent']));
+        await screen.pressByTestIdAsync(`${prefix}:off`);
+        await vi.waitFor(() => expect(account.persistedSettings.actionsSettingsV1.actions[actionId]?.disabledSurfaces).toEqual(['agent']));
+        await screen.pressByTestIdAsync(`${prefix}:allowed`);
+        await vi.waitFor(() => expect(account.persistedSettings.actionsSettingsV1.actions[actionId]?.disabledSurfaces ?? []).toEqual([]));
+        expect(waived()).toEqual(['agent']);
+        await screen.update(<ActionSettingsDetailContent key="readback" actionId={actionId} />);
+        expect(checked('allowed')).toBe(true);
+    });
+
     it('persists the MCP Allowed choice for widget rename through the real detail control', async () => {
         account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
             ...account.persistedSettings.actionsSettingsV1,

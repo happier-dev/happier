@@ -351,7 +351,7 @@ import { evaluateApiTokenGrantV1, hasApiTokenGrantLimitsV1, hasApiTokenUsageAppC
 import { isApprovalWithdrawalDecisionV1, resolveCredentialActionAdmissionV1, resolveWorkspaceWriteActionAdmissionV1, requiresPresentUserExecutionAuthorityForActionInputV1, computeActionInputApprovalDigestV1, computeActionReviewDigestV1 } from './decisionAuthority.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import { SessionNeedsYouRaiseInputV1Schema } from '../sessions/permissions/questionV1.js';
-import { isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
+import { followsSavedApprovalDecisionV1, isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
 import { SESSION_PERMISSION_MODES } from '../sessions/metadata/sessionPermissionModes.js';
 import { SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondRpcParamsV1Schema } from '../sessions/permissions/respondRpcParamsV1.js';
 import { StructuredQuestionAnswersV1Schema } from '../tools/structuredQuestionAnswersV1.js';
@@ -10532,7 +10532,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         const withdrawal = isApprovalWithdrawalDecisionV1(data.decision);
         const delegatedHostDecision = resolveHostStampedAuthority(ctx) !== 'present_user'
-          && (ctx.surface === 'agent' || ctx.surface === 'mcp' || (ctx.surface === 'cli' && !withdrawal))
+          && followsSavedApprovalDecisionV1(ctx.surface) && !(ctx.surface === 'cli' && withdrawal)
           && !ctx.externalActionCredential;
         if (delegatedHostDecision) {
           // Decisions cannot ask for another approval. They accept explicit Account

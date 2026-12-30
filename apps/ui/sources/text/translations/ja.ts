@@ -15507,6 +15507,7 @@ deleteWarning: "このプロファイルに保存されたログイン情報と�
       invalidActionTitle: "アクションが見つかりません",
       invalidActionSubtitle: "このアクションはこのビルドでは利用できなくなりました。",
       configureActionAccessibilityLabel: "アクションを設定",
+      approvalDecisionHelpBody: '「先に確認」では、すべてのリクエストがあなたの回答を待ちます。「許可」では、このサーフェスがあなたの代わりにリクエストへ回答できますが、自分自身のリクエストには回答できません。',
       approvalHelpBody: "「先に確認」では、このサーフェスからアクションを実行する前に確認を表示します。「許可」では、このサーフェスから承認プロンプトなしで実行できます。",
       sourceControlAsks: ({ setting }: { setting: string }) =>
         `ソース管理の設定で「${setting}」がオンのため、先に確認します。`,

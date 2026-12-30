@@ -15039,6 +15039,7 @@ deleteWarning: "Les connexions et données des sites enregistrées dans ce profi
         invalidActionTitle: 'Action introuvable',
         invalidActionSubtitle: 'Cette action n’est plus disponible dans ce build.',
         configureActionAccessibilityLabel: 'Configurer l’action',
+        approvalDecisionHelpBody: '« Demander d’abord » laisse chaque demande en attente de votre réponse. « Autorisé » laisse cette surface répondre aux demandes sans vous, mais jamais aux siennes.',
         approvalHelpBody: '« Demander d’abord » affiche une confirmation avant que cette action ne s’exécute depuis cette surface. « Autorisé » laisse l’action s’exécuter depuis cette surface sans demande d’approbation.',
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Demande d’abord, car « ${setting} » est activé dans les réglages du contrôle de code source.`,

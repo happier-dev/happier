@@ -14418,6 +14418,7 @@ deleteWarning: "Això elimina els inicis de sessió i les dades dels llocs desat
         invalidActionTitle: 'Acció no trobada',
         invalidActionSubtitle: 'Aquesta acció ja no està disponible en aquesta compilació.',
         configureActionAccessibilityLabel: 'Configura l’acció',
+        approvalDecisionHelpBody: '“Demana primer” deixa cada sol·licitud esperant-te. “Permès” deixa que aquesta superfície respongui sol·licituds sense tu, però mai les seves.',
         approvalHelpBody: '“Demana primer” mostra una confirmació abans que aquesta acció s’executi des d’aquesta superfície. “Permès” deixa executar l’acció des d’aquesta superfície sense demanar aprovació.',
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Demana primer perquè «${setting}» està activat a la configuració de control de codi.`,

@@ -14843,6 +14843,7 @@ deleteWarning: "这会删除配置文件中保存的登录信息和网站数据�
         invalidActionTitle: "未找到操作",
         invalidActionSubtitle: "此操作在此版本中不再可用。",
         configureActionAccessibilityLabel: "配置操作",
+        approvalDecisionHelpBody: '“先询问”会让每个请求等待你答复。“允许”则让该界面无需你参与即可答复请求，但不能答复它自己的请求。',
         approvalHelpBody: "“先询问”会在此操作从该界面运行前显示确认。“允许”则让此操作从该界面运行，而无需批准提示。",
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `因为源代码管理设置中开启了“${setting}”，所以会先询问。`,

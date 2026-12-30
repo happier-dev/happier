@@ -1001,11 +1001,11 @@ Ordinary approval requests return their existing `approval_request_created` hand
 
 In 0.3 development, a client using a saved Happier profile can request progress on a blocking tool call. Read `params._meta["happier.dev/approval"]` on `notifications/progress` to get the `approval_request_created` event with its `artifactId` and `actionId`. Keep the tool call open while a person reviews the request in the Inbox. The original call settles after the decision, with `approval_result_held` when the caller lacks custody of the private result. Private input and output stay out of progress notifications.
 
-### Approval decisions require a present user
+### Approval decisions stay with you unless you allow them
 
-External MCP hosts can create and inspect approval requests, but they cannot approve or reject them. `approval.request.decide` remains discoverable in the shared action catalog and truthfully returns `present_user_required` to automation callers.
+External MCP hosts can create and inspect approval requests. By default they cannot approve or reject them: `approval.request.decide` returns `present_user_required`. In 0.3 development, you can let a client that uses a saved Happier profile decide them: open **Settings → Actions → Decide approval request** and choose **Allowed** for MCP.
 
-Review and decide the request in the app's **Inbox**. This boundary prevents the same automation credential from requesting an approval and granting it to itself.
+Review and decide the request in the app's **Inbox**. The Session that made a request can never answer it, also when you chose **Allowed**.
 
 ### Direct tool exposure
 
