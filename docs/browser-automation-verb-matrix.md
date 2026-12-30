@@ -392,7 +392,12 @@ The sidecar's canonical view binding derives navigation generations from engine 
 including same-URL reloads. Initial bootstrap also checks document readiness because a fast page
 can finish before page events are enabled; a later document commit invalidates that readiness reply.
 URL/title/loading and controller events feed the existing browser event
-reducer; command success is not evidence of a document commit. This is unreleased 0.3 behavior, not
+reducer; for most
+commands success is not evidence of a document commit. Navigate, Reload, Back and Forward are the
+exception: they answer once the new document is committed (not once it has loaded), or with the
+reason it isn't. They end with their caller's cancel signal, a newer command, Stop or Close. A saved
+Workflow step that names its element resolves it in the document present when it runs; coordinates
+and reviewed clicks hold only for the document they were made on. This is unreleased 0.3 behavior, not
 a claim that the composed stream journey has been live-verified.
 
 In current 0.3 development source, the normal browser selector admits daemon-backed streamed
