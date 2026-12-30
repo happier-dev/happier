@@ -22,7 +22,7 @@ import { publicProfileBrand, publicProfilePageLabels, publicProfileWithdrawalLab
 import { createPublicProfileAgentPresentation } from './publicProfileAgentPresentation';
 import { publicProfileUsageLabels } from './publicProfileUsageLabels';
 import type { PublicProfileHeroData } from './publicProfileHero';
-import { REPORT_CHART_LAYOUT } from '../../../reports/reportChartLayout';
+import { REPORT_CHART_KEY_ATTRIBUTE, REPORT_CHART_LAYOUT } from '../../../reports/reportChartLayout';
 
 export type PublicProfileBodyInput = Readonly<{
     result: PublicProfileReadResultV1;
@@ -114,7 +114,7 @@ export function renderReportSnapshotBody(input: ReportSnapshotBodyInput): Readon
             widget.preview.asOf === snapshot.asOf ? null : createElement('p', null, `Captured ${formatReportInstant(widget.preview.asOf)}`),
             widget.preview.provenance.map((source, sourceIndex) =>
                 createElement('p', { key: sourceIndex }, source.label)),
-            renderReportNode(widget.preview.document.root, charts))));
+            renderReportNode(widget.preview.document.root, String(index), charts))));
     const content = createElement('main', { style: { maxWidth: 720, margin: '0 auto', padding: 24, color: '#1c1b1f', backgroundColor: '#ffffff', fontFamily: 'Inter, Arial, sans-serif' } },
         createElement('header', { style: { marginBottom: 20 } },
             createElement('h1', { style: { margin: 0, fontSize: 24 } }, title),
@@ -138,6 +138,7 @@ export function renderReportSnapshotBody(input: ReportSnapshotBodyInput): Readon
 const REPORT_SERIES_COLORS = ['#2855d9', '#8957d8', '#008b6e', '#bd571d'];
 
 type ReportChart = Readonly<{
+    key: string;
     label: string;
     style: 'bar' | 'line' | 'area';
     series: readonly Readonly<{
@@ -153,7 +154,7 @@ const REPORT_COUNTED_GROUP_STATE_LABELS = {
     asks: 'I’ll ask you',
 } satisfies Record<PluginDeclarativeCountedGroupStateV1, string>;
 
-function renderReportNode(node: unknown, charts: ReportChart[]): ReturnType<typeof createElement> | null {
+function renderReportNode(node: unknown, itemKey: string, charts: ReportChart[]): ReturnType<typeof createElement> | null {
     if (!node || typeof node !== 'object' || Array.isArray(node) || typeof (node as { kind?: unknown }).kind !== 'string') return null;
     const record = node as Readonly<Record<string, unknown>> & { kind: string };
     if (isPluginDeclarativeDataNodeV1(record)) {
@@ -210,8 +211,8 @@ function renderReportNode(node: unknown, charts: ReportChart[]): ReturnType<type
                 const series = [...groups.values()];
                 const readPeriod = record.x.period
                     ? createHappierPeriodReading(series.flatMap(entry => entry.points.map(point => point.x)), PUBLIC_PROFILE_LOCALE, 'UTC') : undefined;
-                charts.push({ label, style: record.style, series });
-                return createElement('section', null, createElement('h3', null, label), series.map((entry, seriesIndex) =>
+                charts.push({ key: itemKey, label, style: record.style, series });
+                return createElement('section', null, createElement('h3', { [REPORT_CHART_KEY_ATTRIBUTE]: itemKey }, label), series.map((entry, seriesIndex) =>
                     createElement('div', { key: entry.id },
                         namedSeries ? createElement('h4', null,
                             createElement('span', { 'aria-hidden': true, style: { color: REPORT_SERIES_COLORS[seriesIndex % REPORT_SERIES_COLORS.length] } }, '\u25A0 '), entry.label) : null,
@@ -247,7 +248,7 @@ function renderReportNode(node: unknown, charts: ReportChart[]): ReturnType<type
         words(record.title ?? record.label, 'title', { fontWeight: 600 }),
         ['text', 'subtitle', 'detail', 'description'].map(field => words(record[field], field)),
         Array.isArray(record.entries) ? record.entries.map(fact) : null,
-        Array.isArray(record.children) ? record.children.map((child, index) => createElement('div', { key: index }, renderReportNode(child, charts))) : null,
+        Array.isArray(record.children) ? record.children.map((child, index) => createElement('div', { key: index }, renderReportNode(child, `${itemKey}.${index}`, charts))) : null,
         words(record.footer, 'footer', { color: '#5f5d64' }));
 }
 
@@ -305,7 +306,7 @@ function renderReportChartsSvg(charts: readonly ReportChart[]): string {
             const allZero = geometry.buckets.every(bucket => bucket.values.every(({ value }) => !value));
             const extremes = !hasValues ? [] : allZero ? [0] : [...new Set([geometry.min, geometry.max])];
             const zeroY = originY + geometry.yAt(0);
-            return createElement('g', { key: chartIndex },
+            return createElement('g', { key: chart.key, [REPORT_CHART_KEY_ATTRIBUTE]: chart.key },
                 createElement('text', { x: plotX, y: chartIndex * bandHeight + nameY, fill: '#24222a', fontSize: 14, fontWeight: 600 }, chart.label),
                 geometry.min <= 0 && geometry.max >= 0 ? createElement('line', { x1: plotX, x2: plotX + plotWidth, y1: zeroY, y2: zeroY, stroke: '#d7d2dc' }) : null,
                 extremes.map(value => createElement('text', { key: value, x: plotX - 4, y: originY + geometry.yAt(value) + 3, textAnchor: 'end', fill: '#5f5d64', fontSize: 9 }, formatReportAxisValue(value))),

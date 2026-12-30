@@ -28,19 +28,17 @@ const preview = projectWidgetSnapshotPreviewV1({
 
 if (!preview) throw new Error('Expected report fixture snapshot');
 
-function reportSnapshot() {
+function reportSnapshot(reportPreview = preview) {
     return {
         v: 1,
         board: { id: 'board-a', name: 'Sales board', revision: { headerVersion: 2, bodyVersion: 3 } },
         asOf: '2026-12-07T10:00:00.000Z',
-        widgets: [{ kind: 'snapshot' as const, ref: { surface: { serverId: 'home-a', accountId: 'account-a', owner: { kind: 'workBoard' as const, boardId: 'board-a' } }, instanceId: 'widget-a' }, title: 'Sales', preview }],
+        widgets: [{ kind: 'snapshot' as const, ref: { surface: { serverId: 'home-a', accountId: 'account-a', owner: { kind: 'workBoard' as const, boardId: 'board-a' } }, instanceId: 'widget-a' }, title: 'Sales', preview: reportPreview }],
     };
 }
 
-function reportSnapshotBody(): Uint8Array {
-    return privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({
-        ...reportSnapshot(),
-    }) }));
+function reportSnapshotBody(snapshot = reportSnapshot()): Uint8Array {
+    return privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(snapshot) }));
 }
 
 async function pdfPageText(bytesBase64: string): Promise<string[]> {
@@ -65,6 +63,51 @@ describe('Report snapshot render route (real SQLite Artifact read)', () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-report-render-route-', initEncrypt: true, initAuth: false });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it.each(['download', 'digest attachment'] as const)('draws each chart under its title in the %s PDF', async entry => {
+        const chart = (label: string, values: readonly number[]) => ({
+            kind: 'chart', label, style: 'line', rows: [],
+            data: { kind: 'value', value: values.map((value, index) => ({ day: `Day ${index + 1}`, value })) },
+            x: { path: ['day'], type: 'string' }, y: { path: ['value'], type: 'number' },
+        });
+        const groupedPreview = projectWidgetSnapshotPreviewV1({
+            document: { version: 1, root: { kind: 'stack', children: [
+                { kind: 'countedGroups', label: 'Questions', rows: [],
+                    data: { kind: 'value', value: [{ topic: 'Billing', count: 32, status: 'known' }] },
+                    name: { path: ['topic'], type: 'string' }, count: { path: ['count'], type: 'number' },
+                    state: { path: ['status'], type: 'string' } },
+                chart('Orders', [1_234_567, 2_500_000]),
+                { kind: 'stack', children: [chart('Signups', [3_210_000, 4_500_000])] },
+            ] } },
+            frozenByPath: new Map(), asOf: '2026-12-07T10:00:00.000Z', provenance: [],
+        });
+        if (!groupedPreview) throw new Error('Expected the grouped report fixture');
+        const snapshot = reportSnapshot(groupedPreview);
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const artifactId = crypto.randomUUID();
+        if (entry === 'digest attachment') {
+            await db.artifact.create({ data: {
+                id: artifactId, accountId: account.id, kind: deriveArtifactStoredKindV1({ kind: REPORT_SNAPSHOT_ARTIFACT_KIND_V1 }),
+                header: Uint8Array.from(privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: REPORT_SNAPSHOT_ARTIFACT_KIND_V1, title: 'Board digest' }))),
+                body: Uint8Array.from(reportSnapshotBody(snapshot)),
+                dataEncryptionKey: Uint8Array.from(privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)), headerVersion: 1, bodyVersion: 1, seq: 1,
+            } });
+        }
+        await withAuthenticatedTestApp(registerReportRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url: REPORT_SNAPSHOT_RENDER_PATH_V1,
+                headers: { 'x-test-user-id': account.id },
+                payload: entry === 'download' ? { shownSnapshot: snapshot } : { artifactId, pdf: true } });
+            expect(response.statusCode).toBe(200);
+            const rendered = ReportSnapshotRenderResponseV1Schema.parse(response.json());
+            const pdf = rendered.attachments.find(attachment => attachment.mime === 'application/pdf');
+            if (!pdf) throw new Error('Expected a PDF attachment');
+            const text = (await pdfPageText(pdf.bytesBase64)).join(' ');
+            // The compact numbers belong to the drawn axes. The point lists use the exact values.
+            expect(text.match(/Questions|Orders|Signups|1\.23M|3\.21M|Day 1:/gu)).toEqual([
+                'Questions', 'Orders', '1.23M', 'Day 1:', 'Signups', '3.21M', 'Day 1:',
+            ]);
+        });
+    });
 
     it('renders the caller-owned plain snapshot and only renders an E2EE snapshot after the Machine explicitly discloses it for this request', async () => {
         const plainOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
