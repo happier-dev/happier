@@ -231,7 +231,7 @@ it.each([
       const result = await call(parent.client, 'execution.run.start', {
         intent: 'delegate', backendTarget: { kind: 'agent', identity: agentIdentity }, instructions: 'Inspect the workspace.',
         permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
-        childSelection: 'agentDefault', notifyParentOnCompletion: true,
+        modelSelection: null, connectedServices: null, notifyParentOnCompletion: true,
       });
       expect(result, result.text).toMatchObject({ isError: false });
       const { runId } = ExecutionRunStartResponseSchema.parse(JSON.parse(result.text));
@@ -576,40 +576,16 @@ it('a Role, a Crew row and a new Session started by a Run\'s Agent take that Run
 }, 180_000);
 
 it('a Run\'s later turns act for the person each one came from, on every road that starts them', async () => {
-  await withAdmittedSessionRun({ resume: true, tools: { async executeAccountAction(operation) {
-    const { witness } = operation;
-    return await createActionExecutor({}).execute(operation.actionId, operation.input, { surface: 'mcp', defaultSessionId: 'admitted-session',
-      runtimeAccountId: 'alice', serverId: 'home', ...(witness.agentStartCaller ? { actionCaller: witness.agentStartCaller } : {}),
-      ...(witness.actionRequestAttributionV1 ? { actionRequestAttributionV1: witness.actionRequestAttributionV1 } : {}) });
-  } }, parentMetadata: { machineId: 'admitted-machine' }, registerHomeRoutes, async run(fixture) {
-    const { session, directory, credentials } = fixture;
-    const persona = { serverId: session.getServerBinding().serverId, sessionId: session.sessionId };
+  await withAdmittedSessionRun({ resume: true, tools: accountTools,
+    parentMetadata: { machineId: 'admitted-machine' }, registerHomeRoutes, async run(fixture) {
+    const { session } = fixture;
+    const turnRequester = createTurnRequester(session);
     let messages = 0;
     /** One turn of the Session: Home's receipt names its sender, and that turn's Agent makes the call. */
     const askIn = async (accountId: 'guest' | 'alice', actionId: string, input: unknown) => {
-      const id = `turn-${++messages}`;
-      const turn = createNativeAgentSessionOperations({ async send() { return { status: 'admitted' }; }, watch: () => ({ dispose() {} }), dispose() {} },
-        session.sessionId, undefined, undefined, undefined, undefined, undefined, {
-          context: {} as AgentSessionRuntimeContext, cwd: directory, connectedAccounts: [],
-          capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
-          cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
-        });
-      await turn.sendTurnPrompt('Do this.', { localId: id, turnId: id, userMessageSeq: messages, userMessageSeqs: [messages],
-        agentStartCaller: { kind: 'session', sessionId: session.sessionId, starterDepth: 0, turnDepth: 0 },
-        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
-        actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({ requestRef: id, persona, messageRole: 'user', origin: null,
-          inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId,
-            sessionRelationship: accountId === 'alice' ? 'owner' : 'sharedEditor' } }) });
-      const tools = createHappierMcpServer(applyRunnerMcpSessionContext(session, { getPermissionMode: () => 'yolo',
-        getActiveTurnAdmissionWitness: () => turn.readActiveTurnAdmissionWitness?.() ?? null,
-        getActiveTurnPermissionWitness: () => turn.readActiveTurnAdmissionWitness?.() ?? null,
-      }), { authorityScope: 'account', credentials, sessionCredentials: credentials });
-      const client = new Client({ name: 'session-agent', version: '1' });
-      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-      await tools.mcp.connect(serverTransport);
-      await client.connect(clientTransport);
-      try { return await call(client, actionId, input); }
-      finally { await client.close(); await tools.mcp.close(); await turn.resetOrDisposeRuntime(); }
+      const agent = await openSessionAgent(fixture, accountId, `turn-${++messages}`, 'yolo', turnRequester);
+      try { return await call(agent.client, actionId, input); }
+      finally { await agent.close(); }
     };
 
     // The Agent of every Run turn tries one thing only the owner's own work may do, then answers.
@@ -662,7 +638,7 @@ it('a Run\'s later turns act for the person each one came from, on every road th
       return JSON.parse(reply.text) as { runId: string; result?: { runId: string } };
     };
     const start = { intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, instructions: 'Tidy the Account.',
-      permissionMode: 'yolo', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', childSelection: 'agentDefault' };
+      permissionMode: 'yolo', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', modelSelection: null, connectedServices: null };
 
     // A guest's turn ensures a Run; then the owner and the guest take turns in that one Run.
     const { runId, ...ensured } = accepted(await askIn('guest', 'execution.run.ensure_or_start', { start }));
@@ -763,7 +739,7 @@ it('a Run that goes on asks before a command, as its first turn did, and never m
       } finally { await agent.close(); }
     };
     const start = (permissionMode: string) => ({ intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
-      instructions: 'Keep notes.', permissionMode, retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', childSelection: 'agentDefault' });
+      instructions: 'Keep notes.', permissionMode, retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', modelSelection: null, connectedServices: null });
     const goOn = (accountId: 'guest' | 'alice', permissionMode: 'default' | 'yolo', runId: string) => askIn(accountId, permissionMode,
       'execution.run.send', { runId, message: 'Go on.', resume: true, localInputId: `input-${turns}` });
 
