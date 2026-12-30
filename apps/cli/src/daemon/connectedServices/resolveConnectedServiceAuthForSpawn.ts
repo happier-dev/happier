@@ -1686,6 +1686,7 @@ export async function resolveConnectedServiceAuthForSpawn(params: SpawnAuthInput
   modelContextWindows?: ConnectedServicesMaterialization['modelContextWindows'];
   producedConnectedAccountPurposes?: ConnectedServicesMaterialization['producedConnectedAccountPurposes'];
   agentLaunchMaterials?: ConnectedServicesMaterialization['agentLaunchMaterials'];
+  nativeHomeDirectCredentialResources?: ConnectedServicesMaterialization['nativeHomeDirectCredentialResources'];
   unsetEnvKeys?: readonly string[];
   sessionConnectedAccounts?: ConnectedServicesMaterialization['sessionConnectedAccounts'];
   cleanupOnFailure: (() => void | Promise<void>) | null;

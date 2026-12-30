@@ -1,4 +1,5 @@
 import axios, { AxiosHeaders } from 'axios';
+import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
@@ -8,7 +9,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import { sealAdmittedMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { TeamCredentialDirectMaterialPayloadV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { teamCredentialDirectMaterialPathV1, TeamCredentialDirectMaterialPayloadV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import type { SessionTeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { Agent, createServer, request as requestHttp } from 'node:http';
 import { join, resolve } from 'node:path';
@@ -1792,4 +1793,114 @@ it.each([
       vi.unstubAllEnvs();
     }
   }
+});
+
+it.each([
+  { name: 'another sender in a Session using a Direct model', directModel: true, sender: 'shared-editor' },
+  { name: 'the owner using their own login alongside a Direct request-auth purpose', directModel: false, sender: 'requester' },
+] as const)('Direct sign-in refusal restart authority preserves ordinary delivery for $name', async ({ directModel, sender }) => {
+  const { createRequesterHopAccount } = await import('@/testkit/auth/requesterHop');
+  const requesterCredentials = createRequesterHopAccount({ accountId: 'requester' }).credentials;
+  const h = await createInstalledProjectAgentDaemonFixture(
+    () => boundary.control, 'codex', true, undefined, undefined, { freshRequesterCustody: true, requesterCredentials },
+  );
+  const { attribution: signInAccount, credentials } = h.requester.bootstrap;
+  expect(signInAccount.accountId).toBe('requester');
+  const teamId = 'lending-team';
+  const resourceId = 'shared-sign-in';
+  const service = { pluginId: 'happier.voice.openai', localId: 'openai' };
+  if (directModel) {
+    h.tracked.spawnOptions = { ...h.tracked.spawnOptions!, teamCredentialBindings: [{
+      v: 1, slot: { kind: 'provider_model' }, teamId, resourceId, expectedResourceRevision: 1, deliveryMode: 'direct',
+    }] };
+  } else {
+    const { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } = await import(
+      '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn');
+    const purpose = { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'request-time' };
+    const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+      agentId: 'codex',
+      bindings: { v: 2, bindingsByServiceId: {
+        [service.pluginId + '/' + service.localId]: { source: 'team_resource', resourceId, deliveryMode: 'direct',
+          disclosedMember: { service, accountId: 'lent-sign-in' } },
+      } },
+      contributions: { agentDefinitionsById: new Map([['codex', {
+        identity: purpose.consumer,
+        richDefinition: { definition: { connectedAccounts: [{
+          purpose: purpose.purpose, service, materializationKinds: ['httpHeaders'],
+        }] } },
+        catalogEntry: { connectedAccountRequestAuthUses: [{
+          purpose: purpose.purpose,
+          materialization: { kind: 'httpHeaders', origin: 'https://api.openai.com', headerNames: ['authorization'] },
+        }] },
+      }]]) },
+      teamCredentialBindings: [{
+        v: 1, slot: { kind: 'connected_service_purpose', purpose }, teamId, resourceId,
+        expectedResourceRevision: 1, deliveryMode: 'direct',
+      }],
+    });
+    if (!snapshot) throw new Error('The request-auth declaration was not selected');
+    expect(snapshot.fileMaterializationPurposes).toEqual([]);
+    expect(snapshot.requestAuthUses).toEqual([expect.objectContaining({ purpose })]);
+    expect(snapshot.directMaterialOrigins).toEqual([expect.objectContaining({ resourceId, teamId, purpose })]);
+    const lease = h.requester.activateSessionPurposeBindings({ sessionId: h.sessionId, ...snapshot });
+    onTestFinished(() => lease.dispose());
+  }
+
+  const available = TeamCredentialResourceCatalogEntryV1Schema.parse({
+    id: resourceId, teamId, displayName: null, resourceRevision: 1, readiness: { kind: 'available' },
+    recoveryAction: null, mayBroker: true, mayReceiveDirect: true, allowedRoutes: ['direct', 'brokered'],
+    directMaterialState: 'current', sessionUsePolicy: 'personal_allowed',
+    sourcePresentation: { kind: 'connected_service', service }, connectedServiceSelections: [], providerModels: [],
+  });
+  const post = vi.mocked(axios.post).getMockImplementation()!;
+  vi.mocked(axios.post).mockImplementation(async (url, data, options) => {
+    if (new URL(String(url)).pathname !== TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) return post(url, data, options);
+    expect(TeamCredentialResourceDiscoverInputV1Schema.parse(data)).toMatchObject({ resourceIds: [resourceId], teamIds: [teamId] });
+    expect(options?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+    return { status: 200, data: { resources: [available], failures: [], nextCursor: null } };
+  });
+
+  // This fixture represents the runner with the test process's PID.
+  const realKill = process.kill.bind(process);
+  const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+    if (Math.abs(pid) === process.pid && signal !== 0) throw new Error('A runner restart tried to signal the test process');
+    return realKill(pid, signal);
+  });
+  await writeSessionMarker({
+    trackingKey: h.tracked.trackingKey, pid: h.tracked.pid, happySessionId: h.sessionId, startedBy: 'daemon', cwd: h.cwd,
+    processStartTimeMs: h.runner.processStartTimeMs, processCommandHash: h.runner.processCommandHash,
+  });
+
+  function send(inputId: string, userMessageSeq: number, accountId: string) {
+    const actionRequestAttributionV1 = deriveSessionInputActionRequestAttributionV1({
+      requestRef: inputId, persona: { serverId: signInAccount.serverId, sessionId: h.sessionId }, messageRole: 'user', origin: null,
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId,
+        sessionRelationship: accountId === signInAccount.accountId ? 'owner' : 'sharedEditor' },
+    });
+    expect(actionRequestAttributionV1?.requester).toMatchObject({ accountId });
+    return h.dispatch({ kind: 'turn.admission.authorize', requestId: inputId, fromPendingInput: true, keepsGitName: true,
+      witness: { turnId: inputId, inputId, userMessageSeq, userMessageSeqs: [userMessageSeq], actionRequestAttributionV1 } });
+  }
+  const admitted = { ok: true, result: { kind: 'turn.admission', status: 'admitted' } };
+  const failedTurnId = 'refused-turn';
+  await expect(send(failedTurnId, 1, signInAccount.accountId)).resolves.toMatchObject(admitted);
+
+  async function lifecycle(event: 'task_started' | 'assistant_message_end') {
+    const response = await nativeFetch(`http://127.0.0.1:${boundary.port}/connected-service-turn-lifecycle`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-happier-daemon-token': boundary.control!.controlToken },
+      body: JSON.stringify({ sessionId: h.sessionId, turnId: failedTurnId, event,
+        ...(event === 'assistant_message_end' ? { terminalStatus: 'failed', nativeSignInRefused: true } : {}) }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, result: { status: 'continue',
+      turnCustody: { status: 'recorded', activeTurnId: event === 'task_started' ? failedTurnId : null } } });
+  }
+  await lifecycle('task_started');
+  await lifecycle('assistant_message_end');
+  const directMaterialPath = teamCredentialDirectMaterialPathV1({ teamId, resourceId });
+
+  await expect(send('next-send', 2, sender)).resolves.toMatchObject(admitted);
+  expect(kill.mock.calls.filter(([pid, signal]) => Math.abs(pid) === process.pid && signal !== 0)).toEqual([]);
+  expect([...vi.mocked(axios.get).mock.calls, ...vi.mocked(axios.post).mock.calls]
+    .filter(([url]) => new URL(String(url)).pathname === directMaterialPath)).toEqual([]);
 });

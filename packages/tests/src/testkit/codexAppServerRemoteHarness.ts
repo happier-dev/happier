@@ -95,7 +95,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
    * Exercise native token rejection: either simulate a vendor 401 for listed
    * tokens, or ask a loopback vendor endpoint with the installed token.
    */
-  refusedAccessTokens?: readonly string[] | Readonly<{ vendorUrl: string }>;
+  refusedAccessTokens?: readonly string[] | Readonly<{ vendorUrl: string; readNativeHome?: true }>;
   /** Ask the stand-in ChatGPT inference endpoint with the installed access token. */
   chatgptTurnUrl?: string;
   /** Send inference through the provider config supplied to the native thread. */
@@ -215,6 +215,11 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '  return response.status;',
     '};',
     'let accessToken = null;',
+    // Native Sign-in with auth.json stays in the App Server's process.
+    'if (refusedSignIn?.readNativeHome && process.env.CODEX_HOME) {',
+    '  const homeAuth = await readFile(join(process.env.CODEX_HOME, "auth.json"), "utf8").then(JSON.parse, () => null);',
+    '  accessToken = homeAuth?.tokens?.access_token ?? null;',
+    '}',
     'let previousAccountId = null;',
     'let hostRequests = 0;',
     'const hostReplies = new Map();',
@@ -240,6 +245,8 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    if (status === 403) return { message: "unexpected status 403 Forbidden",',
     '      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: status } }, additionalDetails: null, misalignment: null };',
     '    if (status !== 401) throw new Error(`Unexpected fixture turn status ${status}`);',
+    '    if (refusedSignIn?.readNativeHome) return { message: "unexpected status 401 Unauthorized",',
+    '      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: status } }, additionalDetails: null, misalignment: null };',
     '    const problem = await askHostForTokens(write);',
     '    if (!problem && await readTurnStatus() === 200) return null;',
     // Match the native terminal status observed after a refused renewal.

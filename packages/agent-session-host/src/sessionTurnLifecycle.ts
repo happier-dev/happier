@@ -51,6 +51,7 @@ export type SessionTurnLifecycleParams = Readonly<{
     }>) => void;
     onTurnProgressChanged?: (input: Readonly<{ progress: SessionTurnProgressV1 | null; observedAt: number }>) => void;
     prepareTurnFailure?: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, issue: SessionRuntimeIssueV1) => Readonly<{
+        nativeSignInRefused?: true;
         accepted: (issue: SessionRuntimeIssueV1) => void | Promise<void>;
         rejected: () => void;
     }>;
@@ -62,6 +63,7 @@ export type SessionTurnLifecycleParams = Readonly<{
         terminalStatus?: 'completed' | 'failed';
         /** The provider reported output for this turn. An Agent can also finish a turn by itself. */
         providerAnswered?: true;
+        nativeSignInRefused?: true;
     }>) => void | Promise<void>;
 }>;
 
@@ -282,10 +284,12 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             if (begin) {
                 turnsWithoutAcceptedBegin.delete(acceptedLifecycle.turnId);
             } else if (acceptedLifecycle && acceptedLifecycle.event !== 'task_started') {
-                enqueueMarker(admission?.terminalStatusOverride === 'failed'
-                    && acceptedLifecycle.event === 'assistant_message_end'
-                    ? { ...acceptedLifecycle, terminalStatus: 'failed' }
-                    : acceptedLifecycle);
+                enqueueMarker({
+                    ...acceptedLifecycle,
+                    ...(admission?.terminalStatusOverride === 'failed' && acceptedLifecycle.event === 'assistant_message_end'
+                        ? { terminalStatus: 'failed' as const } : {}),
+                    ...(preparedFailure?.nativeSignInRefused ? { nativeSignInRefused: true as const } : {}),
+                });
             }
             if (notifyMarker && !acceptedLifecycle) {
                 preparedFailure?.rejected();

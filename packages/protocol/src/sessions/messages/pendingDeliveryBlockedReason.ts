@@ -4,6 +4,9 @@ import { z } from '../../zodRuntimePolicy.js';
 import type { PendingProviderAction } from '../pending/pendingProviderAction.js';
 import type { PendingRequestedActionV1 } from '../pending/pendingRequestedActionV1.js';
 
+// Settlement-only request. The stored blocking reason remains runtime_config_blocked.
+export const BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG = 'block_undispatched_pending_runtime_config';
+
 export const TEAM_ACCESS_REMOVED = 'team_access_removed';
 export const PROVIDER_REJECTED_BEFORE_ACCEPTANCE = 'provider_rejected_before_acceptance';
 /** An Agent's cause for that rejection when the person stopped the turn before it read the message. */

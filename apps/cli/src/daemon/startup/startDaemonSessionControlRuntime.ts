@@ -128,6 +128,8 @@ import { createSessionFollowOccurrenceDispatcher } from '@/agent/runtime/session
 import { createObservedAccountRunFollowRoutes } from '@/agent/runtime/session/follow/accountRunFollowRoutes';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
+import { blockPendingQueueV2Delivery } from '@/api/session/pendingQueueV2Transport';
+import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { readTrackedSessionInputLiveWorkRequired } from '../lifecycle/readTrackedSessionInputLiveWork';
 import { endRunnerForItsPerson } from '../plannedRunnerRestart/endRunnerForItsPerson';
@@ -137,7 +139,7 @@ import { rm } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { openScopedSessionProviderBinding, reportScopedSessionGivenUp } from '@/daemon/sessions/reopenScopedSession';
-import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, isAnotherAccountsSession, readScopedRequesterSessionCustody, readTrackedRequester, keepsAccountContentClosed, startsOnlyByItsPerson, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
+import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, isAnotherAccountsSession, readScopedRequesterSessionCustody, readSessionAccountId, readTrackedRequester, keepsAccountContentClosed, startsOnlyByItsPerson, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
 import { readGuestRuntimeActionAdmission } from '../sessionRuntimeActionAdmission';
 
 import { createSessionStartupReadinessHandler } from './sessionStartupReadiness';
@@ -647,7 +649,7 @@ import type {
   SpawnSessionOptions,
   SpawnSessionResult,
 } from '@/session/shared/spawnSessionContract';
-import { SESSION_PREPARATION_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectSessionRuntimeFailureCause, SESSION_PREPARATION_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure, projectDaemonSpawnUnavailable, projectRequesterSessionCustodyLaunchError, projectSessionRunnerLaunchAdmissionFailure } from '@/session/shared/spawnSessionContract';
 import { isOldLayoutKeptForWaitingMessage, updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { resolveSessionMachineWorkspacePath } from '@/session/machineControlLocality';
@@ -896,6 +898,7 @@ import {
   resolveSessionRunnerEntrypointIdentityFromProcessCommand,
 } from '../sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
 import { resolveTrackedProcessVersionState, resolveSessionRunnerRuntimeState, resolveTrackedSessionRunnerActivity } from '../sessionRunnerRuntime/resolveRuntimeState';
+import { DIRECT_SIGN_IN_REFUSED_RESTART } from '../plannedRunnerRestart/sessionRunnerRestartAdmission';
 import { waitForSessionRunnerChildTurns as observeSessionRunnerChildTurns } from '../plannedRunnerRestart/waitForSessionRunnerChildTurns';
 import { shouldRefreshSessionRunnerResumeIdentity } from '../sessionRunnerRuntime/resolveRestartEligibility';
 import { resolveSessionRunnerRuntimeStatusV2 } from '../sessionRunnerRuntime/resolveRuntimeStatusV2';
@@ -6687,7 +6690,8 @@ export async function startDaemonSessionControlRuntime(
       sessionId: string;
       tracked: TrackedSession;
       reason: 'version_runtime_refresh';
-      requesterReason?: Parameters<typeof restartSessionRunnerOnCurrentRuntime>[0]['request']['reason'] | 'request_auth_source_cutover';
+      requesterReason?: Parameters<typeof restartSessionRunnerOnCurrentRuntime>[0]['request']['reason']
+        | 'request_auth_source_cutover' | typeof DIRECT_SIGN_IN_REFUSED_RESTART;
       preparedProviderRestart?: PreparedConnectedAccountModelRestart;
       onSignaled?: () => void;
       beforeSignal?: AbortSignal;
@@ -8815,6 +8819,7 @@ export async function startDaemonSessionControlRuntime(
     },
     ownerRemainder,
     spareHeldAgent: async tracked => {
+      if (tracked.plannedRestartReason === DIRECT_SIGN_IN_REFUSED_RESTART) return null;
       if (tracked.happySessionId && versionRuntimeRefreshAttemptHandoff.readPreparedProviderRestart(
         tracked.happySessionId, tracked.pid, tracked,
       )) return null;
@@ -14632,7 +14637,17 @@ export async function startDaemonSessionControlRuntime(
   // A brokered Session endpoint is this daemon process's tunnel listener,
   // pinned to the resource revision it opened at. Absent: never opened here.
   const sessionBrokeredTeamEndpointCurrentness = new WeakMap<TrackedSession, 'current' | 'not_current'>();
+  const refusedNativeSignIns = new WeakSet<TrackedSession>();
   const sessionDirectModelBinding = new WeakMap<TrackedSession, { resourceId: string; teamId: string | null } | null>();
+  const readTrackedDirectModel = (tracked: TrackedSession) => {
+    const opened = sessionDirectModelBinding.get(tracked);
+    if (opened !== undefined) return opened;
+    const launched = tracked.spawnOptions?.teamCredentialBindings?.find(binding =>
+      binding.slot.kind === 'provider_model' && binding.resourceId !== null && binding.deliveryMode === 'direct');
+    return tracked.lentTeamModelMaterial?.payload ?? (launched?.resourceId
+      ? { resourceId: launched.resourceId, teamId: launched.teamId === undefined
+        ? tracked.spawnOptions?.primaryTeamId : launched.teamId } : null);
+  };
   const readSessionBrokeredTeamEndpoint = (tracked: TrackedSession | null | undefined): RunnerSessionBrokeredTeamEndpoint => {
     if (!tracked || !usesBrokeredTeamModel(tracked)) return 'not_brokered';
     // A runner retained across a daemon restart still holds its predecessor's endpoint.
@@ -16346,9 +16361,12 @@ export async function startDaemonSessionControlRuntime(
               return { ok: true as const, result: { kind: 'turn.admission' as const, status: 'denied' as const,
                 reason: TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING } };
             }
-            return await authorizeRunnerAgentTurnAdmission({ retainedAgent, witness: request.operation.witness,
+            const operation = request.operation;
+            return await authorizeRunnerAgentTurnAdmission({ retainedAgent, witness: operation.witness,
               ...(!executionRunSnapshotId && trackedSession && !isActivatedExecutionRunFactoryBinding(retainedAgent) ? {
-                readDirectCredentialWithdrawal: async () => {
+                resolveDirectCredentialAdmission: async (): Promise<AgentRuntimeDaemonServiceResponseV1 | null> => {
+                  const withdraw = (credentialScope: 'team' | 'personal') => ({ ok: true as const,
+                    result: { kind: 'turn.admission' as const, status: 'denied' as const, reason: 'access_removed', credentialScope } });
                   const requester = trackedSession.requesterSessionRuntimeContext;
                   const scoped = trackedSession.scopedSessionRequester;
                   const restricted = scoped?.start && scoped.start.binding.sealsRequesterSignIn !== true ? scoped : undefined;
@@ -16356,13 +16374,7 @@ export async function startDaemonSessionControlRuntime(
                   const belongsToAnotherAccount = isAnotherAccountsSession(trackedSession, params.externalActionAccountId ?? null);
                   if (!restricted && !bootstrap && belongsToAnotherAccount) return null;
 
-                  const launched = trackedSession.spawnOptions?.teamCredentialBindings?.find(binding =>
-                    binding.slot.kind === 'provider_model' && binding.resourceId !== null && binding.deliveryMode === 'direct');
-                  const directModel = trackedSession.lentTeamModelMaterial?.payload ?? (launched?.resourceId
-                    ? { resourceId: launched.resourceId, teamId: launched.teamId === undefined
-                      ? trackedSession.spawnOptions?.primaryTeamId : launched.teamId } : null);
-                  const openedModel = sessionDirectModelBinding.get(trackedSession);
-                  const model = openedModel === undefined ? directModel : openedModel;
+                  const model = readTrackedDirectModel(trackedSession);
                   const owners = [trackedSession.lentConnectedAccountsOwner, requester
                     ?? (!belongsToAnotherAccount ? params.sessionConnectedAccountProcessRuntime : undefined)];
                   const resources = new Map<string, { resourceId: string; teamId?: string | null }>();
@@ -16372,26 +16384,63 @@ export async function startDaemonSessionControlRuntime(
                       resources.set(resource.resourceId, resource);
                     }
                   }
-                  if (!resources.size) return null;
 
                   const installedHome = { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl };
                   const credentialEntitlementReadTimeoutMs = resolveConnectedServicesServerApiTimeoutMs();
                   if (restricted) {
+                    if (!resources.size) return null;
                     const signed = await readScopedSessionHomeAuthority(installedHome, restricted);
-                    return signed ? await signed.readWithdrawnDirectGrants(
+                    const scope = await signed?.readWithdrawnDirectGrants(
                       sessionId, new Set(resources.keys()), credentialEntitlementReadTimeoutMs, context.signal,
-                    ) : null;
+                    );
+                    return scope ? withdraw(scope) : null;
                   }
                   const home = bootstrap ? { token: bootstrap.credentials.token,
                     serverId: bootstrap.attribution.serverId, serverHttpBaseUrl: bootstrap.serverHttpBaseUrl } : installedHome;
-                  const { homeDomainAction } = createAccountServerActionDeps({ ...home, credentialEntitlementReadTimeoutMs });
-                  if (!homeDomainAction) return null;
-                  for (const resource of resources.values()) {
-                    if (await readDirectCredentialWithdrawal({ ...resource, homeDomainAction, executionMachineId: params.machineId, signal: context.signal })) {
-                      return resource.teamId ? 'team' as const : 'personal' as const;
+                  if (resources.size) {
+                    const { homeDomainAction } = createAccountServerActionDeps({ ...home, credentialEntitlementReadTimeoutMs });
+                    if (!homeDomainAction) return null;
+                    for (const resource of resources.values()) {
+                      if (await readDirectCredentialWithdrawal({ ...resource, homeDomainAction, executionMachineId: params.machineId, signal: context.signal })) {
+                        return withdraw(resource.teamId ? 'team' : 'personal');
+                      }
                     }
                   }
-                  return null;
+
+                  const sender = operation.witness.actionRequestAttributionV1;
+                  const accountId = readSessionAccountId(trackedSession) ?? params.externalActionAccountId;
+                  if (!refusedNativeSignIns.has(trackedSession) || startsOnlyByItsPerson(trackedSession)
+                    || operation.fromPendingInput !== true || sender?.origin != null || sender?.fromAnotherPerson
+                    || !accountId || sender?.requester?.accountId !== accountId) return null;
+
+                  const restarted = await requestSessionRunnerVersionRuntimeRefresh({
+                    sessionId, tracked: trackedSession, reason: 'version_runtime_refresh',
+                    requesterReason: DIRECT_SIGN_IN_REFUSED_RESTART, beforeSignal: context.signal,
+                  });
+                  const completion = restarted.completion;
+                  if (completion?.ok) return { ok: true, result: { kind: 'turn.admission', status: 'denied',
+                    reason: DIRECT_SIGN_IN_REFUSED_RESTART } };
+
+                  const failure = completion?.ok === false ? completion : undefined;
+                  const code = failure?.reasonCode ?? failure?.status ?? restarted.notSignaledReason ?? 'session_target_unavailable';
+                  const errorCode = normalizeOptionalString(failure?.diagnostics?.errorCode)
+                    || normalizeOptionalString(failure?.diagnostics?.respawnTerminalReason) || code;
+                  const failureCause = { phase: 'session_runner.restart', errorClass: 'Error' as const, errorCode, httpStatus: null };
+                  const localId = operation.witness.inputId;
+                  // A failed replacement can outlive the retiring runner's admission RPC. Settle the
+                  // original input on its Home while it is still known to be undispatched.
+                  if (failure?.status === 'spawn_failed' && restarted.signaled) {
+                    await runWithServerHttpBaseUrl(home.serverHttpBaseUrl, () => blockPendingQueueV2Delivery({
+                      token: home.token, sessionId, localId, reason: BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG,
+                      signal: shutdownCancellationDomains.daemonWorkSignal,
+                      runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                        code: errorCode, occurredAt: Date.now(),
+                        failureCause: projectSessionRuntimeFailureCause({ failureCause }, 'client_start') },
+                    })).catch(() => logger.debug('[DAEMON RUN] Could not retain Direct sign-in restart failure on Pending input', {
+                      sessionId, errorCode,
+                    }));
+                  }
+                  return { ok: false, error: { code, message: code, failureCause } };
                 },
               } : {}),
               ...(request.operation.sealedGitIdentityV1 ? { sealedGitIdentityV1: request.operation.sealedGitIdentityV1 } : {}),
@@ -18494,6 +18543,8 @@ export async function startDaemonSessionControlRuntime(
           return { status: 'recovery_continuation', stopped: connectedServiceTurnDeferralQueue.hasForegroundStop(input.sessionId) };
         }
         const lifecycleEvent = input.event;
+        const trackedForTerminal = input.event === 'assistant_message_end'
+          ? findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.sessionId) : undefined;
         const lifecycleObservedAtMs = Date.now();
         let pendingSourceCutover =
           pendingRequestAuthSourceCutoverBySessionId.get(input.sessionId) ??
@@ -18581,6 +18632,17 @@ export async function startDaemonSessionControlRuntime(
           // Legacy transcript observations still feed downstream recovery, but
           // only accepted exact turn custody may change foreground activity.
           if (turnCustody.status === 'recorded') {
+            if (trackedForTerminal && isCurrentTrackedSession(params.trackedSessionsByKey, trackedForTerminal)) {
+              if (input.terminalStatus === 'failed' && input.nativeSignInRefused) {
+                if (readTrackedDirectModel(trackedForTerminal) || trackedForTerminal.nativeHomeDirectCredentialResources?.length) {
+                  refusedNativeSignIns.add(trackedForTerminal);
+                } else {
+                  refusedNativeSignIns.delete(trackedForTerminal);
+                }
+              } else if (input.terminalStatus === 'completed' && input.providerAnswered) {
+                refusedNativeSignIns.delete(trackedForTerminal);
+              }
+            }
             await connectedServiceTurnDeferralQueue.recordTurnLifecycleEvent({
               sessionId: input.sessionId,
               event: input.event,

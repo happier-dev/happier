@@ -62,7 +62,7 @@ import { log } from "@/utils/logging/log";
 import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { ExecutionRunIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { SessionExecutionRunPendingEnqueueRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
-import { PendingDeliveryBlockedReasonSchema, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG, PendingDeliveryBlockedReasonSchema, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1, PENDING_NATIVE_ANSWER_REQUESTED_ACTION, PendingMessageRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -1250,7 +1250,10 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             preHandler: app.authenticate,
             schema: {
                 params: z.object({ runId, sessionId: z.string(), localId: PendingLocalIdSchema }),
-                body: z.object({ reason: PendingDeliveryBlockedReasonSchema, runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema) }),
+                body: z.object({
+                    reason: z.union([PendingDeliveryBlockedReasonSchema, z.literal(BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG)]),
+                    runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
+                }),
             },
             config: {
                 restrictedCredentialBinding: { scope: "session", session: "params.sessionId" },
@@ -1259,14 +1262,16 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
         },
         async (request, reply) => {
             const { sessionId, localId } = request.params;
+            const reason = request.body.reason === BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG ? 'runtime_config_blocked' : request.body.reason;
             const res = await blockPendingDelivery({
                 actorUserId: request.userId,
                 authentication: readSessionAccessAuthenticationFromRequest(request),
                 sessionId,
                 ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}),
                 localId,
-                reason: request.body.reason,
+                reason,
                 runtimeIssueV1: request.body.runtimeIssueV1,
+                onlyIfUndispatched: request.body.reason === BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG ? true : undefined,
             });
             if (!res.ok) {
                 if (res.error === "invalid-params") return reply.code(400).send({ error: res.error });

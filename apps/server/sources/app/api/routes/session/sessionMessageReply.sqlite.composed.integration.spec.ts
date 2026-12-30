@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Socket } from 'socket.io';
 import { eventRouter } from '@/app/events/eventRouter';
@@ -71,7 +72,7 @@ describe('original Session input reply custody', () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it('keeps the typed runtime configuration cause with the retryable Pending input', async () => {
+    it.each(['queued', 'retired before dispatch'] as const)('keeps the typed runtime configuration cause with the retryable Pending input (%s)', async (state) => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         const request = { actorUserId: account.id, sessionId: session.id, localId: 'native-config-refusal', authentication };
@@ -84,8 +85,18 @@ describe('original Session input reply custody', () => {
         await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
             const url = `/v2/sessions/${session.id}/pending`;
             const headers = { 'x-test-user-id': account.id };
-            const blocked = await app.inject({ method: 'POST', url: `${url}/${request.localId}/delivery/block`, headers,
-                payload: { reason: 'runtime_config_blocked', runtimeIssueV1: { ...runtimeIssue, sanitizedPreview: 'Private native diagnostic' } } });
+            const postBlock = (payload: Record<string, unknown>) => app.inject({
+                method: 'POST', url: `${url}/${request.localId}/delivery/block`, headers, payload,
+            });
+            const failure = { reason: state === 'retired before dispatch' ? BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG : 'runtime_config_blocked',
+                runtimeIssueV1: { ...runtimeIssue, sanitizedPreview: 'Private native diagnostic' } };
+            if (state === 'retired before dispatch') {
+                const where = { sessionId_localId: { sessionId: session.id, localId: request.localId } };
+                await db.sessionPendingMessage.update({ where, data: { deliveryState: 'delivering', providerAction: 'send' } });
+                expect((await postBlock(failure)).statusCode).toBe(409);
+                expect((await postBlock({ reason: 'host_retired_before_dispatch' })).statusCode).toBe(200);
+            }
+            const blocked = await postBlock(failure);
             expect(blocked.statusCode).toBe(200);
             const pending = await app.inject({ method: 'GET', url, headers });
             expect(pending.statusCode).toBe(200);

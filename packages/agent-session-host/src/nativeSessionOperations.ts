@@ -2321,7 +2321,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         try {
                             const result = await authorizeNewTurn(
                                 admissionWitness,
-                                Object.freeze({ signal }),
+                                Object.freeze({ signal, ...(correlation.userMessageSeq !== null
+                                    || correlation.userMessageSeqs?.length ? { fromPendingInput: true as const } : {}) }),
                             );
                             signal.throwIfAborted();
                             host.logger.infoFile('[NativeAgentSession] Turn phase', { ...phaseIdentity,

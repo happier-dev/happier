@@ -1210,7 +1210,8 @@ vi.mock('@/ui/logger', () => ({
     },
 }));
 
-vi.mock('@/api/session/pendingQueueV2Transport', () => ({
+vi.mock('@/api/session/pendingQueueV2Transport', async importOriginal => ({
+    blockPendingQueueV2Delivery: (await importOriginal<typeof import('@/api/session/pendingQueueV2Transport')>()).blockPendingQueueV2Delivery,
     readPendingQueueV2MessageContentByLocalIdFromServer: vi.fn(async () => null),
     materializeNextPendingQueueV2MessageViaHttp: vi.fn(async () => ({
         didMaterialize: false,
@@ -24284,7 +24285,8 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it.each(['idle', 'transcript-only input after stopped narrator', 'activity observation unavailable', 'remainder capture unavailable', 'active child', 'child exceeds existing budget', 'replacement exceeds observer budget', 'credential retirement',
-        'Stop before exit', 'shutdown before exit', 'adopted runner survives', 'native active', 'confirmed native with child', 'native starts during child', 'native active at startup', 'native read failure', 'native report omitted'] as const)('finishes a planned refresh after the child is idle, including shutdown respawn (%s)', async (childActivity) => {
+        'Stop before exit', 'shutdown before exit', 'adopted runner survives', 'native active', 'confirmed native with child', 'native starts during child', 'native active at startup', 'native read failure', 'native report omitted', 'Direct renewal replacement cannot start'] as const)('finishes a planned refresh after the child is idle, including shutdown respawn (%s)', async (childActivity) => {
+        const failedDirectRenewal = childActivity === 'Direct renewal replacement cannot start';
         const home = await mkdtemp(join(tmpdir(), 'runner-child-restart-'));
         const previousConfiguration = { happyHomeDir: configuration.happyHomeDir,
             deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile };
@@ -24295,6 +24297,49 @@ describe('startDaemonSessionControlRuntime', () => {
             processCommandHash: 'a'.repeat(64), processStartTimeMs: 100, vendorResumeId: 'thread-drain',
             spawnOptions: { directory: '/tmp/project', resume: 'thread-drain', existingSessionId: 'sess-refresh-drain',
                 backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } } };
+        const pendingId = 'send-after-native-refusal';
+        const pendingBlocks: unknown[] = [];
+        let sessionConnectedAccountProcessRuntime: Parameters<typeof startDaemonSessionControlRuntime>[0]['sessionConnectedAccountProcessRuntime'];
+        if (failedDirectRenewal) {
+            const unexpected = async (): Promise<never> => { throw new Error('Unexpected credential operation'); };
+            const owner = createConnectedAccountPurposeBindingOwner({
+                store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
+                selectTarget: unexpected, resolveTarget: unexpected, materializeAccount: unexpected,
+                projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
+            });
+            const registry = await serveBundledAgentsWithAccounts(['happier.agent.claude'], owner);
+            const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+            const connectedServices: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
+                [`${service.pluginId}/${service.localId}`]: {
+                    source: 'team_resource', resourceId: 'shared-claude-sign-in', deliveryMode: 'direct',
+                    disclosedMember: { service, accountId: 'lender-sign-in' },
+                },
+            } };
+            const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+                agentId: 'claude', contributions: registry.contributes,
+                catalogEntry: await registry.acquireAgentCatalogEntry?.('claude') ?? null, bindings: connectedServices,
+            });
+            const origin = snapshot?.directMaterialOrigins?.[0];
+            if (!snapshot || !origin) throw new Error('Expected the bundled Claude launch to select the shared native sign-in');
+            const startedDirectory = join(home, 'workspace');
+            await filesystem.mkdir(startedDirectory);
+            tracked.spawnOptions = { ...tracked.spawnOptions!, directory: startedDirectory, approvedNewDirectoryCreation: false };
+            tracked.nativeHomeDirectCredentialResources = [{ resourceId: origin.resourceId, teamId: origin.teamId }];
+            const lease = owner.activateSessionPurposeBindings({ sessionId: tracked.happySessionId!, ...snapshot });
+            onTestFinished(() => lease.dispose());
+            sessionConnectedAccountProcessRuntime = { owner, readSessionPurposeBindingSnapshot: owner.readSessionPurposeBindingSnapshot };
+            const originalPost = axios.post.bind(axios);
+            const post = vi.spyOn(axios, 'post');
+            post.mockImplementation(async (url, data, config) => {
+                if (new URL(url).pathname !== `/v2/sessions/${tracked.happySessionId}/pending/${pendingId}/delivery/block`) {
+                    return originalPost(url, data, config);
+                }
+                expect(config?.headers?.Authorization).toBe('Bearer token-daemon');
+                pendingBlocks.push(data);
+                return { status: 200, data: { ok: true } };
+            });
+            onTestFinished(() => post.mockRestore());
+        }
         const trackedSessionsByKey = new Map([[tracked.trackingKey, tracked]]);
         const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
         const { ChildProcess } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
@@ -24358,7 +24403,7 @@ describe('startDaemonSessionControlRuntime', () => {
             serverId: 'server-refresh', serverBaseUrl: 'http://localhost:3000',
             credentials: { token: 'token-daemon', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
             api: {} as never, connectedServicesMaterializationBaseDir: '/tmp/connected-services',
-            connectedServiceRuntimeRegistry: runtimeRegistry,
+            connectedServiceRuntimeRegistry: runtimeRegistry, sessionConnectedAccountProcessRuntime,
             getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
             trackedSessionsByKey, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
@@ -24470,7 +24515,45 @@ describe('startDaemonSessionControlRuntime', () => {
             await writeFile(configuration.settingsFile, JSON.stringify({ schemaVersion: 6, restartSessionRunnersOnUpdate: true }));
             onTestFinished(async () => { Object.assign(configuration, { settingsFile: previousSettingsFile }); await rm(settingsDir, { recursive: true, force: true }); });
         }
-        const refresh = childActivity === 'native active at startup'
+        const renewAfterFailedTurn = async () => {
+            const sessionId = tracked.happySessionId!;
+            const lifecycle = handlers!.handleConnectedServiceTurnLifecycle!;
+            const priorTurn = { sessionId, turnId: 'refused-native-turn' };
+            await lifecycle({ ...priorTurn, event: 'prompt_or_steer' });
+            await lifecycle({ ...priorTurn, event: 'task_started' });
+            await expect(lifecycle({ ...priorTurn, event: 'assistant_message_end',
+                terminalStatus: 'failed', nativeSignInRefused: true })).resolves.toMatchObject({ turnCustody: { status: 'recorded' } });
+
+            const dispatch = handlers!.agentRuntimeDaemonServices!.dispatch;
+            return await dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
+                v: 1, context: { token: 'e'.repeat(43), sessionId },
+                operation: { kind: 'turn.admission.authorize', requestId: pendingId, fromPendingInput: true, keepsGitName: true,
+                    witness: { turnId: 'next-turn', inputId: pendingId, userMessageSeq: 2, userMessageSeqs: [2],
+                        actionRequestAttributionV1: { requestRef: pendingId, requester: { accountId: 'owner-refresh', serverId: 'server-refresh' },
+                            persona: { sessionId, serverId: 'server-refresh' }, origin: null } } },
+            }), {
+                sessionId, trackedSession: tracked,
+                runner: { ...tracked.runnerProcessIdentity!, snapshotIdentity: 'snapshot:shared-claude' },
+                retainedAgent: createAgentSessionRunnerFactoryBinding({
+                    v: 1, pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'claude', localAgentId: 'claude',
+                    sourceCustody: { kind: 'managed', immutableGenerationId: 'shared-claude', installSource: 'localPath' },
+                    locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+                    normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',
+                }),
+                invocationContext: { cwd: tracked.spawnOptions!.directory, environment: {}, providerBindingActive: false },
+                isCurrent: async () => trackedSessionsByKey.get(tracked.trackingKey) === tracked,
+            });
+        };
+        if (failedDirectRenewal) {
+            // The old runner used this working directory. Lose it at the filesystem boundary before the replacement opens it.
+            await filesystem.rmdir(tracked.spawnOptions!.directory);
+            const actualSpawn = await vi.importActual<typeof import('./executeSpawnSessionRequest')>('./executeSpawnSessionRequest');
+            const spawn = vi.mocked(executeSpawnSessionRequest);
+            const previousSpawn = spawn.getMockImplementation()!;
+            spawn.mockImplementation(actualSpawn.executeSpawnSessionRequest);
+            onTestFinished(() => { spawn.mockImplementation(previousSpawn); });
+        }
+        const refresh = failedDirectRenewal ? renewAfterFailedTurn() : childActivity === 'native active at startup'
             ? runtime.restartStaleSessionRunnersAfterDaemonStart().then(result => result.status === 'completed' ? result.result.results[0] : undefined)
             : handlers?.handleSessionRunnerRestart?.({ sessionId: 'sess-refresh-drain', mode: 'force_current_cli', reason: 'capability_selection_change' },
                 childActivity === 'confirmed native with child' ? { allowNativeBackgroundInterruption: true } : undefined);
@@ -24548,6 +24631,16 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(refreshResult).toBeUndefined();
                 expect(runtime.hasPendingRunnerRestarts()).toBe(true);
                 releaseSlowSpawn();
+            }
+            if (failedDirectRenewal) {
+                await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                await expect(refresh).resolves.toMatchObject({ ok: false, error: {
+                    code: 'spawn_failed', failureCause: { errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING },
+                } });
+                expect(pendingBlocks).toEqual([expect.objectContaining({
+                    runtimeIssueV1: expect.objectContaining({ code: SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING }),
+                })]);
+                return;
             }
             expect(tracked.plannedRestartReason).toBe('capability_selection_change');
             expect(logger.debug).toHaveBeenCalledWith('[DAEMON RUN] Session-runner runtime refresh restart attempt',

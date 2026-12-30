@@ -44,6 +44,7 @@ import {
     ComposerStagedMediaAdmissionSettlementV1Schema,
 } from './agentRuntimeRunnerProtocol';
 import { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
+import { DIRECT_SIGN_IN_REFUSED_RESTART } from '@/daemon/plannedRunnerRestart/sessionRunnerRestartAdmission';
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE, TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING, TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT } from './agentRuntimeDaemonServiceProtocol';
 import type {
     SessionModelTransitionProviderTargetAuthorizer,
@@ -2082,10 +2083,12 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                             ),
                             ...(witness.sealedGitIdentityV1 ? { sealedGitIdentityV1: witness.sealedGitIdentityV1 } : {}),
                             ...(options.keepsGitName ? { keepsGitName: true } : {}),
+                            ...(options.fromPendingInput ? { fromPendingInput: true } : {}),
                         },
                     }),
                 });
             const response = await (options.keepsGitName ? authorize() : gitTurn.admit(authorize));
+            options.signal.throwIfAborted();
             if (
                 response.ok
                 && response.result.kind === 'turn.admission'
@@ -2110,6 +2113,9 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
             }
             const refusal = response.ok && response.result.kind === 'turn.admission' && response.result.status === 'denied'
                 ? response.result.reason : null;
+            if (refusal === DIRECT_SIGN_IN_REFUSED_RESTART) {
+                throw new DOMException('Session runner is handing off this input', 'AbortError');
+            }
             if (refusal === 'access_removed' && response.ok && response.result.kind === 'turn.admission'
                 && response.result.status === 'denied' && response.result.credentialScope) {
                 const { details, failureCause } = createDirectCredentialWithdrawalError(response.result.credentialScope);

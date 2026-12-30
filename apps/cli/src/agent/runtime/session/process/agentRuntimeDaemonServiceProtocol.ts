@@ -393,6 +393,7 @@ const TurnAdmissionAuthorizeOperationSchema = z.strictObject({
   sealedGitIdentityV1: z.optional(z.string()),
   /** Nobody sent a message for this turn now, so the Session's own process keeps the turn's Git name. */
   keepsGitName: z.optional(z.literal(true)),
+  fromPendingInput: z.optional(z.literal(true)),
 });
 
 const TurnContributionsResolveOperationSchema = z.strictObject({

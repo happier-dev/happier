@@ -510,6 +510,7 @@ export async function notifyDaemonConnectedServiceTurnLifecycle(
     event: body.event,
     ...(body.terminalStatus ? { terminalStatus: body.terminalStatus } : {}),
     ...(body.providerAnswered ? { providerAnswered: true } : {}),
+    ...(body.nativeSignInRefused ? { nativeSignInRefused: true } : {}),
     ...(body.connectedServiceSelectionsEnvRaw
       ? { connectedServiceSelectionsEnvRaw: body.connectedServiceSelectionsEnvRaw }
       : {}),

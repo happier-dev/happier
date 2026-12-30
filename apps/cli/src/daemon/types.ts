@@ -35,7 +35,7 @@ import type {
 import type { RequesterWorkAttributionV1 } from './lifecycle/requesterWorkAttribution';
 import type { RequesterSessionRuntimeContext } from './sessionEncryption/requesterSessionCredentials';
 import type { OwnerRemainderCapture, OwnerRemainderResult } from './processes/endOwnerRemainder';
-import type { ConnectedServiceMaterializedStateObservationBinding } from './connectedServices/materialization/materializer';
+import type { ConnectedServiceMaterializedStateObservationBinding, ConnectedServicesMaterialization } from './connectedServices/materialization/materializer';
 import type { ChildExit } from './sessions/onChildExited';
 import type { SessionTrackingKey } from './sessions/sessionTrackingKey';
 
@@ -215,6 +215,7 @@ export interface TrackedSession {
   runnerAgentSourceCustodyV1?: PluginSourceCustodyV1;
   /** Exact host-materialized state links; never accepted from spawn options or Session metadata. */
   materializedStateObservationBinding?: ConnectedServiceMaterializedStateObservationBinding;
+  nativeHomeDirectCredentialResources?: ConnectedServicesMaterialization['nativeHomeDirectCredentialResources'];
   runnerManagedDependencyRetentionV1?:
     RunnerManagedDependencyRetentionV1;
   /**

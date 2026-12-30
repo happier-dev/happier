@@ -966,7 +966,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           logger.warn('[connected-services] Failed-turn recovery reporting could not complete');
         }
       };
+      const cause = initialIssue.failureCause;
+      const nativeSignInRefused = !brokeredModel && !connectedModel && initialIssue.source === 'auth_error'
+        && (cause?.failureReason === 'authentication_required' || cause?.failureReason === 'auth_expired'
+          || cause?.failureReason === 'refresh_failed');
       return {
+        ...(nativeSignInRefused ? { nativeSignInRefused: true as const } : {}),
         accepted: issue => {
           // A recovery reply can wait for a replacement runner to finish opening.
           void reportFailure(issue).catch(() => {
@@ -1831,7 +1836,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
               ? async signal => (await stopIntent) === false && await readReplacement(signal)
               : undefined),
             beforeDisposal: readReplacement ? async () => {
-              if ((await stopIntent) !== false || !await readReplacement(undefined, 'usage_limit')) return;
+              if ((await stopIntent) !== false || !await readReplacement(undefined, 'agent_exit_required')) return;
               // Keep the Agent transcript reader and Home settlement alive
               // until the terminal owner confirms exit. Unconfirmed exit keeps
               // the existing custody question during disposal.

@@ -81,7 +81,7 @@ import { DaemonAgentInstallStartRequestSchema, DaemonAgentInstallStartResponseSc
 import { isUnattestedPublicV1RunnerRolloutMutation } from './plannedRunnerRestart/restartSessionRunnerOnCurrentRuntime';
 import { readConnectedServiceAccountRecoveryRefusal } from './connectedServices/runtimeAuth/ConnectedServiceRecoveryPolicy';
 import { SESSION_RUNNER_RESTART_ADMISSION_CURRENT_PATH, SessionRunnerRestartAdmissionReadSchema,
-  SessionRunnerRestartAdmissionCurrentSchema } from './plannedRunnerRestart/sessionRunnerRestartAdmission';
+  SessionRunnerRestartAdmissionCurrentSchema, DIRECT_SIGN_IN_REFUSED_RESTART } from './plannedRunnerRestart/sessionRunnerRestartAdmission';
 import { Metadata, type SessionCreationOutcome } from '@/api/types';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_HEADER } from '@happier-dev/protocol/connect/connected-account-request-auth';
 import {
@@ -2341,9 +2341,10 @@ export function createDaemonControlApp({
         || attempt?.requestId !== requestId || attempt.signal.aborted) return false;
       if (retirement === undefined && reason === undefined) return true;
       const planned = tracked.plannedRestartReason;
+      if (planned === DIRECT_SIGN_IN_REFUSED_RESTART) return reason === undefined || reason === 'agent_exit_required';
       return typeof planned === 'object'
         && (retirement === undefined || planned.kind === retirement)
-        && (reason === undefined || planned.reason === reason);
+        && (reason === undefined || planned.reason === (reason === 'agent_exit_required' ? 'usage_limit' : reason));
     }) };
   });
 
@@ -3035,6 +3036,7 @@ export function createDaemonControlApp({
       event: request.body.event,
       ...(request.body.terminalStatus ? { terminalStatus: request.body.terminalStatus } : {}),
       ...(request.body.providerAnswered ? { providerAnswered: true } : {}),
+      ...(request.body.nativeSignInRefused ? { nativeSignInRefused: true } : {}),
       ...(request.body.connectedServiceSelectionsEnvRaw
         ? { connectedServiceSelectionsEnvRaw: request.body.connectedServiceSelectionsEnvRaw }
         : {}),

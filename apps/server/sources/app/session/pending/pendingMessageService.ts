@@ -5605,6 +5605,7 @@ export async function blockPendingDelivery(params: {
     reason: PendingDeliveryBlockedReason;
     runtimeIssueV1?: SessionRuntimeIssueV1;
     onlyIfUnclaimed?: true;
+    onlyIfUndispatched?: true;
 }): Promise<BlockPendingDeliveryResult> {
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
@@ -5758,6 +5759,11 @@ export async function blockPendingDelivery(params: {
                     || (!exactQuotaStop && !isPendingDeliveryStatusTransitionAllowedV1(current, target))) {
                     return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), didUpdate: false };
                 }
+                if (params.onlyIfUndispatched && (existing.status !== "queued"
+                    || !(existing.deliveryState === null && existing.providerAction === null
+                        || existing.deliveryState === "blocked" && existing.deliveryBlockedReason === "host_retired_before_dispatch"))) {
+                    return { ok: false, error: "delivery-settlement-conflict" } as const;
+                }
                 const alreadyBlocked = !exactQuotaStop && existing.deliveryState === "blocked" && existing.deliveryBlockedReason === reason;
                 if (alreadyBlocked && params.onlyIfUnclaimed) return { ok: false, error: "delivery-settlement-conflict" } as const;
                 if (!alreadyBlocked) {
@@ -5771,6 +5777,13 @@ export async function blockPendingDelivery(params: {
                                 status: "queued" as const,
                                 deliveryState: null,
                                 providerAction: null,
+                                updatedAt: existing.updatedAt,
+                            } : {}),
+                            ...(params.onlyIfUndispatched ? {
+                                status: "queued" as const,
+                                deliveryState: existing.deliveryState,
+                                deliveryBlockedReason: existing.deliveryBlockedReason,
+                                providerAction: existing.providerAction,
                                 updatedAt: existing.updatedAt,
                             } : {}),
                         },
