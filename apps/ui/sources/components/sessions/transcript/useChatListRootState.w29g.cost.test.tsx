@@ -171,11 +171,13 @@ vi.mock('@/components/sessions/transcript/source/SessionTranscriptSourceContext'
     const history = Object.freeze({
         useState: () => historyState,
     });
+    const pendingRequests = Object.freeze({ permissionRequests: [], userActionRequests: [] });
     const source = Object.freeze({
         kind: 'app',
         serverId: 'server-1',
         sessionId: 'session-w29g-1',
         useInteraction: () => interaction,
+        usePendingRequests: () => pendingRequests,
         useAuthorship: () => authorship,
         useForkSupportSource: () => null,
         useWorkspacePath: () => '/workspace/repo',

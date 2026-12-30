@@ -22,6 +22,8 @@ import type {
     ChatListInternalProps,
     ChatListProps,
 } from '@/components/sessions/transcript/chatListTypes';
+import { resolveWaitingTranscriptPlanMessage, useWaitingTranscriptPlan } from '@/components/sessions/pendingNavigation/useTranscriptPendingNavigationLanding';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useTranscriptSessionCommon } from '@/components/sessions/transcript/transcriptSessionCommon';
 import { useStableValueBySignature } from '@/components/sessions/transcript/items/stableValueBySignature';
 import { preloadEnrichedMarkdownRuntime } from '@/components/markdown/enriched/preloadEnrichedMarkdownRuntime';
@@ -391,6 +393,12 @@ export function useChatListRootState(props: ChatListProps) {
         runtimeIssueRepeatCountsSignature,
     );
     const interaction = transcriptSource.useInteraction();
+    const waitingPlan = useWaitingTranscriptPlan(
+        normalizeSessionAddress(sessionServerId ?? transcriptSource.serverId, props.session.id),
+        transcriptSource.kind === 'app' && interaction.canApprovePermissions,
+    );
+    const waitingPlanMessageId = React.useMemo(() => waitingPlan
+        ? resolveWaitingTranscriptPlanMessage(waitingPlan, messagesById) : null, [messagesById, waitingPlan]);
     // Trigger Runs that fired from this Session's turn ends, read through the one Account Run owner, so a
     // Run that wrote no turn (Keep going checked done) still gets its fold (07 U9).
     const originRuns = useSessionManagedWorkflowRuns({
@@ -633,6 +641,8 @@ export function useChatListRootState(props: ChatListProps) {
             forkMessageMetadataById: forkAwareMessageDescriptors?.metadataByMessageId ?? null,
             committedMessagesCount: messageIdsOldestFirst.length,
             latestCommittedActivityKey,
+            waitingPlan,
+            waitingPlanMessageId,
             activeThinkingMessageId,
             rollbackActionsByMessageId,
             isLoaded,

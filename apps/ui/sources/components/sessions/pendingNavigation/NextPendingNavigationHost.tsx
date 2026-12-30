@@ -6,6 +6,7 @@ import { navigateToPendingRequest } from '@/activity/source/navigateToPendingReq
 import {
     clearPendingNavigationState,
     invokeNextPendingRequest,
+    landOnOffscreenWaitingPlan,
     registerPendingNavigationRuntime,
     requestInboxEmptyFocus,
     type PendingNavigationInvocation,
@@ -21,6 +22,7 @@ import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider
 import { captureActiveServerAccountScopeCurrentness, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areSessionAddressesEqual } from '@/sync/domains/session/sessionAddress';
 import { getFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
@@ -119,6 +121,11 @@ export function NextPendingNavigationHost() {
         try {
             if (!isCurrent()) return unavailable('scope_changed');
             if (!source.isDataReady) return unavailable('not_ready');
+            const focusedSession = getFocusedSessionAddress();
+            if (focusedSession && !options.afterAnswer && !options.openItem
+                && (options.excluding === undefined || areSessionAddressesEqual(options.excluding, focusedSession))
+                && frame.bindings.get(focusedSession.serverId)?.isCurrent()
+                && landOnOffscreenWaitingPlan(focusedSession)) return { status: 'opened' };
             const inbox = await readInbox(controller.signal, options);
             if (!inbox || !isCurrent()) return unavailable(options.signal?.aborted ? 'cancelled' : 'scope_changed');
             const readyFrame = frameRef.current;

@@ -327,8 +327,53 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         explicitJump: props.jumpToSeq != null,
         sessionKey: props.sessionSurfaceKey,
     });
+    const waitingPlan = props.waitingPlan ?? null;
+    const waitingPlanMessageId = props.waitingPlanMessageId ?? null;
+    const sessionScreenFocus = useSessionScreenFocusSignal();
+    const entryInputs = React.useMemo(() => props.isLoaded ? {
+        surfaceKey: props.sessionSurfaceKey,
+        tailMessageId: props.latestCommittedActivityKey,
+        request: waitingPlan,
+    } : null, [props.isLoaded, props.sessionSurfaceKey, props.latestCommittedActivityKey, waitingPlan]);
+    const entryInputsRef = React.useRef(entryInputs);
+    useCommittedTranscriptRef(entryInputsRef, entryInputs);
+    const entryPlanRef = React.useRef(entryInputs);
+    const subscribeEntryFocus = React.useCallback((listener: () => void) => {
+        let focused = sessionScreenFocus.get();
+        return sessionScreenFocus.subscribe(() => {
+            const nextFocused = sessionScreenFocus.get();
+            if (nextFocused === focused) return;
+            focused = nextFocused;
+            const inputs = entryInputsRef.current;
+            entryPlanRef.current = focused && inputs ? { ...inputs } : null;
+            listener();
+        });
+    }, [sessionScreenFocus]);
+    const readFocusedPlan = React.useCallback(
+        () => waitingPlan !== null && sessionScreenFocus.get(), [sessionScreenFocus, waitingPlan],
+    );
+    const isPlanFocused = React.useSyncExternalStore(subscribeEntryFocus, readFocusedPlan, readFocusedPlan);
+    const waitingPlanForViewport = React.useMemo(() => isPlanFocused && waitingPlan && props.isLoaded
+        ? { messageId: waitingPlanMessageId, occurrence: waitingPlan.occurrence, source: waitingPlan.requestSource }
+        : null, [isPlanFocused, props.isLoaded, waitingPlan, waitingPlanMessageId]);
+    const committedEntryPlan = entryPlanRef.current;
+    const entryPlan = sessionScreenFocus.get()
+        ? committedEntryPlan?.surfaceKey === props.sessionSurfaceKey
+            ? committedEntryPlan
+            : entryInputs && { ...entryInputs }
+        : null;
+    useCommittedTranscriptRef(entryPlanRef, entryPlan);
+    const canOpenAtPlan = entryPlan !== null && props.jumpToMessageId == null
+        && props.jumpToSeq == null && props.jumpToSeqAtOrBefore == null;
+    // Late request hydration can identify the entry's tail, but a newly appended plan
+    // must not take over a reader who was already in the Session.
+    const waitingPlanAtEntryTail = canOpenAtPlan && waitingPlanMessageId !== null
+        && waitingPlanMessageId === entryPlan.tailMessageId;
+    const olderWaitingPlan = canOpenAtPlan && !waitingPlanAtEntryTail && waitingPlan === entryPlan.request
+        ? waitingPlan : null;
     const entryViewportForRender = useTranscriptEntryViewportForRender({
         handoffViewport: sameSessionHandoff.renderViewport,
+        waitingPlanAtEntryTail,
         jumpToSeq: props.jumpToSeq ?? null,
         sessionId: props.sessionId,
     });
@@ -1622,7 +1667,6 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     // web never implement it).
     // Focus only starts this re-observation, so the list follows it by subscription: a tab switch
     // does not render the list (its focus-drawn leaves read focus themselves).
-    const sessionScreenFocus = useSessionScreenFocusSignal();
     React.useEffect(() => {
         let wasBlurred = !sessionScreenFocus.get();
         return sessionScreenFocus.subscribe(() => {
@@ -1800,6 +1844,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         currentBottomFollowModeStateRef: bottomFollowModeStateRef,
         executeViewportCommand,
         followBottomIntentKey: props.followBottomIntentKey,
+        waitingPlanEntry: waitingPlanAtEntryTail ? entryPlan : null,
         invalidateViewportAnchorCapture,
         isPinnedRef,
         latestCommittedActivityKey: props.latestCommittedActivityKey,
@@ -2001,6 +2046,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         transcriptNavigationEntries: props.transcriptNavigationEntries,
         transcriptNavigationRuntimeAnchorsRef,
         waitForNextVisualUpdate,
+        waitingPlan: waitingPlanForViewport,
         wantsPinnedRef,
     });
     const {
@@ -2375,8 +2421,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         <TranscriptMotionProvider sessionKey={props.sessionSurfaceKey} config={motionConfig}>
             <TranscriptPendingNavigationLanding
                 address={normalizeSessionAddress(props.sessionServerId ?? transcriptSource.serverId, props.sessionId)}
-                openWaitingPlan={transcriptSource.kind === 'app' && props.jumpToMessageId == null
-                    && props.jumpToSeq == null && props.jumpToSeqAtOrBefore == null}
+                olderWaitingPlan={olderWaitingPlan}
                 isLoaded={props.isLoaded}
                 hasOlder={hasMoreOlderRef.current !== false}
                 loadOlder={transcriptSource.history.loadOlder}

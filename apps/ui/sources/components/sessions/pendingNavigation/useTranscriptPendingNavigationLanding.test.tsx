@@ -16,7 +16,7 @@ const { useSessionTranscriptSource } = await import('@/components/sessions/trans
 const { setPendingNavigationLanding, clearPendingNavigationState, usePendingNavigationLanding } = await import('@/activity/source/pendingNavigationRuntime');
 const { usePendingPromptLanding } = await import('@/components/tools/shell/permissions/usePendingPromptPrimaryFocus');
 const { createTranscriptJumpHostTestHarness, restoreTranscriptJumpEnvironment } = await import('@/components/sessions/transcript/viewport/jump/host/transcriptJumpHostTestHarness');
-const { TranscriptPendingNavigationLanding, useTranscriptPendingNavigationLanding } = await import('./useTranscriptPendingNavigationLanding');
+const { TranscriptPendingNavigationLanding, useTranscriptPendingNavigationLanding, useWaitingTranscriptPlan } = await import('./useTranscriptPendingNavigationLanding');
 const { PendingNavigationSettledNotice } = await import('./PendingNavigationSettledNotice');
 await loadSyncSingletonForTests();
 // `sync` is assigned by the singleton loader, so read it only after loading.
@@ -227,7 +227,8 @@ describe('Next landing through the mounted transcript jump host', () => {
                     ? async () => { olderResult = await source.history.loadOlder!(); return olderResult; } : null, messagesById: messages,
                 items: harness.rows.current, setToolCallsGroupExpanded: () => {}, waitForVisualUpdate: async () => {},
                 jumpToTarget: jump.jumpToTranscriptTarget };
-            return <TranscriptPendingNavigationLanding {...input} openWaitingPlan />;
+            const waitingPlan = useWaitingTranscriptPlan(address, source.useInteraction().canApprovePermissions);
+            return <TranscriptPendingNavigationLanding {...input} olderWaitingPlan={entry === 'Next' ? null : waitingPlan} />;
         }
         const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="s1" serverId={address.serverId}
             loadOlder={() => sync.loadOlderMessagesFromCursor('s1', 10)}><SessionTranscript /></AppSessionTranscriptSourceProvider>);

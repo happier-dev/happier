@@ -86,6 +86,14 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import type { SessionAgentPickerSelection } from '@/components/sessions/agentPicker/buildSessionAgentPickerDetailContent';
 import type { SessionComposerRenderer } from '@/components/sessions/composer/sessionComposerModel';
 import { readComposerText } from '@/dev/testkit/readComposerText';
+import {
+    chatListHarnessState,
+    resetChatListHarness,
+    triggerLegendChatListInitialFill,
+    triggerLegendChatListScroll,
+} from '@/dev/testkit/harness/chatListHarness';
+import type { ChatListProps } from '@/components/sessions/transcript/chatListTypes';
+import type { CapturingLegendListMockState } from '@/dev/testkit/mocks/legendList';
 
 installDisconnectedServerSocketBoundary(configureAttachmentSocket);
 
@@ -248,6 +256,9 @@ function createRunningSubAgentRunMessage(runId: string) {
 }
 
 const chatListPropsSpy = vi.hoisted(() => vi.fn());
+const transcriptViewport = vi.hoisted(() => ({
+    component: null as typeof import('@/components/sessions/transcript/ChatList').ChatList | null,
+}));
 
 vi.mock('expo-linear-gradient', () => ({
     LinearGradient: 'LinearGradient',
@@ -293,10 +304,15 @@ vi.mock('@/components/sessions/shell/view/SessionPaneHeader', () => ({
     SessionPaneHeader: () => null,
 }));
 vi.mock('@/components/sessions/transcript/ChatList', () => ({
-    ChatList: (props: any) => {
+    ChatList: (props: ChatListProps) => {
+        if (transcriptViewport.component) return React.createElement(transcriptViewport.component, props);
         chatListPropsSpy(props);
         return React.createElement('ChatList', props);
     },
+}));
+vi.mock('@legendapp/list/react-native', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@legendapp/list/react-native')>()),
+    ...(await import('@/dev/testkit/harness/chatListHarness')).createLegendChatListModuleMock(),
 }));
 vi.mock('@/components/ui/empty/EmptyMessages', () => ({
     EmptyMessages: () => null,
@@ -1279,6 +1295,80 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(readComposerText(readInput())).toBe('');
         } finally {
             await screen.unmount();
+        }
+    });
+
+    it('returns the sending viewport to the live tail after a waiting plan revision is accepted', async () => {
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
+            agentState: { requests: { 'request-a': {
+                tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a', createdAt: 2,
+                nativeChoices: { requirementId: 'request-a', source: 'native-test', choices: [
+                    { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
+                        response: { approved: false } },
+                ] },
+            } } },
+        });
+        sessionSubagentSourceMessagesState.current = [
+            { kind: 'agent-text', id: 'earlier', localId: null, createdAt: 1, text: 'Earlier transcript' },
+        ];
+        resetChatListHarness();
+        transcriptViewport.component = (await vi.importActual<typeof import('@/components/sessions/transcript/ChatList')>(
+            '@/components/sessions/transcript/ChatList',
+        )).ChatList;
+        const contentHeight = 3000;
+        const layoutHeight = 600;
+        const liveTail = contentHeight - layoutHeight;
+        const geometry = {
+            contentSize: { height: contentHeight, width: 400 },
+            layoutMeasurement: { height: layoutHeight, width: 400 },
+            isTrusted: true,
+        };
+        try {
+            const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+            try {
+                const listProps = () => chatListHarnessState.legendListProps;
+                await vi.waitFor(() => expect(listProps()?.data.length).toBeGreaterThan(0));
+                await triggerLegendChatListInitialFill(screen, {
+                    contentHeight, layoutHeight,
+                    state: { startBuffered: 0, endBuffered: listProps()!.data.length - 1, scroll: liveTail },
+                });
+                await act(async () => listProps()?.onLoad?.({ elapsedTimeInMs: 0 }));
+                await triggerLegendChatListScroll(liveTail, geometry, { turns: 1 });
+                await act(async () => listProps()?.onScrollBeginDrag?.());
+                let offset = 200;
+                chatListHarnessState.legendListState = {
+                    contentLength: contentHeight, scrollLength: layoutHeight, scroll: offset,
+                    isAtEnd: false, isNearEnd: false, isWithinMaintainScrollAtEndThreshold: false,
+                };
+                await triggerLegendChatListScroll(offset, geometry, { turns: 1 });
+                await act(async () => listProps()?.onScrollEndDrag?.());
+                expect(listProps()?.maintainScrollAtEnd).toBe(false);
+
+                const renderer = chatListHarnessState.legendListRefHandle as CapturingLegendListMockState['refHandle'];
+                renderer.scrollToEnd.mockImplementation(() => {
+                    offset = liveTail;
+                    return Promise.resolve();
+                });
+                const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+                const guidance = 'Use the existing test fixture';
+                await act(async () => invokeTestInstanceHandler(readInput(), 'onChangeText', guidance, 'AgentInput'));
+                expect(offset).toBe(200);
+                await act(async () => {
+                    invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput');
+                    await Promise.all(pendingFireAndForget);
+                });
+
+                expect(permissionResponseBoundary).toHaveBeenCalledExactlyOnceWith('s1', expect.objectContaining({
+                    id: 'request-a',
+                    nativeChoice: { requirementId: 'request-a', choiceId: 'keep-planning', feedback: guidance },
+                }));
+                expect(offset).toBe(liveTail);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            transcriptViewport.component = null;
+            resetChatListHarness();
         }
     });
 

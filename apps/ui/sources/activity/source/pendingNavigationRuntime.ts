@@ -33,6 +33,41 @@ export type PendingNavigationLanding = Readonly<{
 
 let handler: ((options: PendingNavigationInvocation) => Promise<PendingNavigationResult>) | null = null;
 let landing: PendingNavigationLanding | null = null;
+
+export type WaitingPlanViewport = Readonly<{
+    occurrence: PendingRequestOccurrence;
+    source?: string;
+    inView: boolean;
+}>;
+let waitingPlanViewport: WaitingPlanViewport | null = null;
+
+/** One snapshot from the focused transcript, shared by Next and the transcript's affordance. */
+export function registerWaitingPlanViewport(viewport: WaitingPlanViewport): () => void {
+    waitingPlanViewport = viewport;
+    emit();
+    return () => {
+        if (waitingPlanViewport !== viewport) return;
+        waitingPlanViewport = null;
+        emit();
+    };
+}
+
+function readOffscreenWaitingPlan(address: SessionAddress | null): WaitingPlanViewport | null {
+    const plan = waitingPlanViewport;
+    return plan && !plan.inView && areSessionAddressesEqual(address, plan.occurrence) ? plan : null;
+}
+
+export function useOffscreenWaitingPlan(address: SessionAddress | null): boolean {
+    const read = React.useCallback(() => readOffscreenWaitingPlan(address) !== null, [address]);
+    return React.useSyncExternalStore(subscribe, read, () => false);
+}
+
+export function landOnOffscreenWaitingPlan(address: SessionAddress): boolean {
+    const plan = readOffscreenWaitingPlan(address);
+    if (!plan) return false;
+    setPendingNavigationLanding(address, plan.occurrence.requestId, 'pending', 'prompt', plan.source, plan.occurrence);
+    return true;
+}
 let answered: (AnsweredPendingRequests & Readonly<{ occurrence?: PendingRequestOccurrence; token: number }>) | null = null;
 let nextToken = 1;
 let inboxEmptyFocusRequest = 0;

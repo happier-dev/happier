@@ -5994,8 +5994,8 @@ export function useSessionComposerController({
 
     const [followBottomIntentSeq, setFollowBottomIntentSeq] = React.useState(0);
     const requestMountedTranscriptFollow = React.useCallback(() => {
-        // The sync send boundary already established durable own-send tail intent before
-        // optimistic projection. This key is only the mounted physical takeover command.
+        // Ordinary sends establish durable tail intent at the sync boundary before optimistic
+        // projection. This key also delivers the takeover command to the mounted transcript.
         if (!composerPresentationMountedRef.current) return;
         setFollowBottomIntentSeq((current) => current + 1);
     }, []);
@@ -8509,6 +8509,7 @@ export function useSessionComposerController({
                                 markTranscriptPromptAnswered(transcriptSource, waitingPlan.id, {
                                     ...occurrence, accountId: outboundAccountLifetime.scope.accountId,
                                 });
+                                requestMountedTranscriptFollow();
                                 if (clearSemanticDraftValuesAfterOutboundHandoff(semanticDraft, { repositoryFieldIds: [] }).textCleared) {
                                     clearTransientInputState();
                                 }

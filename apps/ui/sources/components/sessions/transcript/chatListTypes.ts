@@ -1,3 +1,4 @@
+import type { useWaitingTranscriptPlan } from '@/components/sessions/pendingNavigation/useTranscriptPendingNavigationLanding';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import type { Message } from "@happier-dev/session-core/messages";
 import type { PersistedSessionMessagePinV1 } from "@happier-dev/session-core/pins";
@@ -112,6 +113,8 @@ export type ChatListInternalProps = Readonly<{
     forkMessageMetadataById: TranscriptForkMessageMetadataById | null;
     committedMessagesCount: number;
     latestCommittedActivityKey: string | null;
+    waitingPlan?: ReturnType<typeof useWaitingTranscriptPlan>;
+    waitingPlanMessageId?: string | null;
     activeThinkingMessageId: string | null;
     rollbackActionsByMessageId: Readonly<Record<string, TranscriptRollbackAction>>;
     isLoaded: boolean;
