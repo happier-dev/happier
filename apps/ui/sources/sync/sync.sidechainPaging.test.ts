@@ -419,8 +419,12 @@ describe('sync sidechain paging', () => {
         const helperAnswer = row(2, helperId, { type: 'message', message: 'Older helper answer' });
         const latest = Array.from({ length: SESSION_MESSAGES_PAGE_SIZE }, (_, index) =>
             row(index + 3, helperId, { type: 'message', message: 'Helper history ' + index }));
-        const page = (messages: readonly object[], nextBeforeSeq: number | null = null) =>
-            Response.json({ messages, nextBeforeSeq, hasMore: nextBeforeSeq !== null, nextAfterSeq: null });
+        const helperResult = row(latest.length + 4, runId, {
+            type: 'tool-result', callId: 'native-launch', output: { status: 'completed' },
+        });
+        const runProgress = row(helperResult.seq - 1, runId, { type: 'thinking', text: 'Waiting for the helper' });
+        const page = (messages: readonly object[], nextBeforeSeq: number | null = null, nextAfterSeq: number | null = null) =>
+            Response.json({ messages, nextBeforeSeq, hasMore: nextBeforeSeq !== null || nextAfterSeq !== null, nextAfterSeq });
         requestMock.mockImplementation((path: string) => {
             const url = new URL(path, 'https://paging.example.test');
             if (url.pathname !== '/v1/sessions/s1/messages') return Response.json({}, { status: 404 });
@@ -430,11 +434,22 @@ describe('sync sidechain paging', () => {
             if (scope !== 'sidechain') return Response.json({}, { status: 404 });
             const id = url.searchParams.get('sidechainId');
             const before = url.searchParams.get('beforeSeq');
+            const after = url.searchParams.get('afterSeq');
+            if (id === runId && after !== null) {
+                requests.push([id, `after:${after}`]);
+                if (after === String(helperLaunch.seq)) {
+                    return page([runProgress], null, runProgress.seq);
+                }
+                if (after === String(helperResult.seq - 1)) return page([helperResult]);
+                return Response.json({}, { status: 404 });
+            }
             requests.push([id, before]);
             if (id === runId && before === null) {
                 return page([
                     helperLaunch,
-                    row(latest.length + 3, runId, { type: 'message', message: 'Run answer' }),
+                    runProgress,
+                    helperResult,
+                    row(helperResult.seq + 1, runId, { type: 'message', message: 'Run answer' }),
                 ]);
             }
             if (id === helperId && before === null) return page(latest, latest[0].seq);
@@ -464,7 +479,7 @@ describe('sync sidechain paging', () => {
         });
         const openedLaunch = detail.getCurrent();
         await detail.unmount();
-        expect(openedLaunch).toMatchObject({ id: launch.id, kind: 'tool-call' });
+        expect(openedLaunch).toMatchObject({ id: launch.id, kind: 'tool-call', tool: { state: 'completed' } });
         if (openedLaunch?.kind !== 'tool-call') throw new Error('The helper detail route did not read the saved launch');
         const openedId = resolveToolTranscriptSidechainId({ tool: openedLaunch.tool, normalizedToolName: openedLaunch.tool.name });
         if (openedId === null) throw new Error('The saved helper launch did not open a sidechain');
@@ -473,14 +488,16 @@ describe('sync sidechain paging', () => {
         expect(await createAppSidechainHistoryLoader('s1', openedId)()).toEqual({ loaded: 1, hasMore: false, status: 'no_more' });
 
         expect(requests).toEqual([
-            ...(entry === 'Run transcript' ? [[runId, null]] : []),
+            ...(entry === 'Run transcript'
+                ? [[runId, null]]
+                : [[runId, `after:${helperLaunch.seq}`], [runId, `after:${helperResult.seq - 1}`]]),
             [helperId, null],
             [helperId, String(latest[0].seq)],
         ]);
         expect(read(openedId)).toHaveLength(SESSION_MESSAGES_PAGE_SIZE + 1);
         expect(read(openedId).filter(message => message.kind === 'agent-text' && message.text === 'Older helper answer')).toHaveLength(1);
         expect(read(runId).filter(message => message.kind === 'agent-text').map(message => message.text))
-            .toEqual(entry === 'Run transcript' ? ['Run answer'] : []);
+            .toEqual(entry === 'Run transcript' ? ['Waiting for the helper', 'Run answer'] : ['Waiting for the helper']);
     });
 
     it('automatically pages a folded sidechain measured before the opening read publishes its cursor', async () => {

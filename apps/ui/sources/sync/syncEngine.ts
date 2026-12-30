@@ -838,7 +838,8 @@ import {
 } from './runtime/sessionRealtimeTranscriptConsumers';
 import { parseStableSessionMessageRouteId, resolveSessionMessageRouteId } from '@happier-dev/session-core/messages';
 import { isSessionMessageRevisionHeld } from '@happier-dev/session-core/transcript';
-import { readTranscriptIndex } from '@happier-dev/session-core/reducer';
+import { projectSidechainToolMessage, readTranscriptIndex } from '@happier-dev/session-core/reducer';
+import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2';
 import { resolveSessionListQueryPageDemand, type CompleteSessionListQueryCoverage, type SessionListQueryPageRequest } from './domains/session/listing/sessionListQueryController';
 import { resolveSessionListQueryRowMembership } from './domains/session/listing/sessionListQuerySelection';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
@@ -14736,18 +14737,12 @@ class Sync {
           // identifies it across all chains without advancing any chain's history cursor.
           try {
               return await this.withSessionTranscriptRead(sessionId, async read => {
-                  const result = await runSessionMessagesPagePipeline({
+                  const pageParams = {
                       sessionId,
                       serverId: read.serverId,
                       sessionEncryptionMode,
                       purpose: 'target-window',
-                      page: {
-                          direction: 'older',
-                          scope: 'all',
-                          requestPath: buildSessionMessagesPath({ sessionId, scope: 'all', messageId }),
-                      },
                       lifecyclePolicy: 'suppress',
-                      messageIds: new Set([messageId]),
                       getSessionEncryption: id => read.encryption?.getSessionEncryption(id) ?? null,
                       isSessionKnown: read.isSessionKnown,
                       request: read.request,
@@ -14755,11 +14750,62 @@ class Sync {
                       applyMessages: (id, messages) => this.applyMessages(id, messages, { notifyVoice: false }),
                       ...read.pageOptions,
                       log,
+                  } satisfies Omit<Parameters<typeof runSessionMessagesPagePipeline>[0], 'page'>;
+                  const result = await runSessionMessagesPagePipeline({
+                      ...pageParams,
+                      page: {
+                          direction: 'older',
+                          scope: 'all',
+                          requestPath: buildSessionMessagesPath({ sessionId, scope: 'all', messageId }),
+                      },
+                      messageIds: new Set([messageId]),
                   });
                   if (result.skippedMissingSession || result.skippedSuperseded) {
                       return { loaded: 0, hasMore: true, status: 'not_ready' };
                   }
-                  return { loaded: result.applied, hasMore: false, status: 'no_more' };
+                  let loaded = result.applied;
+                  const linkedRow = result.page.messages.find(row => row.id === messageId);
+                  const sidechainId = linkedRow?.sidechainId;
+                  if (linkedRow && sidechainId) {
+                      const readLinkedTool = () => {
+                          const transcript = storage.getState().sessionMessages[sessionId];
+                          if (!transcript) return null;
+                          const id = resolveSessionMessageRouteId({
+                              routeMessageId: `server:${messageId}`,
+                              messagesById: transcript.messagesById,
+                              reducerState: transcript.reducerState,
+                          });
+                          const message = id ? projectSidechainToolMessage(transcript.reducerState, id) : null;
+                          return message?.kind === 'tool-call' ? message.tool : null;
+                      };
+                      // The launch settles through a later row in its containing chain.
+                      // The helper's own history is paged independently.
+                      const tool = readLinkedTool();
+                      if (tool && isGenericSubAgentToolName(tool.name)) {
+                          let afterSeq: number | null = linkedRow.seq;
+                          while (afterSeq !== null && read.pageOptions.isCurrent() && readLinkedTool()?.state === 'running') {
+                              const page = await runSessionMessagesPagePipeline({
+                                  ...pageParams,
+                                  page: {
+                                      direction: 'newer',
+                                      scope: 'sidechain',
+                                      sidechainId,
+                                      afterSeq,
+                                      requestPath: buildSessionMessagesPath({
+                                          sessionId, scope: 'sidechain', sidechainId, afterSeq, limit: SESSION_MESSAGES_PAGE_SIZE,
+                                      }),
+                                  },
+                              });
+                              if (page.skippedMissingSession || page.skippedSuperseded) {
+                                  return { loaded: 0, hasMore: true, status: 'not_ready' };
+                              }
+                              loaded += page.applied;
+                              const nextAfterSeq: number | null | undefined = page.page.nextAfterSeq;
+                              afterSeq = nextAfterSeq != null && nextAfterSeq > afterSeq ? nextAfterSeq : null;
+                          }
+                      }
+                  }
+                  return { loaded, hasMore: false, status: 'no_more' };
               });
           } catch (error) {
               console.error('Failed to load the linked message:', error);
