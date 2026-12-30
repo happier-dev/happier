@@ -103,6 +103,45 @@ function createExternalSpawnApprovalContext(requestId: string) {
 }
 
 describe('session.spawn_new canonical execution', () => {
+  it.each(['inherited', 'explicit', 'different Agent'] as const)('starts with the %s shared model choice and the original task', async choice => {
+    const target = canonicalInput.agentTarget;
+    const shared = {
+      v: 2, updatedAt: 0,
+      ref: { source: 'team_resource', teamId: 'team-1', resourceId: 'shared-model',
+        expectedResourceRevision: 7, deliveryMode: 'brokered', agentTargetKey: buildBackendTargetKeyV2(target), modelId: 'shared' },
+    } as const;
+    const explicit = { ...shared, ref: { ...shared.ref, resourceId: 'explicit-model', modelId: 'explicit' } };
+    const childTarget = choice === 'different Agent'
+      ? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const : target;
+    const initialInput = { text: 'Write the helper report.' };
+    let birth: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0] | undefined;
+    const executor = createActionExecutor({
+      // The target Machine owns the birth. Exercise the Action's real admission and input projection.
+      sessionSpawnNew: async args => {
+        birth = args;
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      },
+    });
+    const result = await executor.execute('session.spawn_new', {
+      ...canonicalInput, agentTarget: childTarget, initialInput,
+      ...(choice === 'explicit' ? { modelSelection: explicit } : {}),
+    }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'server-1', runtimeAccountId: 'requester',
+      defaultSessionId: 'parent-session', actionCaller: agentStartContext.caller,
+      agentStartContext: { ...agentStartContext, baseline: { machineId: 'machine-1',
+        directory: canonicalInput.directory.path, configuration: { agentTarget: target }, appliedTeamModelSelection: shared } },
+      callerPermissionMode: 'default',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['agent'] } }),
+    });
+    expect(result).toMatchObject({ ok: true, result: { type: 'pending' } });
+    const expected = choice === 'explicit' ? explicit : choice === 'inherited' ? shared : undefined;
+    expect(birth?.modelSelection).toEqual(expected);
+    expect(birth?.admittedInput?.modelSelection).toEqual(expected);
+    expect(birth?.initialInput).toMatchObject(initialInput);
+  });
+
   it.each(['captured', 'captured ref', 'explicit model', 'Automatic', 'selected Project', 'selected Source'] as const)(
     'preserves the %s model at attached native Session birth', async choice => {
       const target = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.muse', localId: 'muse' } };

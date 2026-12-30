@@ -43,9 +43,16 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
   let backendAvailable = true;
   let roleSourceAvailable = true;
   let botPausedAt: number | null = null;
+  const teamModel = {
+    kind: 'team_credential_provider_model', teamId: 'team-1', resourceId: 'shared-codex-model',
+    expectedResourceRevision: 7, deliveryMode: 'brokered',
+    agentTargetKey: inheritedCodexInput.modelSelection.ref.agentTargetKey, modelId: 'shared-codex',
+  } as const;
+  let useTeamModel = false;
   const readAppliedChildSelection = (): ExecutionRunAppliedParentSelection => selectionAvailable
-    ? { status: 'applied', backendTarget, modelId: inheritedCodexInput.modelSelection.ref.modelId,
-      modelSelection: inheritedCodexInput.modelSelection.ref, connectedServices: null }
+    ? { status: 'applied', backendTarget, connectedServices: null,
+      ...(useTeamModel ? { modelId: teamModel.modelId, teamCredentialModel: teamModel }
+        : { modelId: inheritedCodexInput.modelSelection.ref.modelId, modelSelection: inheritedCodexInput.modelSelection.ref }) }
     : { status: 'unavailable' };
   const roles = createSessionRoleContext({ readMetadata: () => metadata,
     readOrganization: async () => ({ manager: null, origin: null }),
@@ -116,6 +123,17 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
   const explicit = { ...inheritedCodexInput, executionTarget: { serverId, machineId },
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
   expect(await invoke(explicit)).toMatchObject(expected);
+  sessionSpawnNew.mockClear();
+  useTeamModel = true;
+  const initialInput = { text: 'Write the helper report.' };
+  const teamChild = await invoke({ creationKey: 'same-agent-team-child', directory: inheritedCodexInput.directory, initialInput });
+  expect(teamChild, JSON.stringify(teamChild)).toMatchObject(expected);
+  expect(sessionSpawnNew.mock.calls[0]?.[0]).toMatchObject({ initialInput, modelSelection: { v: 2, ref: {
+    source: 'team_resource', teamId: teamModel.teamId, resourceId: teamModel.resourceId,
+    expectedResourceRevision: teamModel.expectedResourceRevision, deliveryMode: teamModel.deliveryMode,
+    agentTargetKey: teamModel.agentTargetKey, modelId: teamModel.modelId,
+  } } });
+  useTeamModel = false;
   sessionSpawnNew.mockClear();
   for (const malformed of [{ ...inheritedCodexInput, agentTarget: null },
     { ...inheritedCodexInput, agentTarget: backendTarget },

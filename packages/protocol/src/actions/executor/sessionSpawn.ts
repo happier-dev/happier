@@ -94,7 +94,7 @@ export function projectCapturedSessionSpawnModel(
   input: Readonly<Record<string, unknown>>,
   context: AgentStartContextV1,
 ): Readonly<Record<string, unknown>> {
-  const selection = readCapturedSessionModel(context);
+  const selection = context.baseline.appliedTeamModelSelection ?? readCapturedSessionModel(context);
   if (context.caller.kind !== 'session' || !selection) return input;
   const operand = capturedModelOperand.safeParse(input);
   if (!operand.success || !operand.data.agentTarget
