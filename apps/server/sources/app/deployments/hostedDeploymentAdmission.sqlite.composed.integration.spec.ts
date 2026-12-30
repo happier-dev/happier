@@ -732,7 +732,7 @@ describe('hosted deployment admission', () => {
                 await import('../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming');
             const { consentDeploymentSavedSecretWithBroker, readSavedSecretBrokerEntry } =
                 await import('../../../../ui/sources/sync/ops/settings/deploymentSavedSecretBroker');
-            const { sealSavedSecretResourceStoredContentV1 } =
+            const { HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, sealSavedSecretResourceStoredContentV1 } =
                 await import('@happier-dev/protocol/account/settings/savedSecretResourceContentV1');
             const { enrollE2eeFixtureAccount, sealResourceRecipientEnvelopeFixture } = await import('@/testkit/accountEncryption');
             const { createPrivateDeploymentBroker } = await import('./privateBroker/privateDeploymentBroker');
@@ -825,7 +825,7 @@ describe('hosted deployment admission', () => {
                     const kind = 'token' as const;
                     const content = await consentDeploymentSavedSecretWithBroker(appBroker, {
                         mode, resourceId: credential.resourceId, revision: credential.resourceRevision,
-                        name, kind, value: 'provider-fixture-token',
+                        name, kind, value: 'provider-fixture-token', consent: HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1,
                     });
                     const entry = readSavedSecretBrokerEntry(content);
                     if (!entry) throw new Error('Expected the App to keep the enrolled entry');
@@ -1355,7 +1355,8 @@ describe('hosted deployment admission', () => {
                                 expect(reply.statusCode, reply.body).toBe(201);
                                 return reply.json();
                             },
-                        }, { mode: 'plain', resourceId: randomUUID(), revision: 1, name: 'Other Account', kind, value: 'other-token' });
+                        }, { mode: 'plain', resourceId: randomUUID(), revision: 1, name: 'Other Account', kind, value: 'other-token',
+                            consent: HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1 });
                         const strangerEntry = readSavedSecretBrokerEntry(strangerContent);
                         if (!strangerEntry) throw new Error('Expected the other Account’s entry');
                         const foreignStop = await prepareInstalledBrokerPress(strangerAuthority, {
