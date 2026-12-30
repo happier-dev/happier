@@ -330,27 +330,15 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     const owner = normalizePermissionRequestOwner(options?.owner);
     const catalogPreparation = prepareMcpToolCatalog({ toolName, context: this.readMcpToolPolicyContext(options) });
     if (catalogPreparation) {
-      let abortPreparation!: (error: Error) => void;
-      const cancellation = new Promise<never>((_, reject) => { abortPreparation = reject; });
-      const preparationOwner = resolvePermissionRequestOwner({ owner, causalPermissionContext: options });
-      // Use the existing request cancellation lifetime before waiting on shared work.
-      const request: PendingRequest = { toolName, input,
-        ...(preparationOwner ? { owner: preparationOwner } : {}),
-        ...(options ? { causalPermissionContext: options } : {}),
-        resolve: () => abortPreparation(new Error('Permission request aborted')),
-        reject: abortPreparation };
-      this.pendingRequests.set(toolCallId, request);
-      const onAbort = () => abortPreparation(new Error('Permission request aborted'));
-      options?.signal?.addEventListener('abort', onAbort, { once: true });
-      if (options?.signal?.aborted) onAbort();
-      try {
-        await Promise.race([catalogPreparation, cancellation]);
-        if (this.pendingRequests.get(toolCallId) !== request || options?.signal?.aborted)
-          throw new Error('Permission request aborted');
-      } finally {
-        options?.signal?.removeEventListener('abort', onAbort);
-        if (this.pendingRequests.get(toolCallId) === request) this.pendingRequests.delete(toolCallId);
-      }
+      await this.withPendingRequestPreparation({
+        requestId: toolCallId, toolName, input,
+        owner: resolvePermissionRequestOwner({ owner, causalPermissionContext: options }) ?? undefined,
+        causalPermissionContext: options,
+        signal: options?.signal,
+      }, async assertCurrent => {
+        await catalogPreparation;
+        assertCurrent();
+      });
     }
     let facts: ReturnType<ProviderEnforcedPermissionHandler['readToolPermissionFacts']> | undefined;
     const source = typeof options?.source === 'string' ? options.source.trim() : '';
@@ -371,6 +359,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
         ...(owner ? { owner } : {}),
         ...(persistedSource ? { source: persistedSource } : {}),
         causalPermissionContext: options,
+        signal: options?.signal,
       },
     });
     if (automaticDecision) {

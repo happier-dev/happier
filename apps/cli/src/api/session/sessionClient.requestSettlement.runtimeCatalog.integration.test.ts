@@ -13,12 +13,15 @@ import { createMcpActionEnablementWithServerFeatureAvailability, createMcpAction
 import { logger } from '@/ui/logger';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { buildRunScopedExecutionPermissionRequestId, createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
+import { requestNativePermissionDecision } from '@/session/services/pluginSessionHandleCapabilities';
 import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { createPermissionRequestCoordinator } from '@/agent/permissions/permissionRequestCoordinator';
 import { DeferredApiSessionClient } from '@/agent/runtime/startup/DeferredApiSessionClient';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { HttpStatusError } from '@/api/client/httpStatusError';
 import { readStoredCredentialsForServerId, writeAccountE2eeCustodyForServerId, writeCredentialsLegacy } from '@/persistence';
 import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub, type ApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -78,6 +81,147 @@ function createOwnerRow(session: ReturnType<typeof createOwnerSession>) {
 describe('ApiSessionClient exact request settlement recovery', () => {
   const clients: ApiSessionClient[] = [];
   const connectGates: ReturnType<typeof createDeferred>[] = [];
+
+  it.each(['automatic', 'ask', 'action', 'lost-ack', 'ask-lost-ack', 'stop'] as const)(
+    'settles a native permission raised during a Home disconnect (%s)', async scenario => {
+      const session = createOwnerSession({ id: `permission-disconnect-${scenario}`, agentState: {} });
+      const row = createOwnerRow(session);
+      serveSession(row);
+      const commit = vi.mocked(axios.patch).getMockImplementation()!;
+      const read = vi.mocked(axios.get).getMockImplementation()!;
+      const socket = createSocket({ disconnectReason: 'transport close' });
+      const client = createClient(session, [socket]);
+      const permissions = new ProviderEnforcedPermissionHandler(client, {
+        logPrefix: '[PermissionDisconnect]',
+        getMcpToolContext: () => ({ catalog: null, hasManagedHappierMcp: true,
+          mcpServerIdentities: {} }),
+      });
+      const needsAnswer = scenario === 'ask' || scenario === 'ask-lost-ack';
+      const applied: string[] = [];
+      const saved = () => JSON.parse(row.agentState ?? '{}');
+      const nativeChoices = { requirementId: 'native-requirement', source: 'muse', choices: [
+        { id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true } },
+        { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false } },
+      ] } as const;
+      const readState = vi.fn();
+      const unsubscribe = client.subscribeToSessionConnectionState(readState);
+      const turnId = 'outage-turn';
+      const occurrence = new AbortController();
+      const request = (requestId: string, toolName: string, input: unknown,
+        ceiling: 'read-only' | 'default',
+        permissionHandler: Pick<ProviderEnforcedPermissionHandler, 'handleToolCall'> = permissions) =>
+        requestNativePermissionDecision({
+          permissionHandler,
+          owner: { kind: 'plugin', pluginId: 'happier.agent.muse' },
+          permissionContext: { turnId, causalPermissionAuthority: {
+            kind: 'admittedSessionInputV1', admittedPermissionCeiling: ceiling,
+          } },
+          signal: occurrence.signal,
+          request: { requestId, toolName, input, nativeChoices,
+            requireExplicitApproval: needsAnswer && requestId === 'during-cut',
+            source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE },
+          async acknowledgeDecisionApplication(result) { if (requestId === 'during-cut') applied.push(result.decision); },
+        });
+      const outage = new HttpStatusError(503, 'Home is restarting');
+      const failures = vi.spyOn(logger, 'infoFile');
+      const failedTupleWrite = expect.objectContaining({ operation: 'agent_state', phase: 'tuple_commit', status: 'failed' });
+      const writeFailed = () => failures.mock.calls.filter(([, data]) => failedTupleWrite.asymmetricMatch(data)).length;
+      let lostAckVersion: number | null = null;
+      try {
+        await vi.waitFor(() => expect(readState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'online' })));
+        permissions.setPermissionMode('read-only');
+        const edit = { file_path: '/workspace/example', content: 'fixture' };
+        await expect(request('before-cut', 'Write', edit, 'read-only')).resolves.toMatchObject({ decision: 'denied' });
+        expect(saved().completedRequests['before-cut']).toMatchObject({ status: 'denied' });
+        if (needsAnswer || scenario === 'action') permissions.setPermissionMode('default');
+        socket.disconnect();
+        await vi.waitFor(() => expect(readState).toHaveBeenCalledWith(expect.objectContaining({ phase: 'offline' })));
+        vi.mocked(axios.patch).mockImplementation(async (url, body, config) => {
+          const patch = SessionMetadataTuplePatchV1Schema.parse(body);
+          const state = patch.mode === 'owner' && patch.agentState?.ciphertext
+            ? JSON.parse(patch.agentState.ciphertext) : null;
+          if (lostAckVersion === null && (
+            (scenario === 'lost-ack' && state?.completedRequests?.['during-cut'])
+            || (scenario === 'ask-lost-ack' && state?.requests?.['during-cut'])
+          )) {
+            await commit(url, body, config);
+            lostAckVersion = row.agentStateVersion;
+            vi.mocked(axios.get).mockImplementation((target, options) => {
+              if (new URL(String(target)).pathname === `/v2/sessions/${row.id}`) return Promise.reject(outage);
+              return read(target, options);
+            });
+          }
+          throw outage;
+        });
+
+        const answer = scenario === 'action'
+          ? request('during-cut', 'mcp__happier__action_execute', { actionId: 'browser.automation.semanticSnapshot',
+              input: JSON.stringify({ v: 1, automationRequestId: 'snap1', browserSessionId: session.id,
+                viewId: '574bcd4c-219e-5a61-805a-6c22f7d6b239', navigationGeneration: 0,
+                requestedBy: 'agent', requesterRef: { kind: 'session', id: session.id }, actionKind: 'semanticSnapshot' }),
+            }, 'default')
+          : needsAnswer
+            ? request('during-cut', 'Bash', { command: 'pwd' }, 'default')
+            : request('during-cut', 'Write', edit, 'read-only');
+        let outcome: unknown;
+        void answer.then(result => { outcome = result; }, error => { outcome = error; });
+        await vi.waitFor(() => expect(writeFailed()).toBeGreaterThan(0));
+        if (scenario === 'ask') {
+          expect(saved().requests?.['during-cut']).toBeUndefined();
+        }
+        expect(applied).toEqual([]);
+        const runScope = { runId: 'background', controllerOccurrenceId: 'background-turn' };
+        const runRequestId = buildRunScopedExecutionPermissionRequestId({ ...runScope, providerRequestId: 'write' });
+        let runResult: Promise<unknown> | undefined;
+        if (scenario === 'stop') {
+          const run = createRunScopedExecutionPermissionHandler({ ...runScope, handler: permissions });
+          runResult = request('write', 'Write', edit, 'read-only', run.handler)
+            .catch((error: unknown) => error);
+          await vi.waitFor(() => expect(writeFailed()).toBeGreaterThan(1));
+          await permissions.reset({ scope: 'foreground' });
+          await expect(answer).rejects.toThrow('Foreground turn stopped');
+        }
+        vi.mocked(axios.patch).mockImplementation(commit);
+        vi.mocked(axios.get).mockImplementation(read);
+        socket.connect();
+        await vi.waitFor(() => expect(readState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'online' })));
+        if (needsAnswer) {
+          await vi.waitFor(() => expect(client.getAgentStateSnapshot()?.requests?.['during-cut']).toMatchObject({ tool: 'Bash' }));
+          expect(Object.keys(saved().requests)).toEqual(['during-cut']);
+          if (scenario === 'ask-lost-ack') expect(row.agentStateVersion).toBe(lostAckVersion);
+          await expect(client.rpcHandlerManager.handleRequest({
+            method: `${session.id}:session.permission.respond`,
+            params: { id: 'during-cut', turnId,
+              nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: 'deny' } },
+            callerAuthority: 'present_user',
+            authorization: { kind: 'session.permission.respond', sessionId: session.id,
+              actor: { kind: 'accountUser', accountId: 'owner', relationship: 'owner' } },
+          }, undefined, 'authenticated_home_socket')).resolves.toBeUndefined();
+        }
+        if (scenario === 'stop') {
+          expect(await runResult).toMatchObject({ decision: 'denied' });
+          expect(saved().completedRequests?.[runRequestId]).toMatchObject({ status: 'denied' });
+          await client.updateAgentState(state => state);
+          expect(saved().completedRequests?.['during-cut']).toBeUndefined();
+          expect(applied).toEqual([]);
+        } else {
+          const decision = scenario === 'action' ? 'approved' : 'denied';
+          await vi.waitFor(() => expect(outcome).toMatchObject({ decision }));
+          expect(saved().completedRequests['during-cut']).toMatchObject({ status: decision });
+          expect(applied).toEqual([decision]);
+          if (scenario === 'lost-ack') expect(row.agentStateVersion).toBe(lostAckVersion);
+        }
+        expect(saved().requests?.['during-cut']).toBeUndefined();
+      } finally {
+        vi.mocked(axios.patch).mockImplementation(commit);
+        vi.mocked(axios.get).mockImplementation(read);
+        failures.mockRestore();
+        occurrence.abort();
+        if (!socket.connected) socket.connect();
+        unsubscribe();
+      }
+    }, 8_000,
+  );
 
   it.each(['direct', 'deferred', 'deferred-attach-retry'] as const)('republishes an offline request through the %s Session tuple owner after reconnect', async adapter => {
     const session = createOwnerSession({ id: 'offline-request-publication' });

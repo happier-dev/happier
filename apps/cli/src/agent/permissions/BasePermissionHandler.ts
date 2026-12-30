@@ -4576,6 +4576,7 @@ export abstract class BasePermissionHandler {
             reason?: string;
             isCurrent?: () => boolean;
             causalPermissionContext?: AcpPermissionCallContext;
+            signal?: AbortSignal;
         }>,
     ): Promise<boolean> {
         const allowedTools = decision === 'approved_for_session'
@@ -4594,6 +4595,7 @@ export abstract class BasePermissionHandler {
             ...(source ? { source } : {}),
             ...(owner ? { owner } : {}),
             ...(options?.isCurrent ? { isCurrent: options.isCurrent } : {}),
+            signal: options?.signal,
             ...this.readPermissionToolCallLink(options?.causalPermissionContext),
         });
     }
@@ -4613,6 +4615,7 @@ export abstract class BasePermissionHandler {
             owner?: PermissionRequestOwner | null;
             source?: string | null;
             causalPermissionContext?: AcpPermissionCallContext;
+            signal?: AbortSignal;
         }>;
     }>): Promise<PermissionResult | null> | null {
         // Keep the existing pending-request admission synchronous when this
@@ -4621,10 +4624,15 @@ export abstract class BasePermissionHandler {
         const initialCandidate = params.resolve();
         if (!initialCandidate) return null;
 
-        return (async () => {
+        const { toolCallId, toolName, input, options } = params;
+        const owner = resolvePermissionRequestOwner({ owner: options?.owner, causalPermissionContext: options?.causalPermissionContext });
+        return this.withPendingRequestPreparation({
+            requestId: toolCallId, toolName, input, owner: owner ?? undefined,
+            causalPermissionContext: options?.causalPermissionContext,
+            signal: options?.signal,
+        }, async (assertCurrent, signal) => {
             let candidate = initialCandidate;
             while (true) {
-
                 let candidateIsCurrent = true;
                 const reason = candidate.storedRefusalReason ?? candidate.rationale;
                 const recorded = await this.recordAutoDecision(
@@ -4635,7 +4643,8 @@ export abstract class BasePermissionHandler {
                     {
                         ...(params.options?.owner ? { owner: params.options.owner } : {}),
                         ...(params.options?.source ? { source: params.options.source } : {}),
-                        causalPermissionContext: params.options?.causalPermissionContext,
+                        causalPermissionContext: options?.causalPermissionContext,
+                        signal,
                         ...(reason !== undefined ? { reason } : {}),
                         isCurrent: () => {
                             const current = params.resolve();
@@ -4644,6 +4653,7 @@ export abstract class BasePermissionHandler {
                         },
                     },
                 );
+                assertCurrent();
                 if (recorded) return candidate;
                 // An opaque first-answer claim also makes the writer return false.
                 // Only retry when the false result was caused by this automatic
@@ -4654,7 +4664,7 @@ export abstract class BasePermissionHandler {
                 if (!nextCandidate) return null;
                 candidate = nextCandidate;
             }
-        })();
+        });
     }
 
     protected readSessionToolConfinement(toolName: string, input: unknown): 'listed' | 'denied' | undefined {
@@ -4722,16 +4732,20 @@ export abstract class BasePermissionHandler {
         return allowedIdentifiers;
     }
 
-    private async withPendingRequestPreparation<T>(params: Readonly<{
+    protected async withPendingRequestPreparation<T>(params: Readonly<{
         requestId: string;
         toolName: string;
         input: unknown;
         owner?: PermissionRequestOwner;
         causalPermissionContext?: AcpPermissionCallContext;
         signal?: AbortSignal;
-    }>, work: (assertCurrent: () => void) => Promise<T>): Promise<T> {
-        let rejectPreparation!: (error: Error) => void;
-        const cancellation = new Promise<never>((_, reject) => { rejectPreparation = reject; });
+    }>, work: (assertCurrent: () => void, signal: AbortSignal) => Promise<T>): Promise<T> {
+        const lifetime = new AbortController();
+        const { promise: cancellation, reject } = Promise.withResolvers<never>();
+        const rejectPreparation = (error: Error) => {
+            lifetime.abort(error);
+            reject(error);
+        };
         const pending: PendingRequest = { toolName: params.toolName, input: params.input,
             ...(params.owner ? { owner: params.owner } : {}),
             ...(params.causalPermissionContext ? { causalPermissionContext: params.causalPermissionContext } : {}),
@@ -4748,7 +4762,7 @@ export abstract class BasePermissionHandler {
         try {
             const preparation = (async () => {
                 assertCurrent();
-                return work(assertCurrent);
+                return work(assertCurrent, lifetime.signal);
             })();
             return await Promise.race([preparation, cancellation]);
         } finally {

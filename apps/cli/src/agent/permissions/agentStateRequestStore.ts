@@ -17,6 +17,7 @@ import { sendsOwnRequestExpoPush } from '@/settings/notifications/permissionRequ
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { PermissionRequestPushSender } from '@/agent/permissions/BasePermissionHandler';
 import { logger } from '@/ui/logger';
+import { isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { deepEqual } from '@/utils/deterministicJson';
 import { bindToTranscriptSecretScope, redactAgentStatePermissionChoiceOffer, redactPermissionGrants, redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -1744,6 +1745,35 @@ export class AgentStateRequestStore {
         });
     }
 
+    private async saveCompletedRequest(save: () => Promise<void>, signal?: AbortSignal): Promise<void> {
+        const session = this.session;
+        if (!signal || !session?.subscribeToHomeSaving) return await save();
+
+        for (;;) {
+            signal.throwIfAborted();
+            // The Home can recover while the write is still waiting for its reply.
+            const { promise: homeSaving, resolve: wake } = Promise.withResolvers<void>();
+            const unsubscribe = session.subscribeToHomeSaving(wake);
+            signal.addEventListener('abort', wake, { once: true });
+            try {
+                await save();
+                return;
+            } catch (error) {
+                signal.throwIfAborted();
+                // The tuple writer could not read back the initial commit. Replay only this exact settlement.
+                const ambiguous = error instanceof Error && 'code' in error && error.code === 'metadata_tuple_ambiguous';
+                if (!ambiguous && !isRetryableHomeOperationError(error)) throw error;
+                logger.infoFile(`${this.logPrefix} Automatic permission decision deferred until the Home saves again`, {
+                    scopeId: this.target.scopeId, operation: 'record_completed_request', error: serializeAxiosErrorForLog(error),
+                });
+                await homeSaving;
+            } finally {
+                unsubscribe();
+                signal.removeEventListener('abort', wake);
+            }
+        }
+    }
+
     async recordCompletedRequest(params: Readonly<{
         requestId: string;
         toolName: string;
@@ -1769,24 +1799,29 @@ export class AgentStateRequestStore {
          * automatic decision cannot commit after its policy has changed.
          */
         isCurrent?: () => boolean;
+        signal?: AbortSignal;
     }>): Promise<boolean> {
         // The completed entry takes its stored form with the caller's own secrets, wherever the write runs.
         const toStoredCompletedEntry = bindToTranscriptSecretScope(prepareStoredCompletedEntry);
         const completedRequestIds = new Set<string>();
         let didRecordCompletedRequest = false;
         const publication = this.pendingPublications.get(params.requestId);
-        await this.updateAgentStateWithResponseDispatch(
+        let attemptedEntry: AgentStateCompletedEntry | undefined;
+        await this.saveCompletedRequest(() => this.updateAgentStateWithResponseDispatch(
             (currentState) => {
+                params.signal?.throwIfAborted();
                 // A repeated write starts again from the newer state.
-                completedRequestIds.clear();
                 didRecordCompletedRequest = false;
                 const requests = cloneStringKeyedRecordToNullProto(currentState.requests);
                 const completedRequests = cloneStringKeyedRecordToNullProto<AgentStateCompletedEntry>(currentState.completedRequests);
                 const existingRequest = clonePlainObjectToNullProto(requests[params.requestId]);
-                if (!existingRequest && completedRequests[params.requestId]) {
-                    // Terminal Agent State is the one durable request owner.
-                    // A delayed automatic path cannot overwrite a cancellation
-                    // (or any other already-settled response) for this request.
+                const completed = completedRequests[params.requestId];
+                if (!existingRequest && completed) {
+                    // A lost reply can hide our own committed entry. Another terminal decision still wins.
+                    didRecordCompletedRequest = attemptedEntry !== undefined && deepEqual(completed, attemptedEntry);
+                    if (didRecordCompletedRequest) {
+                        return { state: currentState, responseDispatch: createResponseTargetDispatch(params.requestId, completed) };
+                    }
                     return { state: currentState };
                 }
                 if (existingRequest && hasOpaquePermissionResponseClaim(existingRequest)) {
@@ -1835,6 +1870,8 @@ export class AgentStateRequestStore {
                 removePermissionResponseClaim(entry as Record<string, unknown>);
                 toStoredCompletedEntry(entry as Record<string, unknown>);
                 completedRequests[params.requestId] = entry;
+                attemptedEntry = entry;
+                completedRequestIds.clear();
                 removeRequestsCoveredByCompletedEntry({
                     requestCoverage: this.declaredRequestCoverage,
                     completedRequestId: params.requestId,
@@ -1852,7 +1889,7 @@ export class AgentStateRequestStore {
                     responseDispatch: createResponseTargetDispatch(params.requestId, entry),
                 };
             },
-        );
+        ), params.signal);
         if (!didRecordCompletedRequest) return false;
         const completed = this.target.readState()?.completedRequests?.[params.requestId];
         if (completed) this.rememberNativePlanAnswer(params.requestId, completed);
