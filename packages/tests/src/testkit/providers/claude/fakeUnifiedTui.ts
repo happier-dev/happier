@@ -37,9 +37,8 @@ export type FakeTuiScreenKind = 'interactive' | 'heavyResumeNonInteractive' | 'e
 
 export type FakeTuiDialog = 'none' | 'switchModel' | 'permissionPrompt' | 'trustFolder';
 
-const MODE_MARKER_LINE: Readonly<Record<FakeTuiModeMarker, string | null>> = {
-  // `default` is detected by ABSENCE of any marker (probe P-E) — never render a marker for it.
-  default: null,
+const MODE_MARKER_LINE: Readonly<Record<FakeTuiModeMarker, string>> = {
+  default: '? for shortcuts',
   acceptEdits: '⏵⏵ accept edits on (shift+tab to cycle)',
   plan: '⏸ plan mode on (shift+tab to cycle)',
   auto: '⏵⏵ auto mode on (shift+tab to cycle)',
@@ -176,15 +175,6 @@ export function createFakeUnifiedTui(options: FakeUnifiedTuiOptions = {}): FakeU
 
   function handleEnter(): void {
     const trimmed = composer.trim();
-    if (dialog === 'switchModel') {
-      if (trimmed === '1' && pendingModel !== null) {
-        applyModel(pendingModel);
-      }
-      pendingModel = null;
-      dialog = 'none';
-      composer = '';
-      return;
-    }
     if (trimmed.startsWith('/model ')) {
       const requested = trimmed.slice('/model '.length).trim();
       composer = '';
@@ -253,6 +243,7 @@ export function createFakeUnifiedTui(options: FakeUnifiedTuiOptions = {}): FakeU
       lines.push('Switch model?');
       lines.push('❯ 1. Yes, switch');
       lines.push('  2. No, go back');
+      return lines.join('\n');
     } else if (dialog === 'permissionPrompt') {
       lines.push('Bash(rm -rf build)');
       lines.push('Do you want to proceed?');
@@ -269,9 +260,6 @@ export function createFakeUnifiedTui(options: FakeUnifiedTuiOptions = {}): FakeU
       lines.push('  Deny   Read(./.env)');
     }
 
-    const markerLine = MODE_MARKER_LINE[mode];
-    if (markerLine) lines.push(markerLine);
-
     if (generating || queuedBanner) {
       lines.push('· Generating… (esc to interrupt)');
     }
@@ -282,7 +270,7 @@ export function createFakeUnifiedTui(options: FakeUnifiedTuiOptions = {}): FakeU
     if (dialog === 'none' && !permissionEditorOpen && !generating && !queuedBanner && composer.length === 0) {
       lines.push('What would you like to work on?');
     }
-    lines.push(`> ${composer}`);
+    lines.push(`> ${composer}`, MODE_MARKER_LINE[mode]);
     return lines.join('\n');
   }
 
@@ -305,7 +293,15 @@ export function createFakeUnifiedTui(options: FakeUnifiedTuiOptions = {}): FakeU
         } else {
           commandLog.push({ kind: 'literal', text: payload });
           literalSends.push(payload);
-          composer += payload;
+          if (dialog === 'switchModel') {
+            if (payload === '1' && pendingModel !== null) applyModel(pendingModel);
+            if (payload === '1' || payload === '2') {
+              pendingModel = null;
+              dialog = 'none';
+            }
+          } else {
+            composer += payload;
+          }
         }
         return okResult(argv, '');
       }
