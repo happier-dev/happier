@@ -31,6 +31,9 @@ const LazyDeploymentEnvironmentTelemetry = React.lazy(async () => ({
     default: (await import('./DeploymentEnvironmentTelemetry')).DeploymentEnvironmentTelemetry,
 }));
 
+const LazyDeploymentNewChangePage = React.lazy(async () => ({
+    default: (await import('./versions/DeploymentNewChangePage')).DeploymentNewChangePage,
+}));
 const LazyDeploymentVersionsPage = React.lazy(async () => ({
     default: (await import('./versions/DeploymentVersionsPage')).DeploymentVersionsPage,
 }));
@@ -120,6 +123,8 @@ function InsightsInventory({ lifetime, demand, location, picker, column, autoOpe
         [errorsLabel, hasSelected, preferredLanguage],
     );
     const surface = column ? 'plane' : 'page';
+    const selectedLens = location.kind !== 'environment' ? undefined
+        : location.lens === 'newTest' ? 'tests' : location.lens === 'newFlag' ? 'flags' : location.lens;
     const renderEnvironment = React.useCallback(({ item }: { item: InventoryRow }) => {
         const product = item.insights?.product;
         // Home counts only the Product events it keeps itself; what a Machine keeps is read when the page opens.
@@ -133,12 +138,12 @@ function InsightsInventory({ lifetime, demand, location, picker, column, autoOpe
                 accessibilityLabel={[item.title, ...(lines ?? []).map(line => line.start)].join('. ')}
                 surface={surface} selected={selected === item}
                 onPress={() => open(deploymentInsightsPath(item.environment, picker ? 'enable' : item.environment.telemetryPlacement ? 'product' : 'flags'))} />
-            {selected === item && labels && location.kind === 'environment' ? insightsLenses(item).map(lens => (
+            {selected === item && labels ? insightsLenses(item).map(lens => (
                 <CollectionNavigationRow key={lens} testID={`telemetry-insights.lens.${lens}`} title={labels[lens]} surface={surface} child
-                    selected={location.lens === lens} onPress={() => open(deploymentInsightsPath(item.environment, lens))} />
+                    selected={selectedLens === lens} onPress={() => open(deploymentInsightsPath(item.environment, lens))} />
             )) : null}
         </>;
-    }, [labels, location, open, picker, selected, surface, text]);
+    }, [labels, open, picker, selected, selectedLens, surface, text]);
 
     const pending = state.status === 'loading';
     const unavailable = state.status === 'unavailable' || state.status === 'denied';
@@ -255,6 +260,12 @@ export function DeploymentInsights({ lifetime, placement, subPath, columnVisible
         return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
             <LazyDeploymentVersionsPage lifetime={lifetime} demand={demand} projectSourceId={location.projectSourceId} environmentId={location.environmentId}
                 lens={location.lens} changeKey={location.key} open={open} />
+        </React.Suspense>;
+    }
+    if (placement === 'page' && location.kind === 'environment' && (location.lens === 'newTest' || location.lens === 'newFlag')) {
+        return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
+            <LazyDeploymentNewChangePage key={location.environmentId + location.lens} lifetime={lifetime} projectSourceId={location.projectSourceId} environmentId={location.environmentId}
+                kind={location.lens === 'newTest' ? 'test' : 'flag'} open={open} />
         </React.Suspense>;
     }
     if (placement === 'page' && location.kind === 'environment') {

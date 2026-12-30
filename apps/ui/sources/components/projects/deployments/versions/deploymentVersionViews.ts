@@ -42,7 +42,7 @@ export type DeploymentVersionActions = Readonly<{
     save(input: Readonly<{ environmentId: string; expectedRevision: number | null; draft: DeploymentVersionDraft;
         allowedOrigins?: readonly string[]; originDomains?: readonly Readonly<{ origin: string; domainId: string }>[] }>): Promise<DeploymentVersionEffectResult>;
     /** Private words only; nothing visitors get changes. */
-    saveDraft(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; draft: Pick<DeploymentVersionDraftView, 'title' | 'sentence' | 'choices'> }>): Promise<DeploymentVersionEffectResult>;
+    saveDraft(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; draft: Pick<DeploymentVersionDraftView, 'title' | 'sentence' | 'choices' | 'links'> }>): Promise<DeploymentVersionEffectResult>;
     start(input: Readonly<{ environmentId: string; key: string; expectedRevision: number;
         shares: readonly Readonly<{ versionId: string; percent: number }>[]; newVisitorsUntilMs: number | null; resultOnMs: number | null; ruleId?: string }>): Promise<DeploymentVersionEffectResult>;
     stop(input: Readonly<{ environmentId: string; key: string; expectedRevision: number }>): Promise<DeploymentVersionEffectResult>;

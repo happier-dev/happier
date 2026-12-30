@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { CanvasArtifactRefV1Schema } from '../artifacts/artifactCollaborationV1.js';
+import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { DeploymentPageVersionDraftV1Schema } from './deploymentPageFilesV1.js';
 
 const identifier = z.string().min(1);
@@ -81,9 +83,25 @@ export const DeploymentVersionAnswerV1Schema = z.object({
 export type DeploymentVersionAnswerV1 = z.infer<typeof DeploymentVersionAnswerV1Schema>;
 
 const contentRef = z.object({ artifactId: identifier, headerVersion: revision, bodyVersion: revision }).strict();
+export const DeploymentVersionDraftDesignLinkV1Schema = z.object({
+    versionId: identifier, ref: CanvasArtifactRefV1Schema, revision: ArtifactRevisionV1Schema, buildNumber: revision.optional(),
+}).strict();
+export type DeploymentVersionDraftDesignLinkV1 = z.infer<typeof DeploymentVersionDraftDesignLinkV1Schema>;
+
+const draftNamedLink = z.object({ id: identifier, title: z.string().optional() }).strict();
+export const DeploymentVersionDraftLinksV1Schema = z.object({
+    session: draftNamedLink.optional(),
+    pullRequest: z.object({ url: z.url({ protocol: /^https?$/i }), providerId: identifier }).strict().optional(),
+    designs: z.array(DeploymentVersionDraftDesignLinkV1Schema)
+        .refine(designs => new Set(designs.map(design => design.versionId)).size === designs.length, 'Save one Design per version').optional(),
+    release: draftNamedLink.optional(),
+}).strict();
+export type DeploymentVersionDraftLinksV1 = z.infer<typeof DeploymentVersionDraftLinksV1Schema>;
+
 export const DeploymentVersionDraftV1Schema = z.object({
     title: z.string().nullable(), sentence: z.string().nullable(),
     choices: z.array(z.object({ id: identifier, name: z.string(), sentence: z.string().nullable() }).strict()),
+    links: DeploymentVersionDraftLinksV1Schema.optional(),
     pages: z.array(DeploymentPageVersionDraftV1Schema).optional(),
 }).strict();
 export type DeploymentVersionDraftV1 = z.infer<typeof DeploymentVersionDraftV1Schema>;

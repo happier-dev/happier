@@ -57,6 +57,7 @@ import { approvalProfilePage } from './features/approvalProfilePage.zh-Hans';
 import { apiTokenRecord } from './features/apiTokenRecord.zh-Hans';
 import { apiTokenActions } from './features/apiTokenActions.zh-Hans';
 import { visitorVersions } from './features/visitorVersions.zh-Hans';
+import { pageChanges } from './features/pageChanges.zh-Hans';
 import { publicIdentity } from './features/publicIdentity.zh-Hans';
 import { connectAssistant } from './features/connectAssistant.zh-Hans';
 import { themeSurfaces } from './features/themeSurfaces.zh-Hans';
@@ -23285,6 +23286,7 @@ settingsSession: {
    ...apiTokenRecord,
    ...apiTokenActions,
    ...visitorVersions,
+   ...pageChanges,
    ...publicIdentity,
    ...connectAssistant,
    ...themeSurfaces,

@@ -26,6 +26,8 @@ import {
     WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, prepareCanvasDiscussionMutationV1, type PluginAccountActionContext,
 } from '@happier-dev/plugin-sdk/actions';
 import { executeCanvasEditDecisionV1, resolveConfiguredWidgetInputs } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
+import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { resolveWorkflowContextInputsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { materializeWorkflowStepInput } from '../../../../../apps/cli/src/daemon/workflows/input.js';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automations';
 import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
@@ -157,6 +159,137 @@ beforeAll(() => {
 });
 afterEach(() => act(async () => { for (const dispose of disposers.splice(0)) dispose(); }));
 
+
+it('Builds a visitor panel after redrawing, using the shown revisions and one Session message per selection', async () => {
+    let refuseDesign = true;
+    const home = await createDesignMixFixture({ targetSession: session });
+    onTestFinished(home.dispose);
+    const visitorTest = { key: 'checkout_delivery', environment: {
+        serverId: session.serverId, projectSourceId: 'storefront', environmentId: 'checkout-production',
+    } };
+    const first = pinned('first');
+    const second = pinned('second');
+    const priorRunId = 'c0dd63be-eb6b-47b6-9c75-4f1439f529ac';
+    const accepted = new Map<string, Record<string, unknown>>();
+    const handoffs: unknown[] = [];
+    const results = { variants: [
+        { index: 0, status: 'completed', results: { variant: { variant: { ...first.ref, revision: first.revision }, frameIds: [frameId] } } },
+        { index: 1, status: 'failed', reason: 'The model stopped.' },
+        { index: 2, status: 'completed', results: { variant: { variant: { ...second.ref, revision: second.revision }, frameIds: [frameId] } } },
+    ] };
+    const values = new Map<string, unknown>();
+    const deviceState = async (request: PluginUiDeviceStateRequestV1) => {
+        if (request.operation === 'write') values.set(request.key, request.value);
+        return (values.has(request.key) ? { status: 'ready', value: values.get(request.key) }
+            : { status: 'ready', value: null }) as PluginUiDeviceStateResultV1;
+    };
+    const executeAction = async (id: string, value: unknown) => {
+        if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+            const { runId: requested } = value as { runId: string };
+            const observation = get({ finished: true, inputs: accepted.get(requested), output: results });
+            return { ...observation, run: { ...observation.run, id: requested } };
+        }
+        if (id === WORKFLOW_RUN_START_ACTION_ID_V1) {
+            const start = WorkflowRunStartRequestV1Schema.parse(value);
+            if (!start.runId) throw new Error('Expected the authored Run ID');
+            accepted.set(start.runId, await resolveWorkflowContextInputsV1({
+                definition: DESIGN_PANEL_WORKFLOW.definition, inputs: start.inputs, originSessionId: session.sessionId,
+            }));
+            return { kind: 'started' };
+        }
+        if (id === 'session.board.get') return { layout: null };
+        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+        if (id === DESIGN_ACTION_IDS.mixHandoff) {
+            handoffs.push(value);
+            // Access changes after the card’s displayed revisions have been refreshed.
+            if (refuseDesign) home.inaccessible.add(second.ref.artifactId);
+            try {
+                return await home.invoke(id, value as Parameters<typeof home.invoke>[1]);
+            } finally {
+                home.inaccessible.delete(second.ref.artifactId);
+            }
+        }
+        return home.executeNative(id, value);
+    };
+    const lifetime = new AbortController();
+    const accountScope = { serverId: session.serverId, accountId: 'account-a' };
+    const context = {
+        plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: lifetime.signal, accountScope,
+        sessionTargetsV1: { targets: [session] }, services: { actions: { execute: executeAction } },
+    } as unknown as PluginAccountActionContext;
+    const start = {
+        runId: priorRunId, sessionId: session.sessionId, brief: 'Explain delivery', visitorTest,
+        target: { ref: first.ref, revision: first.revision, frames: [{ frameId, frameRevision: first.frameRevision }] },
+        engines: ['codex', 'claude', 'opencode'].map(localId => ({
+            agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${localId}`, localId } },
+        })),
+    };
+    const startPanel = (input: unknown) => Promise.resolve().then(() => designPanelStartAction.run(input, context));
+    await expect(startPanel({ ...start, visitorTest: { ...visitorTest, environment: { ...visitorTest.environment, serverId: 'another-home' } } }))
+        .rejects.toMatchObject({ code: 'session_target_unavailable' });
+    await expect(startPanel({ ...start, sessionId: undefined })).rejects.toMatchObject({ code: 'session_target_unavailable' });
+    await startPanel(start);
+    expect(accepted.get(priorRunId)?.visitorTest).toEqual(visitorTest);
+    await startPanel({ runId, sessionId: session.sessionId, previous: { runId: priorRunId, round: 1 } });
+    expect(accepted.get(runId)?.visitorTest).toEqual(visitorTest);
+    expect(designPanelRegenerationInput(accepted.get(runId), session.sessionId)).toMatchObject({ visitorTest });
+
+    const displayed = designDisplayedRevision({ deviceState });
+    const refine = async (title: string) => {
+        home.advance('first', work(title), { packagePrevious: true });
+        const revision = home.revisions.get('first')!;
+        await displayed.write(first.ref, revision, { signal: lifetime.signal });
+        return { ...first, revision };
+    };
+    const refined = await refine('Refined delivery design');
+    const element = document.createElement('main');
+    let mounted: AbortController | undefined;
+    document.body.append(element);
+    disposers.push(() => { lifetime.abort(); mounted?.abort(); element.remove(); });
+    const mount = () => act(async () => {
+        mounted?.abort();
+        mounted = new AbortController();
+        element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+        await mountDesignPageFixture({
+            surface: { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId }, accountScope },
+            launchInput, signal: mounted.signal, hostApi: { executeAction, deviceState },
+        });
+    });
+    await mount();
+    const build = () => [...element.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Build these');
+    expect(build()).toBeDefined();
+    await act(async () => build()!.click());
+    expect(element.querySelector('.dpc-below[role="alert"]')?.textContent).toContain('Artifact unavailable');
+    expect(home.messageWrites).toHaveLength(0);
+    refuseDesign = false;
+    await act(async () => build()!.click());
+    expect(home.messageWrites).toHaveLength(1);
+    expect(handoffs).toEqual([handoffs[0], handoffs[0]]);
+    await mount();
+    expect(build()).toBeDefined();
+    await act(async () => build()!.click());
+    expect(handoffs).toEqual([handoffs[0], handoffs[0], handoffs[0]]);
+    expect(home.messageWrites).toHaveLength(2);
+    const [initial, repeated] = home.messageWrites;
+    expect(initial?.idempotencyKey).toBeTruthy();
+    expect(home.sends[1]).toEqual(home.sends[0]);
+    expect(repeated?.localId).toBe(initial?.localId);
+    expect(new Set(home.messageWrites.map(write => write.localId)).size).toBe(1);
+    expect(initial?.message).toContain('variant("checkout_delivery", original)');
+    expect(initial?.message).toContain('deployment.version.save');
+    expect(await deliveredFrame(home)).toEqual({ intent: 'visitor_test', ...visitorTest, versions: [
+        { versionId: 'design-1', selection: refined }, { versionId: 'design-3', selection: second },
+    ] });
+    const changed = await refine('Another shown delivery design');
+    await act(async () => build()!.click());
+    expect(home.messageWrites).toHaveLength(3);
+    expect(home.messageWrites[2]?.idempotencyKey).not.toBe(initial?.idempotencyKey);
+    expect(await deliveredFrame(home)).toMatchObject({ versions: [{ selection: changed }, { selection: second }] });
+
+    const ordinary = await fixture(async () => get({ finished: true, output: results }));
+    expect(ordinary.button('Build these')).toBeUndefined();
+});
+
 it('starts a new round from the accepted preceding request and uses explicit counts and engines', async () => {
     const target = { ref: { serverId: session.serverId, artifactId: 'seed' },
         revision: { headerVersion: 1, bodyVersion: 2 }, frames: [{ frameId: 'f1', frameRevision: 1 }] };
@@ -231,19 +364,25 @@ it.each([
     } as unknown as PluginAccountActionContext;
     const start = (input: Record<string, unknown>) => designPanelStartAction.run({ runId: globalThis.crypto.randomUUID(), sessionId: session.sessionId, ...input }, context);
     const previous = { runId, round: 1 };
-    await start({ ...(brief === undefined ? {} : { brief }), improve, engines: [engine], judgeEngine: judge });
+    const visitorTest = { key: 'compare_plans', environment: { serverId: session.serverId,
+        projectSourceId: 'storefront', environmentId: 'staging' } };
+    await start({ ...(brief === undefined ? {} : { brief }), improve, engines: [engine], judgeEngine: judge, visitorTest });
     const originalImprovement = accepted;
     const { request, ...legacyImprovement } = originalImprovement ?? {};
     for (const retained of [originalImprovement, { ...legacyImprovement, brief: request }]) {
         accepted = retained;
         await start({ previous, improve, engines: [engine], judgeEngine: judge, note: 'Retain the logo' });
-        expect(accepted).toMatchObject({ request: [brief, 'Retain the logo'].filter(Boolean).join('\n\n') });
+        expect(accepted).toMatchObject({ request: [brief, 'Retain the logo'].filter(Boolean).join('\n\n'), visitorTest });
     }
+    accepted = originalImprovement;
+    await start({ previous, improve, engines: [engine], judgeEngine: judge, brief: 'New brief',
+        system: { ref: improve.ref, revision: improve.revision } });
+    expect(accepted).toMatchObject({ request: 'New brief', visitorTest });
     accepted = originalImprovement;
     const exploreRunId = globalThis.crypto.randomUUID();
     await start({ runId: exploreRunId, previous, mode: 'approaches', note, ...(note === '' ? { designs: 6 } : {}) });
     // The design as it is saved now, with the note separate from the goal.
-    expect(accepted).toMatchObject({ request: { brief: expectedBrief, ...(note ? { note } : {}) }, previous,
+    expect(accepted).toMatchObject({ request: { brief: expectedBrief, ...(note ? { note } : {}) }, previous, visitorTest,
         target: { ref: improve.ref, revision: improved, frames: [{ frameId: 'f1', frameRevision: work.frames.f1!.frameRevision }] },
         engines: Array.from({ length: note === '' ? 6 : 3 }, () => engine), judgeSelection: [judge] });
     if (note === '') {

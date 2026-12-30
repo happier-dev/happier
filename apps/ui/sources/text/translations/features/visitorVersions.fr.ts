@@ -1,6 +1,18 @@
 import { createVisitorVersionsTranslations } from '../visitorVersionsTranslations.shared';
 
 export const visitorVersions = createVisitorVersionsTranslations({
+    openDesign: "Ouvrir le design",
+    linkSession: "La session qui le réalise",
+    linkPullRequest: "Sa pull request",
+    linkRelease: "Sa mise en production",
+    putOnlineHidden: "Mettre en ligne, encore masqué",
+    nextMergeFirst: "La fusion vient d’abord. Tout le monde voit encore l’original.",
+    nextMerged: "Fusionné. On ne sait pas ici si c’est en ligne.",
+    startOnlyWhereOnline: "Vous pouvez lancer le test. Les visiteurs ne reçoivent une version que là où son code est en ligne.",
+    nextClosed: "La pull request a été fermée sans fusion.",
+    nextNotRead: "Impossible de lire la pull request.",
+    openDeployments: "Ouvrir les déploiements",
+    buildAgain: "Réaliser à nouveau",
     tests: "Tests A/B",
     flags: "Feature flags",
     events: "Événements",

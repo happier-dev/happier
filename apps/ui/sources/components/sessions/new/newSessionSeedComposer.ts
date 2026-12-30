@@ -20,6 +20,7 @@ import { admitComposerDraftItems, type AdmittedComposerDraftItems, type Composer
 import { writeNewSessionAttachmentDrafts } from './attachments/newSessionAttachmentDraftStore';
 import { resolveNewSessionDraftAttachmentFlowId } from './attachments/newSessionDraftAttachmentFlowId';
 import { includeSkillInNewSessionDraft } from './newSessionDraftSkill';
+import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 
 /**
  * The Session-owned settlement behind the semantic `openNewSession` method.
@@ -103,6 +104,7 @@ export function seedAndOpenNewSession(params: Readonly<{
     contributionLocalId?: string;
     /** Internal same-setup projection, never part of plugin-authored wire input. */
     configurationDraft?: NewSessionDraft;
+    prefillPromptAsContext?: true;
     /** Host-resolved source intent. The mounted draft owns entitlement. */
     teamModelSeed?: NewSessionTeamModelSeed;
     /** Host-owned prepared media, never plugin-authored seed data or a window event payload. */
@@ -122,6 +124,7 @@ export function seedAndOpenNewSession(params: Readonly<{
         directory?: string;
     }>) => void;
     createDraftId?: () => string;
+    reuseDraftId?: string;
     seedDraft?: typeof seedNewSessionDraftV1;
 }>): SessionNewSessionSeedOutcome {
     const seed = readPluginNewSessionSeedV1(params.seed);
@@ -149,7 +152,29 @@ export function seedAndOpenNewSession(params: Readonly<{
     const media = !params.media ? null : 'status' in params.media ? params.media : admitComposerDraftItems(params.media);
     if (media?.status === 'invalidOperation') return { kind: 'invalid', reason: 'seed_invalid' };
 
-    const draftId = (params.createDraftId ?? randomUUID)();
+    const draftId = params.reuseDraftId ?? (params.createDraftId ?? randomUUID)();
+    const { worktree } = checkoutSettlement;
+    const openDraft = (): SessionNewSessionSeedOutcome => {
+        const placement = seed.placement;
+        try {
+            params.navigateToNewSession({
+                dataId: null,
+                draftId,
+                ...(worktree === undefined ? {} : { worktree }),
+                // Embedded entry points apply fallback placement only when the navigation entry has none.
+                ...(placement?.kind !== 'exactTarget' ? {} : {
+                    spawnServerId: placement.serverId, machineId: placement.machineId,
+                }),
+            });
+        } catch {
+            // The durable draft remains owned by its identity. A later retry or a
+            // remount can still recover the exact seed without a destructive
+            // render-time handoff.
+            return { kind: 'unavailable', reason: 'navigation_unavailable' };
+        }
+        return { kind: 'opened', dataId: null, draftId };
+    };
+    if (params.reuseDraftId && readNewSessionDraftFromRepository({ scope: params.scope, draftId })) return openDraft();
 
     // Only the mounted composer can resolve attachment contribution authority,
     // generation, presentation and the host-minted instance id. Their author
@@ -219,6 +244,7 @@ export function seedAndOpenNewSession(params: Readonly<{
         ...(params.configurationDraft ? { configurationDraft: params.configurationDraft } : {}),
         createDraftId: () => draftId,
         attachmentSeeds,
+        ...(params.prefillPromptAsContext ? { prefillPromptAsContext: true } : {}),
         ...(params.browserTabAttachment ? { hostAttachments: [params.browserTabAttachment.chip] } : {}),
         ...(media ? { composerItems: media.items } : {}),
     });
@@ -231,22 +257,5 @@ export function seedAndOpenNewSession(params: Readonly<{
     if (media) {
         writeNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(draftId), media.drafts, params.scope);
     }
-    const placement = seed.placement;
-    try {
-        params.navigateToNewSession({
-            dataId: null,
-            draftId,
-            ...(checkoutSettlement.worktree === undefined ? {} : { worktree: checkoutSettlement.worktree }),
-            // Embedded entry points apply fallback placement only when the navigation entry has none.
-            ...(placement?.kind !== 'exactTarget' ? {} : {
-                spawnServerId: placement.serverId, machineId: placement.machineId,
-            }),
-        });
-    } catch {
-        // The durable draft remains owned by its identity. A later retry or a
-        // remount can still recover the exact seed without a destructive
-        // render-time handoff.
-        return { kind: 'unavailable', reason: 'navigation_unavailable' };
-    }
-    return { kind: 'opened', dataId: null, draftId };
+    return openDraft();
 }

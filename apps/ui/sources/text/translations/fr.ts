@@ -57,6 +57,7 @@ import { approvalProfilePage } from './features/approvalProfilePage.fr';
 import { apiTokenRecord } from './features/apiTokenRecord.fr';
 import { apiTokenActions } from './features/apiTokenActions.fr';
 import { visitorVersions } from './features/visitorVersions.fr';
+import { pageChanges } from './features/pageChanges.fr';
 import { publicIdentity } from './features/publicIdentity.fr';
 import { connectAssistant } from './features/connectAssistant.fr';
 import { themeSurfaces } from './features/themeSurfaces.fr';
@@ -23537,6 +23538,7 @@ settingsSession: {
    ...apiTokenRecord,
    ...apiTokenActions,
    ...visitorVersions,
+   ...pageChanges,
    ...publicIdentity,
    ...connectAssistant,
    ...themeSurfaces,

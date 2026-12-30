@@ -30,6 +30,7 @@ const { t } = await import('@/text');
 const { DeploymentDraftView } = await import('./DeploymentDraftView');
 const { DeploymentTestView } = await import('./DeploymentTestView');
 const { openTestStart } = await import('./openTestStart');
+const NOT_MADE = { links: [], nextStep: { kind: 'none' } } as const;
 
 afterEach(() => { standardCleanup(); router.resetParams(); home.execute.mockClear(); });
 
@@ -63,7 +64,7 @@ it('lets a clean draft follow the Home, then preserves both edits when a stale s
         saved = { ...saved, ...draft, revision: saved.revision + 1 };
         return { status: 'done' };
     });
-    const page = () => <DeploymentDraftView draft={saved} actions={{ saveDraft }} onBack={() => {}} onOpenApproval={() => {}} />;
+    const page = () => <DeploymentDraftView making={NOT_MADE} draft={saved} actions={{ saveDraft }} onBack={() => {}} onOpenApproval={() => {}} />;
     const screen = await renderScreen(page());
     saved = { ...saved, revision: 2, title: 'Updated before typing' };
     await screen.update(page());
@@ -84,6 +85,36 @@ it('lets a clean draft follow the Home, then preserves both edits when a stale s
     await act(async () => latest.changeTextByTestId('visitor-draft.title', 'My reviewed title'));
     await latest.pressByTestIdAsync('visitor-draft.save');
     expect(saved).toMatchObject({ revision: 4, title: 'My reviewed title' });
+});
+
+it('leads to the next step until somebody types, and then to saving the words', async () => {
+    const opened = { key: 'signup-page', environmentId: 'env-production', environmentName: 'Production', production: true, revision: 1, changedAtMs: 1, title: 'First title', sentence: null, choices: [] };
+    const open = vi.fn();
+    const saveDraft = vi.fn<DeploymentVersionActions['saveDraft']>(async () => ({ status: 'done' }));
+    const screen = await renderScreen(<DeploymentDraftView making={{ links: [], nextStep: { kind: 'pullRequestOpen', open } }} draft={opened} actions={{ saveDraft }} onBack={() => {}} onOpenApproval={() => {}} />);
+    await screen.pressByTestIdAsync('visitor-next');
+    expect(open).toHaveBeenCalledTimes(1);
+    await act(async () => screen.changeTextByTestId('visitor-draft.title', 'Revised title'));
+    expect(screen.findByTestId('visitor-next')).toBeNull();
+    await screen.pressByTestIdAsync('visitor-draft.save');
+    expect(saveDraft).toHaveBeenCalledTimes(1);
+    expect(screen.findByTestId('visitor-next')).not.toBeNull();
+});
+
+it('keeps saved links when the person saves the draft words', async () => {
+    const links = { session: { id: 'existing-session' } };
+    const opened = {
+        key: 'signup-page', environmentId: 'env-production', environmentName: 'Production', production: true,
+        revision: 3, changedAtMs: 1, title: 'First title', sentence: null, choices: [], links,
+    };
+    const saveDraft = vi.fn<DeploymentVersionActions['saveDraft']>(async () => ({ status: 'done' }));
+    const screen = await renderScreen(<DeploymentDraftView making={NOT_MADE} draft={opened} actions={{ saveDraft }} onBack={() => {}} onOpenApproval={() => {}} />);
+    await act(async () => screen.changeTextByTestId('visitor-draft.title', 'Revised title'));
+    await screen.pressByTestIdAsync('visitor-draft.save');
+    expect(saveDraft).toHaveBeenCalledWith({
+        environmentId: opened.environmentId, key: opened.key, expectedRevision: opened.revision,
+        draft: { title: 'Revised title', sentence: null, choices: [], links },
+    });
 });
 
 it.each([running, over])('only offers B and C to Keep for a B/C-only test in $test.state', async (version) => {

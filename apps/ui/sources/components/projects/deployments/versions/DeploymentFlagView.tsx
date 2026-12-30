@@ -28,6 +28,9 @@ import { FlagAbout, type FlagCodeLine } from './FlagAbout';
 import { FlagFaces } from './FlagFaces';
 import { flagTidy } from './flagTidy';
 import { servedChoice } from './servedChange';
+import { TestLinks, VersionDesignLink } from './TestLinks';
+import type { TestMakingFacts } from './TestMaking';
+import { TestNextStepLine, testNextStepAction } from './TestNextStepLine';
 import { useVersionEffect } from './useVersionEffect';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -49,7 +52,7 @@ const NO_CLOSED: readonly DeploymentClosedEnvironmentView[] = [];
 const NO_HISTORY: readonly DeploymentVersionHistoryView[] = [];
 
 /** One flag: what it shows, who gets it in each Environment, and one line to move it on. */
-export const DeploymentFlagView = React.memo(function DeploymentFlagView({ change, environmentId, actions, nowMs, onBack, onSelectEnvironment, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, groups = NO_GROUPS, groupsAgain, onSetUpGroups, history = NO_HISTORY, historyAgain, code = null, onWhy, onTryWithVisitors, onRemoveFromCode, onOpenPage, onOpenTest, onOpenApproval }: Readonly<{
+export const DeploymentFlagView = React.memo(function DeploymentFlagView({ change, environmentId, actions, nowMs, onBack, onSelectEnvironment, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, groups = NO_GROUPS, groupsAgain, onSetUpGroups, history = NO_HISTORY, historyAgain, code = null, onWhy, onTryWithVisitors, onRemoveFromCode, making, onOpenPage, onOpenTest, onOpenApproval }: Readonly<{
     change: DeploymentChangeView;
     environmentId: string;
     actions: Pick<DeploymentVersionActions, 'setAudience' | 'turnOff' | 'save' | 'keepOnPurpose'>;
@@ -73,6 +76,8 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     /** Opens a test from who sees it now. */
     onTryWithVisitors?: () => void;
     onRemoveFromCode?: () => void;
+    /** Where the change is being made and what comes next. */
+    making?: TestMakingFacts;
     /** Opens the page so that it knows this person on this device. */
     onOpenPage?: () => void;
     onOpenTest: () => void;
@@ -188,6 +193,8 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
         { choice: changed, who: share >= 100 ? t('visitorVersions.everybody') : share > 0 ? t('visitorVersions.ofHundred', { count: share }) : people && draft !== 'nobody' ? people : t('visitorVersions.nobody'), count: share, from: 'start' as const },
     ];
     const effect = target ? flagPlaceEffect(target) : null;
+    // While the change isn't online yet, that is the page's one button; moving the line makes that press the main one again.
+    const nextStep = making && !draft ? testNextStepAction(making.nextStep) : undefined;
     const notes: VersionNote[] = [
         { id: 'asked', icon: 'clock', text: `${t('visitorVersions.lastAsked')}: ${lastAskedWords(version.lastAskedOnDay, nowMs)}. ${t('visitorVersions.changedAt', { when: formatMoment(version.publishedAtMs ?? version.changedAtMs, nowMs) })}` },
         { id: 'protects', icon: 'info', text: t('visitorVersions.flagsProtect') },
@@ -209,10 +216,12 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                 <PageHeader testID="visitor-flag.header" title={changeTitle(change)} alwaysShowTitle alwaysShowBack navigationTitle={t('visitorVersions.flags')}
                     {...(change.sentence ? { description: change.sentence } : {})} actionsPlacement="page"
                     actions={<>{phone ? null : somebody}{environments}{turnOff}</>}
+                    {...(nextStep && !phone ? { primaryAction: nextStep } : {})}
                     {...(menu.length > 0 ? { menu: <PageHeaderMenu testID="visitor-flag.menu" actions={menu} /> } : {})} />
                 <ItemGroup surface="none" header="none"><BareSectionContent>
                     <View style={styles.page}>
                         <VersionEffectLine note={note} onOpenApproval={onOpenApproval} />
+                        {making ? <TestNextStepLine step={making.nextStep} startable={Boolean(onTryWithVisitors) && !testRuns} action={phone ? nextStep : undefined} /> : null}
                         <View style={[styles.panel, phone ? styles.panelPhone : null]}>
                             <View style={[styles.sides, phone ? styles.sidesPhone : null]}>
                                 {sides.map(({ choice, who, count, from }) => (
@@ -223,6 +232,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                                             <Text variant="body" style={styles.sideWho} numberOfLines={1}>{who}</Text>
                                         </View>
                                         {choice === changed && !choice.original && typed && !testRuns ? <TextLinkButton testID="visitor-flag.value" label={t('visitorVersions.changeValue')} disabled={busy !== null} onPress={() => void changeValue()} /> : null}
+                                        {making ? <VersionDesignLink links={making.links} versionId={choice.id} /> : null}
                                         <Crowd count={count} from={from} />
                                     </View>
                                 ))}
@@ -260,11 +270,12 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                                     : <View style={styles.buttons}>
                                         {onOpenPage && !draft && audience.us && !version.off ? <RoundButton testID="visitor-flag.openPage" display="secondary" title={t('visitorVersions.openToLook')} onPress={onOpenPage} /> : null}
                                         {draft ? <RoundButton testID="visitor-flag.undo" display="inverted" title={t('visitorVersions.pullBack')} disabled={busy !== null} onPress={() => setDraft(null)} /> : null}
-                                        {target && effect ? <RoundButton testID="visitor-flag.apply" title={effect.button} loading={busy === 'audience'} onPress={() => apply(target)} /> : null}
+                                        {target && effect ? <RoundButton testID="visitor-flag.apply" display={nextStep && !draft ? 'secondary' : 'default'} title={effect.button} loading={busy === 'audience'} onPress={() => apply(target)} /> : null}
                                     </View>}
                             </View>
                         </View>
                         {onTryWithVisitors && !testRuns ? <View style={styles.try}><RoundButton testID="visitor-flag.try" size="small" display="secondary" title={t('visitorVersions.tryWithVisitors')} onPress={onTryWithVisitors} /></View> : null}
+                        {making ? <TestLinks links={making.links} /> : null}
                         <VersionNotes notes={notes} />
                         <FlagAbout history={history} historyAgain={historyAgain} code={code} flagKey={key} nowMs={nowMs} onWhy={onWhy} />
                     </View>

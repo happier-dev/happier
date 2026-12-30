@@ -1,6 +1,18 @@
 import { createVisitorVersionsTranslations } from '../visitorVersionsTranslations.shared';
 
 export const visitorVersions = createVisitorVersionsTranslations({
+    openDesign: "Obre el disseny",
+    linkSession: "La sessió que ho construeix",
+    linkPullRequest: "El seu pull request",
+    linkRelease: "El seu llançament",
+    putOnlineHidden: "Posa-ho en línia, encara ocult",
+    nextMergeFirst: "Primer cal fusionar-ho. Tothom continua veient l’original.",
+    nextMerged: "Fusionat. Aquí no se sap si ja és en línia.",
+    startOnlyWhereOnline: "Pots iniciar la prova. Els visitants només reben una versió on el seu codi és en línia.",
+    nextClosed: "El pull request s’ha tancat sense fusionar-lo.",
+    nextNotRead: "No s’ha pogut llegir el pull request.",
+    openDeployments: "Obre els desplegaments",
+    buildAgain: "Torna-ho a construir",
     tests: "Proves A/B",
     flags: "Feature flags",
     events: "Esdeveniments",

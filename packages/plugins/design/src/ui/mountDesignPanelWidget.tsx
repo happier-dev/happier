@@ -30,6 +30,7 @@ import { DesignPanelCard, DesignPanelCardStatus, type DesignPanelMix, type Desig
 import { designMixPart, designMixPartKey, toggleDesignMixPart } from './editor/designNavigation.js';
 import { sameDesignRevision, type DesignImprovementRoundIdentity, type DesignRevisionReadOptions, type DisplayedDesignRevision } from './designDisplayedRevision.js';
 import { createDesignPanelStartControl } from './designPanelStartControl.js';
+import { readDesignPanelVisitorTest, type DesignPanelVisitorTest } from '../workflows/designPanelVisitorTest.js';
 import { designPanelEngineFor } from './designWorkIntents.js';
 import { designWorkWithEffectiveViewports } from './editor/designWorkProjection.js';
 import type { DesignMixPart } from './editor/designNavigation.js';
@@ -71,6 +72,7 @@ type MountInput = Readonly<{
      */
     inDetails?: Readonly<{ artifactId: string; round?: DesignImprovementRoundIdentity; onDone: (failure?: unknown) => void }>;
     onImplement: (candidate: DesignPanelCandidateSelection) => void | Promise<void>;
+    onBuildVersions?: (runId: string, visitorTest: DesignPanelVisitorTest, candidates: readonly DesignPanelCandidateSelection[]) => void | Promise<void>;
     prepareMix?: (parts: readonly DesignMixPart[], candidates: readonly DesignPanelCandidateSelection[], controls: {
         preview: (preview: DesignPanelMix | undefined) => void;
         clearSelection: () => Promise<void>;
@@ -260,9 +262,10 @@ type VariantReviewTarget = Readonly<{
     basis: DesignPanelReview['basis'];
 } & ({ state: 'unread' | 'reading' | 'ready' } | { state: 'failed'; message: string })>;
 
-function PanelResults({ input, signal, rows: panelRows, improvement, readFocusedReview, reviewTargets, reviewFailure, retry, reopen, regenerate, current, previousBoardItemId, mode, tooLarge, refreshSelected, readPinned, stop, observationFailure, improveSetup, listEngines }: {
+function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement, readFocusedReview, reviewTargets, reviewFailure, retry, reopen, regenerate, current, previousBoardItemId, mode, tooLarge, refreshSelected, readPinned, stop, observationFailure, improveSetup, listEngines }: {
     input: MountInput;
     signal: AbortSignal;
+    visitorTest?: DesignPanelVisitorTest;
     /** Keep improving one design of this panel, drawn by the engine the panel accepted for it. */
     improveSetup: (candidate: DesignPanelCandidateSelection) => DesignImproveSetup;
     /** The widget's one model-list request. */
@@ -424,6 +427,24 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
             if (!signal.aborted) setFailure(message);
         }
     }
+
+    const { onBuildVersions } = input;
+    const buildRows = visitorTest && onBuildVersions && !rows.some(({ variant }) => variant.status === 'queued' || variant.status === 'building')
+        ? rows.filter(({ variant, selection }) => (!improvement || variant.id === focus)
+            && variant.status === 'ready' && selection && !selection.retainedDraft)
+        : [];
+    const onBuildThese = visitorTest && onBuildVersions && buildRows.length ? () => {
+        void runControl(async () => {
+            const candidates = await Promise.all(buildRows.map(async ({ index }) => {
+                const candidate = await refreshSelected(index);
+                if (!candidate || candidate.retainedDraft) {
+                    throw new Error(say('plugins.design.ui.theDesignVariantCouldNot', 'The Design variant could not be opened.'));
+                }
+                return candidate;
+            }));
+            if (!signal.aborted) await onBuildVersions(current.runId, visitorTest, candidates);
+        });
+    } : undefined;
 
     async function refine(candidate: DesignPanelCandidateSelection, protection?: { part: DesignMixPart; locked: boolean }) {
         const target = improvement && candidate.retainedDraft ? await improvement.settle(candidate) : candidate;
@@ -714,6 +735,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
             onFocusVariant={id => { setFocus(id); if (focusedStale) setStale(undefined); }}
             onOpenInDetails={openInDetails}
             onImplement={id => { void actOn(find(id), implement); }}
+            visitorTest={Boolean(visitorTest)} onBuildThese={onBuildThese}
             onRefine={input.onRefine ? id => { void actOn(find(id), candidate => refine(candidate)); } : undefined}
             onFeedbackPart={input.onFeedbackPart && canPick ? (id, part, audience) => {
                 actOnPart(find(id), part, (candidate, pinned) => input.onFeedbackPart?.(candidate, pinned, audience));
@@ -845,6 +867,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         const read = await readDesignPanelRun(input.executeAction, runId, session.sessionId, options);
         const { run } = read;
         const accepted = read.acceptedContext.inputs;
+        const visitorTest = readDesignPanelVisitorTest(accepted);
         const previous = DesignPanelPreviousSchema.safeParse(accepted.previous).data;
         const current = { runId, round: previous ? previous.round + 1 : 1 };
         const mode = DesignExplorationModeSchema.safeParse(accepted.mode).data ?? DEFAULT_DESIGN_EXPLORATION_MODE;
@@ -1079,7 +1102,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             const name = asDrawn?.work.nodes[improve.frameId]?.title || asDrawn?.title || say('plugin.design.name', 'Design');
             const view: DesignImprovementView = { improve, bestRevision, lastStartedRound, rounds, published: improvePublished,
                 ended: improveTerminal?.ended, failure: failure ?? improveTerminal?.failure };
-            root.render(<PanelResults input={input} signal={lifetime.signal}
+            root.render(<PanelResults input={input} signal={lifetime.signal} visitorTest={visitorTest}
                 improvement={{ view, candidates: improveCandidates, focus: selectedRound, select: selectRound, name,
                     previewFailures: improvePreviewAttempts, engines: { improve: engines[0], judge: accepted.judgeEngine, labels: improveEngineLabels },
                     settle: settleImproved, refreshReview: refreshImprovementReview }}
@@ -1101,7 +1124,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             const reviewNotice = missed?.length
                 ? say('plugins.design.ui.designsNotReviewed', 'Not reviewed: {designs}.', { designs: missed.join(', ') })
                 : reviewFailure?.text;
-            root.render(<PanelResults input={input} signal={lifetime.signal} rows={[...rows.values()].sort((a, b) => a.index - b.index)}
+            root.render(<PanelResults input={input} signal={lifetime.signal} visitorTest={visitorTest} rows={[...rows.values()].sort((a, b) => a.index - b.index)}
                 readFocusedReview={readFocusedReview} reviewTargets={reviewTargets} reviewFailure={reviewNotice}
                 current={current} mode={mode}
                 previousBoardItemId={typeof accepted.previousBoardItemId === 'string' ? accepted.previousBoardItemId : undefined}

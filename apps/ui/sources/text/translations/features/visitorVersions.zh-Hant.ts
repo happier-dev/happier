@@ -1,6 +1,18 @@
 import { createVisitorVersionsTranslations } from '../visitorVersionsTranslations.shared';
 
 export const visitorVersions = createVisitorVersionsTranslations({
+    openDesign: "開啟設計",
+    linkSession: "正在建構的工作階段",
+    linkPullRequest: "它的拉取請求",
+    linkRelease: "它的發布",
+    putOnlineHidden: "上線，仍保持隱藏",
+    nextMergeFirst: "先合併。所有人看到的仍是原版。",
+    nextMerged: "已合併。這裡無法得知是否已上線。",
+    startOnlyWhereOnline: "你可以開始測試。只有在程式碼已上線的地方，訪客才會看到對應版本。",
+    nextClosed: "拉取請求已關閉，未合併。",
+    nextNotRead: "無法讀取拉取請求。",
+    openDeployments: "開啟部署",
+    buildAgain: "重新建構",
     tests: "A/B 測試",
     flags: "功能開關",
     events: "事件",

@@ -22,6 +22,10 @@ installHomeGovernanceBoundaries(homes);
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
     renderCustomModals: true, confirmResult: true,
 }).module);
+const navigation = vi.hoisted(() => ({ push: vi.fn(), external: vi.fn() }));
+vi.mock('@/components/appShell/workspace/destinationRoute', () => ({ useRouter: () => ({ push: navigation.push }) }));
+vi.mock('@/utils/url/requestOpenExternalUrl', () => ({ requestOpenExternalUrlResult: navigation.external }));
+const { useDeploymentTestLinks } = await import('./useDeploymentTestLinks');
 const { createDeploymentReadTransport } = await import('../deploymentReadTransport');
 const { useDeploymentChanges, useDeploymentVersionActions } = await import('./useDeploymentVersions');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -105,12 +109,19 @@ describe('the Deployment Changes Home read', () => {
         const writer = await captureLazyActionAccountContext(serverId);
         const versions = [{ id: 'old', value: { kind: 'text', text: 'unchanged' } },
             { id: 'new', value: { kind: 'text', text: 'improved' } }];
+        const links = {
+            session: { id: 'build-session', title: 'Build the offer' },
+            pullRequest: { url: 'https://code.example.test/shop/pull/17', providerId: 'git.example/forge' },
+            designs: [{ versionId: 'new', ref: { serverId, artifactId: 'design-offer' },
+                revision: { headerVersion: 2, bodyVersion: 3 }, buildNumber: 5 }],
+            release: { id: 'release-offer', title: 'Offer release' },
+        };
         const items = [];
         try {
             for (const [environmentId, title] of [['preview', 'Preview draft'], ['production', 'Production draft'], ['draft-only', 'Private draft']]) {
                 const { artifactId, revision } = await writer.createArtifactDocument({
                     header: { environmentId, kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, title },
-                    body: JSON.stringify({ title, sentence: 'Only in the Artifact', choices: [{ id: 'new', name: title, sentence: null }] }),
+                    body: JSON.stringify({ title, sentence: 'Only in the Artifact', choices: [{ id: 'new', name: title, sentence: null }], ...(environmentId === 'preview' ? {} : { links }) }),
                 });
                 items.push({ environmentId, environmentName: environmentId, production: environmentId === 'production',
                     key: 'offers/été', revision: 1, serving: environmentId === 'draft-only' ? null : { allowedOrigins: [], originalVersionId: 'old',
@@ -127,7 +138,7 @@ describe('the Deployment Changes Home read', () => {
         try {
             await lease.refresh();
             expect(lease.getSnapshot()).toMatchObject({ status: 'ready', value: { coverage: 'complete',
-                drafts: [{ key: 'offers/été', environmentId: 'draft-only', title: 'Private draft', choices: [{ id: 'new', name: 'Private draft' }] }],
+                drafts: [{ key: 'offers/été', environmentId: 'draft-only', title: 'Private draft', choices: [{ id: 'new', name: 'Private draft' }], links }],
                 items: [{
                 key: 'offers/été', title: 'Preview draft', sentence: 'Only in the Artifact',
                 environments: [
@@ -135,6 +146,30 @@ describe('the Deployment Changes Home read', () => {
                     { environmentId: 'production', choices: [{ name: null }, { name: 'Production draft' }], audience: { share: 40 } },
                 ],
             }] } });
+            const snapshot = lease.getSnapshot();
+            if (snapshot.status !== 'ready') throw new Error('Expected the Home drafts to reopen');
+            const production = snapshot.value.items[0]!.environments[1]!;
+            const demand = { mounted: true, visible: true, focused: true };
+            const hook = await renderHook((environmentId: string) => useDeploymentTestLinks(lifetime,
+                { projectSourceId: scope.projectSourceId, environmentId }, production, demand),
+                { initialProps: 'production' });
+            const rows = hook.getCurrent();
+            expect(rows.map(({ kind, id }) => ({ kind, id }))).toEqual([
+                { kind: 'session', id: links.session.id }, { kind: 'pullRequest', id: links.pullRequest.url },
+                { kind: 'design', id: 'new' }, { kind: 'release', id: links.release.id },
+            ]);
+            const design = rows.find(row => row.kind === 'design');
+            expect(design).toMatchObject({ versionId: 'new', built: true, title: 'Production draft' });
+            design?.open();
+            expect(navigation.push).toHaveBeenLastCalledWith(expect.stringMatching(/^\/artifacts\/design-offer\?.*bodyVersion=3/));
+            rows.find(row => row.kind === 'session')?.open();
+            rows.find(row => row.kind === 'pullRequest')?.open();
+            rows.find(row => row.kind === 'release')?.open();
+            expect(navigation.push.mock.lastCall?.[0]).toContain('deployment=release-offer');
+            expect(navigation.push.mock.calls.at(-2)?.[0]).toContain('/session/build-session?');
+            expect(navigation.external).toHaveBeenCalledWith(links.pullRequest.url, { serverId, expectedAccountId: accountId });
+            await hook.rerender('preview');
+            expect(hook.getCurrent()).toEqual([]);
             expect(homes.requests.filter(request => request.path === DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1)).toHaveLength(1);
             expect(homes.requests.filter(request => request.path === '/v1/artifacts/read')).toHaveLength(1);
         } finally {

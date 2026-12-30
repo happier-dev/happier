@@ -402,6 +402,8 @@
   "plugins.design.ui.awaitingAcceptance": "等待接受",
   "plugins.design.ui.previewNotSaved": "预览 · 未保存",
   "plugins.design.ui.noneOfThese": "都不合适？",
+  "plugins.design.ui.buildThese": "构建这些",
+  "plugins.design.ui.goesOutWithYourNextRelease": "随你的下一次发布上线。在你开始测试之前，访客看到的仍是现在的页面。",
   "plugins.design.ui.exploreOtherApproaches": "探索其他方向",
   "plugins.design.ui.youRefined": "你优化了 {title}",
   "plugins.design.ui.revision": "版本 {revision}",

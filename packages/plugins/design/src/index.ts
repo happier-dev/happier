@@ -5,3 +5,5 @@ export { DesignProposalCreateResultSchema } from './actions/designProposalContra
 export { DESIGN_STUDIO_ID } from './ui/designPage.js';
 export { designStudioSystemCommentPath, designStudioSystemsPath, resolveDesignStudioArtifactPath } from './ui/designStudioRoutes.js';
 export { runDesignRenderAction, type DesignRenderEffects } from './actions/designRenderActions.js';
+export { prepareDesignVisitorTestHandoff, prepareSavedDesignVisitorTest, visitorTestImplementMessage } from './actions/designVisitorTest.js';
+export { readDesignHandoff } from './ui/designMessages.js';

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { NavigationBackChromeProvider } from '@/components/ui/layout/NavigationBackChrome';
@@ -14,6 +15,9 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import type { DeploymentVersionActions, DeploymentVersionDraftView } from './deploymentVersionViews';
+import type { TestMakingFacts } from './TestMaking';
+import { TestLinks, VersionDesignLink } from './TestLinks';
+import { TestNextStepLine, testNextStepAction } from './TestNextStepLine';
 import { useVersionEffect } from './useVersionEffect';
 import { VersionBadge } from './VersionBadge';
 import { VersionEffectLine } from './VersionNotes';
@@ -24,8 +28,9 @@ type DraftEdit = Readonly<{ baseline: Words; revision: number; words: Words }>;
 const wordsOf = ({ title, sentence, choices }: DeploymentVersionDraftView): Words => ({ title, sentence, choices });
 
 /** A change that has only words so far: they can be read and changed here, and nothing reaches a visitor. */
-export const DeploymentDraftView = React.memo(function DeploymentDraftView({ draft, actions, onBack, onOpenApproval }: Readonly<{
+export const DeploymentDraftView = React.memo(function DeploymentDraftView({ draft, making, actions, onBack, onOpenApproval }: Readonly<{
     draft: DeploymentVersionDraftView;
+    making: TestMakingFacts;
     actions: Pick<DeploymentVersionActions, 'saveDraft'>;
     onBack: () => void;
     onOpenApproval: (approvalId: string) => void;
@@ -48,6 +53,7 @@ export const DeploymentDraftView = React.memo(function DeploymentDraftView({ dra
         if (!edit) return;
         const result = await run('save', () => actions.saveDraft({ environmentId, key, expectedRevision: edit.revision, draft: {
             title: words.title?.trim() || null, sentence: words.sentence?.trim() || null,
+            ...(draft.links === undefined ? {} : { links: draft.links }),
             choices: words.choices.map((choice) => ({ ...choice, name: choice.name.trim(), sentence: choice.sentence?.trim() || null })) } }));
         if (result?.status === 'done') setEdit(null);
     };
@@ -56,14 +62,18 @@ export const DeploymentDraftView = React.memo(function DeploymentDraftView({ dra
             <FieldTextInput testID={`visitor-draft.${id}`} accessibilityLabel={label} accessibilityLabelledBy={`visitor-draft.${id}.label`} value={value} editable={busy === null} onChangeText={onChange} />
         </FieldItem>
     );
+    // The next step is the page's one button until somebody types; then keeping the words comes first.
+    const next = edit === null && busy === null ? testNextStepAction(making.nextStep) : undefined;
     return (
         <NavigationBackChromeProvider control={backControl}>
             <ItemList testID="visitor-draft" pageColumn="wide">
                 <PageHeader testID="visitor-draft.header" title={changeTitle(draft)} alwaysShowTitle alwaysShowBack navigationTitle={t('visitorVersions.flags')}
                     description={t('visitorVersions.draftPurpose', { environment: environmentName })} actionsPlacement="page"
-                    primaryAction={{ title: t('common.save'), testID: 'visitor-draft.save', disabled: edit === null, loading: busy === 'save', onPress: () => void save() }} />
+                    {...(next ? { actions: <RoundButton testID="visitor-draft.save" display="secondary" title={t('common.save')} disabled onPress={() => {}} /> } : {})}
+                    primaryAction={next ?? { title: t('common.save'), testID: 'visitor-draft.save', disabled: edit === null, loading: busy === 'save', onPress: () => void save() }} />
                 <ItemGroup surface="none" header="none"><BareSectionContent><View style={styles.page}>
                     <VersionEffectLine note={note} onOpenApproval={onOpenApproval} />
+                    <TestNextStepLine step={making.nextStep} />
                     <View style={styles.about}>
                         {field('title', t('visitorVersions.draftTitle'), words.title ?? '', (title) => changeWords({ ...words, title }))}
                         {field('sentence', t('visitorVersions.draftSentence'), words.sentence ?? '', (sentence) => changeWords({ ...words, sentence }))}
@@ -74,9 +84,11 @@ export const DeploymentDraftView = React.memo(function DeploymentDraftView({ dra
                                 <View style={styles.badge}><VersionBadge original={index === 0} index={index} /></View>
                                 {field(`${choice.id}.name`, t('visitorVersions.draftName'), choice.name, (name) => setChoice(choice.id, { name }))}
                                 {field(`${choice.id}.sentence`, t('visitorVersions.draftSentence'), choice.sentence ?? '', (sentence) => setChoice(choice.id, { sentence }))}
+                                <VersionDesignLink links={making.links} versionId={choice.id} />
                             </View>
                         ))}
                     </View>
+                    <TestLinks links={making.links} />
                 </View></BareSectionContent></ItemGroup>
             </ItemList>
         </NavigationBackChromeProvider>

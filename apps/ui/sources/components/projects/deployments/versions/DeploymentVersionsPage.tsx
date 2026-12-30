@@ -18,12 +18,13 @@ import { DeploymentDraftView } from './DeploymentDraftView';
 import { DeploymentFlagsView } from './DeploymentFlagsView';
 import { DeploymentFlagPage } from './DeploymentFlagPage';
 import { DeploymentTestsView, deploymentTestEntries } from './DeploymentTestsView';
-import { DeploymentTestView } from './DeploymentTestView';
+import { DeploymentTestPage } from './DeploymentTestPage';
 import type { DeploymentVersionActions, DeploymentVersionEffectResult } from './deploymentVersionViews';
 import { loadFlagCodeLines } from './loadFlagCodeLines';
 import { openFlagAgentSession } from './openFlagAgentSession';
 import { openFlagsRemoval } from './openFlagsRemoval';
 import { openTestStart } from './openTestStart';
+import { TestMaking } from './TestMaking';
 import { versionNow } from './testNow';
 import { useDeploymentChanges, useDeploymentVersionActions } from './useDeploymentVersions';
 import { changeTitle } from './versionWords';
@@ -71,6 +72,8 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
         open(deploymentInsightsPath({ ...address, id: deploymentFlagEnvironmentId(address.id, places) }, lens, key));
     }, [address, changes, lens, open]);
     const back = React.useCallback(() => open(deploymentInsightsPath(address, lens)), [address, lens, open]);
+    const mayDeploy = environment.snapshot.value?.environment.capabilities.deploy === true;
+    const create = React.useCallback(() => open(deploymentInsightsPath(address, lens === 'tests' ? 'newTest' : 'newFlag')), [address, lens, open]);
     const nowMs = React.useMemo(() => Date.now(), [changes]);
     const items = React.useMemo(() => changes.map((change) => ({ ...change, environments: change.environments.map((version) => versionNow(version, nowMs)) })), [changes, nowMs]);
     const entries = React.useMemo(() => deploymentTestEntries(items, environmentId), [environmentId, items]);
@@ -97,8 +100,8 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
         const here = closed ? undefined : items.flatMap((change) => change.environments).find((candidate) => candidate.environmentId === environmentId);
         if (closed && (lens === 'tests' || items.length + drafts.length === 0)) return <ClosedEnvironment environment={closed} />;
         return lens === 'tests'
-            ? <DeploymentTestsView entries={entries} nowMs={nowMs} visible={demand.visible} onOpen={openKey} />
-            : <DeploymentFlagsView changes={items} drafts={drafts} nowMs={nowMs} closedEnvironments={read.closedEnvironments} complete={complete} visible={demand.visible} onOpen={openKey}
+            ? <DeploymentTestsView entries={entries} nowMs={nowMs} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined} />
+            : <DeploymentFlagsView changes={items} drafts={drafts} nowMs={nowMs} closedEnvironments={read.closedEnvironments} complete={complete} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined}
                 onOpenDraft={(key, id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', key))}
                 onRemoveFromCode={removeFlags} onAskAgent={(keys) => void askAgent('askPrompt', keys)}
                 {...(here ? { onSetUpGroups: () => void openAppServerKey(lifetime, { id: environmentId, name: here.environmentName }) } : {})} />;
@@ -107,18 +110,24 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     const version = change?.environments.find((candidate) => candidate.environmentId === environmentId);
     if (closed) return <ClosedEnvironment environment={closed} action={{ label: t(lens === 'tests' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: back }} />;
     const draft = lens === 'flags' && !version ? drafts.find((candidate) => candidate.key === changeKey && candidate.environmentId === environmentId) : undefined;
-    if (draft) return <DeploymentDraftView key={`${environmentId}:${changeKey}`} draft={draft} actions={actions} onBack={back} onOpenApproval={openApproval} />;
+    if (draft) {
+        return <TestMaking key={`${environmentId}:${changeKey}`} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} made={draft}>
+            {(making) => <DeploymentDraftView draft={draft} making={making} actions={actions} onBack={back} onOpenApproval={openApproval} />}
+        </TestMaking>;
+    }
     if (!change || !version) {
         return <SurfaceStateCard kind="empty" title={t('visitorVersions.missing')} action={{ label: t(lens === 'tests' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: back }} />;
     }
     if (lens === 'flags') {
-        return <DeploymentFlagPage key={changeKey} lifetime={lifetime} projectSourceId={projectSourceId} change={change} closedEnvironments={read.closedEnvironments} complete={complete} environmentId={environmentId} actions={actions} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
-            onSelectEnvironment={(id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', changeKey))}
-            onTryWithVisitors={() => void openTestStart({ change, version, actions, counted, fromFlag: change.environments.filter((candidate) => candidate !== version), onOpenApproval: openApproval })}
-            onRemoveFromCode={() => removeFlags([changeKey])}
-            onOpenTest={() => open(deploymentInsightsPath(address, 'tests', changeKey))} />;
+        return <TestMaking key={changeKey} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} made={version}>
+            {(making) => <DeploymentFlagPage lifetime={lifetime} projectSourceId={projectSourceId} change={change} making={making} closedEnvironments={read.closedEnvironments} complete={complete} environmentId={environmentId} actions={actions} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
+                onSelectEnvironment={(id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', changeKey))}
+                onTryWithVisitors={() => void openTestStart({ change, version, actions, counted, fromFlag: change.environments.filter((candidate) => candidate !== version), onOpenApproval: openApproval })}
+                onRemoveFromCode={() => removeFlags([changeKey])}
+                onOpenTest={() => open(deploymentInsightsPath(address, 'tests', changeKey))} />}
+        </TestMaking>;
     }
-    return <DeploymentTestView key={changeKey} change={change} version={version} actions={actions} counted={counted} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
+    return <DeploymentTestPage key={changeKey} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} change={change} version={version} actions={actions} counted={counted} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
         onStart={() => void openTestStart({ change, version, actions, counted, onOpenApproval: openApproval })}
         onTurnOnInsights={() => open(deploymentInsightsPath(address, 'enable'))} />;
 }

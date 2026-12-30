@@ -142,6 +142,10 @@ export type DesignPanelCardProps = Readonly<{
   resolveAsset?: (assetId: string) => string | null;
   onOpenInDetails: (variantId: string) => void;
   onImplement: (variantId: string) => void;
+  /** These designs become versions of a page that visitors try: they are built together, not one by one. */
+  visitorTest?: boolean;
+  /** Builds every ready design; absent while one is still being drawn. */
+  onBuildThese?: () => void;
   onRefine?: (variantId: string) => void;
   /** Starts selecting, from a part when one was pressed; `selecting` is set while the preview is a picker over `mixParts`. */
   onSelectToMix?: (part?: DesignMixPart) => void;
@@ -757,7 +761,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
   ];
 
   if (props.density === 'B') {
-    const { mix, selecting, stale } = props;
+    const { mix, selecting, stale, visitorTest } = props;
     const previewHeight = props.inDetails ? '100%' : DESIGN_PANEL_CARD_PREVIEW_HEIGHT;
     // A first round has nothing to tell apart: the round reference appears from round 2 on.
     const round = props.round && props.round.number > 1 ? props.round : undefined;
@@ -913,8 +917,8 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           {button(say('plugins.design.ui.backToParts', 'Back to parts'), 'ghost back', 'back', mix.onBack, mix.busy)}
           <span className="sp" />
           {mix.onPropose ? button(say('plugins.design.text.propose', 'Propose'), 'ghost', null, mix.onPropose, mix.busy) : null}
-          {mix.onApply ? button(say('plugins.design.ui.applyTo', 'Apply to {destination}', { destination: mix.destination }), 'secondary', null, mix.onApply, mix.busy) : null}
-          {button(mix.outcome === 'proposed' ? say('plugins.design.ui.review', 'Review') : say('plugins.design.text.implement', 'Implement'), 'primary', mix.outcome === 'proposed' ? null : 'implement', mix.onImplement, mix.busy)}
+          {mix.onApply ? button(say('plugins.design.ui.applyTo', 'Apply to {destination}', { destination: mix.destination }), visitorTest ? 'primary' : 'secondary', null, mix.onApply, mix.busy) : null}
+          {visitorTest && mix.outcome !== 'proposed' ? null : button(mix.outcome === 'proposed' ? say('plugins.design.ui.review', 'Review') : say('plugins.design.text.implement', 'Implement'), 'primary', mix.outcome === 'proposed' ? null : 'implement', mix.onImplement, mix.busy)}
         </div>
       );
     } else if (selecting) {
@@ -980,7 +984,9 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
             ...restoring,
           ]} />
           {rounds && ready ? <span className="dpc-sends dpc-wide">{say('plugins.design.ui.sends', 'Sends {title}', { title: inSentence(focus.title) })}</span> : null}
-          {button(say('plugins.design.text.implement', 'Implement'), 'primary', 'implement', () => props.onImplement(focus.id), !ready)}
+          {visitorTest
+            ? button(props.variants.length > 1 && !rounds ? say('plugins.design.ui.buildThese', 'Build these') : say('plugins.design.built.buildThis', 'Build this'), 'primary', 'implement', () => props.onBuildThese?.(), !props.onBuildThese)
+            : button(say('plugins.design.text.implement', 'Implement'), 'primary', 'implement', () => props.onImplement(focus.id), !ready)}
         </div>
       );
     }
@@ -1213,7 +1219,17 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
               <VariantState variant={focus} onRetry={props.onRetry} onOpenAgain={props.onOpenAgain} keepFrom={keepFrom} />
             )}
           </div>
-          <footer className="dpc-foot">{foot}</footer>
+          <footer className="dpc-foot">
+            {visitorTest && !mix && !selecting && !stale && ready ? (
+              <p className="dpc-goes">
+                {drawing ? <i className="dce-spin" /> : <DesignIcon name="globe" size={14} />}
+                <span>{drawing
+                  ? say('plugins.design.ui.ofReady', '{count} of {count2} ready', { count: props.variants.filter(({ status }) => status === 'ready').length, count2: props.variants.length })
+                  : say('plugins.design.ui.goesOutWithYourNextRelease', 'Goes out with your next release. Visitors keep today’s page until you start the test.')}</span>
+              </p>
+            ) : null}
+            {foot}
+          </footer>
         </section>
         {explore && !mix && !selecting && !drawing ? (
           <div className={`dce dpc-below explore${explore.active ? ' active' : ''}`}>
@@ -1407,6 +1423,8 @@ export const DESIGN_PANEL_CARD_CSS = `
 .dpc.norun .dpc-state{position:relative;height:200px;border-radius:inherit}
 .dpc.norun .dpc-state>svg{color:var(--happier-plugin-color-attention,#C77700)}
 .dpc-foot{padding:8px 10px 8px 8px}
+.dpc-goes{display:flex;align-items:flex-start;gap:8px;margin:0 0 4px;padding:4px 6px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2);text-wrap:pretty}
+.dpc-goes svg{flex:none;margin-top:1px}.dpc-goes .dce-spin{flex:none;margin:3px 2px}
 .dpc-acts{display:flex;align-items:center;gap:4px;min-height:32px}
 .dpc-acts .dce-btn{position:relative;height:32px;padding:0 10px}
 .dpc-acts .dce-btn.ghost{color:var(--dce-text2)}

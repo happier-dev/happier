@@ -35,6 +35,7 @@ import { designActionFailureWords, designCheckoutOfflineMessage, errorMessage, i
 import { mountDesignStudioView, type DesignStudioView } from './systems/mountDesignStudioViews.js';
 import { fileDesignArtifact } from './designArtifactFolder.js';
 import { say } from './designText.js';
+import { prepareDesignVisitorTestHandoff } from '../actions/designVisitorTest.js';
 
 /** A mount may retire while an issued host read still has no receipt. */
 async function untilReadRetires<T>(read: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -1109,6 +1110,22 @@ export async function mountDesignPage(context: RenderContext) {
             }, { ...options, instanceKey: candidate.ref.artifactId }),
             onImplement: candidate => sendToAgent({ ...candidate.opened, revision: candidate.ref.revision }, candidate.frameId,
                 candidate.original, candidate.retainedDraft),
+            async onBuildVersions(runId, visitorTest, candidates) {
+                const changed = await Promise.all(candidates.map(candidate => changedPanelChoice(candidate.ref, candidate.ref.revision, candidate, 'displayed')));
+                panelSignal.throwIfAborted();
+                if (changed.some(Boolean)) {
+                    showOutcome(say('plugins.design.ui.thisDesignChangedSinceYou', 'This design changed since you reviewed it'));
+                    return;
+                }
+                const versions = candidates.map(({ index, round, ref: { serverId, artifactId, revision }, frameId, opened }) => {
+                    const frame = opened.work.frames[frameId];
+                    if (!frame) throw new Error(say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.'));
+                    return { versionId: `design-${round ? 1 : index + 1}`,
+                        selection: { ref: { serverId, artifactId }, revision, frameId, frameRevision: frame.frameRevision } };
+                });
+                const input = prepareDesignVisitorTestHandoff({ ...visitorTest, versions }, session.sessionId, runId);
+                showOutcome((await deliverToAgent(input)).outcome);
+            },
             onRefine: refine,
             onPreviewDraft(opened, frameId) {
                 // Never saved, so it is drawn as a frozen preview: read-only, outside the live room and its discussions.

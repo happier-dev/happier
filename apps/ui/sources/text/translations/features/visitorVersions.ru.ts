@@ -1,6 +1,18 @@
 import { createVisitorVersionsTranslations } from '../visitorVersionsTranslations.shared';
 
 export const visitorVersions = createVisitorVersionsTranslations({
+    openDesign: "Открыть дизайн",
+    linkSession: "Сессия, которая это собирает",
+    linkPullRequest: "Его pull request",
+    linkRelease: "Его релиз",
+    putOnlineHidden: "Выложить, пока скрыто",
+    nextMergeFirst: "Сначала слияние. Все по-прежнему видят оригинал.",
+    nextMerged: "Слито. Здесь неизвестно, в сети ли это уже.",
+    startOnlyWhereOnline: "Тест можно запустить. Посетители получают версию только там, где её код в сети.",
+    nextClosed: "Пул-реквест закрыт без слияния.",
+    nextNotRead: "Не удалось прочитать пул-реквест.",
+    openDeployments: "Открыть развёртывания",
+    buildAgain: "Собрать заново",
     tests: "A/B-тесты",
     flags: "Флаги функций",
     events: "События",

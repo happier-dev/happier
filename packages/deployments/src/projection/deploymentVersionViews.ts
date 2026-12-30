@@ -1,4 +1,4 @@
-import type { DeploymentVersionServingV1 } from '@happier-dev/protocol';
+import type { DeploymentVersionDraftLinksV1, DeploymentVersionServingV1 } from '@happier-dev/protocol';
 
 /** What the Insights pages of tests and flags read. Filled by the version store from the Home's row and its private half. */
 
@@ -58,6 +58,7 @@ export type DeploymentVersionView = Readonly<{
     /** Those whose rule is off while its version stays saved; null when there is none. */
     offFor: DeploymentVersionAudienceView | null;
     test: DeploymentVersionTestView | null;
+    links?: DeploymentVersionDraftLinksV1;
     changedAtMs: number;
     changedByName: string | null;
     /** The one version everybody gets here; null while it depends on who asks. */
@@ -92,6 +93,7 @@ export type DeploymentVersionDraftView = Readonly<{
     title: string | null;
     sentence: string | null;
     choices: readonly Readonly<{ id: string; name: string; sentence: string | null }>[];
+    links?: DeploymentVersionDraftLinksV1;
 }>;
 
 /** One change across the Environments of its app. */

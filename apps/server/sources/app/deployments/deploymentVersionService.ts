@@ -123,7 +123,15 @@ function changeOrdinaryServing(
                 details: { reason: DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } };
         }
     }
-    const proposed = { ...publication, test };
+    const { originalVersionId, rules } = publication;
+    const proposed: DeploymentVersionServingV1 = {
+        ...publication,
+        // The first publication needs a rule that Start can select while everyone still sees the original.
+        rules: current === null && rules.length === 0
+            ? [{ id: originalVersionId, versionId: originalVersionId, kind: 'everyone', off: false }]
+            : rules,
+        test,
+    };
     if (deploymentVersionTargetsExistV1(proposed)) return proposed;
     if (test && !running && deploymentVersionTargetsExistV1({ ...proposed, test: null })) return { ...proposed, test: null };
     return deploymentFailure('deployment_invalid');

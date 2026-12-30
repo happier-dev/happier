@@ -402,6 +402,8 @@
   "plugins.design.ui.awaitingAcceptance": "Ожидает принятия",
   "plugins.design.ui.previewNotSaved": "Предпросмотр · не сохранено",
   "plugins.design.ui.noneOfThese": "Ничего не подходит?",
+  "plugins.design.ui.buildThese": "Собрать эти",
+  "plugins.design.ui.goesOutWithYourNextRelease": "Выйдет со следующим релизом. Посетители видят сегодняшнюю страницу, пока вы не запустите тест.",
   "plugins.design.ui.exploreOtherApproaches": "Исследовать другие подходы",
   "plugins.design.ui.youRefined": "Вы доработали: {title}",
   "plugins.design.ui.revision": "версия {revision}",

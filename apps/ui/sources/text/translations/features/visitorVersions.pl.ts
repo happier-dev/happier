@@ -1,6 +1,18 @@
 import { createVisitorVersionsTranslations } from '../visitorVersionsTranslations.shared';
 
 export const visitorVersions = createVisitorVersionsTranslations({
+    openDesign: "Otwórz projekt",
+    linkSession: "Sesja, która to buduje",
+    linkPullRequest: "Jego pull request",
+    linkRelease: "Jego wydanie",
+    putOnlineHidden: "Opublikuj, nadal ukryte",
+    nextMergeFirst: "Najpierw scalenie. Wszyscy nadal widzą oryginał.",
+    nextMerged: "Scalone. Tu nie wiadomo, czy jest już online.",
+    startOnlyWhereOnline: "Możesz uruchomić test. Odwiedzający dostają wersję tylko tam, gdzie jej kod jest online.",
+    nextClosed: "Pull request zamknięto bez scalenia.",
+    nextNotRead: "Nie udało się odczytać pull requesta.",
+    openDeployments: "Otwórz wdrożenia",
+    buildAgain: "Zbuduj ponownie",
     tests: "Testy A/B",
     flags: "Flagi funkcji",
     events: "Zdarzenia",

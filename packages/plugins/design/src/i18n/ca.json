@@ -402,6 +402,8 @@
   "plugins.design.ui.awaitingAcceptance": "Pendent d’acceptació",
   "plugins.design.ui.previewNotSaved": "Previsualització · sense desar",
   "plugins.design.ui.noneOfThese": "Cap d’aquests?",
+  "plugins.design.ui.buildThese": "Construeix-los",
+  "plugins.design.ui.goesOutWithYourNextRelease": "Surt amb la pròxima versió. Els visitants continuen veient la pàgina d’avui fins que iniciïs la prova.",
   "plugins.design.ui.exploreOtherApproaches": "Explora altres enfocaments",
   "plugins.design.ui.youRefined": "Has refinat {title}",
   "plugins.design.ui.revision": "versió {revision}",

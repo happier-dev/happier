@@ -402,6 +402,8 @@
   "plugins.design.ui.awaitingAcceptance": "Oczekuje na akceptację",
   "plugins.design.ui.previewNotSaved": "Podgląd · niezapisany",
   "plugins.design.ui.noneOfThese": "Żaden z tych?",
+  "plugins.design.ui.buildThese": "Zbuduj te",
+  "plugins.design.ui.goesOutWithYourNextRelease": "Wyjdzie z następnym wydaniem. Odwiedzający widzą dzisiejszą stronę, dopóki nie uruchomisz testu.",
   "plugins.design.ui.exploreOtherApproaches": "Eksploruj inne podejścia",
   "plugins.design.ui.youRefined": "Dopracowany przez Ciebie projekt: {title}",
   "plugins.design.ui.revision": "wersja {revision}",

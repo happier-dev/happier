@@ -60,6 +60,16 @@ const tabs = (container: HTMLElement) => [...container.querySelectorAll<HTMLElem
 const drawnText = (container: HTMLElement) => container.querySelector('.dpc-host')?.shadowRoot?.textContent;
 
 describe('Design panel card', () => {
+    it('builds every design of a visitor test together, once none is still being drawn', async () => {
+        const buildThese = vi.fn();
+        const card = await mount({ visitorTest: true, variants: [VARIANTS[0]!, VARIANTS[1]!, { id: 'v3', index: 3, title: 'Bold band', status: 'building' }] });
+        expect(card.button('Build these').disabled).toBe(true);
+        await card.render({ visitorTest: true, variants: VARIANTS, onBuildThese: buildThese });
+        await card.press('Build these');
+        expect(buildThese).toHaveBeenCalledTimes(1);
+        expect(card.calls.implement).not.toHaveBeenCalled();
+    });
+
     it('fits a portrait variant and Mix inside the resized card while keeping the bottom layer selectable', async () => {
         const receivers = new Map<Element, (width: number, height: number) => void>();
         vi.stubGlobal('ResizeObserver', class {

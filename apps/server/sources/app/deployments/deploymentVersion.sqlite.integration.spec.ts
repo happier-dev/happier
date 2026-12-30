@@ -5,7 +5,11 @@ import {
     DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
     type DeploymentVersionWriteActionIdV1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { DeploymentVersionServingV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import {
+    DeploymentVersionAnswerV1Schema, DeploymentVersionListResultV1Schema,
+    DeploymentVersionServingV1Schema, DeploymentVersionWriteResultV1Schema,
+} from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -22,6 +26,7 @@ import { signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/
 import { registerAccountApiTokenManagementRoutes } from '@/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { auth } from '@/app/auth/auth';
 import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
@@ -89,6 +94,78 @@ describe('Deployment wording versions through the Home', () => {
             expect((await list(outsiderToken)).statusCode).toBe(404);
             await db.teamMembership.delete({ where: { id: membership.id } });
             expect((await list(testerToken)).statusCode).toBe(404);
+        }, { authentication: 'real' });
+    });
+
+    it('keeps a new version saved without rules on the original until the person starts its test', async () => {
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId, requestKey: randomUUID(), name: 'Signup test', audience: [], repository,
+            }));
+            if (!source.ok) throw new Error('Expected a Project Source');
+            const environment = await db.deploymentEnvironment.create({ data: {
+                projectSourceId: source.source.id, createdByAccountId: owner.id, protection: 'nonProduction',
+                purpose: 'standard', deployerMode: 'managers', contentHeaderVersion: 0, contentBodyVersion: 0,
+            } });
+            const person = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+            const agent = await createAccountTokenForTests(owner.id, { kind: 'terminal', authority: 'account_automation' });
+            const action = (id: DeploymentVersionWriteActionIdV1 | typeof DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
+                input: object, bearer = person) => {
+                const bound = bindHomeDomainActionHttpRequestV1(id, { serverId, ...input });
+                return app.inject({ method: 'POST', url: bound.path,
+                    headers: { authorization: `Bearer ${bearer}` }, payload: bound.body as object });
+            };
+            const version = { key, environmentId: environment.id };
+            const listVersion = async () => {
+                const result = await action(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { projectSourceId: source.source.id });
+                expect(result.statusCode, result.body).toBe(200);
+                return DeploymentVersionListResultV1Schema.parse(result.json()).items.find(item =>
+                    item.environmentId === environment.id && item.mayChange && item.key === key);
+            };
+            const visit = async () => {
+                const result = await app.inject({ method: 'POST',
+                    url: `/v1/deployments/environments/${environment.id}/versions/answer`,
+                    payload: { path: '/', consent: 'allowed', visitorId: 'visitor-before-start' } });
+                expect(result.statusCode, result.body).toBe(200);
+                return DeploymentVersionAnswerV1Schema.parse(result.json()).versions;
+            };
+            const draft = await action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { ...version, expectedRevision: null,
+                draft: { title: 'Signup wording', sentence: null, choices: [] } });
+            expect(draft.statusCode, draft.body).toBe(200);
+            const draftRevision = DeploymentVersionWriteResultV1Schema.parse(draft.json()).revision;
+            expect(await listVersion()).toMatchObject({ revision: draftRevision, serving: null });
+            expect(await visit()).toEqual([]);
+
+            const original = { id: 'original', value: { kind: 'text', text: 'Sign up' } };
+            const built = { id: 'built', value: { kind: 'text', text: 'Join now' } };
+            const serving = { originalVersionId: original.id, versions: [original, built], rules: [], allowedOrigins: [] };
+            const saved = await action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { ...version, expectedRevision: draftRevision, serving }, agent);
+            expect(saved.statusCode, saved.body).toBe(200);
+            const savedRevision = DeploymentVersionWriteResultV1Schema.parse(saved.json()).revision;
+            const unstarted = await listVersion();
+            const fallback = { id: original.id, versionId: original.id, kind: 'everyone', off: false };
+            expect(unstarted).toMatchObject({ revision: savedRevision, serving: { test: null, originalVersionId: original.id } });
+            expect.soft(unstarted?.mayChange && unstarted.serving?.rules).toEqual([fallback]);
+            expect(await visit()).toEqual([{ key, revision: savedRevision, versionId: original.id, value: original.value }]);
+
+            const started = await action(DEPLOYMENT_VERSION_START_ACTION_ID_V1, {
+                ...version, expectedRevision: savedRevision,
+                ruleId: unstarted?.mayChange ? unstarted.serving?.rules[0]?.id : undefined,
+                shares: [{ versionId: original.id, percent: 0 }, { versionId: built.id, percent: 100 }],
+                newVisitorsUntilMs: null, resultOnMs: null,
+            });
+            expect(started.statusCode, started.body).toBe(200);
+            const startedRevision = DeploymentVersionWriteResultV1Schema.parse(started.json()).revision;
+            expect(await visit()).toMatchObject([{ key, revision: startedRevision, versionId: built.id, value: built.value,
+                assignment: { versionId: built.id } }]);
+
+            const stopped = await action(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { ...version, expectedRevision: startedRevision });
+            expect(stopped.statusCode, stopped.body).toBe(200);
+            const stoppedRevision = DeploymentVersionWriteResultV1Schema.parse(stopped.json()).revision;
+            const cleared = await action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { ...version, expectedRevision: stoppedRevision, serving });
+            expect(cleared.statusCode, cleared.body).toBe(200);
+            expect(await listVersion()).toMatchObject({ serving: { rules: [] } });
         }, { authentication: 'real' });
     });
 
@@ -344,7 +421,10 @@ describe('Deployment wording versions through the Home', () => {
         });
     });
     it('publishes the tested share, resumes the same assignment, and stops before a stale change', async () => {
-        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+        await withAuthenticatedTestApp(app => {
+            registerDeploymentRoutes(app);
+            artifactsRoutes(app);
+        }, async app => {
             const owner = await db.account.create({ data: { encryptionMode: 'plain', name: 'Owner on Home' } });
             const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
             const reader = await db.account.create({ data: { encryptionMode: 'plain', name: 'Source reader' } });
@@ -536,7 +616,48 @@ describe('Deployment wording versions through the Home', () => {
             expect(refusedConsent.versions[0]).not.toHaveProperty('assignment');
             expect(await db.deploymentVersion.findMany({ where: { environmentId: environment.id } })).toEqual(beforeVisits);
 
-            const stopped = await write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { expectedRevision: 2 });
+            const visitor = { visitorId: testedVisitorId };
+            const servedChoices = async () => DeploymentVersionAnswerV1Schema.parse((await answer(visitor)).json())
+                .versions.map(({ revision: _revision, ...choice }) => choice);
+            const beforeDraftEdit = await servedChoices();
+            const publicHistory = (await historyFor()).json();
+            const humanWords = { title: 'Edited while the agent worked', sentence: 'The current goal', choices: [] };
+            const human = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: 2, draft: humanWords });
+            expect(human.statusCode, human.body).toBe(200);
+            const links = { session: { id: 'build-session' } };
+            const stale = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
+                expectedRevision: 2, draft: { title: 'Stale title', sentence: null, choices: [], links },
+            }, ownerAgentToken);
+            expect.soft(stale.statusCode, stale.body).toBe(409);
+            expect.soft(stale.json()).toMatchObject({ error: 'deployment_conflict' });
+            const reopenDraft = async () => {
+                const response = await action(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { projectSourceId: source.source.id });
+                expect(response.statusCode, response.body).toBe(200);
+                const row = response.json().items.find((item: { key: string }) => item.key === key);
+                const selected = await app.inject({ method: 'GET', url: `/v1/artifacts/${row.content.artifactId}`,
+                    headers: { authorization: `Bearer ${ownerAgentToken}` } });
+                expect(selected.statusCode, selected.body).toBe(200);
+                const envelope = decodePlainArtifactStoredContent(selected.json().body);
+                if (!envelope || typeof envelope !== 'object' || !('body' in envelope) || typeof envelope.body !== 'string') {
+                    throw new Error('Expected the Home’s plain Artifact body envelope');
+                }
+                return { row, draft: JSON.parse(envelope.body) };
+            };
+            const reopened = await reopenDraft();
+            expect(reopened.draft).toEqual(humanWords);
+            const savedLinks = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
+                expectedRevision: reopened.row.revision, draft: { ...reopened.draft, links },
+            }, ownerAgentToken);
+            expect(savedLinks.statusCode, savedLinks.body).toBe(200);
+            const savedWithWords = await reopenDraft();
+            expect(savedWithWords.draft).toEqual({ ...humanWords, links });
+            expect(savedWithWords.row.serving).toEqual(reopened.row.serving);
+            expect(savedWithWords.row.latestPublication).toEqual(reopened.row.latestPublication);
+            expect((await historyFor()).json()).toEqual(publicHistory);
+            expect(savedWithWords.row.lastAskedOnDay).toEqual(reopened.row.lastAskedOnDay);
+            expect(await servedChoices()).toEqual(beforeDraftEdit);
+
+            const stopped = await write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { expectedRevision: savedWithWords.row.revision });
             expect(stopped.statusCode, stopped.body).toBe(200);
             expect(testedVisitorId).toBeDefined();
             expect(otherVisitorId).toBeDefined();
@@ -551,7 +672,7 @@ describe('Deployment wording versions through the Home', () => {
             expect(edits.statusCode, edits.body).toBe(200);
             expect(edits.json().items.map((item: { kind: string }) => item.kind)).toEqual(['stopped', 'started', 'created']);
             expect((await historyFor(outsiderToken)).statusCode).toBe(403);
-            const targeted = await write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { expectedRevision: 3, rules: [
+            const targeted = await write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { expectedRevision: stopped.json().revision, rules: [
                 { id: 'named', kind: 'person', off: false, personIds: ['person-b'], versionId: 'a' },
                 { id: 'plan', kind: 'group', off: false, groupIds: ['subscribed'], versionId: 'b' },
                 { id: 'all', kind: 'everyone', off: false, versionId: 'a' },
@@ -595,7 +716,7 @@ describe('Deployment wording versions through the Home', () => {
             const explanation = await read('explanation', { key, path: '/', personId: 'person-a', groupIds: ['subscribed'] });
             expect(explanation.statusCode, explanation.body).toBe(200);
             expect(explanation.json()).toEqual({ versionId: 'b', reason: 'group', groupName: 'Paid plan',
-                ruleRevision: 4, ranAtMs: expect.any(Number) });
+                ruleRevision: targeted.json().revision, ranAtMs: expect.any(Number) });
             expect((await read('explanation', { key, path: '/' }, outsiderToken)).statusCode).toBe(403);
             expect((await read('audience-choices', {}, outsiderToken)).statusCode).toBe(403);
             const total = async () => Number((await db.$queryRaw<[{ rows: bigint }]>`SELECT total_changes() AS rows`)[0].rows);

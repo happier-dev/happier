@@ -15,6 +15,7 @@ export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableIt
         title: draft?.title ?? null,
         sentence: draft?.sentence ?? null,
         environment: { ...environment, serving, off: rules.every(rule => rule.off), test,
+            ...(draft?.links === undefined ? {} : { links: draft.links }),
             publishedAtMs: latestPublication?.publishedAtMs ?? null,
             changedByName: changedByName ?? null, keptOnPurpose: keptOnPurpose ?? false, oneVersionId: versionForEverybody(serving),
             ...summaries,

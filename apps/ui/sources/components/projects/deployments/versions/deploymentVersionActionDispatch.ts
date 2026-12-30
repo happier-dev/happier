@@ -56,6 +56,7 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
         if (!lifetime?.isCurrent() || !context || !projectSourceId) return refusal('action_account_scope_changed');
         const parsed = DeploymentVersionSaveInputV1Schema.safeParse({ ...fields, serverId: context.serverId, draft: {
             title: draft.title, sentence: draft.sentence,
+            ...(draft.links === undefined ? {} : { links: draft.links }),
             choices: draft.choices.map(({ id, name, sentence }) => ({ id, name: name ?? '', sentence })),
         } });
         if (!parsed.success || !parsed.data.draft) return refusal('invalid_parameters');
@@ -95,12 +96,13 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
             const approvedOrigins = publicationBefore?.allowedOrigins ?? [];
             const requestedOrigins = allowedOrigins ?? approvedOrigins;
             const addedBindings = originDomains?.filter(({ origin }) => requestedOrigins.includes(origin) && !approvedOrigins.includes(origin));
+            const links = (old ?? privateDraft)?.links;
             return saveWithDraft({ environmentId, key: draft.key, expectedRevision, serving: {
                 originalVersionId,
                 versions: draft.choices.map(({ id, value }) => ({ id, value })),
-                rules: publicationBefore?.rules ?? [{ id: originalVersionId, versionId: originalVersionId, kind: 'everyone', off: false }],
+                rules: publicationBefore?.rules ?? [],
                 allowedOrigins: [...requestedOrigins],
-            }, ...(addedBindings?.length ? { originDomains: addedBindings } : {}) }, draft);
+            }, ...(addedBindings?.length ? { originDomains: addedBindings } : {}) }, { ...draft, links });
         },
         saveDraft: ({ environmentId, key, expectedRevision, draft }) => saveWithDraft({ environmentId, key, expectedRevision }, draft),
         start: ({ environmentId, key, expectedRevision, shares, newVisitorsUntilMs, resultOnMs, ruleId }) =>

@@ -402,6 +402,8 @@
   "plugins.design.ui.awaitingAcceptance": "Wartet auf Annahme",
   "plugins.design.ui.previewNotSaved": "Vorschau · nicht gespeichert",
   "plugins.design.ui.noneOfThese": "Nichts dabei?",
+  "plugins.design.ui.buildThese": "Alle umsetzen",
+  "plugins.design.ui.goesOutWithYourNextRelease": "Geht mit deinem nächsten Release raus. Besucher sehen die heutige Seite, bis du den Test startest.",
   "plugins.design.ui.exploreOtherApproaches": "Andere Ansätze erkunden",
   "plugins.design.ui.youRefined": "Du hast {title} verfeinert",
   "plugins.design.ui.revision": "Version {revision}",

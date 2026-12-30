@@ -57,6 +57,7 @@ import { approvalProfilePage } from './features/approvalProfilePage.ja';
 import { apiTokenRecord } from './features/apiTokenRecord.ja';
 import { apiTokenActions } from './features/apiTokenActions.ja';
 import { visitorVersions } from './features/visitorVersions.ja';
+import { pageChanges } from './features/pageChanges.ja';
 import { publicIdentity } from './features/publicIdentity.ja';
 import { connectAssistant } from './features/connectAssistant.ja';
 import { themeSurfaces } from './features/themeSurfaces.ja';
@@ -23574,6 +23575,7 @@ settingsSession: {
    ...apiTokenRecord,
    ...apiTokenActions,
    ...visitorVersions,
+   ...pageChanges,
    ...publicIdentity,
    ...connectAssistant,
    ...themeSurfaces,

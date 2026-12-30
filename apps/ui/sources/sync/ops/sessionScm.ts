@@ -545,13 +545,16 @@ export async function sessionScmPullRequestGet(
     sessionId: string,
     request: ScmPullRequestGetRequest,
     serverId?: string | null,
+    accountId?: string | null,
 ): Promise<ScmPullRequestGetResponse | ScmRpcFailure> {
-    return await callScmPreferMachine<ScmPullRequestGetResponse, ScmPullRequestGetRequest>(
+    return normalizeUiScmFacadeResult(await callScmPreferMachineTransport<ScmPullRequestGetResponse, ScmPullRequestGetRequest>(
         sessionId,
         RPC_METHODS.SCM_PULL_REQUEST_GET,
         request,
         serverId,
-    );
+        undefined,
+        accountId,
+    ));
 }
 
 export async function sessionScmPullRequestOpenCompose(

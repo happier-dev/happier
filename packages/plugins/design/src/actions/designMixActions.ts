@@ -2,8 +2,6 @@ import { z } from 'zod/v4';
 import { defineComposerAttachment, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, parsePluginHostActionInvocation, SESSION_INPUT_HANDOFF_ACTION_ID_V1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import {
-} from '@happier-dev/plugin-sdk/resources';
 import { CanvasEditProposeInputV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/plugin-sdk';
@@ -22,10 +20,11 @@ import { DesignExploreAttachmentValueSchema, designExploreDispatchContext, Desig
 import { designPanelVariantRevisionKey } from '../workflows/designPanelResults.js';
 import { DESIGN_EXPLORE_RENDERER } from '../ui/designPage.js';
 import { designFrameViewports, designViewports } from '../ui/editor/designWorkProjection.js';
-import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
+import { DESIGN_ACTION_IDS as ids, designActionName } from './designActionIds.js';
 import { conflict, defineDesignAccountAction, designActionJsonSchema, designArtifactRef, designArtifactRevision,
     designRepoWorkRef, designRepoSaveBasis, designWorkMutation, openDesignWorkRevision, save, saveDesignPackageContent } from './designActions.js';
 import { proposeCanvasEdit } from './designProposalActions.js';
+import { designVisitorTestAttachment, designVisitorTestSelection, visitorTestImplementMessage } from './designVisitorTest.js';
 import { DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
 export { DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
 
@@ -64,6 +63,7 @@ const selectedLayers = {
 };
 const attachmentValue = z.union([
     mixAttachmentValue,
+    designVisitorTestAttachment,
     DesignExploreAttachmentValueSchema,
     z.strictObject({ ...selectedLayers, ref: designArtifactRef, expectedRevision: designArtifactRevision }),
     z.strictObject({ ...selectedLayers, ref: designRepoWorkRef, repoSaveBasis: designRepoSaveBasis,
@@ -84,15 +84,18 @@ const displayedSelectionLabels = {
 } as const;
 const displayedSelection = z.enum(['drawn', 'refined']);
 
-const handoffInput = z.strictObject({
+const handoffTarget = {
+    sessionId: designId,
+    idempotencyKey: PluginSessionInputIdempotencyKeyV1Schema,
+};
+const handoffInput = z.union([z.strictObject({
     ...mixShape,
     intentNotes,
     draftFrame: DesignFrameV1Schema.optional(),
     breakpointProjection: DesignBreakpointProjectionSchema.optional(),
     displayedSelection: displayedSelection.optional(),
-    sessionId: designId,
-    idempotencyKey: PluginSessionInputIdempotencyKeyV1Schema,
-});
+    ...handoffTarget,
+}), z.strictObject({ visitorTest: designVisitorTestSelection, ...handoffTarget })]);
 
 export const DESIGN_MIX_ATTACHMENT = defineComposerAttachment({
     title: { key: 'plugins.design.text.designSelection', fallback: 'Design selection' },
@@ -441,8 +444,23 @@ export const designMixActions = {
         ...defineDesignAccountAction(ids.mixHandoff, { key: 'plugins.design.actions.mix.handoff', fallback: 'Send Design mix to agent' }, handoffInput, true, async (input, context) => {
             const targets = context.sessionTargetsV1?.targets;
             const session = targets?.length === 1 ? targets[0] : undefined;
-            if (!session || session.serverId !== input.destination.ref.serverId) {
+            const visitorTest = 'visitorTest' in input ? input.visitorTest : undefined;
+            const serverId = 'visitorTest' in input ? input.visitorTest.environment.serverId : input.destination.ref.serverId;
+            if (!session || session.serverId !== serverId || visitorTest?.versions.some(({ selection }) => selection.ref.serverId !== serverId)) {
                 refuse('session_target_unavailable', 'Select a Session on the same Home as the selected Design.');
+            }
+            const send = async (message: Pick<ReturnType<typeof designImplementMessage>, 'text' | 'attachments'> | ReturnType<typeof visitorTestImplementMessage>) => {
+                const request = parsePluginHostActionInvocation(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
+                    v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
+                    delivery: 'send', idempotencyKey: input.idempotencyKey, input: message,
+                });
+                const result = await context.services.actions.execute(request.actionId, request.input, { signal: context.signal });
+                return projectNativeJsonValueForTransport(result);
+            };
+            if ('visitorTest' in input) {
+                const read = createPinnedDesignFrameReader(context);
+                await Promise.all(input.visitorTest.versions.map(({ selection }) => read(selection)));
+                return send(visitorTestImplementMessage(input.visitorTest));
             }
             if (input.draftFrame && (input.variants.length || input.draftFrame.frameId !== input.destination.frameId)) {
                 refuse('design_invalid_edit', 'Send the selected draft on its original frame.');
@@ -468,13 +486,7 @@ export const designMixActions = {
             if (!inline && input.variants.length) {
                 refuse('design_mix_apply_first', 'Apply this Mix before sending it to the agent.');
             }
-            const request = parsePluginHostActionInvocation(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
-                v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
-                delivery: 'send', idempotencyKey: input.idempotencyKey,
-                input: { text, attachments },
-            });
-            const result = await context.services.actions.execute(request.actionId, request.input, { signal: context.signal });
-            return projectNativeJsonValueForTransport(result);
+            return send({ text, attachments });
         }, { changesAccount: false }),
         confirmVerb: { key: 'plugins.design.text.implement', fallback: 'Implement' },
         confirmation: { title: { key: 'plugins.design.text.implementThisDesignQuestion', fallback: 'Implement this design?' }, body: { key: 'plugins.design.text.thisSessionGetsTheDesignAndStarts', fallback: 'This session gets the design and starts building it.' }, confirmLabel: { key: 'plugins.design.text.implement', fallback: 'Implement' }, inputFields: implementFields,

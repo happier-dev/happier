@@ -3,8 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { NavigationBackChromeProvider } from '@/components/ui/layout/NavigationBackChrome';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -20,9 +19,11 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 
 import type { DeploymentChangeView, DeploymentVersionActions, DeploymentVersionChoiceView, DeploymentVersionView } from './deploymentVersionViews';
 import { TestDays } from './TestDays';
+import { TestLinks, VersionDesignLink } from './TestLinks';
 import { TestNumbers } from './TestNumbers';
 import { readingTrouble, testAnswer, type DeploymentTestReading } from './testReading';
 import { TestSteps } from './TestSteps';
+import type { DeploymentTestLink } from './useDeploymentTestLinks';
 import { useVersionEffect } from './useVersionEffect';
 import { VersionFigure } from './VersionFigure';
 import { shareLine, VersionLanes, type VersionLaneLine } from './VersionLanes';
@@ -32,7 +33,6 @@ import { audienceWords, changeTitle, versionLetter, versionTestRuns } from './ve
 const formatDay = (atMs: number) => formatWithCachedDateTimeFormatter(atMs, undefined, { day: 'numeric', month: 'long' });
 
 const NO_LINKS: readonly never[] = [];
-const LINK_ICONS = { release: 'rocket-launch', pullRequest: 'git-pull-request', session: 'chat-circle' } as const satisfies Record<string, IconName>;
 
 /** One test: which versions there are, who gets which, and the one thing to do now. */
 export const DeploymentTestView = React.memo(function DeploymentTestView({ change, version, actions, counted, reading = null, nowMs, onBack, onStart, onAnotherRound, onChangeShares, onTellMe, onShare, links = NO_LINKS, onTurnOnInsights, onOpenApproval }: Readonly<{
@@ -54,7 +54,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     onTellMe?: () => void;
     onShare?: () => void;
     /** Where this change came from. */
-    links?: readonly Readonly<{ kind: 'release' | 'pullRequest' | 'session'; id: string; title: string; open: () => void }>[];
+    links?: readonly DeploymentTestLink[];
     onTurnOnInsights: () => void;
     onOpenApproval: (approvalId: string) => void;
 }>) {
@@ -121,6 +121,9 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
             over={over} size={over && (choices.length < 3 || choice.original || choice.id === aboutId) ? 'large' : 'normal'}
             close={over && !choice.original && choice.id !== aboutId && !reading.comparison.qualifyingVersions.includes(choice.id)} />
     ) : undefined, [aboutId, choices.length, over, reading, winnerId]);
+
+    const designLink = React.useMemo(() => links.some((link) => link.kind === 'design')
+        ? (choice: DeploymentVersionChoiceView, narrow: boolean) => <VersionDesignLink links={links} versionId={choice.id} short={narrow} /> : undefined, [links]);
 
     const title = kept ? kept.original ? t('visitorVersions.stayedTitle') : t('visitorVersions.chosenTitle', { version: letterOf(kept.id) })
         : answer?.title ?? (stopped ? t('visitorVersions.stoppedTitle') : choose ? t('visitorVersions.chooseTitle') : changeTitle(change));
@@ -195,13 +198,11 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
                             <RoundButton testID="visitor-test.stay" display="secondary" title={t('visitorVersions.stay')} loading={staying} onPress={() => void stay()} />
                         </View>
                     ) : null}
-                    <VersionLanes testID="visitor-test.version" choices={choices} shares={percents} arriving={arriving} active={takesNew} line={line} weights={weights} winnerId={winnerId} replaced={kept !== null && !kept.original} below={below} />
+                    <VersionLanes testID="visitor-test.version" choices={choices} shares={percents} arriving={arriving} active={takesNew} line={line} weights={weights} winnerId={winnerId} replaced={kept !== null && !kept.original} below={below} foot={designLink} />
                     {reading && running && reading.comparison.cohorts.length > 0 ? <TestDays cohorts={reading.comparison.cohorts} startedAtMs={test?.startedAtMs ?? reading.comparison.cohorts[0]!.at}
                         newVisitorsUntilMs={test?.newVisitorsUntilMs ?? null} resultOnMs={test?.resultOnMs ?? null} day={formatDay} /> : null}
                     <VersionNotes notes={notes} />
-                    {links.length > 0 ? <View testID="visitor-test.links" style={styles.links}>{links.map((link) => (
-                        <View key={`${link.kind}:${link.id}`} style={styles.link}><Icon name={LINK_ICONS[link.kind]} size={14} /><TextLinkButton label={link.title} onPress={link.open} /></View>
-                    ))}</View> : null}
+                    <TestLinks links={links} />
                     {reading ? <TestNumbers reading={reading} choices={choices} over={over} /> : null}
                 </View></BareSectionContent></ItemGroup>
             </ItemList>
@@ -211,8 +212,6 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
 
 const styles = StyleSheet.create((theme) => ({
     asked: { color: theme.colors.text.secondary },
-    links: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s24, rowGap: theme.space.s8 },
-    link: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     choices: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
     body: { gap: theme.space.s32, paddingTop: theme.space.s20, paddingBottom: theme.space.s40 },
 }));

@@ -402,6 +402,8 @@
   "plugins.design.ui.awaitingAcceptance": "承諾待ち",
   "plugins.design.ui.previewNotSaved": "プレビュー · 未保存",
   "plugins.design.ui.noneOfThese": "どれも違いますか？",
+  "plugins.design.ui.buildThese": "これらを実装",
+  "plugins.design.ui.goesOutWithYourNextRelease": "次のリリースで公開されます。テストを開始するまで、訪問者には今のページが表示されます。",
   "plugins.design.ui.exploreOtherApproaches": "別のアプローチを探索",
   "plugins.design.ui.youRefined": "{title} を調整しました",
   "plugins.design.ui.revision": "バージョン {revision}",

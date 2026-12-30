@@ -2047,6 +2047,7 @@ export class SessionDraftRepository {
     writeSessionDraftLocalSupplement(params: Readonly<{
         scope: SessionDraftRepositoryScope;
         address: SessionDraftAddressV2;
+        materializationIntent?: SessionDraftMaterializationIntent;
         patch: Readonly<{
             launchUserAttemptId?: string | null;
             embedNewSessionOwnerId?: string | null;
@@ -2104,7 +2105,10 @@ export class SessionDraftRepository {
         if (params.patch.legacyExistingSessionDraftV1 === null) delete nextSupplement.legacyExistingSessionDraftV1;
         else if (params.patch.legacyExistingSessionDraftV1 === true) nextSupplement.legacyExistingSessionDraftV1 = true;
         const meaningfulContent = isUnauthoredNewSessionContext(existing)
-            ? hasLocalInstructionsAuthoring(nextSupplement)
+            ? params.materializationIntent !== 'seededContext'
+                && hasLocalInstructionsAuthoring(nextSupplement)
+                && !areJsonValuesEqual(existing.localSupplement.newSessionLocalState?.instructionsDraft ?? null,
+                    nextSupplement.newSessionLocalState?.instructionsDraft ?? null)
             : existing.localRawDocument
                 && hasMeaningfulContent(existing.localRawDocument, params.address, { localSupplement: nextSupplement });
         this.writeReplica(params.scope, { ...existing, localSupplement: nextSupplement,

@@ -19,6 +19,7 @@ import { starterWork } from '../artifacts/designWorkCreation.js';
 import { DesignViewportV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { DesignPanelKeepSchema, readDesignPanelSentBrief } from '../artifacts/designExplore.js';
+import { DesignPanelVisitorTestSchema, readDesignPanelVisitorTest } from '../workflows/designPanelVisitorTest.js';
 import { resolveDesignPanelKeep } from './designMixActions.js';
 
 const pinnedArtifact = {
@@ -41,6 +42,7 @@ const panelInputs = z.strictObject({
     engines: z.array(engineSelection).min(1),
     judgeEngine: engineSelection.nullish(),
     keep: z.array(DesignPanelKeepSchema).optional(),
+    visitorTest: DesignPanelVisitorTestSchema.describe('For designs that become versions of a page tried with visitors. Pass the Environment on this Session’s Home and the short key for variant(key, original).').optional(),
 });
 const generationInput = z.strictObject({
     directions: z.array(z.string()).min(1).optional(),
@@ -90,8 +92,9 @@ export function readDesignPanelAcceptedInput(accepted: unknown) {
     }
     const note = typeof accepted.note === 'string' ? accepted.note : undefined;
     const keep = request?.references;
+    const visitorTest = readDesignPanelVisitorTest(accepted);
     return { brief, ...(note === undefined ? {} : { note }), ...(mode === undefined ? {} : { mode }), target, ...(system == null ? {} : { system }), ...(evidence === undefined ? {} : { evidence }), engines,
-        judgeEngine: judgeEngine ?? null, ...(previous === undefined ? {} : { previous }), ...(keep === undefined ? {} : { keep }) };
+        judgeEngine: judgeEngine ?? null, ...(visitorTest ? { visitorTest } : {}), ...(previous === undefined ? {} : { previous }), ...(keep === undefined ? {} : { keep }) };
 }
 
 export function readDesignPanelGeneration(accepted: unknown): z.infer<typeof generationInput> {
@@ -125,7 +128,8 @@ async function readImprovedDesignInput(context: PluginAccountActionContext, acce
     return { brief: brief || (typeof artifact.header.title === 'string' ? artifact.header.title : ''),
         target: { ref, revision: artifact.revision, frames: [{ frameId, frameRevision: frame.frameRevision }] },
         ...(accepted.system == null ? {} : { system: accepted.system }),
-        engines: Array.from({ length: designs }, () => engine), judgeEngine: accepted.judgeEngine };
+        engines: Array.from({ length: designs }, () => engine), judgeEngine: accepted.judgeEngine,
+        visitorTest: readDesignPanelVisitorTest(accepted) };
 }
 
 /** Puts the panel above the ones already on this Session's Board. An unread Board still gets the panel, below them. */
@@ -158,7 +162,7 @@ export const designPanelStartAction = {
             const recoveryRunId = previous?.recoveryRunId;
             const targets = context.sessionTargetsV1?.targets;
             const session = sessionId && targets?.length === 1 ? targets[0] : undefined;
-            if ((sessionId || previous || improve) && !session) {
+            if ((!session && (sessionId || previous || improve)) || (explicit.visitorTest && explicit.visitorTest.environment.serverId !== session?.serverId)) {
                 throw new PluginError({ code: 'session_target_unavailable', message: 'Select a Session and Design references on the same Home.' });
             }
             const serverId = session?.serverId ?? context.accountScope?.serverId;
@@ -171,10 +175,12 @@ export const designPanelStartAction = {
                 }
                 let brief = explicit.brief;
                 let system = explicit.system;
-                if (previous && (brief === undefined || system === undefined)) {
+                let visitorTest = explicit.visitorTest;
+                if (previous) {
                     const prior = await context.services.actions.execute(WORKFLOW_RUN_GET_ACTION_ID_V1,
                         { runId: previous.runId, includeUsage: false }, { signal: context.signal });
                     const { acceptedContext } = readDesignPanelRunResult(prior, previous.runId, session.sessionId, context.plugin.id);
+                    visitorTest = readDesignPanelVisitorTest(acceptedContext.inputs) ?? visitorTest;
                     system ??= panelInputs.shape.system.parse(acceptedContext.inputs.system ?? undefined);
                     brief ??= readImprovementBrief(acceptedContext.inputs);
                     if (brief === undefined) {
@@ -189,7 +195,7 @@ export const designPanelStartAction = {
                         pluginVersion: context.plugin.version },
                     inputs: { improve, rounds: improve.rounds, request: brief ?? '', engines: explicit.engines.map(selectEngine),
                         judgeEngine: selectEngine(explicit.judgeEngine), ...(engineLabels ? { engineLabels } : {}),
-                        ...(system ? { system } : {}),
+                        ...(system ? { system } : {}), ...(visitorTest ? { visitorTest } : {}),
                         publication: await publishDesignPanel(context, runId, session) },
                     executionTarget: { kind: 'session' },
                 }, { sessionAddress: session, signal: context.signal }));
@@ -216,7 +222,7 @@ export const designPanelStartAction = {
                 const inherited = Array.isArray(defaults.engines) && defaults.engines.length ? defaults.engines : undefined;
                 const engines = explicit.engines ?? (inherited && designs !== undefined
                     ? Array.from({ length: designs }, (_, index) => inherited[index % inherited.length]) : inherited);
-                fields = { ...defaults, ...explicit, engines };
+                fields = { ...defaults, ...explicit, engines, visitorTest: defaults.visitorTest ?? explicit.visitorTest };
                 const publication = observation.acceptedContext.inputs.publication;
                 if (isRecord(publication) && publication.runId === previous.runId) {
                     previousBoardItemId = previous.runId;
@@ -237,7 +243,7 @@ export const designPanelStartAction = {
             if (!parsed.success || !brief) {
                 throw new PluginError({ code: 'invalid_input', message: 'Choose a Design brief, target and at least one engine.' });
             }
-            const { mode = DEFAULT_DESIGN_EXPLORATION_MODE, target, system, evidence, engines, judgeEngine } = parsed.data;
+            const { mode = DEFAULT_DESIGN_EXPLORATION_MODE, target, system, evidence, engines, judgeEngine, visitorTest } = parsed.data;
             if ([...('ref' in target ? [target] : []), ...(system ? [system] : []), ...(evidence ?? [])]
                 .some(artifact => artifact.ref.serverId !== serverId)) {
                 throw new PluginError({ code: session ? 'session_target_unavailable' : 'design_content_unavailable',
@@ -260,7 +266,7 @@ export const designPanelStartAction = {
                 inputs: { request: { brief, mode, ...(roundNote?.trim() ? { note: roundNote } : {}),
                     ...roundGeneration,
                     references: keep, ...kept }, mode, target: drawnOn, system: system ?? null, evidence: evidence ?? [], engines: drawing,
-                    judgeSelection: judging,
+                    judgeSelection: judging, ...(visitorTest ? { visitorTest } : {}),
                     ...(roundNote === undefined ? {} : { note: roundNote }),
                     ...(previous ? { previous: { runId: previous.runId, round: previous.round } } : {}), ...(previousBoardItemId ? { previousBoardItemId } : {}),
                     ...(publication ? { publication } : {}) },

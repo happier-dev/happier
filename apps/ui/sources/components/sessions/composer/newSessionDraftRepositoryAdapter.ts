@@ -320,6 +320,7 @@ export function writeNewSessionDraftToRepository(input: Readonly<{
         scope: input.scope,
         address: { kind: 'newSession', draftId: input.draftId },
         patch: { newSessionLocalState: buildNewSessionDraftLocalState(draft) },
+        materializationIntent: input.materializationIntent,
     });
     fireAndForget(
         flushSessionDraft({ scope: input.scope, address: { kind: 'newSession', draftId: input.draftId } }),
@@ -380,6 +381,7 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
         scope: input.scope,
         address: { kind: 'newSession', draftId: input.draftId },
         patch: { newSessionLocalState: buildNewSessionDraftLocalState(draft) },
+        materializationIntent: input.materializationIntent,
     });
     fireAndForget(
         flushSessionDraft({ scope: input.scope, address: { kind: 'newSession', draftId: input.draftId } }),
@@ -434,9 +436,11 @@ export function writeNewSessionInstructionsToRepository(input: Readonly<{
     draftId: string;
     instructionsDraft: NewSessionDraft['instructionsDraft'];
     promptStack?: NewSessionDraft['promptStack'];
+    materializationIntent?: 'seededContext';
 }>): void {
     const address = { kind: 'newSession' as const, draftId: input.draftId };
     if (!getSessionDraftSnapshot(input.scope, address)) {
+        if (input.materializationIntent === 'seededContext') return;
         // Explicit Instructions authoring materializes the ordinary draft;
         // passive configuration autosaves retain their existing userEdit rule.
         writeNewSessionDraft({ scope: input.scope, draftId: input.draftId,

@@ -2,6 +2,18 @@ import { fillTranslation } from './fillTranslation';
 
 /** Tests with visitors and feature flags in Insights (plans agents-at-work 14 and 15). */
 export type VisitorVersionsCopy = Readonly<{
+    openDesign: string;
+    linkSession: string;
+    linkPullRequest: string;
+    linkRelease: string;
+    putOnlineHidden: string;
+    nextMergeFirst: string;
+    nextMerged: string;
+    startOnlyWhereOnline: string;
+    nextClosed: string;
+    nextNotRead: string;
+    openDeployments: string;
+    buildAgain: string;
     tests: string;
     flags: string;
     events: string;

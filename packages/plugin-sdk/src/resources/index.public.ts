@@ -99,4 +99,6 @@ export type { PluginSessionInboxResourceBindingV1, PluginSessionInboxRowV1, Plug
 export { createDeploymentTargetOptionsResource } from '../resources.js';
 export { createCloudSavedEnvironmentOptionsResource } from './cloudSavedEnvironmentOptions.js';
 
+export { DeploymentEnvironmentRefV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
+
 export { readSkillFrontmatterV1 } from '../resources.js';

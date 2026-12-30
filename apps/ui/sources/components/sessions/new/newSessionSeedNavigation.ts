@@ -58,6 +58,8 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
     seed: unknown;
     configurationDraft?: NewSessionDraft;
     teamModelSeed?: NewSessionTeamModelSeed;
+    /** A host-owned identity for an existing draft or a fresh seed. */
+    reuseDraftId?: string;
     presentation?: SessionAuthoringPresentation;
     afterSend?: 'open';
     /** Host-owned prepared media; never part of the public seed. */
@@ -79,6 +81,7 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
         ]);
         const outcome = seedAndOpenNewSession({
             seed: params.seed,
+            ...(params.reuseDraftId === undefined ? {} : { reuseDraftId: params.reuseDraftId }),
             ...(params.presentation?.createDraftId ? { createDraftId: params.presentation.createDraftId } : {}),
             ...(params.configurationDraft ? { configurationDraft: params.configurationDraft } : {}),
             ...(params.teamModelSeed ? { teamModelSeed: params.teamModelSeed } : {}),

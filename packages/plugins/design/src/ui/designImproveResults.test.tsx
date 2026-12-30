@@ -12,6 +12,7 @@ import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_PANEL_WORKFLOW, designPanelPublication } from '../workflows/designPanel.js';
+import type { DesignPanelVisitorTest } from '../workflows/designPanelVisitorTest.js';
 import { DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_PREPARE_DRAFT_ID } from '../workflows/designPanelResults.js';
 import { resolveConfiguredWidgetInputs } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -42,7 +43,7 @@ const CODEX = 'agent:happier.agent.codex/codex';
 const CLAUDE = 'agent:happier.agent.claude/claude';
 
 /** A finished Keep improving run, as `workflow.run.get` returns it. */
-function finishedRun(improve: Record<string, unknown>, engineLabels?: { improve: string; judge: string }, state: 'succeeded' | 'interrupted' | 'cancelled' = 'succeeded') {
+function finishedRun(improve: Record<string, unknown>, engineLabels?: { improve: string; judge: string }, state: 'succeeded' | 'interrupted' | 'cancelled' = 'succeeded', visitorTest?: DesignPanelVisitorTest) {
     return WorkflowRunGetResultV1Schema.parse({
         run: {
             id: runId, sourceArtifactId: null, ownerAccountId: 'account-a', visibleTeamId: null,
@@ -59,7 +60,7 @@ function finishedRun(improve: Record<string, unknown>, engineLabels?: { improve:
             source: { kind: 'catalog', ref: formatWorkflowDefinitionRefV1({ kind: 'plugin', contribution: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_PANEL_WORKFLOW.id } }), version: '0.0.0' },
             inputs: { improve, rounds: improve.rounds, brief: 'Make Team the obvious choice',
                 engines: [parseWorkflowLiteralEngineSelectionV1(CODEX).data], judgeEngine: parseWorkflowLiteralEngineSelectionV1(CLAUDE).data,
-                ...(engineLabels ? { engineLabels } : {}) }, machineId: 'machine-a', executionTarget: { kind: 'session' },
+                ...(engineLabels ? { engineLabels } : {}), ...(visitorTest ? { visitorTest } : {}) }, machineId: 'machine-a', executionTarget: { kind: 'session' },
             materializedLeaves: [], frozenChildren: {},
             workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
             origin: { kind: 'direct', originSessionId: session.sessionId },
@@ -118,6 +119,8 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     engineLabels?: { improve: string; judge: string };
     displayedRound?: ReturnType<typeof designDisplayedRevision>;
     readDisplayedRevision?: Parameters<typeof mountDesignPanelWidget>[0]['readDisplayedRevision'];
+    visitorTest?: DesignPanelVisitorTest;
+    onBuildVersions?: Parameters<typeof mountDesignPanelWidget>[0]['onBuildVersions'];
     onRestoreTurn?: Parameters<typeof mountDesignPanelWidget>[0]['onRestoreTurn'];
     prepareMix?: Parameters<typeof mountDesignPanelWidget>[0]['prepareMix'];
     openedWorks?: Map<number, ReturnType<typeof work>>;
@@ -193,7 +196,7 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
         const dispose = mountDesignPanelWidget({
             element, signal: lifetime.signal, session, launchInput: widget.input,
             async executeAction(id: string, value: JsonValue) {
-                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return finishedRun(improve, options.engineLabels, options.cancelled ? 'cancelled' : options.interrupted ? 'interrupted' : 'succeeded');
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return finishedRun(improve, options.engineLabels, options.cancelled ? 'cancelled' : options.interrupted ? 'interrupted' : 'succeeded', options.visitorTest);
                 if (id === 'workflow.run.wait') return new Promise(() => {});
                 if (id === 'discussion.list') return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false, discussions: [] };
                 if (id === 'action.options.resolve') {
@@ -226,7 +229,7 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
                 return { artifactId: target.artifactId, revision: target.revision, title: 'Pricing hero', work: options.laterBest ? asDrawn : home.rows.get(target.artifactId)!,
                     ...(options.laterBest ? { media, breakpointProjection } : {}) };
             },
-            onOpenInDetails: vi.fn(), onImplement, onPreviewDraft, onRefine,
+            onOpenInDetails: vi.fn(), onImplement, onPreviewDraft, onRefine, onBuildVersions: options.onBuildVersions,
             readDisplayedRevision: options.readDisplayedRevision,
             onRestoreTurn: options.onRestoreTurn,
             prepareMix: options.prepareMix,
@@ -272,6 +275,23 @@ it('hands the selected rejected round to Implement with its notes and without ad
     expect(saves).toEqual([]);
     const handoff = onImplement.mock.calls[0]![0];
     expect(handoff.opened.work.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Team, the obvious choice' });
+});
+
+it('builds only the selected saved improvement for a visitor test', async () => {
+    const visitorTest = { key: 'pricing', environment: { serverId: session.serverId,
+        projectSourceId: 'storefront', environmentId: 'staging' } };
+    const onBuildVersions = vi.fn();
+    const { later, tabs, button, saves, onImplement } = await mountImprovement([], { visitorTest, onBuildVersions, laterBest: true });
+    await act(async () => tabs()[1]!.click());
+    expect(button('Build this')?.disabled).toBe(true);
+    await act(async () => tabs()[2]!.click());
+    await act(async () => button('Build this')!.click());
+    expect(onBuildVersions).toHaveBeenCalledExactlyOnceWith(runId, visitorTest, [expect.objectContaining({
+        ref: expect.objectContaining({ revision: later }),
+        round: { runId, round: 2 },
+    })]);
+    expect(saves).toHaveLength(0);
+    expect(onImplement).not.toHaveBeenCalled();
 });
 
 it('shows a capture failure before the first round and keeps the original design', async () => {

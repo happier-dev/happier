@@ -26,7 +26,7 @@ export function shareLine(share: number, takesNew: boolean): VersionLaneLine {
 }
 
 /** All visitors above, the versions below, and as many of them running into each version as it gets. */
-export const VersionLanes = React.memo(function VersionLanes({ choices, shares, arriving = shares, active, line, weights, winnerId, replaced = false, below, testID }: Readonly<{
+export const VersionLanes = React.memo(function VersionLanes({ choices, shares, arriving = shares, active, line, weights, winnerId, replaced = false, below, foot, testID }: Readonly<{
     choices: readonly DeploymentVersionChoiceView[];
     /** In the order of `choices`, out of 100. */
     shares: readonly number[];
@@ -42,6 +42,8 @@ export const VersionLanes = React.memo(function VersionLanes({ choices, shares, 
     replaced?: boolean;
     /** The numbers of a version, under its name. */
     below?: (version: DeploymentVersionChoiceView, index: number, laneWidthPx: number) => React.ReactNode;
+    /** What can be opened from a version, last in its lane. */
+    foot?: (version: DeploymentVersionChoiceView, narrow: boolean) => React.ReactNode;
     testID?: string;
 }>) {
     const [width, setWidth] = React.useState(0);
@@ -68,7 +70,7 @@ export const VersionLanes = React.memo(function VersionLanes({ choices, shares, 
                         </Text>
                     );
                     return (
-                        <View key={version.id} testID={testID ? `${testID}.${version.id}` : undefined} style={[styles.lane, { flexGrow: weights?.[index] ?? 1 }]} accessible={!below}
+                        <View key={version.id} testID={testID ? `${testID}.${version.id}` : undefined} style={[styles.lane, { flexGrow: weights?.[index] ?? 1 }]} accessible={!below && !foot}
                             accessibilityLabel={[versionSpokenName(version, index), words?.text].filter(Boolean).join('. ')}>
                             <View style={version.id === winnerId ? styles.winner : null}><VersionPicture version={version} /></View>
                             <View style={[styles.caption, narrow ? styles.captionNarrow : null]}>
@@ -77,6 +79,7 @@ export const VersionLanes = React.memo(function VersionLanes({ choices, shares, 
                             </View>
                             {named || narrow ? share : null}
                             {width > 0 ? below?.(version, index, boxes[index]!.width) : null}
+                            {foot ? <View style={[styles.foot, narrow ? styles.footNarrow : null]}>{foot(version, narrow)}</View> : null}
                         </View>
                     );
                 })}
@@ -95,6 +98,8 @@ const styles = StyleSheet.create((theme) => ({
     captionNarrow: { justifyContent: 'center' },
     name: { color: theme.colors.text.primary, flexShrink: 1 },
     line: { color: theme.colors.text.secondary, flexShrink: 1, fontVariant: ['tabular-nums'] },
+    foot: { alignItems: 'flex-start', marginTop: theme.space.s6 },
+    footNarrow: { flexDirection: 'row', justifyContent: 'center' },
     lineNarrow: { textAlign: 'center' },
     strong: { color: theme.colors.text.primary },
 }));

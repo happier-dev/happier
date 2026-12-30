@@ -9,13 +9,14 @@ import { DeploymentFlagView } from '@/components/projects/deployments/versions/D
 import { DeploymentTestsView, deploymentTestEntries } from '@/components/projects/deployments/versions/DeploymentTestsView';
 import { DeploymentTestView } from '@/components/projects/deployments/versions/DeploymentTestView';
 import { openTestStart } from '@/components/projects/deployments/versions/openTestStart';
+import type { TestMakingFacts } from '@/components/projects/deployments/versions/TestMaking';
 import { ClosedEnvironment } from '@/components/projects/deployments/versions/ClosedEnvironment';
 import { openFlagsRemoval } from '@/components/projects/deployments/versions/openFlagsRemoval';
 import { openFlagWhy } from '@/components/projects/deployments/versions/openFlagWhy';
 import { createManyVisitorFlags, createManyVisitorTests, createVisitorChange, createVisitorChanges, createVisitorDrafts, createVisitorFlags, createVisitorReading, createVisitorStartNumbers, createVisitorTest, createVisitorTestDates, createVisitorVersion, createVisitorVersionActions, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 const VISITOR_ANSWERS = ['one-winner', 'several-winners', 'too-close', 'too-few', 'limit-uncertain', 'limit-exceeded', 'uneven', 'display-gap', 'missing-evidence', 'in-order'] as const;
-export const VISITOR_VERSIONS_STATES = ['test', 'running', 'stopped', 'refused', 'uncounted', 'choose', 'last-visitors', 'four', 'numbers', 'numbers-two', 'start', 'start-slow', 'start-rule', ...VISITOR_ANSWERS, 'kept', 'tests', 'tests-empty', 'flags', 'flags-empty', 'flags-drafts', 'draft', 'flag', 'flag-half', 'flag-number', 'flag-tested', 'flag-off-tested', 'flag-refused', 'flag-full', 'flag-closed', 'flag-away', 'closed', 'flag-try', 'why', 'removal', 'flags-many', 'tests-many'] as const;
+export const VISITOR_VERSIONS_STATES = ['test', 'running', 'stopped', 'refused', 'uncounted', 'choose', 'last-visitors', 'four', 'numbers', 'numbers-two', 'start', 'start-slow', 'start-rule', ...VISITOR_ANSWERS, 'kept', 'tests', 'tests-empty', 'flags', 'flags-empty', 'flags-drafts', 'draft', 'draft-open', 'draft-merged', 'draft-closed', 'draft-refused', 'flag-made', 'flag-made-merged', 'flag', 'flag-half', 'flag-number', 'flag-tested', 'flag-off-tested', 'flag-refused', 'flag-full', 'flag-closed', 'flag-away', 'closed', 'flag-try', 'why', 'removal', 'flags-many', 'tests-many'] as const;
 export type VisitorVersionsSpecimenState = (typeof VISITOR_VERSIONS_STATES)[number];
 
 const NOOP = () => {};
@@ -28,7 +29,7 @@ export function VisitorVersionsSpecimen({ state }: Readonly<{ state: VisitorVers
         : state === 'flags-many' || state === 'removal' ? <DeploymentFlagsView nowMs={VISITOR_VERSIONS_NOW} changes={createManyVisitorFlags()} visible onOpen={NOOP} onNew={NOOP} onAskAgent={NOOP}
             onRemoveFromCode={(keys) => openFlagsRemoval({ flags: createManyVisitorFlags().filter((change) => keys.includes(change.key)).map((change) => ({ change, version: change.environments[1]! })), nowMs: VISITOR_VERSIONS_NOW,
                 loadLines: async (wanted) => Object.fromEntries(wanted.map((key) => [key, CODE])), onRemove: NOOP })} />
-        : state === 'draft' ? <DeploymentDraftView draft={createVisitorDrafts()[1]!} actions={createVisitorVersionActions()} onBack={NOOP} onOpenApproval={NOOP} />
+        : state.startsWith('draft') ? <DeploymentDraftView making={state === 'draft' ? { links: [], nextStep: { kind: 'none' } } : makingOf(state)} draft={createVisitorDrafts()[1]!} actions={createVisitorVersionActions()} onBack={NOOP} onOpenApproval={NOOP} />
         : state === 'flags' || state === 'flags-empty' || state === 'flags-drafts'
         ? <DeploymentFlagsView nowMs={VISITOR_VERSIONS_NOW} changes={state === 'flags-empty' ? [] : createVisitorFlags()} drafts={state === 'flags-drafts' ? createVisitorDrafts() : []} onOpenDraft={NOOP} visible onOpen={NOOP} onNew={NOOP} />
         : state.startsWith('flag') ? <Flag key={state} state={state} /> : <Body key={state} state={state} />}</View>;
@@ -42,6 +43,16 @@ const HISTORY = [
     { id: '1', atMs: VISITOR_VERSIONS_NOW - 180_000_000, byName: 'Nora', kind: 'created', audience: null },
 ] as const;
 const answerWhy = (visitor: { personId: string | null }) => ({ status: 'ready' as const, retry: NOOP, value: { versionId: visitor.personId === 'nora' ? 'new' : 'original', reason: visitor.personId === 'nora' ? 'team' as const : 'noRule' as const, groupName: null, ranAtMs: VISITOR_VERSIONS_NOW } });
+
+const LINKS: TestMakingFacts['links'] = [
+    { kind: 'session', id: 'session-1', title: 'Build the first line', open: NOOP }, { kind: 'pullRequest', id: '41', title: 'Take it home', open: () => undefined },
+    { kind: 'design', id: 'a', versionId: 'a', title: 'Fired this week', built: true, open: NOOP }, { kind: 'design', id: 'new', versionId: 'new', title: 'New', built: true, open: NOOP },
+    { kind: 'release', id: 'release-1', title: 'Release', open: NOOP },
+];
+const TEST_LINKS: TestMakingFacts['links'] = [...LINKS.slice(0, 2), ...['a', 'b', 'c'].map((id) => ({ kind: 'design' as const, id, versionId: id, title: id, built: true, open: NOOP }))];
+const makingOf = (state: VisitorVersionsSpecimenState): TestMakingFacts => state.endsWith('refused')
+    ? { links: LINKS.slice(0, 4), nextStep: { kind: 'refused', retry: NOOP, result: { success: false, errorCode: 'REMOTE_AUTH_REQUIRED', error: 'Sign in to the repository host' } } }
+    : { links: state.endsWith('merged') ? LINKS : LINKS.slice(0, 4), nextStep: { kind: state.endsWith('merged') ? 'merged' : state.endsWith('closed') ? 'closed' : 'pullRequestOpen', open: NOOP } };
 
 function ManyTests() {
     const { changes, readings } = createManyVisitorTests();
@@ -59,7 +70,7 @@ function Flag({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
     const answer = createVisitorVersionActions(state === 'flag-refused' ? REFUSED : undefined);
     const update = (id: string, next: Partial<DeploymentVersionView>) => setChange((current) => ({ ...current, environments: current.environments.map((version) =>
         version.environmentId === id ? { ...version, ...next, revision: version.revision + 1, changedAtMs: VISITOR_VERSIONS_NOW } : version) }));
-    return <DeploymentFlagView change={change} closedEnvironments={state === 'flag-closed' ? [CLOSED] : undefined} environmentId={environmentId === 'env-production' && state === 'flag-closed' ? 'env-test' : environmentId} nowMs={VISITOR_VERSIONS_NOW} onBack={NOOP} onSelectEnvironment={setEnvironmentId} groups={[{ id: 'testers', name: 'Testers' }]}
+    return <DeploymentFlagView change={change} {...(state.startsWith('flag-made') ? { making: makingOf(state) } : {})} closedEnvironments={state === 'flag-closed' ? [CLOSED] : undefined} environmentId={environmentId === 'env-production' && state === 'flag-closed' ? 'env-test' : environmentId} nowMs={VISITOR_VERSIONS_NOW} onBack={NOOP} onSelectEnvironment={setEnvironmentId} groups={[{ id: 'testers', name: 'Testers' }]}
         {...(state === 'flag-away' ? { groupsAgain: NOOP, historyAgain: NOOP } : state === 'flag' ? {} : { history: HISTORY, code: CODE, onWhy: () => openFlagWhy({ change, version: change.environments.at(-1)!, nowMs: VISITOR_VERSIONS_NOW, groups: [{ id: 'testers', name: 'Testers' }], useExplanation: answerWhy }) })}
         onTryWithVisitors={() => void openTestStart({ change, version: change.environments.at(-1)!, fromFlag: change.environments.slice(0, 1), counted: true, actions: { start: createVisitorVersionActions().start }, numbers: createVisitorStartNumbers(false) })}
         onOpenPage={NOOP} onOpenTest={NOOP} onOpenApproval={NOOP} actions={{
@@ -105,7 +116,7 @@ function Body({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
         } } });
     };
     return <DeploymentTestView change={change} version={version} counted={counted} reading={reading} onAnotherRound={NOOP} nowMs={VISITOR_VERSIONS_NOW} onBack={NOOP} onTurnOnInsights={NOOP} onOpenApproval={NOOP}
-        onStart={() => void start()} onTellMe={NOOP} onShare={NOOP} links={[{ kind: 'pullRequest', id: '41', title: 'Take it home', open: NOOP }]}
+        onStart={() => void start()} onTellMe={NOOP} onShare={NOOP} links={TEST_LINKS}
         onChangeShares={() => void openTestStart({ change, version, anew: true, counted: false, shares: version.test?.shares, actions: { start: answer.start } })} actions={{ stop: async (input) => {
             const result = await answer.stop(input);
             if (result.status === 'done') setVersion((current) => ({ ...current, test: { ...current.test!, state: 'stopped', endedAtMs: VISITOR_VERSIONS_NOW } }));
