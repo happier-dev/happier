@@ -43,6 +43,8 @@ import type { StoredCredentials } from '@/persistence';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
+import { githubChecksSourceInstanceId, projectGithubChecksSourceEvents, type GithubChecksSourceV1 } from '../../../../../packages/plugins/scm-github/src/observations/githubChecksSource';
+import { readGithubPullRequestChecks } from '../../../../../packages/plugins/scm-github/src/triage/checks';
 import { createGithubRestAdapter } from '../../../../../packages/plugins/scm-github/src/pullRequests/restAdapter';
 import { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../../../../../packages/plugins/scm-github/src/adapter';
 import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from '@happier-dev/plugins-scm-github';
@@ -1060,42 +1062,74 @@ describe('scoped workflow claim admission', () => {
     expect(harness.effects).toEqual(['invocations.get', 'invocations.record_admission']);
   });
 
-  it.each(['current', 'advanced', 'merged', 'unmerged', 'unsigned', 'unavailable', 'fork', 'changed suite', 'incomplete suite', 'exact suite', 'shrunk suite', 'all suite'] as const)(
+  async function observeFinishedChecks(repository: typeof githubRepositoryFixture, checks: GithubChecksSourceV1) {
+    const request = async () => ({ status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+      data: { repository: { pullRequest: {
+        headRefOid: checks.headSha,
+        commits: { nodes: [{ commit: { oid: checks.headSha, statusCheckRollup: { contexts: {
+          nodes: [{ __typename: 'CheckRun', id: 'check-1', name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS',
+            isRequired: true, completedAt: '2026-08-10T12:00:00Z' }],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        } } } }] },
+      } } },
+    })) });
+    const surface = await readGithubPullRequestChecks({ route: repository, headSha: checks.headSha,
+      observation: { pullRequestNumber: checks.pullRequestNumber, selection: checks.selection },
+    }, { client: { request, requestWithoutFollowingRedirects: request }, now: () => 1, signal: new AbortController().signal });
+    return projectGithubChecksSourceEvents(repository, surface).events.find(event =>
+      event.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksCompleted);
+  }
+
+  const githubRepositoryFixture = { v: 1 as const, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' };
+
+  it.each(['current', 'advanced', 'merged', 'merged fork', 'merged unavailable', 'unmerged', 'unsigned', 'unavailable',
+    'fork', 'unknown repository', 'checks fork', 'checks unavailable', 'checks advanced',
+    'changed suite', 'incomplete suite', 'exact suite', 'shrunk suite', 'all suite'] as const)(
     'uses the %s pull request before admitting the workflow', async state => {
     const capturedPull = capturedRepositoryPullRequestEvent.payload.pull_request;
-    const merged = state === 'unmerged' || state === 'merged';
+    const merged = state === 'unmerged' || state.startsWith('merged');
+    const forkRepository = { id: 79, full_name: 'contributor/widgets' };
     const mergeCommitSha = 'c'.repeat(40);
     const savedRepository = { id: 77, name: 'widgets', owner: { login: 'acme' }, full_name: 'acme/widgets' };
     const repository = state === 'current' ? { ...savedRepository, id: 78, name: 'other', full_name: 'acme/other' } : savedRepository;
     const rawPull = { ...capturedPull, state: 'open', html_url: `https://github.com/${repository.full_name}/pull/33`, title: 'Update widgets',
       created_at: capturedRepositoryPullRequestEvent.created_at, updated_at: capturedRepositoryPullRequestEvent.created_at,
-      base: { ...capturedPull.base, repo: repository }, head: { ...capturedPull.head, repo: repository },
+      base: { ...capturedPull.base, repo: repository },
+      head: { ...capturedPull.head, repo: state === 'merged fork' ? forkRepository : repository },
       user: { id: 99, login: 'fixture-actor', type: 'User' } };
-    const events = normalizeGithubWebhookDelivery({ eventType: 'pull_request', providerDeliveryId: 'delivery-1', receivedAtMs: 1,
+    const checks: GithubChecksSourceV1 | undefined = state.startsWith('checks ')
+      ? { pullRequestNumber: rawPull.number, headSha: rawPull.head.sha, selection: 'all' }
+      : undefined;
+    const checked = checks ? await observeFinishedChecks(githubRepositoryFixture, checks) : undefined;
+    const events = checks ? [] : normalizeGithubWebhookDelivery({ eventType: 'pull_request', providerDeliveryId: 'delivery-1', receivedAtMs: 1,
       rawBody: new TextEncoder().encode(JSON.stringify({ repository, number: rawPull.number, action: merged ? 'closed' : 'opened',
         pull_request: merged ? { ...rawPull, state: 'closed', merged: true, merge_commit_sha: mergeCommitSha,
           merged_at: capturedRepositoryPullRequestEvent.created_at } : rawPull })),
     }).automationEvents;
-    const event = events.find(observation => observation.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle);
-    if (!event) throw new Error('Expected normalized pull request lifecycle event');
+    const event = checks ? checked && { ...checked, occurredAtMs: 1,
+      sourceInstanceId: githubChecksSourceInstanceId(githubRepositoryFixture.repositoryId, checks) }
+      : events.find(observation => observation.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle);
+    if (!event) throw new Error('Expected a normalized pull request event');
     const evidence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef: event.eventRef,
       sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
       occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs, payload: PluginJsonValueV2Schema.parse(event.payload) };
     const suiteSelection = state.endsWith(' suite');
     const fetcher = vi.fn(async (url: string | URL | Request) => {
       if (String(url).includes('/files')) return Response.json([{ filename: 'src/widget.ts', status: 'modified' }]);
-      if (state === 'unavailable') return Response.json({ message: 'Resource not accessible by integration' }, { status: 403 });
+      if (state.endsWith('unavailable')) return Response.json({ message: 'Resource not accessible by integration' }, { status: 403 });
       const fetchedRepository = String(url).includes('/acme/other/') ? repository : savedRepository;
       return Response.json({
         ...rawPull, changed_files: state === 'incomplete suite' ? 2 : 1, html_url: `https://github.com/${fetchedRepository.full_name}/pull/33`,
         base: { ...rawPull.base, repo: fetchedRepository },
-        head: { ...rawPull.head, sha: state === 'advanced' ? 'f'.repeat(40) : rawPull.head.sha,
-          repo: state === 'fork' ? { id: 78, full_name: 'contributor/widgets' } : fetchedRepository },
-        ...(state === 'merged' ? { state: 'closed', merged: true, merge_commit_sha: mergeCommitSha } : {}),
+        head: { ...rawPull.head, sha: state.endsWith('advanced') ? 'f'.repeat(40) : rawPull.head.sha,
+          repo: state.endsWith('fork') ? forkRepository : state === 'unknown repository' ? null : fetchedRepository },
+        ...(merged && state !== 'unmerged' ? { state: 'closed', merged: true, merge_commit_sha: mergeCommitSha } : {}),
       });
     });
     const adapter = createGithubRestAdapter({ fetcher, resolveToken: async () => ({ kind: 'available', token: 'fixture' }) });
-    const workspace = vi.fn<typeof prepareWorkflowAcceptedWorkspaceTarget>(async () => ({ ok: false, code: 'workspace_unavailable' }));
+    const admittedSha = state === 'merged fork' ? mergeCommitSha : state === 'checks fork' ? checks?.headSha : undefined;
+    const workspace = vi.fn<typeof prepareWorkflowAcceptedWorkspaceTarget>(async () => admittedSha
+      ? { ok: true, workspaceTarget: { project } } : { ok: false, code: 'workspace_unavailable' });
     const toProvider = (repository: { deployment: string; repository: string }) => ScmHostingProviderRefSchema.parse({
           id: GITHUB_SCM_HOSTING_PROVIDER_ID, kind: 'github', displayName: 'GitHub',
           baseUrl: repository.deployment, nameWithOwner: repository.repository,
@@ -1122,7 +1156,7 @@ describe('scoped workflow claim admission', () => {
         eventRef: event.eventRef, sourceSelectorId: evidence.sourceSelectorId },
       definition: { v: 1, sourceInstanceId: event.sourceInstanceId, displayLabel: 'GitHub pull request',
         filter: null, maximumObservationAgeMs: 60_000, sourceConfig: { v: 1, credentialRef: null,
-          repository: { v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' } },
+          repository: githubRepositoryFixture, ...(checks ? { checks } : {}) },
       },
     }));
     const pending = { ...claim(definition), triggerDefinitionEnvelope, automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
@@ -1154,7 +1188,10 @@ describe('scoped workflow claim admission', () => {
       return;
     }
     const resume = () => harness.coordinate({ ...pending, expectedRevision: harness.admission.run().revision });
-    if (state === 'unavailable' || state === 'fork') {
+    if (admittedSha) {
+      await expect(harness.coordinate(pending)).rejects.toBe(captured);
+      expect(harness.snapshots[0]?.workspaceTarget.expectedHeadSha).toBe(admittedSha);
+    } else if (state.endsWith('unavailable') || state === 'fork' || state === 'unknown repository') {
       await expect(harness.coordinate(pending)).resolves.toMatchObject({ state: 'waiting_for_review' });
       await expect(resume()).resolves.toMatchObject({ state: 'waiting_for_review' });
       expect(workspace).not.toHaveBeenCalled();
@@ -1169,7 +1206,7 @@ describe('scoped workflow claim admission', () => {
           invocation: { recordId: held.index.id }, expectedContentRevision: held.index.contentRevision, mode: 'use_result' },
           context: { surface: 'ui', authority: 'present_user' } });
         await expect(resume()).resolves.toMatchObject({ state: 'failed', reason: 'workspace_unavailable' });
-      } else {
+      } else if (state === 'fork') {
         await harness.admission.execute({ operation: 'invocations.complete_review', runId, invocationId: held.index.id,
           invocationAttempt: held.index.attempt, expectedContentRevision: held.index.contentRevision,
           contentEnvelope: held.contentEnvelope, mode: 'use_result' });

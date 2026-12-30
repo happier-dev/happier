@@ -3030,8 +3030,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
                   ? current.state === 'merged' && current.mergeCommitSha?.toLowerCase() === headSha.toLowerCase()
                   : current.headSha?.toLowerCase() === headSha.toLowerCase();
                 if (!commitMatches) return await refuseMissingPullRequestHead();
-                park = current.isCrossRepository === true
-                  || (!mergeCommitSha && !checksEvent && current.isCrossRepository !== false);
+                park = !mergeCommitSha && !checksEvent && current.isCrossRepository !== false;
               }
             }
             const census = !restricted && accountWitness.mode === 'e2ee'
