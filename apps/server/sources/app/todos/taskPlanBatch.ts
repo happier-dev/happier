@@ -1,6 +1,6 @@
 import { ACCOUNT_JSON_KV_PREFIXES } from '@happier-dev/protocol/account/accountJsonKv';
 import type { TaskResourceAddressV1, TaskResourceErrorV1 } from '@happier-dev/protocol/actions/internalTaskActions';
-import { buildTaskAddressKeyV1, type TaskPlanBatchRequestV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+import { buildTaskAddressKeyV1, type TaskPlanBatchRequestV1, type TaskPlanBatchSuccessV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import * as privacyKit from 'privacy-kit';
 
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
@@ -16,7 +16,7 @@ const indexKey = 'todo.index';
 const taskKey = (taskId: string) => ACCOUNT_JSON_KV_PREFIXES.todo + taskId;
 
 type Revision = Readonly<{ ownerAccountId?: string; taskId: string; expectedVersion: number }>;
-type PlanBatchResult = Readonly<{ success: true; results: readonly { key: string; ownerAccountId?: string; version: number }[] }>
+type PlanBatchResult = TaskPlanBatchSuccessV1
     | Readonly<{ error: TaskResourceErrorV1; key?: string }>;
 
 class RefusedPlanMutation extends Error {
