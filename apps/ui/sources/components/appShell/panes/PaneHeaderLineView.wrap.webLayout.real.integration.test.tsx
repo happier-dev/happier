@@ -190,6 +190,41 @@ describe("a phone header's wrapped facts, as a browser lays them out", () => {
     expect(layout.rect('branch').width).toBeGreaterThan(column.width * 0.9);
     expect(layout.rect('header.subtitle').width).toBeLessThanOrEqual(0.5);
   });
+  it('keeps who wrote a file beside its folder path when no fact stands between them', async () => {
+    const { PaneHeaderLineView } = await import('./PaneHeader');
+    const { Text } = await import('@/components/ui/text/Text');
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="column" style={{ width: 560 }}>
+          <PaneHeaderLineView testID="header" line={{ leadingSeparated: true, segments: [],
+            leading: <View testID="path"><Text numberOfLines={1}>apps › ui › settings</Text></View> }}
+            lineEnd={<View testID="byline"><Text>· by Claude 2m ago</Text></View>} />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, { viewport: { width: 700, height: 300 } });
+    expect(layout.rect('byline').left - layout.rect('column').left).toBeLessThan(layout.rect('column').width / 2);
+  });
+  it('leaves a gap between the last fact and who wrote the file on a phone', async () => {
+    const { PaneHeaderLineView } = await import('./PaneHeader');
+    const { Text } = await import('@/components/ui/text/Text');
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="column" style={{ width: 354 }}>
+          <PaneHeaderLineView testID="header" large line={{ segments: ['Modified', '−2'] }}
+            lineEnd={<View testID="byline"><Text>· by Claude 2m ago</Text></View>} />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, { viewport: { width: 390, height: 300 }, texts: ['−2'] });
+    expect(layout.rect('byline').left - layout.textRects('−2')[0]!.right).toBeGreaterThanOrEqual(3);
+  });
   it('keeps a glyph that leads the facts apart from the first fact', async () => {
     // A phone pane's live line led by a machine glyph ("Previews from MacBook Pro"): the glyph and its
     // first fact read as one item, but never touch.

@@ -224,7 +224,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         // The final fact's own trailing words (who wrote it, a copy control) wrap with that fact, inside the row.
         // With no fact to join, it wraps on its own rather than being cut off beside the leading words (a folder path).
         if (props.lineEnd && line.segments.length === 0 && line.leadingSeparated === true) items.push([<React.Fragment key="lineEnd">{props.lineEnd}</React.Fragment>]);
-        else if (props.lineEnd) items[items.length - 1]!.push(<React.Fragment key="lineEnd">{props.lineEnd}</React.Fragment>);
+        else if (props.lineEnd) items[items.length - 1]!.push(<View key="lineEnd" style={styles.largeLineEnd}>{props.lineEnd}</View>);
         const firstVisibleItem = items.findIndex((_, index) => !pendingItems.has(index));
         return (
             <View style={[styles.line, styles.largeLine]}>
@@ -256,7 +256,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         <View testID={props.onLineLayout ? `${testID}.line` : undefined} onLayout={props.onLineLayout} style={styles.line}>
             {attentionFact === null ? null : <View style={styles.leadingSeparated}>{attentionFact}<Text style={subtitleStyle}>·</Text></View>}
             {line?.leading ? (
-                <View style={[styles.lineLeading, line.segments.length === 0 ? styles.leadingOnly : null, leadingSeparated ? styles.leadingWords : styles.leadingGlyph]}>
+                <View style={[styles.lineLeading, line.segments.length === 0 && !props.lineEnd ? styles.leadingOnly : null, leadingSeparated ? styles.leadingWords : styles.leadingGlyph]}>
                     {line.leading}
                 </View>
             ) : null}
@@ -730,6 +730,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         flexShrink: 1,
         minWidth: 0,
+    },
+    // As far from its fact as the band's own gap.
+    largeLineEnd: {
+        flexShrink: 1,
+        minWidth: 0,
+        marginLeft: theme.space.s4,
     },
     largeSeparator: {
         position: 'absolute',
