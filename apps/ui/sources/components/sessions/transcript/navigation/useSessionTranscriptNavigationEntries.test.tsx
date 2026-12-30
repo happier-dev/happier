@@ -170,11 +170,15 @@ describe('useSessionTranscriptNavigationEntries', () => {
         const rendered = await renderHook(() => useSessionTranscriptNavigationEntries('session-1'));
         expect(rendered.getCurrent().transcriptNavigationEntries.some(({ promptPreview }) => promptPreview === 'Earlier turn')).toBe(false);
 
-        await act(async () => rendered.getCurrent().remoteHistory.requestNextPage());
+        await act(async () => {
+            await rendered.getCurrent().remoteHistory.requestNextPage();
+        });
         expect(rendered.getCurrent().transcriptNavigationEntries.some(({ promptPreview }) => promptPreview === 'Earlier turn')).toBe(true);
         expect(rendered.getCurrent().remoteHistory.hasMore).toBe(true);
 
-        await act(async () => rendered.getCurrent().remoteHistory.requestNextPage());
+        await act(async () => {
+            await rendered.getCurrent().remoteHistory.requestNextPage();
+        });
         expect(rendered.getCurrent().transcriptNavigationEntries.some(({ promptPreview }) => promptPreview === 'First turn')).toBe(true);
         expect(rendered.getCurrent().remoteHistory.hasMore).toBe(false);
         expect(rendered.getCurrent().remoteHistory.available).toBe(true);
