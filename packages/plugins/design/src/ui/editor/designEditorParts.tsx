@@ -1502,7 +1502,8 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-toklist .dce-tokform{margin:6px 6px 10px}
 .dce-tokform .fld{display:flex;flex-direction:column;gap:4px;min-width:0}
 .dce-tokform .fld > span:first-child{display:flex;align-items:center;gap:4px;font-weight:var(--dce-semi);line-height:var(--dce-meta-line);color:var(--dce-text2)}
-.dce-tokform .dce-f{height:32px;background:var(--dce-base)}
+.dce-tokform .dce-f{height:32px}
+.dce-tokform .dce-f:not(:focus-within){background:none;box-shadow:inset 0 0 0 1px var(--dce-divider)}
 .dce-tokform .dce-f input{font-size:var(--dce-meta-size)}
 .dce-tokform .dce-f:has(input[aria-invalid=true]){box-shadow:inset 0 0 0 1.5px var(--happier-plugin-color-red,#d64545)}
 .dce-tokform .vals{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px}
