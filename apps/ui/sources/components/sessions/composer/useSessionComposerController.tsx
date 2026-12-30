@@ -297,6 +297,8 @@ import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCo
 import { PendingResetStartSetResultV1Schema } from "@happier-dev/protocol/sessions/pending/pendingRequestedActionV1";
 import { usageResetStartFailureMessage } from "@/components/settings/usage/widgets/plans/usageResetStartFailure";
 import { executeSessionComposerResolution } from "@/sync/domains/input/slashCommands/executeSessionComposerResolution";
+import { SessionWorkAgentsLine } from "@/components/sessions/work/SessionWorkAgentsLine";
+import { describeWorkAgents } from "@/components/sessions/work/workAgentsLine";
 import { WorkStandstillNote } from "@/components/sessions/work/WorkStandstillNote";
 import { useWorkStops } from "@/components/sessions/work/workStops";
 import { SESSION_WORK_STATE_STATUS_BADGE_KEY } from "@/components/sessions/workState/sessionWorkStatePresentation";
@@ -2117,7 +2119,12 @@ export function useSessionComposerController({
     const openSessionWork = useOpenSessionAgents({ target: { sessionId, serverId: sessionRouteServerId },
         pane: embedded ? undefined : pane ?? undefined });
     const workProjection = sessionWorkSources?.projection;
-    const everyoneStopped = useWorkStops().standstill !== null;
+    const standstill = useWorkStops().standstill;
+    const everyoneStopped = standstill !== null;
+    const workAgentsLine = React.useMemo(() => workProjection && !embedded ? describeWorkAgents({
+        projection: workProjection, leadStatus: sessionWorkSources?.leadStatus,
+        silentKeys: new Set(standstill?.silent.map(agent => agent.key)), stopped: standstill !== null,
+    }) : null, [embedded, sessionWorkSources?.leadStatus, standstill, workProjection]);
     const standstillNote = React.useMemo(() => everyoneStopped ? <WorkStandstillNote /> : undefined, [everyoneStopped]);
     const workSummary = workProjection?.summary;
     // Helpers are Sessions of their own, so another Agent taking this chat leaves them where they are.
@@ -2191,9 +2198,10 @@ export function useSessionComposerController({
                 managedNeedsYou: () => t('workflows.run.needsYou'),
             },
         });
-        if (!presentation && !hasWorkOverview) return [];
+        // Its line above the message field already says how the agents stand.
+        if (!presentation && (!hasWorkOverview || (workAgentsLine && !botWorkHeader))) return [];
         // Work's own line (lab S2 "2 need you · 2 still working"): the fact that needs the person keeps its attention ink.
-        const workSegments = workSummary && workSummary.outstanding > 0
+        const workSegments = !workAgentsLine && workSummary && workSummary.outstanding > 0
             ? describeWorkPaneLine(workSummary).map((segment): AgentInputStatusBadgeLabelSegment => typeof segment === 'string'
                 ? segment : 'attention' in segment ? { text: segment.text, attention: true } : segment.text)
             : undefined;
@@ -2243,7 +2251,7 @@ export function useSessionComposerController({
                 />
             ) }),
         }];
-    }, [activeStatusBadgeKey, botWorkHeader, canEditSessionGoals, clearSessionGoalForView, hasWorkOverview, openManagedWorkflowRun, openSessionWork, sessionGoalActionCapabilityProfile, sessionId, sessionManagedWorkflowRuns, sessionManagedWorkflowSignal, sessionRouteServerId, sessionWorkStateSnapshot, sessionWorkflowActivity, setSessionGoalForView, workOverview, workSummary]);
+    }, [activeStatusBadgeKey, botWorkHeader, canEditSessionGoals, clearSessionGoalForView, hasWorkOverview, openManagedWorkflowRun, openSessionWork, sessionGoalActionCapabilityProfile, sessionId, sessionManagedWorkflowRuns, sessionManagedWorkflowSignal, sessionRouteServerId, sessionWorkStateSnapshot, sessionWorkflowActivity, setSessionGoalForView, workAgentsLine, workOverview, workSummary]);
     const usageLimitRecoverySettings: UsageLimitRecoverySettings = React.useMemo(() => {
         return normalizeUsageLimitRecoverySettings(settings.usageLimitRecoverySettingsV1);
     }, [settings.usageLimitRecoverySettingsV1]);
@@ -8170,6 +8178,7 @@ export function useSessionComposerController({
                 <SessionWorkerQuestion scopeId={pane?.scopeId ?? null} sources={sessionWorkSources} needsYou={workWorkers.needsYou}
                     leadAsks={unansweredQuestionRequests.length + unansweredPermissionRequests.length > 0} />
             ) : null}
+            {workAgentsLine && !isVoiceComposer ? <SessionWorkAgentsLine line={workAgentsLine} onOpen={openSessionWork} /> : null}
             </SessionComposerCardStack>
             <SessionComposerAgentInput
                 composerRef={activeComposerRef}

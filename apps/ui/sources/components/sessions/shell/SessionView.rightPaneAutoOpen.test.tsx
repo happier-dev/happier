@@ -164,7 +164,7 @@ describe('SessionView (right pane auto-open)', () => {
         expect(pane.scopeState?.right?.isOpen ?? false).toBe(false);
     });
 
-    it('opens Work from its badge and opens the same badge as a popover when the Session has a goal', async () => {
+    it('opens Work from the line above the message field, and a badge as a popover when the Session has a goal', async () => {
         const { SessionWorkStatePopover } = await import('@/components/sessions/workState/SessionWorkStatePopover');
         const { SessionWorkerQuestion } = await import('@/components/sessions/work/SessionWorkerQuestion');
         showComposerInstruments = true;
@@ -179,7 +179,8 @@ describe('SessionView (right pane auto-open)', () => {
         const screen = await renderSessionView();
         // A working helper needs no question surface or Work-source subscription in the composer.
         expect(screen.findAllByType(SessionWorkerQuestion.type)).toHaveLength(0);
-        await screen.pressByTestIdAsync(badgeId);
+        expect(screen.findHostByTestId(badgeId)).toBeNull();
+        await screen.pressByTestIdAsync('session-work-line');
         expect(pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'agents' });
         await act(async () => {
             pane.closeRight();
