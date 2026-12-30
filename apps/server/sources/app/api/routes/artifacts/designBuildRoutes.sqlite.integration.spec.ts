@@ -29,7 +29,7 @@ import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { auth } from '@/app/auth/auth';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactKeyFields, createEncryptionFixtureAccount } from '@/app/deployments/deploymentAccountRecipient.testkit';
-import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { resolveLocalPrivateFilesDir } from '@/storage/privateFiles/privateFilesLocal';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -138,10 +138,10 @@ it('refuses widening before writes and returns typed states when the owner saves
 
 it.each(['plain', 'e2ee'] as const)('binds a %s signed Build upload to the Design in the original Save Action', async mode => {
     const owner = await createEncryptionFixtureAccount(mode);
-    const serverId = await initializeServerIdentityCache();
+    const serverId = await getOrCreateServerIdentityId();
     const keys = tweetnacl.sign.keyPair();
     const machine = await db.machine.create({ data: {
-        id: randomUUID(), accountId: owner.id, installationId: randomUUID(), installationPublicKey: keys.publicKey,
+        id: randomUUID(), accountId: owner.id, installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
         metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'build', platform: 'linux',
             happyCliVersion: 'test', homeDir: '/home/build', happyHomeDir: '/home/build/.happier' }) : 'encrypted',
         dataEncryptionKey: mode === 'plain' ? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) : null,
