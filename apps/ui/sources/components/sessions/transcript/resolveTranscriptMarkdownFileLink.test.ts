@@ -29,7 +29,7 @@ describe('resolveTranscriptMarkdownFileLink', () => {
 
         expect(resolve('report%23L3')).toEqual({ filePath: 'report#L3' });
         expect(resolve('notes%3A4')).toEqual({ filePath: 'notes:4' });
-        expect(resolve('notes%3A4#L8')).toEqual({
+        expect(resolve('notes%3A4#%4C8')).toEqual({
             filePath: 'notes:4',
             line: 8,
             anchor: { kind: 'line', filePath: 'notes:4', line: 8 },

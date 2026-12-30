@@ -22,22 +22,25 @@ function normalizeRelativePath(value: string): string {
     return value.trim().replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/\/{2,}/g, '/');
 }
 
-function splitLineSuffix(value: string): Readonly<{
+function splitLineSuffix(value: string, decodeFragment = false): Readonly<{
     path: string;
     line?: number;
     endLine?: number;
     column?: number;
 }> {
-    const hashMatch = /^(.*?)#L([1-9]\d*)(?:-L?([1-9]\d*))?$/i.exec(value);
-    if (hashMatch?.[1] && hashMatch[2]) {
-        const line = Number.parseInt(hashMatch[2], 10);
-        const endLine = hashMatch[3] ? Number.parseInt(hashMatch[3], 10) : undefined;
+    const hashIndex = value.lastIndexOf('#');
+    const hash = hashIndex < 0 ? '' : value.slice(hashIndex);
+    const hashMatch = /^#L([1-9]\d*)(?:-L?([1-9]\d*))?$/i.exec(decodeFragment ? decodeURIComponent(hash) : hash);
+    if (hashIndex > 0 && hashMatch?.[1]) {
+        const path = value.slice(0, hashIndex);
+        const line = Number.parseInt(hashMatch[1], 10);
+        const endLine = hashMatch[2] ? Number.parseInt(hashMatch[2], 10) : undefined;
         if (!Number.isSafeInteger(line) || line <= 0) return { path: value };
         if (typeof endLine === 'number') {
             if (!Number.isSafeInteger(endLine) || endLine < line) return { path: value };
-            return { path: hashMatch[1], line, endLine };
+            return { path, line, endLine };
         }
-        return { path: hashMatch[1], line };
+        return { path, line };
     }
 
     const rangeMatch = /^(.*?):([1-9]\d*)-([1-9]\d*)$/.exec(value);
@@ -84,12 +87,12 @@ function withOptionalAnchor(
 }
 
 function readPathLocation(encodedPath: string, strict: boolean): ReturnType<typeof splitLineSuffix> | null {
-    // Escaped punctuation belongs to the filename. Only authored suffixes are anchors.
-    const location = splitLineSuffix(encodedPath);
+    // Decode an explicit fragment independently so filename punctuation stays escaped during anchor parsing.
     try {
+        const location = splitLineSuffix(encodedPath, true);
         return { ...location, path: decodeURIComponent(location.path) };
     } catch {
-        return strict ? null : location;
+        return strict ? null : splitLineSuffix(encodedPath);
     }
 }
 
