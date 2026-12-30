@@ -510,8 +510,9 @@ screencast producer remain the owners; a viewer or recording must subscribe agai
 CDP page capture excludes Chromium's toolbar and extension toolbar popups. Persistent-profile
 extension directories use the same launch flags in either presentation.
 
-macOS managed launches also use `--use-mock-keychain` to avoid a login-Keychain
-lookup during cookie encryption. This includes persistent managed profiles; see
+macOS managed launches also use `--use-mock-keychain`, and Linux launches
+`--password-store=basic`, to avoid a lookup in the person's login password store
+during cookie encryption. This includes persistent managed profiles; see
 the [at-rest protection trade-off](encryption-machines.md#material-entrusted-to-a-shared-machine-unreleased-03).
 
 The window is a separate Chromium top-level window, not a Tauri child. Windows
