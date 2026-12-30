@@ -38,6 +38,7 @@ import { shadowLevelStyle } from '@/shadowElevation';
 import { resolveThemeControlRimStyle } from '@/components/ui/surfaces/themeRaisedEdge';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { GradientSurface, combinedWebGradientStyle, type SurfaceGradient } from '@/components/ui/surfaces/GradientSurface';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -186,6 +187,11 @@ export type SegmentedTabBarProps<T extends string = string> = Readonly<{
      * All keep the same selection and keyboard semantics.
      */
     presentation?: 'segmented' | 'pills' | 'plain';
+    /**
+     * `pills` only. `outlined` (default): list filters. `filled`: the short answers to a centred question, grey at a
+     * control's height; on a phone they share one row, and wrap only when their words need more than it.
+     */
+    pillLook?: 'outlined' | 'filled';
     /**
      * `plain` only. `'compact'`: a narrow column's filter words (My work's Kinds, lab `shell-top.css` `.kinds`), on the
      * meta type with tighter padding, so the column holds every word whole.
@@ -352,6 +358,25 @@ const stylesheet = StyleSheet.create((theme) => ({
     tabRowPlainCompact: { gap: 1 },
     tabRowPills: { gap: HAPPIER_SEGMENTED_METRICS.pills.gapPx, flexWrap: 'wrap' },
     tabRowPillsCentered: { justifyContent: 'center' },
+    filledPillRow: { gap: HAPPIER_SEGMENTED_METRICS.filledPills.gapPx },
+    filledPillRowPhone: { flexGrow: 1, gap: HAPPIER_SEGMENTED_METRICS.filledPills.phoneGapPx },
+    // On a phone the row spans what holds it, so the answers share its width.
+    filledPillTrackPhone: { width: '100%', flexGrow: 1 },
+    filledPillFramePhone: { flexGrow: 1 },
+    filledPill: {
+        height: HAPPIER_SEGMENTED_METRICS.filledPills.heightPx,
+        paddingVertical: 0,
+        paddingHorizontal: HAPPIER_SEGMENTED_METRICS.filledPills.paddingHorizontalPx,
+        borderWidth: 0,
+        backgroundColor: theme.colors.surface.inset,
+    },
+    filledPillPhone: {
+        height: HAPPIER_SEGMENTED_METRICS.filledPills.phoneHeightPx,
+        paddingHorizontal: HAPPIER_SEGMENTED_METRICS.filledPills.phonePaddingHorizontalPx,
+    },
+    filledPillHovered: { backgroundColor: theme.colors.surface.selected },
+    filledPillLabel: { ...Typography.variant('label'), color: theme.colors.text.primary },
+    filledPillLabelPhone: { ...Typography.variant('body', 'medium'), color: theme.colors.text.primary },
     glassTrack: {
         borderRadius: HAPPIER_SEGMENTED_METRICS.trackRadiusPx.default,
         width: '100%',
@@ -734,6 +759,8 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
     const paintColor = useHappierMaterialColorResolver();
     const pills = props.presentation === 'pills';
     const plain = props.presentation === 'plain';
+    const filledPills = pills && props.pillLook === 'filled';
+    const phonePills = useDeviceType() === 'phone' && filledPills;
     // A glass track (the project header over art) keeps the glass under its chosen segment (owner 11-11 #11).
     const glassThumb = props.glassTrack === true && !pills && !plain;
     const compact = pills || plain ? false : props.compact;
@@ -869,6 +896,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
     // RN Web's Pressable hands `focused` to its own style callback only, and the ring belongs on the
     // drawn surface — around the frame it would outline a box the user cannot see.
     const [focusedTabId, setFocusedTabId] = React.useState<T | null>(null);
+    const [hoveredPillId, setHoveredPillId] = React.useState<T | null>(null);
     const surfaceStateFor = (tab: SegmentedTab<T> | undefined) => {
         const active = tab !== undefined && isHappierTabSelected(props.activeTabId, tab.id);
         return resolveThemeSurfaceState('tab-bar', {
@@ -932,7 +960,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
 
     return (
         <View
-            style={[styles.container, contentSized && !overflow ? styles.containerContent : null]}
+            style={[styles.container, contentSized && !overflow && !phonePills ? styles.containerContent : null]}
             onLayout={overflow || summarized ? (event) => {
                 const width = event.nativeEvent.layout.width;
                 setRowWidth((current) => (current === width ? current : width));
@@ -989,6 +1017,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                     compact ? styles.innerCompact : null,
                     contentSized ? styles.innerContent : null,
                     pills ? styles.innerPills : null,
+                    phonePills ? styles.filledPillTrackPhone : null,
                     plain ? styles.innerPlain : null,
                     contentSized && props.trackAlign === 'end' ? styles.innerContentEnd : null,
                     // The track is a recess under the chosen segment. A containing panel's control fill (the default
@@ -1013,6 +1042,8 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                         plainCompact ? styles.tabRowPlainCompact : null,
                         pills ? styles.tabRowPills : null,
                         pills && props.trackAlign === 'center' ? styles.tabRowPillsCentered : null,
+                        filledPills ? styles.filledPillRow : null,
+                        phonePills ? styles.filledPillRowPhone : null,
                         scrolls ? styles.tabRowScrolled : null,
                     ]}
                 >
@@ -1075,6 +1106,10 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                             // The ring is for keyboard focus only; a click on a segment focuses it too.
                             onFocus={(event) => setFocusedTabId(isHappierFocusVisible(event?.target) ? tab.id : null)}
                             onBlur={() => setFocusedTabId((current) => (current === tab.id ? null : current))}
+                            {...(filledPills ? {
+                                onHoverIn: () => setHoveredPillId(tab.id),
+                                onHoverOut: () => setHoveredPillId((current) => (current === tab.id ? null : current)),
+                            } : {})}
                             {...webKeyDownProps}
                             onLayout={(slidingThumb || props.onTabLayout) && !props.wrapTab ? (event) => {
                                 if (slidingThumb) recordTabRect(tab.id, event.nativeEvent.layout);
@@ -1083,6 +1118,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                             style={[
                                 styles.tabFrame,
                                 contentSized ? styles.tabFrameContent : null,
+                                phonePills ? styles.filledPillFramePhone : null,
                                 labelSized ? styles.tabFrameLabel : null,
                                 stacked ? styles.tabFrameStacked : null,
                                 HAPPIER_FOCUS_RING_DELEGATED_STYLE,
@@ -1115,6 +1151,9 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                     plainCompact ? styles.plainSurfaceCompact : null,
                                     plain && showOwnActiveSurface ? styles.plainActive : null,
                                     pills ? styles.pillSurface : null,
+                                    filledPills ? styles.filledPill : null,
+                                    phonePills ? styles.filledPillPhone : null,
+                                    filledPills && hoveredPillId === tab.id && !tabDisabled ? styles.filledPillHovered : null,
                                     pills && active ? styles.pillActive : null,
                                     showOwnActiveSurface && !pills && !inherited ? { backgroundColor: glassThumb ? theme.colors.surface.selectedFocused : paintColor(plain ? theme.colors.surface.selected : theme.colors.segmentedControl.activeBackground, undefined, plain ? undefined : 'solidControl') } : null,
                                     happierFocusRingStyle({ visible: !tabDisabled && focusedTabId === tab.id, color: theme.colors.border.focus }),
@@ -1179,6 +1218,8 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                             props.labelSize === 'field' ? styles.tabLabelField : null,
                                             pills ? styles.pillLabel : null,
                                             active ? styles.tabLabelActive : null,
+                                            filledPills ? styles.filledPillLabel : null,
+                                            phonePills ? styles.filledPillLabelPhone : null,
                                             pills && active ? styles.pillLabelActive : null,
                                             active && inherited ? styles.tabLabelInherited : null,
                                             active ? props.activeLabelStyle : null,

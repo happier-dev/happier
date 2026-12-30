@@ -5,6 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { DetailsPaneHost } from '@/components/appShell/panes/details/DetailsPaneHost';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
+import { Stack } from '@/components/appShell/workspace/destinationRoute';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -20,6 +21,9 @@ import { ExperimentPath } from './ExperimentPath';
 import { ExperimentTryDetails, describeExperimentTryHeader } from './ExperimentTryDetails';
 import { ExperimentTryList } from './ExperimentTryList';
 import { listExperimentOpenIds, readExperimentBestValue, resolveExperimentOpenId, type ExperimentView } from './experimentView';
+
+/** A phone's page has its own bar: the route's bar above it would be a second Back. */
+const OWN_BAR = Object.freeze({ headerShown: false });
 
 export type ExperimentPageView = 'path' | 'list' | 'steps';
 const MAIN_MINIMUM_PX = 620;
@@ -120,6 +124,7 @@ export function ExperimentPage(props: Readonly<{
         if (openId !== null && header) {
             return (
                 <View testID="experiment-page" style={styles.root}>
+                    <Stack.Screen options={OWN_BAR} />
                     <PaneHeader title={header.title} subtitle={header.subtitle} navigation={{ onBack: close, includeTopInset: true }} actions={move} />
                     <ExperimentTryDetails view={view} openId={openId} onTryDifferently={props.onTryDifferently} onDontTryAgain={props.onDontTryAgain} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} />
                 </View>
@@ -127,6 +132,7 @@ export function ExperimentPage(props: Readonly<{
         }
         return (
             <View testID="experiment-page" style={styles.root}>
+                <Stack.Screen options={OWN_BAR} />
                 <PaneHeader title={view.title} subtitle={t('experiments.kind')} navigation={{ onBack: props.onBack, includeTopInset: true }} actions={<View style={styles.controls}>{spending}{session}</View>} />
                 {pageView === 'steps' ? <><View style={styles.phoneBar}>{tabs}</View><View style={styles.fill}>{props.steps}</View></> : (
                     <ScrollView contentContainerStyle={styles.phoneBody}>

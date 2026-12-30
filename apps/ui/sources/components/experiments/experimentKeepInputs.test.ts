@@ -12,7 +12,7 @@ import { writeExperimentKeepInputs } from './experimentKeepInputs';
 const speed = { kind: 'measure', id: 'speed', name: 'Product page', measure: 'p95', subject: 'product page', unit: 's', comparator: 'lt', target: '2', precision: 1, mustStay: false, proof: 'self' } as const;
 const held = new Map<string, WorkflowAddressedReadingV1>();
 
-const openHeld = (async (address) => ({ row: { progress: { reading: held.get(address.invocationRecordId) } } })) as unknown as Parameters<typeof executeWorkflowExperimentV1>[1];
+const openHeld = (async (address: Readonly<{ invocationRecordId: string }>) => ({ row: { progress: { reading: held.get(address.invocationRecordId) } } })) as unknown as Parameters<typeof executeWorkflowExperimentV1>[1];
 
 function readings(id: string, revision: string, ...values: readonly number[]): readonly WorkflowAddressedReadingV1[] {
     return values.map((value, index) => {

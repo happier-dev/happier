@@ -136,7 +136,7 @@ export function ExperimentStartForm(props: Readonly<{
                         : draft.boldness === 'careful' ? t('experiments.aimCarefulLine') : aimValue === null ? t('experiments.aimTimesLine', { count: aimTimes ?? 1 }) : t('experiments.aimLine', { value: `${aimValue} ${unit}` })}>
                         <View style={styles.group}>
                             <View style={styles.pills}>
-                                <SegmentedTabBar role="radiogroup" presentation="pills" trackAlign="center" accessibilityLabel={t('experiments.aimTitle')} testIDPrefix="experiment-start-aim" activeTabId={aim}
+                                <SegmentedTabBar role="radiogroup" presentation="pills" pillLook="filled" trackAlign="center" accessibilityLabel={t('experiments.aimTitle')} testIDPrefix="experiment-start-aim" activeTabId={aim}
                                     onSelectTab={(next) => onChange({ aim: next })} tabs={aims.map((id) => ({ id, label: aimLabels[id], testID: `experiment-start-aim:${id}` }))} />
                             </View>
                             {aim === 'own' ? (
@@ -177,7 +177,7 @@ export function ExperimentStartForm(props: Readonly<{
             {props.place}
 
             <View ref={optionsRef}>
-                <HappierDisclosureToggle testID="experiment-start-options" size="body" label={t('experiments.options')} open={optionsOpen} onPress={() => setOptionsOpen((current) => !current)}
+                <HappierDisclosureToggle testID="experiment-start-options" size="body" labelEmphasis="strong" label={t('experiments.options')} open={optionsOpen} onPress={() => setOptionsOpen((current) => !current)}
                     summary={draft.way === 'keep_trying' ? t('experiments.optionsSummary', { tries: draft.maxTries, time: describeExperimentTime(draft.hours) }) : t('experiments.optionsSummaryTime', { time: describeExperimentTime(draft.hours) })}
                     caret={disclosure.renderCaret(optionsOpen)} focusColor={disclosure.focusColor} />
                 {optionsOpen ? (

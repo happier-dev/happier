@@ -62,7 +62,7 @@ function occurrence() {
             return saved?.index.runId === address.runId && saved.index.attempt === address.invocationAttempt ? opened(saved) : undefined;
         },
         async (blockId) => {
-            const row = rows.findLast(({ progress }) => progress.invocationPath.blockId === blockId);
+            const row = [...rows].reverse().find(({ progress }) => progress.invocationPath.blockId === blockId);
             return row && opened(row);
         },
     );

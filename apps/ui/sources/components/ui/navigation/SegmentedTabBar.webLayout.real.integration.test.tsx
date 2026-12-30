@@ -412,3 +412,37 @@ it('fits an equal row by its widest tab, so a count drops before the selected na
         host.remove();
     }
 });
+
+// A short answer under a centred question (lab agents-at-work story 8, Aim for).
+it.each([['a desktop', 1440, 520, 34], ['a phone', 390, 350, 40]] as const)('keeps five filled answers on one row at a control height on %s', async (_, viewportWidth, width, height) => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const size = (value: number) => {
+        Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value });
+        Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 844 });
+        window.dispatchEvent(new Event('resize'));
+    };
+    try {
+        await act(async () => size(viewportWidth));
+        const ids = ['just', 'twice', 'ten', 'hundred', 'own'];
+        const labels = ['Just that', 'Twice', '10 times', '100 times', 'My own'];
+        await act(async () => root.render(
+            <View style={{ width, alignItems: 'center' }}>
+                <SegmentedTabBar role="radiogroup" presentation="pills" pillLook="filled" trackAlign="center" testIDPrefix="aim"
+                    tabs={ids.map((id, index) => ({ id, label: labels[index]! }))} activeTabId="ten" onSelectTab={() => {}} />
+            </View>,
+        ));
+        ids.forEach((id) => { host.querySelector<HTMLElement>(`[data-testid="aim:${id}"] [data-part="tab"]`)!.dataset.testid = `surface-${id}`; });
+        const layout = await measureWebLayout(host, { viewport: { width: viewportWidth, height: 844 }, settle: replay => act(replay) });
+        const surfaces = ids.map((id) => layout.rect(`surface-${id}`));
+        expect(new Set(surfaces.map((rect) => rect.top)).size).toBe(1);
+        expect(surfaces.map((rect) => rect.height)).toEqual(ids.map(() => height));
+        if (viewportWidth < 600) expect(layout.rect('surface-own').right - layout.rect('surface-just').left).toBeGreaterThan(width - 8);
+    } finally {
+        await act(async () => root.unmount());
+        Reflect.deleteProperty(document.documentElement, 'clientWidth');
+        Reflect.deleteProperty(document.documentElement, 'clientHeight');
+        host.remove();
+    }
+});

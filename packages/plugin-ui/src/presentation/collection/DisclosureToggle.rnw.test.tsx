@@ -111,4 +111,20 @@ describe('HappierDisclosureToggle', () => {
       view.unmount();
     }
   });
+  it('names a form\'s own options in the text ink and semibold before their quiet summary (experiment start)', () => {
+    const view = mountThroughReactNativeWeb(
+      <HappierUiEnvironmentProvider environment={projectHappierUiEnvironment(createSurfaceContextFixture())}>
+        <HappierDisclosureToggle label="Quiet" size="body" open={false} onPress={() => undefined} caret={<i />} />
+        <HappierDisclosureToggle label="Options" size="body" labelEmphasis="strong" open={false} onPress={() => undefined} caret={<i />} />
+      </HappierUiEnvironmentProvider>,
+    );
+    try {
+      const words = (text: string) => Array.from(view.container.querySelectorAll<HTMLElement>('div, span'))
+        .find((node) => node.textContent === text && node.children.length === 0)!;
+      expect(getComputedStyle(words('Options')).fontWeight).toBe('600');
+      expect(getComputedStyle(words('Options')).color).not.toBe(getComputedStyle(words('Quiet')).color);
+    } finally {
+      view.unmount();
+    }
+  });
 });

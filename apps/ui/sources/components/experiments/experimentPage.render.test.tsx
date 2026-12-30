@@ -1,8 +1,16 @@
 import * as React from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { renderScreen } from '@/dev/testkit';
+
+const bar = vi.hoisted(() => ({ getMerged: (): unknown => undefined }));
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock, createStackOptionsCapture } = await import('@/dev/testkit/mocks/router');
+    const capture = createStackOptionsCapture();
+    bar.getMerged = () => capture.getResolved();
+    return createExpoRouterMock({ stackOptionsCapture: capture, pathname: '/projects/one/experiments' }).module;
+});
 
 describe('the page of one experiment', () => {
     it('says that a faster try broke paying, and what still works', async () => {
@@ -50,5 +58,31 @@ describe('the page of one experiment', () => {
         expect(phone.indexOf('Make every page in advance')).toBeLessThan(phone.indexOf('Send smaller pictures'));
         expect(wide.indexOf('Make every page in advance')).toBeGreaterThan(wide.indexOf('Send smaller pictures'));
         expect(phone).toContain('2.0 s');
+    });
+
+    it('keeps New on a phone, where the bar above belongs to the Project', async () => {
+        const { Dimensions } = await import('react-native');
+        const size = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        try {
+            const { ExperimentsPage } = await import('./ExperimentsPage');
+            const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+            const onNew = vi.fn();
+            const screen = await renderScreen(<NavigationTitleChromeProvider showsTitle>
+                <ExperimentsPage onOpen={() => {}} onNew={onNew} entries={[{ id: 'one', title: 'Product page', state: 'ended', withVisitors: false }]} />
+            </NavigationTitleChromeProvider>);
+            await screen.pressByTestIdAsync('experiments-new:header');
+            expect(onNew).toHaveBeenCalledTimes(1);
+        } finally {
+            size.mockRestore();
+        }
+    });
+
+    it('has one bar on a phone: its own, not the ordinary Run bar above it', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const { Dimensions } = await import('react-native');
+        const size = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="running" /></AppPaneProvider>);
+        size.mockRestore();
+        expect(bar.getMerged()).toMatchObject({ headerShown: false });
     });
 });

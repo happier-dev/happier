@@ -4,10 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
-import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
 import { Text } from '@/components/ui/text/Text';
-import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
@@ -45,13 +42,7 @@ export function ExperimentStartWindow(props: ExperimentStartWindowInput & Custom
     const gutter = useFlowSheetGutterPx();
     const agent = draft.measurement === null;
     const pending = starting || props.busy === true;
-    const problemRef = React.useRef<React.ComponentRef<typeof Text>>(null);
-    const scrollSource = usePopoverScrollSourceRef();
-    const reducedMotion = useReducedMotionPreference();
-    // A refusal stands below everything that was typed: bring it into view, or Start seems to have done nothing.
-    React.useEffect(() => {
-        if (props.problem && !pending) revealInScrollSource(problemRef.current, scrollSource, { reducedMotion, nearest: true });
-    }, [pending, props.problem, reducedMotion, scrollSource]);
+    const refusal = pending ? null : props.problem ?? null;
     const incomplete = readExperimentStartProblem(subject, draft) !== null;
     const blocked = !agent && props.blocked === true;
     const start = React.useCallback(async () => {
@@ -63,8 +54,9 @@ export function ExperimentStartWindow(props: ExperimentStartWindowInput & Custom
         }
     }, [draft, onClose, onStart]);
     const footer = React.useMemo(() => (
-        <ModalCardFooterActions cancel={{ onPress: onClose, disabled: pending }}
-            lead={(
+        <ModalCardFooterActions cancel={{ onPress: onClose, disabled: pending }} phoneCancel
+            status={refusal} statusTone="danger" statusTestID="experiment-start-problem"
+            lead={refusal ? undefined : (
                 <View style={styles.note}>
                     <Icon name="shield-check" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
                     <Text variant="body" style={styles.noteWords}>{agent ? t('experiments.startNoteAgent') : subject.now === null ? t('experiments.startNoteMeasure') : t('experiments.startNote')}</Text>
@@ -72,7 +64,7 @@ export function ExperimentStartWindow(props: ExperimentStartWindowInput & Custom
             )}>
             <RoundButton title={agent ? t('experiments.askAgent') : t('experiments.start')} disabled={incomplete || blocked || pending} loading={pending} onPress={() => { void start(); }} testID="experiment-start" />
         </ModalCardFooterActions>
-    ), [agent, blocked, incomplete, onClose, pending, start, subject.now, theme]);
+    ), [agent, blocked, incomplete, onClose, pending, refusal, start, subject.now, theme]);
     const chrome = React.useMemo(() => ({
         kind: 'card' as const, header: 'question' as const, title: subject.heading ?? t('experiments.startTitle'), screenKey: 'how', phonePresentation: 'sheet' as const,
         scrollHost: 'bounded' as const, bodyScroll: 'auto' as const, dimensions: { size: 'md' as const }, testID: 'experiment-start-window', footer,
@@ -82,7 +74,6 @@ export function ExperimentStartWindow(props: ExperimentStartWindowInput & Custom
         <View style={[styles.root, { paddingHorizontal: gutter }]}>
             <ExperimentStartForm subject={subject} draft={draft} place={props.place} agents={agent ? undefined : props.agents} initialOptionsOpen={props.initialOptionsOpen} onChange={(patch) => setDraft((current) => ({ ...current, ...patch }))} />
             {props.notice}
-            {props.problem ? <Text ref={problemRef} variant="body" accessibilityRole="alert" accessibilityLiveRegion="polite" testID="experiment-start-problem" style={styles.problem}>{props.problem}</Text> : null}
         </View>
     );
 }
@@ -91,5 +82,4 @@ const styles = StyleSheet.create((theme) => ({
     root: { gap: theme.space.s16 },
     note: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
     noteWords: { flexShrink: 1, color: theme.colors.text.secondary },
-    problem: { color: theme.colors.state.danger.textForeground },
 }));

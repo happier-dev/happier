@@ -6,7 +6,13 @@ import { renderScreen } from '@/dev/testkit';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { CustomModal } from '@/modal/components/CustomModal';
 
+import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
+
 import { WorkflowExperimentStart } from './WorkflowExperimentStart';
+
+const push = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push } }).module);
 
 type Props = React.ComponentProps<typeof WorkflowExperimentStart>;
 
@@ -44,7 +50,35 @@ describe('starting an experiment from a place that measured something', () => {
 
     it('says why the last start was refused and keeps what was typed', async () => {
         const screen = await open({ values: { objective: 'Product page: load' }, startProblem: { message: 'This computer is offline.' } as Props['startProblem'] });
-        expect(screen.findByTestId('experiment-start-problem')).toBeTruthy();
+        const problem = screen.findByTestId('experiment-start-problem');
+        expect(problem).toBeTruthy();
+        // Beside Start, not at the end of a long form that may stand anywhere.
+        for (let at = problem?.parent; at; at = at.parent) expect(at.props.testID).not.toBe('modal-card-body-scroll');
         expect(screen.findByTestId('experiment-start-objective')!.props.value).toBe('Product page: load');
+    });
+
+    it('says that no agent could be asked instead of doing nothing', async () => {
+        const screen = await open({ values: { objective: 'Product page: load', now: { value: 3.4, unit: 'seconds' } },
+            accountLifetime: { scope: { serverId: 'home', accountId: 'nora' }, isCurrent: () => true } as unknown as Props['accountLifetime'],
+            startPlacement: { target: { machineId: '', directory: '/shop' }, machines: [] } as unknown as Props['startPlacement'] });
+        await act(async () => { screen.findByTestId('experiment-start-enough')!.props.onChangeText('2'); });
+        await act(async () => { screen.findByTestId('experiment-start')!.props.onPress(); });
+        await vi.waitFor(() => expect(screen.findByTestId('experiment-start-problem')).toBeTruthy());
+        expect(push).not.toHaveBeenCalled();
+    });
+
+    it('asks an agent on that computer when there is no Project and no own command', async () => {
+        const scope = { serverId: 'home', accountId: 'nora' };
+        const onCancel = vi.fn();
+        await prepareSessionDraftPersistenceStorage();
+        const screen = await open({ onCancel, values: { objective: 'Product page: load', now: { value: 3.4, unit: 'seconds' } },
+            accountLifetime: { scope, isCurrent: () => true } as unknown as Props['accountLifetime'],
+            startPlacement: { target: { machineId: 'studio', directory: { kind: 'managed' } }, machineName: 'Studio', machines: [] } as unknown as Props['startPlacement'] });
+        await act(async () => { screen.findByTestId('experiment-start-enough')!.props.onChangeText('2'); });
+        await act(async () => { screen.findByTestId('experiment-start')!.props.onPress(); });
+        await vi.waitFor(() => expect(onCancel).toHaveBeenCalledTimes(1));
+        const { params } = push.mock.calls[0]![0] as { params: { draftId: string } };
+        expect(readNewSessionDraftFromRepository({ scope, draftId: params.draftId })).toMatchObject({
+            input: expect.stringContaining('Product page: load'), selectedMachineId: 'studio', directoryKind: 'managed' });
     });
 });

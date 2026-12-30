@@ -9,6 +9,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
@@ -56,30 +57,33 @@ export function ExperimentsPage(props: Readonly<{
     const phone = useDeviceType() === 'phone';
     const empty = entries?.length === 0;
     return (
-        <ItemList testID="experiments-page" pageColumn="wide">
-            <MainScreenHeader title={t('experiments.crumb')} description={t('experiments.pageLine')} create={onNew && !empty ? { label: t('experiments.pageNew'), onPress: onNew, testID: 'experiments-new' } : null}
-                {...(onNew && !empty && !phone ? { createTrigger: <RoundButton testID="experiments-new" size="normal" title={t('experiments.pageNewShort')} accessibilityLabel={t('experiments.pageNew')} onPress={onNew}
-                    leading={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.button.primary.tint} />} /> } : {})} />
-            {props.problem ?? null}
-            {entries === null ? props.problem ? null : <PageLoadingRows testID="experiments-loading" /> : empty ? (
-                <EmptyState layout="page" iconName="flask" title={t('experiments.pageEmptyTitle')} subtitle={t('experiments.pageEmptyLine')}
-                    {...(onNew ? { primaryAction: { label: t('experiments.pageEmptyAction'), onPress: onNew } } : {})} />
-            ) : SECTIONS.map((state) => {
-                const items = entries.filter((entry) => entry.state === state);
-                if (items.length === 0) return null;
-                return (
-                    <ItemGroup key={state} {...(state === 'ended' ? { title: t('experiments.pageSections.ended') } : { header: 'none' as const })}>
-                        {items.map((entry, index) => {
-                            const draw = (full: ExperimentsEntry) => state === 'ended'
-                                ? <EndedRow entry={full} divided={index > 0} onOpen={onOpen} />
-                                : <LiveCard entry={full} phone={phone} onOpen={onOpen} />;
-                            return <React.Fragment key={entry.id}>{props.readEntry ? props.readEntry(entry, draw) : draw(entry)}</React.Fragment>;
-                        })}
-                    </ItemGroup>
-                );
-            })}
-            {props.onMore ? <RoundButton testID="experiments-more" size="normal" display="ghost" title={t('experiments.pageMore')} loading={props.loadingMore} onPress={props.onMore} /> : null}
-        </ItemList>
+        // The Project's own bar stands above on a phone and takes no page's actions: New stays beside the title.
+        <NavigationTitleChromeProvider showsTitle={false}>
+            <ItemList testID="experiments-page" pageColumn="wide">
+                <MainScreenHeader title={t('experiments.crumb')} description={t('experiments.pageLine')} create={onNew && !empty ? { label: t('experiments.pageNew'), onPress: onNew, testID: 'experiments-new' } : null}
+                    {...(onNew && !empty && !phone ? { createTrigger: <RoundButton testID="experiments-new" size="normal" title={t('experiments.pageNewShort')} accessibilityLabel={t('experiments.pageNew')} onPress={onNew}
+                        leading={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.button.primary.tint} />} /> } : {})} />
+                {props.problem ?? null}
+                {entries === null ? props.problem ? null : <PageLoadingRows testID="experiments-loading" /> : empty ? (
+                    <EmptyState layout="page" iconName="flask" title={t('experiments.pageEmptyTitle')} subtitle={t('experiments.pageEmptyLine')}
+                        {...(onNew ? { primaryAction: { label: t('experiments.pageEmptyAction'), onPress: onNew } } : {})} />
+                ) : SECTIONS.map((state) => {
+                    const items = entries.filter((entry) => entry.state === state);
+                    if (items.length === 0) return null;
+                    return (
+                        <ItemGroup key={state} {...(state === 'ended' ? { title: t('experiments.pageSections.ended') } : { header: 'none' as const })}>
+                            {items.map((entry, index) => {
+                                const draw = (full: ExperimentsEntry) => state === 'ended'
+                                    ? <EndedRow entry={full} divided={index > 0} onOpen={onOpen} />
+                                    : <LiveCard entry={full} phone={phone} onOpen={onOpen} />;
+                                return <React.Fragment key={entry.id}>{props.readEntry ? props.readEntry(entry, draw) : draw(entry)}</React.Fragment>;
+                            })}
+                        </ItemGroup>
+                    );
+                })}
+                {props.onMore ? <RoundButton testID="experiments-more" size="normal" display="ghost" title={t('experiments.pageMore')} loading={props.loadingMore} onPress={props.onMore} /> : null}
+            </ItemList>
+        </NavigationTitleChromeProvider>
     );
 }
 

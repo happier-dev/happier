@@ -1244,6 +1244,8 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
         // A regular card whose body sits below leads with its preview at the card's width (an option you try on).
         const leadingPreview = !compact && below && option.preview != null;
         const centered = leadingPreview && props.contentAlign === 'center' ? { centered: true } : {};
+        // Picture cards side by side on a phone: the lines under the title take the smaller step, so the row stays low.
+        const narrowPicture = centered.centered === true && props.tileGap === 'tight';
         const footer = props.renderOptionFooter?.({ option, selected, disabled });
         // Full rows follow the container even while the most recent layout measurement is stale.
         const fillsRow = fittedColumns <= 1 || (option.span === 'row' && !sheet);
@@ -1265,7 +1267,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
           : selected ? props.renderGlyph({ glyph: { kind: 'check' }, size: 16, color: props.colors.selection }) : null;
         const subtitleText = (role: 'cardSubtitle') => option.subtitleTruncation === 'middle'
           ? renderMiddleTruncatedTileText(props.renderText, { role, text: option.subtitle!, selected, compact })
-          : props.renderText({ role, text: option.subtitle!, selected, compact, numberOfLines: props.subtitleLines ?? 4, ...centered });
+          : props.renderText({ role, text: option.subtitle!, selected, compact: compact || narrowPicture, numberOfLines: props.subtitleLines ?? 4, ...centered });
         const previewSize = hasPreview && props.previewWidth !== undefined
           ? { width: props.previewWidth, height: props.previewWidth / (props.previewAspectRatio ?? props.previewWidth / VISUAL_PREVIEW_HEIGHT_PX) }
           : null;
@@ -1361,6 +1363,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                 compact && !subtitleLine ? styles.tileCompactWithoutSubtitle : null,
                 below ? styles.tilePressableBelow : null,
                 below && compact ? styles.tilePressableBelowCompact : null,
+                narrowPicture ? styles.tilePressableNarrowPicture : null,
                 sheet ? styles.sheetCellPressable : null,
                 valueTiles ? styles.valueTile : null,
                 // The frame above owns the column's share before measurement; the press target fills it
@@ -1411,7 +1414,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                 {markBeside || accessoryOnTitleLine ? null : selectionAccessory}
               </View>
               {below && (hasSubtitle || option.status) ? (
-                <View testID={tileTestID ? `${tileTestID}:description` : undefined} style={[styles.bodyBelow, compact ? styles.bodyBelowCompact : null]}>
+                <View testID={tileTestID ? `${tileTestID}:description` : undefined} style={[styles.bodyBelow, compact ? styles.bodyBelowCompact : null, centered.centered ? styles.bodyBelowPicture : null]}>
                   {hasSubtitle ? subtitleText('cardSubtitle') : null}
                   {option.status ? <View aria-hidden style={compact ? styles.stateBelowCompact : null}>{props.renderText({ role: 'badge', text: option.status, selected, compact, numberOfLines: 1 })}</View> : null}
                 </View>
@@ -1813,6 +1816,7 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       minWidth: 0,
       marginTop: 6,
     },
+    bodyBelowPicture: { marginTop: 0 },
     bodyBelowCompact: {
       marginTop: HAPPIER_SPACE_STEPS.s4,
       flexGrow: 1,
@@ -1827,6 +1831,7 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       minHeight: 0,
       flexGrow: 0,
     },
+    tilePressableNarrowPicture: { paddingHorizontal: 5, paddingVertical: 10 },
     tilePressableBelowCompact: {
       flexGrow: 1,
     },

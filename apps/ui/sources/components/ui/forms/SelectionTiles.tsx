@@ -22,8 +22,9 @@ import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { useItemDensityInputs } from '@/components/ui/lists/useResolvedItemDensity';
 import { resolvePageRowDensityInput, resolvePageRowMetrics } from '@/components/ui/lists/pageRowMetrics';
 
+// Centred lines are close in length where the platform can do it, so no word stands alone on the last one.
+const CENTERED_TEXT = { textAlign: 'center', ...(Platform.OS === 'web' ? { textWrap: 'balance' } : null) } as const;
 // RNW defaults to break-word; option names and captions wrap at normal word boundaries instead.
-const CENTERED_TEXT = { textAlign: 'center' } as const;
 const WEB_VISUAL_TEXT_WRAPPING: TextStyle & { overflowWrap: 'normal'; wordBreak: 'normal' } = {
     overflowWrap: 'normal',
     wordBreak: 'normal',
@@ -192,6 +193,7 @@ export function SelectionTiles<T extends string>(props: SelectionTilesProps<T>) 
             // still splits a single word only when it is wider than the whole text column.
             Platform.OS === 'web' && (role === 'visualLabel' || role === 'visualSublabel') ? WEB_VISUAL_TEXT_WRAPPING : null,
             centered ? CENTERED_TEXT : null,
+            centered && role === 'cardTitle' ? styles.cardTitleUnderPicture : null,
         ]} numberOfLines={numberOfLines} {...(ellipsizeMode ? { ellipsizeMode } : null)}>{text}</Text>
     ), [styles]);
 
@@ -281,6 +283,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         textAlign: 'center',
         color: theme.colors.text.tertiary,
     },
+    cardTitleUnderPicture: Typography.variant('label', 'semiBold'),
     title: {
         ...tileVariant('cardTitle'),
         color: theme.colors.text.primary,
