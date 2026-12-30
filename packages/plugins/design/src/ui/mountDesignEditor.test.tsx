@@ -4957,11 +4957,11 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ duplicateLock, image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template, orderedPadding, mountOptions }: {
+    async function studio({ duplicateLock, image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, fill, infer, beforeEdit, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template, orderedPadding, mountOptions }: {
         mountOptions?: Pick<DesignEditorMountInput, 'appearanceSource' | 'editorOptions' | 'hostApi'>; orderedPadding?: 'frame' | 'layer'; template?: ReturnType<typeof createPricingWork>; sameLayersInCheckout?: boolean; background?: string; saveFailureMessage?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
         openWorkShare: NonNullable<DesignEditorMountInput['openWorkShare']>; storeCopy: NonNullable<DesignArtifactEditorOpened['storeCopy']> }; image?: ReturnType<typeof createDesignPackageAssetV1>; duplicateLock?: 'root' | 'descendant';
         onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; refuseWaitingEdit?: () => boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
-        browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
+        fill?: boolean; browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -4970,6 +4970,7 @@ describe('Studio editing commands', () => {
         if (cutoutOnSecondPage) work.nodes.pricing!.children = ['checkout', frameId];
         const frame = work.frames[frameId]!;
         if (viewportId) frame.viewportId = viewportId;
+        if (fill) work.parameters = [{ kind: 'text', key: 'label', label: 'Label', required: false, multiline: false }];
         const tree = frame.layerTree;
         const layerId = image ? 'hero-image' : layerIdByName(work, frameId, duplicateLock ? 'Tiers' : 'Start a Team');
         if (duplicateLock) {
@@ -5060,7 +5061,7 @@ describe('Studio editing commands', () => {
             if (template && id === 'artifact.list') return { items: [
                 { artifactId: 'template', header: { kind: template.kind, title: 'Launch kit' } },
             ], nextCursor: null };
-            if (template && id === DESIGN_ACTION_IDS.frame) return designActions[id].run(value, artifactBoundary);
+            if (id === DESIGN_ACTION_IDS.frame) return designActions[id].run(value, artifactBoundary);
             if (id === 'projects.list' && handoffs) return { v: 1, items: [], coverage: 'complete', truncated: false };
             if (id === DESIGN_ACTION_IDS.assetsRemoveBackground && infer) {
                 return designBackgroundRemovalActions[id].run(value, {
@@ -5843,6 +5844,120 @@ describe('Studio editing commands', () => {
         }
         expect(restores()).toHaveLength(scenario === 'insert' ? 0 : 1);
         expect(Object.keys(f.scene().frames)).toEqual(scenario === 'insert' || scenario === 'upload' ? framesAfterInsert : startingFrames);
+    });
+
+    it.each(['New frame', 'Add a format'] as const)('reopens the frame saved by %s without replacing a peer edit', async control => {
+        const f = await studio({ observeSaves: 'plain', viewportId: 'mobile', fill: control === 'Add a format' });
+        const press = (label: string) => act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(button => (button.getAttribute('aria-label') ?? button.querySelector('b')?.textContent ?? button.textContent?.trim()) === label)!.click());
+        const originals = Object.keys(f.scene().frames);
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'network_error' }));
+        if (control === 'New frame') {
+            await press('Frame');
+            await press('New frame');
+        } else {
+            await press('Fill');
+            await press('Add a format');
+            await press('Instagram portrait');
+        }
+        expect(f.persist).toHaveBeenCalledOnce();
+        const added = Object.keys(f.scene().frames).find(id => !originals.includes(id))!;
+        expect(added).toBeDefined();
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await f.editFromAnotherStudio([{ op: 'insert_layers', parentId: null, layerTree: {
+            roots: ['peer-text'], nodes: { 'peer-text': { kind: 'text', text: 'Collaborator' } },
+        } }], added);
+        if (control === 'Add a format') {
+            f.reopen.mockRejectedValueOnce(new PluginError({ code: 'network_error' }));
+            await act(async () => retry!.run());
+            await act(async () => { f.connection('lost'); f.connection('back'); });
+        } else {
+            await act(async () => retry!.run());
+        }
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(f.called().filter(id => id === DESIGN_ACTION_IDS.frame)).toHaveLength(1);
+        expect(Object.keys(f.scene().frames)).toEqual([...originals, added]);
+        await f.reload();
+        expect(f.scene().frames[added]?.layerTree.nodes['peer-text']).toMatchObject({ text: 'Collaborator' });
+    });
+
+    it('retries a frame creation that received no acknowledgement', async () => {
+        const f = await studio({ observeSaves: 'plain' });
+        const run = f.executeAction.getMockImplementation()!;
+        f.executeAction.mockImplementation(async (id, value, options) => {
+            if (id === DESIGN_ACTION_IDS.frame) {
+                f.executeAction.mockImplementation(run);
+                throw new PluginError({ code: 'network_error' });
+            }
+            return run(id, value, options);
+        });
+        const press = (label: string) => act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(button => (button.getAttribute('aria-label') ?? button.querySelector('b')?.textContent) === label)!.click());
+        const startingFrames = Object.keys(f.scene().frames);
+        await press('Frame');
+        await press('New frame');
+        expect(f.persist).not.toHaveBeenCalled();
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        expect(f.persist).toHaveBeenCalledOnce();
+        expect(Object.keys(f.scene().frames)).toHaveLength(startingFrames.length + 1);
+    });
+
+    it('reopens a saved rebased text edit without overwriting newer text', async () => {
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true, device: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        await f.saveObservedText(textId, 'Other frame', undefined, 'checkout');
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'design_content_unavailable' }));
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        await act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(layer().getAttribute('contenteditable')).toBe('plaintext-only');
+            layer().textContent = 'Local text';
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Local text' });
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await f.saveObservedText(textId, 'Newer text');
+        await act(async () => retry!.run());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Newer text' });
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Other frame' });
+        expect(f.persist).toHaveBeenCalledTimes(3);
+        expect(f.writes()).toHaveLength(1);
+        expect(f.waitingEditCount()).toBe(0);
+        await f.reload();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Newer text' });
+        expect(layer().textContent).toBe('Newer text');
+    });
+
+    it('reopens a saved rebased Undo and offers its Redo after Retry', async () => {
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const toolbar = (label: string) => f.host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        await act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer().textContent = 'Local text';
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Local text' });
+        await f.saveObservedText(textId, 'Other frame', undefined, 'checkout');
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'design_content_unavailable' }));
+        await act(async () => toolbar('Undo').click());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Start a Team' });
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        expect(f.writes()).toHaveLength(2);
+        expect(toolbar('Redo').disabled).toBe(false);
+        await act(async () => toolbar('Redo').click());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Local text' });
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Other frame' });
     });
 
     it('reopens the page saved by Add Page when the first Work read is refused', async () => {

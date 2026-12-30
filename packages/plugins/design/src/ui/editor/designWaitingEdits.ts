@@ -79,7 +79,7 @@ export function createDesignWaitingEdits(device: DesignDraftDevice | undefined) 
       function saved() {
         if (!own.has(kept) || !('operations' in edit)) return;
         const textNodes = new Set(edit.operations.flatMap(operation => operation.op === 'set_text' ? [operation.nodeId] : []));
-        if (!textNodes.size) return;
+        if (!textNodes.size) return answered(kept);
         const settled = [kept];
         for (const [earlierId, earlier] of own) {
           if (earlierId === kept) break;
