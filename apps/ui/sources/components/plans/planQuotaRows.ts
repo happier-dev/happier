@@ -356,6 +356,24 @@ function backupVaultRows(live: AccountPlanQuotaV1['live'], locale: string | unde
   }];
 }
 
+/** The Vault's own sheet: the same measured size against the size bought; null where the Home hasn't measured it. */
+export function buildBackupVaultUsageRow(
+  live: AccountPlanQuotaV1['live'],
+  storageBytes: number,
+  locale: string | undefined = undefined,
+): PlanLimitRowModel | null {
+  const [row] = backupVaultRows(live, locale);
+  const used = live?.backupVaultBytesEstimate;
+  if (!row || used === undefined) return null;
+  return {
+    ...row,
+    label: t('planSurface.vaultSheet.used'),
+    tail: ` ${t('planSurface.quota.of', { limit: formatStorageBytes(storageBytes, locale) })}`,
+    fillPct: share(used, storageBytes),
+    state: resolvePlanLimitState(used, storageBytes, 'near'),
+  };
+}
+
 /**
  * The balances a quota read carries beside its month meters, for a Home owner's view of a person: the Backup Vault, the
  * cloud computer hours the month still includes, and those added on top. A balance the read does not carry is left out.

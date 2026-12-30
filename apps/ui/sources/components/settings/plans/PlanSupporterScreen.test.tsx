@@ -37,7 +37,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
-import { formatPlanDate, formatStorageBytes } from '@/components/plans/planSurfaceCopy';
+import { formatBackupVaultSubscription, formatPlanDate, formatStorageBytes } from '@/components/plans/planSurfaceCopy';
 import { getAccountPlanEntry, invalidateAccountPlan, refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { loadEffectiveHomeViewState, updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
@@ -119,6 +119,16 @@ const contributorDirection = (screen: Awaited<ReturnType<typeof renderScreen>>) 
 const stylePickers = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAllHostsByTestId(`supporter-pass-style:${SUPPORTER_PASS_STYLE_IDS[0]}`).length;
 const texts = (root: { findAll: (predicate: (node: { type: unknown; props: Record<string, unknown> }) => boolean) => Array<{ props: { children?: unknown } }> }) =>
     root.findAll((node) => node.type === 'Text').map((node) => node.props.children).flat(Infinity).filter((value) => typeof value === 'string').join(' | ');
+
+/** Presses the one Backup Vault row and hosts the sheet it opens, footer included. */
+async function openVaultSheet(screen: Awaited<ReturnType<typeof renderScreen>>, onClose = () => {}) {
+    const opened = modal.show!.mock.calls.length;
+    await screen.pressByTestIdAsync('plan-add-on-vault');
+    const call = modal.show!.mock.calls[opened];
+    if (!call) throw new Error('the Backup Vault row opened no sheet');
+    const [{ component: Sheet, props }] = call;
+    return renderScreen(<ModalChromeHost>{(setChrome) => <Sheet {...props} setChrome={setChrome} onClose={onClose} />}</ModalChromeHost>);
+}
 
 function publishPlansFeatures(serverId: string, paid: boolean, supporter = true, retention = false) {
     const features = createRootLayoutFeaturesResponse({
@@ -734,12 +744,16 @@ describe('PlanSupporterScreen', () => {
         const portal = 'https://billing.example.test/personal-portal';
         homes.answer(serverId, 'POST /v1/billing/portal', { body: { url: portal } });
         const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+        let sheet: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
             await vi.waitFor(() => expect(screen.findByTestId('plan-member-name')).toBeTruthy());
             openBrowser.mockClear();
             await screen.pressByTestIdAsync(second === 'polar' ? 'plan-manage-personal-app_store-plus' : 'plan-manage');
             await vi.waitFor(() => expect(openBrowser).toHaveBeenLastCalledWith('https://apps.apple.com/account/subscriptions'));
-            await screen.pressByTestIdAsync(second === 'play' ? 'plan-manage-personal-play-entry' : second === 'vault' ? 'plan-manage-vault' : 'plan-manage');
+            if (second === 'vault') {
+                sheet = await openVaultSheet(screen);
+                await sheet.pressByTestIdAsync('plan-manage-vault');
+            } else await screen.pressByTestIdAsync(second === 'play' ? 'plan-manage-personal-play-entry' : 'plan-manage');
             await vi.waitFor(() => expect(openBrowser).toHaveBeenLastCalledWith(
                 second === 'play' ? 'https://play.google.com/store/account/subscriptions' : portal,
             ));
@@ -747,6 +761,7 @@ describe('PlanSupporterScreen', () => {
             if (second === 'vault') expect(screen.getTextContent())
                 .toContain(t('planSurface.planRenewsOn', { date: formatPlanDate(period.endsAt) }));
         } finally {
+            await sheet?.unmount();
             await screen.unmount();
             binding.dispose();
             await homes.reset();
@@ -772,14 +787,16 @@ describe('PlanSupporterScreen', () => {
         homes.answer(serverId, '/v1/features', { body: features });
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         const free = freeOnCloud([]);
+        const endsAt = Date.now() + 86_400_000;
         const replacesSubscription = 'vaultChange' in answer && answer.vaultChange === 'resumed';
         let subscriptionId = 'vaultChange' in answer ? 'sub_vault_shown' : undefined;
         homes.answer(serverId, '/v1/account/plan', { select: () => ({ body: {
             ...free,
-            backupVaultSubscription: { storageBytes: 500_000_000_000, endsAt: Date.now() + 86_400_000, renews: false,
+            backupVaultSubscription: { storageBytes: 500_000_000_000, endsAt, renews: false,
                 ...(subscriptionId && { subscriptionId }) },
             offers: { ...free.offers!, billingReference: 'account',
-                backupVault: [{ offerId, storageBytes: 100_000_000_000, amountMinor: 600, currency: 'usd', region: 'eu-central-003' }] },
+                backupVault: [{ offerId, storageBytes: 100_000_000_000, amountMinor: 600, currency: 'usd', region: 'eu-central-003' },
+                    { offerId: 'backup_vault:vault_1tb', storageBytes: 1_000_000_000_000, amountMinor: 2900, currency: 'usd', region: 'eu-central-003' }] },
         } }) });
         const portal = 'https://billing.example.test/personal-portal';
         homes.answer(serverId, 'POST /v1/billing/portal', { body: { url: portal } });
@@ -792,21 +809,27 @@ describe('PlanSupporterScreen', () => {
             return { body: answer };
         } });
         const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+        let sheet: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
-            await vi.waitFor(() => expect(screen.findByTestId('plan-manage-vault')).toBeTruthy());
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(formatStorageBytes(500_000_000_000)));
             expect(screen.findByTestId('plan-manage-billing')).toBeNull();
+            sheet = await openVaultSheet(screen);
+            // The size held and its end stand before any other size is chosen, and nothing can be pressed for it yet.
+            expect(sheet.getTextContent()).toContain(t('planSurface.planEndsLine', { date: formatPlanDate(endsAt) }));
+            expect(sheet.findByTestId('backup-vault-confirm')).toBeNull();
             openBrowser.mockClear();
-            await screen.pressByTestIdAsync('plan-manage-vault');
+            await sheet.pressByTestIdAsync('plan-manage-vault');
             await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledExactlyOnceWith(portal));
             modal.confirm!.mockResolvedValueOnce(true);
             modal.alert!.mockClear();
-            await screen.pressByTestIdAsync(`plan-add-on-${offerId}`);
+            await sheet.pressByTestIdAsync(`backup-vault-size:${offerId}`);
+            await sheet.pressByTestIdAsync('backup-vault-confirm');
             if (replacesSubscription) {
-                await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('planInterval.planChanged')));
+                await vi.waitFor(() => expect(sheet!.getTextContent()).toContain(t('planInterval.planChanged')));
                 expect(modal.alert).not.toHaveBeenCalled();
                 expect(homes.requestsFor(BILLING_PLAN_CHANGE_PATH_V1)).toHaveLength(1);
                 modal.confirm!.mockResolvedValueOnce(true);
-                await screen.pressByTestIdAsync(`plan-add-on-${offerId}`);
+                await sheet.pressByTestIdAsync('backup-vault-confirm');
             }
             await vi.waitFor(() => expect(modal.alert!.mock.calls)
                 .toEqual([[t('planSurface.addOnVaultTitle'), t(`planSurface.${copy}`)]]));
@@ -818,6 +841,7 @@ describe('PlanSupporterScreen', () => {
                     ...(replacesSubscription ? [{ offerId, renewalShown: true, vaultSubscriptionId: 'sub_vault_replacement' }] : []),
                 ]);
         } finally {
+            await sheet?.unmount();
             await screen.unmount();
             binding.dispose();
             await homes.reset();
@@ -849,19 +873,21 @@ describe('PlanSupporterScreen', () => {
 
         const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
         const confirmation = createDeferred<boolean>();
+        let sheet: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
-            await vi.waitFor(() => expect(screen.findByTestId(`plan-add-on-${offerId}`)).toBeTruthy());
-            expect(screen.findByTestId('plan-manage-vault')).toBeNull();
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('from $15/mo'));
+            sheet = await openVaultSheet(screen);
+            expect(sheet.findByTestId('plan-manage-vault')).toBeNull();
 
             plan = { ...withoutVault, backupVaultSubscription: subscription };
             modal.confirm!.mockClear();
             modal.confirm!.mockImplementationOnce(() => confirmation.promise);
-            await screen.pressByTestIdAsync(`plan-add-on-${offerId}`);
+            await sheet.pressByTestIdAsync('backup-vault-confirm');
             await vi.waitFor(() => expect(modal.confirm).toHaveBeenCalledOnce());
             const review = modal.confirm!.mock.lastCall?.[1];
             expect.soft(review).toContain(formatStorageBytes(subscription.storageBytes));
             expect.soft(review).toContain(t('planSurface.planEndsLine', { date: formatPlanDate(subscription.endsAt) }));
-            expect.soft(screen.findByTestId('plan-manage-vault')).toBeTruthy();
+            expect.soft(sheet.findByTestId('plan-manage-vault')).toBeTruthy();
             expect(homes.requestsFor(BILLING_PLAN_CHANGE_PATH_V1)).toHaveLength(0);
 
             await act(async () => confirmation.resolve(true));
@@ -870,17 +896,175 @@ describe('PlanSupporterScreen', () => {
             ]));
         } finally {
             confirmation.resolve(false);
+            await sheet?.unmount();
             await screen.unmount();
             binding.dispose();
             await homes.reset();
         }
     });
 
-    it('opens the selected Backup Vault offer from the account catalog in the browser', async () => {
+    it.each(['verified email', 'unverified email', 'pending receipt and unverified email', 'settled receipt before Vault publication', 'refused receipt'] as const)(
+        'checks a returning Backup Vault checkout once with %s',
+        async (scenario) => {
+            const accountId = 'vault-return-account';
+            const checkoutId = '9e6d11a5-a9e1-4f2c-8d55-300a20f21746';
+            const email = 'vault@example.test';
+            const homes = createHomeGovernanceHarness();
+            installHomeGovernanceBoundaries(homes);
+            const serverId = await homes.addHome({
+                name: 'Checkout Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+                accountEncryptionMode: 'plain', currentAccount: true, active: true,
+            });
+            const binding = await activateStorageAccountScope({ accountId, serverId });
+            const features = publishPlansFeatures(serverId, true);
+            homes.answer(serverId, '/v1/features', { body: features });
+            homes.answer(serverId, '/v1/features/authenticated', { body: features });
+            const free = freeOnCloud([]);
+            const plan: AccountPlanResponseV1 = { ...free, offers: { ...free.offers!, billingReference: 'account', backupVault: [
+                { offerId: 'backup_vault:vault_100gb', storageBytes: 100_000_000_000, amountMinor: 500, currency: 'usd', region: 'eu-central-003' },
+            ] } };
+            const paidVault = {
+                subscriptionId: 'sub_returned_vault', storageBytes: 500_000_000_000,
+                endsAt: Date.UTC(2027, 0, 15), renews: true,
+            };
+            let subscription: AccountPlanResponseV1['backupVaultSubscription'];
+            homes.answer(serverId, '/v1/account/plan', { select: () => ({ body: { ...plan, backupVaultSubscription: subscription } }) });
+            const mailbox = createDeferred<void>();
+            const receipt = createDeferred<void>();
+            const emailUnverified = scenario === 'unverified email' || scenario === 'pending receipt and unverified email';
+            const emailPath = BACKUP_VAULT_CHECKOUT_EMAIL_PATH.replace(':checkoutId', checkoutId);
+            homes.answer(serverId, emailPath, emailUnverified
+                ? { body: { email }, respondAfter: mailbox.promise }
+                : { status: 404, body: { error: 'checkout_unavailable' } });
+            const matchesCheckout = (input: unknown) => !!input && typeof input === 'object' && 'checkoutId' in input
+                && input.checkoutId === checkoutId;
+            const waitingForVault = scenario === 'pending receipt and unverified email' || scenario === 'settled receipt before Vault publication';
+            let laterReceipt = false;
+            homes.answer(serverId, 'POST /v1/billing/refresh', {
+                select: (input) => {
+                    if (waitingForVault && !laterReceipt) {
+                        return { respondAfter: receipt.promise, body: { ok: true, checkoutReceipt: {
+                            status: scenario === 'pending receipt and unverified email' ? 'pending' : 'settled',
+                        } } };
+                    }
+                    if (scenario === 'refused receipt') {
+                        return { body: { ok: true, checkoutReceipt: { status: 'refused', reason: 'checkout_failed' } } };
+                    }
+                    if (matchesCheckout(input)) subscription = paidVault;
+                    return { body: { ok: true, checkoutReceipt: { status: 'settled' } } };
+                },
+            });
+            const confirmation = createDeferred<boolean>();
+            if (emailUnverified) modal.confirm!.mockImplementationOnce(() => confirmation.promise);
+            const opened = modal.show!.mock.calls.length;
+            const confirmations = modal.confirm!.mock.calls.length;
+            let leavePlans = () => {};
+            const replace = vi.fn((_href: unknown) => leavePlans());
+            function Destination() {
+                const [focused, setFocused] = React.useState(true);
+                leavePlans = () => setFocused(false);
+                return (
+                    <DestinationInstanceHost
+                        tabId="plans"
+                        ref={{ kind: 'settings', params: { pageId: 'plan' } }}
+                        pathname={SETTINGS_ROUTES.plan}
+                        focused={focused} visible={focused}
+                        navigation={{ push: () => {}, replace, back: () => {} }}
+                    >
+                        <PlanSupporterScreen plans supporter={false} vaultCheckoutId={checkoutId} />
+                    </DestinationInstanceHost>
+                );
+            }
+            const screen = await renderScreen(<Destination />);
+            let sheet: Awaited<ReturnType<typeof renderScreen>> | undefined;
+            try {
+                await vi.waitFor(() => expect(homes.requestsFor('/v1/billing/refresh').map(({ input }) => input)).toEqual([{ checkoutId }]));
+                if (waitingForVault) {
+                    const row = () => screen.findByTestId('plan-add-on-vault');
+                    await vi.waitFor(() => expect(row()).toBeTruthy());
+                    expect(row()?.props.onPress).toBeUndefined();
+                    expect(screen.getTextContent(row()!)).toContain(t('planSurface.vaultSheet.confirming'));
+                    expect(screen.getTextContent(row()!)).not.toContain('from $5/mo');
+                    expect(modal.show!.mock.calls).toHaveLength(opened);
+
+                    await act(async () => receipt.resolve());
+                    await vi.waitFor(() => expect(row()?.props.onPress).toBeTypeOf('function'));
+                    expect(screen.getTextContent(row()!)).not.toContain('from $5/mo');
+                    expect(modal.show!.mock.calls).toHaveLength(opened);
+                    const dismiss = vi.fn();
+                    sheet = await openVaultSheet(screen, dismiss);
+                    expect(sheet.findByTestId('backup-vault-check-again')).toBeTruthy();
+                    expect(sheet.findByTestId('backup-vault-confirm')).toBeNull();
+                    expect(sheet.getTextContent()).not.toContain('$5/mo');
+
+                    await sheet.pressByTestIdAsync('backup-vault-pending-cancel');
+                    expect(dismiss).toHaveBeenCalledOnce();
+                    await sheet.unmount();
+                    sheet = await openVaultSheet(screen);
+                    expect(sheet.findByTestId('backup-vault-check-again')).toBeTruthy();
+                    expect(sheet.findByTestId('backup-vault-confirm')).toBeNull();
+                    expect(homes.requestsFor('/v1/billing/refresh').map(({ input }) => input)).toEqual([{ checkoutId }]);
+
+                    if (!emailUnverified) {
+                        laterReceipt = true;
+                        await sheet.pressByTestIdAsync('backup-vault-check-again');
+                        await vi.waitFor(() => expect(sheet?.findByTestId('backup-vault-active')).toBeTruthy());
+                        expect(sheet.findByTestId('backup-vault-check-again')).toBeNull();
+                    }
+                } else if (scenario === 'refused receipt') {
+                    await vi.waitFor(() => expect(screen.findByTestId('plan-add-on-vault')?.props.onPress).toBeTypeOf('function'));
+                    sheet = await openVaultSheet(screen);
+                    expect(sheet.findByTestId('backup-vault-confirm')).toBeTruthy();
+                    expect(sheet.getTextContent()).toContain(t('planSurface.checkoutPaymentIncomplete'));
+                    expect(sheet.findByTestId('backup-vault-check-again')).toBeNull();
+                } else {
+                    await vi.waitFor(() => expect(screen.getTextContent()).toContain(formatBackupVaultSubscription(paidVault)));
+                    expect(modal.show!.mock.calls).toHaveLength(opened);
+                    expect(modal.confirm!.mock.calls).toHaveLength(confirmations);
+                    if (emailUnverified) {
+                        sheet = await openVaultSheet(screen);
+                        expect(sheet.findByTestId('backup-vault-active')).toBeTruthy();
+                    } else {
+                        expect(homes.requestsFor(emailPath)).toHaveLength(1);
+                    }
+                }
+                if (emailUnverified) {
+                    const shown = modal.show!.mock.calls.length;
+                    const hidden = modal.hide!.mock.calls.length;
+                    await act(async () => mailbox.resolve());
+                    await vi.waitFor(() => expect(modal.confirm).toHaveBeenCalledWith(
+                        t('planSurface.vaultCheckoutEmailOffer', { email }), undefined, expect.anything(),
+                    ));
+                    expect(modal.show!.mock.calls).toHaveLength(shown);
+                    expect(modal.hide!.mock.calls).toHaveLength(hidden);
+                    await act(async () => confirmation.resolve(true));
+                    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith(expect.objectContaining({
+                        pathname: SETTINGS_ROUTES.accountSecurity,
+                        params: expect.objectContaining({ vaultCheckoutId: checkoutId }),
+                    })));
+                    expect(modal.hide!.mock.calls.slice(hidden)).toEqual([['modal-id']]);
+                }
+                const checkedIds = laterReceipt ? [{ checkoutId }, { checkoutId }] : [{ checkoutId }];
+                expect(homes.requestsFor('/v1/billing/refresh').map(({ input }) => input)).toEqual(checkedIds);
+                expect(homes.requestsFor('/v1/billing/checkout')).toHaveLength(0);
+            } finally {
+                mailbox.resolve();
+                receipt.resolve();
+                confirmation.resolve(false);
+                await sheet?.unmount();
+                await screen.unmount();
+                binding.dispose();
+                await homes.reset();
+            }
+        },
+    );
+
+    it('sells Backup Vault from one row, in the size chosen in its sheet, and shows the Vault once it is paid', async () => {
         const checkoutProducts: unknown[] = [];
         const cloud = freeOnCloud([{ id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] }]);
         const previousDeletedAt = '2026-03-15T12:00:00.000Z';
-        const backupVault = [{ offerId: 'backup_vault:vault_500gb', storageBytes: 500_000_000_000, amountMinor: 1500, currency: 'usd', region: 'eu-central-003' }];
+        const backupVault = [{ offerId: 'backup_vault:vault_100gb', storageBytes: 100_000_000_000, amountMinor: 500, currency: 'usd', region: 'eu-central-003' },
+            { offerId: 'backup_vault:vault_500gb', storageBytes: 500_000_000_000, amountMinor: 1500, currency: 'usd', region: 'eu-central-003' }];
         const accountId = 'vault-account';
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
@@ -892,27 +1076,45 @@ describe('PlanSupporterScreen', () => {
         const features = publishPlansFeatures(serverId, true);
         homes.answer(serverId, '/v1/features', { body: features });
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
-        homes.answer(serverId, '/v1/account/plan', { body: {
+        let bought: Partial<AccountPlanResponseV1> = {};
+        homes.answer(serverId, '/v1/account/plan', { select: () => ({ body: {
             ...cloud, backupVaultReplacement: { previousDeletedAt, renewed: false },
             offers: { ...cloud.offers, baseLimits: limits(60, 7, 50), billingReference: 'account', backupVault },
-        } });
+            ...bought,
+        } }) });
+        homes.answer(serverId, 'POST /v1/billing/refresh', { select: () => ({ body: { ok: true, checkoutReceipt: { status: bought.backupVaultSubscription ? 'settled' : 'pending' } } }) });
         homes.answer(serverId, 'POST /v1/billing/checkout', { select: input => {
             checkoutProducts.push(input);
             return { body: { url: 'https://buy.example.test/vault', checkoutId: '9e6d11a5-a9e1-4f2c-8d55-300a20f21746' } };
         } });
         try {
             const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
-            const rowId = 'plan-add-on-backup_vault:vault_500gb';
-            await vi.waitFor(() => expect(screen.findByTestId(rowId)).toBeTruthy());
-            expect(screen.findByTestId('plan-add-on-vault')?.props.onPress).toBeUndefined();
-            expect(screen.findByTestId('plan-manage-vault')).toBeNull();
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('from $5/mo'));
+            expect(screen.findByTestId('plan-add-on-backup_vault:vault_500gb')).toBeNull();
             expect(screen.findByTestId('plan-star-github')).toBeNull();
             expect(texts(screen.root)).toContain(`Your earlier Vault was deleted on ${formatPlanDate(Date.parse(previousDeletedAt))}. Renewing starts a new, empty Vault.`);
-            expect(texts(screen.root)).toContain('Backblaze B2, eu-central-003');
+            const sheet = await openVaultSheet(screen);
+            expect(sheet.getTextContent()).toContain(`${formatStorageBytes(100_000_000_000)} · B2 eu-central-003`);
+            expect(sheet.getTextContent()).toContain('$5/mo');
+            await sheet.pressByTestIdAsync('backup-vault-size:backup_vault:vault_500gb');
+            expect(sheet.getTextContent()).toContain('$15/mo');
             openBrowser.mockClear();
-            await screen.pressByTestIdAsync(rowId);
+            await sheet.pressByTestIdAsync('backup-vault-confirm');
             await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledWith('https://buy.example.test/vault'));
             expect(checkoutProducts).toEqual([expect.objectContaining({ product: 'backup_vault:vault_500gb' })]);
+            // Waiting for the payment, still unpaid, then the Vault itself.
+            await sheet.pressByTestIdAsync('backup-vault-check-again');
+            expect(sheet.findByTestId('backup-vault-confirm')).toBeNull();
+            expect(sheet.findByTestId('backup-vault-active')).toBeNull();
+            bought = { backupVaultReplacement: undefined, backupVaultSubscription: { subscriptionId: 'sub_vault', storageBytes: 500_000_000_000, endsAt: Date.UTC(2027, 0, 15), renews: true } };
+            await sheet.pressByTestIdAsync('backup-vault-check-again');
+            await vi.waitFor(() => expect(sheet.findByTestId('backup-vault-active')).toBeTruthy());
+            // A renewing Vault offers nothing for the size it has, and a new price for another.
+            expect(sheet.findByTestId('backup-vault-confirm')).toBeNull();
+            await sheet.pressByTestIdAsync('backup-vault-size:backup_vault:vault_100gb');
+            expect(sheet.findByTestId('backup-vault-confirm')).toBeTruthy();
+            expect(screen.getTextContent()).not.toContain('from $5/mo');
+            await sheet.unmount();
             const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
             const actions = createDefaultActionExecutor();
             expect(await actions.execute(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId: 'voice_pack:75', interval: 'once' },

@@ -33,7 +33,12 @@ export async function checkCheckoutReceipt(
             return { status: 'failed', message: failure === 'failed' ? t('planSurface.checkFailed') : formatPlanCheckoutError(failure) };
         }
         const { checkoutReceipt: receipt, supporterCodeStatus } = BillingRefreshActionResultV1Schema.parse(result.result);
-        if (receipt?.status === 'refused') return { status: 'refused', message: formatPlanCheckoutActionError(receipt.reason) };
+        if (receipt?.status === 'refused') {
+            // The checkout page did open: what failed there is the payment.
+            const message = receipt.reason === 'checkout_failed'
+                ? t('planSurface.checkoutPaymentIncomplete') : formatPlanCheckoutActionError(receipt.reason);
+            return { status: 'refused', message };
+        }
         if (checkout && refreshed) {
             await refreshed;
             if (!stillPending() || !checkout.scope.isCurrent()) return { status: 'stale' };

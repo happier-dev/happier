@@ -428,6 +428,20 @@ export function formatBackupVaultSubscription(subscription: NonNullable<AccountP
     return `${size} · ${period}`;
 }
 
+type BackupVaultOffers = NonNullable<NonNullable<AccountPlanResponseV1['offers']>['backupVault']>;
+
+/** The Vault sizes on sale, smallest first: the Home lists them in its operator's order. */
+export function backupVaultSizes(offers: BackupVaultOffers | undefined): BackupVaultOffers {
+    return [...offers ?? []].sort((a, b) => a.storageBytes - b.storageBytes);
+}
+
+/** What became of an earlier Vault, for someone about to renew or who just did; null when there was none. */
+export function backupVaultNotice(replacement: AccountPlanResponseV1['backupVaultReplacement']): string | null {
+    if (!replacement) return null;
+    return replacement.renewed ? t('planSurface.vaultRenewedNotice')
+        : t('planSurface.vaultRenewalNotice', { date: formatPlanDate(Date.parse(replacement.previousDeletedAt)) });
+}
+
 /** "60 days", "1 year", or "No limit" for an unlimited period. */
 export function formatRetentionPeriod(days: number | null): string {
     if (days === null) return t('planSurface.noLimit');

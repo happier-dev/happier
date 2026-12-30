@@ -4,7 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { formatBackupVaultSubscription, formatMinorAmount, formatPlanDate, formatStorageBytes } from '@/components/plans/planSurfaceCopy';
+import { backupVaultNotice, backupVaultSizes, formatBackupVaultSubscription, formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -49,8 +49,8 @@ export function PlanAddOns(props: Readonly<{
     backupVault?: NonNullable<AccountPlanResponseV1['offers']>['backupVault'];
     backupVaultReplacement?: AccountPlanResponseV1['backupVaultReplacement'];
     backupVaultSubscription?: AccountPlanResponseV1['backupVaultSubscription'];
-    onManageBackupVault?: () => void;
-    onBackupVault: (offerId: string) => void;
+    backupVaultWaiting?: boolean;
+    onBackupVault: (() => void) | null;
 }>) {
     const router = useRouter();
     const web = Platform.OS === 'web';
@@ -59,10 +59,8 @@ export function PlanAddOns(props: Readonly<{
     const voicePack = props.voicePacks === undefined
         ? voiceMinutes?.canPurchaseTopUp ? voiceMinutes.packOffers[0] : undefined
         : web && supportsHappierVoicePackCheckout() ? props.voicePacks[0] : undefined;
-    const replacement = props.backupVaultReplacement;
-    const vaultNotice = replacement?.renewed
-        ? t('planSurface.vaultRenewedNotice')
-        : replacement ? t('planSurface.vaultRenewalNotice', { date: formatPlanDate(Date.parse(replacement.previousDeletedAt)) }) : null;
+    const vaultNotice = backupVaultNotice(props.backupVaultReplacement);
+    const vaultFrom = backupVaultSizes(props.backupVault)[0];
     const subscription = props.backupVaultSubscription;
     const rows: AddOnRow[] = [
         ...(props.showSupporter ? [{
@@ -81,30 +79,19 @@ export function PlanAddOns(props: Readonly<{
             id: 'vault', icon: 'archive' as const, title: t('planSurface.addOnVaultTitle'),
             subtitle: subscription
                 ? [formatBackupVaultSubscription(subscription), vaultNotice].filter(Boolean).join(' · ')
-                : vaultNotice ?? t('planSurface.addOnVaultBody'),
+                : props.backupVaultWaiting ? t('planSurface.vaultSheet.confirming') : vaultNotice ?? t('planSurface.addOnVaultBody'),
             wrapSubtitle: vaultNotice !== null,
-            onPress: null,
+            ...(!subscription && !props.backupVaultWaiting && vaultFrom ? { detail: t('planSurface.fromAmountShort', {
+                amount: `${formatMinorAmount(vaultFrom.amountMinor, vaultFrom.currency)}${t('planSurface.perMonthShort')}`,
+            }) } : {}),
+            onPress: subscription || vaultFrom || props.backupVaultWaiting ? props.onBackupVault : null,
         }] : []),
-        ...(web ? props.backupVault?.map((offer): AddOnRow => ({
-            id: offer.offerId,
-            icon: 'archive',
-            title: formatStorageBytes(offer.storageBytes),
-            subtitle: offer.region ? `Backblaze B2, ${offer.region}` : t('planSurface.addOnVaultTitle'),
-            detail: `${formatMinorAmount(offer.amountMinor, offer.currency)} ${t('planSurface.perMonthShort')}`,
-            onPress: () => props.onBackupVault(offer.offerId),
-            external: true,
-        })) ?? [] : []),
         ...companyPassRows(props.companyPass),
         ...(web && props.showSupporter ? [{ id: 'sponsors', icon: 'github-logo' as const, title: t('planSurface.addOnSponsorsTitle'), subtitle: t('planSurface.addOnSponsorsBody'), onPress: () => void requestOpenExternalUrl(GITHUB_SPONSORS_URL), external: true }] : []),
     ];
     return (
         <ItemGroup title={t('planSurface.addOnsTitle')} testID="plan-add-ons">
-            {rows.flatMap((row) => [
-                <AddOnItem key={row.id} row={row} />,
-                ...(row.id === 'vault' && props.onManageBackupVault ? [
-                    <Item key="manage-vault" title={t('planSurface.manageBilling')} testID="plan-manage-vault" onPress={props.onManageBackupVault} />,
-                ] : []),
-            ])}
+            {rows.map((row) => <AddOnItem key={row.id} row={row} />)}
         </ItemGroup>
     );
 }
