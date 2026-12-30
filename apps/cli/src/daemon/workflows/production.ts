@@ -1,4 +1,7 @@
 import { DISCUSSION_READ_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/actionIds';
+import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
+import { resolveWorkSpendingLimitPeriodV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
+import { scheduledWorkSpendingLimitUsageActions } from '@/api/checkScheduledWorkSpendingLimit';
 import { readAutomationCalendarInputTime } from '@happier-dev/protocol/automations/automationSchedule';
 import type { WorkflowRunReviewEntry } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { readWorkflowLocatorRepairTargetV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
@@ -2488,9 +2491,14 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
   admission: 'refused';
   failureCause?: ActionFailureCauseV1;
 }>;
+type WorkflowSpendingLimitAdmissionRefusal = WorkflowTriggerAdmissionRefusal & Readonly<{
+  state: 'skipped';
+  reason: typeof WORK_SPENDING_LIMIT_REACHED_V1;
+  spendingLimitPausedUntil: number;
+}>;
 export type WorkflowClaimFollowUps = Readonly<{ followUps?: Promise<void> }>;
 
-export type WorkflowClaimCoordinationResult = (WorkflowCoordinatorResult | WorkflowTriggerAdmissionRefusal
+export type WorkflowClaimCoordinationResult = (WorkflowCoordinatorResult | WorkflowTriggerAdmissionRefusal | WorkflowSpendingLimitAdmissionRefusal
   | Readonly<{ state: 'failed'; reason: string; preInitializationFailure: true }>
   | Readonly<{ state: 'failed'; reason: 'recipient_key_unavailable'; preInitializationFailure: true;
       recipientReason: AccountRecipientKeyUnavailableError['reason'] }>) & WorkflowClaimFollowUps;
@@ -3348,6 +3356,21 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (!source || claim.causeWorkDepth === undefined
         || !Number.isSafeInteger(claim.causeWorkDepth) || claim.causeWorkDepth < 0) {
         return refuse('source', 'source_unavailable');
+      }
+      const spendingLimit = cause.kind === 'trigger' && cause.triggerKind === 'schedule' && scopeSessionId == null
+        ? storedDefinition.data.spendingLimits?.[cause.triggerId] : undefined;
+      if (spendingLimit !== undefined) {
+        const nowMs = Date.now();
+        const decision = await scheduledWorkSpendingLimitUsageActions.checkWorkSpendingLimitV1({
+          limit: spendingLimit, nowMs, requester: { serverId: workspaceServerId, accountId: params.accountId },
+          scheduleClaim: { runId: claim.runId, readUsage: dateRange => storage.execute({ operation: 'usage.spending',
+            runId: claim.runId, parentAttempt: claim.attempt, dateRange }, { signal: claim.signal }) },
+        }, { signal: claim.signal });
+        if (decision.status === 'reached' && decision.response === 'pause') {
+          const period = resolveWorkSpendingLimitPeriodV1(spendingLimit, nowMs);
+          if (period) return { state: 'skipped', reason: WORK_SPENDING_LIMIT_REACHED_V1, admission: 'refused',
+            spendingLimitPausedUntil: period.endMs };
+        }
       }
       const deploymentOccurrence = resolveDeploymentTriggerOccurrence({ cause: claim.automationCause,
         evidence: evidenceContent, triggers: storedDefinition.data.deploymentTriggers });

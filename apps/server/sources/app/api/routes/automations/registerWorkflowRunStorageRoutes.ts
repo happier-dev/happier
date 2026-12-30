@@ -22,6 +22,7 @@ import {
     admitWorkflowInvocations,
     reserveWorkflowRunObservation,
     readWorkflowPaidWorkMonth,
+    readWorkflowScheduleSpendingUsage,
     settleWorkflowPaidWork,
     commitWorkflowInvocationFact,
     publishWorkflowInvocationDraft,
@@ -172,7 +173,7 @@ export function registerWorkflowRunStorageRoutes(
                 machineId: publisherMachineId,
                 ...('runId' in body && body.runId ? { runId: body.runId } : {}),
                 ...(body.operation === 'admit' ? { purpose: 'admission' as const }
-                    : body.operation === 'accepted-snapshot.resolve' || body.operation === 'usage.month'
+                    : body.operation === 'accepted-snapshot.resolve' || body.operation === 'usage.month' || body.operation === 'usage.spending'
                         ? { purpose: 'first_start' as const } : {}),
             });
             if (!publisher) return reply.code(401).send(null);
@@ -323,6 +324,10 @@ export function registerWorkflowRunStorageRoutes(
                 case "usage.month": return await readWorkflowPaidWorkMonth({
                     accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
                     parentAttempt: body.parentAttempt,
+                });
+                case "usage.spending": return await readWorkflowScheduleSpendingUsage({
+                    installationId: signedPublisher!.machineInstallationId, accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
+                    parentAttempt: body.parentAttempt, dateRange: body.dateRange,
                 });
                 case "usage.settle": return await settleWorkflowPaidWork({
                     accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,

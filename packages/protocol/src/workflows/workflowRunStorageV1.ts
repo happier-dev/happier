@@ -217,6 +217,7 @@ export type WorkflowRunStorageOperation = Readonly<Record<string, unknown> & {
   parentAttempt: number;
 } & (
   | { operation: 'usage.month' }
+  | { operation: 'usage.spending'; dateRange: import('../usage/workSpendingLimitV1.js').WorkSpendingLimitDateRange }
   | { operation: 'usage.settle'; observation: WorkflowPaidWorkObservationV1 }
 )>;
 

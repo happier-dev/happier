@@ -1551,6 +1551,7 @@ if (trigger.kind === 'sessionLifecycle') {
             || (requested !== undefined && await privateTriggerMatches(row, retained, requested, current, deploymentPreview))) {
             // An unchanged trigger still carries its hook request (previews off, then on).
             return { kind: 'existing' as const, triggerId: item.triggerId, expectedRevision: item.expectedRevision,
+              ...(item.clearSpendingLimitPause === undefined ? {} : { clearSpendingLimitPause: item.clearSpendingLimitPause }),
               ...(item.managedGithubRepositoryId === undefined ? {} : { managedGithubRepositoryId: item.managedGithubRepositoryId }) };
           }
           if (requested !== undefined) {

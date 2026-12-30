@@ -1,6 +1,7 @@
 import { resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import { resolveUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
-import type { UsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { readUsageCoverageTotalBound, type UsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { WorkSpendingLimitRunUsageV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { workflowRunUsageWhere, type WorkflowRunUsageFilters } from './query/usageQueryFilters';
 import { SCOPED_USAGE_EVENT_DB_ROW_SELECT, toScopedUsageEventRow } from './query/scopedUsageEventRow';
@@ -78,21 +79,12 @@ export async function readSettledPaidAutomaticWorkMonthInTx(tx: Tx, input: Reado
     return { settledUsd: total.value(), resetsAt };
 }
 
-type WorkflowRunUsageAmount = Readonly<{
-    amount: ExactUsageMoney | null;
-    bound: UsageCoverageTotalBound;
-}>;
-
 /** Workflow membership covers attributed settlement only. Older events and independent Runs can be missing. */
 export async function readWorkflowRunUsageInTx(tx: Tx, input: Readonly<{
     accountId: string;
     filters: WorkflowRunUsageFilters;
     dateRange?: Readonly<{ startMs: number; endMs: number }>;
-}>): Promise<Readonly<{
-    reportedUsd: WorkflowRunUsageAmount;
-    apiEquivalentUsd: WorkflowRunUsageAmount;
-    tokens: WorkflowRunUsageAmount;
-}>> {
+}>): Promise<WorkSpendingLimitRunUsageV1> {
     const range = input.dateRange;
     const runIds = [...new Set(input.filters.workflowRunIds)];
     const rows: ScopedUsageEventRow[] = [];
@@ -107,7 +99,7 @@ export async function readWorkflowRunUsageInTx(tx: Tx, input: Readonly<{
         });
         for (const row of batch) rows.push(toScopedUsageEventRow(row));
     }
-    const { totalContributions } = resolveScopedUsageContributions(rows);
+    const { totalContributions, coverageReasons } = resolveScopedUsageContributions(rows);
     const reportedUsd = workflowRunUsageAmount();
     const apiEquivalentUsd = workflowRunUsageAmount();
     const tokens = workflowRunUsageAmount();
@@ -126,7 +118,13 @@ export async function readWorkflowRunUsageInTx(tx: Tx, input: Readonly<{
             if (totalTokens !== null) tokens.add(readUsageMoney(row.tokens, 'total', totalTokens));
         }
     }
-    return { reportedUsd: reportedUsd.read(), apiEquivalentUsd: apiEquivalentUsd.read(), tokens: tokens.read() };
+    const coverage = { status: 'partial', range: { complete: false }, reasons: coverageReasons } as const;
+    const costBound = readUsageCoverageTotalBound(coverage, 'cost');
+    return {
+        reportedUsd: reportedUsd.read(costBound),
+        apiEquivalentUsd: apiEquivalentUsd.read(costBound),
+        tokens: tokens.read(readUsageCoverageTotalBound(coverage, 'tokens')),
+    };
 }
 
 function workflowRunUsageAmount() {
@@ -137,8 +135,8 @@ function workflowRunUsageAmount() {
             measured = true;
             total.add(amount);
         },
-        read(): WorkflowRunUsageAmount {
-            return measured ? { amount: total.value(), bound: 'at_least' } : { amount: null, bound: 'unknown' };
+        read(bound: UsageCoverageTotalBound): WorkSpendingLimitRunUsageV1['tokens'] {
+            return measured ? { amount: total.value(), bound } : { amount: null, bound: 'unknown' };
         },
     };
 }

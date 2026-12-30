@@ -1,3 +1,4 @@
+import { WorkSpendingLimitDateRangeSchema } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { WorkflowRunReadingsRequestV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { WorkflowWaitEndsAtV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowPaidWorkObservationV1Schema, WorkflowRunHomeOriginCancelV1Schema, WorkflowRunHomeOriginInputV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -155,6 +156,9 @@ export const WorkflowRunStorageHttpOperationSchema = lazyZodSchema(() => z.discr
     z.strictObject({ operation: z.literal("invocations.complete_review"), ...InvocationContentWriteShape, mode: z.enum(["use_result", "generate", "withdraw"]) }),
     z.strictObject({ operation: z.literal("usage.month"), publisherMachineId: z.string().check(z.minLength(1)),
         runId: z.string().check(z.minLength(1)), parentAttempt: z.number().check(z.int(), z.nonnegative()) }),
+    z.strictObject({ operation: z.literal("usage.spending"), publisherMachineId: z.string().check(z.minLength(1)),
+        runId: z.string().check(z.minLength(1)), parentAttempt: z.number().check(z.int(), z.nonnegative()),
+        dateRange: WorkSpendingLimitDateRangeSchema }),
     z.strictObject({ operation: z.literal("usage.settle"), publisherMachineId: z.string().check(z.minLength(1)),
         runId: z.string().check(z.minLength(1)), parentAttempt: z.number().check(z.int(), z.nonnegative()),
         observation: WorkflowPaidWorkObservationV1Schema }),

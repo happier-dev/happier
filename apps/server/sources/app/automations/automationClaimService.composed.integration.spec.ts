@@ -46,7 +46,7 @@ import { registerAutomationV3Routes } from '@/app/api/routes/automations/registe
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { AUTOMATION_WORKER_CLAIM_HTTP_PATH } from '@/app/api/routes/automations/automationWorkerPublisher';
-import { AutomationV3RunMutationResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationV3RunMutationResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { AutomationValidationError } from "./automationValidation";
 import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
@@ -65,6 +65,7 @@ import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/au
 import { admitWorkflowRun, transitionWorkflowRun } from '@/app/workflows/workflowRunService';
 import { sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationSourceSelectorIdV1Schema, buildAutomationPluginEventOccurrenceEvidenceV1,
     deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -338,6 +339,103 @@ describe("automationClaimService (integration)", () => {
         await expect(inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: rule.id, now,
             cause: { kind: "manual", invokedAt: now.getTime() } }))).resolves.toMatchObject({ kind: "ineligible" });
         expect(await db.automationRun.count({ where: { automationId: rule.id } })).toBe(0);
+    });
+
+    it("settles a kept scheduled spending skip and closes the Restricted computer's lease", async () => {
+        const machineId = randomUUID();
+        const { accountId: custodianAccountId } = await createAccountWithMachine(machineId, "plain");
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain" } });
+        const homeId = await getOrCreateServerIdentityId(process.env);
+        await publishInstalledTestMachine(machineId);
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+        if (!installationId) throw new Error("Expected an installed computer");
+
+        const keyPair = tweetnacl.sign.keyPair();
+        const signIn = await db.accountSignIn.create({ data: { accountId: custodianAccountId, kind: "terminal" } });
+        await db.machine.update({ where: { id: machineId }, data: {
+            signInId: signIn.id, accessClass: "restricted", installationPublicKey: new Uint8Array(keyPair.publicKey),
+        } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: custodianAccountId, machineId,
+            principal: { kind: "account", accountId }, level: "view", accessClass: "restricted",
+        }))).toMatchObject({ kind: "saved" });
+
+        const automationId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const fixture = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/reports", prompt: "Prepare a report" });
+        if (fixture.workflow.t !== "plain") throw new Error("Expected a plain Workflow recipe fixture");
+        const limit = { basis: "tokens", unit: "total_tokens", amount: "1000", response: "pause",
+            period: { kind: "month", timeZoneOffsetMinutes: 0 } } as const;
+        const definition = { ...fixture.workflow.v, spendingLimits: { [triggerId]: limit } };
+        const grant = await prepareAutomationKeptStartGrantV1({
+            mode: "plain", computer: { homeId, accountId, machineId, installationId },
+            armingGrantId: randomUUID(), keepStartContent: false, settings: AccountSettingsSchema.parse({}),
+            start: { automationId, templateVersion: 1, content: definition, workflowCopy: { children: {} } },
+        });
+        await createAutomation({ accountId, input: {
+            automationId, name: "Restricted schedule", enabled: true, workflowDefinitionId: "builtin:keep-going",
+            executionRecipe: { ...fixture, workflow: { t: "plain", v: definition } },
+            assignments: [{ machineId }], restrictedArmingGrant: grant,
+            triggers: [{ triggerId, trigger: { kind: "schedule", enabled: true,
+                schedule: { kind: "cron", everyMs: null, scheduleExpr: "* * * * *", timezone: "UTC" } } }],
+        } });
+        const { nextRunAt } = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId }, select: { nextRunAt: true } });
+        if (!nextRunAt) throw new Error("Expected a due time for the Restricted schedule");
+        const monthEnd = Date.UTC(nextRunAt.getUTCFullYear(), nextRunAt.getUTCMonth() + 1, 1);
+
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            vi.setSystemTime(nextRunAt);
+            await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: nextRunAt } });
+            await runAutomationScheduleWorkerPass({ now: nextRunAt });
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId, triggerId } });
+            expect(run).toMatchObject({ state: "queued", workflowCustodyState: "pending" });
+
+            await auth.init();
+            const token = await auth.createToken(custodianAccountId, {
+                restrictedMachine: { v: 1, homeId, machineId, installationId },
+            }, { kind: "restricted_machine", authority: "account_automation", signIn: { existing: signIn.id } });
+            await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+                const signedPost = (path: string, body: Record<string, unknown>) => app.inject({
+                    method: "POST", url: path, payload: body, headers: {
+                        authorization: `Bearer ${token}`,
+                        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                            keyPair, machineId, installationId, path, body, nonce: randomUUID(),
+                        }),
+                    },
+                });
+                const claim = await signedPost(AUTOMATION_WORKER_CLAIM_HTTP_PATH, {
+                    machineId, scope: "workflow", leaseDurationMs: 30_000,
+                });
+                expect(claim.statusCode, claim.body).toBe(200);
+                const claimed = AutomationV3WorkerClaimResponseSchema.parse(claim.json());
+                expect(claimed).toMatchObject({
+                    run: { id: run.id, attempt: 1, machineAdmission: { actorAccountId: accountId, custodianAccountId } },
+                    keptStart: { armingGrantId: grant.armingGrantId },
+                });
+                if (!claimed.run || !claimed.accountCurrentness) throw new Error("Missing the active kept claim");
+
+                const attempt = claimed.run.attempt;
+                const heartbeat = () => signedPost(`/v3/automations/runs/${run.id}/heartbeat`, { machineId, attempt });
+                const active = await heartbeat();
+                expect(active.statusCode, active.body).toBe(200);
+                expect(AutomationV3WorkerHeartbeatResponseSchema.parse(active.json()).leaseExpiresAt).toBeGreaterThan(Date.now());
+
+                const skipped = await signedPost(`/v3/automations/runs/${run.id}/fail`, {
+                    machineId, attempt, accountCurrentness: claimed.accountCurrentness, errorCode: WORK_SPENDING_LIMIT_REACHED_V1,
+                    terminalState: "skipped", errorDetailEnvelope: null, spendingLimitPausedUntil: monthEnd,
+                });
+                expect(skipped.statusCode, skipped.body).toBe(204);
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
+                    state: "skipped", workflowCustodyState: "settled", startedAt: null, errorCode: WORK_SPENDING_LIMIT_REACHED_V1,
+                });
+                expect((await heartbeat()).statusCode).toBe(403);
+                const resumed = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId }, select: { nextRunAt: true } });
+                expect(resumed.nextRunAt).toEqual(new Date(monthEnd));
+            }, { authentication: "real" });
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it.each([

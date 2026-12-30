@@ -33,6 +33,8 @@ import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTe
 import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '@happier-dev/protocol/testing/accountScopedCipherFixtures';
 import { MACHINE_RENTAL_WAKE_OWNER_QUERY_V1, MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY, AutomationV3RunDetailSchema, HostedRestrictedRunDeliveryV2Schema } from '@happier-dev/protocol/automations/automationApiV3';
+import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
+import { resolveWorkSpendingLimitPeriodV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -224,7 +226,7 @@ describe('a Broker-made computer\'s first start', () => {
         contentRoot: Uint8Array;
         /** The daemon takes its Run. Reaching the coordinator is the first step starting. */
         run(): Promise<Readonly<{ directory?: unknown; result: unknown; accounts?: unknown }>>;
-    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'schedule' | 'schedule-delete' | 'manual' | 'manual-renew' | 'manual-input-wake' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-lost' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-terms' | 'manual-ssh-restart' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee') {
+    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'schedule' | 'schedule-delete' | 'schedule-spending-skip' | 'manual' | 'manual-renew' | 'manual-input-wake' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-lost' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-terms' | 'manual-ssh-restart' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee') {
         await withConfiguredDaemonTestHome({ prefix: 'happier-broker-creation-setup-guest-' }, async () => {
             const homeId = `srv_${'r'.repeat(32)}`;
             const harness = await createLightSqliteHarness({
@@ -247,7 +249,8 @@ describe('a Broker-made computer\'s first start', () => {
             let guestStage = 'allocation';
             let guestPublicKeyReads = 0;
             let completionRefusal: string | undefined;
-            const scheduled = mode === 'schedule' || mode === 'schedule-delete';
+            const spendingSkip = mode === 'schedule-spending-skip';
+            const scheduled = mode === 'schedule' || mode === 'schedule-delete' || spendingSkip;
             const manual = mode.startsWith('manual');
             const interruptedStart = mode === 'manual-start-interrupted';
             let daemonStartAttempts = 0;
@@ -274,6 +277,8 @@ describe('a Broker-made computer\'s first start', () => {
                 let { runId } = legacyIds;
                 const brokerId = 'private-broker';
                 const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+                const spendingLimit = { basis: 'tokens', unit: 'total_tokens', amount: '20', response: 'pause',
+                    period: { kind: 'month', timeZoneOffsetMinutes: 0 } } as const;
                 const rentalManagedId = (scheduledFor: number, entryIndex: number) => deriveHomeBrokerRentalManagedIdV1(homeId, accountId,
                     deriveBrokerScheduledJobOperationIdV1({ brokerId, homeId, accountId, permissionId: armingGrantId,
                         triggerId, triggerRevision: 0, actionId: MANAGED_ACQUIRE_ACTION_ID_V1, scheduledFor }), entryIndex);
@@ -311,7 +316,8 @@ describe('a Broker-made computer\'s first start', () => {
                 const material = ArmedWorkflowRunMaterialV1Schema.parse({
                     v: 1, scope: { homeId, accountId, automationId, templateVersion: 1, armingGrantId, presetId },
                     definition: { workspace: { directory: '/work' }, executionTarget: { kind: 'session' }, inlineDefinition: { version: 1,
-                        blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Look at the report', references: [], attachments: [] } }] } },
+                        blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Look at the report', references: [], attachments: [] } }] },
+                        ...(spendingSkip ? { spendingLimits: { [triggerId]: spendingLimit } } : {}) },
                     launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
                     runKeySeed: encodeBase64(randomBytes(32)),
                     runKeyCensus: { ownerAccountId: accountId,
@@ -1695,7 +1701,7 @@ describe('a Broker-made computer\'s first start', () => {
                             .toMatchObject({ provider: fallbackProvider.id, status: 'running' });
                         const run = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
                         expect(run.admittedPresetPlacement).toMatchObject({ brokerRentalEndsAt: expectedCutoff });
-                        if (slot === scheduledAt && mode !== 'schedule-delete') {
+                        if (slot === scheduledAt && mode !== 'schedule-delete' && !spendingSkip) {
                             const firstHold = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } });
                             const firstDeadline = firstHold.expiresAt.getTime();
                             expect(firstDeadline).toBeLessThan(expectedCutoff);
@@ -1727,6 +1733,38 @@ describe('a Broker-made computer\'s first start', () => {
                     if (!nativeRegistration) throw new Error('Expected the Restricted guest sign-in');
                     expect(nativeRegistration.installationBinding.machineId).toBe(machineId);
                     const claims = createAutomationClaimClient({ token: nativeRegistration.token });
+                    if (spendingSkip) {
+                        const claim = await claims.claimRun({ machineId, scope: 'workflow', leaseDurationMs: 120_000 });
+                        expect(claim.run).toMatchObject({ id: runId });
+                        if (!claim.run) throw new Error('Expected the scheduled Run claim');
+                        const period = resolveWorkSpendingLimitPeriodV1(spendingLimit, Date.now());
+                        if (!period) throw new Error('Expected the monthly spending limit period');
+                        const rentalWorker = startHostedPresetWorker({
+                            serverRole: 'all', onError: error => workerErrors.push(error), now: () => new Date(),
+                        });
+                        try {
+                            await rentalWorker.settled();
+                            expect(readNativeState(managedId)).toBe('ready');
+                            expect(Date.now()).toBeLessThan(expectedCutoff);
+                            await claims.failRun({
+                                protocol: claim.protocol, runId, machineId, attempt: claim.run.attempt,
+                                accountCurrentness: claim.accountCurrentness, terminalState: 'skipped',
+                                errorCode: WORK_SPENDING_LIMIT_REACHED_V1, errorDetailEnvelope: null,
+                                spendingLimitPausedUntil: period.endMs,
+                            });
+                            await rentalWorker.settled();
+                            expect(workerErrors).toEqual([]);
+                            expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({
+                                state: 'skipped', startedAt: null, errorCode: WORK_SPENDING_LIMIT_REACHED_V1,
+                            });
+                            expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } }))
+                                .toMatchObject({ status: 'hibernated' });
+                            expect(['archiving', 'archived']).toContain(readNativeState(managedId));
+                        } finally {
+                            await rentalWorker.stop();
+                        }
+                        return;
+                    }
                     await exercise({
                         accountId, contentRoot: rotatedRoot,
                         run: async () => {
@@ -1768,6 +1806,7 @@ describe('a Broker-made computer\'s first start', () => {
                     });
                 });
                 await runDueGuest(scheduledAt, endsAt, 1);
+                if (spendingSkip) return;
                 if (pressScheduledDelete) {
                     expect(Date.now()).toBeLessThan(endsAt);
                     const deleted = await pressScheduledDelete();
@@ -1955,6 +1994,10 @@ describe('a Broker-made computer\'s first start', () => {
         await onBrokerGuest(async guest => {
             expect(await guest.run()).toEqual({ directory: { directory: '/work' }, result: { state: 'succeeded' } });
         }, [], 'schedule');
+    }, 120_000);
+
+    it('ends the Restricted computer rented for a scheduled Run after a signed spending skip', async () => {
+        await onBrokerGuest(async () => {}, [], 'schedule-spending-skip');
     }, 120_000);
 
     it('hands over the accounts the signed start names, as the person allows them when the Run is due', async () => {

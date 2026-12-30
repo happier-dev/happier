@@ -27,7 +27,7 @@ import { markSharedWorkflowTriggerSummaryChangedInTx, publishAutomationMutationI
 import type { Prisma } from "@prisma/client";
 
 import { publishQueuedAutomationRuleMachineWakesInTx, readWorkflowRunMachineTargetsInTx } from '@/app/workflows/workflowRunMachineRouting';
-import { decodeScheduleTriggerPolicyEnvelopeV1, encodeScheduleTriggerPolicyEnvelopeV1 } from '@/app/workflows/workflowPreflightAndDedupe';
+import { decodeScheduleTriggerPolicyEnvelopeV1, encodeScheduleTriggerPolicyEnvelopeV1, resolveScheduleTriggerPauseV1 } from '@/app/workflows/workflowPreflightAndDedupe';
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { cleanupDeletedWorkflowRunFiles, deleteWorkflowRunsWithFilesInTx } from "@/app/workflows/workflowRunFileDeletion";
 import type { DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
@@ -103,7 +103,7 @@ import { assertAutomationAssignmentLiveness, replaceAutomationAssignmentsTx } fr
 import { admitAutomationDeploymentEnvironmentInTx, assertEnvironmentTriggerPlacementChangeInTx, isSavedEnvironmentHealthStatusEvent, admitAutomationDeploymentMutationInTx, admitAutomationTriggerMutationInTx, lockAutomationDeploymentEnvironmentInTx } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
-import { ensureAutomationScheduleCursorsTx, readBrokerSignedIntervalStart, readScheduleComputerHolds, resolveScheduledRunDueAt, startSignedIntervalInTx } from "./automationRunQueueService";
+import { ensureAutomationScheduleCursorsTx, readBrokerSignedIntervalStart, readScheduleComputerHolds, resolveSchedulePauseThrough, resolveScheduledRunDueAt, startSignedIntervalInTx, updateAutomationSchedulePauseTx } from "./automationRunQueueService";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { isCanonicalScheduleKind } from "./automationSchedulingService";
 import { isPullRequestWatchDeadlineId, projectAutomationPullRequestWatches, writeAutomationPullRequestWatchDeadlineTx } from "./automationPullRequestWatch";
@@ -4521,10 +4521,10 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
         const policyEnvelope = encodeScheduleTriggerPolicyEnvelopeV1({
             overlapPolicy: params.input.overlapPolicy,
         }, params.existing?.kind === "schedule" ? params.existing.schedulePolicyEnvelope ?? null : undefined);
-        const { pausedUntil } = decodeScheduleTriggerPolicyEnvelopeV1(policyEnvelope);
+        const pause = resolveScheduleTriggerPauseV1(decodeScheduleTriggerPolicyEnvelopeV1(policyEnvelope));
         const unchangedSchedule = params.existing?.kind === "schedule"
             && hasSameAutomationScheduleFields(params.existing, schedule)
-            && ((params.existing.schedulePolicyEnvelope ?? null) === policyEnvelope || pausedUntil !== undefined);
+            && ((params.existing.schedulePolicyEnvelope ?? null) === policyEnvelope || pause.pausedUntil !== undefined);
         return {
             isEvent: false,
             data: {
@@ -4543,7 +4543,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
                 // canonical schedule-cursor owner), and a changed cadence
                 // resets it.
                 nextRunAt: params.initializeScheduleCursor && params.input.enabled
-                    ? resolveScheduledRunDueAt({ now: params.now, ...schedule, nextRunAt: null, pausedUntil })
+                    ? resolveScheduledRunDueAt({ now: params.now, ...schedule, nextRunAt: null, pause })
                     : params.input.enabled && unchangedSchedule ? params.existing?.nextRunAt ?? null : null,
             },
         };
@@ -6343,7 +6343,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
 
     return await inTx(async (tx) => {
         await lockAutomationDeploymentEnvironmentInTx(tx, { automationId: params.automationId });
-        const lockIntent = params.input.enabled !== false ? "exclusive" as const : "content" as const;
+        const clearsSpendingPause = params.input.triggers.some(item => item.kind === 'existing' && item.clearSpendingLimitPause);
+        const lockIntent = params.input.enabled !== false || clearsSpendingPause ? "exclusive" : "content";
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId],
             runWhere: queuedArmedWorkflowRunsWhere(params.accountId, params.automationId),
             sourceTriggerWhere: { automationId: params.automationId },
@@ -6753,6 +6754,18 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             ?? undefined;
 
         for (const item of params.input.triggers) {
+            if (item.kind === 'existing' && item.clearSpendingLimitPause) {
+                const trigger = existingTriggersById.get(item.triggerId)!;
+                if (!params.input.executionRecipe || !currentDefinition?.changed || effectiveAutomation.scopeSessionId !== null
+                    || trigger.kind !== 'schedule' || !isCanonicalScheduleKind(trigger.scheduleKind)
+                    || (item.trigger && item.trigger.kind !== 'schedule')) {
+                    throw new AutomationValidationError('A changed standalone schedule definition is required to clear its spending-limit pause');
+                }
+                const updated = await updateAutomationSchedulePauseTx({ tx, automation: existing, trigger,
+                    scheduleKind: trigger.scheduleKind, now, change: { kind: 'spending_limit', pausedUntil: null } });
+                if (updated.kind === 'conflict') throw new AutomationTriggerMutationConflictError();
+                if (updated.kind === 'updated') existingTriggersById.set(item.triggerId, { ...trigger, ...updated.trigger });
+            }
             if (!changedTriggerIds.has(item.triggerId)) continue;
             if (item.kind === "new") {
                 const normalized = await normalizeAutomationTriggerWriteTx({
@@ -6780,7 +6793,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 continue;
             }
             if (item.enabled === undefined && item.trigger === undefined) continue;
-            const trigger = existing.triggers.find((candidate) => candidate.id === item.triggerId)!;
+            const trigger = existingTriggersById.get(item.triggerId)!;
             const nextEnabled = item.enabled ?? trigger.enabled;
             const { intervalStartsAt } = item;
             const nextRevision = trigger.revision + 1;
@@ -6806,16 +6819,17 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                     const startsAt = new Date(intervalStartsAt);
                     const policyEnvelope = normalized.data.schedulePolicyEnvelope;
                     const policy = decodeScheduleTriggerPolicyEnvelopeV1(policyEnvelope);
-                    const { pausedUntil } = policy;
+                    const pause = resolveScheduleTriggerPauseV1(policy);
+                    const pausedThrough = resolveSchedulePauseThrough(pause);
                     const schedule = item.trigger.kind === 'schedule' ? item.trigger.schedule : null;
-                    if (cloudDataView && pausedUntil !== undefined && pausedUntil > now.getTime()) {
+                    if (cloudDataView && pausedThrough !== undefined && pausedThrough > now.getTime()) {
                         data.schedulePolicyEnvelope = encodeScheduleTriggerPolicyEnvelopeV1(
                             { ...policy, pausedIntervalAnchor: intervalStartsAt }, policyEnvelope,
                         );
                     }
-                    data.nextRunAt = pausedUntil !== undefined && pausedUntil >= intervalStartsAt && schedule?.kind === 'interval'
+                    data.nextRunAt = pausedThrough !== undefined && pausedThrough >= intervalStartsAt && schedule?.kind === 'interval'
                         ? resolveScheduledRunDueAt({ ...schedule, scheduleKind: schedule.kind, now: startsAt, nextRunAt: null,
-                            intervalAnchor: startsAt, pausedUntil })
+                            intervalAnchor: startsAt, pause })
                         : startsAt;
                     afterTx(tx, emitAutomationScheduleWake);
                 }
@@ -7174,51 +7188,18 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
                 throw new AutomationValidationError('Only a schedule can be paused until a date');
             }
             const policy = decodeScheduleTriggerPolicyEnvelopeV1(existing.schedulePolicyEnvelope);
-            if (existing.schedulePolicyEnvelope !== null && policy.overlapPolicy === undefined && policy.pausedUntil === undefined) {
+            if (existing.schedulePolicyEnvelope !== null && policy.overlapPolicy === undefined
+                && policy.pausedUntil === undefined && policy.spendingLimitPausedUntil === undefined) {
                 throw new AutomationStoredContentReadError('contentInvalid');
             }
-            if ((policy.pausedUntil ?? null) === params.pausedUntil) return automation;
-            const pausedUntil = params.pausedUntil ?? undefined;
-            const nowMs = now.getTime();
-            const hasActivePause = policy.pausedUntil !== undefined && policy.pausedUntil > nowMs;
-            const resumesEarly = pausedUntil === undefined && hasActivePause;
-            const dataViewInterval = scheduleKind === 'interval' && automation.cloudJobKind === 'data_view_run';
-            // Home only holds the cursor for a Broker's Data View permission. Keep its original lower bound
-            // when parking the cursor, so Resume can find the next approved tick without reopening permission.
-            const pausedIntervalAnchor = dataViewInterval
-                ? (hasActivePause && policy.pausedIntervalAnchor !== undefined
-                    ? new Date(policy.pausedIntervalAnchor) : existing.nextRunAt)
-                : null;
-            const keptCursor = pausedIntervalAnchor === null && !resumesEarly
-                && (existing.nextRunAt?.getTime() ?? 0) > Math.max(pausedUntil ?? nowMs, nowMs) ? existing.nextRunAt : null;
-            const retainedGrant = resumesEarly && scheduleKind === 'interval' && !dataViewInterval
-                ? await tx.automation.findUniqueOrThrow({ where: { id: automation.id }, select: { armedWorkflowGrant: true } })
-                : undefined;
-            const signedStart = readBrokerSignedIntervalStart(retainedGrant?.armedWorkflowGrant);
-            const intervalAnchor = pausedIntervalAnchor ?? (!resumesEarly ? existing.nextRunAt ?? undefined
-                : signedStart?.triggerId === existing.id
-                    && (signedStart.triggerRevision === undefined || signedStart.triggerRevision === existing.revision)
-                    ? new Date(signedStart.startsAt) : undefined);
-            const nextDue = existing.enabled && automation.enabled && (scheduleKind !== 'once' || existing.remainingOccurrences === 1)
-                ? keptCursor ?? resolveScheduledRunDueAt({ ...existing, now, scheduleKind, pausedUntil, intervalAnchor })
-                : null;
-            const saved = await tx.automationTrigger.updateMany({
-                where: { id: existing.id, automationId: automation.id, revision: params.expectedRevision,
-                    deletedAt: null, nextRunAt: existing.nextRunAt },
-                data: { updatedAt: now, nextRunAt: nextDue !== null && nextDue > now ? nextDue : null,
-                    schedulePolicyEnvelope: encodeScheduleTriggerPolicyEnvelopeV1({
-                        ...policy,
-                        pausedUntil: params.pausedUntil,
-                        pausedIntervalAnchor: pausedUntil !== undefined && pausedUntil > nowMs
-                            ? pausedIntervalAnchor?.getTime() ?? null : null,
-                    }, existing.schedulePolicyEnvelope ?? null) },
-            });
-            if (saved.count !== 1) throw new AutomationTriggerMutationConflictError();
+            const result = await updateAutomationSchedulePauseTx({ tx, automation, trigger: existing, scheduleKind, now,
+                change: { kind: 'person', pausedUntil: params.pausedUntil } });
+            if (result.kind === 'unchanged') return automation;
+            if (result.kind === 'conflict') throw new AutomationTriggerMutationConflictError();
             const updated = await loadAutomationTx(tx, { accountId: automationAccountId, automationId: automation.id });
             if (!updated) throw new Error('Failed to load Automation after schedule policy update');
             await markAutomationChangedTx(tx, { accountId: automationAccountId, automationId: automation.id,
                 publication: { previous: automation, current: updated } });
-            afterTx(tx, emitAutomationScheduleWake);
             return updated;
         }
         const nextEnabled = params.enabled ?? existing.enabled;

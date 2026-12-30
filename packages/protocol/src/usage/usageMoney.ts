@@ -87,6 +87,11 @@ export const SerializedUsageCostUsdSchema = lazyZodSchema(() => z.strictObject({
 }));
 export type SerializedUsageCostUsd = z.infer<typeof SerializedUsageCostUsdSchema>;
 
+/** A priced observation can multiply two finite Number observations and divide their product by a million. */
+export const SerializedPricedUsageMoneySchema = lazyZodSchema(() => z.extend(SerializedUsageCostUsdSchema, {
+  scale: z.number().check(z.int(), z.nonnegative(), z.maximum(usageMoneyFromNumber(Number.MIN_VALUE).scale * 2 + 6)),
+}));
+
 export function serializeUsageCostUsd(cost: ExactUsageMoney): SerializedUsageCostUsd {
   return { units: cost.units.toString(), scale: cost.scale };
 }

@@ -111,6 +111,62 @@ const trigger = { kind: 'schedule' as const, enabled: true,
   schedule: { kind: 'interval' as const, scheduleExpr: null, everyMs: 60_000, timezone: null } };
 const project = { machineId: 'machine-one', directory: '/workspace' };
 
+it('rejects unsupported Workflow limit responses on schedule authoring', () => {
+  const automationId = 'automation';
+  const triggerId = 'schedule';
+  for (const response of ['tell', 'ask']) {
+    const spendingLimit = { basis: 'tokens', unit: 'total_tokens', amount: '20',
+      period: { kind: 'month', timeZoneOffsetMinutes: 0 }, response };
+    const add = WorkflowTriggerAddRequestV1Schema.safeParse({ workflow, project, trigger, spendingLimit });
+    const update = WorkflowTriggerUpdateRequestV1Schema.safeParse({ automationId, triggerId, expectedRevision: 1,
+      patch: { spendingLimit } });
+    expect(add.success ? [] : add.error.issues.map(issue => issue.path)).toContainEqual(['spendingLimit']);
+    expect(update.success ? [] : update.error.issues.map(issue => issue.path)).toContainEqual(['patch', 'spendingLimit']);
+  }
+});
+
+it('keeps standalone monthly limits with the stored Workflow and clears only the changed trigger pause', async () => {
+  const f = fixture();
+  const reconcile = vi.fn(f.deps.automations.reconcile);
+  const actions = createWorkflowTriggerActions({ ...f.deps, automations: { ...f.deps.automations, reconcile } });
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const agent = { surface: 'agent', authority: 'account_automation' } as const;
+  const limit = { basis: 'value_at_api_prices', unit: 'cost_usd', amount: '20',
+    period: { kind: 'month', timeZoneOffsetMinutes: 30 }, response: 'pause' } as const;
+  const siblingLimit = { ...limit, amount: '40' } as const;
+  const saved = await actions.add(WorkflowTriggerAddRequestV1Schema.parse({ workflow, project, trigger, spendingLimit: limit }), caller);
+  const sibling = await actions.add(WorkflowTriggerAddRequestV1Schema.parse({
+    workflow, project, trigger: { ...trigger, schedule: { ...trigger.schedule, everyMs: 120_000 } }, spendingLimit: siblingLimit,
+  }), caller);
+  if (!saved.triggerId || !sibling.triggerId) throw new Error('Expected both saved trigger IDs');
+  expect(sibling.set.automationId).toBe(saved.set.automationId);
+  expect(sibling.set.context?.spendingLimits).toEqual({ [saved.triggerId]: limit, [sibling.triggerId]: siblingLimit });
+  const row = f.rows.get(saved.set.automationId)!;
+  expect(await f.deps.openContext(row)).toMatchObject({ spendingLimits: { [saved.triggerId]: limit, [sibling.triggerId]: siblingLimit } });
+  const reloaded = createWorkflowTriggerActions(f.deps);
+  const address = { automationId: saved.set.automationId, triggerId: saved.triggerId };
+  const equivalent = await actions.update({ ...address, expectedRevision: sibling.set.revision,
+    patch: { spendingLimit: { ...limit, amount: '20.00' } } }, caller);
+  expect(reconcile.mock.lastCall?.[1].triggers.some(item => 'clearSpendingLimitPause' in item)).toBe(false);
+  const request = WorkflowTriggerUpdateRequestV1Schema.parse({ ...address,
+    expectedRevision: equivalent.set.revision, patch: { spendingLimit: null } });
+  const changed = await actions.update(request, caller);
+  expect(reconcile.mock.lastCall?.[1]).toMatchObject({ expectedTemplateVersion: request.expectedRevision,
+    executionRecipe: { workflow: { t: 'plain', v: { spendingLimits: { [sibling.triggerId]: siblingLimit } } } } });
+  expect(reconcile.mock.lastCall?.[1].triggers.map((item) => [item.triggerId, 'clearSpendingLimitPause' in item]))
+    .toEqual([[saved.triggerId, true], [sibling.triggerId, false]]);
+  expect(changed.set.context?.spendingLimits).toEqual({ [sibling.triggerId]: siblingLimit });
+  const list = WorkflowTriggerListRequestV1Schema.parse({ automationId: saved.set.automationId });
+  const visible = await reloaded.list(list, agent);
+  expect(visible.sets[0]?.context).toBeDefined();
+  expect(visible.sets[0]?.context).not.toHaveProperty('spendingLimits');
+  expect((await reloaded.list(list, caller)).sets[0]?.context?.spendingLimits).toEqual({ [sibling.triggerId]: siblingLimit });
+  expect(WorkflowTriggerAddRequestV1Schema.safeParse({ workflow, trigger, spendingLimit: limit,
+    lifetimeSession: { sessionId: 'session' } }).success).toBe(false);
+  expect(WorkflowTriggerAddRequestV1Schema.safeParse({ workflow, project, trigger,
+    spendingLimit: { ...limit, period: { kind: 'job' } } }).success).toBe(false);
+});
+
 it('arms a Project schedule on definition creation, preserving Home refusal and retry identity', async () => {
   const definitionId = 'c0cc39e1-a511-4168-a533-ff1f4f28a473';
   const triggerId = '7dc5735c-2924-4a63-ae9a-bd025ab40fdd';
@@ -576,7 +632,8 @@ it('keeps Cloud Learning schedules separate from Machine Workflows, rejects conf
       const saved = await automation.create(input, ...args);
       if (input.cloudGrowth?.jobKind !== 'workflow_template') return saved;
       const siteId = input.cloudGrowth.siteId;
-      const hosted = { ...saved, hostedWorkflow: true as const, ...(siteId == null ? {} : { hostedWorkflowSiteId: siteId }) };
+      const hosted = { ...saved, hostedWorkflow: true as const, executionPlacement: 'cloud' as const,
+        ...(siteId == null ? {} : { hostedWorkflowSiteId: siteId }) };
       f.rows.set(saved.id, hosted);
       return hosted;
     } },
@@ -588,6 +645,13 @@ it('keeps Cloud Learning schedules separate from Machine Workflows, rejects conf
   const second = await add('second-site');
   const conflict = { siteId: 'second-site' };
   const expectedTarget = { jobKind: 'workflow_template' as const, workflow, siteId: 'first-site' };
+  const spendingLimit = { basis: 'tokens', unit: 'total_tokens', amount: '1000', response: 'pause',
+    period: { kind: 'month', timeZoneOffsetMinutes: 0 } } as const;
+  const cloudRegistration = { workflow, trigger, cloudGrowth: expectedTarget };
+  expect(WorkflowTriggerAddRequestV1Schema.safeParse(cloudRegistration).success).toBe(true);
+  expect(WorkflowTriggerAddRequestV1Schema.safeParse({ ...cloudRegistration, spendingLimit }).success).toBe(false);
+  await expect(actions.update({ automationId: first.set.automationId, triggerId: first.triggerId,
+    expectedRevision: first.set.revision, patch: { spendingLimit } })).rejects.toMatchObject({ code: 'invalid_input' });
   await expect(actions.add({ workflow, project, trigger, inputs: conflict, cloudGrowth: expectedTarget }))
     .rejects.toMatchObject({ code: 'invalid_input' });
   await expect(actions.update({ automationId: first.set.automationId, expectedRevision: first.set.revision,
@@ -789,7 +853,8 @@ describe('a Workflow a Broker may start while every device is off', () => {
   trigger, armingCustody: 'hosted' as const, armingIssuer: 'private_provision_broker' as const };
 
   /** Signing and the Broker are the boundary; the Broker answers only while `reachable`. */
-  async function signed(source: Pick<Parameters<ReturnType<typeof fixture>['actions']['add']>[0], 'workflow' | 'target' | 'inputs'> = { target: { kind: 'inline', definition: listed } },
+  async function signed(source: Pick<Parameters<ReturnType<typeof fixture>['actions']['add']>[0], 'workflow' | 'target' | 'inputs'>
+    & { spendingLimit?: NonNullable<WorkflowTriggerUpdateRequestV1['patch']['spendingLimit']> } = { target: { kind: 'inline', definition: listed } },
     readRequesterRoles?: WorkflowTriggerActionsDependencies['readRequesterRoles'], rental = false,
     host?: Readonly<{ runBrokerRentalNow: (input: Readonly<{ automationId: string }>) => Promise<AutomationV3RunMutationResponse> }>) {
     const f = fixture(listed);
@@ -880,6 +945,27 @@ describe('a Workflow a Broker may start while every device is off', () => {
       triggerId: saved.triggerId, expectedRevision: read()!.templateVersion, patch }, actor);
     return { f, actions, actor, broker, key, prepareArm, read, reference, update, saved, runNow };
   }
+
+  it('keeps standalone monthly limits inside an encrypted Broker Workflow recipe and reopens the replacement', async () => {
+    const limit = { basis: 'money_billed', unit: 'cost_usd', amount: '32.81',
+      period: { kind: 'month', timeZoneOffsetMinutes: 45 }, response: 'pause' } as const;
+    const raised = { ...limit, amount: '50' } as const;
+    const { actions, actor, prepareArm, read, saved, update } = await signed({
+      target: { kind: 'inline', definition: listed }, spendingLimit: limit,
+    }, undefined, true);
+    if (!saved.triggerId) throw new Error('Expected the saved trigger');
+    expect(read()?.executionRecipe).toMatchObject({ workflow: { t: 'encrypted' } });
+    expect(read()?.triggers[0]).not.toHaveProperty('spendingLimit');
+    const result = await update({ spendingLimit: raised });
+    expect(prepareArm.mock.lastCall?.[0].context).toMatchObject({ spendingLimits: { [saved.triggerId]: raised } });
+    expect(read()?.executionRecipe).toMatchObject({ templateVersion: result.set.revision, workflow: { t: 'encrypted' } });
+    const list = WorkflowTriggerListRequestV1Schema.parse({ automationId: saved.set.automationId });
+    const reloaded = await actions.list(list, actor);
+    expect(reloaded.sets[0]?.context?.spendingLimits).toEqual({ [saved.triggerId]: raised });
+    const visible = await actions.list(list, { surface: 'agent', authority: 'account_automation' });
+    expect(visible.sets[0]?.context).toBeDefined();
+    expect(visible.sets[0]?.context).not.toHaveProperty('spendingLimits');
+  });
 
   it('enrolls a rental at the committed schedule revision and withdraws it with the key kept by the Workflow', async () => {
     const { actions, broker, prepareArm, read, reference, update, saved, runNow } = await signed(undefined, undefined, true);

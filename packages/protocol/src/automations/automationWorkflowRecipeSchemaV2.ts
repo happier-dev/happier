@@ -19,6 +19,7 @@ import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.
 import { SessionPlacementSelectionV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 import { WorkflowPoolPlacementV1Schema } from '../workflows/workflowWorkspaceV1.js';
 import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
+import { WorkSpendingLimitV1Schema } from '../usage/workSpendingLimitV1.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 import { StrictJsonValueSchema, isJsonObject } from '../json/strictJsonValue.js';
 import { LeveledSettingChoicesV1Schema } from '../teams/leveledSettingChoicesV1.js';
@@ -43,6 +44,11 @@ import { AutomationWorkflowTriggerContextV1Schema, visibleTeamIdSchema } from '.
 export { AutomationWorkflowTriggerContextV1Schema } from './automationWorkflowTriggerContextV1.js';
 
 const UTF8_ENCODER = new TextEncoder();
+
+// The standalone Workflow start settles a reached limit through the schedule pause disposition.
+export const StandaloneScheduleSpendingLimitV1Schema = lazyZodSchema(() =>
+  WorkSpendingLimitV1Schema.check(z.refine(limit => limit.period.kind === 'month' && limit.response === 'pause',
+    'A standalone Workflow schedule uses a monthly pause limit')));
 
 
 /** Server-visible structural relationship; never private Workflow content. */
@@ -169,6 +175,7 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
     owner: ArtifactOwnerV1Schema,
   })),
   deploymentTriggers: z.optional(z.array(AutomationDeploymentTriggerV1Schema)),
+  spendingLimits: z.optional(z.record(AutomationTriggerIdSchema, StandaloneScheduleSpendingLimitV1Schema)),
   /** Host-produced person consent; never an authored trigger operand. */
   actionApprovals: z.optional(z.array(z.strictObject({
     triggerId: AutomationTriggerIdSchema,

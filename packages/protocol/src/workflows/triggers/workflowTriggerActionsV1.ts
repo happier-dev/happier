@@ -41,7 +41,7 @@ import { AutomationTriggerDetailSchema, AutomationScheduleTriggerProjectionSchem
   AutomationCheckpointedPullObservationSchema, AutomationWebhookTerminationReasonV1Schema } from '../../automations/automationTriggerProjectionV1.js';
 import { AutomationRunLifecycleTriggerSchema } from '../../automations/automationRunLifecycle.js';
 import { asProtocolZod, type ProtocolZodSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
-import { AutomationDeploymentTriggerFilterV1Schema, AutomationManagedTargetV1Schema, AutomationObservationOnlyDefinitionV1Schema, AutomationObservationOnlyDraftV1Schema, AutomationStoredWorkflowDefinitionV2Schema, AutomationWorkflowTriggerContextV1Schema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
+import { AutomationDeploymentTriggerFilterV1Schema, AutomationManagedTargetV1Schema, AutomationObservationOnlyDefinitionV1Schema, AutomationObservationOnlyDraftV1Schema, AutomationStoredWorkflowDefinitionV2Schema, AutomationWorkflowTriggerContextV1Schema, StandaloneScheduleSpendingLimitV1Schema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { WorkflowProjectTargetV1Schema, WorkflowRunsOnTargetV1Schema, type WorkflowProjectTargetV1 } from '../workflowWorkspaceV1.js';
 import { isRepositoryWorkflowBindingV1, WorkflowAutomationDefinitionBindingV1StringSchema, WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
 import { TriggerTargetV1Schema } from './triggerTargetSchemaV1.js';
@@ -354,6 +354,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
     managedGithubRepositoryId: z.ZodMiniOptional<typeof ManagedGithubRepositoryIdV1Schema>;
     deployment: z.ZodMiniOptional<typeof AutomationDeploymentTriggerFilterV1Schema>;
     deploymentEnvironment: z.ZodMiniOptional<typeof DeploymentEnvironmentRefV1Schema>;
+    spendingLimit: z.ZodMiniOptional<typeof StandaloneScheduleSpendingLimitV1Schema>;
     actionApproval: z.ZodMiniOptional<z.ZodMiniEnum<{ automatic: 'automatic'; ask: 'ask' }>>;
   } & ReturnType<typeof zMini.partial<typeof ContextFields>>['shape'] & {
     workflow: zMini.ZodMiniOptional<typeof WorkflowAutomationDefinitionRefV1StringSchema>;
@@ -388,7 +389,12 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   /** Scope of an Environment schedule, after-deployment check, deployment receipt or preview registration. */
   deploymentEnvironment: z.optional(DeploymentEnvironmentRefV1Schema),
   actionApproval: z.optional(z.enum(['automatic', 'ask'])),
+  spendingLimit: z.optional(StandaloneScheduleSpendingLimitV1Schema),
 }).check(z.superRefine((value, ctx) => {
+  if (value.spendingLimit !== undefined && (value.trigger.kind !== 'schedule' || value.lifetimeSession !== undefined
+    || value.cloudGrowth !== undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['spendingLimit'], message: 'A spending limit needs a standalone Workflow schedule' });
+  }
   if (value.armingIssuer !== undefined && value.armingCustody !== 'hosted') {
     ctx.addIssue({ code: 'custom', path: ['armingIssuer'], message: 'A private provision issuer requires hosted custody' });
   }
@@ -522,6 +528,7 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
     managedGithubRepositoryId: z.optional(ManagedGithubRepositoryIdV1Schema),
     deployment: z.optional(z.nullable(AutomationDeploymentTriggerFilterV1Schema)),
     actionApproval: z.optional(z.enum(['automatic', 'ask'])),
+    spendingLimit: z.optional(z.nullable(StandaloneScheduleSpendingLimitV1Schema)),
     onComplete: z.optional(AutomationStoredWorkflowDefinitionV2Schema.shape.onComplete),
   }),
 }).check(z.superRefine((value, ctx) => {
@@ -544,6 +551,11 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
   if (patch.pausedUntil !== undefined && (value.triggerId === undefined
     || Object.keys(patch).length !== 1 || Object.keys(options).length !== 0)) {
     ctx.addIssue({ code: 'custom', path: ['patch', 'pausedUntil'], message: 'A deadline edit needs its exact trigger, without other edits' });
+  }
+  if (patch.spendingLimit !== undefined && (value.triggerId === undefined
+    || (patch.trigger !== undefined && patch.trigger.kind !== 'schedule')
+    || patch.cloudGrowth !== undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['patch', 'spendingLimit'], message: 'A spending limit needs its exact standalone Workflow schedule' });
   }
   if (value.patch.trigger !== undefined && value.triggerId === undefined) {
     ctx.addIssue({ code: 'custom', path: ['triggerId'], message: 'A trigger definition update needs its trigger id' });

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import tweetnacl from "tweetnacl";
 
 import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actions";
@@ -9,11 +9,12 @@ import {
     AutomationV3RunDetailSchema, AutomationV3RunListResponseSchema, AutomationV3RunMutationResponseSchema, AutomationV3WorkerClaimResponseSchema,
 } from "@happier-dev/protocol/automations/automationApiV3";
 import { sealAutomationMissedIssueEvidenceEnvelopeV1 } from "@happier-dev/protocol/automations/automationEventTriggerEvidence";
-import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { WorkflowTriggerListResultV1Schema } from "@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1";
 import { buildAutomationRunSummaryChangeEntityIdV1 } from "@happier-dev/protocol/changes";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
 import { resolveWorkflowRunAccessInTx } from "@/app/workflows/workflowRunAccess";
 import { transitionWorkflowRun } from "@/app/workflows/workflowRunService";
 import { sealWorkflowCheckpointStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows";
@@ -71,6 +72,86 @@ describe("Automation current transport and retained 0.2 data", () => {
     }, 120_000);
 
     afterAll(async () => await harness.close());
+
+    it.each(["plain", "e2ee"] as const)("reads only the schedule of the signed occurrence that the opener holds (%s)", async encryptionMode => {
+        const now = new Date();
+        const account = await db.account.create({ data: {
+            encryptionMode,
+            ...(encryptionMode === "e2ee" ? { ...createSignedAccountContentBinding(), accountScopedWriteV2At: now } : {}),
+        } });
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const keyPair = tweetnacl.sign.keyPair();
+        await createTrustedMachineInstallation({ accountId: account.id, machineId, installationId, keyPair });
+        const dueAt = new Date(now.getTime() - 1_000);
+        const triggerId = randomUUID();
+        const workflow = {
+            workspace: { directory: "/repo" },
+            executionTarget: { kind: "detached_run" },
+            spendingLimits: { [triggerId]: { basis: "tokens", unit: "total_tokens", amount: "20", response: "pause",
+                period: { kind: "month", timeZoneOffsetMinutes: 0 } } },
+        };
+        const definition = encryptionMode === "e2ee" ? { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+            kind: "automation_template_payload",
+            material: { type: "contentRoot", contentRoot: randomBytes(32) },
+            writePolicy: admitAccountWritePolicy({ mode: encryptionMode, accountScopedWriteV2At: now.getTime() }),
+            payload: workflow,
+            randomBytes,
+        }) } : { t: "plain", v: workflow };
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: "Workflow Usage", enabled: true,
+            templateVersion: 1, templateCiphertext: JSON.stringify(AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
+                v: 2, templateVersion: 1, triggerEvidence: null, workflow: definition,
+            })),
+            assignments: { create: { machineId, enabled: true } },
+            triggers: { create: [
+                { id: triggerId, kind: "schedule", scheduleKind: "interval", enabled: true, everyMs: 60_000, nextRunAt: dueAt },
+                { kind: "schedule", scheduleKind: "interval", enabled: true, everyMs: 60_000, nextRunAt: dueAt },
+            ] },
+        }, include: { triggers: true } });
+        const trigger = automation.triggers.find(item => item.id === triggerId)!;
+        const sibling = automation.triggers.find(item => item.id !== triggerId)!;
+        const admit = async ({ id, revision }: typeof trigger) => {
+            const result = await inTx(tx => admitDueAutomationScheduleTriggerTx({
+                tx, triggerId: id, expectedRevision: revision, expectedNextRunAt: dueAt, now,
+            }));
+            if (result?.kind !== "admitted") throw new Error(`Fixture schedule did not admit: ${JSON.stringify(result)}`);
+            return result.run.id;
+        };
+        const scheduled = await admit(trigger);
+        const unrelated = await admit(sibling);
+        const token = await createAccountTokenForTests(account.id, { kind: "terminal", authority: "account_automation", signIn: "new" });
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const post = (path: string, body: Record<string, unknown>) => app.inject({
+                method: "POST", url: path, payload: body, headers: {
+                    authorization: `Bearer ${token}`,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        machineId, installationId, keyPair, path, body, nonce: randomUUID(),
+                    }),
+                },
+            });
+            const claim = await post("/v3/automations/runs/claim", { machineId, scope: "workflow", leaseDurationMs: 30_000 });
+            expect(claim.statusCode, claim.body).toBe(200);
+            const { run, accountCurrentness } = AutomationV3WorkerClaimResponseSchema.parse(claim.json());
+            if (!run) throw new Error("No scheduled occurrence was claimed");
+            expect(accountCurrentness.mode).toBe(encryptionMode);
+            expect(JSON.parse(run.executionInputEnvelope!)).toEqual(definition);
+            expect([scheduled, unrelated]).toContain(run.id);
+            const request = {
+                operation: "usage.spending", publisherMachineId: machineId, runId: run.id, parentAttempt: run.attempt,
+                dateRange: { startMs: dueAt.getTime() - 1_000, endMs: Date.now() + 1_000 },
+            };
+            const answer = await post(WORKFLOW_RUN_STORAGE_HTTP_PATH, request);
+            expect(answer.statusCode, answer.body).toBe(200);
+            expect(answer.json()).toMatchObject({
+                runIds: [run.id], reportedUsd: { amount: null, bound: "unknown" },
+            });
+            const unheld = await post(WORKFLOW_RUN_STORAGE_HTTP_PATH, {
+                ...request, runId: run.id === scheduled ? unrelated : scheduled,
+            });
+            expect(unheld.statusCode).toBe(403);
+        }, { authentication: "real" });
+    });
 
     it("reopens a historical missed assignment with only its reason", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });

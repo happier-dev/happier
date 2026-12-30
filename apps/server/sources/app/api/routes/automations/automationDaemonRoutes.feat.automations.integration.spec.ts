@@ -14,7 +14,7 @@ import {
 } from "@happier-dev/protocol";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
-import { AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerFailRequestSchema } from "@happier-dev/protocol/automations/automationApiV3";
+import { AutomationDefinitionDetailSchema, AutomationV3RunMutationResponseSchema, AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerFailRequestSchema } from "@happier-dev/protocol/automations/automationApiV3";
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationRunFailureDetailStoredContent";
 
 import { db } from "@/storage/db";
@@ -22,6 +22,8 @@ import {
     automationAccountCurrentnessSelect,
     deriveAutomationAccountCurrentnessWitness,
 } from "@/app/automations/automationAccountCurrentness";
+import { runAutomationScheduleWorkerPass } from "@/app/automations/automationScheduleWorker";
+import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import {
@@ -617,6 +619,165 @@ describe("automation daemon routes (integration)", () => {
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))
             .toMatchObject({ state: terminalState, workflowCustodyState: "settled", errorCode,
                 errorMessage: errorDetailEnvelope, finishedAt: expect.any(Date), attempt: 1 });
+    });
+
+    async function expectSpendingLimitSettlement(recovery: "resume" | "raise-limit") {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machineId = "machine-1";
+        const installationId = "spending-limit-installation";
+        const keyPair = tweetnacl.sign.keyPair();
+        await createTrustedMachineInstallation({ accountId: account.id, machineId, installationId, keyPair });
+        const now = new Date();
+        const scheduledFor = new Date(now.getTime() - 10_000);
+        const monthEnd = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
+        const triggerId = "spending-limit-schedule";
+        const siblingId = "spending-limit-sibling";
+        const fixture = createAutomationWorkflowRecipeFixture({
+            templateVersion: 1, directory: "/reports", prompt: "Prepare the reports",
+        });
+        if (fixture.workflow.t !== "plain") throw new Error("Expected a plain Workflow recipe fixture");
+        const limit = { basis: "tokens", unit: "total_tokens", amount: "1000", response: "pause",
+            period: { kind: "month", timeZoneOffsetMinutes: 0 } } as const;
+        const recipe = { ...fixture, workflow: { t: "plain" as const,
+            v: { ...fixture.workflow.v, spendingLimits: { [triggerId]: limit } } } };
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: "Two reports", templateVersion: 1,
+            templateCiphertext: JSON.stringify(recipe),
+            triggers: { create: [{ ...scheduleTriggerCreate(triggerId), scheduleKind: "cron", everyMs: null, scheduleExpr: "* * * * *",
+                timezone: "UTC", nextRunAt: scheduledFor },
+                { ...scheduleTriggerCreate(siblingId), nextRunAt: new Date(scheduledFor.getTime() + 300_000) }] },
+            assignments: { create: { machineId, enabled: true, priority: 0 } },
+        } });
+        await runAutomationScheduleWorkerPass({ now });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id, triggerId } });
+        expect(run).toMatchObject({ state: "queued", workflowCustodyState: "pending" });
+        const errorCode = "work_spending_limit_reached";
+        await withAuthenticatedTestApp(automationRoutes, async (app) => {
+            const userHeaders = { "x-test-user-id": account.id };
+            const signedPost = (path: string, body: unknown, nonce: string) => app.inject({
+                method: "POST", url: path, headers: { ...userHeaders,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        keyPair, machineId, installationId, path, body, nonce,
+                    }) }, payload: body as Record<string, unknown>,
+            });
+            const claim = await signedPost("/v3/automations/runs/claim", {
+                machineId, scope: "workflow", leaseDurationMs: 30_000,
+            }, "limit-claim");
+            expect(claim.statusCode, claim.body).toBe(200);
+            const claimed = AutomationV3WorkerClaimResponseSchema.parse(claim.json());
+            expect(claimed.run).toMatchObject({ id: run.id, attempt: 1 });
+            const path = `/v3/automations/runs/${run.id}/fail`;
+            const body = { machineId, attempt: claimed.run!.attempt, accountCurrentness: claimed.accountCurrentness,
+                terminalState: "skipped", errorCode, errorDetailEnvelope: null, spendingLimitPausedUntil: monthEnd };
+            const settled = await signedPost(path, body, "limit-fail");
+            expect(settled.statusCode, settled.body).toBe(200);
+            expect(AutomationV3RunMutationResponseSchema.parse(settled.json()).run).toMatchObject({
+                id: run.id, state: "skipped", errorCode, startedAt: null,
+            });
+
+            const failAgain = await signedPost(path, body, "limit-fail-again");
+            expect(failAgain.statusCode, failAgain.body).toBe(404);
+            const projection = await app.inject({ method: "GET", url: `/v3/automations/${automation.id}`, headers: userHeaders });
+            expect(projection.statusCode, projection.body).toBe(200);
+            const schedules = AutomationDefinitionDetailSchema.parse(projection.json()).triggers;
+            expect(schedules.find(item => item.id === triggerId)).toMatchObject({ pausedUntil: monthEnd, pauseSource: "spending_limit" });
+            expect(schedules.find(item => item.id === siblingId)).not.toHaveProperty("pausedUntil");
+            const due = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId }, select: { nextRunAt: true } });
+            expect(due.nextRunAt?.getTime()).toBe(monthEnd);
+
+            if (recovery === "resume") {
+                const resumed = await app.inject({ method: "PATCH", url: `/v3/automations/${automation.id}/triggers`,
+                    headers: userHeaders, payload: { triggerId, expectedRevision: 1, pausedUntil: null } });
+                expect(resumed.statusCode, resumed.body).toBe(200);
+                const restored = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId }, select: { nextRunAt: true } });
+                expect(restored.nextRunAt?.getTime()).toBeLessThan(monthEnd);
+                return;
+            }
+
+            const personPausedUntil = Math.trunc((now.getTime() + monthEnd) / 2);
+            const personPaused = await app.inject({ method: "PATCH", url: `/v3/automations/${automation.id}/triggers`,
+                headers: userHeaders, payload: { triggerId, expectedRevision: 1, pausedUntil: personPausedUntil } });
+            expect(personPaused.statusCode, personPaused.body).toBe(200);
+            const beforeEdit = AutomationDefinitionDetailSchema.parse(personPaused.json());
+            expect(beforeEdit.triggers.find(item => item.id === triggerId)).toMatchObject({ pausedUntil: monthEnd, pauseSource: "spending_limit" });
+            const edited = await app.inject({ method: "PUT", url: `/v3/automations/${automation.id}`, headers: userHeaders, payload: {
+                expectedTemplateVersion: beforeEdit.templateVersion, name: beforeEdit.name, description: beforeEdit.description, enabled: true,
+                executionRecipe: { ...recipe, templateVersion: beforeEdit.templateVersion + 1, workflow: { ...recipe.workflow,
+                    v: { ...recipe.workflow.v, spendingLimits: { [triggerId]: { ...limit, amount: "2000" } } } } },
+                assignments: beforeEdit.assignments.map(({ machineId, enabled, priority }) => ({ machineId, enabled, priority })),
+                triggers: beforeEdit.triggers.map(item => ({ kind: "existing", triggerId: item.id, expectedRevision: item.revision,
+                    ...(item.id === triggerId ? { clearSpendingLimitPause: true } : {}) })),
+                removedTriggers: [],
+            } });
+            expect(edited.statusCode, edited.body).toBe(200);
+            const updated = AutomationDefinitionDetailSchema.parse(edited.json()).triggers.find(item => item.id === triggerId);
+            expect(updated).toMatchObject({ pausedUntil: personPausedUntil });
+            expect(updated).not.toHaveProperty("pauseSource");
+            const nextDue = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId }, select: { nextRunAt: true } });
+            expect(nextDue.nextRunAt?.getTime()).toBe((Math.floor(personPausedUntil / 60_000) + 1) * 60_000);
+        });
+    }
+
+    it("settles a spending limit on the exact signed schedule claim and resumes its cadence", async () => {
+        await expectSpendingLimitSettlement("resume");
+    });
+
+    it("preserves a human pause when raising a Workflow spending limit", async () => {
+        await expectSpendingLimitSettlement("raise-limit");
+    });
+
+    it("automatically admits the next month of a Workflow schedule after the signed spending skip", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machineId = "monthly-workflow-machine";
+        const installationId = "monthly-workflow-installation";
+        const keyPair = tweetnacl.sign.keyPair();
+        await createTrustedMachineInstallation({ accountId: account.id, machineId, installationId, keyPair });
+        const now = new Date();
+        const scheduledFor = new Date(now.getTime() - 10_000);
+        const monthEnd = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
+        const triggerId = "monthly-workflow-trigger";
+        const recipe = createAutomationWorkflowRecipeFixture({
+            templateVersion: 1, directory: "/reports", prompt: "Prepare the monthly report",
+        });
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: "Monthly report", templateVersion: 1, templateCiphertext: JSON.stringify(recipe),
+            triggers: { create: { ...scheduleTriggerCreate(triggerId), scheduleKind: "cron", everyMs: null,
+                scheduleExpr: "* * * * *", timezone: "UTC", nextRunAt: scheduledFor } },
+            assignments: { create: { machineId, enabled: true, priority: 0 } },
+        } });
+        await runAutomationScheduleWorkerPass({ now });
+        const occurrence = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id, triggerId } });
+        expect(occurrence).toMatchObject({ state: "queued", workflowCustodyState: "pending" });
+
+        await withAuthenticatedTestApp(automationRoutes, async (app) => {
+            const signedPost = (path: string, body: Record<string, unknown>, nonce: string) => app.inject({
+                method: "POST", url: path, headers: { "x-test-user-id": account.id,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        keyPair, machineId, installationId, path, body, nonce,
+                    }) }, payload: body,
+            });
+            const claim = await signedPost("/v3/automations/runs/claim", {
+                machineId, scope: "workflow", leaseDurationMs: 30_000,
+            }, "monthly-workflow-claim");
+            expect(claim.statusCode, claim.body).toBe(200);
+            const claimed = AutomationV3WorkerClaimResponseSchema.parse(claim.json());
+            expect(claimed.run).toMatchObject({ id: occurrence.id, attempt: 1 });
+            const skipped = await signedPost(`/v3/automations/runs/${occurrence.id}/fail`, {
+                machineId, accountCurrentness: claimed.accountCurrentness, attempt: 1, terminalState: "skipped",
+                errorCode: "work_spending_limit_reached", errorDetailEnvelope: null, spendingLimitPausedUntil: monthEnd,
+            }, "monthly-workflow-fail");
+            expect(skipped.statusCode, skipped.body).toBe(200);
+        });
+
+        await runAutomationScheduleWorkerPass({ now: new Date(monthEnd - 1) });
+        expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
+        await runAutomationScheduleWorkerPass({ now: new Date(monthEnd) });
+        expect(await db.automationRun.findMany({ where: { automationId: automation.id },
+            select: { state: true, causeScheduledFor: true }, orderBy: { causeScheduledFor: "asc" },
+        })).toEqual([
+            { state: "skipped", causeScheduledFor: scheduledFor },
+            { state: "queued", causeScheduledFor: new Date(monthEnd) },
+        ]);
     });
 
     it("preserves predecessor failure reads and admits only current failure writes after Account rotation", async () => {

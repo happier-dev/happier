@@ -95,6 +95,7 @@ export const AutomationScheduleTriggerProjectionSchema = lazyZodSchema(() => (<T
   ...AutomationScheduleTriggerSchema.shape,
   nextRunAt: z.nullable(TIMESTAMP_SCHEMA),
   pausedUntil: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
+  pauseSource: z.optional(z.literal('spending_limit')),
   remainingOccurrences: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
 })));
 

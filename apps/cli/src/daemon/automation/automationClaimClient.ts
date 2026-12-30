@@ -444,6 +444,7 @@ export function createAutomationClaimClient(params: {
       producedSessionId?: string | null;
       errorCode: string;
       terminalState?: 'skipped';
+      spendingLimitPausedUntil?: number;
       pressedWorkflowRun?: boolean;
       /** Current private failure envelope. */
       errorDetailEnvelope: string | null;
@@ -465,6 +466,8 @@ export function createAutomationClaimClient(params: {
         ...(paramsFail.producedSessionId === undefined ? {} : { producedSessionId: paramsFail.producedSessionId }),
         errorCode: paramsFail.errorCode,
         ...(paramsFail.terminalState !== undefined ? { terminalState: paramsFail.terminalState } : {}),
+        ...(paramsFail.spendingLimitPausedUntil !== undefined
+          ? { spendingLimitPausedUntil: paramsFail.spendingLimitPausedUntil } : {}),
         errorDetailEnvelope: paramsFail.errorDetailEnvelope,
       };
       await axios.post(

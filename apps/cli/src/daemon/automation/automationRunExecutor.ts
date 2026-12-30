@@ -1,3 +1,4 @@
+import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { readWorkflowOperationProblemCopyV1, readWorkflowProjectFilesCopyProblemCopyV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema, WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -59,6 +60,7 @@ type AutomationV3RunFailureSettlement = Readonly<{
   producedSessionId?: string | null;
   errorCode: string;
   terminalState?: 'skipped';
+  spendingLimitPausedUntil?: number;
   pressedWorkflowRun?: boolean;
   errorDetailEnvelope: string | null;
   errorMessage?: never;
@@ -190,6 +192,18 @@ export type ExecuteClaimedRunResult = Readonly<{
   custodySettled: boolean;
 }>;
 
+function readWorkflowSpendingLimitDisposition(result: WorkflowClaimCoordinationResult) {
+  if (!('spendingLimitPausedUntil' in result)) return undefined;
+  return { terminalState: 'skipped' as const, errorCode: WORK_SPENDING_LIMIT_REACHED_V1,
+    spendingLimitPausedUntil: result.spendingLimitPausedUntil, errorDetailEnvelope: null };
+}
+
+export function resolveScopedWorkflowStartRefusal(result: WorkflowClaimCoordinationResult) {
+  return readWorkflowSpendingLimitDisposition(result) ?? (result.state === 'skipped'
+    ? { terminalState: 'skipped' as const, errorCode: WORKFLOW_START_FILTERED_V1 }
+    : { errorCode: WorkflowStartRefusalCodeV1Schema.safeParse(result.reason).data ?? 'admission_unavailable' });
+}
+
 export function isCleanlySettledWorkflowCoordinationResult(result: WorkflowClaimCoordinationResult): boolean {
   if (!result || typeof result !== 'object') return false;
   if ('admission' in result && result.admission === 'refused') return true;
@@ -252,8 +266,7 @@ export async function executeClaimedRun(params: {
   const scopedStart = Boolean(claimed.pressedWorkflowStart || claimed.keptStart);
   const settleScopedStart = async (result: WorkflowClaimCoordinationResult) => {
     if (!isCurrent() || !('admission' in result || 'preInitializationFailure' in result)) return;
-    const outcome = result.state === 'skipped' ? { terminalState: 'skipped' as const, errorCode: WORKFLOW_START_FILTERED_V1 }
-      : { errorCode: WorkflowStartRefusalCodeV1Schema.safeParse(result.reason).data ?? 'admission_unavailable' };
+    const outcome = resolveScopedWorkflowStartRefusal(result);
     await claimClient.failRun({ protocol: 'v3', runId: claimed.run.id, machineId, attempt,
       accountCurrentness: claimed.accountCurrentness, errorDetailEnvelope: null, pressedWorkflowRun: true, ...outcome });
   };
@@ -372,7 +385,11 @@ export async function executeClaimedRun(params: {
           return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
         }
         await settleUninitializedRun(result);
-        if ('admission' in result && result.admission === 'refused') {
+        const spendingLimitDisposition = readWorkflowSpendingLimitDisposition(result);
+        if (spendingLimitDisposition) {
+          if (isCurrent()) await claimClient.failRun({ protocol: 'v3', runId: claimed.run.id, machineId, attempt,
+            accountCurrentness: claimed.accountCurrentness, ...spendingLimitDisposition });
+        } else if ('admission' in result && result.admission === 'refused') {
           const previewSaveRequired = result.reason === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 && result.stage === 'preview_source';
           const issueFields = result.workflowActionInputFields === undefined ? '' : ` (${result.workflowActionInputFields.join(', ')})`;
           const refusalMessage = result.targetUnavailableReason === 'agent_not_installed'

@@ -6,6 +6,8 @@ import type { Prisma } from '@prisma/client';
 
 import {
     decodeScheduleTriggerPolicyEnvelopeV1,
+    encodeScheduleTriggerPolicyEnvelopeV1,
+    resolveScheduleTriggerPauseV1,
     resolveWorkflowOverlapAdmissionV1,
 } from "@/app/workflows/workflowPreflightAndDedupe";
 import { resolveReadableWorkflowRunIdsInTx } from "@/app/workflows/workflowRunAccess";
@@ -149,6 +151,14 @@ export async function loadAutomationScheduleHolds(
     return byAutomation;
 }
 
+type ScheduleTriggerPause = ReturnType<typeof resolveScheduleTriggerPauseV1>;
+
+/** A spending hold expires when the next month starts, including an occurrence at that instant. */
+export function resolveSchedulePauseThrough(pause: ScheduleTriggerPause): number | undefined {
+    if (pause.pausedUntil === undefined) return undefined;
+    return pause.pauseSource === 'spending_limit' ? pause.pausedUntil - 1 : pause.pausedUntil;
+}
+
 export function resolveScheduledRunDueAt(params: Readonly<{
     now: Date;
     scheduleKind: AutomationScheduleKind;
@@ -158,12 +168,82 @@ export function resolveScheduledRunDueAt(params: Readonly<{
     nextRunAt: Date | null;
     scheduledAt?: Date | null;
     intervalAnchor?: Date;
-    pausedUntil?: number;
+    pause?: ScheduleTriggerPause;
 }>): Date | null {
-    const { pausedUntil, now } = params;
-    const after = pausedUntil === undefined ? now : new Date(Math.max(now.getTime(), pausedUntil));
+    const { now } = params;
+    const pausedThrough = params.pause && resolveSchedulePauseThrough(params.pause);
+    const after = pausedThrough === undefined ? now : new Date(Math.max(now.getTime(), pausedThrough));
     const dueAt = computeNextDueAtForAutomation({ ...params, now: after });
-    return pausedUntil !== undefined && dueAt !== null && dueAt.getTime() <= pausedUntil ? null : dueAt;
+    return pausedThrough !== undefined && dueAt !== null && dueAt.getTime() <= pausedThrough ? null : dueAt;
+}
+
+type SchedulePauseTrigger = Pick<AutomationListItem['triggers'][number], 'id' | 'revision' | 'enabled' | 'scheduleKind'
+    | 'everyMs' | 'scheduleExpr' | 'scheduledAt' | 'timezone' | 'remainingOccurrences' | 'nextRunAt' | 'schedulePolicyEnvelope'>;
+
+/** Writes one schedule's effective pause and next due time through its existing cursor. */
+export async function updateAutomationSchedulePauseTx(params: Readonly<{
+    tx: Tx;
+    automation: Pick<AutomationListItem, 'id' | 'enabled' | 'cloudJobKind'>;
+    trigger: SchedulePauseTrigger;
+    scheduleKind: AutomationScheduleKind;
+    now: Date;
+    change: { kind: 'person' | 'spending_limit'; pausedUntil: number | null };
+}>) {
+    const { tx, automation, trigger, scheduleKind, change, now } = params;
+    const policy = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
+    const nextHuman = change.kind === 'person' ? change.pausedUntil ?? undefined : policy.pausedUntil;
+    const nextSpending = change.kind === 'spending_limit' ? change.pausedUntil ?? undefined
+        : change.pausedUntil === null ? undefined : policy.spendingLimitPausedUntil;
+    if (nextHuman === policy.pausedUntil && nextSpending === policy.spendingLimitPausedUntil) {
+        return { kind: 'unchanged' as const };
+    }
+
+    const priorPause = resolveSchedulePauseThrough(resolveScheduleTriggerPauseV1(policy));
+    const pause = resolveScheduleTriggerPauseV1({ pausedUntil: nextHuman, spendingLimitPausedUntil: nextSpending });
+    const pausedThrough = resolveSchedulePauseThrough(pause);
+    const nowMs = now.getTime();
+    const hasActivePause = priorPause !== undefined && priorPause > nowMs;
+    const resumesEarly = hasActivePause && (pausedThrough ?? nowMs) < priorPause
+        && (pausedThrough === undefined || change.kind === 'spending_limit');
+    const dataViewInterval = scheduleKind === 'interval' && automation.cloudJobKind === 'data_view_run';
+    // Keep an existing Data View permission's lower bound across a person's pause and Resume.
+    const pausedIntervalAnchor = dataViewInterval
+        ? (hasActivePause && policy.pausedIntervalAnchor !== undefined
+            ? new Date(policy.pausedIntervalAnchor) : trigger.nextRunAt)
+        : null;
+    const retainedGrant = resumesEarly && scheduleKind === 'interval' && !dataViewInterval
+        ? await tx.automation.findUniqueOrThrow({ where: { id: automation.id }, select: { armedWorkflowGrant: true } })
+        : undefined;
+    const signedStart = readBrokerSignedIntervalStart(retainedGrant?.armedWorkflowGrant);
+    const intervalAnchor = pausedIntervalAnchor ?? (!resumesEarly ? trigger.nextRunAt ?? undefined
+        : signedStart?.triggerId === trigger.id
+            && (signedStart.triggerRevision === undefined || signedStart.triggerRevision === trigger.revision)
+            ? new Date(signedStart.startsAt) : undefined);
+    const schedulePolicyEnvelope = encodeScheduleTriggerPolicyEnvelopeV1({
+        pausedUntil: nextHuman ?? null, spendingLimitPausedUntil: nextSpending ?? null,
+        pausedIntervalAnchor: pausedThrough !== undefined && pausedThrough > nowMs
+            ? pausedIntervalAnchor?.getTime() ?? null : null,
+    }, trigger.schedulePolicyEnvelope ?? null);
+
+    // Keep the exact occurrence cursor for one-time skips so the existing terminal transition consumes it.
+    const settlesOnce = scheduleKind === 'once' && change.kind === 'spending_limit' && change.pausedUntil !== null;
+    let nextRunAt = trigger.nextRunAt;
+    if (priorPause !== pausedThrough && !settlesOnce) {
+        const keptCursor = pausedIntervalAnchor === null && !resumesEarly
+            && (trigger.nextRunAt?.getTime() ?? 0) > Math.max(pausedThrough ?? nowMs, nowMs) ? trigger.nextRunAt : null;
+        const nextDue = trigger.enabled && automation.enabled && (scheduleKind !== 'once' || trigger.remainingOccurrences === 1)
+            ? keptCursor ?? resolveScheduledRunDueAt({ ...trigger, now, scheduleKind, pause, intervalAnchor })
+            : null;
+        nextRunAt = nextDue !== null && nextDue > now ? nextDue : null;
+    }
+    const saved = await tx.automationTrigger.updateMany({
+        where: { id: trigger.id, automationId: automation.id, revision: trigger.revision,
+            deletedAt: null, nextRunAt: trigger.nextRunAt, schedulePolicyEnvelope: trigger.schedulePolicyEnvelope },
+        data: { updatedAt: now, schedulePolicyEnvelope, nextRunAt },
+    });
+    if (saved.count !== 1) return { kind: 'conflict' as const };
+    afterTx(tx, emitAutomationScheduleWake);
+    return { kind: 'updated' as const, trigger: { ...trigger, schedulePolicyEnvelope, nextRunAt, updatedAt: now } };
 }
 
 /**
@@ -207,7 +287,7 @@ export async function ensureAutomationScheduleCursorsTx(params: Readonly<{
             timezone: trigger.timezone,
             nextRunAt: trigger.nextRunAt,
             scheduledAt: trigger.scheduledAt,
-            pausedUntil: decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope).pausedUntil,
+            pause: resolveScheduleTriggerPauseV1(decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope)),
         });
         // A one-time instant that passed without an armed cursor is unavailable for new admission.
         if (!dueAt || (trigger.scheduleKind === "once" && dueAt <= params.now)) continue;
@@ -361,9 +441,11 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         ) {
             return [];
         }
-        const { overlapPolicy, pausedUntil } = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
-        if (trigger.schedulePolicyEnvelope != null && overlapPolicy === undefined && pausedUntil === undefined) return [];
-        if (pausedUntil !== undefined && trigger.nextRunAt.getTime() <= pausedUntil) return [];
+        const policy = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
+        const { overlapPolicy } = policy;
+        const pausedThrough = resolveSchedulePauseThrough(resolveScheduleTriggerPauseV1(policy));
+        if (trigger.schedulePolicyEnvelope != null && overlapPolicy === undefined && pausedThrough === undefined) return [];
+        if (pausedThrough !== undefined && trigger.nextRunAt.getTime() <= pausedThrough) return [];
         const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
         const scheduledFor = trigger.nextRunAt.getTime();
         const occurrenceKey = deriveAutomationOccurrenceKeyV1({
@@ -606,10 +688,11 @@ export async function startSignedIntervalInTx(tx: Tx, automationId: string, arme
     const trigger = await tx.automationTrigger.findFirst({ where, select: { schedulePolicyEnvelope: true, everyMs: true,
         scheduleExpr: true, timezone: true, scheduledAt: true } });
     if (!trigger) return;
-    const { pausedUntil } = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
+    const pause = resolveScheduleTriggerPauseV1(decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope));
+    const pausedThrough = resolveSchedulePauseThrough(pause);
     const startsAt = new Date(interval.startsAt);
-    const nextRunAt = pausedUntil !== undefined && pausedUntil >= interval.startsAt
-        ? resolveScheduledRunDueAt({ ...trigger, scheduleKind: "interval", now: startsAt, nextRunAt: null, intervalAnchor: startsAt, pausedUntil })
+    const nextRunAt = pausedThrough !== undefined && pausedThrough >= interval.startsAt
+        ? resolveScheduledRunDueAt({ ...trigger, scheduleKind: "interval", now: startsAt, nextRunAt: null, intervalAnchor: startsAt, pause })
         : startsAt;
     await tx.automationTrigger.updateMany({ where, data: { nextRunAt } });
     afterTx(tx, emitAutomationScheduleWake);

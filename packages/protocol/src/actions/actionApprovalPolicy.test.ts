@@ -531,6 +531,29 @@ it('reviews only explicit private Search Console enrollment as a Workflow update
   expect(requiresPresentUserExecutionAuthorityForActionInputV1(spec, ordinary)).toBe(false);
 });
 
+it('requires a person to authorize an Agent setting or clearing the schedule spending limit', () => {
+  const actionId = WORKFLOW_TRIGGER_UPDATE_ACTION_ID;
+  const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } });
+  const agent = { surface: 'agent', authority: 'account_automation' } as const;
+  const person = { surface: 'ui', authority: 'present_user' } as const;
+  const spec = getActionSpec(actionId);
+  const scope = { automationId: 'schedule', triggerId: 'monthly', expectedRevision: 1 };
+  const limit = { basis: 'value_at_api_prices', unit: 'cost_usd', amount: '20',
+    period: { kind: 'month', timeZoneOffsetMinutes: 0 }, response: 'pause' };
+  const route = (spendingLimit: unknown, context: typeof agent | typeof person, approvalReplay = false) =>
+    resolveActionApprovalRouting({ actionId, spec, settings, context, approvalReplay,
+      input: { ...scope, patch: { spendingLimit } } });
+  expect(route(undefined, agent).required).toBe(false);
+  for (const edit of [limit, null]) {
+    expect(route(edit, agent).required).toBe(true);
+    expect(route(edit, person).required).toBe(false);
+    expect(route(edit, agent, true).required).toBe(false);
+  }
+  const observation = spec.projectObservationInput?.({ ...scope, patch: { spendingLimit: limit } });
+  expect(observation).toMatchObject({ patch: { spendingLimit: { response: 'pause' } } });
+  expect(observation).not.toHaveProperty('patch.spendingLimit.amount');
+});
+
 it('saves deployment migration and backup settings directly unless the person explicitly chose Ask', () => {
   const actionId = 'deployments.environments.update';
   const spec = getActionSpec(actionId);

@@ -31,6 +31,7 @@ import type { FastifyRequest } from "fastify";
 import { ManagedRestrictedRunDeliveryV1Schema } from "@happier-dev/protocol/machines/enrollmentV1";
 import { HostedRestrictedRunDeliveryV2Schema } from "@happier-dev/protocol/automations/automationApiV3";
 import type { HostedRestrictedWorkflowClaimTarget } from "@/app/automations/automationArmingGrant";
+import { WORK_SPENDING_LIMIT_REACHED_V1 } from "@happier-dev/protocol/automations/automationTriggerDispositionV1";
 import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema } from "@happier-dev/protocol/workflows/triggers/triggerTargetV1";
 import { bindWorkflowRunFilmHttpPathV1, PRESSED_WORKFLOW_RUN_HEADER_V1, WORKFLOW_RUN_FILM_HTTP_PATH, WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
 import {
@@ -548,7 +549,7 @@ async function readRetainedRestrictedMachineSessionPlacementInTx(
 }
 
 type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initialize"
-    | "invocations.record_admission" | "invocations.read_admission" | "started" | "named-plugins" | "run-team" | "film";
+    | "invocations.record_admission" | "invocations.read_admission" | "started" | "usage.spending" | "named-plugins" | "run-team" | "film";
 
 const RESTRICTED_RUN_HEARTBEAT_ROUTE = "/v3/automations/runs/:runId/heartbeat";
 const RESTRICTED_RUN_FAIL_ROUTE = "/v3/automations/runs/:runId/fail";
@@ -590,6 +591,7 @@ function readRestrictedMachineRunRoute(request: AuthenticatedRouteRequest): Rest
     if (request.routeOptions?.url === WORKFLOW_RUN_FILM_HTTP_PATH) return "film";
     if (request.routeOptions?.url !== WORKFLOW_RUN_STORAGE_HTTP_PATH) return undefined;
     const operation = readRecord(request.body)?.operation;
+    if (operation === "usage.spending") return operation;
     if (startedRestrictedRunOperations.has(operation)) return "started";
     return operation === "accepted-snapshot.resolve" || operation === "initialize"
         || operation === "invocations.record_admission" || operation === "invocations.read_admission" ? operation : undefined;
@@ -619,9 +621,10 @@ async function resolvePressedMachineRunAdmission(
         return publisher && { route, publisher, pressedClaim: { custodianAccountId: request.userId,
             ...(scope.managedEnrollment ? { rental: scope.managedEnrollment } : {}) } };
     }
-    if (route !== "started" && route !== "initialize" && route !== "accepted-snapshot.resolve") return undefined;
+    if (route !== "started" && route !== "initialize" && route !== "accepted-snapshot.resolve" && route !== "usage.spending") return undefined;
     const heartbeat = request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE;
     const refusal = request.routeOptions?.url === RESTRICTED_RUN_FAIL_ROUTE;
+    const spendingRefusal = refusal && body.errorCode === WORK_SPENDING_LIMIT_REACHED_V1;
     const stepActionId = readEnrolledRunStepActionId(request);
     const step = stepActionId === undefined ? undefined : readRecord(body.enrolledWorkflowRunStep);
     const runId = heartbeat || refusal ? readRecord(request.params)?.runId : step ? step.runId : body.runId;
@@ -630,7 +633,7 @@ async function resolvePressedMachineRunAdmission(
         || (scope?.managedEnrollment && scope.managedEnrollment.requestId !== runId)
         || body.prepareAdmission !== undefined || body.retainedHistory !== undefined
         || body.restrictedRunGrant !== undefined) return undefined;
-    if (refusal && (!(body.terminalState === "skipped" ? body.errorCode === WORKFLOW_START_FILTERED_V1
+    if (refusal && (!(body.terminalState === "skipped" ? body.errorCode === WORKFLOW_START_FILTERED_V1 || spendingRefusal
         : body.terminalState === undefined && WorkflowStartRefusalCodeV1Schema.safeParse(body.errorCode).success)
         || body.errorDetailEnvelope !== null || body.producedSessionId != null)) return undefined;
     if (!scope && !step && request.headers[PRESSED_WORKFLOW_RUN_HEADER_V1] !== runId) return undefined;
@@ -644,7 +647,7 @@ async function resolvePressedMachineRunAdmission(
         }
     }
     if (!installationId) return undefined;
-    const keptStartOnly = route === "accepted-snapshot.resolve";
+    const keptStartOnly = route === "accepted-snapshot.resolve" || route === "usage.spending" || spendingRefusal;
     const beforeBegin = heartbeat || refusal || route === "initialize" || keptStartOnly
         || body.operation === "get" || body.operation === "run-key.census";
     const stepRecordId = readPressedWorkflowStepRecordId(runId, step?.creationKey);
@@ -682,7 +685,7 @@ async function resolveWorkflowFilmMachineAdmission(
 export async function resolvePressedFullMachineRunAdmission(request: FastifyRequest): Promise<RestrictedMachineRunAdmission | undefined> {
     const route = readRestrictedMachineRunRoute(request);
     if (route === "film") return resolveWorkflowFilmMachineAdmission(request);
-    if (route !== "started" && route !== "initialize" && route !== "accepted-snapshot.resolve") return undefined;
+    if (route !== "started" && route !== "initialize" && route !== "accepted-snapshot.resolve" && route !== "usage.spending") return undefined;
     const body = readRecord(request.body);
     return body ? resolvePressedMachineRunAdmission(request, route, body) : undefined;
 }
@@ -715,19 +718,21 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
             accountId: request.userId, request, machineId: scope.machineId, path: TEAM_READ_ROUTE });
         return publisher?.machineInstallationId === scope.installationId ? { route, publisher } : undefined;
     }
-    if (route === "started") {
+    if (route === "started" || route === "usage.spending") {
         // This computer's lease on the enrolled Run is the whole right: it ends with the Run.
         const runId = enrollment.requestId;
         const heartbeat = request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE;
         // It says why it refused the start: a code of the fixed list, no text. A Run that has begun ends another way.
         const refusal = request.routeOptions?.url === RESTRICTED_RUN_FAIL_ROUTE;
-        if (refusal && (!(body.terminalState === "skipped" ? body.errorCode === WORKFLOW_START_FILTERED_V1
+        if (refusal && (!(body.terminalState === "skipped"
+            ? body.errorCode === WORKFLOW_START_FILTERED_V1 || body.errorCode === WORK_SPENDING_LIMIT_REACHED_V1
             : body.terminalState === undefined && WorkflowStartRefusalCodeV1Schema.safeParse(body.errorCode).success)
             || body.errorDetailEnvelope !== null || body.producedSessionId != null)) return undefined;
         const stepActionId = readEnrolledRunStepActionId(request);
         const stepStart = stepActionId !== undefined;
         // Before `initialize` has begun the Run with its sealed start, this computer only renews its lease, reads or refuses.
-        const beforeBegin = heartbeat || refusal || body.operation === "get" || body.operation === "run-key.census";
+        const beforeBegin = heartbeat || refusal || route === "usage.spending"
+            || body.operation === "get" || body.operation === "run-key.census";
         if ((heartbeat || refusal ? readRecord(request.params)?.runId : stepStart ? readRecord(body.enrolledWorkflowRunStep)?.runId : body.runId) !== runId
             || (heartbeat || refusal || stepStart ? body.machineId : body.publisherMachineId) !== scope.machineId
             || !await holdsRun(request.userId, runId, scope.machineId, !beforeBegin)) return undefined;

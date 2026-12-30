@@ -6,7 +6,8 @@ import { hostedAlertObservationEvent, hostedAlertReadingEvent } from '@/app/data
 import { WorkflowStarterOriginV1Schema, type WorkflowStarterOriginV1 } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, isWorkflowAdmissionReviewInvocationV1, isWorkflowActionApprovalInvocationV1, workflowAdmissionReviewIdV1, type WorkflowPaidWorkObservationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { serializeUsageCostUsd } from '@happier-dev/protocol/usage/usageMoney';
-import { readSettledPaidAutomaticWorkMonthInTx } from '@/app/usage/usageQueryService';
+import { readSettledPaidAutomaticWorkMonthInTx, readWorkflowRunUsageInTx } from '@/app/usage/usageQueryService';
+import type { WorkSpendingLimitDateRange, WorkflowScheduleSpendingUsageV1, WorkSpendingLimitRunUsageV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { recordWorkflowPaidWorkUsageInTx } from '@/app/usage/usageWriteService';
 import { listAutomationTriggerDispositionsInSnapshot } from "@/app/automations/automationTriggerDispositionStore";
 import { readSharedWorkflowTriggerAudienceInTx } from '@/app/automations/automationSharedWorkflowSummaries';
@@ -4212,6 +4213,50 @@ export async function readWorkflowPaidWorkMonth(claim: WorkflowPaidWorkClaim) {
         const { settledUsd } = await readSettledPaidAutomaticWorkMonthInTx(tx, { accountId: run.accountId, now: new Date() });
         return { settledUsd: serializeUsageCostUsd(settledUsd) };
     }, { transactionClass: "workflow-paid-work-month" });
+}
+
+/** The held occurrence supplies the scope. Only retained Usage is returned to its opener. */
+export async function readWorkflowScheduleSpendingUsage(claim: WorkflowPaidWorkClaim & Readonly<{
+    installationId: string;
+    dateRange: WorkSpendingLimitDateRange;
+}>): Promise<WorkflowScheduleSpendingUsageV1> {
+    return await inReadSnapshot(async tx => {
+        const run = await tx.automationRun.findFirst({
+            where: {
+                ...automationRunWithoutExecutionWhere, id: claim.runId, accountId: claim.accountId,
+                state: "claimed", claimedByMachineId: claim.machineId, attempt: claim.parentAttempt,
+                leaseExpiresAt: workerLeaseActiveWhere(new Date()),
+                originKind: "automation", causeKind: "trigger", causeTriggerKind: "schedule",
+                assignments: { some: { machineId: claim.machineId, admittedMachineInstallationId: claim.installationId } },
+            },
+            select: { automationId: true, triggerId: true },
+        });
+        if (!run?.automationId || !run.triggerId) throw new WorkflowRunServiceError("run_access_denied");
+
+        const start = new Date(claim.dateRange.startMs);
+        const end = new Date(claim.dateRange.endMs);
+        const runs = await tx.automationRun.findMany({
+            where: {
+                accountId: claim.accountId, automationId: run.automationId, triggerId: run.triggerId,
+                originKind: "automation", causeKind: "trigger", causeTriggerKind: "schedule",
+                createdAt: { lt: end },
+                OR: [
+                    { createdAt: { gte: start } },
+                    { startedAt: { not: null }, OR: [{ finishedAt: null }, { finishedAt: { gte: start } }] },
+                ],
+            },
+            select: { id: true },
+        });
+        const runIds = runs.map(({ id }) => id);
+        const totals = await readWorkflowRunUsageInTx(tx, {
+            accountId: claim.accountId, filters: { workflowRunIds: runIds }, dateRange: claim.dateRange,
+        });
+        const serializeTotal = ({ amount, bound }: WorkSpendingLimitRunUsageV1['tokens']) => ({
+            amount: amount === null ? null : serializeUsageCostUsd(amount), bound,
+        });
+        return { runIds, reportedUsd: serializeTotal(totals.reportedUsd),
+            apiEquivalentUsd: serializeTotal(totals.apiEquivalentUsd), tokens: serializeTotal(totals.tokens) };
+    }, { transactionClass: "workflow-scheduled-spending-usage" });
 }
 
 /** The admitted automatic claim owns its returned bill while it drains. */

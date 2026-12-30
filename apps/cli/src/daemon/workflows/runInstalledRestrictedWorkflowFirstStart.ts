@@ -12,7 +12,6 @@ import {
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { openAutomationKeptConversationEvidenceV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { openAutomationRunSignInsV1, type HandedOverRunSignInsV1 } from '@happier-dev/protocol/automations/automationRunSignInsV1';
-import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { isWorkflowProjectFilesCopyRefusalV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { isPlainRestrictedBackgroundStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -36,6 +35,7 @@ import type { WorkflowClaimCoordinationResult } from './production';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { invalidateActiveAutomationRun, type ActiveAutomationRun } from '../automation/automationRunInvalidation';
 import { startAutomationLeaseHeartbeat } from '../automation/automationLeaseHeartbeat';
+import { resolveScopedWorkflowStartRefusal } from '../automation/automationRunExecutor';
 import {
   deriveKeptWorkflowObservationKeyV1, openAutomationKeptStartMaterialV1, readRestrictedWorkflowRunClaimPlaintext, useArmedWorkflowRunClaimV1,
   type KeptWorkflowSessionV1, type RestrictedWorkflowFirstStart,
@@ -144,8 +144,7 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFir
   if ('admission' in result || 'preInitializationFailure' in result) {
     // Only this computer knows that its start was refused. The Home ends the Run and deletes the computer made for it.
     // A report that doesn't reach the Home throws, and this computer takes the Run again.
-    const outcome = result.state === 'skipped' ? { terminalState: 'skipped' as const, errorCode: WORKFLOW_START_FILTERED_V1 }
-      : { errorCode: WorkflowStartRefusalCodeV1Schema.safeParse(result.reason).data ?? 'admission_unavailable' };
+    const outcome = resolveScopedWorkflowStartRefusal(result);
     logger.warnLocalFile('[Workflow] This computer refused the Run\'s start', { runId: claimed.run.id, ...outcome });
     input.signal?.throwIfAborted();
     const report = { protocol: 'v3' as const, runId: claimed.run.id, machineId: input.machineId, attempt: claimed.run.attempt,

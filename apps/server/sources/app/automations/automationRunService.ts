@@ -6,6 +6,9 @@ import { publishManagedRunWakeInTx } from '@/app/machines/managed/managedWake';
 import { publishQueuedAutomationRuleMachineWakesInTx } from '@/app/workflows/workflowRunMachineRouting';
 import { invalidateSessionReviewProjectionForRunInTx } from './sessionReviewProjectionInvalidation';
 import { AutomationRunResultStoredV1Schema, validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1, type AutomationRunResultStoredV1 } from '@happier-dev/protocol/automations/event';
+import { markAccountChanged } from '@/app/changes/markAccountChanged';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
 import { parseAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { type ExecutionRunWaitResult } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -35,6 +38,9 @@ import { AutomationStoredContentReadError, validateAutomationRunFailureDetailEnv
 import { deriveStrictNewSessionCreationTag, findStrictNewSessionByRunCreationTagTx } from "./automationRunSessionTarget";
 import { type AutomationRunItem } from "./automationTypes";
 import { AutomationValidationError } from "./automationValidation";
+import { updateAutomationSchedulePauseTx } from "./automationRunQueueService";
+import { isCanonicalScheduleKind } from "./automationSchedulingService";
+import { markSharedWorkflowTriggerSummaryChangedInTx } from "./automationSharedWorkflowSummaries";
 
 function isConversationRun(run: AutomationRunItem): boolean {
     return decodeAutomationRunCause(run).kind === "conversation";
@@ -1168,6 +1174,28 @@ export async function failInvalidAutomationRunBeforeClaimTx(params: {
     return result.run;
 }
 
+async function pauseScheduleAtSpendingLimitTx(tx: Tx, run: AutomationRunItem, now: Date, pausedUntil: number): Promise<void> {
+    if (run.triggerId === null || run.causeTriggerRevision === null) return;
+    const trigger = await tx.automationTrigger.findFirst({
+        where: { id: run.triggerId, automationId: run.automationId, revision: run.causeTriggerRevision,
+            kind: 'schedule', enabled: true, deletedAt: null },
+        select: { id: true, revision: true, enabled: true, scheduleKind: true, scheduleExpr: true, everyMs: true,
+            timezone: true, scheduledAt: true, remainingOccurrences: true, schedulePolicyEnvelope: true, nextRunAt: true,
+            automation: { select: { id: true, enabled: true, cloudJobKind: true, templateCiphertext: true,
+                workflowDefinitionId: true, deletedAt: true } } },
+    });
+    const scheduleKind = trigger?.scheduleKind ?? null;
+    if (!trigger || !trigger.automation.enabled || trigger.automation.deletedAt !== null || !isCanonicalScheduleKind(scheduleKind)) return;
+    // An older Run can settle after a definition edit without pausing the new definition.
+    const definition = parseAutomationStoredWorkflowDefinitionRecipeV2(trigger.automation.templateCiphertext);
+    if (definition.kind !== 'available' || run.executionInputEnvelope !== createCanonicalJsonSigningInput(definition.recipe.workflow)) return;
+    const saved = await updateAutomationSchedulePauseTx({ tx, automation: trigger.automation, trigger: { ...trigger, scheduleKind },
+        scheduleKind, now, change: { kind: 'spending_limit', pausedUntil } });
+    if (saved.kind !== 'updated') return;
+    if (trigger.automation.workflowDefinitionId !== null) await markSharedWorkflowTriggerSummaryChangedInTx(tx, run.automationId);
+    await markAccountChanged(tx, { accountId: run.accountId, kind: 'automation', entityId: run.automationId });
+}
+
 async function failAutomationRunInternal(params: {
     accountId: string;
     runId: string;
@@ -1177,6 +1205,7 @@ async function failAutomationRunInternal(params: {
     producedSessionId?: string | null;
     errorCode?: string | null;
     terminalState?: "skipped";
+    spendingLimitDisposition?: Readonly<{ installationId: string; pausedUntil: number }>;
     /** V3 Account-mode-correct private failure detail. */
     errorDetailEnvelope?: string | null;
 
@@ -1203,10 +1232,18 @@ async function failAutomationRunInternal(params: {
                 automationId: { not: null },
                 causeKind: { not: null },
                 AND: [{ OR: [
-                    { workflowCustodyState: null },
+                    ...(params.spendingLimitDisposition === undefined ? [{ workflowCustodyState: null }] : []),
                     { workflowCustodyState: "pending", state: "claimed", startedAt: null,
                         workflowAcceptedSnapshotEnvelope: null },
                 ] }],
+                ...(params.spendingLimitDisposition === undefined ? {} : {
+                    causeKind: "trigger", causeTriggerKind: "schedule", triggerId: { not: null },
+                    causeTriggerRevision: { not: null }, causeScheduledFor: { not: null },
+                    workflowCheckpointEnvelope: null,
+                    automation: { is: { scopeSessionId: null } },
+                    assignments: { some: { machineId: params.machineId,
+                        admittedMachineInstallationId: params.spendingLimitDisposition.installationId } },
+                }),
                 claimedByMachineId: params.machineId,
                 ...(params.attempt === undefined ? {} : { attempt: params.attempt }),
                 state: { in: params.terminalState === "skipped" ? ["claimed"] : ["claimed", "running"] },
@@ -1399,6 +1436,9 @@ async function failAutomationRunInternal(params: {
             revision: previousRun.revision + 1,
             updatedAt: now,
         };
+        if (params.spendingLimitDisposition && params.spendingLimitDisposition.pausedUntil > now.getTime()) {
+            await pauseScheduleAtSpendingLimitTx(tx, failedRun, now, params.spendingLimitDisposition.pausedUntil);
+        }
         return await applyAutomationRunTerminalEffectsTx({ tx, accountId: params.accountId,
             runId: params.runId, previousState: previousRun.state, state: terminalState,
             now, eventPayload: { machineId: params.machineId, errorCode: params.errorCode ?? null },
@@ -1421,6 +1461,7 @@ export async function failAutomationRun(params: {
     producedSessionId?: string | null;
     errorCode?: string | null;
     terminalState?: "skipped";
+    spendingLimitDisposition?: Readonly<{ installationId: string; pausedUntil: number }>;
     errorDetailEnvelope?: string | null;
 }): Promise<AutomationRunItem | null> {
     return await failAutomationRunInternal(params);

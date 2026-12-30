@@ -5,14 +5,18 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { digestTodoWorkerSessionIdV1 } from '../todos/todoWorkerSessionDigestV1.js';
 import { addUsageMeasuredTokens, aggregateUsageCostPartitions, createEmptyUsageTokens, resolveUsageMeasuredTokens } from './usageAggregation.js';
+import { resolveUsageBucketBounds } from './usageCalendar.js';
 import {
-  readUsageCoverageTotalBound,
+  readUsageCoverageTotalBound, UsageCoverageTotalBoundSchema,
   UsageAnalyticsQueryRequestSchema,
   type UsageAnalyticsQueryResponse,
   type UsageCoverageTotalBound,
 } from './usageAnalyticsContracts.js';
 import { readUsageCostTotalBound, resolveEffectiveUsageCostUsd, resolveUsageCostBasis, type UsageCostMode } from './usageCostFacts.js';
-import { readUsageMoney, subtractUsageMoney, UsageLimitAmountV1Schema, usageMoneyFromDecimalText, usageMoneyFromNumber } from './usageMoney.js';
+import {
+  readUsageMoney, SerializedPricedUsageMoneySchema, subtractUsageMoney, UsageLimitAmountV1Schema, usageMoneyFromDecimalText,
+  usageMoneyFromNumber, usageMoneyToNumber, type ExactUsageMoney,
+} from './usageMoney.js';
 
 export const WorkSpendingLimitV1Schema = lazyZodSchema(() => {
   const terms = {
@@ -73,21 +77,87 @@ export function decideWorkSpendingLimitV1(limit: WorkSpendingLimitV1, accounting
   omitsOtherAccounts = false): WorkSpendingLimitDecisionV1 {
   const measure = workSpendingLimitMeasureV1(limit.basis);
   const { amount, bound, cost } = readWorkUsageMeasurement(accounting, measure, omitsOtherAccounts);
-  if (!accounting || amount === null || bound === 'unknown' || bound === 'partial') return { status: 'unresolved', amount, bound };
+  if (!accounting || amount === null || !canDecideWorkSpendingLimit(bound)) return { status: 'unresolved', amount, bound };
   const measured = measure === 'tokens' ? readUsageMoney(accounting.totals.tokens, 'total', amount)
     : cost ? readUsageMoney(cost, 'amountUsd', amount) : usageMoneyFromNumber(amount);
+  return decideMeasuredWorkSpendingLimit(limit, measured, amount, bound);
+}
+
+function canDecideWorkSpendingLimit(bound: UsageCoverageTotalBound): boolean {
+  return bound === 'exact' || bound === 'at_least';
+}
+
+function decideMeasuredWorkSpendingLimit(limit: WorkSpendingLimitV1, measured: ExactUsageMoney,
+  amount: number, bound: UsageCoverageTotalBound): WorkSpendingLimitDecisionV1 {
   if (subtractUsageMoney(measured, usageMoneyFromDecimalText(limit.amount)).units < 0n) return { status: 'below_limit', amount, bound };
   return { status: 'reached', amount, bound, response: limit.response };
 }
 
-export type WorkSpendingLimitCheckInputV1 = Readonly<{
+type WorkSpendingLimitMembersV1 = {
+  session: Readonly<{ kind: 'session'; sessionId: string }>;
+  run: Readonly<{ kind: 'run'; runId: string }>;
+};
+
+export type WorkSpendingLimitCheckInputV1<Kind extends keyof WorkSpendingLimitMembersV1 = 'session'> = Readonly<{
   limit: WorkSpendingLimitV1;
-  members: readonly Readonly<{ kind: 'session'; sessionId: string }>[];
-  workerSessionDigests?: readonly string[];
-  leadSessionId?: string;
-  requester: Readonly<{ serverId: string; accountId: string }>;
+  members: readonly WorkSpendingLimitMembersV1[Kind][];
   omitsOtherAccounts: boolean;
+}> & {
+  session: Readonly<{
+    workerSessionDigests?: readonly string[];
+    leadSessionId?: string;
+    requester: Readonly<{ serverId: string; accountId: string }>;
+    nowMs?: number;
+  }>;
+  run: Readonly<{ requester: Readonly<{ accountId: string }>; nowMs: number }>;
+}[Kind];
+
+type WorkSpendingLimitRunUsageAmount = Readonly<{ amount: ExactUsageMoney | null; bound: UsageCoverageTotalBound }>;
+export type WorkSpendingLimitRunUsageV1 = Readonly<{
+  reportedUsd: WorkSpendingLimitRunUsageAmount;
+  apiEquivalentUsd: WorkSpendingLimitRunUsageAmount;
+  tokens: WorkSpendingLimitRunUsageAmount;
 }>;
+
+export const WorkSpendingLimitDateRangeSchema = lazyZodSchema(() => z.strictObject({
+  startMs: z.number().check(z.int(), z.nonnegative()),
+  endMs: z.number().check(z.int(), z.nonnegative()),
+}).check(z.refine(({ startMs, endMs }) => startMs < endMs && Number.isFinite(new Date(endMs).getTime()))));
+export type WorkSpendingLimitDateRange = Readonly<z.infer<typeof WorkSpendingLimitDateRangeSchema>>;
+
+const WorkflowScheduleSpendingAmountV1Schema = lazyZodSchema(() => z.strictObject({
+  amount: z.nullable(SerializedPricedUsageMoneySchema),
+  bound: UsageCoverageTotalBoundSchema,
+}));
+export const WorkflowScheduleSpendingUsageV1Schema = lazyZodSchema(() => z.strictObject({
+  runIds: z.array(z.string().check(z.minLength(1))),
+  reportedUsd: WorkflowScheduleSpendingAmountV1Schema,
+  apiEquivalentUsd: WorkflowScheduleSpendingAmountV1Schema,
+  tokens: WorkflowScheduleSpendingAmountV1Schema,
+}));
+export type WorkflowScheduleSpendingUsageV1 = z.infer<typeof WorkflowScheduleSpendingUsageV1Schema>;
+
+export type ScheduledWorkSpendingLimitCheckInputV1 = Readonly<{
+  limit: WorkSpendingLimitV1;
+  requester: Readonly<{ serverId: string; accountId: string }>;
+  nowMs: number;
+  scheduleClaim: Readonly<{
+    runId: string;
+    readUsage: (dateRange: WorkSpendingLimitDateRange) => Promise<unknown>;
+  }>;
+}>;
+
+export type UsageActionSpendingLimitCheckInputV1 = WorkSpendingLimitCheckInputV1 | ScheduledWorkSpendingLimitCheckInputV1;
+type WorkSessionUsageReader = (request: UsageQueryBatchInput) => Promise<UsageQueryBatchResult | ActionExecuteFailure>;
+type WorkRunUsageReader = Readonly<{
+  readRuns: (request: Readonly<{ runIds: readonly string[]; dateRange?: WorkSpendingLimitDateRange }>) => Promise<WorkSpendingLimitRunUsageV1>;
+}>;
+
+export function resolveWorkSpendingLimitPeriodV1(limit: WorkSpendingLimitV1, nowMs: number): WorkSpendingLimitDateRange | undefined {
+  if (limit.period.kind !== 'month') return undefined;
+  const month = resolveUsageBucketBounds('month', nowMs, limit.period.timeZoneOffsetMinutes);
+  return { startMs: month.bucketStartMs, endMs: month.bucketEndMs };
+}
 
 export type WorkSpendingLimitCheckResultV1 =
   | WorkSpendingLimitDecisionV1
@@ -95,25 +165,43 @@ export type WorkSpendingLimitCheckResultV1 =
 
 export type WorkSpendingLimitCheckV1 = (input: WorkSpendingLimitCheckInputV1) => Promise<WorkSpendingLimitCheckResultV1>;
 
+export function checkWorkSpendingLimitV1(
+  input: WorkSpendingLimitCheckInputV1, readUsage: WorkSessionUsageReader, signal?: AbortSignal,
+): Promise<WorkSpendingLimitDecisionV1>;
+export function checkWorkSpendingLimitV1(
+  input: WorkSpendingLimitCheckInputV1<'run'>, readUsage: WorkRunUsageReader, signal?: AbortSignal,
+): Promise<WorkSpendingLimitDecisionV1>;
 export async function checkWorkSpendingLimitV1(
-  { limit, members, workerSessionDigests, omitsOtherAccounts }: WorkSpendingLimitCheckInputV1,
-  readUsage: (request: UsageQueryBatchInput) => Promise<UsageQueryBatchResult | ActionExecuteFailure>,
+  input: WorkSpendingLimitCheckInputV1 | WorkSpendingLimitCheckInputV1<'run'>,
+  readUsage: WorkSessionUsageReader | WorkRunUsageReader,
   signal?: AbortSignal,
 ): Promise<WorkSpendingLimitDecisionV1> {
-  const sessionIds = new Set(members.map(({ sessionId }) => sessionId));
-  const unmatched = new Set(workerSessionDigests);
+  const { limit, members, omitsOtherAccounts, nowMs } = input;
+  const measure = workSpendingLimitMeasureV1(limit.basis);
+  if (typeof readUsage !== 'function') {
+    const runIds = members.flatMap(member => member.kind === 'run' ? [member.runId] : []);
+    if (runIds.length === 0) return decideWorkSpendingLimitV1(limit, undefined, omitsOtherAccounts);
+    const dateRange = resolveWorkSpendingLimitPeriodV1(limit, nowMs ?? Date.now());
+    const result = await readUsage.readRuns({ runIds, dateRange });
+    signal?.throwIfAborted();
+    const total = measure === 'tokens' ? result.tokens
+      : measure === 'reported' ? result.reportedUsd : result.apiEquivalentUsd;
+    const bound = omitsOtherAccounts && total.bound === 'exact' ? 'at_least' : total.bound;
+    if (total.amount === null) return { status: 'unresolved', amount: null, bound };
+    const amount = usageMoneyToNumber(total.amount);
+    if (!canDecideWorkSpendingLimit(bound)) return { status: 'unresolved', amount, bound };
+    return decideMeasuredWorkSpendingLimit(limit, total.amount, amount, bound);
+  }
+  const sessionIds = new Set(members.flatMap(member => member.kind === 'session' ? [member.sessionId] : []));
+  const unmatched = new Set('workerSessionDigests' in input ? input.workerSessionDigests : undefined);
   if (unmatched.size > 0) for (const id of sessionIds) unmatched.delete(digestTodoWorkerSessionIdV1(id));
   // Usage normalizes an empty Session filter to Account-wide scope.
   if (sessionIds.size === 0 && unmatched.size === 0) return decideWorkSpendingLimitV1(limit, undefined, omitsOtherAccounts);
-  const [{ normalizeUsageQuery }, { resolveUsageBucketBounds }] = await Promise.all([
-    import('../inputs/usageQuery.js'),
-    import('./usageCalendar.js'),
-  ]);
+  const { normalizeUsageQuery } = await import('../inputs/usageQuery.js');
   const timeZoneOffsetMinutes = limit.period.kind === 'month' ? limit.period.timeZoneOffsetMinutes : 0;
-  const month = limit.period.kind === 'month' ? resolveUsageBucketBounds('month', Date.now(), timeZoneOffsetMinutes) : undefined;
-  const measure = workSpendingLimitMeasureV1(limit.basis);
+  const dateRange = resolveWorkSpendingLimitPeriodV1(limit, nowMs ?? Date.now());
   const query = {
-    period: month ? { startMs: month.bucketStartMs, endMs: month.bucketEndMs } : { relative: 'all' },
+    period: dateRange ?? { relative: 'all' },
     timeZoneOffsetMinutes,
     costBasis: measure === 'tokens' ? 'reported' : measure,
     includeSeries: false,

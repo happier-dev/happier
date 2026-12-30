@@ -62,8 +62,10 @@ import { executeCliReviewHumanAction } from '@/api/reviewHumanAction';
 import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, leveledSessionSettingsHttpProjectionForOutputSchemaV1, readHomeDomainActionErrorV1, describeHomeDomainRefusalV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { USAGE_COACH_DISMISS_ACTION_ID, USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import {
-  checkWorkSpendingLimitV1, type WorkSpendingLimitCheckInputV1, type WorkSpendingLimitCheckResultV1,
+  checkWorkSpendingLimitV1, type UsageActionSpendingLimitCheckInputV1,
+  type WorkSpendingLimitCheckInputV1, type WorkSpendingLimitCheckResultV1,
 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
+import { scheduledWorkSpendingLimitUsageActions } from '@/api/checkScheduledWorkSpendingLimit';
 import { bindPublicProfileActionPorts } from '@happier-dev/protocol/actions/executor/publicProfileActions';
 import { buildPublicProfileSnapshot } from '@happier-dev/protocol/account/publicProfileSnapshot';
 import { bindHomeDomainHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -184,7 +186,7 @@ export type AccountServerActionDeps = Pick<
 
 type AccountServerActionDepsWithWorkSpendingLimitV1 = AccountServerActionDeps & Readonly<{
   usageActions: NonNullable<ActionExecutorDeps['usageActions']> & Readonly<{
-    checkWorkSpendingLimitV1(input: WorkSpendingLimitCheckInputV1, context: ActionExecutorContext): Promise<WorkSpendingLimitCheckResultV1>;
+    checkWorkSpendingLimitV1(input: UsageActionSpendingLimitCheckInputV1, context: ActionExecutorContext): Promise<WorkSpendingLimitCheckResultV1>;
   }>;
 }>;
 
@@ -985,7 +987,11 @@ export function createAccountServerActionDeps(input: Readonly<{
       return await openPrivateLabel(request, context);
     },
     usageActions: {
-      checkWorkSpendingLimitV1: async ({ limit, members, workerSessionDigests, leadSessionId, requester, omitsOtherAccounts }, context) => {
+      checkWorkSpendingLimitV1: async (input, context) => {
+        if ('scheduleClaim' in input) {
+          return await scheduledWorkSpendingLimitUsageActions.checkWorkSpendingLimitV1(input, context);
+        }
+        const { limit, members, workerSessionDigests, leadSessionId, requester, omitsOtherAccounts } = input;
         context.signal?.throwIfAborted();
         // Usage opens Account Settings with this host's sign-in. An invocation-scoped
         // credential has its own effect authorization and cannot borrow that custody.

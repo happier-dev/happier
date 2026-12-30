@@ -143,6 +143,7 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
     async () => ({ kind: 'available', witness }),
 ) {
   const snapshots: WorkflowAcceptedSnapshotV1[] = [];
+  let spendingCoverage: 'exact' | 'at_least' | 'partial' | 'unknown' = 'exact';
   const acceptedEnvelopes: string[] = [];
   const effects: string[] = [];
   const admission = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' } });
@@ -179,6 +180,10 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
     storage: { observeChanges: () => ({ dispose: async () => {} }), execute: async (operation) => {
       if (operation.operation === 'run-key.census') return createPlainWorkflowRunKeyCensusFixture({ runId: previousRunId, accountId });
       effects.push(operation.operation);
+      if (operation.operation === 'usage.spending') return {
+        runIds: [previousRunId], reportedUsd: { amount: null, bound: 'unknown' }, apiEquivalentUsd: { amount: null, bound: 'unknown' },
+        tokens: { amount: spendingCoverage === 'unknown' ? null : { units: '1250', scale: 0 }, bound: spendingCoverage },
+      };
       // A pull request event is admitted at its head before anything else is written.
       if (operation.operation === 'invocations.get' || operation.operation === 'invocations.record_admission') return admission.execute(operation);
       if (operation.operation !== 'accepted-snapshot.resolve' || typeof operation.acceptedEnvelope !== 'string') {
@@ -193,12 +198,50 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
       throw captured;
     } },
   });
-  return { coordinate, snapshots, effects, acceptedEnvelopes, admission };
+  return { coordinate, snapshots, effects, acceptedEnvelopes, admission,
+    useSpendingCoverage: (coverage: typeof spendingCoverage) => { spendingCoverage = coverage; } };
 }
 
 afterEach(() => vi.restoreAllMocks());
 
 describe('scoped workflow claim admission', () => {
+  const monthlyLimit = { basis: 'tokens', unit: 'total_tokens', amount: '1000', response: 'pause',
+    period: { kind: 'month', timeZoneOffsetMinutes: 0 } } as const;
+
+  it.each(['exact', 'at_least', 'partial', 'unknown', 'manual', 'shared', 'sibling'] as const)(
+    'opens the spending limit only for its independent scheduled start (%s)', async (mode) => {
+      const crossing = mode === 'exact' || mode === 'at_least';
+      const harness = crossing
+        ? admissionHarness(() => { throw new Error('Workspace must remain unopened'); }) : admissionHarness();
+      const triggerId = AutomationTriggerIdSchema.parse('monthly-report-schedule');
+      const occurrenceTriggerId = mode === 'sibling' ? AutomationTriggerIdSchema.parse('weekly-report-schedule') : triggerId;
+      const scheduledFor = Date.now();
+      const date = new Date(scheduledFor);
+      const expectedHold = Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1);
+      const automationCause = mode === 'manual' ? claim(definition).automationCause : AutomationRunCauseSchema.parse({
+        kind: 'trigger', triggerKind: 'schedule', triggerId: occurrenceTriggerId,
+        triggerRevision: 7, occurredAt: scheduledFor, evidence: { scheduledFor },
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: occurrenceTriggerId,
+          evidence: { v: 1, kind: 'schedule', scheduledFor } }),
+      });
+      const shouldCheck = crossing || mode === 'partial' || mode === 'unknown';
+      if (shouldCheck) harness.useSpendingCoverage(mode);
+      const result = harness.coordinate({ ...claim(definition), automationCause, scopeSessionId: mode === 'shared' ? 'origin-session' : null,
+        definitionEnvelope: JSON.stringify({ t: 'plain', v: { inlineDefinition: definition,
+          workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, spendingLimits: { [triggerId]: monthlyLimit } } }),
+      });
+      if (crossing) {
+        await expect(result).resolves.toMatchObject({ state: 'skipped', reason: 'work_spending_limit_reached',
+          spendingLimitPausedUntil: expectedHold });
+        expect(harness.effects).toEqual(['usage.spending']);
+        expect(harness.snapshots).toHaveLength(0);
+      } else {
+        await expect(result).rejects.toBe(captured);
+        expect(harness.effects.includes('usage.spending')).toBe(shouldCheck);
+        expect(harness.snapshots).toHaveLength(1);
+      }
+    });
+
   it.each(['origin-session', 'other-session'] as const)('uses the saved lifecycle subject for %s', async sourceSessionId => {
     const machineKeys = tweetnacl.box.keyPair();
     const credentials = { token: 'token', encryption: { type: 'dataKey' as const, publicKey: machineKeys.publicKey,
@@ -532,7 +575,8 @@ describe('scoped workflow claim admission', () => {
     { mode: 'controller', step: 'otherBranch' }, { mode: 'controller', step: 'missingEventDefinition' },
   ] as const;
 
-  async function restrictedRouting({ mode, step }: typeof restrictedRoutingCases[number] | { mode: 'hosted'; step: 'scheduledCheckFirst' },
+  async function restrictedRouting({ mode, step, spendingLimit = false }: (typeof restrictedRoutingCases[number]
+    | { mode: 'hosted'; step: 'scheduledCheckFirst' }) & { spendingLimit?: boolean },
     observation?: { tick: number; key?: { triggerId: ReturnType<typeof AutomationTriggerIdSchema.parse>; key: string }; seen: string[]; recoverySecret: Uint8Array }) {
     const runId = observation ? randomUUID() : '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
     const machineId = observation ? randomUUID() : 'machine-1';
@@ -549,12 +593,12 @@ describe('scoped workflow claim admission', () => {
       result: { kind: 'text' }, execution: { executionTarget: { kind: 'session' }, profileId: 'private-session-preset' } }];
     const savedRef = '11111111-1111-4111-8111-111111111111';
     const child = [{ kind: 'workflow', id: 'child', workflowRef: savedRef, input: {} }];
-    const savedWorkflow = step === 'savedWorkflow' || step === 'savedElsewhere';
+    const savedWorkflow = step === 'savedWorkflow' || step === 'savedElsewhere' || spendingLimit;
     // What the person's device put into the sealed start. This computer has no other way to read a saved Workflow.
     const savedVersion = { definition: { version: 1, inputs: savedWorkflow ? [{ name: 'sourceSessionId', valueType: 'string', required: true }] : [],
       defaults: {}, blocks: step === 'workflowWithPrivatePreset' ? privatePreset : wait }, revision: { headerVersion: 3, bodyVersion: 2 },
     savedBy: { kind: 'person' as const, accountId } };
-    const workflowCopy = step === 'savedWorkflow'
+    const workflowCopy = step === 'savedWorkflow' || spendingLimit
       ? ArmedWorkflowCopyV1Schema.parse({ target: { ref: savedRef, metadata: { title: 'Nightly check' }, ...savedVersion }, children: {} })
       : step === 'workflow' || step === 'workflowWithPrivatePreset' ? ArmedWorkflowCopyV1Schema.parse({ children: { [savedRef]: savedVersion } }) : undefined;
     const blocks = {
@@ -593,6 +637,7 @@ describe('scoped workflow claim admission', () => {
           ...(scheduledCheckFirst ? { observationFingerprint: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['reading'] } } : {}) } }),
       workspace: { directory: tmpdir() }, executionTarget: { kind: 'session' },
       ...(step === 'otherBranch' ? { deploymentTriggers: [{ triggerId, branch: 'release' }] } : {}),
+      ...(spendingLimit ? { spendingLimits: { [triggerId]: monthlyLimit } } : {}),
     });
     const scope = { homeId: `srv_${'r'.repeat(32)}`, accountId, machineId,
       installationId: observation ? randomUUID() : '11c4d65c-d3b7-4868-a416-b18d9ee29c1c',
@@ -676,6 +721,12 @@ describe('scoped workflow claim admission', () => {
       if (observation.key) expect(JSON.stringify(hostedGrant)).not.toContain(observation.key.key);
     }
     const execute: typeof storage.execute = async (operation, options) => {
+      if (operation.operation === 'usage.spending' && spendingLimit) {
+        expect(operation).toEqual({ operation: 'usage.spending', runId, parentAttempt: 1,
+          dateRange: { startMs: expect.any(Number), endMs: expect.any(Number) } });
+        return { runIds: [previousRunId], reportedUsd: { amount: null, bound: 'unknown' },
+          apiEquivalentUsd: { amount: null, bound: 'unknown' }, tokens: { amount: { units: '1250', scale: 0 }, bound: 'at_least' } };
+      }
       if (operation.operation === 'observation.reserve' && observation) {
         const key = String(operation.key);
         const reserved = !observation.seen.includes(key);
@@ -752,7 +803,14 @@ describe('scoped workflow claim admission', () => {
       loadInstallationXWingSeed, claimRun, coordinate: (claim: Parameters<typeof coordinate>[0]) => coordinate(claim),
       heartbeatRun: async () => Date.now() + 30_000, failRun };
     if (scheduledCheckFirst) {
-      return await runInstalledRestrictedWorkflowFirstStart(start);
+      const result = await runInstalledRestrictedWorkflowFirstStart(start);
+      if (spendingLimit) {
+        expect(result).toMatchObject({ state: 'skipped', reason: 'work_spending_limit_reached', admission: 'refused' });
+        expect(failRun).toHaveBeenCalledExactlyOnceWith({ ...refusal('work_spending_limit_reached'), terminalState: 'skipped',
+          spendingLimitPausedUntil: expect.any(Number) });
+        expect(storage.operations()).toEqual([]);
+      }
+      return result;
     }
     if (hostedGrant) {
       const signature = hostedGrant.originProof.delegateSignature;
@@ -823,6 +881,10 @@ describe('scoped workflow claim admission', () => {
 
   it.each(restrictedRoutingCases)('admits only content-free Restricted routing with its scoped key ($mode, $step)',
     async input => { await restrictedRouting(input); });
+
+  it('opens the spending limit for a referenced Workflow in the encrypted private grant and settles the exact claim', async () => {
+    await restrictedRouting({ mode: 'hosted', step: 'scheduledCheckFirst', spendingLimit: true });
+  });
 
   it('reserves one managed scheduled Check first reading across two rented installations and refuses another or missing trigger key', async () => {
     const recoverySecret = getRandomBytes(32);

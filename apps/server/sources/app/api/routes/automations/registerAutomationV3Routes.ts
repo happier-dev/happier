@@ -1466,14 +1466,14 @@ export function registerAutomationV3Routes(
         const body = request.body;
         const admission = request.restrictedMachineRunAdmission;
         const restricted = admission?.publisher;
-        if (restricted && body.errorCode) {
+        if (restricted && body.errorCode && body.spendingLimitPausedUntil === undefined) {
             const settled = await failUninitializedWorkflowRunForPrivateRefusal({ restrictedMachine: true, errorCode: body.errorCode, terminalState: body.terminalState,
                 ...(admission?.pressedRun?.kind === 'kept_start' ? { keptStart: true } : {}),
                 accountId: request.userId, runId: request.params.runId, machineId: restricted.machineId,
                 installationId: restricted.machineInstallationId, attempt: body.attempt, accountCurrentness: body.accountCurrentness });
             return settled ? reply.code(204).send() : reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
         }
-        const publisher = await resolveAutomationRunWorkerPublisher({
+        const publisher = restricted ?? await resolveAutomationRunWorkerPublisher({
             dependencies: workerPublisherDependencies,
             accountId: request.userId,
             request,
@@ -1502,8 +1502,12 @@ export function registerAutomationV3Routes(
                 errorCode: body.errorCode ?? null,
                 errorDetailEnvelope: body.errorDetailEnvelope ?? null,
                 ...(body.terminalState !== undefined ? { terminalState: body.terminalState } : {}),
+                ...(body.spendingLimitPausedUntil === undefined ? {} : { spendingLimitDisposition: {
+                    pausedUntil: body.spendingLimitPausedUntil, installationId: publisher.machineInstallationId,
+                } }),
             });
             if (!run) return reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
+            if (restricted) return reply.code(204).send();
             return reply.send({
                 run: await toCurrentAutomationRunListDto(request.userId, run),
             } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);

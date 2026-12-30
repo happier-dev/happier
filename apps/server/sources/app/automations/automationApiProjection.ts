@@ -1,4 +1,4 @@
-import { decodeScheduleTriggerPolicyEnvelopeV1 } from '@/app/workflows/workflowPreflightAndDedupe';
+import { decodeScheduleTriggerPolicyEnvelopeV1, resolveScheduleTriggerPauseV1 } from '@/app/workflows/workflowPreflightAndDedupe';
 import { readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import { AutomationCloudGscTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListItemSchema, AutomationV3RunDetailSchema, AutomationV3RunListItemSchema, type AutomationRunReadinessHoldV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { parseAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
@@ -90,13 +90,16 @@ function triggerProjection(
             ...(includeDefinition ? { triggerDefinitionEnvelope: required(trigger.definitionEnvelope, "definitionEnvelope") } : {}) };
     }
     if (trigger.kind === "schedule") {
-        const { overlapPolicy, pausedUntil } = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
+        const policy = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
+        const { overlapPolicy } = policy;
+        const { pausedUntil, pauseSource } = resolveScheduleTriggerPauseV1(policy);
         return {
             ...common, kind: "schedule" as const,
             schedule: projectStoredAutomationSchedule(trigger),
             nextRunAt: trigger.nextRunAt?.getTime() ?? null,
             ...(trigger.scheduleKind === "once" ? { remainingOccurrences: trigger.remainingOccurrences } : {}),
             ...(pausedUntil === undefined ? {} : { pausedUntil }),
+            ...(pauseSource === undefined ? {} : { pauseSource }),
             ...(includeDefinition ? {
                 ...(overlapPolicy === undefined ? {} : { overlapPolicy }),
                 triggerDefinitionEnvelope: null,

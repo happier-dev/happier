@@ -49,7 +49,7 @@ import { WorkflowRunRecipientCensusResponseV1Schema } from '../workflows/workflo
 import { AutomationOccurrenceKeyV1Schema } from './automationOccurrenceV1.js';
 import { AutomationTriggerInstallationOccurrenceV1Schema } from './automationEventTriggerEvidence.js';
 import { AutomationIdV1Schema } from './automationIdV1.js';
-import { AutomationTriggerDispositionEntryV1Schema } from './automationTriggerDispositionV1.js';
+import { AutomationTriggerDispositionEntryV1Schema, WORK_SPENDING_LIMIT_REACHED_V1 } from './automationTriggerDispositionV1.js';
 import { AutomationOnceScheduleSchema, readAutomationCalendarInputTime } from './automationSchedule.js';
 import {
   AutomationAccountCurrentnessWitnessV1Schema,
@@ -771,6 +771,8 @@ export const AutomationTriggerReconcileExistingItemSchema = lazyZodSchema(() => 
   triggerId: AutomationTriggerIdSchema,
   expectedRevision: AutomationTriggerRevisionSchema,
   enabled: z.optional(z.boolean()),
+  /** An owner changed this trigger's limit in the replacement Workflow recipe. */
+  clearSpendingLimitPause: z.optional(z.literal(true)),
   /** Reviewed first occurrence of a recurring hosted schedule. */
   intervalStartsAt: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
   trigger: zMini.optional(AutomationTriggerDefinitionSchema),
@@ -1891,9 +1893,14 @@ export const AutomationV3WorkerFailRequestSchema = lazyZodSchema(() => (<T exten
   errorCode: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(128)))),
   /** Claimed-only trigger admission refusal; ordinary failures remain failed. */
   terminalState: z.optional(z.literal('skipped')),
+  /** Only the upcoming resume date travels with a spending-limit skip. */
+  spendingLimitPausedUntil: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
   /** Private Account-mode-correct detail; errorCode remains the structural outcome. */
   errorDetailEnvelope: z.optional(z.nullable(z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES)))),
-})));
+})).check(z.refine(body => body.errorCode === WORK_SPENDING_LIMIT_REACHED_V1
+  ? body.spendingLimitPausedUntil !== undefined && body.terminalState === 'skipped'
+    && body.errorDetailEnvelope == null && body.producedSessionId == null
+  : body.spendingLimitPausedUntil === undefined)));
 export type AutomationV3WorkerFailRequest = z.infer<typeof AutomationV3WorkerFailRequestSchema>;
 
 export const AutomationV3WorkerExecutionDispatchOutcomeSchema: z.ZodMiniDiscriminatedUnion<[

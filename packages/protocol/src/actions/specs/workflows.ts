@@ -29,6 +29,12 @@ import { isPrivateSearchConsoleEnrollmentInputV1 } from '../presentUserApprovalA
 import { getWorkflowInputHints, getWorkflowRunStartToolInputHints, WORKFLOW_AUTOMATION_REMOVAL_WARNING, WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from './workflowInputHints.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_LIST_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
 
+function editsScheduleSpendingLimit(actionId: WorkflowActionIdV1, input: unknown): boolean {
+  const request = readRecord(input);
+  const target = actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? readRecord(request.patch) : request;
+  return target.spendingLimit !== undefined;
+}
+
 function isMountedScheduleChange(input: unknown): boolean {
   const request = WorkflowTriggerUpdateRequestV1Schema.safeParse(input);
   if (!request.success) return false;
@@ -365,8 +371,10 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
         ? { agentDefault: 'authority' as const, directSurfaces: ['mcp'] as const } : {}),
       ...(actionId === 'workflow.run.resume'
         ? { agentDefaultForInput: (input: unknown) => readRecord(input).mode === 'recover' } : {}),
-      ...(isTriggerWrite ? { uiConfirmationForInput: (input: unknown) =>
-        isPrivateSearchConsoleEnrollmentInputV1(actionId, input) } : {}),
+      ...(isTriggerWrite ? {
+        uiConfirmationForInput: (input: unknown) => isPrivateSearchConsoleEnrollmentInputV1(actionId, input),
+        deciderRequirementForInput: (input: unknown) => editsScheduleSpendingLimit(actionId, input) ? 'person' : undefined,
+      } : {}),
       ...(actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? { mountedHostedUiDirect: isMountedScheduleChange } : {}),
       // Removing a child leaves the Habit intact; deleting the whole set loses its saved recipe.
       ...(actionId === 'workflow.trigger.remove' ? {
@@ -374,11 +382,11 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       } : {}),
     },
     ...(actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID ? {
-      projectObservationInput: redactObservationInputPaths('hostedDeliverySelection',
+      projectObservationInput: redactObservationInputPaths('hostedDeliverySelection', 'spendingLimit.amount',
         'observationOnly.hostedDataViewAlert', 'observationOnly.hostedDataViewDigest',
         'observationOnly.brokerDelivery', 'observationOnly.brokerDeliveryReview'),
     } : actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? {
-      projectObservationInput: redactObservationInputPaths('patch.brokerDelivery', 'patch.brokerDeliveryReview'),
+      projectObservationInput: redactObservationInputPaths('patch.brokerDelivery', 'patch.brokerDeliveryReview', 'patch.spendingLimit.amount'),
     } : {}),
     ...(deletesRetainedContent || actionId === 'workflow.trigger.remove'
       ? { irreversible: true as const, confirmVerb: { key: 'common.delete', fallback: 'Delete' } } : {}),
