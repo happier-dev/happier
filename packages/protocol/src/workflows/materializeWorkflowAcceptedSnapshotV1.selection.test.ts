@@ -372,6 +372,10 @@ describe('accepted Workflow selection bindings', () => {
       effects: {
         resolveTargetAvailability: available,
         readLaunchProfile: async (id: string) => id === preset.id ? preset : null,
+        readScheduledRoleManagedDefaults: async () => ({ policyDefaults: {
+          locked: true, organization: 'Workflow workspace',
+          values: { permissionModeByAgentTargetKey: { [key]: 'safe-yolo' as const } },
+        } }),
         readActionContract: async (id: string) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
       },
     };
@@ -379,7 +383,7 @@ describe('accepted Workflow selection bindings', () => {
     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
     const leaf = accepted.snapshot.materializedLeaves.find(candidate => candidate.blockId === 'step-1-reviewer-1');
     expect(leaf).toMatchObject({ participantBindings: { selections: [{
-      participant: { kind: 'model', launch: { agentTarget: target, profileId: preset.id } },
+      participant: { kind: 'model', launch: { agentTarget: target, profileId: preset.id, permissionMode: 'read-only' } },
     }] } });
     expect(await materialize({ ...request, effects: { ...request.effects, readLaunchProfile: async () => ({
       ...preset, compatibilityByTargetKey: { ...preset.compatibilityByTargetKey, [key]: false },

@@ -482,6 +482,43 @@ describe('ApiSessionClient live account settings convergence', () => {
         expect(await reader.readCurrentAutonomousCheckIn(origin)).toBeNull();
     });
 
+    it('uses the admitted Project check-in at a Follow wake, then the Member and Team as nearer choices are cleared', async () => {
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        readStoredCredentialsMock.mockResolvedValue(credentials);
+        for (const [index, [personalProjectDefaults, memberChoice, expected]] of ([
+            [{ settings: { coordinationAutonomousCheckIn: { afterTurns: null } } }, true, { afterTurns: null }],
+            [{}, true, { afterTurns: 2 }],
+            [{}, false, { afterTurns: 7 }],
+        ] as const).entries()) {
+            const rawSettings = memberChoice ? { coordinationAutonomousCheckIn: { afterTurns: 2 } } : {};
+            setActiveAccountSettingsSnapshot({ source: 'network', rawSettings, settings: accountSettingsParse(rawSettings),
+                settingsVersion: index + 1, loadedAtMs: index + 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+            const { client, sessionSocket } = createClient({
+                autonomousCheckInManagedDefaults: {
+                    personalProjectDefaults,
+                    teamDefaults: { team: { settings: { coordinationAutonomousCheckIn: { afterTurns: 7 } } }, groups: {} },
+                },
+                getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+                    features: { sessions: { enabled: true, autonomousExchange: { enabled: true } } }, capabilities: {},
+                }) }),
+            });
+            sessionSocket.emitWithAck.mockImplementation(async (event: string, payload: unknown) => {
+                if (event !== SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1) throw new Error(`Unexpected event ${event}`);
+                const request = SessionFollowObservePendingRequestV1Schema.parse(payload);
+                expect(request.wakeAdmission?.autonomousCheckIn).toEqual(expected);
+                return { ok: true, v: 1, sessionId: request.sessionId, publisherGeneration: '1',
+                    currentSourceSessionIds: ['source'], observations: [],
+                    wakeAdmission: { status: 'allowed', originatingDiscussion: null } };
+            });
+            const frontier = { transcriptSeq: 0, readyEventSeq: 0, agentStateVersion: 0, turn: null };
+            expect(await client.observePendingSessionFollow({ wakeAdmission: {
+                eventLocalId: 'session-follow-wake:project',
+                observations: [{ sourceSessionId: 'source', relation: 'follower', policy: { preset: 'everything' },
+                    expected: frontier, consumed: { ...frontier, transcriptSeq: 1 } }],
+            } })).toMatchObject({ wakeAdmission: { status: 'allowed' } });
+        }
+    });
+
     // The live #1060 runner read a disk cache its daemon had just written, so Home
     // still served that same revision: a same-revision read must confirm it.
     it.each([

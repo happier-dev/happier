@@ -242,7 +242,7 @@ describe('createWorkflowMaterializationHostV1 targeted capabilities.detect scope
 describe('Agent choice for a scheduled Role step', () => {
   const agentIds = ['claude', 'codex', 'opencode'] as const;
   type AgentId = typeof agentIds[number];
-  type ManagedAgents = Readonly<{ project?: AgentId; projectModel?: string; team: AgentId }>;
+  type ManagedAgents = Readonly<{ project?: AgentId; projectModel?: string; team: AgentId; teamApprovalProfileId?: string }>;
   const target = (id: AgentId) => ({ kind: 'agent' as const, identity: { pluginId: `happier.agent.${id}`, localId: id } });
   const project = { machineId: 'machine-1', directory: '/repo' };
   const definition = WorkflowDefinitionV1Schema.parse({
@@ -250,7 +250,8 @@ describe('Agent choice for a scheduled Role step', () => {
     blocks: [{ kind: 'step', id: 'digest', document: { text: 'Read recent usage', references: [], attachments: [] } }],
   });
 
-  function createHost(installed: readonly AgentId[], managed?: ManagedAgents, failedProbe?: AgentId) {
+  function createHost(installed: readonly AgentId[], managed?: ManagedAgents, failedProbe?: AgentId,
+    readRequesterProjectPermission?: () => 'read-only' | 'safe-yolo') {
     const roster = agentIds.map(id => makeAgentEntry(`happier.agent.${id}`, id));
     return createWorkflowMaterializationHostV1({
       serverId: 'home', isHomeEquivalent: () => true, readAuthorizedSession: async () => null,
@@ -265,6 +266,9 @@ describe('Agent choice for a scheduled Role step', () => {
           { id: 'checkout', serverId: 'home', projectKey: 'digest', machineId: project.machineId, rootPath: '/repo', createdAtMs: 2,
             source: { sourceId: 'digest-source', revision: 1 } },
         ],
+        readPersonalDefaults: async () => readRequesterProjectPermission ? { revision: 1, defaults: {
+          permissionModeByAgentTargetKey: { [buildBackendTargetKeyV2(target('codex'))]: readRequesterProjectPermission() },
+        } } : null,
         readSource: async ({ sourceId }) => sourceId === 'digest-source' ? {
           ok: true, source: { id: sourceId, name: 'Digest', revision: 1, owner: { kind: 'team', teamId: 'digest-team' } },
           canManage: false, ...(managed.project ? { sessionDefaults: { revision: 1, defaults: { defaultAgentTarget: target(managed.project),
@@ -273,7 +277,9 @@ describe('Agent choice for a scheduled Role step', () => {
           } } } : {}),
         } : { ok: false, error: 'source_access_denied' },
         readTeam: async teamId => teamId === 'digest-team' ? { id: teamId, policy: {
-          managedDefaults: { team: { defaultAgentTarget: target(managed.team) }, groups: {} },
+          managedDefaults: { team: { defaultAgentTarget: target(managed.team),
+            ...(managed.teamApprovalProfileId ? { approvalProfileId: managed.teamApprovalProfileId } : {}),
+          }, groups: {} },
         } } : { ok: false, errorCode: 'team_not_found', error: 'team_not_found', effectAttempted: false },
       }) : {},
       callMachineAction: async ({ method }) => {
@@ -318,6 +324,52 @@ describe('Agent choice for a scheduled Role step', () => {
     expect(await materialize(['claude', 'codex'], { project: 'codex', projectModel: 'project-model', team: 'opencode' }))
       .toMatchObject({ ok: true, materializedLeaves: [{ selection: { agentTarget: target('codex'),
         modelSelection: { ref: { agentTargetKey: buildBackendTargetKeyV2(target('codex')), providerConnectionId: 'pc_project', modelId: 'project-model' } } } }] });
+  });
+
+  it('uses the requester’s private Project default once for a fresh Workflow and keeps accepted steps on replay', async () => {
+    let savedPermission: 'read-only' | 'safe-yolo' = 'read-only';
+    const readRequesterProjectPermission = vi.fn(() => savedPermission);
+    const requester = { serverId: 'home', accountId: 'requester' };
+    const host = createHost(['claude', 'codex'], { team: 'claude', teamApprovalProfileId: 'builtin:external_restricted' },
+      undefined, readRequesterProjectPermission);
+    const authored = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      defaults: { agentTarget: target('codex') },
+      blocks: [
+        { kind: 'step', id: 'inherits', document: { text: 'Read usage', references: [], attachments: [] } },
+        { kind: 'step', id: 'chooses', execution: { permissionMode: 'read-only' },
+          document: { text: 'Read the report', references: [], attachments: [] } },
+      ],
+    });
+    const run = async (replay?: NonNullable<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['replay']>) =>
+      materializeWorkflowAcceptedSnapshotV1({ ...await host(project), definition: authored, replay, admission: { kind: 'user' },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId: project.machineId, executionTarget: { kind: 'session' },
+          workspaceTarget: { project: { ...project, checkoutRootPath: project.directory } },
+          origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'workflow-start', requester } },
+          authorization: { principal: { kind: 'host' } },
+        },
+      });
+    const original = await run();
+    expect(original).toMatchObject({ ok: true, snapshot: { materializedLeaves: [
+      { blockId: 'inherits', selection: { permissionMode: 'read-only' } },
+      { blockId: 'chooses', selection: { permissionMode: 'read-only' } },
+    ] } });
+    if (!original.ok) throw new Error('Expected an accepted Workflow');
+    // Shared approvals keep their native tightening-only scope.
+    for (const leaf of original.snapshot.materializedLeaves) {
+      expect(leaf.selection).not.toHaveProperty('approvalProfileId');
+    }
+    expect(readRequesterProjectPermission).toHaveBeenCalledTimes(1);
+
+    savedPermission = 'safe-yolo';
+    expect(await run()).toMatchObject({ ok: true, snapshot: { materializedLeaves: [
+      { blockId: 'inherits', selection: { permissionMode: 'safe-yolo' } },
+      { blockId: 'chooses', selection: { permissionMode: 'read-only' } },
+    ] } });
+    expect(await run({ snapshot: original.snapshot })).toMatchObject({ ok: true, snapshot: {
+      materializedLeaves: original.snapshot.materializedLeaves,
+    } });
+    expect(readRequesterProjectPermission).toHaveBeenCalledTimes(2);
   });
 
   it.each([{ installed: ['codex', 'opencode'] }, { installed: [] }] as const)('refuses an engine-less Role and lists $installed', async ({ installed }) => {

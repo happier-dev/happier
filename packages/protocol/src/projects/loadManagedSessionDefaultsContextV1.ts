@@ -78,12 +78,12 @@ export async function loadScopedRunManagedDefaultsV1(input: Readonly<{
 
 /** Unattended starts select the same Project and Source that own defaults for this checkout. */
 export async function loadWorkspaceManagedSessionDefaultsContextV1(input: Readonly<{
-  serverId: string; machineId: string; checkoutRootPath: string; workspaceRefId?: string;
+  serverId: string; machineId: string; checkoutRootPath: string; workspaceRefId?: string; projectKey?: string | null;
   policyDefaults?: ManagedSessionDefaultsContext['policyDefaults'];
 }>, deps: ManagedSessionDefaultsContextLoaderV1): Promise<ManagedSessionDefaultsContext> {
   const workspaceRefs = await deps.readWorkspaceRefs?.(input.serverId);
   const resolution = resolveSessionProjectKeyV1({ machineId: input.machineId, path: input.checkoutRootPath,
-    workspaceId: input.workspaceRefId }, input.serverId, workspaceRefs);
+    workspaceId: input.workspaceRefId }, input.serverId, workspaceRefs, { projectKey: input.projectKey });
   const source = resolveSessionProjectContextSourceV1({ resolution, workspaceRefs: workspaceRefs ?? [] });
   const { context } = await loadManagedSessionDefaultsContextV1({
     projectRef: resolution.kind === 'resolved' ? resolution.projectKey : undefined,

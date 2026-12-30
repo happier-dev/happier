@@ -264,7 +264,8 @@ import {
 } from '@/session/composer/notifyComposerAttachmentsAfterMessageAccepted';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
-import { resolveAutonomousExchangeAfterTurnsV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
+import { resolveLeveledSettingV1, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions/references';
 import { SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT, SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, SessionPublisherAuthorityCheckAckSchema, SessionPublisherAuthorityCheckRequestSchema, SessionRuntimeActivityCloseAckSchema, SessionRuntimeActivityCloseRequestSchema } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -651,6 +652,7 @@ export type ApiSessionClientOptions = Readonly<{
     getPeerMediationObservabilityRuntimeActionContext?: (() => DaemonPeerMediationObservabilityRuntimeActionContext | null) | null;
     getServerFeaturesSnapshot?: (() => CliServerFeaturesSnapshot | undefined) | null;
     /** C3's captured-Account settings reader: undefined inherits; null is unavailable. */
+    autonomousCheckInManagedDefaults?: ManagedSessionDefaultsContext | Promise<ManagedSessionDefaultsContext | null>;
     readDiscussionAutonomousCheckIn?: (origin: DiscussionAddressV1) => Promise<Readonly<{ afterTurns: number | null }> | undefined | null>;
     createCapabilitiesApiClient?: NonNullable<
         Parameters<typeof registerSessionClientRuntimeHandlers>[0]
@@ -708,6 +710,7 @@ export class ApiSessionClient extends EventEmitter {
     private readonly metadataAuthorityKind: SessionMetadataAuthority['kind'];
     private readonly runtimePrincipalAccountId: string | null;
     private readonly ownerCredentials: StoredCredentials | null;
+    private readonly autonomousCheckInManagedDefaults: ApiSessionClientOptions['autonomousCheckInManagedDefaults'];
     private readonly readDiscussionAutonomousCheckIn: ApiSessionClientOptions['readDiscussionAutonomousCheckIn'];
     private readonly transport: SessionClientTransport;
     private readonly serverBinding: SessionClientServerBinding;
@@ -1537,6 +1540,7 @@ export class ApiSessionClient extends EventEmitter {
             this.readInjectedOwnerCredentials = metadataAuthority.kind === 'owner'
                 ? metadataAuthority.readCurrentCredentials ?? null
                 : null;
+            this.autonomousCheckInManagedDefaults = options.autonomousCheckInManagedDefaults;
             this.readDiscussionAutonomousCheckIn = options.readDiscussionAutonomousCheckIn;
             this.getAccountEncryptionCurrentness = options.getAccountEncryptionCurrentness
                 ?? (async () => await this.runSessionRequest(async () => fetchAccountEncryptionCurrentness({ token: this.token })));
@@ -3376,11 +3380,22 @@ export class ApiSessionClient extends EventEmitter {
             || originatingDiscussion && !this.readDiscussionAutonomousCheckIn) return null;
         const readOverride = async () => originatingDiscussion
             ? await this.readDiscussionAutonomousCheckIn?.(originatingDiscussion) : undefined;
+        const defaults = await this.autonomousCheckInManagedDefaults;
+        if (defaults === null || this.closed) return null;
+        const id = 'coordinationAutonomousCheckIn';
+        const choose = (rawSettings: Readonly<Record<string, unknown>> | undefined, override: Readonly<{ afterTurns: number | null }> | undefined) => {
+            const decision = resolveLeveledSettingV1({
+                ...defaults, id,
+                memberDefaults: { ...defaults?.memberDefaults, settings: projectStoredAccountLeveledSettingsV1(rawSettings) },
+                nearer: override ? [{ source: 'request', settings: { [id]: { afterTurns: override.afterTurns } } }] : undefined,
+            });
+            return decision.status === 'available' ? decision.value : null;
+        };
         const protectedSettings = this.getProtectedSessionSettings();
         if (protectedSettings !== undefined) {
             const preference = protectedSettings?.coordinationAutonomousCheckIn;
             if (this.closed) return null;
-            if (!preference) {
+            if (!protectedSettings || protectedSettings.settingsWithheld && !preference) {
                 if (this.protectedSettingsRefusal) throw this.protectedSettingsRefusal;
                 if (protectedSettings) throw SessionInputDispatchAdmissionError.requesterSettingsUnavailable();
                 return null;
@@ -3388,7 +3403,7 @@ export class ApiSessionClient extends EventEmitter {
             try {
                 const override = await readOverride();
                 if (override === null || this.closed || this.getProtectedSessionSettings() !== protectedSettings) return null;
-                return { afterTurns: resolveAutonomousExchangeAfterTurnsV1(preference.afterTurns, override) };
+                return choose(preference ? { [id]: preference } : undefined, override);
             } catch {
                 return null;
             }
@@ -3409,11 +3424,10 @@ export class ApiSessionClient extends EventEmitter {
             if (override === null || this.closed || this.accountSettingsSyncBarrier !== null
                 || getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken
                 || accountSettingsKeysChanged(snapshot, getActiveAccountSettingsSnapshot(), {
-                    settings: ['coordinationAutonomousCheckIn'],
+                    rawSettings: [id],
                 })
                 || !(await this.readCurrentOwnerCredentials())) return null;
-            return { afterTurns: resolveAutonomousExchangeAfterTurnsV1(
-                snapshot.settings.coordinationAutonomousCheckIn.afterTurns, override) };
+            return choose(snapshot.rawSettings, override);
         } catch {
             return null;
         }

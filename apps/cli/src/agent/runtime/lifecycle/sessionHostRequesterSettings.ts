@@ -65,6 +65,7 @@ export function projectProtectedSessionRunSettings({ settings, settingsWithheld,
 
 export function projectProtectedSessionLiveSettings(snapshot: Readonly<{
   settingsVersion: number;
+  rawSettings?: ActiveAccountSettingsSnapshot['rawSettings'];
   settings: Pick<ActiveAccountSettingsSnapshot['settings'], 'sessionPendingQueueDeliveryTiming' | 'notificationsSettingsV1'>
     & Pick<ProtectedSessionLiveSettings, 'coordinationAutonomousCheckIn' | 'actionsSettingsV1'>
     & Partial<Pick<ActiveAccountSettingsSnapshot['settings'], 'sessionPendingQueueDrainMode'>>;
@@ -76,9 +77,11 @@ export function projectProtectedSessionLiveSettings(snapshot: Readonly<{
     ...(!snapshot.settingsWithheld && snapshot.settings.sessionPendingQueueDrainMode === 'drain_all'
       ? { sessionPendingQueueDrainMode: 'drain_all' as const } : {}),
     readyIncludeMessageText: snapshot.settings.notificationsSettingsV1.readyIncludeMessageText,
-    ...(!snapshot.settingsWithheld && snapshot.settings.coordinationAutonomousCheckIn
+    ...(!snapshot.settingsWithheld && snapshot.rawSettings && Object.hasOwn(snapshot.rawSettings, 'coordinationAutonomousCheckIn')
+      && snapshot.settings.coordinationAutonomousCheckIn
       ? { coordinationAutonomousCheckIn: snapshot.settings.coordinationAutonomousCheckIn } : {}),
     ...(snapshot.settings.actionsSettingsV1 ? { actionsSettingsV1: snapshot.settings.actionsSettingsV1 } : {}),
+    ...(snapshot.settingsWithheld ? { settingsWithheld: snapshot.settingsWithheld } : {}),
   };
 }
 
@@ -92,12 +95,12 @@ export function subscribeProtectedSessionLiveSettings(
   let projection: ProtectedSessionLiveSettings | null = null;
   const readProjection = () => {
     const snapshot = readSnapshot();
-    projection = snapshot?.source === 'network' ? { ...projectProtectedSessionLiveSettings({ ...snapshot, settingsWithheld }),
-      ...(settingsWithheld ? { settingsWithheld } : {}) } : null;
+    projection = snapshot?.source === 'network' ? projectProtectedSessionLiveSettings({ ...snapshot, settingsWithheld }) : null;
   };
   readProjection();
   const releaseKeys = publication.subscribe(readProjection, {
-    settings: ['sessionPendingQueueDeliveryTiming', 'sessionPendingQueueDrainMode', 'notificationsSettingsV1', 'coordinationAutonomousCheckIn', 'actionsSettingsV1'],
+    rawSettings: ['coordinationAutonomousCheckIn'],
+    settings: ['sessionPendingQueueDeliveryTiming', 'sessionPendingQueueDrainMode', 'notificationsSettingsV1', 'actionsSettingsV1'],
   });
   const releaseConvergence = publication.subscribeConvergence(version => {
     listener(version !== null && projection ? { ...projection, settingsVersion: version } : null);

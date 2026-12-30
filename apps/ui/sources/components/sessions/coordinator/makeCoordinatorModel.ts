@@ -1,3 +1,4 @@
+import { resolveSessionProjectContextSourceV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import type { OpenedSessionFollowRuleV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import type { SessionCoordinatorEffectV1, SessionCoordinatorEnableInputV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorActionsV1';
 import {
@@ -37,24 +38,16 @@ export type MakeCoordinatorDraft = Readonly<{
     rules: readonly MakeCoordinatorRuleDraft[];
 }>;
 
-/**
- * The dialog's starting choices (C1 §6, lab P3 M/M2/M1): the project rule first and on, the Home-wide rule
- * second and off (on when the session has no project), when enabled in Settings; the placement from Settings; Managed by only when exactly one other session follows Home-wide. Protocol owns every suggestion.
- */
-export function buildMakeCoordinatorDraft(
-    input: Readonly<{
-        serverId: string;
-        sessionId: string;
-        ownerMetadata: Readonly<Record<string, unknown>> | null;
-        projectKey?: string | null;
-        workspaceRefs?: readonly WorkspaceRefV1[];
-        workspaceRefsScope?: ServerAccountScope | null;
-        sessionAuthority?: Pick<Session, 'ownerAccountId' | 'access' | 'accessLevel'>;
-        settings: SessionCoordinatorCreationDefaultsV1;
-        ruleIds: Readonly<{ project: string; home: string }>;
-        ruleCensus: SessionCoordinatorRuleCensusV1 | null;
-    }>,
-): MakeCoordinatorDraft {
+type MakeCoordinatorProjectInput = Readonly<{
+    serverId: string;
+    ownerMetadata: Readonly<Record<string, unknown>> | null;
+    projectKey?: string | null;
+    workspaceRefs?: readonly WorkspaceRefV1[];
+    workspaceRefsScope?: ServerAccountScope | null;
+    sessionAuthority?: Pick<Session, 'ownerAccountId' | 'access' | 'accessLevel'>;
+}>;
+
+export function resolveMakeCoordinatorProject(input: MakeCoordinatorProjectInput) {
     const census = admitProjectWorkspaceCensusForSubject({
         subject: { kind: 'session', ...input.sessionAuthority }, rowServerId: input.serverId,
         censusServerId: input.workspaceRefsScope?.serverId, viewerAccountId: input.workspaceRefsScope?.accountId,
@@ -63,13 +56,33 @@ export function buildMakeCoordinatorDraft(
     const association = resolveSessionProjectKeyV1(input.ownerMetadata, input.serverId, census.workspaceRefs,
         { ...workspaceRefResolutionContextV1(), projectKey: input.projectKey });
     const project = association.kind === 'resolved' ? association.projectKey : null;
+    const source = resolveSessionProjectContextSourceV1({ resolution: association, workspaceRefs: census.workspaceRefs ?? [] });
+    return {
+        project,
+        projectContext: project ? { projectRef: project,
+            ...(source.kind === 'source' ? { sourceRef: { serverId: project.serverId, sourceId: source.sourceId } } : {}) } : undefined,
+        projectInferenceScope: association.kind === 'resolved' && association.ref ? input.workspaceRefsScope ?? null : null,
+        projectCensusScope: census.admitted ? input.workspaceRefsScope ?? null : null,
+    };
+}
+
+/** Protocol supplies the starting choices for the admitted Project. */
+export function buildMakeCoordinatorDraft(input: Readonly<{
+    serverId: string;
+    sessionId: string;
+    projectSelection: ReturnType<typeof resolveMakeCoordinatorProject>;
+    managedDefaults: SessionCoordinatorCreationDefaultsV1;
+    ruleIds: Readonly<{ project: string; home: string }>;
+    ruleCensus: SessionCoordinatorRuleCensusV1 | null;
+}>): MakeCoordinatorDraft {
+    const { project, projectInferenceScope, projectCensusScope } = input.projectSelection;
     const scope = project ? 'project' : 'home';
     const setup = prepareSessionCoordinatorSetupV1({
         serverId: input.serverId,
         sessionId: input.sessionId,
         scope,
         project,
-        settings: input.settings,
+        managedDefaults: input.managedDefaults,
         ruleIds: input.ruleIds,
         ruleCensus: input.ruleCensus,
     });
@@ -79,8 +92,8 @@ export function buildMakeCoordinatorDraft(
     });
     return {
         project,
-        projectInferenceScope: association.kind === 'resolved' && association.ref ? input.workspaceRefsScope ?? null : null,
-        projectCensusScope: census.admitted ? input.workspaceRefsScope ?? null : null,
+        projectInferenceScope,
+        projectCensusScope,
         roleId: setup.roleId,
         keep: setup.keep,
         keepFromSetting: true,

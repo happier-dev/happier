@@ -103,10 +103,8 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
                   observeLiveSettings: accountCurrentness.observeRequesterSettings(childCredentials),
                   ...(accountSettingsContext ? { initialLiveSettings: projectProtectedSessionLiveSettings({
                     ...accountSettingsContext,
-                    settings: {
-                      ...accountSettingsContext.settings,
-                      coordinationAutonomousCheckIn: settings.admitted?.values.coordinationAutonomousCheckIn,
-                    },
+                    rawSettings: settings.admitted?.values,
+                    settingsWithheld: settings.settingsWithheld,
                   }) } : {}),
                 };
               }

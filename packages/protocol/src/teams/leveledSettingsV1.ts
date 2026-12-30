@@ -31,6 +31,12 @@ export const HELPER_QUIET_REPORT_SETTING_ID = 'coordinationHelperQuietReport';
 /** Work settings that may also stand outside a person's own preferences. The id is the Account setting's key. */
 export const LEVELED_SETTINGS_V1 = {
   [HELPER_QUIET_REPORT_SETTING_ID]: accountLeveledSetting(HELPER_QUIET_REPORT_SETTING_ID, 'agent', ['home', 'project', 'team', 'group']),
+  coordinationAutonomousCheckIn: accountLeveledSetting('coordinationAutonomousCheckIn', 'job'),
+  coordinationCoordinatorRoleId: accountLeveledSetting('coordinationCoordinatorRoleId', 'job'),
+  coordinationCoordinatorKeep: accountLeveledSetting('coordinationCoordinatorKeep', 'job'),
+  coordinationCoordinatorSuggestProjectRule: accountLeveledSetting('coordinationCoordinatorSuggestProjectRule', 'job'),
+  coordinationCoordinatorSuggestHomeRule: accountLeveledSetting('coordinationCoordinatorSuggestHomeRule', 'job'),
+  coordinationCoordinatorAnswersWorkerQuestions: accountLeveledSetting('coordinationCoordinatorAnswersWorkerQuestions', 'agent'),
 } as const satisfies Readonly<Record<string, Readonly<{ schema: z.ZodMiniType; defaultValue: unknown; scope: LeveledSettingScopeV1 }>>>;
 export type LeveledSettingIdV1 = keyof typeof LEVELED_SETTINGS_V1;
 export type LeveledSettingValueV1<Id extends LeveledSettingIdV1> = z.infer<(typeof LEVELED_SETTINGS_V1)[Id]['schema']>;

@@ -148,6 +148,8 @@ import { classifyServerEndpointError } from './client/classifyServerEndpointErro
 import { normalizeServerHttpBaseUrl, readVerifiedServerHttpRuntimeHomeIdentityId, resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 import { hashCommittedLaunchBearer } from '@/agent/runtime/sessionAttachPayload';
 import { createDiscussionAutonomousCheckInReader } from '@/discussions/discussionActionDeps';
+import { loadWorkspaceManagedSessionDefaultsContextV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import { createCliManagedSessionDefaultsContextLoader } from '@/session/creation/cliManagedSessionDefaultsContext';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { readAccountEncryptionModeOnce } from './client/accountEncryptionMode';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
@@ -2392,6 +2394,17 @@ export class ApiClient {
     const rootlessRequester = authenticatedAccountId !== undefined && this.credential.encryption?.type === 'dataKey'
       && this.credential.encryption.contentRoot === undefined;
     const { ApiSessionClient } = await import('./session/sessionClient');
+    const defaultsLoader = !restrictedRuntime && sessionOptions.metadataAuthority?.kind !== 'shared_editor'
+      ? createCliManagedSessionDefaultsContextLoader({ credentials: this.credential, serverId, serverHttpBaseUrl })
+      : undefined;
+    // Start the requesting Account's Project read here so no Send starts a second defaults read.
+    const autonomousCheckInManagedDefaults = defaultsLoader?.readWorkspaceRefs
+      ? loadWorkspaceManagedSessionDefaultsContextV1({
+        serverId, machineId: session.metadata.machineId ?? this.localMachineId ?? '',
+        checkoutRootPath: session.metadata.path, projectKey: session.projectKey,
+        workspaceRefId: session.metadata.workspaceId,
+      }, defaultsLoader).catch(() => null)
+      : undefined;
     const readDiscussionAutonomousCheckIn = createDiscussionAutonomousCheckInReader({
       credentials: this.credential,
       serverId,
@@ -2442,6 +2455,7 @@ export class ApiClient {
         sessionOptions.machineAdmissionTransport,
       localMachineId: this.localMachineId,
       onSessionFollowInvalidated: publishSessionFollowWakeInvalidation,
+      autonomousCheckInManagedDefaults,
       readDiscussionAutonomousCheckIn,
       initialRegisteredSessionStateFieldMutations: sessionOptions.initialRegisteredSessionStateFieldMutations,
       durableMutationDeliveryInitiallyActive: sessionOptions.durableMutationDeliveryInitiallyActive,

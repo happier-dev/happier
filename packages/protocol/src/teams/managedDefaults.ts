@@ -106,6 +106,8 @@ export type LeveledSettingNearerSourceV1 = typeof nearerSourcesV1[number];
 export type LeveledSettingNearerLayerV1 = Readonly<{
   source: LeveledSettingNearerSourceV1;
   settings: LeveledSettingChoicesV1 | undefined;
+  /** This choice belongs to the helper's setup, outside the enclosing job's choices. */
+  agentLocal?: true;
 }>;
 type ManagedSessionNearerChoicesV1<Placement extends ManagedSessionRequestPlacementV1> =
   Partial<Record<LeveledSettingNearerSourceV1, ManagedSessionExplicitChoicesV1<Placement> & {
@@ -390,7 +392,9 @@ export function resolveLeveledSettingV1<Id extends LeveledSettingIdV1>(input: Ma
   nearer?: readonly LeveledSettingNearerLayerV1[];
   inheritBelowProjectScope?: 'personal-project' | 'project';
 }>): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
-  const nearerChoices = Object.fromEntries(input.nearer?.map(({ source, settings }) => [source, { settings }]) ?? []);
+  const scope = LEVELED_SETTINGS_V1[input.id].scope;
+  const nearerChoices = Object.fromEntries(input.nearer?.flatMap(({ source, settings, agentLocal }) =>
+    agentLocal && scope === 'job' ? [] : [[source, { settings }]]) ?? []);
   const { layers } = projectManagedSessionDefaultsLayers({ ...input, agentTargetKey: '', nearerChoices });
   return decideLeveledSettingV1(input, layers, input.id);
 }
