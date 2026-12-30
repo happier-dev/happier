@@ -233,6 +233,9 @@ it('shows an answer the lead gave with its reason and the rule that let it, and 
     expect(screen.findByTestId('decision-history.open-run')).not.toBeNull();
     await screen.pressByTestIdAsync('decision-history.change-rule');
     await vi.waitFor(() => expect(screen.findByTestId('lead-answers.off')).not.toBeNull());
+    // Among the last questions it is the lead's answer, not something the person said.
+    await vi.waitFor(() => expect(textOf(screen, 'lead-answers.theirs')).toContain(t('inbox.work.history.forYou', { name: t('inbox.work.lead.yourLead') })));
+    expect(textOf(screen, 'lead-answers.theirs')).not.toContain(t('inbox.work.lead.youSaid', { answer: 'Colour' }));
 });
 
 it('says why a saved rule cannot be opened, and reads it again on request', async () => {

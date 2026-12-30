@@ -2,10 +2,12 @@ import * as React from 'react';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import type { DecisionHistoryRow } from '@/activity/history/decisionHistoryTypes';
 import type { LeadAnswerPreview, LeadAnswerRule, LeadAnswers } from '@/activity/leadAnswers/leadAnswerTypes';
-import { describeDecisionAnswer, describeDecisionSubject } from '@/components/inbox/history/decisionPresentation';
+import { useAutomationAnswererName, type LeadTrigger } from '@/components/inbox/history/automationAnswerer';
+import { describeAnswerer, describeDecisionAnswer, describeDecisionSubject, describeReplacingAnswer, useDecisionAnswerer, wasAnsweredForPerson } from '@/components/inbox/history/decisionPresentation';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -15,6 +17,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { getAvatarUrl } from '@/sync/domains/profiles/profile';
 import { useProfile } from '@/sync/domains/state/storage';
+import { useLatestQuestionCorrection } from '@/sync/ops/questionCorrection/questionCorrection';
 import { Typography } from '@/constants/Typography';
 import type { CustomModalInjectedProps } from '@/modal';
 import type { CustomModalChromeConfig } from '@/modal/types';
@@ -117,11 +120,11 @@ export const LeadAnswerWindow = React.memo(function LeadAnswerWindow(props: Lead
                     <View accessibilityLiveRegion="polite" style={[styles.columns, phone && styles.stacked]}>
                         <Column stacked={phone} testID="lead-answers.theirs" title={agent ? t('inbox.work.lead.theirs', { name: agent }) : t('inbox.work.lead.theirsUnnamed')} count={theirs.length} empty={t('inbox.work.lead.none')}
                             mark={<Icon name="robot" size={16} color={theme.colors.text.secondary} />}>
-                            {theirs.map(preview => <Card key={preview.row.key} preview={preview} />)}
+                            {theirs.map(preview => <Card key={preview.row.key} preview={preview} leadTrigger={lead.triggerId ?? null} />)}
                         </Column>
                         <Column stacked={phone} testID="lead-answers.yours" title={t('inbox.work.lead.yours')} count={yours.length} empty={t('inbox.work.lead.none')}
                             mark={<OwnMark />}>
-                            {yours.map(preview => <Card key={preview.row.key} preview={preview} />)}
+                            {yours.map(preview => <Card key={preview.row.key} preview={preview} leadTrigger={lead.triggerId ?? null} />)}
                         </Column>
                     </View>
                 </>
@@ -160,13 +163,23 @@ function OwnMark() {
     return <Avatar id={id} size={18} imageUrl={imageUrl} thumbhash={thumbhash} />;
 }
 
-function Card(props: Readonly<{ preview: LeadAnswerPreview }>) {
+/** What stands as the answer, and whose it is: the person's own words, also as a correction, or an answer given for them. */
+function useAnswerFact(row: DecisionHistoryRow, leadTrigger: LeadTrigger): string | null {
+    const corrected = describeReplacingAnswer(row, useLatestQuestionCorrection(row));
+    const answerer = useDecisionAnswerer(row, useAutomationAnswererName(row, leadTrigger));
+    if (!row.answer) return row.projectName ?? null;
+    return !corrected && wasAnsweredForPerson(row) ? joinHappierFacts(describeDecisionAnswer(row), describeAnswerer(answerer))
+        : t('inbox.work.lead.youSaid', { answer: corrected ?? describeDecisionAnswer(row) });
+}
+
+function Card(props: Readonly<{ preview: LeadAnswerPreview; leadTrigger: LeadTrigger }>) {
     const { preview } = props;
+    const answered = useAnswerFact(preview.row, props.leadTrigger);
     return (
         <View style={styles.card}>
             <Text numberOfLines={3} style={styles.question}>{describeDecisionSubject(preview.row)}</Text>
             <Text numberOfLines={2} style={styles.fact}>{preview.goesTo === 'lead'
-                ? preview.row.answer ? t('inbox.work.lead.youSaid', { answer: describeDecisionAnswer(preview.row) }) : preview.row.projectName
+                ? answered
                 : preview.because === 'project' && preview.row.projectName ? t('inbox.work.lead.fromProject', { project: preview.row.projectName })
                     : t(`inbox.work.lead.stays.${preview.because}`)}</Text>
         </View>
