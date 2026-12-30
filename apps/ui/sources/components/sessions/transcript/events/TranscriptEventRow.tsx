@@ -34,7 +34,8 @@ import {
     readTerminalComposerDraftBlockedStateAtMs,
 } from '@/components/sessions/terminalComposer/terminalComposerDraftBlockedEvent';
 import { readTerminalComposerDraftAvailability, useTerminalComposerClearAction } from '@/components/sessions/terminalComposer/useTerminalComposerClearAction';
-import { useSessionSelector } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useSessionAcceptedWorkspaceRef, useSessionSelector } from '@/sync/domains/state/storage';
+import { buildProjectRouteHref } from '@/components/projects/detail/projectRouteState';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { useQualifiedConnectedAccountTargetPresentations, type QualifiedConnectedAccountPresentationTarget } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
@@ -197,7 +198,7 @@ function VisitorChatEndedRow(props: Readonly<{ sessionId: string; idle: boolean;
 }
 
 /** Where the left-out item is fixed; quiet, since the line above already says what happened. */
-function CapabilityNoticeLink(props: Readonly<{ notice: CapabilityNoticePresentation }>) {
+function CapabilityNoticeLink(props: Readonly<{ notice: Pick<CapabilityNoticePresentation, 'href' | 'linkLabel'> }>) {
     const { theme } = useUnistyles();
     const router = useRouter();
     return (
@@ -212,6 +213,27 @@ function CapabilityNoticeLink(props: Readonly<{ notice: CapabilityNoticePresenta
             <Icon name="caret-right" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
         </HappierPressable>
     );
+}
+
+function ProjectSetupNoticeLink(props: Readonly<{
+    notice: CapabilityNoticePresentation;
+    sessionId: string;
+    serverId?: string | null;
+}>) {
+    const scope = useActiveServerAccountScope(props.serverId);
+    const workspace = useSessionAcceptedWorkspaceRef(props.sessionId, scope);
+    if (!workspace) return <CapabilityNoticeLink notice={props.notice} />;
+
+    return <CapabilityNoticeLink notice={{
+        href: buildProjectRouteHref({
+            workspaceRefId: workspace.id,
+            serverId: workspace.serverId,
+            segment: 'scripts',
+            activeRootPath: workspace.rootPath,
+            defaultRootPath: workspace.rootPath,
+        }),
+        linkLabel: t('projects.scripts.environment.title'),
+    }} />;
 }
 
 /** A notice names its link in prose for readers without the action; the action replaces it here. */
@@ -869,7 +891,11 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
                     ) : null}
                     {reconnect && props.sessionId ? <ConnectedAccountReconnect sessionId={props.sessionId} serverId={props.serverId} {...reconnect} /> : null}
                     {openUrlAction ? <TranscriptOpenUrlAction action={openUrlAction} /> : null}
-                    {capabilityNotice && props.navigationEnabled !== false ? <CapabilityNoticeLink notice={capabilityNotice} /> : null}
+                    {capabilityNotice && props.navigationEnabled !== false
+                        ? capabilityNotice.projectSetupRepair && props.sessionId
+                            ? <ProjectSetupNoticeLink notice={capabilityNotice} sessionId={props.sessionId} serverId={props.serverId} />
+                            : <CapabilityNoticeLink notice={capabilityNotice} />
+                        : null}
                     {capabilityNotice?.technicalDetails.length && props.navigationEnabled !== false ? (
                         <TechnicalDetailsDisclosure
                             title={t('approvals.technicalDetails')}

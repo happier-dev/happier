@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 
 import { renderScreen } from '@/dev/testkit';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
@@ -1224,6 +1225,46 @@ describe('TranscriptEventRow runtime-config-outcome', () => {
         const notice = (items: unknown, message = 'Linear couldn\'t start · env:LINEAR_API_KEY') => ({
             type: 'message', message, capabilityNoticeV1: { v: 1, items },
         }) as unknown as AgentEvent;
+
+        it('opens Project variables for the Session checkout even with a sibling Project on the same Home', async () => {
+            const initial = storage.getState();
+            const scope = { serverId: 'srv_project_repair', accountId: 'project-repair-owner' };
+            const session = createSessionFixture({
+                id: 'setup-hold-session', serverId: scope.serverId, ownerAccountId: scope.accountId,
+                metadata: { path: '/checkout/project', host: 'dev', machineId: 'dev-machine', workspaceId: 'project-checkout' },
+            });
+            const ref = (id: string, rootPath: string) => ({
+                id, rootPath, serverId: scope.serverId, machineId: 'dev-machine', createdAtMs: 1,
+            });
+            const raw = RawRecordSchema.parse({ role: 'agent', content: { type: 'event', id: 'setup-hold', data: {
+                type: 'message', message: 'EXAMPLE_API_KEY', capabilityNoticeV1: { v: 1, items: [
+                    { kind: 'project_setup', code: 'project_environment_binding_unavailable', name: 'EXAMPLE_API_KEY' },
+                ] },
+            } } });
+            const event = normalizeRawMessage('setup-hold', null, 1000, raw);
+            if (event?.role !== 'event') throw new Error('Expected the normalized Project setup notice');
+
+            storage.getState().activateProfileScope(scope);
+            storage.setState({ sessions: { ...initial.sessions, [session.id]: session } });
+            const sibling = ref('sibling-checkout', '/checkout/project-other');
+            applyProjectAccountRowsFixture(storage, { workspaceRefs: [sibling] });
+            const screen = await renderScreen(<TranscriptEventRow event={event.content} sessionId={session.id} />);
+            try {
+                expect(screen.getTextContent()).toContain('EXAMPLE_API_KEY');
+                await screen.pressByTestIdAsync('transcript-event-capability-notice-open');
+                expect(workerUpdateRouter.push).toHaveBeenLastCalledWith('/projects');
+
+                await act(async () => applyProjectAccountRowsFixture(storage, { workspaceRefs: [
+                    sibling, ref('project-checkout', '/checkout/project'),
+                ] }));
+                await screen.pressByTestIdAsync('transcript-event-capability-notice-open');
+                expect(workerUpdateRouter.push).toHaveBeenLastCalledWith('/projects/project-checkout/scripts?worktreeId=%40root&serverId=srv_project_repair');
+            } finally {
+                await screen.unmount();
+                storage.setState({ profile: initial.profile, profileScope: initial.profileScope,
+                    projectAccountRows: initial.projectAccountRows, sessions: initial.sessions });
+            }
+        });
 
         it('reveals the native MCP refusal and its request ID in Technical details', async () => {
             const requestId = '8888511a-7215-4f28-a706-ce09732d4194';
