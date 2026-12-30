@@ -1376,13 +1376,13 @@ export function createSep3415EventObserverManager(
               }
 
               const cursorAdvanced = lastCursor !== requestedCursor;
-              const exhaustedWithoutProgress = !result.hasMore && !batchHandledEvent && !cursorAdvanced;
+              const pollMadeNoProgress = !batchHandledEvent && !cursorAdvanced;
               const nextDelayMs = batchCheckpointSafe && result.hasMore
                 // A page larger than the remembered occurrences can't tell its own repeats from new events.
                 && ((batchHandledEvent && result.events.length <= MAX_RECENT_OCCURRENCES) || cursorAdvanced)
                 ? 0
                 : (typeof result.nextPollMs === 'number' && Number.isFinite(result.nextPollMs) && result.nextPollMs >= 0
-                    && (result.nextPollMs > 0 || !exhaustedWithoutProgress)
+                    && (result.nextPollMs > 0 || !pollMadeNoProgress)
                     ? result.nextPollMs
                     : (spec.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS));
               await abortableDelay(nextDelayMs, signal);

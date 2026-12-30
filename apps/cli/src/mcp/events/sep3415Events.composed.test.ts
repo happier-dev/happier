@@ -2437,7 +2437,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it('paces empty polls without progress and immediately follows an advancing backlog', async () => {
+  it.each([false, true])('paces empty polls without progress (more announced: %s) and immediately follows an advancing backlog', async (moreAnnounced) => {
     const pollIntervalMs = 100;
     const peerDelayMs = 10_000;
     const pollCursors: Array<string | null | undefined> = [];
@@ -2445,7 +2445,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       listEvents: () => [{ name: 'stock.changed', delivery: ['poll'] }],
       pollEvents({ cursor }) {
         pollCursors.push(cursor);
-        if (pollCursors.length === 1) return { events: [], cursor, hasMore: false, nextPollMs: 0 };
+        if (pollCursors.length === 1) return { events: [], cursor, hasMore: moreAnnounced, nextPollMs: 0 };
         if (pollCursors.length === 2) return { events: [], cursor, hasMore: true, nextPollMs: peerDelayMs };
         if (pollCursors.length === 3) return { events: [], cursor: 'advanced', hasMore: true, nextPollMs: peerDelayMs };
         return { events: [], cursor, hasMore: false, nextPollMs: peerDelayMs };
