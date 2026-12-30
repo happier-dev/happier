@@ -1,6 +1,6 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
-import { InternalTaskMutationOutputSchema, type InternalTaskMutationOutput } from '@happier-dev/protocol/actions/internalTaskActions';
+import { InternalTaskTransitionOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import type { SessionAccessGrantsListResponseV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 import type { TodoClaimAttemptBindingV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
@@ -9,8 +9,9 @@ import { createSessionAccessClient, SessionAccessApiError, type SessionAccessReq
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
-type AppliedRelease = Extract<InternalTaskMutationOutput, { status: 'applied' }>;
-type DeclinedRelease = Exclude<InternalTaskMutationOutput, AppliedRelease>;
+type ReleaseOutput = ReturnType<typeof InternalTaskTransitionOutputSchema.parse>;
+type AppliedRelease = Extract<ReleaseOutput, { status: 'applied' }>;
+type DeclinedRelease = Exclude<ReleaseOutput, AppliedRelease>;
 type RemainingSessionAccess =
     | { kind: 'listed'; roster: SessionAccessGrantsListResponseV1 }
     | { kind: 'unavailable'; reason: string; error: unknown };
@@ -36,7 +37,7 @@ export async function leaveVisibleTaskSession(input: Readonly<{
         surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId,
     });
     if (!result.ok) return { kind: 'actionFailed', failure: result };
-    const parsed = InternalTaskMutationOutputSchema.safeParse(result.result);
+    const parsed = InternalTaskTransitionOutputSchema.safeParse(result.result);
     if (!parsed.success) {
         return { kind: 'actionFailed', failure: { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' } };
     }

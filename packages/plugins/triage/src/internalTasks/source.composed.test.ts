@@ -12,6 +12,7 @@ import { InternalTaskListInputSchema, InternalTaskListOutputSchema, InternalTask
 import { INTERNAL_TASK_DESCRIPTOR_V1 } from './contribution.js';
 import { readInternalTaskDetailDataV1 } from './detailData.js';
 import { buildTriageTaskHandoverFactsV1 } from './handover.js';
+import { fixture } from './taskGraph.test-support.js';
 import { qualifySourceObservation } from '../corpus/fold/qualify.js';
 import { runTriageScanPass } from '../projection/scanPass.js';
 import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1, TRIAGE_LIST_NO_FILTERS_V1 } from '../projection/listWindow.js';
@@ -376,6 +377,14 @@ describe('registered internal Happier task source', () => {
       expect(input).toEqual({ taskId: predecessor.id, state: 'started', expectedVersion: 2, claim });
       throw new PluginError({ code: 'task_not_ready', retryable: false });
     });
+  });
+  it('answers a taken Task in its published result when the call names its own take', async () => {
+    const { kit, rows } = await fixture();
+    const result = await kit.invokeAction('internal/tasks/transition-v1', { v: 1, instance,
+      localRef: { kindId: 'task', collisionScope: 'personal', entryId: 'old' }, transitionId: 'started', expectedVersion: 1,
+      claim: { kind: 'take', attemptBinding: { sessionId: 'work-session' }, takeKey: 'press-1' } });
+    expect(rows.get('todo.old')?.value).toMatchObject({ attemptBinding: { sessionId: 'work-session' } });
+    expect(TriageTaskWriteResultV1Schema.parse(result)).toMatchObject({ kind: 'applied' });
   });
   it('opens an exact owner-qualified task plus its relations, keeping denied and missing reads unresolved', async () => {
     const sharedRef = { ...localRef, collisionScope: 'account:other' };
