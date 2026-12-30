@@ -24,11 +24,14 @@ import { SuiteAddMenu, SuiteDataMenu, SuiteSignInMenu, useSuiteSignIns } from '.
 import { describeServices, describeTestData, momentLabel, branchRefusal, readSuiteOffers } from './suiteStartingStatePresentation';
 import type { SuitePlace, SuiteStartingStateSources } from './suiteStartingStateSources';
 import { useSuiteStartingStateSources } from './useSuiteStartingStateSources';
+import { useSuiteAnswerRecording, type SuiteAnswerRecording, type SuiteAnswerRuns } from './useSuiteAnswerRecording';
+import { useSuiteAnswerRuns } from './useSuiteAnswerRuns';
 import { useSuiteSignInImport } from './useSuiteSignInImport';
 import { useSuiteStepFacts, useSuiteTestStepCounts } from './useSuiteStepFacts';
 import { useSuiteStepReorder } from './useSuiteStepReorder';
 
 const readWholeDraft = (draft: WorkflowEditorDraft) => draft;
+const readActive = (recording: SuiteAnswerRecording) => recording.active;
 
 export type WorkflowSuiteStartingStateProps = Readonly<{
     draftStore: WorkflowEditorDraftStore;
@@ -38,6 +41,8 @@ export type WorkflowSuiteStartingStateProps = Readonly<{
     /** Where the suite runs; without it the pickers ask for that first. */
     place?: SuitePlace | null;
     accountLifetime?: ServerAccountScopeLifetime | null;
+    /** The suite as it is saved on the Home; without it no run can record answers. */
+    suiteId?: string | null;
     issues?: ReadonlyMap<string, string>;
     /** `false` offers no sign-in; one the suite already carries still shows, and can be taken out. */
     signIn?: boolean;
@@ -49,7 +54,8 @@ export function WorkflowSuiteStartingState(props: WorkflowSuiteStartingStateProp
     const databases = useWorkflowEditorSelector(props.draftStore, draft => branchRefusal(draft).kind === 'updated');
     const sources = useSuiteStartingStateSources(props.place ?? null, props.accountLifetime, databases && props.editable);
     const testStepCounts = useSuiteTestStepCounts(props.draftStore, props.accountLifetime);
-    return <SuiteStartingStateSection {...props} sources={sources} testStepCounts={testStepCounts} />;
+    const answerRuns = useSuiteAnswerRuns(props.suiteId ?? null, props.place ?? null, props.accountLifetime);
+    return <SuiteStartingStateSection {...props} sources={sources} testStepCounts={testStepCounts} answerRuns={answerRuns} />;
 }
 
 /** The section itself: quiet lines of what is set, and "Add…" for the rest. While nothing is set it is one sentence beside its name. */
@@ -57,6 +63,8 @@ export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps
     sources: SuiteStartingStateSources | null;
     /** How many steps a saved test has, by its workflow. */
     testStepCounts?: ReadonlyMap<string, number>;
+    /** The runs that record a service's answers; null while none can. */
+    answerRuns?: SuiteAnswerRuns | null;
 }>): React.ReactElement {
     const { draftStore, editable, onChange, signIn = true, sources, testIDPrefix } = props;
     const draft = useWorkflowEditorSelector(draftStore, readWholeDraft);
@@ -64,7 +72,9 @@ export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps
     const ownTests = React.useMemo(() => new Map(state.moments.flatMap(({ test }) => test ? [[test.id, test] as const] : [])), [state]);
     const calledNames = useCalledWorkflowNames(ownTests.size === 0 ? null : draft, props.accountLifetime);
     const testNames = React.useMemo(() => nameWorkflowTests(draft, calledNames), [calledNames, draft]);
-    const target = React.useMemo((): SuiteSheetTarget => ({ draftStore, onChange, sources, testID: testIDPrefix }), [draftStore, onChange, sources, testIDPrefix]);
+    const recording = useSuiteAnswerRecording({ draftStore, onChange, sources }, props.answerRuns ?? null, editable);
+    const recordingNow = useWorkflowEditorSelector(recording, readActive);
+    const target = React.useMemo((): SuiteSheetTarget => ({ draftStore, onChange, sources, recording, testID: testIDPrefix }), [draftStore, onChange, recording, sources, testIDPrefix]);
     const anchorRef = React.useRef<View | null>(null);
     const [signInOpen, setSignInOpen] = React.useState(false);
     const addControl = React.useRef<Readonly<{ focus?: () => void }> | null>(null);
@@ -98,7 +108,7 @@ export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps
         ) }]),
         ...(bare || signInMenu === null ? [] : [{ key: 'sign-in', label: t('workflowSuites.start.signedInAs'), content: signInMenu }]),
         ...(state.services.length === 0 ? [] : [{ key: 'services', label: t('workflowSuites.start.services'), content: (
-            <SuiteStartingStateValue testID={`${testIDPrefix}-services`} label={t('workflowSuites.start.services')} value={{ text: describeServices(state.services), detail: null }}
+            <SuiteStartingStateValue testID={`${testIDPrefix}-services`} label={t('workflowSuites.start.services')} value={{ text: describeServices(state.services, recordingNow), detail: null }}
                 editable={editable} onPress={() => showSuiteServicesSheet({ ...target, testID: `${testIDPrefix}-services-sheet` }, editable)} />
         ) }]),
         ...state.availableMoments.flatMap(moment => [

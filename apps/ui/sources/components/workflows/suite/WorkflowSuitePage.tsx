@@ -101,7 +101,7 @@ export function WorkflowSuitePage(props: Readonly<{
                     issues={issues} composerScope={props.composerScope} currentWorkflowRef={currentWorkflowRef} accountLifetime={accountLifetime} testIDPrefix={`${prefix}-tests`}
                     {...(props.repository === undefined ? {} : { repository: props.repository })} />
                 <WorkflowSuiteStartingState draftStore={draftStore} onChange={props.onChange} editable={props.editable} place={props.startingPlace}
-                    accountLifetime={accountLifetime} issues={issues} onOpenStep={props.onOpenStep} testIDPrefix={`${prefix}-starting`} />
+                    accountLifetime={accountLifetime} suiteId={props.repositoryRuns === null ? currentWorkflowRef : null} issues={issues} onOpenStep={props.onOpenStep} testIDPrefix={`${prefix}-starting`} />
                 <ItemGroup title={t('workflowSuites.page.runsOn')} surface="none" constrainToContentWidth={false}>{props.place}</ItemGroup>
                 {props.triggers === undefined || props.triggers === null ? null : (
                     <ItemGroup title={t('workflowSuites.page.when')} surface="none" constrainToContentWidth={false}>

@@ -6,6 +6,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { presentBrowserLoginImportSheet } from '@/components/browser/profile/BrowserLoginImportSheet';
 import { useControlledWorkflowEditorDraftStore } from '@/components/workflows/editor/workflowEditorDraftStore';
 import type { SuiteStartingStateSources } from '@/components/workflows/suite/suiteStartingStateSources';
+import type { SuiteAnswerRun, SuiteAnswerRuns } from '@/components/workflows/suite/useSuiteAnswerRecording';
 import { SuiteStartingStateSection } from '@/components/workflows/suite/WorkflowSuiteStartingState';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -48,8 +49,18 @@ const DATABASE = { environmentId: literal('qa'), targetLinkId: literal('ledger-d
 const BRANCH_SETUP = setup(action('create-db', 'happier.deploy.neon/actions/branches-create', DATABASE), script('seed', 'db:seed', result('create-db', 'environmentBindings')), app(result('create-db', 'environmentBindings')));
 const BRANCH_END = [action('remove-db', 'happier.deploy.neon/actions/branches-delete', { ...DATABASE, correlation: result('setup', 'create-db', 'correlation'), branchId: result('setup', 'create-db', 'branchId') })];
 const LOST_FILE = '.happier/recordings/lost.har';
-type Scene = Readonly<{ blocks: readonly WorkflowBlock[]; end?: readonly WorkflowBlock[] }>;
+type Scene = Readonly<{ blocks: readonly WorkflowBlock[]; end?: readonly WorkflowBlock[]; answers?: SuiteAnswerRun }>;
 const tests = TESTS.map((name, index) => test(`t${index}`, name));
+/** Google Maps waits for its answers; `state` and `recording` say how far the Run that records them is. */
+const recording = (state: SuiteAnswerRun['state'], outcome: SuiteAnswerRun['recording']): Scene => ({
+    blocks: [setup(script('seed', 'db:reset'), app(), action('outside', 'browser.requestRules.set', { browserSessionId: literal('shop-run'), rules: literal({ v: 1, services: [
+        { id: 'stripe', name: 'Stripe', origins: ['https://api.stripe.com'], mode: 'passThrough' },
+        { id: 'maps', name: 'Google Maps', origins: ['https://maps.googleapis.com'], mode: 'answers' },
+        { id: 'sentry', name: 'Sentry', origins: ['https://ingest.sentry.io'], mode: 'block' },
+    ] }) }), browser('accountant')), ...tests],
+    ...(outcome === undefined ? {} : { answers: { id: 'recorded', state, recording: outcome, serviceId: 'maps', startedHere: false } }),
+});
+const unsaved = (state: SuiteAnswerRun['state'], errorCode: string) => recording(state, { status: 'unsaved', count: 4, errorCode });
 const SCENES = {
     nothing: { blocks: tests },
     plain: { blocks: [setup(browser()), ...tests] },
@@ -64,8 +75,17 @@ const SCENES = {
     oneTest: { blocks: [setup(app()), tests[0]!,
         { kind: 'group', id: 'own', body: [{ ...setup(script('fill', 'basket:fill'), script('coupon', 'coupons:add')), id: 'own-setup' }, test('own-test', 'Checkout with a saved card, a coupon and a second delivery address')], always: [script('empty', 'basket:clear')] },
         { kind: 'group', id: 'refund', body: [test('refund-test', 'Refund')], always: [script('undo', 'refunds:clear')] }, ...tests.slice(1)], end: [script('stop', 'services:stop')] },
+    record: recording('queued', undefined),
+    recordOn: recording('running', { status: 'recording', count: 4 }),
+    recordStopped: unsaved('cancelled', 'browser_har_run_did_not_pass'),
+    recordNotPassed: unsaved('failed', 'browser_har_run_did_not_pass'),
+    recordNoAnswers: unsaved('succeeded', 'browser_har_no_answers'),
+    recordChanged: unsaved('succeeded', 'hash_mismatch'),
+    recordLost: unsaved('succeeded', 'browser_har_recording_lost'),
+    recordOther: unsaved('succeeded', 'workspace_target_unavailable'),
 } satisfies Readonly<Record<string, Scene>>;
 type SceneId = keyof typeof SCENES;
+
 export const isWorkflowSuiteStartingStateScene = (scene: string | undefined): scene is SceneId => scene !== undefined && scene in SCENES;
 
 const RECORDING = JSON.stringify({ log: { entries: [
@@ -101,10 +121,34 @@ export const WORKFLOW_SUITE_STARTING_STATE_SOURCES: SuiteStartingStateSources = 
         if (path === LOST_FILE) throw new HappyError(t('common.requestFailed'), true, { code: 'server_unreachable' });
         return RECORDING;
     },
+    readRecordingHash: async path => path === SAVED_FILE ? 'absent' : 'a'.repeat(64),
     readRecordingCommit: async () => false,
     openRecordingCommit: async () => false,
     writeTestData: async () => false,
 };
+
+const SAVED_FILE = '.happier/recordings/google-maps.har';
+
+/** Runs that only this page knows: an answer comes every second, and the sixth ends the Run with a pass. */
+function useSpecimenAnswerRuns(first: SuiteAnswerRun | null): SuiteAnswerRuns {
+    const [latest, setLatest] = React.useState(first);
+    const live = latest !== null && latest.startedHere && latest.state === 'running';
+    React.useEffect(() => {
+        if (!live) return;
+        const timer = setInterval(() => setLatest(run => {
+            const count = (run?.recording?.count ?? 0) + 1;
+            if (run === null || run.serviceId === null) return run;
+            return count < 6 ? { ...run, recording: { status: 'recording', count } }
+                : { ...run, state: 'succeeded', recording: { status: 'saved', count, serviceId: run.serviceId, file: SAVED_FILE } };
+        }), 1_000);
+        return () => clearInterval(timer);
+    }, [live]);
+    return React.useMemo(() => ({
+        latest, cancelStart: null,
+        start: async ({ serviceId }) => setLatest(run => ({ id: `${run?.id ?? 'run'}-next`, state: 'running', recording: undefined, serviceId, startedHere: true })),
+        stop: async () => setLatest(run => run && { ...run, state: 'cancelled', recording: { status: 'unsaved', count: run.recording?.count ?? 0, errorCode: 'browser_har_run_did_not_pass' } }),
+    }), [latest]);
+}
 
 const STEP_COUNTS: ReadonlyMap<string, number> = new Map([[LOGIN, 4]]);
 
@@ -118,12 +162,14 @@ export function WorkflowSuiteStartingStateSpecimen(props: Readonly<{ scene: Scen
         return { ...createWorkflowEditorDraft({ draftId: `starting-${props.scene}`, name: 'Nightly', blocks: scene.blocks }), purpose: 'suite', ...(scene.end ? { alwaysAtEnd: scene.end } : {}) };
     });
     const draftStore = useControlledWorkflowEditorDraftStore(draft);
+    const scene: Scene = SCENES[props.scene];
+    const answerRuns = useSpecimenAnswerRuns(scene.answers ?? null);
     return (
         <ScrollView style={styles.page} contentContainerStyle={styles.column}>
             <View>
                 <ListPresentationProvider value="page" pageInsets="contained">
                     <SuiteStartingStateSection draftStore={draftStore} onChange={setDraft} editable={!props.readOnly} accountLifetime={LIFETIME} testIDPrefix="suite-start"
-                        sources={props.noPlace ? null : WORKFLOW_SUITE_STARTING_STATE_SOURCES} signIn={!props.noSignIn} testStepCounts={STEP_COUNTS} {...(props.readOnly ? {} : { onOpenStep: () => {} })} />
+                        sources={props.noPlace ? null : WORKFLOW_SUITE_STARTING_STATE_SOURCES} answerRuns={answerRuns} signIn={!props.noSignIn} testStepCounts={STEP_COUNTS} {...(props.readOnly ? {} : { onOpenStep: () => {} })} />
                 </ListPresentationProvider>
             </View>
         </ScrollView>

@@ -137,6 +137,26 @@ it('reads a recording of the folder as text', async () => {
     expect(paths).toEqual([expect.objectContaining({ path: '/repo/.happier/recordings/checkout.har' })]);
 });
 
+it('tells which contents a recording has at this moment, or that there is none yet', async () => {
+    const asked: unknown[] = [];
+    let answer: unknown = { success: true, exists: true, kind: 'file', sizeBytes: 10, modifiedMs: 1, contentHash: 'b'.repeat(64) };
+    rpc.machine.mockImplementation(async ({ method, payload }: Readonly<{ method: string; payload: unknown }>) => {
+        if (method !== RPC_METHODS.STAT_FILE) return undefined;
+        asked.push(payload);
+        return answer;
+    });
+    const sources = await openSources();
+    const path = '.happier/recordings/google-maps.har';
+
+    expect(await sources.readRecordingHash(path, signal())).toBe('b'.repeat(64));
+    expect(asked).toEqual([expect.objectContaining({ includeContentHash: true })]);
+    answer = { success: true, exists: false };
+    expect(await sources.readRecordingHash(path, signal())).toBe('absent');
+    // A file that can't be looked at is never taken for one that isn't there.
+    answer = { success: false, error: 'Not allowed', errorCode: 'permission_denied' };
+    await expect(sources.readRecordingHash(path, signal())).rejects.toMatchObject({ code: 'permission_denied' });
+});
+
 it('preserves the typed Home refusal when reading saved answers', async () => {
     rpc.machine.mockImplementation(async (request: Readonly<{ method: string }>) => request.method === RPC_METHODS.STAT_FILE
         ? { success: true, exists: true, kind: 'file', sizeBytes: 10, modifiedMs: 1 } : undefined);

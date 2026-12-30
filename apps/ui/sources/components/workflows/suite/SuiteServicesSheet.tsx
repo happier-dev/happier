@@ -7,6 +7,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { randomUUID } from '@/platform/randomUUID';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
@@ -28,6 +29,7 @@ import { useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
 import { RecordingFileField, showSuiteAnswersSheet, useSuiteRecording, useSuiteService, writeSuiteService } from './SuiteAnswersSheet';
 import { showSuiteSheet, SuiteSheetBody, type SuiteSheetProps, type SuiteSheetTarget } from './SuiteSheet';
 import { describeServiceRun } from './suiteStartingStatePresentation';
+import type { SuiteAnswerRecording } from './useSuiteAnswerRecording';
 
 const MODES = ['passThrough', 'answers', 'block'] as const satisfies readonly BrowserRequestServiceV1['mode'][];
 const MODE_MENU_PX = 346;
@@ -38,15 +40,23 @@ const modeWords = (mode: BrowserRequestServiceV1['mode']) => mode === 'passThrou
 /** The host a person knows the service by; an unusual scheme stays in sight. */
 const shownAddress = (origins: readonly string[]) => origins.map(origin => origin.replace(/^https:\/\//u, '')).join(', ');
 
+const readWhole = (recording: SuiteAnswerRecording) => recording;
+
 function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; editable: boolean; first: boolean }>): React.ReactElement | null {
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
     const phone = useDeviceType() === 'phone';
     const service = useSuiteService(props.draftStore, props.serviceId);
-    const saved = useSuiteRecording(props.sources, service);
+    const suiteName = useWorkflowEditorSelector(props.draftStore, readSuiteName);
+    const recording = useWorkflowEditorSelector(props.recording, readWhole);
+    const saved = useSuiteRecording(props.sources, service, recording.savedBy);
     if (service === null) return null;
     const testID = `${props.testID}-service:${service.id}`;
     const withoutAnswers = service.mode === 'answers' && !service.recordingFile && !service.answers?.length;
+    const active = recording.active?.serviceId === service.id ? recording.active : null;
+    const unsaved = recording.unsaved?.serviceId === service.id && service.mode === 'answers' ? recording.unsaved.reason : null;
+    const records = withoutAnswers && props.editable ? recording.record : null;
+    const said = saved.error ?? (records ? t('workflowSuites.start.notRecorded') : describeServiceRun(service, saved.recording));
     const choose = (id: string) => {
         if (id === 'remove') return writeSuiteService(props, service.id, null);
         const mode = MODES.find(known => known === id);
@@ -65,10 +75,22 @@ function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; edit
                         <Text variant="body" style={styles.title}>{service.name}</Text>
                         <Text variant="meta" style={styles.host}>{shownAddress(service.origins)}</Text>
                     </View>
-                    <Text variant="meta" style={styles.sentence}>{saved.error ?? describeServiceRun(service, saved.recording)}</Text>
-                    {withoutAnswers && props.editable ? <View style={styles.file}><RecordingFileField {...props} testID={testID} service={service} /></View> : null}
+                    {active ? (
+                        <View style={styles.recording} accessibilityLiveRegion="polite">
+                            <ActivitySpinner size={ICON_SIZE.xxs} />
+                            <Text testID={`${testID}-recording`} variant="meta" style={[styles.sentence, styles.recordingWords]}>{active.count === null ? t('workflowSuites.start.recordingOn', { name: suiteName })
+                                : t('workflowSuites.start.recordingCount', { name: suiteName, count: active.count })}</Text>
+                        </View>
+                    ) : withoutAnswers && unsaved ? null : <Text variant="meta" style={styles.sentence}>{said}</Text>}
+                    {unsaved && !active ? <Text testID={`${testID}-unsaved`} accessibilityLiveRegion="polite" variant="meta" style={styles.sentence}>{unsaved}</Text> : null}
+                    {withoutAnswers && props.editable && !records && !active ? <View style={styles.file}><RecordingFileField {...props} testID={testID} service={service} /></View> : null}
                 </View>
-                {service.mode !== 'answers' || withoutAnswers ? null : (
+                {active ? !props.editable ? null : (
+                    <RoundButton testID={`${testID}-stop`} display="secondary" size="small" title={t('common.stop')} disabled={active.stop === null} onPress={() => active.stop?.()} />
+                ) : records ? (
+                    <RoundButton testID={`${testID}-record`} display="secondary" size="small" title={t('workflowSuites.start.record')} disabled={recording.active !== null}
+                        leading={<Icon name="radio-button" size={ICON_SIZE.xs} color={theme.colors.text.primary} />} onPress={() => records(service.id)} />
+                ) : service.mode !== 'answers' || withoutAnswers ? null : (
                     <View><TextLinkButton testID={`${testID}-answers`} label={t('workflowSuites.start.seeAnswers')} size="meta" tone="strong"
                         onPress={() => showSuiteAnswersSheet({ ...props, testID: `${testID}-saved` }, service, props.editable)} /></View>
                 )}
@@ -134,6 +156,7 @@ function NewService(props: SuiteSheetTarget & Readonly<{ onDone: () => void }>):
     );
 }
 
+const readSuiteName = (draft: WorkflowEditorDraft) => draft.name.trim() || t('workflowSuites.page.newSuite');
 type ServicesSheetProps = SuiteSheetProps & Readonly<{ editable: boolean }>;
 const readServiceIds = (draft: WorkflowEditorDraft) => JSON.stringify(readSuiteStartingState(draft).services.map(service => service.id));
 
@@ -143,7 +166,7 @@ function ServicesSheet(props: ServicesSheetProps): React.ReactElement {
     const idsJson = useWorkflowEditorSelector(props.draftStore, readServiceIds);
     const ids = React.useMemo(() => JSON.parse(idsJson) as readonly string[], [idsJson]);
     const [adding, setAdding] = React.useState(false);
-    const target: SuiteSheetTarget = { draftStore: props.draftStore, onChange: props.onChange, sources: props.sources, testID };
+    const target: SuiteSheetTarget = { draftStore: props.draftStore, onChange: props.onChange, sources: props.sources, recording: props.recording, testID };
     const footer = React.useMemo(() => (
         <ModalCardFooterActions><RoundButton testID={`${testID}-done`} title={t('common.done')} onPress={onClose} /></ModalCardFooterActions>
     ), [onClose, testID]);
@@ -175,6 +198,8 @@ const styles = StyleSheet.create(theme => ({
     title: { color: theme.colors.text.primary, ...Typography.default('medium') },
     host: { color: theme.colors.text.tertiary, flexShrink: 1 },
     sentence: { color: theme.colors.text.secondary },
+    recording: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
+    recordingWords: { flexShrink: 1 },
     file: { marginTop: theme.space.s8 },
     mode: { width: 196, color: theme.colors.text.primary },
     modePhone: { marginStart: ICON_SIZE.sm + theme.space.s12 },

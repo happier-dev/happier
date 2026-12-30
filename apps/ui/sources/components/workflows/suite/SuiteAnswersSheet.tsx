@@ -27,6 +27,7 @@ import { SuiteNoPlace } from './SuitePickSheet';
 import { showSuiteSheet, SuiteSheetBody, type SuiteSheetProps, type SuiteSheetTarget } from './SuiteSheet';
 import { recordedAt } from './suiteStartingStatePresentation';
 import type { SuiteStartingStateSources } from './suiteStartingStateSources';
+import type { SuiteAnswerRecording } from './useSuiteAnswerRecording';
 import { useSuiteRead } from './useSuiteRead';
 
 /** Reads and writes one service of the suite; writing keeps every other service as it stands. */
@@ -64,14 +65,16 @@ export function RecordingFileField(props: SuiteSheetTarget & Readonly<{ service:
 }
 
 /** What the service's file holds, read while it is on screen. */
-export function useSuiteRecording(sources: SuiteStartingStateSources | null, service: BrowserRequestServiceV1 | null) {
+export function useSuiteRecording(sources: SuiteStartingStateSources | null, service: BrowserRequestServiceV1 | null, savedBy: string | null) {
     const file = service?.mode === 'answers' ? service.recordingFile : undefined;
     const readFile = sources?.readFile;
-    const text = useSuiteRead(React.useMemo(() => file && readFile ? (signal: AbortSignal) => readFile(file, signal) : null, [file, readFile]));
+    // A Run that recorded again leaves a new file under the same name.
+    const text = useSuiteRead(React.useMemo(() => file && readFile ? (signal: AbortSignal) => readFile(file, signal) : null, [file, readFile, savedBy]));
     const recording = React.useMemo(() => text.value === null || service === null ? null : readRecordedAnswerDetails(text.value, service), [service, text.value]);
     return { ...text, file, recording, reading: file !== undefined && sources !== null && text.value === null && text.error === null };
 }
 
+const readWhole = (recording: SuiteAnswerRecording) => recording;
 type AnswersSheetProps = SuiteSheetProps & Readonly<{ serviceId: string; editable: boolean }>;
 
 /** A plain fact under the answers: what was done with them, or where they are kept. */
@@ -96,9 +99,12 @@ function AnswersFact(props: Readonly<{ icon: IconName; title: string; path?: boo
 /** What a run replays for one service, as its file (or the suite itself) holds it. */
 function AnswersSheet(props: AnswersSheetProps): React.ReactElement {
     const { draftStore, editable, onClose, serviceId, sources, testID } = props;
+    const { theme } = useUnistyles();
     const [naming, setNaming] = React.useState(false);
     const service = useSuiteService(draftStore, serviceId);
-    const text = useSuiteRecording(sources, service);
+    const recorder = useWorkflowEditorSelector(props.recording, readWhole);
+    const phone = useDeviceType() === 'phone';
+    const text = useSuiteRecording(sources, service, recorder.savedBy);
     const { file, reading: loading, recording } = text;
     const readCommit = sources?.readRecordingCommit;
     // A folder without source control, or a computer that can't say, leaves the line without the words.
@@ -111,8 +117,14 @@ function AnswersSheet(props: AnswersSheetProps): React.ReactElement {
     };
     const title = t('workflowSuites.start.answersTitle', { name: service?.name ?? '' });
     const subtitle = recording?.firstRequestAt ? t('workflowSuites.start.answersFrom', { when: recordedAt(recording.firstRequestAt) }) : t('workflowSuites.start.answersLead');
+    // The services stand behind this sheet and show how the recording goes.
+    const again = !editable || service === null || recorder.record === null ? null : {
+        testID: `${testID}-record`, title: t('workflowSuites.start.recordAgain'), display: 'secondary' as const, disabled: recorder.active !== null,
+        leading: <Icon name="radio-button" size={ICON_SIZE.xs} color={theme.colors.text.primary} />,
+        onPress: () => { recorder.record?.(serviceId); onClose(); },
+    };
     const footer = (
-        <ModalCardFooterActions>
+        <ModalCardFooterActions {...(again === null ? {} : phone ? { cancel: again, phoneCancel: true } : { lead: <RoundButton {...again} /> })}>
             <RoundButton testID={`${testID}-done`} title={t('common.done')} onPress={onClose} />
         </ModalCardFooterActions>
     );

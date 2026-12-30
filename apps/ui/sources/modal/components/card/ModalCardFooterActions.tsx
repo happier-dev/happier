@@ -23,7 +23,7 @@ export const ModalCardFlowBackContext = React.createContext<ModalCardFlowBack | 
 /** Core's sheet, localized dismissal and text bindings for the shared short-card footer. */
 export function ModalCardFooterActions(props: Readonly<{
   /** The quiet dismissal; `title` names it when it is not Cancel (Back one step in, Close after a run). */
-  cancel?: Readonly<{ onPress: () => void; testID?: string; disabled?: boolean; title?: string; display?: 'secondary' }>;
+  cancel?: Readonly<{ onPress: () => void; testID?: string; disabled?: boolean; title?: string; display?: 'secondary'; leading?: React.ReactNode }>;
   /** Keeps `cancel` in a phone sheet's footer beside its one main action; without it the head's X is the way out there. */
   phoneCancel?: boolean;
   /** One line, or two short lines that stack on a wide footer (a cost over "Cancel any time") and join on a phone. */

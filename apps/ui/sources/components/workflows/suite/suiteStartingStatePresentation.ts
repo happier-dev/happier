@@ -42,9 +42,23 @@ function describeService(service: BrowserRequestServiceV1): string {
 }
 
 /** The page's one line about them: what a run answers for them, else what it holds back, else what it reaches. */
-export function describeServices(services: readonly BrowserRequestServiceV1[]): string {
+export function describeServices(services: readonly BrowserRequestServiceV1[], recording: Readonly<{ serviceId: string | null }> | null = null): string {
     const named = (['answers', 'block', 'passThrough'] as const).map(mode => services.filter(service => service.mode === mode)).find(some => some.length > 0);
-    return (named ?? []).map(describeService).join(' · ');
+    const line = (named ?? []).map(service => service.id === recording?.serviceId ? t('workflowSuites.start.whileRecording', { what: describeService(service) }) : describeService(service)).join(' · ');
+    // Another device's recording is known before its service is.
+    return recording !== null && !named?.some(service => service.id === recording.serviceId) ? t('workflowSuites.start.whileRecording', { what: line }) : line;
+}
+
+/** Why a recording left no answers behind. The Run keeps its own verdict: one that passed is said to have passed. */
+export function describeUnsavedAnswers(errorCode: string, name: string): string {
+    switch (errorCode) {
+        case 'cancelled': return t('workflowSuites.start.unsavedStopped');
+        case 'browser_har_run_did_not_pass': return t('workflowSuites.start.unsavedNotPassed');
+        case 'browser_har_no_answers': return t('workflowSuites.start.unsavedNoAnswers', { name });
+        case 'hash_mismatch': case 'expected_file_missing': case 'expected_file_absent': return t('workflowSuites.start.unsavedChanged');
+        case 'browser_har_recording_lost': case 'browser_request_rules_recording_unavailable': return t('workflowSuites.start.unsavedLost');
+        default: return t('workflowSuites.start.unsavedOther');
+    }
 }
 
 /** The one plain sentence of what a run does with a service; once its file is read, how much is in it and from when. */

@@ -10,8 +10,9 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalChromeCardConfig } from '@/modal/types';
 
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import type { WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
+import type { WorkflowEditorDraftStore, WorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
 import type { SuiteStartingStateSources } from './suiteStartingStateSources';
+import type { SuiteAnswerRecording } from './useSuiteAnswerRecording';
 
 /** What every sheet of the Starting state works on: the page's own draft, and the reads of the place it runs in. */
 export type SuiteSheetTarget = Readonly<{
@@ -19,6 +20,8 @@ export type SuiteSheetTarget = Readonly<{
     onChange: (next: WorkflowEditorDraft) => void;
     /** Null while nobody chose where the suite runs. */
     sources: SuiteStartingStateSources | null;
+    /** The recording of a service's answers: the section runs it, its sheets show it. */
+    recording: WorkflowEditorReadable<SuiteAnswerRecording>;
     testID: string;
 }>;
 export type SuiteSheetProps = SuiteSheetTarget & Partial<CustomModalInjectedProps> & Readonly<{ onClose: () => void }>;

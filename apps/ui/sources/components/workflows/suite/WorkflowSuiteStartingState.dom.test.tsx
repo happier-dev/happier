@@ -28,12 +28,13 @@ vi.mock('react-native-keyboard-controller', async () => {
 const { ModalProvider } = await import('@/modal/ModalProvider');
 const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
 const { SuiteStartingStateSection } = await import('./WorkflowSuiteStartingState');
-const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');
+const { createWorkflowEditorReadable, useWorkflowEditorSelector } = await import('../editor/workflowEditorDraftStore');
 const { createWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowEditorDraft');
 const { readSuiteStartingState } = await import('@/sync/domains/workflows/workflowSuiteStartingState');
 const { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowAuthoring');
 type Draft = ReturnType<typeof createWorkflowEditorDraft>;
 type Sources = NonNullable<React.ComponentProps<typeof SuiteStartingStateSection>['sources']>;
+type Runs = NonNullable<React.ComponentProps<typeof SuiteStartingStateSection>['answerRuns']>;
 
 type Binding = WorkflowActionLeafV1['input'][string];
 const literal = (value: Extract<Binding, { kind: 'literal' }>['value']): Binding => ({ kind: 'literal', value });
@@ -62,6 +63,7 @@ const sources = (over: Partial<Sources> = {}): Sources => ({
         { request: { method: 'GET', url: 'https://maps.example/tile?key=REDACTED' }, response: { status: 200, content: { size: 2048 } } },
         { request: { method: 'GET', url: 'https://other.example/not-this' }, response: { status: 200, content: { size: 1 } } },
     ] } }),
+    readRecordingHash: async () => 'absent',
     readRecordingCommit: async () => true,
     openRecordingCommit: async () => true,
     writeTestData: async () => true,
@@ -656,4 +658,119 @@ it('says why sign-ins cannot be brought in yet, and uses the address of a servic
     await choose('import_accountant');
     await said('start-sign-in', 'Accountant');
     expect(asked).toMatchObject([{ kind: 'externalUrl', url: 'http://localhost:5173/' }]);
+});
+
+/** A saved suite whose Runs answer only when the test says so; the start and stop of a Run are the Home's. */
+async function recording(service: BrowserRequestServiceV1, over: Partial<Sources> = {}, latest: Runs['latest'] = null) {
+    const store = createWorkflowEditorReadable(suite(setup(outside([service]), browser), test));
+    const run = createWorkflowEditorReadable<Runs['latest']>(latest);
+    const start = vi.fn(async ({ serviceId }: Parameters<Runs['start']>[0]) => { run.set({ id: 'run', state: 'running', recording: undefined, serviceId, startedHere: true }); });
+    const stop = vi.fn(async (_runId: string) => {});
+    const live = sources(over);
+    function Suite() {
+        const now = useWorkflowEditorSelector(run, value => value);
+        const answerRuns = React.useMemo((): Runs => ({ latest: now, start, cancelStart: null, stop }), [now]);
+        return <SuiteStartingStateSection draftStore={store} onChange={next => store.set(next)} editable sources={live} testIDPrefix="start" answerRuns={answerRuns} />;
+    }
+    await act(async () => root.render(<ModalProvider><ListPresentationProvider value="page" pageInsets="contained"><Suite key={Math.random()} /></ListPresentationProvider></ModalProvider>));
+    const says = (change: Partial<NonNullable<Runs['latest']>>) => act(async () => run.set({ ...run.get()!, ...change }));
+    return { store, start, stop, says, services: () => readSuiteStartingState(store.get()).services };
+}
+const { recordingFile: _none, ...WAITING } = MAPS;
+const ROW = 'start-services-sheet-service:maps';
+
+it('records the answers of a service on a live run, shows how many came, and uses the file once the run has passed', async () => {
+    const taken = '.happier/recordings/maps.har';
+    const { start, stop, says, services } = await recording(WAITING, { readRecordingHash: async path => path === taken ? 'a'.repeat(64) : 'absent' });
+    await press('start-services');
+    expect((await shown(ROW)).textContent).toContain('No saved answers yet');
+    expect(find(`${ROW}-file`)).toBeNull();
+    await press(`${ROW}-record`);
+    await shown(`${ROW}-recording`);
+    // Somebody else's file keeps its name; the suite itself stays as it is while the run goes on.
+    expect(readSuiteStartingState({ ...start.mock.calls[0]![0].definition, draftId: 'run', name: '' }).services)
+        .toEqual([{ id: 'maps', name: 'Maps', origins: MAPS.origins, mode: 'passThrough', record: { file: '.happier/recordings/maps-2.har', expectedHash: 'absent' } }]);
+    expect(services()).toEqual([WAITING]);
+
+    await says({ recording: { status: 'recording', count: 4 } });
+    expect(find(`${ROW}-recording`)?.textContent).toBe('Recording on a live run of Nightly · 4 answers so far');
+    expect(find('start-services')?.textContent).toBe('Maps faked, recording…');
+    await press(`${ROW}-stop`);
+    expect(stop).toHaveBeenCalledWith('run');
+
+    // The verdict arrives before the file is written; that is not a lost recording.
+    await says({ state: 'succeeded' });
+    expect(find(`${ROW}-unsaved`)).toBeNull();
+    await says({ recording: { status: 'saved', count: 4, serviceId: 'maps', file: '.happier/recordings/maps-2.har' } });
+    await gone(`${ROW}-recording`);
+    expect(services()).toEqual([{ ...WAITING, recordingFile: '.happier/recordings/maps-2.har' }]);
+    await shown(`${ROW}-answers`);
+    expect(find(ROW)?.textContent).toContain('1 saved answer');
+});
+
+it.each([
+    ['failed', 'browser_har_run_did_not_pass', 'Not saved, because the run didn’t pass'],
+    ['cancelled', 'browser_har_run_did_not_pass', 'Not saved, because the run was stopped'],
+    ['succeeded', 'browser_har_no_answers', 'The run passed, but the app never asked Maps, so there was nothing to save'],
+    ['succeeded', 'hash_mismatch', 'The run passed, but the file changed in the meantime. Your file stays as it is'],
+    ['interrupted', 'browser_har_recording_lost', 'The recording was lost, so nothing was saved'],
+    ['succeeded', 'disk_full', 'The run passed, but its answers couldn’t be saved'],
+] as const)('says why a run that %s (%s) left no answers, and offers to record again', async (state, errorCode, reason) => {
+    const { says, services } = await recording(WAITING);
+    await press('start-services');
+    await press(`${ROW}-record`);
+    await says({ state, recording: { status: 'unsaved', count: 2, errorCode } });
+    expect((await shown(`${ROW}-unsaved`)).textContent).toBe(reason);
+    expect(services()).toEqual([WAITING]);
+    await shown(`${ROW}-record`);
+    expect(find(`${ROW}-stop`)).toBeNull();
+});
+
+it('records again only over the file it saw, and reads the new answers from it', async () => {
+    let hash = 'b'.repeat(64);
+    let size = 1;
+    const { start, says, services } = await recording(MAPS, { readRecordingHash: async () => hash,
+        readFile: async () => JSON.stringify({ log: { entries: Array.from({ length: size }, () => ({ request: { method: 'GET', url: 'https://maps.example/tile' }, response: { status: 200, content: { size: 1 } } })) } }) });
+    await press('start-services');
+    await press(`${ROW}-answers`);
+    await press(`${ROW}-saved-record`);
+    await gone(`${ROW}-saved`);
+    await shown(`${ROW}-recording`);
+    expect(readSuiteStartingState({ ...start.mock.calls[0]![0].definition, draftId: 'run', name: '' }).services[0]?.record).toEqual({ file: MAPS.recordingFile, expectedHash: hash });
+    size = 3;
+    hash = 'c'.repeat(64);
+    await says({ state: 'succeeded', recording: { status: 'saved', count: 3, serviceId: 'maps', file: MAPS.recordingFile! } });
+    await vi.waitFor(async () => { await act(async () => {}); expect(find(ROW)?.textContent).toContain('3 saved answers'); });
+    expect(services()).toEqual([MAPS]);
+
+    // The answers from before stay in sight when a later recording leaves nothing.
+    await press(`${ROW}-answers`);
+    await press(`${ROW}-saved-record`);
+    await says({ id: 'next', state: 'failed', recording: { status: 'unsaved', count: 0, errorCode: 'browser_har_run_did_not_pass' } });
+    expect((await shown(`${ROW}-unsaved`)).textContent).toContain('didn’t pass');
+    expect(find(ROW)?.textContent).toContain('3 saved answers');
+});
+
+it('takes the answers of a run that passed while the page was closed, unless the person has chosen otherwise since', async () => {
+    const saved = { id: 'before', state: 'succeeded', serviceId: 'maps', startedHere: false,
+        recording: { status: 'saved', count: 2, serviceId: 'maps', file: '.happier/recordings/maps.har' } } as const;
+    const waiting = await recording(WAITING, {}, saved);
+    expect(waiting.services()).toEqual([MAPS]);
+    const live = await recording({ ...WAITING, mode: 'passThrough' }, {}, saved);
+    expect(live.services()).toEqual([{ ...WAITING, mode: 'passThrough' }]);
+});
+
+it('says why nothing was started', async () => {
+    const { start } = await recording(WAITING, { readRecordingHash: async () => { throw new Error('The computer is offline'); } });
+    await press('start-services');
+    await press(`${ROW}-record`);
+    await vi.waitFor(async () => { await act(async () => {}); expect(document.body.textContent).toContain('Request failed.'); });
+    expect(start).not.toHaveBeenCalled();
+});
+
+it('keeps the way to name a file for a suite no run can record for', async () => {
+    await open(suite(setup(outside([WAITING]), browser), test));
+    await press('start-services');
+    await shown(`${ROW}-file`);
+    expect(find(`${ROW}-record`)).toBeNull();
 });

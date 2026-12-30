@@ -29,7 +29,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { resolveWorkflowProjectWorkspaceRefId } from '@/sync/domains/workflows/workflowProjectTarget';
 import { SUITE_BRANCH_PLUGIN_ID } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
-import { workspaceReadFile } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
+import { workspaceReadFile, workspaceStatFile } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
 import { decodeWorkspaceFileText } from '@/sync/ops/workspaceFileSystem/workspaceFileTextDecoding';
 import { readCurrentProjectAccountRows } from '@/sync/store/domains/projectAccountRows';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
@@ -188,6 +188,13 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
             },
             readDatabases: signal => readAccountDatabases(binding, readWorkspaceRef()?.source?.sourceId, signal),
             readFile: async (path, signal) => (await readProjectText(path, signal)).text,
+            readRecordingHash: async (path, signal) => {
+                const file = await workspaceStatFile(filesystemScope, path, { includeContentHash: true, signal });
+                if (!file.success) throw unavailable(file.errorCode ?? file.error);
+                if (!file.exists) return 'absent';
+                if (!file.contentHash) throw unavailable('file_hash_unavailable');
+                return file.contentHash;
+            },
             readRecordingCommit: async (path, signal) => {
                 const absolute = resolveWorkspaceSubpathV1(directory, path);
                 if (!absolute.ok) throw unavailable(absolute.reason);

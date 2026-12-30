@@ -162,6 +162,11 @@ export type WorkflowSuiteCopy = Readonly<{
         notCommitted: string; commit: string;
         /** Bringing sign-ins into a profile: why it can't, while it runs, and a browser it left behind. */
         importNoAddress: string; importing: string; importLeftOpen: (params: Readonly<{ reason: string }>) => string;
+        /** A run with one service live that keeps what it answers. */
+        record: string; recordAgain: string; notRecorded: string; recordNoTests: string;
+        recordingOn: (params: Readonly<{ name: string }>) => string; recordingCount: (params: Readonly<{ name: string }> & Count) => string; whileRecording: (params: Readonly<{ what: string }>) => string;
+        /** Why a recording left nothing behind; a run that passed is said to have passed. */
+        unsavedStopped: string; unsavedNotPassed: string; unsavedNoAnswers: (params: Readonly<{ name: string }>) => string; unsavedChanged: string; unsavedLost: string; unsavedOther: string;
     }>;
 }>;
 
