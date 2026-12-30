@@ -13,8 +13,10 @@ import {
     Platform,
     Text as RNText,
     TextInput as RNTextInput,
+    type StyleProp,
     type TextInputProps as RNTextInputProps,
     type TextProps as RNTextProps,
+    type TextStyle,
 } from 'react-native';
 
 import { resolveThemeDefaultFontFamily, Typography } from '@/constants/Typography';
@@ -66,8 +68,8 @@ function resolveFontSizeFromStyle(style: unknown): number | null {
 export const TextSelectabilityScope = HappierTextSelectabilityScope;
 
 export type AppTextProps = Omit<RNTextProps, 'style'> & Readonly<{
-    /** App-owned hosts retain the complete React Native text style contract. */
-    style?: RNTextProps['style'];
+    /** App-owned hosts retain native styles and forward CSS text wrapping on Web. */
+    style?: StyleProp<TextStyle & Pick<React.CSSProperties, 'textWrap'>>;
     variant?: HappierTypeRole;
     emphasis?: HappierTypeEmphasis;
     dataSet?: Readonly<Record<string, unknown>>;
