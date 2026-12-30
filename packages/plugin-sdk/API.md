@@ -3125,6 +3125,7 @@
 | `./protocol` | `DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE` | value | any |
 | `./protocol` | `DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1` | value | any |
 | `./protocol` | `DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1` | value | any |
+| `./protocol` | `DEPLOYMENT_PAGE_EDITOR_VERSION_IDS_V1` | value | any |
 | `./protocol` | `DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1` | value | any |
 | `./protocol` | `DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1` | value | any |
 | `./protocol` | `DISCUSSION_QUICK_REACTIONS` | value | any |
