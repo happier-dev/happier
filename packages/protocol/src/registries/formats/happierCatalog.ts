@@ -36,7 +36,15 @@ export async function readHappierCatalogSummaryV1(ctx: RegistryFetchContextV1,
     return selectHappierCatalogItemV1(parseHappierCatalogV1(value).items, request)?.summary;
   }
   if (isCommunityIndexCatalogUrlV1(source.url)) {
-    const summary = await readCommunityIndexListingSummaryV1(ctx, source, request.itemId);
+    const summary = await readCommunityIndexListingSummaryV1(ctx, source, request.itemId).catch(async (error: unknown) => {
+      if (!(error instanceof RegistryFetchErrorV1) || error.status.state !== 'not_found' || !ctx.http.postJson) throw error;
+      // The exact listing supplies the kind, while only the batch result distinguishes a missing listing from a disabled Index.
+      const latest = (await readCommunityIndexLatestV1(ctx, source, [request.itemId])).get(request.itemId);
+      if (latest === 'removed') return undefined;
+      if (latest instanceof RegistryFetchErrorV1) throw latest;
+      throw error;
+    });
+    if (!summary) return undefined;
     const item = selectHappierCatalogItemV1([{ summary }], request);
     if (!item) throw new RegistryFetchErrorV1({ state: 'not_found' });
     return item.summary;

@@ -21,7 +21,7 @@ import { COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1, CommunityIndexListingRe
     CommunityIndexAdoptionReceiptV1Schema, CommunityIndexEngagementV1Schema, CommunityIndexFollowingV1Schema,
     CommunityIndexListingV1Schema, CommunityIndexPublisherPreviewV1Schema, CommunityIndexReportsV1Schema, freezeRegistryWorkflowV1,
     RegistryItemPayloadV1Schema, RegistryItemV1Schema, checkRegistryUpstreamV1,
-    createHappierCommunitySourceV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1 } from '@happier-dev/protocol/registries';
+    createHappierCommunitySourceV1, createRegistryHostV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1 } from '@happier-dev/protocol/registries';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import tweetnacl from 'tweetnacl';
 
@@ -271,6 +271,9 @@ describe('Community Index through the server API', () => {
                 items: itemIds.map(itemId => ({ key: itemId, provenance: { sourceId: source.id, format: source.format,
                     sourceUrl: source.url, itemId, importedAt: 0, ref: { kind: 'version' as const, version: '1.0.0' } } })),
             });
+            const checkCopy = (itemId: string, kind: 'designSystem' | 'prompt' = 'designSystem', transport = http) =>
+                createRegistryHostV1({ host: 'node', readSources: async () => [source], http: transport }).execute(
+                    'registries.updates.check', { kind, source: { sourceId: source.id, itemId, version: '2.0.0' } });
             const listingReads: string[] = [];
             const stop = observeSqliteRequests({ before: ({ model, action }) => {
                 if (model === 'CommunityIndexListing') listingReads.push(action);
@@ -303,13 +306,17 @@ describe('Community Index through the server API', () => {
                 older.register(import('@fastify/cors'), createApiCorsOptions(process.env));
             }, async older => {
                 requests.length = 0;
-                const fallback = await check(installed, { ...http, postJson: (url, body) => read('POST', url, body, older) });
+                const transport = { ...http, postJson: (url: string, body: object) => read('POST', url, body, older) };
+                const fallback = await check(installed, transport);
                 expect(requests).toEqual([`POST ${batchPath}`, ...installed.map(slug => `GET /v1/community-index/listings/${slug}`)]);
                 expect([...fallback]).toEqual([
                     ['narrow-live', results.get('narrow-live')],
                     ['narrow-restricted', results.get('narrow-restricted')],
                     ['narrow-missing', { state: 'unchecked', reason: { state: 'not_found' } }],
                 ]);
+                expect(await checkCopy('narrow-missing', 'designSystem', transport)).toMatchObject({ results: [{
+                    kind: 'designSystem', key: 'narrow-missing', upstream: { state: 'unchecked', reason: { state: 'not_found' } },
+                }] });
             });
             const purged = await app.inject({ method: 'POST', url: '/v1/community-index/operator/listings/narrow-live/purge',
                 headers: bearer(token), payload: { reason: 'Remove the latest version', version: '2.0.0' },
@@ -319,12 +326,32 @@ describe('Community Index through the server API', () => {
             const afterPurge = await check(installed.slice(0, 1));
             expect(requests).toEqual([`POST ${batchPath}`]);
             expect(afterPurge.get('narrow-live')).toEqual({ state: 'update_available', latest: { kind: 'version', version: '9.0.0' } });
+            expect(await checkCopy('narrow-live')).toMatchObject({ results: [{
+                kind: 'designSystem', key: 'narrow-live', upstream: afterPurge.get('narrow-live'),
+            }] });
+            expect(await checkCopy('narrow-live', 'prompt')).toMatchObject({ results: [{
+                kind: 'prompt', key: 'narrow-live', upstream: { state: 'unchecked', reason: { state: 'not_found' } },
+            }] });
+            expect(await checkCopy('narrow-restricted')).toMatchObject({ results: [{
+                kind: 'designSystem', key: 'narrow-restricted', upstream: results.get('narrow-restricted'),
+            }] });
+
+            const withdraw = bindHomeDomainActionHttpRequestV1(COMMUNITY_INDEX_ACTION_IDS_V1.withdraw, { slug: 'narrow-live' });
+            const withdrawn = await app.inject({ method: 'DELETE', url: withdraw.path, headers: bearer(token) });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect((await app.inject('/v1/community-index/listings/narrow-live')).statusCode).toBe(404);
+            expect(await checkCopy('narrow-live')).toMatchObject({ results: [{
+                kind: 'designSystem', key: 'narrow-live', upstream: { state: 'removed_from_source' },
+            }] });
 
             harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'false' });
             requests.length = 0;
             const disabled = await check(installed);
             expect(requests).toEqual([`POST ${batchPath}`]);
             expect([...disabled]).toEqual(installed.map(slug => [slug, { state: 'unchecked', reason: { state: 'not_found' } }]));
+            expect(await checkCopy('narrow-live')).toMatchObject({ results: [{
+                kind: 'designSystem', key: 'narrow-live', upstream: { state: 'unchecked', reason: { state: 'not_found' } },
+            }] });
         }, { authentication: 'real' });
     });
 
