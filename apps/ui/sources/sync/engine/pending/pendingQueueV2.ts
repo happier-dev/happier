@@ -2718,6 +2718,7 @@ type PendingEnqueueCommitOutcome = Readonly<{
     committed: boolean;
     cancelled: boolean;
     alreadySettled?: boolean;
+    retainedForRetry?: true;
     wireIndeterminate?: true;
     didWrite?: boolean;
     terminal?: boolean;
@@ -2752,6 +2753,9 @@ async function enqueuePendingMessageV2Owned(params: {
     serverWireMode: PendingInputServerWireMode;
     requestedAction?: PendingMessageRequestedActionV1;
     resumeWhenAvailable?: boolean;
+    /** Retain the identity of a message whose original direct delivery may still arrive. */
+    retainForRetry?: true;
+    reviewApplyRetrySelection?: string;
     accountLifetime?: ServerAccountScopeLifetime;
     signal?: AbortSignal;
     isCurrent?: () => boolean | Promise<boolean>;
@@ -3027,6 +3031,8 @@ async function enqueuePendingMessageV2Owned(params: {
                 createdAt,
                 text: canonicalText,
                 displayText: canonicalDisplayText,
+                ...(params.reviewApplyRetrySelection !== undefined ? { reviewApplyRetrySelection: params.reviewApplyRetrySelection } : {}),
+                ...(params.retainForRetry ? { retainForRetry: true } : {}),
                 rawRecord: rawRecord!,
                 request: {
                     v: 1,
@@ -3054,6 +3060,8 @@ async function enqueuePendingMessageV2Owned(params: {
                 await completePendingOutboxCancellationIfRequested({ sessionId, localId, outboxScope, request });
                 return { committed: false, cancelled: true };
             }
+
+            if (params.retainForRetry) return { committed: false, cancelled: false, retainedForRetry: true };
 
             if (outboxRow.request.wakeProofPending && currentExistingOutboxRow) {
                 const ready = await preparePersistedPendingWakeProof(outboxRow, outboxScope, session, params.wakeProofCredentials);
@@ -3156,7 +3164,7 @@ async function enqueuePendingMessageV2Owned(params: {
             return { localId, accepted: true, cancelled: true, ...(typeof outcome.didWrite === 'boolean' ? { didWrite: outcome.didWrite } : {}) };
         }
 
-        if (outcome.wireIndeterminate === true) {
+        if (outcome.retainedForRetry === true || outcome.wireIndeterminate === true) {
             (await setPendingMessageSendState(sessionId, localId, 'unconfirmed', outboxScope));
             if (showsThinking()) storage.getState().clearSessionOptimisticThinking(sessionId);
             return { localId, accepted: false };
@@ -3254,7 +3262,8 @@ export async function replayPersistedPendingOutboxForSession(
             continue;
         }
         const existingProjection = findPendingOutboxProjection(sessionId, row.localId, outboxScope);
-        if (existingProjection?.sendState !== 'failed') {
+        // For a possibly accepted direct send, replay restores the Retry address without pressing Retry.
+        if (existingProjection?.sendState !== 'failed' && (row.operation === 'cancel' || !row.retainForRetry)) {
             localIdsNeedingRetry.push(row.localId);
         }
         const projectionKey = pendingOutboxProjectionIdentityKey({ sessionId, localId: row.localId, outboxScope });

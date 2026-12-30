@@ -79,7 +79,8 @@ export type ServerScopedSessionSendMessageDeps = Readonly<{
     displayText: string | undefined,
     metaOverrides: Record<string, unknown> | undefined,
     options: Readonly<{ localId: string; requestedAction: PendingMessageRequestedActionV1; recipient?: ParticipantRecipientV1; targetMachineId?: string;
-      hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin; resumeWhenAvailable?: boolean; serverId?: string }>,
+      hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin; resumeWhenAvailable?: boolean; retainForRetry?: true;
+      reviewApplyRetrySelection?: string; serverId?: string }>,
   ) => Promise<Readonly<{ localId: string; accepted: boolean; cancelled?: true; terminal?: true }>>;
   schedulePendingOutboxRetry: (params: Readonly<{
     sessionId: string;
@@ -144,6 +145,8 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
     providerDeliveryIntent?: 'immediate' | 'first_turn' | null;
     requestedAction?: PendingMessageRequestedActionV1;
     resumeWhenAvailable?: boolean;
+    retainForRetry?: true;
+    reviewApplyRetrySelection?: string;
     recipient?: ParticipantRecipientV1;
     targetMachineId?: string;
     hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin;
@@ -237,6 +240,8 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
             ...(args.targetMachineId ? { targetMachineId: args.targetMachineId } : {}),
             ...(args.hostAdmissionOrigin ? { hostAdmissionOrigin: args.hostAdmissionOrigin } : {}),
             ...(args.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: args.resumeWhenAvailable } : {}),
+            retainForRetry: args.retainForRetry,
+            reviewApplyRetrySelection: args.reviewApplyRetrySelection,
           },
         );
       } else {
@@ -320,6 +325,8 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
           requestedAction,
           ...(args.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: args.resumeWhenAvailable } : {}),
           hostAdmissionOrigin: args.hostAdmissionOrigin,
+          retainForRetry: args.retainForRetry,
+          reviewApplyRetrySelection: args.reviewApplyRetrySelection,
           metaOverrides: Object.keys(metaOverrides).length > 0 ? metaOverrides : undefined,
           encryption: {
             getSessionEncryption: async (candidateSessionId) => candidateSessionId === sessionId
@@ -336,6 +343,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
         if (
           !result.accepted
           && result.cancelled !== true
+          && !args.retainForRetry
           && shouldSchedulePendingOutboxTransportRetry(serverWireMode)
         ) {
           d.schedulePendingOutboxRetry({ sessionId, localId: result.localId, outboxScope });

@@ -389,6 +389,7 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           return await executeHostChild('session.message.send', { sessionId: apply.sessionId,
             ...(idempotencyKey ? { idempotencyKey } : {}),
             message: prompt }, { ...ctx,
+            retainReviewSessionMessageForRetry: true,
             // The person reads what was handed over; the instructions and raw finding data are the Agent's.
             sessionMessageDisplayText: [ctx.sessionMessageDisplayText ?? `Fix review findings (${findings.length})`, '',
               ...findings.map(finding => `- ${finding.title}${finding.filePath

@@ -7732,6 +7732,8 @@ class Sync {
             signal?: AbortSignal;
             accountLifetime?: ServerAccountScopeLifetime;
             resumeWhenAvailable?: boolean;
+            retainForRetry?: true;
+            reviewApplyRetrySelection?: string;
             /** The models this sender may run; the message runs on the first allowed one when needed. */
             allowedModels?: readonly ProviderBoundModelRef[] | null;
             allowedPermissionModes?: readonly PermissionMode[] | null;
@@ -7782,10 +7784,13 @@ class Sync {
             requestedAction,
             ...(options?.initialContent ? { initialContent: options.initialContent } : {}),
             ...(options?.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: options.resumeWhenAvailable } : {}),
+            retainForRetry: options?.retainForRetry,
+            reviewApplyRetrySelection: options?.reviewApplyRetrySelection,
             onLocalPendingProjectionCreated: options?.onLocalPendingProjectionCreated,
         });
         if (
-            result.accepted === false
+            !options?.retainForRetry
+            && result.accepted === false
             && typeof result.localId === 'string'
             && result.localId.length > 0
             && shouldSchedulePendingOutboxTransportRetry(serverWireMode)

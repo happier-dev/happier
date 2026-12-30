@@ -84,6 +84,7 @@ export type SessionMessageTargetContext = ActionExecutorContext & {
 export async function deliverSessionMessageToAccountPending(
   args: Parameters<SessionMessageDelivery>[0],
   resumeWhenAvailable?: boolean,
+  pendingOptions?: Readonly<{ retainForRetry?: true; reviewApplyRetrySelection?: string }>,
 ) {
   const { sessionId, message, serverId, recipient, requestedAction, displayText, messageMeta, permissionModeOverride, localId, signal } = args;
   const hostAdmissionOrigin = args.inputAdmission
@@ -93,7 +94,7 @@ export async function deliverSessionMessageToAccountPending(
   return projectServerScopedSessionSendMessageResult(await sendSessionMessageWithServerScope({
     sessionId, message, messageLocalId: localId, serverId, recipient, requestedAction, displayText,
     metaOverrides: args.modelSelection ? withSessionMessageModelSelectionV1(metaOverrides, args.modelSelection) : metaOverrides,
-    hostAdmissionOrigin, signal, resumeWhenAvailable, requireOwnBoundKey: args.requireOwnBoundResultKey,
+    hostAdmissionOrigin, signal, resumeWhenAvailable, ...pendingOptions, requireOwnBoundKey: args.requireOwnBoundResultKey,
   }));
 }
 
@@ -353,7 +354,10 @@ export function createSessionMessageDelivery(params: Readonly<{
           { ...actionContext, actionCaller: args.actionCaller ?? actionContext.actionCaller }, signal)
         : undefined;
       if (renewal) await renewal;
-      const waitAtHome = async (resumeWhenAvailable?: boolean, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>) => {
+      const isMountedReviewApply = actionContext.retainReviewSessionMessageForRetry === true
+        && actionContext.surface === 'ui' && actionContext.authority === 'present_user' && (args.actionCaller ?? actionContext.actionCaller)?.kind === 'host';
+      const waitAtHome = async (resumeWhenAvailable?: boolean, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>,
+        retainForRetry?: true) => {
         if (resumeWhenAvailable && target.stopped && !isRecipient && !isApprovalResult) {
           const refusal = await renewLentConnectedAccountsInContext(account, target, signal);
           if (refusal) return refusal;
@@ -361,7 +365,8 @@ export function createSessionMessageDelivery(params: Readonly<{
         const waiting = await withActionAccountRequestSignal(account, signal, pendingSignal =>
           deliverSessionMessageToAccountPending({ ...args, ...withFiles, serverId: account.serverId, signal: pendingSignal,
             inputAdmission: homeAdmission },
-          resumeWhenAvailable ?? (homeResume === 'queue_only' ? false : undefined)));
+          resumeWhenAvailable ?? (homeResume === 'queue_only' ? false : undefined), { retainForRetry,
+            reviewApplyRetrySelection: isMountedReviewApply ? actionContext.reviewApplyRetrySelection : undefined }));
         if (resumeWhenAvailable && authoredByPerson && 'status' in waiting && waiting.status === 'accepted') {
           endSessionStopHold({ accountLifetime: account.accountOnlyLifetime, sessionId, seen: target.stopHold });
         }
@@ -618,8 +623,18 @@ export function createSessionMessageDelivery(params: Readonly<{
         return canWaitAtHome && args.requestedAction?.kind === 'enqueue' ? await waitAtHome() : unavailableMachine;
       }
       const failure = ActionExecuteFailureSchema.safeParse(result);
-      if (args.reply === 'wait' && localId && failure.success && failure.data.effectAttempted !== false
-        && isActionOutcomeUnknownErrorCodeV1(failure.data.errorCode)) {
+      const receiptLost = failure.success && failure.data.effectAttempted !== false
+        && isActionOutcomeUnknownErrorCodeV1(failure.data.errorCode);
+      if (receiptLost && localId && canWaitAtHome && isMountedReviewApply
+        && !requiresReplyCustody && !isRecipient && !composerSubmission && 'message' in input) {
+        const arrival = await readConflictingSessionMessageArrival({ scope: account.accountLifetime.scope, sessionId, localId,
+          message: input.message, isCurrent: account.accountLifetime.isCurrent }).catch(() => undefined);
+        account.assertCurrent();
+        throwIfAborted(signal);
+        if (arrival === 'arrived') return { status: 'alreadyAccepted' as const, localId };
+        if (arrival !== 'different') return await waitAtHome(undefined, undefined, true);
+      }
+      if (args.reply === 'wait' && localId && receiptLost) {
         // The original input can still be settling when the Action receipt is lost.
         const scope = account.accountLifetime.scope;
         const reply = await readSessionMessageReply({ scope, sessionId, localId, signal, waitForSettlement: true });

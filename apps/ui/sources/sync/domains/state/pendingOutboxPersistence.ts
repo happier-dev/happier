@@ -36,6 +36,8 @@ export type PersistedPendingOutboxMessage = Readonly<{
     createdAt: number;
     text: string;
     displayText?: string;
+    reviewApplyRetrySelection?: string;
+    retainForRetry?: true;
     rawRecord: unknown;
     operation: 'enqueue' | 'cancel' | 'quarantined';
     quarantineReason?: PendingOutboxQuarantineReason;
@@ -131,6 +133,8 @@ function parseRow(sessionId: string, value: unknown): PersistedPendingOutboxMess
         createdAt,
         text,
         ...(typeof input.displayText === 'string' ? { displayText: input.displayText } : {}),
+        ...(typeof input.reviewApplyRetrySelection === 'string' ? { reviewApplyRetrySelection: input.reviewApplyRetrySelection } : {}),
+        ...(input.retainForRetry === true ? { retainForRetry: true } : {}),
         rawRecord: input.rawRecord,
         operation: quarantineReason ? 'quarantined' : input.operation === 'cancel' ? 'cancel' : 'enqueue',
         ...(quarantineReason ? { quarantineReason } : {}),

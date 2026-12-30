@@ -892,6 +892,33 @@ describe('pendingQueueV2 requested-action replay', () => {
     ]);
   });
 
+  it('rehydrates an uncertain Review input without scheduling it, while rearming ordinary Pending input', async () => {
+    const sessionId = 's_explicit_review_retry';
+    storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode: 'plain' } })]);
+    const reviewLocalId = 'review-delivery-awaiting-person';
+    const ordinaryLocalId = 'ordinary-pending-delivery';
+    const text = 'Retry only when asked';
+    const request = vi.fn(async () => currentPendingAck('enqueue', { localId: reviewLocalId }));
+    await expect(enqueuePendingMessageV2({
+      sessionId, localId: reviewLocalId, text, request, outboxScope, serverWireMode: 'pending_input_v1',
+      encryption: await createPendingQueueEncryption({ sessionId }), retainForRetry: true,
+      reviewApplyRetrySelection: '["review",["finding"]]',
+    })).resolves.toMatchObject({ localId: reviewLocalId, accepted: false });
+    const rawRecord = { role: 'user' as const, content: { type: 'text' as const, text: 'Ordinary input' }, meta: {} };
+    await savePendingOutboxMessage({
+      sessionId, localId: ordinaryLocalId, createdAt: 1, text: rawRecord.content.text, rawRecord,
+      request: { v: 1, body: JSON.stringify({ localId: ordinaryLocalId, content: { t: 'plain', v: rawRecord }, messageRole: 'user' }) },
+    }, outboxScope);
+
+    storage.getState().removePendingMessage(sessionId, reviewLocalId);
+    expect(await replayPersistedPendingOutboxForSession(sessionId, outboxScope)).toEqual([ordinaryLocalId]);
+    expect(storage.getState().sessionPending[sessionId]?.messages).toContainEqual(expect.objectContaining({
+      localId: reviewLocalId, source: 'local_outbound', pendingOutboxScope: outboxScope,
+    }));
+    expect(await loadPendingOutboxForSession(sessionId, outboxScope)).toContainEqual(expect.objectContaining({ localId: reviewLocalId }));
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it('does not auto-rearm failed same-scope custody on replay but permits explicit retry', async () => {
     const sessionId = 's_outbox_failed_replay';
     const localId = 'failed-replay-1';

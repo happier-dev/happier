@@ -1066,6 +1066,10 @@ export type ActionExecutorContext = Readonly<{
   onTransportIssued?: () => void;
   /** Host-only display projection for this Session message; never Action input. */
   sessionMessageDisplayText?: string;
+  /** Associates a mounted Apply selection with its device Pending input. Never serialized as Action input. */
+  reviewApplyRetrySelection?: string;
+  /** Keep a Review Session input in device Pending when the Computer may have accepted it. */
+  retainReviewSessionMessageForRetry?: true;
   /** Host-only walkthrough stop context for this Session message; never Action input. */
   sessionMessageScmWalkthroughQuestion?: ScmWalkthroughQuestionMetaV1;
   /** In-process observation for the caller's existing retry intent; never serialized or execution authority. */

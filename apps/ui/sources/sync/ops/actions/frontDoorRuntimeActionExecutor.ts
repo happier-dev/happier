@@ -32,7 +32,7 @@ export type UiActionOperation = Pick<UiActionExecutorContext,
   'signal' | 'presentUserConfirmation' | 'defaultSessionId' | 'actionRequestId' | 'onTransportIssued' | 'isPluginSettingsIntentCurrent' | 'sessionMessageDisplayText'
   | 'executionRunTargetMachineId' | 'executionRunLaunchOrigin' | 'externalActionTarget' | 'openRoute' | 'voiceSpeechSource' | 'reviewPublicProfilePreparedAction' | 'capturePublicProfilePreview' | 'publicProfilePreviewAdmission'
   | 'reviewNativeSignInLaunch' | 'rollbackResponseRecovery' | 'deliverDeploymentInventoryArtifacts' | 'hostedDeploymentBrokerEntry' | 'registryListRead'
-  | 'deliverArtifactRevisionHead' | 'newSessionDraftDeletion'> & Readonly<{
+  | 'deliverArtifactRevisionHead' | 'newSessionDraftDeletion' | 'reviewApplyRetrySelection'> & Readonly<{
     confirmed?: true;
   }>;
 

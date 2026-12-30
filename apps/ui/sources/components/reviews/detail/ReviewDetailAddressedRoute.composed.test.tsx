@@ -2,13 +2,16 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { deriveActionRequestPendingLocalId, PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
 import type { ReviewRoundComparisonCaptureV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
 import { createDeferred } from '@/dev/testkit';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { findPendingOutboxMessage } from '@/sync/domains/state/pendingOutboxPersistence';
 import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
 import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import {
@@ -32,6 +35,7 @@ import { createPlainMachineRowFixture, createMachineFixture } from '@/dev/testki
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installSessionActionFixture } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
@@ -395,6 +399,149 @@ it('sends the current selection from the mounted Apply action with a prior Workf
             await waitForHomeGovernance(() => expect(commentReads).toBeGreaterThan(beforeConfirm));
             await waitForHomeGovernance(() => expect(screen.findHostByTestId(destination)).toBeNull());
             expect(homes.requestsFor(pendingPath).filter(request => request.method === 'POST')).toHaveLength(1);
+        } finally {
+            await screen.unmount();
+        }
+    } finally {
+        await connection.dispose();
+    }
+});
+
+it.each([false, true])('retries the same mounted Apply after a lost Computer answer and late delivery (reopen: %s)', async reopen => {
+    const id = 'late-computer-fix';
+    const home = await addReviewHome(id, 'alice', 'Review the work', true, Promise.resolve());
+    homes.artifacts(home.serverId).replaceStoredRow(home.artifact);
+    const serverIdentityId = 'srv_review_retry';
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+    features.capabilities.session.pendingInput = { protocolVersion: 1 };
+    homes.answer(home.serverId, 'GET /v1/features', { body: features });
+    homes.answer(home.serverId, 'GET /v1/features/authenticated', { body: features });
+    homes.answer(home.serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    const connection = await restoreServerAccountForTest({
+        serverUrl: home.serverUrl, serverIdentityId, accountId: home.accountId, credentials: { token: home.token },
+        request: createSessionReadBatchFetchBoundary(homes.request),
+    });
+    try {
+        const { serverId } = connection;
+        const outboxScope = { serverId, accountId: home.accountId };
+        const machineId = 'repair-computer';
+        const target = installSessionActionFixture({ homes, storage, serverId, session: {
+            id: 'repair-session', ownerAccountId: home.accountId, encryptionMode: 'plain', active: true,
+            metadata: { path: '/repo', host: 'tester.local', homeDir: '/home/alice', machineId, flavor: 'claude' },
+        } });
+        await publishMachineInventoryForTest(outboxScope, [
+            createMachineFixture({ id: machineId, active: true, activeAt: Date.now(), presenceProtocolVersion: 1 }),
+        ]);
+        const { sync } = await import('@/sync/sync');
+        await sync.awaitBootstrapForegroundAcquisition();
+        const addFinding = (name: string, fingerprint: string, body: string) => buildReviewCommentFixture({
+            id: name, reviewId: id, accountId: home.accountId, roundOrdinal: 1, findingIdentity: fingerprint.repeat(64),
+            author: { kind: 'workflow', runId: 'source-review' },
+            workspace: { machineId, path: '/repo' }, reviewTriageStatus: 'accept', body,
+            finding: { id: name, title: name, summary: body, severity: 'high', category: 'correctness', filePath: `src/${name}.ts` },
+        });
+        const selected = addFinding('first-finding', 'a', 'Check the first result.');
+        const alternative = addFinding('second-finding', 'b', 'Check the other result.');
+        homes.answer(home.serverId, 'GET /v1/reviews/comments', {
+            body: { items: [selected, alternative].map(storePlainReviewCommentFixture), cursor: null },
+        });
+        const { machine } = await answerExternalActionAccountForHome(homes, home.serverId, {
+            machineId, actionId: 'action.spec.get', tokenEpoch: 0,
+            execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'), {
+                surface: 'ui', includeOutputSchema: false,
+            }) }),
+        });
+        homes.answer(home.serverId, 'GET /v1/machines', { body: [machine] });
+        homes.answer(home.serverId, 'GET /v1/machines?includeRevoked=true', { body: [machine] });
+        const attempts: Array<{ localId: string; message: string }> = [];
+        const stored = new Map<string, string>();
+        const messagePath = (localId: string) => `/v2/sessions/${target.id}/messages/by-local-id/${encodeURIComponent(localId)}`;
+        const publish = ({ localId, message }: { localId: string; message: string }) => {
+            stored.set(localId, message);
+            homes.answer(home.serverId, `GET ${messagePath(localId)}`, { body: { message: {
+                id: `message-${stored.size}`, seq: stored.size, localId, createdAt: 3, updatedAt: 3,
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: message } } },
+            } } });
+        };
+        await answerExternalActionAccountForHome(homes, home.serverId, {
+            machineId, actionId: 'session.message.send', tokenEpoch: 0,
+            execute(input, { requestId }) {
+                if (!input || typeof input !== 'object' || !('message' in input) || typeof input.message !== 'string') {
+                    throw new Error('Expected the direct Review input');
+                }
+                const localId = 'localId' in input && typeof input.localId === 'string'
+                    ? input.localId : deriveActionRequestPendingLocalId(requestId ?? '');
+                const attempt = { localId, message: input.message };
+                attempts.push(attempt);
+                if (attempts.length === 1) {
+                    homes.answer(home.serverId, `GET ${messagePath(localId)}`, { status: 404, body: {} });
+                    throw new TypeError('Failed to fetch');
+                }
+                publish(attempt);
+                return { status: 'accepted', localId };
+            },
+        });
+        const pendingPath = `/v2/sessions/${target.id}/pending`;
+        const pendingAttempts: string[] = [];
+        homes.answer(home.serverId, `POST ${pendingPath}`, { select: input => {
+            if (!input || typeof input !== 'object') throw new Error('Expected the Pending retry body');
+            const localId = PendingLocalIdSchema.parse(Reflect.get(input, 'localId'));
+            pendingAttempts.push(localId);
+            if (!stored.has(localId)) throw new Error('The original Computer delivery has not arrived');
+            return { status: 409, body: { code: 'session_input_idempotency_conflict' } };
+        } });
+        homes.answer(home.serverId, `GET ${pendingPath}`, { body: { pending: [] } });
+        navigator.params = { id, serverId };
+        let screen = await renderScreenWithHappierUi(<ModalProvider><ReviewDetailRoute /></ModalProvider>);
+        try {
+            const apply = 'review-detail:implement-primary';
+            const destination = `transcript-send-to-session-option-${target.id}`;
+            const applyToSession = async () => {
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId(apply)).not.toBeNull());
+                await screen.pressByTestIdAsync(apply);
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId(destination)).not.toBeNull());
+                await screen.pressByTestIdAsync(destination);
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId(destination)).toBeNull());
+            };
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('happier-list-selection-mode')).not.toBeNull());
+            await screen.pressByTestIdAsync('happier-list-selection-mode');
+            await screen.pressByTestIdAsync(`review-findings:select:${selected.id}`);
+            await applyToSession();
+            await waitForHomeGovernance(() => expect(attempts, homes.requests
+                .map(request => `${request.method} ${request.path}`).join('\n')).toHaveLength(1));
+            expect(attempts[0]!.message).toContain(selected.body);
+            expect(attempts[0]!.message).not.toContain(alternative.body);
+            expect(stored.size).toBe(0);
+            expect(pendingAttempts).toEqual([]);
+
+            const original = attempts[0]!;
+            const retained = () => findPendingOutboxMessage(target.id, original.localId, outboxScope);
+            await waitForHomeGovernance(() => expect(homes.requestsFor(messagePath(original.localId))
+                .filter(request => request.method === 'GET')).toHaveLength(1));
+            await waitForHomeGovernance(async () => expect(await retained()).toMatchObject({ localId: original.localId }));
+
+            publish(original);
+            if (reopen) {
+                await screen.unmount();
+                screen = await renderScreenWithHappierUi(<ModalProvider><ReviewDetailRoute /></ModalProvider>);
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId('happier-list-selection-mode')).not.toBeNull());
+                await screen.pressByTestIdAsync('happier-list-selection-mode');
+                await screen.pressByTestIdAsync(`review-findings:select:${selected.id}`);
+            }
+            await applyToSession();
+            await waitForHomeGovernance(() => expect(attempts.length + pendingAttempts.length).toBe(2));
+            expect(attempts.map(({ localId }) => localId)).toEqual([original.localId]);
+            await waitForHomeGovernance(async () => expect(await retained()).toBeNull());
+            expect(pendingAttempts).toEqual([original.localId]);
+            expect([...stored.keys()]).toEqual([original.localId]);
+
+            await screen.pressByTestIdAsync(`review-findings:select:${alternative.id}`);
+            await screen.pressByTestIdAsync(`review-findings:select:${selected.id}`);
+            await applyToSession();
+            await waitForHomeGovernance(() => expect(attempts).toHaveLength(2));
+            expect(attempts[1]!.localId).not.toBe(original.localId);
+            expect(attempts[1]!.message).toContain(alternative.body);
+            expect([...stored.keys()]).toEqual([original.localId, attempts[1]!.localId]);
         } finally {
             await screen.unmount();
         }

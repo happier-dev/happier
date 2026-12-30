@@ -223,6 +223,7 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
             ...(requestId ? { actionRequestId: requestId } : {}),
             ...(operation?.onTransportIssued ? { onTransportIssued: operation.onTransportIssued } : {}),
             ...(operation?.sessionMessageDisplayText !== undefined ? { sessionMessageDisplayText: operation.sessionMessageDisplayText } : {}),
+            ...(operation?.reviewApplyRetrySelection !== undefined ? { reviewApplyRetrySelection: operation.reviewApplyRetrySelection } : {}),
             ...(operation?.isPluginSettingsIntentCurrent ? { isPluginSettingsIntentCurrent: operation.isPluginSettingsIntentCurrent } : {}),
             ...(operation?.presentUserConfirmation ? { presentUserConfirmation: operation.presentUserConfirmation } : {}),
             ...(operation?.executionRunTargetMachineId ? { executionRunTargetMachineId: operation.executionRunTargetMachineId } : {}),

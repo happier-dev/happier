@@ -22,6 +22,7 @@ import { isReviewFindingFoundAgainReplyV1, projectReviewFindingRoundStatusV1, re
 import { selectSessionRunActionOwner } from '@/components/sessions/shell/sessionViewStableSession';
 import { createReviewCommentReplyMutationId, readOwnReviewFindingDecisionUndo } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { useStorage } from '@/sync/domains/state/storage';
+import { loadPendingOutboxForSession } from '@/sync/domains/state/pendingOutboxPersistence';
 import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ReviewFindingDecision } from '@/components/sessions/reviews/findings/ReviewFindingRow';
@@ -535,20 +536,67 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             return commentIds?.length ? [{ rowId: row.rowId, commentIds, path: row.finding.filePath }] : [];
         });
     }, [acceptedRows, commentIdsForRows]);
+    const implementationSelection = React.useCallback((rowIds?: readonly string[]) => {
+        const selected = rowIds ?? params.selectedRowIds;
+        return JSON.stringify([reviewId ?? [...new Set(members.map(member => member.runId))].sort(),
+            selected === undefined ? null : [...new Set(selected)].sort()]);
+    }, [members, params.selectedRowIds, reviewId]);
+    const retryApply = React.useCallback(async (sessionId: string, localIds: readonly string[]): Promise<string | null> => {
+        if (!accountLifetime?.isCurrent() || !canActRef.current || isApplying) return null;
+        setIsApplying(true);
+        setError(null);
+        try {
+            await Promise.all(localIds.map(localId => followUpExecution.executeValue('session.pending.retry', { sessionId, localId })));
+            const pending = await loadPendingOutboxForSession(sessionId, accountLifetime.scope);
+            const remaining = pending.map(row => row.localId).filter(localId => localIds.includes(localId));
+            if (!accountLifetime.isCurrent()) return null;
+            if (remaining.length > 0) {
+                setPendingApply({ accountLifetime, sessionId, localIds: remaining });
+                recordFailure({ ok: false, errorCode: SESSION_INPUT_PENDING_CODE, error: SESSION_INPUT_PENDING_CODE },
+                    t('session.reviewFindings.errors.applyAcceptedFailed'));
+                return null;
+            }
+            setPendingApply(current => current?.sessionId === sessionId ? null : current);
+            return sessionId;
+        } catch (error) {
+            if (followUpExecution.isCurrent()) recordFailure(error, t('session.reviewFindings.errors.applyAcceptedFailed'));
+            return null;
+        } finally {
+            setIsApplying(false);
+        }
+    }, [accountLifetime, followUpExecution.executeValue, followUpExecution.isCurrent, isApplying, recordFailure]);
+
+    const retryForSelection = React.useCallback(async (sessionId: string, rowIds?: readonly string[], editedText?: string): Promise<boolean | null> => {
+        if (!accountLifetime?.isCurrent() || !canActRef.current || isApplying) return false;
+        try {
+            const selection = implementationSelection(rowIds);
+            const pending = await loadPendingOutboxForSession(sessionId, accountLifetime.scope);
+            const localIds = pending.filter(row => row.operation === 'enqueue' && row.reviewApplyRetrySelection === selection
+                && (editedText === undefined || row.text === editedText.trim())).map(row => row.localId);
+            return localIds.length > 0 ? (await retryApply(sessionId, localIds)) !== null : null;
+        } catch (error) {
+            if (followUpExecution.isCurrent()) recordFailure(error, t('session.reviewFindings.errors.applyAcceptedFailed'));
+            return false;
+        }
+    }, [accountLifetime, followUpExecution.isCurrent, implementationSelection, isApplying, recordFailure, retryApply]);
+
     const implementFixes = React.useCallback(async (sessionId: string | null, rowIds?: readonly string[]): Promise<boolean> => {
         const commentIds = commentIdsForRows(rowIds);
         const capturedLifetime = accountLifetime;
-        if (!canActRef.current || !scope || !sessionId || !capturedLifetime?.isCurrent() || hasPendingDecisions || acceptedCount === 0) return false;
+        if (!sessionId) return false;
+        const retried = await retryForSelection(sessionId, rowIds);
+        if (retried !== null) return retried;
+        if (!canActRef.current || !scope || !capturedLifetime?.isCurrent() || hasPendingDecisions || acceptedCount === 0) return false;
         setError(null);
-        setPendingApply(null);
         setIsApplying(true);
         try {
+            const operation = { reviewApplyRetrySelection: implementationSelection(rowIds) };
             let results: readonly unknown[];
             const reviewIds = reviewId ? [reviewId] : [...new Set(members.flatMap(member => [...member.commentByFindingId.values()]
                 .map(comment => comment.reviewId).filter((reviewId): reviewId is string => Boolean(reviewId))))];
             if (reviewIds.length > 0) {
                 results = await Promise.all(reviewIds.map(reviewId => followUpExecution.executeValue('review.apply',
-                    { sessionId, reviewId, ...(commentIds === undefined ? {} : { commentIds }) })));
+                    { sessionId, reviewId, ...(commentIds === undefined ? {} : { commentIds }) }, operation)));
             } else {
                 // Legacy unbound runs have no Review resource yet; retain their admitted
                 // run-scoped input until the producer materializes a Review identity.
@@ -566,7 +614,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                             threadRefs: member.threadRefsByFindingId[finding.id] ?? [],
                         };
                     }),
-                })) })];
+                })) }, operation)];
             }
             const messages = results.map(value => ReviewFindingsApplyResultV1Schema.parse(value))
                 .filter(result => result.status !== 'unchanged');
@@ -587,26 +635,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         } finally {
             setIsApplying(false);
         }
-    }, [acceptedCount, accountLifetime, followUpExecution.executeValue, followUpExecution.isCurrent, hasPendingDecisions, members, recordFailure, reviewId, scope, commentIdsForRows]);
-
-    const retryApply = React.useCallback(async (): Promise<string | null> => {
-        if (!pendingApply || pendingApply.accountLifetime !== accountLifetime || !accountLifetime?.isCurrent()
-            || !canActRef.current || isApplying) return null;
-        setIsApplying(true);
-        setError(null);
-        try {
-            await Promise.all(pendingApply.localIds.map(localId => followUpExecution.executeValue('session.pending.retry', {
-                sessionId: pendingApply.sessionId, localId,
-            })));
-            setPendingApply(null);
-            return pendingApply.sessionId;
-        } catch (error) {
-            if (followUpExecution.isCurrent()) recordFailure(error, t('session.reviewFindings.errors.applyAcceptedFailed'));
-            return null;
-        } finally {
-            setIsApplying(false);
-        }
-    }, [accountLifetime, followUpExecution.executeValue, followUpExecution.isCurrent, isApplying, pendingApply, recordFailure]);
+    }, [acceptedCount, accountLifetime, followUpExecution.executeValue, followUpExecution.isCurrent, hasPendingDecisions, implementationSelection, members, recordFailure, retryForSelection, reviewId, scope, commentIdsForRows]);
 
     /** The Review Action prepares one fresh prompt; each destination keeps its own admission and approval. */
     const withPreparedApply = React.useCallback(async <T>(
@@ -819,7 +848,9 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             eligible: eligibleForImplementation,
             run: () => { fireAndForget(implementFixes(sessionId), { tag: 'useReviewFindingsModel.implementFixes' }); },
             runInSession: (sessionId: string, rowIds?: readonly string[]) => implementFixes(sessionId, rowIds),
-            retryInSession: pendingApply?.accountLifetime === accountLifetime ? retryApply : null,
+            retryForSelection,
+            retryInSession: pendingApply && pendingApply.accountLifetime === accountLifetime
+                ? () => retryApply(pendingApply.sessionId, pendingApply.localIds) : null,
             runInNewSession: (rowIds?: readonly string[]) => applyPreparedPrompt('newSession', rowIds),
             copyPrompt: (rowIds?: readonly string[]) => applyPreparedPrompt('clipboard', rowIds),
             prepareDraft: (rowIds?: readonly string[]) => withPreparedApply('draft', rowIds,
