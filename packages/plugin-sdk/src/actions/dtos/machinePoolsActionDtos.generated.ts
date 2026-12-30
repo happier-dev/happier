@@ -57,6 +57,7 @@ export type MachinePoolsActionInputById = {
         poolId: string;
         requestKey: string;
         purpose?: 'review' | 'run' | 'session' | 'workflow' | undefined;
+        startOrigin?: 'automatic' | 'press' | undefined;
         repository?: ActionDtoShape_49531d7a13e3a6bb;
         localRepositoryMachineIds?: string[] | undefined;
     };
@@ -110,5 +111,12 @@ export type MachinePoolsActionResultById = {
         poolId: string;
         reason: 'empty' | 'managed_preset_unavailable' | 'maximum_reached' | 'no_available_machine' | 'presence_unavailable' | 'worker_status_unavailable';
         code?: 'account_mode_mismatch' | 'acquisition_disabled' | 'admission_unavailable' | 'automation_rearm_required' | 'automation_resource_consent_required' | 'broker_operation_unavailable' | 'broker_rental_entry_changed' | 'broker_ssh_custody_unverified' | 'cloud_runs_required' | 'computer_key_unavailable' | 'computer_unreadable' | 'concurrent_computer_limit_reached' | 'connected_service_credential_reconnect_required' | 'controller_pairing_required' | 'controller_retired' | 'controller_unavailable' | 'credential_unavailable' | 'enrollment_attendance_required' | 'enrollment_identity_review_required' | 'enrollment_retired' | 'full_access_required' | 'home_compute_policy_excluded' | 'hosted_launch_requires_plain_preset' | 'insufficient_credits' | 'intent_changed' | 'invalid_request' | 'lease_unavailable' | 'managed_not_found' | 'managed_power_required' | 'native_intent_unsupported' | 'no_trusted_machine_online' | 'permission_denied' | 'placement_preset_managed_by_other_member' | 'plan_lapsed' | 'pool_keep_ready_met' | 'pool_no_available_machine' | 'preset_archived' | 'preset_limit_reached' | 'preset_not_found' | 'provider_unavailable' | 'request_conflict' | 'resource_mismatch' | 'spend_limit_reached' | 'team_compute_policy_excluded' | 'team_seat_required' | 'terms_acceptance_required' | undefined;
+    } | {
+        kind: 'waiting_for_capacity';
+        poolId: string;
+        blockers: {
+            machineId: string;
+            reason: 'machine_busy' | 'session_target_reached';
+        }[];
     };
 };

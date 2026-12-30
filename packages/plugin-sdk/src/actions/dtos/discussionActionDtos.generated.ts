@@ -100,6 +100,7 @@ export type DiscussionActionInputById = {
         firstMessage: {
             content: ActionDtoShape_90e27e3872093856;
             localId?: string | undefined;
+            reviewedAudience?: string | undefined;
             mentionedAccountIds?: string[] | undefined;
             mentionedSessionIds?: string[] | undefined;
             replyTarget?: ActionDtoShape_9245a42ec6b898df;

@@ -636,6 +636,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.analytics-views.actions.read'
     | 'plugins.analytics-views.actions.read-series'
     | 'plugins.analytics-views.actions.update'
+    | 'plugins.analytics-views.failure.database_connection_wrong_installation'
+    | 'plugins.analytics-views.failure.database_connection_wrong_machine'
     | 'plugins.analytics-views.widget.description'
     | 'plugins.analyticsViews.page.asOf'
     | 'plugins.analyticsViews.page.askAgent'
@@ -2630,6 +2632,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.failure.database_connection_share_grant_unfinished'
     | 'plugins.database.failure.database_connection_share_link_unfinished'
     | 'plugins.database.failure.database_connection_unavailable'
+    | 'plugins.database.failure.database_connection_wrong_installation'
+    | 'plugins.database.failure.database_connection_wrong_machine'
     | 'plugins.database.failure.database_editing_off'
     | 'plugins.database.failure.database_not_an_editor'
     | 'plugins.database.failure.database_outcome_unknown'
@@ -12203,6 +12207,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.new'
     | 'plugins.triage.tasks.newTaskHint'
     | 'plugins.triage.tasks.noCreateSource'
+    | 'plugins.triage.tasks.notAskedEncrypted'
     | 'plugins.triage.tasks.order.after'
     | 'plugins.triage.tasks.order.before'
     | 'plugins.triage.tasks.order.external'
@@ -13251,6 +13256,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.analytics-views.actions.read",
   "plugins.analytics-views.actions.read-series",
   "plugins.analytics-views.actions.update",
+  "plugins.analytics-views.failure.database_connection_wrong_installation",
+  "plugins.analytics-views.failure.database_connection_wrong_machine",
   "plugins.analytics-views.widget.description",
   "plugins.analyticsViews.page.asOf",
   "plugins.analyticsViews.page.askAgent",
@@ -15245,6 +15252,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.failure.database_connection_share_grant_unfinished",
   "plugins.database.failure.database_connection_share_link_unfinished",
   "plugins.database.failure.database_connection_unavailable",
+  "plugins.database.failure.database_connection_wrong_installation",
+  "plugins.database.failure.database_connection_wrong_machine",
   "plugins.database.failure.database_editing_off",
   "plugins.database.failure.database_not_an_editor",
   "plugins.database.failure.database_outcome_unknown",
@@ -24818,6 +24827,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.new",
   "plugins.triage.tasks.newTaskHint",
   "plugins.triage.tasks.noCreateSource",
+  "plugins.triage.tasks.notAskedEncrypted",
   "plugins.triage.tasks.order.after",
   "plugins.triage.tasks.order.before",
   "plugins.triage.tasks.order.external",
