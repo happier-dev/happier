@@ -302,7 +302,7 @@ describe('actionCatalog action-definition adapter', () => {
     ['pause bot', 'session.bot.set'],
     ['resume bot', 'session.bot.set'],
     ['make my own bot', 'template.instantiate'],
-    ['look around weekly upkeep', 'workflow.trigger.add'],
+    ['memory upkeep', 'workflow.trigger.add'],
     ['ask @Bot in a room', 'discussion.post'],
     ['cancel queued ask', 'session.pending.withdraw'],
   ] as const)('finds the existing Bot Action for "%s" on Agent and MCP', (query, actionId) => {
