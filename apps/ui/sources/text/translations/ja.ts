@@ -11399,7 +11399,7 @@ localTailscale: {
       versionKeeps: ({ name }: { name: string }) => `「${name}」は話し合いがあるため残ります。`,
       versionReadAgain: 'その間にジョブの内容が変わりました。これが今の状態です。',
       versionMore: ({ count }: { count: number }) => count === 1 ? 'ほか1件' : `ほか${count}件`,
-      useNewPlan: '新しいプランを使う',
+      useNewPlan: 'ジョブを変更する',
       leaveAsIs: 'そのままにする',
       saveTooMany: 'このプランはステップが多すぎるため、一度に保存できません。',
       saveConflict: '同時に別の場所でタスクが変更されました。もう一度お試しください。',

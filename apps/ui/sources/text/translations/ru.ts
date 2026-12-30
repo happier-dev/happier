@@ -11636,7 +11636,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       versionKeeps: ({ name }: { name: string }) => `«${name}» остаётся: о ней есть обсуждение.`,
       versionReadAgain: 'Тем временем работа изменилась. Вот как всё сейчас.',
       versionMore: ({ count }: { count: number }) => count === 1 ? 'Ещё 1' : `Ещё ${count}`,
-      useNewPlan: 'Использовать новый план',
+      useNewPlan: 'Изменить работу',
       leaveAsIs: 'Оставить как есть',
       saveTooMany: 'В этом плане слишком много шагов, чтобы сохранить их сразу.',
       saveConflict: 'Эти задачи одновременно изменили в другом месте. Повторите попытку.',

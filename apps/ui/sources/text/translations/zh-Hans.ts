@@ -10775,7 +10775,7 @@ export const zhHans: TranslationStructure = {
       versionKeeps: ({ name }: { name: string }) => `“${name}”会保留，因为有关于它的讨论。`,
       versionReadAgain: '期间工作有了变化。这是现在的情况。',
       versionMore: ({ count }: { count: number }) => count === 1 ? '还有 1 个' : `还有 ${count} 个`,
-      useNewPlan: '使用新计划',
+      useNewPlan: '更改工作',
       leaveAsIs: '保持原样',
       saveTooMany: '此计划步骤过多，无法一次保存。',
       saveConflict: '这些任务同时在别处被更改。请重试。',

@@ -9704,7 +9704,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             versionKeeps: ({ name }: { name: string }) => `「${name}」會保留，因為有關於它的討論。`,
             versionReadAgain: '期間工作有了變化。這是現在的情況。',
             versionMore: ({ count }: { count: number }) => count === 1 ? '還有 1 個' : `還有 ${count} 個`,
-            useNewPlan: '使用新計畫',
+            useNewPlan: '更改工作',
             leaveAsIs: '保持原樣',
             saveTooMany: '此計畫步驟過多，無法一次儲存。',
             saveConflict: '這些任務同時在別處被變更。請重試。',
