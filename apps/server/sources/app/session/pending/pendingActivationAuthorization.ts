@@ -1,3 +1,9 @@
+import type { SessionPeerWakeV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
+import { readSessionStopHoldCauseV1, resolveGuestSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { parsePersistedSessionOwnerMetadataEnvelopeV1 } from '@/app/session/metadata/sessionOwnerMetadataPersistence';
+import { readAcceptedSessionTeamCredentialProviderModelBindingsInTx } from '@/app/teams/credentials/sessionBinding';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
@@ -16,7 +22,7 @@ import { getActivePrismaRuntime } from '@/storage/db';
 import { isEmbedVisitorStartRefusedInTx, mayGuestMessageAskForStartInTx, publishManagedWakeChangeInTx, readManagedPendingActivationHoldReasonInTx, resolveManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
 import { projectManagedMachine } from '@/app/machines/managed/managedRows';
 import type { AccountChangePublication } from '@/app/changes/markAccountChanged';
-import { type InputStartSender, isCurrentSessionInputMachineTargetInTx, areCurrentSessionInputMachineTargetsInTx, readRetainedSessionMachineBinding, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
+import { type InputStartSender, isCurrentSessionInputMachineTargetInTx, readCurrentCommittedSessionInputMachineTargetForSessionInTx, areCurrentSessionInputMachineTargetsInTx, readRetainedSessionMachineBinding, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readPlacementWaitingForRequesterSignInInTx } from '@/app/session/secretGrants/requesterSignInGrant';
 import { readPendingSessionInputAdmission } from './pendingInputAdmission';
@@ -302,6 +308,40 @@ export function mapPendingActivationAuthorization(row: object): PendingActivatio
 export function hasPresentOwnerStartRequest(receipt: unknown): boolean {
     return receipt !== null && typeof receipt === 'object'
         && 'startRequestedByPresentOwner' in receipt && receipt.startRequestedByPresentOwner === true;
+}
+
+/** Only called with the already-admitted exact detail row. Never opens encrypted owner content. */
+export async function readPeerWakeInTx(tx: Tx, input: Readonly<{
+    session: Parameters<typeof readCurrentCommittedSessionInputMachineTargetForSessionInTx>[1] & Readonly<{
+        active: boolean; encryptionMode: string | null; metadataLayoutVersion: number; metadata: string; ownerMetadata: string | null;
+    }>;
+    ownerAccountMode: 'plain' | 'e2ee' | undefined;
+}>): Promise<SessionPeerWakeV1 | undefined> {
+    const { session, ownerAccountMode } = input;
+    if (session.archivedAt !== null) return undefined;
+    if (!session.active) {
+        if (ownerAccountMode !== 'plain' || session.encryptionMode !== 'plain') return undefined;
+        const envelope = parsePersistedSessionOwnerMetadataEnvelopeV1({ metadataLayoutVersion: session.metadataLayoutVersion,
+            accountMode: ownerAccountMode, ownerMetadata: session.ownerMetadata });
+        if (envelope?.t !== 'plain') return undefined;
+        let metadata: ReturnType<typeof projectSessionOwnerCompatibilityViewV1>;
+        try {
+            metadata = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: JSON.parse(session.metadata), ownerMetadata: envelope.v });
+        } catch {
+            return undefined;
+        }
+        if (isExternalSessionTakeoverRequiredV1(metadata)) return undefined;
+        const target = await readCurrentCommittedSessionInputMachineTargetForSessionInTx(tx, session);
+        const machineAvailable = target !== undefined
+            && await mayGuestMessageAskForStartInTx(tx, { ownerAccountId: session.accountId, machineId: target.machineId });
+        const admission = resolveGuestSessionAutoResumeAdmissionV1({ metadata, archivedAt: session.archivedAt,
+            machineAvailable, authorityAvailable: true, managedWakeAdmitted: false });
+        if (admission === 'held_by_person' && readSessionStopHoldCauseV1(metadata) === 'held_by_person') return { kind: 'held_by_person' };
+        if (admission !== 'eligible') return undefined;
+    }
+    const binding = (await readAcceptedSessionTeamCredentialProviderModelBindingsInTx(tx, [session.id])).get(session.id);
+    return { kind: session.active ? 'running' : 'wakes_on_send',
+        ...(binding?.status === 'fulfilled' && binding.value?.resourceId ? { payer: 'team_connection' as const } : {}) };
 }
 
 export async function armPendingActivationAuthorizationInTx(params: Readonly<{

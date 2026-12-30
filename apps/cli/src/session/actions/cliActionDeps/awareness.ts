@@ -62,7 +62,7 @@ export function createCliAwarenessActionDeps(
       });
     },
 
-    sessionActivityGet: async ({ context, sessionId, view, windowSeconds, signal }) => {
+    sessionActivityGet: async ({ context, sessionId, view, peerWakeVersion, windowSeconds, signal }) => {
       if (!params.credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
@@ -94,6 +94,7 @@ export function createCliAwarenessActionDeps(
         token: params.credentials.token,
         sessionId,
         resolveAuthorizationHeaders,
+        ...(peerWakeVersion === 1 ? { peerWakeVersion } : {}),
         ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
         signal,
       });
@@ -106,7 +107,8 @@ export function createCliAwarenessActionDeps(
         signal,
       });
       signal?.throwIfAborted();
-      if (view === 'recap') return { view: 'recap', sessionId, ...await readSessionRecap({
+      const wake = peerWakeVersion === 1 && session.peerWake ? { peerWake: session.peerWake } : {};
+      if (view === 'recap') return { view: 'recap', sessionId, ...wake, ...await readSessionRecap({
         credentials: params.credentials, row: session, currentness, currentnessAuthorizationHeaders, resolveAuthorizationHeaders, signal,
       }) };
       const awarenessInput = buildCliSessionAwarenessInputV1({
@@ -118,7 +120,7 @@ export function createCliAwarenessActionDeps(
       const awareness = projectSessionAwarenessV1(awarenessInput);
       // The requested representation, from the one projector this Action already derives its
       // released booleans from. Omission keeps the compatibility digest below.
-      if (view === SESSION_LIST_AWARENESS_VIEW_V1) return awareness;
+      if (view === SESSION_LIST_AWARENESS_VIEW_V1) return { ...awareness, ...wake };
       return {
         ...projectSessionActivityCompatibilityV1({
           awareness,

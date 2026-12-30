@@ -30,8 +30,7 @@ import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolve
 import { isSessionSpawnBrokerUnavailable, normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { isSpawnSessionWebhookTimeout } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
-import { SessionGuardStateV1StoredSchema } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
-import { readSessionAutoResumeRefusalV1, resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { readSessionAutoResumeRefusalV1, resolveGuestSessionAutoResumeAdmissionV1, resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/spawnFailureV1';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
@@ -363,7 +362,8 @@ async function activateAtAdmittedHome(
   const guestAccountId = pendingCandidate.authorAccountId !== ownerAccountId ? pendingCandidate.authorAccountId : null;
   // The owner's message or press ends a Stop. A message of a guest, an Embed's visitor or a token with its own models or
   // permission modes doesn't: it stays queued and asks for no start any more.
-  if (!pendingCandidate.startAskedByOwner && (guestAccountId ? !mayGuestMessageStartSession(metadata, finalAuthorization)
+  if (!pendingCandidate.startAskedByOwner && (guestAccountId ? resolveGuestSessionAutoResumeAdmissionV1({ metadata, machineAvailable: true, authorityAvailable: true,
+      managedWakeAdmitted: finalAuthorization.managedWakeTargetV1 !== undefined }) !== 'eligible'
     : pendingCandidate.sentWithLimitedAccess && !isSessionFreeOfStop(metadata))) {
     return await holdWithoutStart();
   }
@@ -482,18 +482,6 @@ async function activateAtAdmittedHome(
 
 function isSessionFreeOfStop(metadata: Record<string, unknown>): boolean {
   return resolveSessionAutoResumeAdmissionV1({ metadata, machineAvailable: true, authorityAvailable: true }) === 'eligible';
-}
-
-/**
- * Somebody the owner lets steer starts a Session only when nobody stopped it: Happier put it to sleep here, or its cloud
- * computer woke for this message.
- */
-function mayGuestMessageStartSession(metadata: Record<string, unknown>, authorization: PendingActivationAuthorizationV1): boolean {
-  if (!isSessionFreeOfStop(metadata)) return false;
-  if (authorization.managedWakeTargetV1) return true;
-  const guard = SessionGuardStateV1StoredSchema.safeParse(metadata.sessionGuardStateV1).data;
-  // The stop's record settles after the runner is gone, so a requested one counts too.
-  return guard?.kind === 'stopped' || guard?.kind === 'requested';
 }
 
 type PendingActivationSpawnOutcome =

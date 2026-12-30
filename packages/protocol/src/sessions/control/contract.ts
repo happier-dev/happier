@@ -1,3 +1,4 @@
+import { SessionPeerWakeV1Schema } from '../awareness/projectionV1.js';
 import { optionalAnswerSection } from '../../json/storedReadSchema.js';
 import { SessionControlErrorCodeSchema } from './errorCode.js';
 export { SessionControlErrorCodeSchema, type SessionControlErrorCode } from './errorCode.js';
@@ -394,6 +395,7 @@ function refineSessionResponsibilityFields(value: {
 }
 
 export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
+    peerWake: optionalAnswerSection(SessionPeerWakeV1Schema),
     /** Home-projected routing hint for an admitted recipient or encrypted Workflow step owner with Machine access. */
     computerMachineBinding: z.optional(z.strictObject({ homeId: z.string().check(z.minLength(1)), machineId: z.string().check(z.minLength(1)) })),
     displayProjectionV1: optionalAnswerSection(SessionDisplayProjectionV1Schema),

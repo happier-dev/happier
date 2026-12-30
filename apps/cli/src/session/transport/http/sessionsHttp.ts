@@ -225,10 +225,12 @@ function encodeSessionIdPathSegment(sessionId: string): string {
 
 /** The one Session detail GET path: the reader requests it and callers that sign before reading sign it. */
 export function sessionDetailRequestPath(sessionId: string, accessProjectionVersion: 1 | undefined,
-  projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION): string {
+  projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION,
+  peerWakeVersion?: 1): string {
   const queryParams = [
     ...(accessProjectionVersion === 1 ? ['accessProjectionVersion=1'] : []),
     ...(projection ? [`projection=${projection}`] : []),
+    ...(peerWakeVersion === 1 ? ['peerWake=1'] : []),
   ];
   const query = queryParams.length > 0 ? `?${queryParams.join('&')}` : '';
   return `/v2/sessions/${encodeSessionIdPathSegment(sessionId)}${query}`;
@@ -387,9 +389,10 @@ async function getSessionByIdResponse(params: Readonly<{
   deadlineAtMs?: number;
   accessProjectionVersion: 1 | undefined;
   projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION;
+  peerWakeVersion?: 1;
 }>): Promise<SessionByIdHttpResponse> {
   const serverUrl = params.serverUrl ?? resolveServerHttpBaseUrl();
-  const requestPath = sessionDetailRequestPath(params.sessionId, params.accessProjectionVersion, params.projection);
+  const requestPath = sessionDetailRequestPath(params.sessionId, params.accessProjectionVersion, params.projection, params.peerWakeVersion);
   const sessionDetailUrl = `${serverUrl}${requestPath}`;
   const resolvedAuthorizationHeaders = await params.resolveAuthorizationHeaders?.({ method: 'GET', path: requestPath })
     ?? (params.resolveAuthorizationHeaders ? null : params.authorizationHeaders);
@@ -482,6 +485,7 @@ type SessionByIdRequest = Readonly<{
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   /** The Session runner's snapshot reads only shared Session state. */
   projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION;
+  peerWakeVersion?: 1;
   /** Another person's Session running here: its start signed this exact read, which returns the runner's snapshot. */
   sessionDetailProof?: Readonly<Record<string, string>>;
 }>;

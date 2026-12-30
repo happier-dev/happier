@@ -113,6 +113,50 @@ describe('CLI activity compatibility awareness', () => {
     expect(result).toMatchObject({ ok: true, result: { view: 'recap', sessionId, ...expected } });
     if (scenario.startsWith('synopsis') || scenario === 'unavailable' || scenario === 'mode_mismatch') expect(requests.filter(path => path.endsWith('/messages'))).toHaveLength(0);
   });
+  it('opts in to the exact Home wake answer in awareness and recap', async () => {
+    const row = createCurrentSessionProjectionRecordFixture({ id: sessionId, encryptionMode: 'plain', effectiveAccess: {
+      v: 1, level: 'edit', sources: [{ kind: 'direct', shareId: 'steer-grant' }],
+      capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'edit' }),
+    } });
+    const wake = { kind: 'wakes_on_send', payer: 'team_connection' };
+    const ownerSessionId = 'c123456789012345678901235';
+    const ownerRow = createCurrentSessionProjectionRecordFixture({ id: ownerSessionId, share: null, encryptionMode: 'plain', effectiveAccess: {
+      v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+      capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'owner' }),
+    } });
+    const exactReads: URL[] = [];
+    vi.mocked(axios.get).mockImplementation(async (url) => {
+      const target = new URL(String(url));
+      if (target.pathname.endsWith('/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (target.pathname === `/v2/sessions/${sessionId}`) {
+        exactReads.push(target);
+        return { status: 200, data: { session: { ...row, ...(target.searchParams.has('peerWake') ? { peerWake: wake } : {}) } } };
+      }
+      if (target.pathname === `/v2/sessions/${ownerSessionId}`) {
+        exactReads.push(target);
+        return { status: 200, data: { session: ownerRow } };
+      }
+      if (target.pathname.endsWith('/messages')) return { status: 200,
+        data: { messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } };
+      throw new Error(`Unexpected request: ${target.pathname}`);
+    });
+    const executor = createCliActionExecutor({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null });
+    const context = { surface: 'cli', bypassApprovals: true } as const;
+    for (const view of ['awareness', 'recap'] as const) {
+      const old = await executor.execute('session.activity.get', { sessionId, view }, context);
+      expect(old).toMatchObject({ ok: true });
+      if (old.ok) expect(old.result).not.toHaveProperty('peerWake');
+      await expect(executor.execute('session.activity.get', { sessionId, view, peerWakeVersion: 1 }, context))
+        .resolves.toMatchObject({ ok: true, result: { peerWake: wake } });
+    }
+    const owned = await executor.execute('session.activity.get', {
+      sessionId: ownerSessionId, view: 'awareness', peerWakeVersion: 1,
+    }, context);
+    expect(owned).toMatchObject({ ok: true, result: { sessionId: ownerSessionId } });
+    if (owned.ok) expect(owned.result).not.toHaveProperty('peerWake');
+    expect(exactReads.map(url => url.searchParams.get('peerWake'))).toEqual([null, '1', null, '1', '1']);
+  });
+
   it('backfills display through the ordinary Account status Action using its captured Home and token', async () => {
     const credentials = terminalCredentials;
     const home = 'https://status-home.example';

@@ -45,6 +45,13 @@ export function readSessionRuntimeWorkStatusV1(agentState: unknown): SessionRunt
   return status.success ? status.data : null;
 }
 
+export const SessionPeerWakePayerV1Schema = lazyZodSchema(() => z.enum(['team_connection', 'owner_account']));
+export const SessionPeerWakeV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ kind: z.enum(['running', 'wakes_on_send']), payer: z.optional(SessionPeerWakePayerV1Schema) }),
+  z.strictObject({ kind: z.literal('held_by_person') }),
+]));
+export type SessionPeerWakeV1 = z.infer<typeof SessionPeerWakeV1Schema>;
+
 /** Whole-Session lifecycle, independent of whether its runtime process is reachable. */
 export const SessionAwarenessLifecycleV1Schema = lazyZodSchema(() => z.enum([
   'active',
@@ -200,6 +207,7 @@ export const SessionAwarenessOperationalV1Schema = lazyZodSchema(() => z.strictO
 export type SessionAwarenessOperationalV1 = z.infer<typeof SessionAwarenessOperationalV1Schema>;
 
 export const SessionAwarenessProjectionV1Schema = lazyZodSchema(() => z.strictObject({
+  peerWake: z.optional(SessionPeerWakeV1Schema),
     v: z.literal(SESSION_AWARENESS_PROJECTION_VERSION_V1),
     sessionId: z.string().check(z.minLength(1)),
     origin: z.optional(SessionAwarenessOriginV1Schema),

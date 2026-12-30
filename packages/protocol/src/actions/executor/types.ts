@@ -3692,7 +3692,7 @@ export type ActionExecutorDeps = Readonly<{
     signal?: AbortSignal;
   }>) => Promise<SessionManagerSetResultV1 | ActionExecuteFailure>;
   sessionUpdatePost?: (args: SessionUpdatePostInputV1 & Readonly<{ context: ActionExecutorContext }>) => Promise<unknown>;
-  sessionActivityGet?: (args: Readonly<{ context: ActionExecutorContext; sessionId: string; view?: SessionActivityViewV1; windowSeconds?: number; serverId?: string; signal?: AbortSignal }>) => Promise<unknown>;
+  sessionActivityGet?: (args: Readonly<{ context: ActionExecutorContext; sessionId: string; view?: SessionActivityViewV1; peerWakeVersion?: 1; windowSeconds?: number; serverId?: string; signal?: AbortSignal }>) => Promise<unknown>;
 
   // Global voice controls
   resetGlobalVoiceAgent?: () => Promise<void> | void;

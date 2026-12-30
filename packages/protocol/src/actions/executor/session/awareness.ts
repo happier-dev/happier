@@ -173,6 +173,7 @@ export async function dispatchSessionAwareness(inv: Pick<CoreInvocation, 'action
             context: ctx,
             sessionId,
             ...(view.success ? { view: view.data } : {}),
+            ...(data.peerWakeVersion === 1 ? { peerWakeVersion: 1 as const } : {}),
             ...(typeof data.windowSeconds === 'number' ? { windowSeconds: data.windowSeconds } : {}),
             ...(typeof ctx.serverId === 'string' ? { serverId: ctx.serverId } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}),

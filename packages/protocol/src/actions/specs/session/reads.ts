@@ -210,8 +210,12 @@ export const SessionListActionInputV1Schema = lazyZodSchema(() => z.strictObject
 export const SessionActivityInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.string().check(z.minLength(1)),
   view: z.optional(SessionActivityViewV1Schema),
+  peerWakeVersion: z.optional(z.literal(1)),
   windowSeconds: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(86_400))),
 }).check(z.superRefine((value, ctx) => {
+  if (value.peerWakeVersion === 1 && value.view !== SESSION_LIST_AWARENESS_VIEW_V1 && value.view !== 'recap') {
+    ctx.addIssue({ code: 'custom', path: ['peerWakeVersion'], message: 'Requires the awareness or recap view' });
+  }
   if ((value.view === SESSION_LIST_AWARENESS_VIEW_V1 || value.view === 'recap') && value.windowSeconds !== undefined) {
     // `windowSeconds` only narrows the released retained-window message counts, and awareness has
     // no counts. Accepting both would silently ignore the window the caller asked for.

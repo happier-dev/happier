@@ -290,6 +290,10 @@ describe("what an Embed's visitor reads about a failed answer", () => {
                 expect(update).toContain("permission");
                 expect(facts(update)).toEqual([]);
             });
+            await db.session.update({ where: { id: sessionId }, data: { active: true, lastActiveAt: new Date() } });
+            const visitorWakeRead = await read(`${urls.session}&peerWake=1`);
+            expect(visitorWakeRead.status, visitorWakeRead.body).toBe(200);
+            expect(JSON.parse(visitorWakeRead.body).session).not.toHaveProperty('peerWake');
         } finally {
             for (const socket of sockets) socket.close();
             await io.close();

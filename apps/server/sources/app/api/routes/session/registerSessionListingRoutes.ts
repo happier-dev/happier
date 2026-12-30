@@ -92,6 +92,7 @@ import { buildSessionAccessProjectionSelect, readSessionAccessProjectionContextI
 import { createSessionDataKeyEnvelopeViewerSelect, projectViewerSessionDataKey } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { listQueuedExecutionRunPendingTargetsForSessions } from "@/app/session/pending/pendingMessageService";
+import { readPeerWakeInTx } from '@/app/session/pending/pendingActivationAuthorization';
 import { loadPendingActivationPublicationsInTx } from '@/app/session/pending/publishPendingMutation';
 import { readPendingActivationTargetInTx } from '@/app/session/pending/pendingActivationAuthorization';
 import { resolveMachineAccessInTx } from '@/app/machines/machineAccess';
@@ -247,6 +248,7 @@ type SessionDetailInput = Readonly<{ userId: string; authentication: SessionAcce
      */
     runtimeSnapshot?: boolean;
     finishedTurn?: boolean;
+    peerWake?: true;
     /** Internal evidence authority from the existing recipient projector, never a wire field. */
     onUsageStateAdmission?: (sessionId: string, admitted: boolean) => void;
     /**
@@ -905,7 +907,8 @@ function canUsePostgresSessionDetailFastPath(
         && !input.authentication.contentDisclosureSessionId
         && input.usageProjection !== true
         && input.runtimeSnapshot !== true
-        && input.finishedTurn !== true;
+        && input.finishedTurn !== true
+        && input.peerWake !== true;
 }
 
 type PostgresSessionDetailFastBatchOutcome = Readonly<{
@@ -1403,7 +1406,18 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                         const binding = bindings.get(session.id);
                         if (binding?.status === 'rejected') throw binding.reason;
                         const computerMachineBinding = computerBindings.get(session.id);
-                        const detail = computerMachineBinding ? { ...session, computerMachineBinding } : session;
+                        const wakeCandidate = input.peerWake && batch.length === 1 && !omitViewer
+                            ? candidatesById.get(session.id) : undefined;
+                        const access = admissions.get(session.id);
+                        const peerWake = wakeCandidate && 'runtimeMachineTarget' in wakeCandidate
+                            && access?.status === 'allowed'
+                            && access.access.level !== 'owner'
+                            && access.access.capabilities.submitAgentInput
+                            ? await readPeerWakeInTx(tx, { session: wakeCandidate, ownerAccountMode: ownerModes.get(wakeCandidate.accountId) })
+                            : undefined;
+                        const detail = peerWake || computerMachineBinding
+                            ? { ...session, ...(computerMachineBinding ? { computerMachineBinding } : {}), ...(peerWake ? { peerWake } : {}) }
+                            : session;
                         // A runtime credential's record is admitted by its own subtree schema; every
                         // other record is the producer's validated record, emitted without a re-parse.
                         const payload = runtimeManagedSubtree
@@ -1783,6 +1797,7 @@ export function registerSessionListingRoutes(app: Fastify) {
             }),
             querystring: z.optional(z.object({
                 accessProjectionVersion: z.optional(z.coerce.number().check(z.int(), z.positive())),
+                peerWake: z.optional(z.literal('1')),
                 projection: z.optional(z.union([
                     z.literal(SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION),
                     z.literal(SESSION_DETAIL_FINISHED_TURN_PROJECTION),
@@ -1936,6 +1951,7 @@ export function registerSessionListingRoutes(app: Fastify) {
                 projectSessionTurnWaitingCompatibility(result.body, input.storedContentCompatibility));
         }
         const result = await readSessionDetail({ ...input, userId: request.userId,
+            ...(request.query?.peerWake === '1' ? { peerWake: true as const } : {}),
             ...(request.query?.projection === SESSION_DETAIL_FINISHED_TURN_PROJECTION
                 ? { runtimeSnapshot: true, finishedTurn: true }
                 : request.query?.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION ? { runtimeSnapshot: true } : {}) });

@@ -1,3 +1,4 @@
+import { encodeSessionTeamCredentialSlotKeyV1 } from '@happier-dev/protocol/teams';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { buildSessionStopHoldV1, resolveSessionAutoResumeAdmissionV1, SESSION_EXPLICIT_STOP_METADATA_KEY } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -111,6 +112,57 @@ describe('a message from a person who may steer a stopped Session', () => {
         const row = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: chat.session.id, localId: sent.localId } } });
         expect(row.authorAccountId).toBe(chat.guest.id);
         expect(row.inputAdmissionReceipt).toMatchObject({ actorAccountId: chat.guest.id, sessionRelationship: 'sharedEditor' });
+    });
+
+    it('forecasts the wake of a colleague’s Session and withholds it after losing steer access', async () => {
+        const chat = await shared();
+        const guard = { v: 1, kind: 'stopped', at: 1, rule: 'idle_sessions' };
+        const setRuntime = (runtime: object) => db.session.update({ where: { id: chat.session.id }, data: {
+            metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1, sessionGuardStateV1: guard }),
+            ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1, runtime } }),
+        } });
+        const read = async (version = '&peerWake=1', accountId = chat.guest.id) => {
+            let session: unknown;
+            await withAuthenticatedTestApp(registerSessionListingRoutes, async app => {
+                const response = await app.inject({ method: 'GET',
+                    url: `/v2/sessions/${chat.session.id}?accessProjectionVersion=1${version}`,
+                    headers: { 'x-test-user-id': accountId, 'x-happier-account-stored-content-protocol': '4' },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                session = response.json().session;
+            });
+            return session;
+        };
+        await setRuntime({});
+        expect.soft(await read()).toMatchObject({ peerWake: { kind: 'wakes_on_send' } });
+        expect(await read()).not.toHaveProperty('peerWake.payer');
+        expect(await read('')).not.toHaveProperty('peerWake');
+        const sent = await chat.send(chat.guest.id);
+        expect(sent.status, sent.body).toBe(200);
+        expect(await chat.start()).toEqual({ status: 'waiting', message: sent.localId });
+        await setRuntime({ sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'owner-stop', requestedAtMs: Date.now() } });
+        expect.soft(await read()).toMatchObject({ peerWake: { kind: 'held_by_person' } });
+        expect.soft(await read('&peerWake=1', chat.owner.id)).not.toHaveProperty('peerWake');
+        const held = await chat.send(chat.guest.id);
+        expect(held.status, held.body).toBe(200);
+        expect(JSON.parse((await chat.request(chat.guest.id, 'GET', '')).body)).toMatchObject({
+            pending: expect.arrayContaining([expect.objectContaining({ localId: held.localId })]),
+        });
+        await db.session.update({ where: { id: chat.session.id }, data: { active: true } });
+        const team = await db.team.create({ data: { name: 'Private connection team' } });
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: chat.owner.id, displayName: 'Private connection',
+            disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed',
+            sourceBindingJson: JSON.stringify({ v: 1, kind: 'provider_connection', connectionId: 'private-test-connection',
+                connectionSecurityFingerprint: 'connection-security:v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                credentialSlotId: 'apiKey' }),
+        } });
+        await db.sessionTeamCredentialBinding.create({ data: { sessionId: chat.session.id, slotKind: 'provider_model:brokered',
+            slotKey: Buffer.from(encodeSessionTeamCredentialSlotKeyV1({ kind: 'provider_model' })),
+            resourceId: resource.id, resourceRevision: resource.revision } });
+        expect(await read()).toHaveProperty('peerWake', { kind: 'running', payer: 'team_connection' });
+        await db.sessionGrant.updateMany({ where: { sessionId: chat.session.id, accountId: chat.guest.id }, data: { accessLevel: 'view' } });
+        expect(await read()).not.toHaveProperty('peerWake');
     });
 
     it('shows a recipient a waiting wake on the Session read, then clears it without discarding the input', async () => {
