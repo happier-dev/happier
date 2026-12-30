@@ -40,6 +40,7 @@
     "src/daemon/spawn/resolveSpawnChildEnvironment.appProfile.composed.test.ts",
     "src/api/machine/rpcHandlers.voiceSpeech.test.ts",
     "src/daemon/browser/context/cdp/snapshotEvaluators.test.ts",
+    "src/daemon/browser/recording/reviewRecordingPlayback.composed.test.ts",
     "src/daemon/spawn/resolveSpawnChildEnvironment.pluginHooks.test.ts",
     "src/plugins/runtime/invocation/services/uiResourceDemand.test.ts"
   ],

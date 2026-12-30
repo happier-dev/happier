@@ -25,9 +25,10 @@ import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happie
 import { normalizeSessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
-type SourceTranscriptScope = Readonly<{ scope: ServerAccountScope; sessionId: string; isCurrent: () => boolean }>;
+type SourceTranscriptScope = Readonly<{ scope: ServerAccountScope; sessionId: string; isCurrent: () => boolean; signal?: AbortSignal }>;
 type SourceTranscriptContext = Readonly<{
     authority: ServerAccountRequestAuthority; guard: ServerAccountScopeRequestGuard;
+    session: Awaited<ReturnType<typeof readSessionSnapshotForAuthority>>['session'];
     mode: 'plain' | 'e2ee'; encryption: ReturnType<Encryption['getSessionEncryption']>;
 }>;
 export async function withSourceTranscript<TResult>(input: SourceTranscriptScope, operation: (context: SourceTranscriptContext) => Promise<TResult>): Promise<TResult> {
@@ -41,11 +42,11 @@ export async function withSourceTranscript<TResult>(input: SourceTranscriptScope
             guard.check();
             const encryption = authority.context.encryption?.getSessionEncryption(input.sessionId) ?? null;
             if (session.encryptionMode !== 'plain' && !encryption) throw new Error('Source transcript key unavailable');
-            return operation({ authority, guard, encryption, mode: session.encryptionMode === 'plain' ? 'plain' : 'e2ee' });
+            return operation({ authority, guard, session, encryption, mode: session.encryptionMode === 'plain' ? 'plain' : 'e2ee' });
         }));
 }
 
-async function readSourceRow(context: SourceTranscriptContext, sessionId: string, localId: string, includeRetainedInput = false) {
+export async function readSourceRow(context: SourceTranscriptContext, sessionId: string, localId: string, includeRetainedInput = false) {
     const { authority, guard, mode, encryption } = context;
     const response = await readSessionMessageByLocalId(authority.request, sessionId, localId, guard.signal, includeRetainedInput);
     guard.check();

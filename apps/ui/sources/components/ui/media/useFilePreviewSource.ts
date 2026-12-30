@@ -16,7 +16,7 @@ import {
 } from '@/sync/domains/sessionFilePreviews/createSessionFilePreviewSource';
 import { ImagePreviewCache, resolveImagePreviewCacheKey, type ImagePreviewCacheProgress, type ImagePreviewCacheValue } from './imagePreviewCache';
 import { buildWorkspacePreviewIdentity } from './buildWorkspacePreviewIdentity';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 
 export type ResourceFilePreviewSource = Readonly<{
@@ -24,10 +24,15 @@ export type ResourceFilePreviewSource = Readonly<{
     /** Qualified resource/message/blob identity, including the owning Home and Account. */
     id: string;
     name: string;
+    lifetime: Pick<ServerAccountScopeLifetime, 'isCurrent' | 'onRetire'>;
+}> & (Readonly<{
     /** `text`: a small preview made of text (first lines, a page standing still). It is held like any other preview. */
     readBytes: (signal: AbortSignal) => Promise<Uint8Array | Readonly<{ bytes: Uint8Array; mimeType: string }> | Readonly<{ text: string; mimeType: string }> | Readonly<{ rawBytes: Uint8Array }>>;
-    lifetime: Pick<ServerAccountScopeLifetime, 'isCurrent' | 'onRetire'>;
-}>;
+}> | Readonly<{
+    resolveWorkspaceFile: (signal: AbortSignal) => Promise<Readonly<{
+        scope: WorkspaceScopeBase; filePath: string; accountScope: ServerAccountScope;
+    }>>;
+}>);
 
 export type FilePreviewSource =
     | Readonly<{ kind: 'workspace'; scope: WorkspaceScopeBase; filePath: string }>
@@ -214,7 +219,15 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
             setProgress(previous => previous?.identity === identity && sameShownProgress(previous.value, value)
                 ? previous : { identity, value });
         };
-        const readResourcePreview = async (current: ResourceFilePreviewSource, signal: AbortSignal) => {
+        const readResourcePreview = async (
+            current: ResourceFilePreviewSource, signal: AbortSignal, onProgress: (value: ImagePreviewCacheProgress) => void,
+        ) => {
+            if ('resolveWorkspaceFile' in current) {
+                const file = await current.resolveWorkspaceFile(signal);
+                return createSessionFilePreviewSource({
+                    ...file, mimeType, maxBytes: normalizedMaxBytes, expectedSizeBytes: sizeBytes, signal, onProgress,
+                });
+            }
             const resource = await current.readBytes(signal);
             if ('rawBytes' in resource) {
                 signal.throwIfAborted();
@@ -240,7 +253,7 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
             const current = sourceRef.current;
             try {
                 const result = current.kind === 'resource'
-                    ? await readResourcePreview(current, signal)
+                    ? await readResourcePreview(current, signal, onProgress)
                     : current.kind === 'composerStage'
                     ? await createComposerStagedMediaPreviewSource({ handle: current.handle, maxBytes: normalizedMaxBytes, signal })
                     : current.kind === 'attachment'

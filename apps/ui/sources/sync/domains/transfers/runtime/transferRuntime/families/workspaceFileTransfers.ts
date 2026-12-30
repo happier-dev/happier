@@ -1,3 +1,4 @@
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { RPC_ERROR_CODES, RPC_METHODS, type WorkspaceStatFileRequestV1, type WorkspaceStatFileRequestV2 } from '@happier-dev/protocol/rpc';
 import type { FilesystemEffectFailureDetailsV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 
@@ -162,6 +163,7 @@ export async function uploadDaemonWorkspaceFileFromReader(params: Readonly<{
 }
 
 async function downloadWorkspaceFileToDestination(params: Readonly<{
+    accountScope?: ServerAccountScope;
     machineId: string;
     serverId?: string | null;
     rootPath: string;
@@ -207,7 +209,7 @@ async function downloadWorkspaceFileToDestination(params: Readonly<{
         let captured: Awaited<ReturnType<typeof captureFilesystemTransferAccountScope>>;
         let machineRoute: Awaited<ReturnType<typeof resolveMachineCarrierRoute>>;
         try {
-            captured = account = capturedAccount ?? await captureFilesystemTransferAccountScope(params.serverId, params.signal);
+            captured = account = capturedAccount ?? await captureFilesystemTransferAccountScope(params.serverId, params.signal, params.accountScope);
             captured.assertCurrent();
             machineRoute = await resolveMachineCarrierRoute(params.machineId, captured.serverId);
             captured.assertCurrent();

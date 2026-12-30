@@ -4,7 +4,7 @@ import type { ComposerContentHandleV1} from '@happier-dev/protocol/runtime/input
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 
 import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import type { NativeCacheFileSink } from '@/sync/runtime/files/nativeCacheFileSink';
 import { resolveWebFileBufferMaxBytes } from '@/sync/runtime/files/webFileBufferBudget';
@@ -269,6 +269,7 @@ export async function createPreviewSource(input: Readonly<{
 export async function createSessionFilePreviewSource(input: Readonly<{
     scope: WorkspaceScopeBase;
     filePath: string;
+    accountScope?: ServerAccountScope;
     mimeType: string;
     maxBytes: number | null;
     expectedSizeBytes?: number | null;
@@ -294,6 +295,7 @@ export async function createSessionFilePreviewSource(input: Readonly<{
                 machineId: target.machineId,
                 serverId: target.serverId,
                 rootPath: target.rootPath,
+                ...(input.accountScope ? { accountScope: input.accountScope, confinedToWorkingDirectory: true } : {}),
                 request: { path: input.filePath, asZip: false },
                 destination,
                 onInit: async (init) => {

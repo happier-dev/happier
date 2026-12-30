@@ -192,7 +192,7 @@ async function tryThem(screen: Screen) {
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:stop')).toBeNull());
 }
 /** A value is still to be given: the start form asks for it in the modal host. The person closes it unanswered, or starts. */
-async function answerStartForm(screen: Screen, answer: 'close' | Readonly<Record<string, JsonValue>>, then?: 'refused') {
+async function answerStartForm(screen: Screen, answer: 'close' | Readonly<Record<string, JsonValue>>, then?: 'refused' | 'running') {
   const form = vi.spyOn(Modal, 'show').mockReturnValue('start-form');
   await screen.pressByTestIdAsync('review-test:try');
   await vi.waitFor(() => expect(form).toHaveBeenCalled());
@@ -205,7 +205,7 @@ async function answerStartForm(screen: Screen, answer: 'close' | Readonly<Record
     await act(async () => { shown.onRequestClose(); });
   }
   form.mockRestore();
-  await vi.waitFor(() => expect(screen.findHostByTestId('review-test:stop')).toBeNull());
+  if (then !== 'running') await vi.waitFor(() => expect(screen.findHostByTestId('review-test:stop')).toBeNull());
 }
 /** Tries the steps from the start form, and keeps the test. */
 async function saveTried(screen: Screen) {
@@ -510,6 +510,47 @@ it('blames neither the app nor its address when what the Run did can’t be read
   await tryThem(screen);
   expect(screen.findHostByTestId('review-test:not-tried:save')).not.toBeNull();
   expect(screen.getTextContent()).not.toContain(t('reviewTests.checkApp', { address: 'localhost:5173' }));
+  await screen.unmount();
+});
+
+it('offers Try again when a finished Run wakes the sheet before its summary and the index read gets a 503', async () => {
+  stands['Saving a filter'] = { state: 'running', at: 'Press Save filter' };
+  const { screen } = await open([TESTER], CHECKOUT, 'save');
+  await screen.pressByTestIdAsync('review-test:change-address');
+  await typeInto(screen, 'review-test:address', '');
+  const inputs = { app_url: 'http://localhost:5173' };
+  await answerStartForm(screen, inputs, 'running');
+  await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewTests.trying', { step: 2, total: 2 })));
+  const runId = String(starts()[0]!.runId);
+
+  let unavailable = true;
+  actions.answer = (actionId, input) => {
+    if (actionId === 'workflow.run.list' && Array.isArray(input.runIds) && input.runIds.includes(runId)) {
+      return { ok: true, result: { runs: [summary(runId)], metadataByRunId: {} } };
+    }
+    if (actionId === 'workflow.run.invocations.list' && input.runId === runId && unavailable) {
+      unavailable = false;
+      return { ok: false, error: 'Service unavailable', errorCode: 'storage_unavailable',
+        failureCause: { phase: actionId, errorClass: 'Error', errorCode: 'storage_unavailable', httpStatus: 503 } };
+    }
+    return home(actionId, input);
+  };
+  await act(async () => {
+    const running = runs.get(runId)!;
+    runs.set(runId, { ...running, stand: { state: 'failed', at: 'Press Save filter', code: 'stale_navigation' }, revision: 17 });
+    // The Home wakes the App before this Run's terminal summary is in the Account store.
+    publishHomeAccountChange('home', [`workflow-run:${runId}`], { source: 'socket', changeKinds: ['account'] });
+  });
+  expect(unavailable).toBe(false);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-test:stop')).toBeNull());
+  expect(screen.getTextContent()).toContain(t('reviewTests.tryAgain'));
+  expect(screen.findHostByTestId('review-test:save')).toBeNull();
+  expect(screen.findHostByTestId('review-test:save-anyway')).toBeNull();
+
+  stands['Saving a filter'] = { state: 'succeeded' };
+  await answerStartForm(screen, inputs);
+  await screen.pressByTestIdAsync('review-test:save');
+  await vi.waitFor(() => expect(writes()).toHaveLength(1));
   await screen.unmount();
 });
 

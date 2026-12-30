@@ -16,6 +16,7 @@ import { HeldVideoPlayer } from '@/components/workspaces/files/file/HeldVideoPla
 import { useMediaPlaybackLifecycle } from '@/components/workspaces/files/file/useMediaPlaybackLifecycle';
 import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { readReviewRecordingFile } from '@/sync/api/session/readReviewRecordingFile';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
@@ -44,16 +45,20 @@ export function useTryItRecordingMedia(recording: ReviewTryItRecordingV1 | null,
   const sessionId = recording?.sessionId ?? null;
   const mediaId = media?.mediaId ?? null;
   const [retryCount, retry] = React.useReducer((count: number) => count + 1, 0);
-  const source = React.useMemo((): FilePreviewSource => sessionId && mediaId
-    ? { kind: 'attachment', handle: { v: 1, sessionId, id: mediaId }, fileName: `${mediaId}.mp4`, ...(lifetime ? { lifetime } : {}) }
-    : { kind: 'uri', uri: '' }, [lifetime, mediaId, sessionId]);
+  const recordingId = recording?.recordingId ?? null;
+  const source = React.useMemo((): FilePreviewSource => sessionId && mediaId && recordingId && lifetime
+    ? { kind: 'resource',
+      id: JSON.stringify(['review-recording', lifetime.scope.serverId, lifetime.scope.accountId, sessionId, recordingId, mediaId]),
+      name: mediaId, lifetime,
+      resolveWorkspaceFile: signal => readReviewRecordingFile({ lifetime, sessionId, recordingId, mediaId, signal }) }
+    : { kind: 'uri', uri: '' }, [lifetime, mediaId, recordingId, sessionId]);
   const mimeType = media?.mimeType ?? null;
   const sizeBytes = media?.sizeBytes ?? null;
-  const preview = useFilePreviewSource({ enabled: enabled && source.kind === 'attachment', source, cacheKey: mediaId, mimeType, sizeBytes, retryCount });
+  const preview = useFilePreviewSource({ enabled: enabled && source.kind === 'resource', source, cacheKey: mediaId, mimeType, sizeBytes, retryCount });
   return React.useMemo(() => ({ uri: preview.status === 'loaded' ? preview.uri : null, failed: preview.status === 'error', retry,
     /** The same media for the App's full-screen viewer. */
-    source: { enabled: true, source, cacheKey: mediaId, mimeType, sizeBytes } satisfies UseFilePreviewSourceInput }),
-    [mediaId, mimeType, preview.status, preview.uri, sizeBytes, source]);
+    source: { enabled: true, source, cacheKey: mediaId, mimeType, sizeBytes, retryCount } satisfies UseFilePreviewSourceInput }),
+    [mediaId, mimeType, preview.status, preview.uri, retryCount, sizeBytes, source]);
 }
 
 /** The recording inside the thing it was tried on, and the controls that move through it. */

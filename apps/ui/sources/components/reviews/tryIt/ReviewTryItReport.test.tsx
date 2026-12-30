@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { BulkTransferFileDestination } from '@/sync/domains/transfers/runtime/transferRuntime';
 import type { ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -12,7 +13,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
-const video = vi.hoisted(() => ({ time: 0, playing: false, uris: [] as string[], mounts: 0 }));
+const video = vi.hoisted(() => ({ time: 0, playing: false, uris: [] as string[], files: [] as string[], mounts: 0 }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 // The decoder is the platform's.
@@ -32,11 +33,35 @@ vi.mock('expo-video', async () => {
     }, [uri]),
   };
 });
-// The media's bytes come from the computer that keeps the tester's Session.
-vi.mock('@/sync/domains/sessionFilePreviews/createSessionFilePreviewSource', async importOriginal => ({
-  ...await importOriginal<typeof import('@/sync/domains/sessionFilePreviews/createSessionFilePreviewSource')>(),
-  createSessionAttachmentPreviewSource: async (input: { handle: { id: string } }) => ({ ok: true,
-    source: { kind: 'object-url', uri: `blob:${input.handle.id}`, revoke: () => {}, byteLength: 1, mimeType: 'video/mp4' } }),
+// Home serves the tester's transcript; the Machine supplies the bytes for its referenced file.
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority', () => ({
+  readSessionSnapshotForAuthority: async () => ({ session: { encryptionMode: 'plain', metadata: { machineId: 'tester-machine', path: '/test' } } }),
+}));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope', async importOriginal => ({
+  ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope')>(),
+  runWithServerRequestAuthorityForServerAccountScope: (
+    { scope }: { scope: ServerAccountScopeLifetime['scope'] }, run: (authority: unknown) => unknown,
+  ) => run({ scope, context: {}, request: async (path: string) => {
+    const id = decodeURIComponent(path.slice(path.lastIndexOf('/') + 1));
+    return Response.json({ message: { id, localId: id, seq: 1, createdAt: 1, content: {
+      t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Recording' }, meta: {
+        happier: { v: 1, kind: 'session_media.v1', payload: { media: [{
+          id, path: `.happier/uploads/${id.replace(':', '-')}.mp4`, name: 'recording.mp4', mediaKind: 'video',
+          mimeType: 'video/mp4', category: 'tool-artifact', role: 'output', sizeBytes: 16, origin: { source: 'tool-output' },
+        }] } },
+      } },
+    } } });
+  } }),
+}));
+vi.mock('@/sync/domains/transfers/runtime/transferRuntime', async importOriginal => ({
+  ...await importOriginal<typeof import('@/sync/domains/transfers/runtime/transferRuntime')>(),
+  downloadDaemonWorkspaceFileToDestination: async ({ request, destination }: {
+    request: { path: string }; destination: BulkTransferFileDestination;
+  }) => {
+    video.files.push(request.path);
+    await destination.writeBytes(new Uint8Array(16));
+    return { ok: true };
+  },
 }));
 
 const { ReviewTryItReport } = await import('./ReviewTryItReport');
@@ -58,8 +83,15 @@ const isSelected = (screen: Awaited<ReturnType<typeof renderScreen>>, step: stri
   return host?.props['aria-current'] === true || host?.props['aria-current'] === 'true';
 };
 
-beforeEach(() => { video.time = 0; video.playing = false; video.uris = []; video.mounts = 0; });
-afterEach(async () => { await standardCleanup(); setReducedMotionPreferenceOverride(null); });
+beforeEach(() => {
+  video.time = 0; video.playing = false; video.uris = []; video.files = []; video.mounts = 0;
+  let nextUrl = 0;
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL() { return `blob:test-${++nextUrl}`; }
+    static revokeObjectURL() {}
+  });
+});
+afterEach(async () => { await standardCleanup(); setReducedMotionPreferenceOverride(null); vi.unstubAllGlobals(); });
 
 it('opens standing at the first failure, with its result under the recording', async () => {
   const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())])} />);
@@ -102,11 +134,12 @@ it('keeps two testers’ results and recordings apart, and says that they disagr
     tester('codex', 'Codex', buildReviewTryItReportFixture({ story: 'passed', recordingId: 'second' })),
   ])} />);
   await layout(screen);
-  await vi.waitFor(() => expect(video.uris).toEqual(['blob:first:desktop']));
+  await vi.waitFor(() => expect(video.uris).toHaveLength(1));
   expect(screen.getTextContent()).toContain('All 1,284 transactions. Both filter chips are gone.');
   expect(screen.getTextContent()).toContain('6 transactions, with both filter chips');
   await screen.pressByTestIdAsync('review-try-it:tester:codex');
-  await vi.waitFor(() => expect(video.uris).toEqual(['blob:first:desktop', 'blob:second:desktop']));
+  await vi.waitFor(() => expect(video.uris).toHaveLength(2));
+  expect(video.files).toEqual(['.happier/uploads/first-desktop.mp4', '.happier/uploads/second-desktop.mp4']);
   // The same expectation stays open, now with the other tester's result.
   expect(isSelected(screen, 'rename-5')).toBe(true);
   expect(screen.findHostByTestId('review-try-it:step-panel')).not.toBeNull();
@@ -144,7 +177,7 @@ it('opens the recording full screen at the moment on screen', async () => {
     await screen.pressByTestIdAsync('review-try-it:full-screen');
     expect(video.playing).toBe(false);
     expect(show.mock.calls[0]?.[0]).toMatchObject({ props: { items: [{ kind: 'video', startSeconds: 124,
-      source: { source: { kind: 'attachment', handle: { id: 'recording-1:desktop' } } } }] } });
+      source: { source: { kind: 'resource' }, cacheKey: 'recording-1:desktop' } }] } });
   } finally { show.mockRestore(); }
 });
 

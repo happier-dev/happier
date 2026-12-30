@@ -20,6 +20,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { toWorkflowRunDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
+import { refreshWorkflowRunById } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { workflowRunStoreKey, type WorkflowRunInvocations } from '@/sync/store/domains/workflowRuns';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -74,6 +75,7 @@ function readBlockIds(definition: WorkflowDefinitionV1): readonly string[] {
 }
 
 const WAITS: ReadonlySet<WorkflowRunStateV1> = new Set(['waiting_for_review', 'paused']);
+const trialRunEnded = (state: WorkflowRunStateV1) => isTerminalWorkflowRunState(state) || state === 'interrupted';
 
 /** The Run read back per step of the report. The Run's own state decides how the try ended. */
 export function projectReviewTestTrial(params: Readonly<{
@@ -90,7 +92,7 @@ export function projectReviewTestTrial(params: Readonly<{
     const fact = selectWorkflowTestStep(invocations, tried.definition, blockId);
     return fact ? [{ blockId, fact, ms: Math.max(0, Date.parse(fact.updatedAt) - Date.parse(fact.createdAt)) }] : [];
   });
-  const ended = isTerminalWorkflowRunState(run.state) || run.state === 'interrupted';
+  const ended = trialRunEnded(run.state);
   const byStep = new Map<string, Readonly<{ mark: ReviewTestTryMark; ms: number }>[]>();
   for (const [blockId, key] of tried.stepOf) {
     const own = facts.find(item => item.blockId === blockId);
@@ -171,6 +173,19 @@ export function useReviewTestTrials(params: Readonly<{ project: WorkflowProjectT
   const demand = React.useMemo(() => ({ workflowRunsById: key ? [key] : [], workflowRunInvocationsByRunId: key ? [key] : [] }), [key]);
   const run = useStorage(state => key === null ? undefined : state.workflowRunsById[key]?.summary, demand);
   const invocations = useStorage(state => key === null ? undefined : state.workflowRunInvocationsByRunId[key], demand);
+  const needsRunRefresh = history.failure !== null && run != null && !trialRunEnded(run.state);
+  React.useEffect(() => {
+    if (runId === null || !needsRunRefresh || !lifetime.isCurrent()) return;
+    // A Home wake can reach the history reader before the summary is materialized. When history
+    // fails, refresh the exact Run so its own state can settle the trial or keep the Stop control.
+    const controller = new AbortController();
+    const retirement = lifetime.onRetire(() => controller.abort());
+    const fence = { isCurrent: () => !controller.signal.aborted && lifetime.isCurrent() };
+    fireAndForget(refreshWorkflowRunById(runId, { accountLifetime: lifetime, signal: controller.signal, fence })
+      .catch(error => { if (fence.isCurrent()) throw error; }), { tag: 'reviews.keepTest.refreshTrialRun' });
+    return () => { controller.abort(); retirement.dispose(); };
+  }, [history.attempt, lifetime, needsRunRefresh, runId]);
+
   const stoppedBlock = React.useMemo(() => tried ? readBlockIds(tried.definition).find(id =>
     selectWorkflowTestStep(invocations, tried.definition, id)?.lifecycle === 'failed') ?? null : null, [invocations, tried]);
   const stopped = useWorkflowRunStepOutput({ runId: stoppedBlock === null ? null : runId, definition: tried?.definition ?? null, blockId: stoppedBlock ?? '', history, lifetime });
