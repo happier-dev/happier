@@ -27,7 +27,7 @@ import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/wor
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema, projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowStartSourceRunIdV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
-import { projectRunStartEnvironmentSelectorV1, sealWorkflowStartEnvironmentsV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { projectRunStartEnvironmentSelectorV1, sealWorkflowStartEnvironmentsV1, withWorkflowRunPermissionDefaultsV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import { projectArmedWorkflowLaunchFactsV1, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { projectSessionApprovalProfilePolicyV1 } from '@happier-dev/protocol/actions/approvalProfileActionRowV1';
@@ -1686,7 +1686,7 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
   })() : undefined;
   const needs = readWorkflowRunSignInNeedsV1({ ...choices, roles });
   const { readFullWorkflowRunSignIns, readRestrictedWorkflowRunSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
-  const signIns = input.accessClass === 'restricted'
+  const lent = input.accessClass === 'restricted'
     ? await readRestrictedWorkflowRunSignIns(input, needs, machineId)
     : await readFullWorkflowRunSignIns(input, needs, machineId);
   const profileIds = readWorkflowRunApprovalProfileIdsV1(input);
@@ -1699,6 +1699,9 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
     approvalProfiles: await Promise.all(profileIds.map(id => readCliSavedApprovalProfile(credentials, id, signal))),
   }));
   if (snapshot.source !== 'network' || !await input.isCurrent()) throw new Error('Requester Workflow settings unavailable');
+  const signIns = input.accessClass === 'restricted' && readAccountIdFromToken(credentials.token) !== input.custodianAccountId
+    ? withWorkflowRunPermissionDefaultsV1(lent, needs.permissionDefaultAgentTargetKeys, snapshot.settings.sessionDefaultPermissionModeByTargetKey)
+    : lent;
   return { ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}),
     startEnvironments, launchChoices, launchProfiles: choices.launchProfiles,
     launchFacts: input.accessClass === 'restricted' ? projectArmedWorkflowLaunchFactsV1(snapshot.settings)
@@ -2772,7 +2775,8 @@ async function prepareOriginalAccountAction(
             ? { sessionSpawnAdmission } : {}) })
       : ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, target: input.target, input: envelopeInput,
           ...(!encryptedRestrictedSpawn && restrictedStart?.startValues ? { startValues: restrictedStart.startValues } : {}),
-          ...(mode.mode === 'plain' && runManagedDefaults ? { runManagedDefaults } : {}),
+          ...(mode.mode === 'plain' && (runManagedDefaults ?? workflowChoices?.signIns?.managedDefaults)
+            ? { runManagedDefaults: runManagedDefaults ?? workflowChoices?.signIns?.managedDefaults } : {}),
           ...(plainDetachedProviderSignIns ? { workflowRunProviderSignIns: plainGuestBackgroundStart
             ? { providers: plainDetachedProviderSignIns.providers } : plainDetachedProviderSignIns } : {}),
           ...(restrictedWorkflow && scopedWorkflowSources?.length ? { workflowRunSources: scopedWorkflowSources } : {}),

@@ -14,7 +14,7 @@ import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/prot
 import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { readDetachedStartProviderConnectionIdsV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
-import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
@@ -189,7 +189,8 @@ export async function readDueStartSignIns(lender: RunLender,
 /** The same for a start another person's computer keeps, and which version of each that is. */
 export async function readKeptWorkflowSignIns(lender: RunLender,
   start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0] & Parameters<typeof readKeptWorkflowStartContentProbesV1>[0], machineId: string,
-  renewal: boolean, home?: Readonly<{ serverId: string; serverIdentityId: string }>, keepStartContent = false): ReturnType<ReadKeptWorkflowSignInsV1> {
+  renewal: boolean, home?: Readonly<{ serverId: string; serverIdentityId: string }>, keepStartContent = false,
+  permissionSettings?: Readonly<Record<string, string>>): ReturnType<ReadKeptWorkflowSignInsV1> {
   const needs = readArmedWorkflowSignInNeedsV1(start);
   const { signIns, accounts } = await readSignIns(lender, needs, { kind: 'machine', machineId });
   const reads = createRequesterAgentReads(lender);
@@ -199,7 +200,8 @@ export async function readKeptWorkflowSignIns(lender: RunLender,
     readKeptWorkflowStartContentProbesV1(start, needs.startAgentTargets.values()), keepStartContent);
   const birthSignIns = startContent && (startContent.startContent || startContent.startContentOmissions)
     ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, ...startContent } : signIns;
-  return { signIns: withRunOwnAgentsV1(birthSignIns, own.ownAgents), accounts, ownAgents: own.versions };
+  const withPermission = withWorkflowRunPermissionDefaultsV1(birthSignIns, needs.permissionDefaultAgentTargetKeys, permissionSettings);
+  return { signIns: withRunOwnAgentsV1(withPermission, own.ownAgents), accounts, ownAgents: own.versions };
 }
 
 /** The accounts a schedule was saved with, for a start that is due now. A token that has ended since says so by its account's name. */

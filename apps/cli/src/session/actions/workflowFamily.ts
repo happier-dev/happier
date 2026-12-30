@@ -4,7 +4,7 @@ import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports
 import type { CliActionDepsParams, ResolvedSessionTransport } from './cliActionDeps/types';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import type { logger } from '@/ui/logger';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRequesterAccountEncryptionMaterialSnapshot, readSignedRequesterContentRefusal, requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, resolveHostStampedAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -612,7 +612,8 @@ export function createCliWorkflowFamily(
       const pressed = root && isRestrictedWorkflowStartBindingV1(root.binding) ? root : undefined;
       const definitions = pressed ? createDefinitions(pressed)! : workflowDefinitions;
       const pressedCredentials = pressed && bindPressedRestrictedStartToCredentials(params.credentials!,
-        pressed.binding.workflowRequesterConfirmation!.runId, pressed.binding.accountId, readPressedWorkflowMaterial(pressed)?.birth ?? null);
+        pressed.binding.workflowRequesterConfirmation!.runId, pressed.binding.accountId, readPressedWorkflowMaterial(pressed)?.birth ?? null,
+        undefined, readScopedRunSignIns(pressed));
 
       // Each invocation retains its original proof; concurrent Session calls
       // must never spend another caller's authority through a shared closure.

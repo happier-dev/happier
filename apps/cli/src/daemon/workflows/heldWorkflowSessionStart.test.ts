@@ -2,7 +2,7 @@ import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/prot
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { projectRequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { AcpCatalogDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
-import { readAdmittedSessionStartValues, readPlainWorkflowStepProviderEnvironment, readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { refuseStartToolServers } from '@/daemon/agentRuntime/prepareAdmittedSessionMcp';
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { readBroughtPromptSources } from '@/daemon/agentRuntime/readAdmittedSessionPromptSources';
@@ -30,7 +30,7 @@ import { createSessionOwnerMetadataV1, SessionOwnerMetadataEnvelopeV1Schema } fr
 import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol';
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema, type SessionSecretGrantRequestV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { openMachineSessionSecretGrantV1, RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER, SessionSecretGrantRequestV1Schema, type SessionSecretGrantRequestV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import { sealAdmittedMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { openWorkflowStepSessionOwnerFactsV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
@@ -478,6 +478,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
         installationId: installation.installationId, role: 'use' as const, encryptionMode: 'plain' as const };
       const target = { kind: 'machine', machineId };
       const posts: string[] = [];
+      const sessionId = 'plain-step-session';
       const post = vi.spyOn(axios, 'post').mockImplementation(async (url, sent, config) => {
         expect(String(config?.headers?.Authorization)).toBe(`Bearer ${token}`);
         const path = new URL(String(url)).pathname;
@@ -496,9 +497,28 @@ describe('prepareHeldWorkflowSessionStart', () => {
             enrolledWorkflowRunStep: { runId, creationKey, pressed: true },
           } } };
         }
-        expect(path).toBe('/v1/sessions');
-        expect(sent).toMatchObject({ encryptionMode: 'plain', originKind: 'run_step', originRunId: runId, workDepth: 1, dataEncryptionKey: null });
-        return { status: 200, data: { created: true, session: { id: 'plain-step-session', encryptionMode: 'plain' } } };
+        if (path === '/v1/sessions') {
+          expect(sent).toMatchObject({ encryptionMode: 'plain', originKind: 'run_step', originRunId: runId, workDepth: 1, dataEncryptionKey: null });
+          return { status: 200, data: { created: true, session: { id: sessionId, encryptionMode: 'plain' } } };
+        }
+        expect(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]).toBeDefined();
+        if (path === `/v1/access-keys/${sessionId}/${machineId}`) {
+          expect(sent).not.toHaveProperty('machineEnvelope');
+          return { status: 200, data: { success: true } };
+        }
+        expect(path).toBe(`/v1/sessions/${sessionId}/machine-secret-grants`);
+        expect(config?.headers?.[RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]).toBe('home-signed-spawn');
+        const body = SessionSecretGrantRequestV1Schema.parse(sent);
+        if (body.operation !== 'set') throw new Error('Expected selected Session grants');
+        expect(body).toMatchObject({ sessionId, machineId, installationId: installation.installationId });
+        expect(body.grants).toHaveLength(1);
+        const [grant] = body.grants;
+        if (!grant) throw new Error('Expected the selected Provider grant');
+        expect(JSON.stringify(grant)).not.toContain('fixture-work-key');
+        expect(await openMachineSessionSecretGrantV1({ sessionId, machineId, installationId: installation.installationId,
+          issuer: { homeId, accountId: 'bob' }, grant, installationXWingSeed: await readOrCreateInstallationXWingSeed(installation),
+          sessionCipher: null })).toEqual({ kind: 'startEnvironment', values: { HAPPIER_SESSION_PROVIDER_KEY_1: 'fixture-work-key' } });
+        return { status: 200, data: { ok: true, grants: [] } };
       });
       const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey,
         executionTarget: { serverId: configuration.activeServerId, machineId }, directory: { kind: 'path', path: process.cwd() },
@@ -512,16 +532,15 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const suppliedStart = readAdmittedSessionStartValues(authorization);
       expect(suppliedStart?.provider).toMatchObject({ machineId, catalog: { connections: [{ id: 'work' }] } });
       expect(JSON.stringify(suppliedStart)).not.toMatch(/fixture-work-key|other|elsewhere/u);
-      expect(readPlainWorkflowStepProviderEnvironment(authorization)).toEqual({ HAPPIER_SESSION_PROVIDER_KEY_1: 'fixture-work-key' });
+      expect(suppliedStart?.secretEnvironmentNames).toEqual(['HAPPIER_SESSION_PROVIDER_KEY_1']);
       const authority = readRestrictedSessionHttpAuthority(authorization, token);
       expect(authority?.projection.accountId).toBe('bob');
       if (!authority) throw new Error('No scoped Session authority');
       expect(await commitRestrictedDaemonSessionBirth({ authorization, authority, token,
         metadata: { path: process.cwd(), host: 'local', machineId } })).toMatchObject({ sessionId: 'plain-step-session' });
-      expect(posts).toHaveLength(2);
+      expect(posts.slice(1)).toEqual(['/v1/sessions', `/v1/access-keys/${sessionId}/${machineId}`,
+        `/v1/sessions/${sessionId}/machine-secret-grants`]);
       post.mockRestore();
-
-      const sessionId = 'plain-step-session';
       const localId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId: 'step' });
       await writeSessionMarker({ trackingKey: mintSessionTrackingKey(), pid: process.pid, happySessionId: sessionId,
         startedBy: 'daemon', respawn: { version: 1, directory: process.cwd(),

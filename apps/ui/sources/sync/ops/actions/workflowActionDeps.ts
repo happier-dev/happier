@@ -323,7 +323,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const directory = resolveSessionWorkspaceRootForMachine({ metadata, machineId, candidatePath: metadata?.path?.trim() ?? '' }).machinePath;
         return directory ? { machineId, directory } : undefined;
     };
-    const prepareKeptWorkflow = async ({ id: machineId, access }: MachinePublishedRowV1,
+    const prepareKeptWorkflow = async ({ id: machineId, access, accessClass }: MachinePublishedRowV1,
         { installationId, installationXWingPublicKey }: NonNullable<Awaited<ReturnType<typeof loadMachineRowRecipientV1>>>,
         readKeptWorkflow: NonNullable<NonNullable<Parameters<typeof deliverRequesterCustody>[1]>['readKeptWorkflow']>,
         accountMode: 'plain' | 'e2ee', captureWorkSettings = false) => {
@@ -337,6 +337,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     signal: account.invocationSignal, assertCurrent: account.assertCurrent }));
             return named?.dataKey ?? null;
         };
+        const requesterSettings = account.readSettings();
         const [start, settings, census, encryption] = await Promise.all([
             readKeptWorkflow({ accountId: access.custodian.accountId, installationId, installationXWingPublicKey },
                 async (start, renewal, keepStartContent) => {
@@ -350,7 +351,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                         : [], account.invocationSignal);
                     const { launchProfiles, launchPresets, startEnvironments } = await prepareKeptWorkflowPresets(account, start, renewal, account.invocationSignal);
                     const kept = await readKeptWorkflowSignInsInContext(account, { ...start, launchProfiles },
-                        { machineId, custodianAccountId: access.custodian.accountId }, renewal, account.invocationSignal, keepStartContent);
+                        { machineId, custodianAccountId: access.custodian.accountId }, renewal, account.invocationSignal, keepStartContent,
+                        accessClass === 'restricted' && account.accountId !== access.custodian.accountId ? (await requesterSettings).sessionDefaultPermissionModeByTargetKey : undefined);
                     return { ...kept, launchProfiles, launchPresets, ...approvals, ...(startEnvironments.length ? {
                         signIns: { accounts: [], defaultsByAgentTargetKey: {}, ...kept.signIns, startEnvironments },
                     } : {}) };
@@ -367,7 +369,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                         createUiManagedSessionDefaultsContextLoader(account, params.homeDomainAction!, {
                             surface: 'ui', signal: account.invocationSignal,
                         }), rawSettings);
-                } : undefined), account.readSettings(),
+                } : undefined), requesterSettings,
             accountMode === 'e2ee' ? runStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null, visibleTeamId: null },
                 { signal: account.invocationSignal }) : undefined,
             accountMode === 'e2ee' ? resolveEncryption(account.invocationSignal) : undefined,

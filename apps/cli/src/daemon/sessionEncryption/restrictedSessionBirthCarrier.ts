@@ -5,9 +5,13 @@ import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import type { RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { ExternalActionRequesterInvocationV1, RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import type { RestrictedSpawnSelectedGrantV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
-type WorkflowStepOrigin = Readonly<{ runId: string; workDepth: number; startContentNotice?: SessionCapabilityNoticeV1 }>;
+type WorkflowStepOrigin = Readonly<{
+  runId: string;
+  workDepth: number;
+  startContentNotice?: SessionCapabilityNoticeV1;
+  publish?: (sessionId: string) => Promise<void>;
+}>;
 
 /** What this Machine opened for one Session start. Later steps read it here instead of opening the packet again. */
 type OpenedRestrictedSessionStart = Readonly<{
@@ -16,14 +20,11 @@ type OpenedRestrictedSessionStart = Readonly<{
   startValues?: RestrictedSessionStartValuesV1 | undefined;
   invocation?: ExternalActionRequesterInvocationV1 | undefined;
   /** This computer started the Session itself, as a step of an encrypted guest's Run it holds the key of. */
-  workflowStep?: Readonly<WorkflowStepOrigin & { recipientFingerprint: string; publishKey(sessionId: string): Promise<void> }> | undefined;
+  workflowStep?: Readonly<WorkflowStepOrigin & { recipientFingerprint: string; publish(sessionId: string): Promise<void> }> | undefined;
 }>;
 
 type ReadableRestrictedSessionStart = Readonly<{ birth?: undefined; startValues: RestrictedSessionStartValuesV1;
   workflowStep?: WorkflowStepOrigin;
-  /** Selected Plain Run values stay in this in-process launch. */
-  providerEnvironment?: Readonly<Record<string, string>>;
-  selectedGrants?: readonly RestrictedSpawnSelectedGrantV1[];
 }>;
 type AdmittedSessionStart = (OpenedRestrictedSessionStart & { birthRequest?: Readonly<Record<string, unknown>> }) | ReadableRestrictedSessionStart;
 
@@ -44,16 +45,6 @@ export function readRestrictedSessionBirthCarrier(authorization: ExternalActionE
 
 export function readRestrictedSessionWorkflowStep(authorization: ExternalActionExecutionAuthorizationV1): WorkflowStepOrigin | undefined {
   return admittedStarts.get(authorization)?.workflowStep;
-}
-
-export function readPlainWorkflowStepProviderEnvironment(authorization: ExternalActionExecutionAuthorizationV1): Readonly<Record<string, string>> | undefined {
-  const start = admittedStarts.get(authorization);
-  return start?.birth === undefined ? start?.providerEnvironment : undefined;
-}
-
-export function readPlainWorkflowStepGrants(authorization: ExternalActionExecutionAuthorizationV1): readonly RestrictedSpawnSelectedGrantV1[] | undefined {
-  const start = admittedStarts.get(authorization);
-  return start?.birth === undefined ? start?.selectedGrants : undefined;
 }
 
 export function readAdmittedSessionStartValues(authorization: ExternalActionExecutionAuthorizationV1): RestrictedSessionStartValuesV1 | undefined {

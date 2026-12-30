@@ -14,7 +14,7 @@ import { isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue, 
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { WorkspaceAddressV1Schema } from '../workspaces/workspaceRefV1.js';
 import type { ActionCaller } from '../actions/executor/types.js';
-import { isExecutionRunStartActionIdV1, REVIEW_APPLY_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1,
+import { isExecutionRunStartActionIdV1, isSessionSpawnNewActionIdV1, REVIEW_APPLY_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1,
   REVIEW_PREPARE_ROUND_ACTION_ID_V1, WORKSPACE_FILES_EXEC_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { describePluginJsonSchemaValueIssues } from '../plugins/actions/jsonSchemaValidation.js';
@@ -58,7 +58,7 @@ import { readWorkflowContextConsumerV1, readWorkflowSessionContentPlacementRefus
 import { normalizeAuthoredExecutableParticipantSelectionV1, type AuthoredAgentParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { mergeSessionStartAutomationsV1, prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRoutingV1 } from '../sessions/creation/resolveSessionStartV1.js';
 import type { SessionStartConnectedServiceRefusalV1 } from '../sessions/creation/sessionStartConnectedServicesV1.js';
-import { resolveLeveledSettingV1, resolveSessionBirthQuietReportV1, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '../teams/managedDefaults.js';
+import { resolveLeveledSettingV1, resolveSessionBirthQuietReportV1, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext, type ManagedSessionDefaultsV1 } from '../teams/managedDefaults.js';
 import { HELPER_QUIET_REPORT_SETTING_ID, type LeveledSettingChoicesV1, type LeveledSettingValueV1 } from '../teams/leveledSettingsV1.js';
 import { SessionSpawnNewSelectionV2Schema, type SessionSpawnNewSelectionV2 } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
@@ -119,6 +119,7 @@ export type WorkflowMaterializationEffectsV1 = Readonly<{
     savedBy?: WorkflowDefinitionSavedByV1 | null }> | null>;
   readLaunchProfile?: (profileId: string) => Promise<AiLaunchProfile | null>;
   readDefaultSessionAgentTarget?: () => Promise<AgentExecutionTargetV1 | undefined>;
+  sessionActionPermissionDefaults?: ManagedSessionDefaultsV1['permissionModeByAgentTargetKey'];
   readScheduledRoleManagedDefaults?: (project: WorkflowAcceptedWorkspaceTargetV1['project']) => Promise<ManagedSessionDefaultsContext>;
   readScheduledRoleAgentInventory?: () => Promise<readonly Readonly<{ target: AgentExecutionTargetV1; title: string }>[] | undefined>;
   readSetupConnectedServiceFacts?: (choices: import('../sessions/creation/sessionStartConnectedServicesV1.js').SessionStartConnectedAccountLayersV1,
@@ -383,7 +384,8 @@ export function projectWorkflowFiniteActionInputV1(input: Readonly<{
 }
 
 function projectActionStart(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineId' | 'workspaceTarget'>, leaf: WorkflowMaterializedLeafV1,
-  overrideEngine = leaf.role !== undefined, deferAuthorityErrors = hasUnresolvedValue(leaf.actionInput)): Readonly<{
+  overrideEngine = leaf.role !== undefined, deferAuthorityErrors = hasUnresolvedValue(leaf.actionInput),
+  permissionDefaults?: WorkflowMaterializationEffectsV1['sessionActionPermissionDefaults']): Readonly<{
   leaves: readonly MaterializedWorkflowLeafV1[]; effectiveInput?: WorkflowMaterializedLeafV1['actionInput'];
 }> {
   if (leaf.actionId === 'projects.script.run' || leaf.actionId === 'projects.compute.exec') {
@@ -398,11 +400,12 @@ function projectActionStart(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineI
   const requested = resolveActionAgentStartRequestsV1({ actionId: leaf.actionId, input: actionInput,
     context: { executionRunTargetMachineId: snapshot.machineId }, baseline,
     effectiveSelection: { selection, overrideEngine } });
+  let admittedPermission: AgentPermissionIntentV1 | undefined;
   const projectRequest = (request: AgentStartRequestV1): MaterializedWorkflowLeafV1[] => {
     if (request.kind !== 'spawn_new' && request.kind !== 'execution_run') return [];
     const facts = { ...request.facts,
       machineId: request.facts.machineId ?? baseline.machineId, directory: request.facts.directory ?? baseline.directory,
-      permissionMode: request.facts.permissionMode ?? 'default',
+      permissionMode: request.facts.permissionMode ?? (request.kind === 'spawn_new' ? admittedPermission : undefined) ?? 'default',
     };
     const target = facts.agentTarget;
     if ((!target || target.kind === 'unresolved') && !deferAuthorityErrors && !(requested.ok && requested.deferredTarget)) {
@@ -430,7 +433,24 @@ function projectActionStart(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineI
       code: requested.errorCode === 'invalid_parameters' ? 'invalid_input' : requested.errorCode, blockId: leaf.blockId,
     });
   }
-  const effectiveInput = WorkflowMaterializedLeafV1Schema.shape.actionInput.safeParse(requested.effectiveInput);
+  if (permissionDefaults && isSessionSpawnNewActionIdV1(leaf.actionId)) {
+    const request = requested.requests.find(candidate => candidate.kind === 'spawn_new');
+    const target = request?.facts.agentTarget;
+    if (request && target?.kind === 'agent' && request.facts.permissionMode === undefined) {
+      const key = buildBackendTargetKeyV2(target);
+      if (permissionDefaults[key] !== undefined) {
+        const prepared = prepareSessionSpawnStartV1({ agentTarget: target }, {
+          managed: { memberDefaults: { permissionModeByAgentTargetKey: permissionDefaults } },
+          routingFor: () => undefined, deferredRouting: true,
+        });
+        const completed = prepared.ok ? prepared.complete({ selectedTarget: { target, key } }) : prepared;
+        if (!completed.ok) throw new WorkflowMaterializationFailureV1({ ...completed.refusal, blockId: leaf.blockId });
+        admittedPermission = completed.input.permissionMode;
+      }
+    }
+  }
+  const effectiveInput = WorkflowMaterializedLeafV1Schema.shape.actionInput.safeParse(admittedPermission === undefined
+    ? requested.effectiveInput : { ...requested.effectiveInput, permissionMode: admittedPermission });
   if (!effectiveInput.success || effectiveInput.data === undefined) throw new WorkflowMaterializationFailureV1({ code: 'invalid_input', blockId: leaf.blockId });
   return { leaves: requested.requests.flatMap(projectRequest), effectiveInput: effectiveInput.data };
 }
@@ -1173,7 +1193,12 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     const opened = await openPreset(start.profileId ?? undefined, { kind: 'session' }, blockId, workflowRoles, role, start.secretReferenceOverlay);
     if (!opened.ok) return opened;
     const documents = { preset: opened.profile, role: opened.role };
-    const prepared = prepareSessionSpawnStartV1(start, { documents, routingFor: readWorkflowStartRouting, managed: await readManagedStartDefaults() });
+    const managed: ManagedSessionDefaultsContext = await readManagedStartDefaults();
+    const permissionDefaults = purpose === 'run' ? input.effects.sessionActionPermissionDefaults : undefined;
+    const prepared = prepareSessionSpawnStartV1(start, { documents, routingFor: readWorkflowStartRouting,
+      managed: permissionDefaults ? { ...managed, memberDefaults: { ...managed.memberDefaults,
+        permissionModeByAgentTargetKey: permissionDefaults } } : managed,
+    });
     if (!prepared.ok) return { ok: false, error: { ...prepared.refusal, blockId } };
     const choices = readSessionStartSetupConnectedAccountsV1(start, documents);
     if (choices !== undefined && (!prepared.agentTarget || !input.effects.readSetupConnectedServiceFacts)) return unavailable(blockId);
@@ -2087,7 +2112,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
               sidecar.selection = selection;
             }
           }
-          const projected = projectActionStart(input.context, sidecar, overrideEngine, hasDeferredBinding);
+          const projected = projectActionStart(input.context, sidecar, overrideEngine, hasDeferredBinding,
+            !replay && purpose === 'run' ? input.effects.sessionActionPermissionDefaults : undefined);
           if (projected.effectiveInput) sidecar.actionInput = projected.effectiveInput;
         } catch (error) {
           if (error instanceof WorkflowMaterializationFailureV1) return { ok: false, error: error.error };

@@ -225,6 +225,7 @@ function createLocalFactsMaterializationHost(input: Pick<WorkflowMaterialization
   const birth = input.credentials.heldWorkflowRun?.birth ?? input.credentials.pressedWorkflowRun;
   const materialize = createPortableWorkflowMaterializationHostV1({ ...input,
     acpCatalogSnapshot: readAdmittedWorkflowAcpCatalog(input.credentials),
+    sessionActionPermissionDefaults: birth?.signIns?.managedDefaults?.memberDefaults?.permissionModeByAgentTargetKey,
     isHomeEquivalent: id => id === input.serverId || id === input.serverIdentityId,
     readAuthorizedSession: async (sessionId, signal) => {
       const { isSessionNamedByHeldWorkflowStart } = await import('@/daemon/workflows/heldWorkflowStepSession');

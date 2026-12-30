@@ -1851,15 +1851,17 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const signInChoices = restrictedReplay?.signInChoices ?? choices;
                 const { roleIds } = readWorkflowRunSignInNeedsV1(signInChoices);
                 const roles = roleIds.size ? await readUiRequesterRoles(account, params.signal, roleIds) : undefined;
-                const signIns = await readWorkflowRunSignInsInContext(account, readWorkflowRunSignInNeedsV1({ ...signInChoices, roles }),
-                    { machineId: receivingMachineId, custodianAccountId: custody.custodian.accountId }, params.signal, 'restricted');
-                plainWorkflowSignIns = signIns ?? undefined;
                 const { readWorkflowStartApprovalProfiles } = await import('@/sync/ops/actions/readWorkflowStartApprovalProfiles');
                 const [snapshot, profiles] = await Promise.all([
                     readExternalActionRequesterSettingsSnapshot(account, params.signal),
                     readWorkflowStartApprovalProfiles(account, readWorkflowRunApprovalProfileIdsV1(choices), params.signal),
                 ]);
-                plainWorkflowMaterial = { workflowRunActionChoices: settingsParse(snapshot.raw).actionsSettingsV1,
+                const settings = settingsParse(snapshot.raw);
+                const signIns = await readWorkflowRunSignInsInContext(account, readWorkflowRunSignInNeedsV1({ ...signInChoices, roles }),
+                    { machineId: receivingMachineId, custodianAccountId: custody.custodian.accountId }, params.signal, 'restricted',
+                    account.accountId !== custody.custodian.accountId ? settings.sessionDefaultPermissionModeByTargetKey : undefined);
+                plainWorkflowSignIns = signIns;
+                plainWorkflowMaterial = { workflowRunActionChoices: settings.actionsSettingsV1,
                     ...(profiles.length ? { workflowRunApprovalProfiles: profiles } : {}),
                     ...(signIns?.providers?.length ? { workflowRunProviderSignIns: {
                         providers: signIns.providers,
@@ -2320,7 +2322,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         }
     } else sealed = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target: binding.target, input, ...publicOperands,
         ...(!encryptedRestrictedSpawn && restrictedStartValues ? { startValues: restrictedStartValues } : {}),
-        ...(custody?.accountMode === 'plain' && runManagedDefaults ? { runManagedDefaults } : {}),
+        ...(custody?.accountMode === 'plain' && (runManagedDefaults ?? plainWorkflowSignIns?.managedDefaults)
+            ? { runManagedDefaults: runManagedDefaults ?? plainWorkflowSignIns?.managedDefaults } : {}),
         ...plainWorkflowMaterial,
         ...(plainDetachedProviderSignIns ? { workflowRunProviderSignIns: plainGuestBackgroundStart
             ? { providers: plainDetachedProviderSignIns.providers } : plainDetachedProviderSignIns } : {}),
@@ -2785,7 +2788,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const lentSignIns = !replay || replaySource
                             ? await readWorkflowRunSignInsInContext(account, needs,
                                 { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal,
-                                encryptedRestrictedWorkflow ? 'restricted' : 'full')
+                                encryptedRestrictedWorkflow ? 'restricted' : 'full',
+                                encryptedRestrictedWorkflow && account.accountId !== root.custodianAccountId ? requesterSettings?.sessionDefaultPermissionModeByTargetKey : undefined)
                             : undefined;
                         const signIns = startEnvironments.length
                             ? { defaultsByAgentTargetKey: {}, accounts: [], ...lentSignIns,

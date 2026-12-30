@@ -38,6 +38,7 @@ export type WorkflowMaterializationHostDepsV1 = Readonly<{
   readLaunchProfile: (profileId: string, signal?: AbortSignal) => Promise<AiLaunchProfile | null>;
   /** The Agent an ordinary new Session on this Machine starts with when neither its Preset nor its Role names one. */
   readDefaultSessionAgentTarget?: (target: MachineTarget) => ReturnType<NonNullable<Materialization['effects']['readDefaultSessionAgentTarget']>>;
+  sessionActionPermissionDefaults?: Materialization['effects']['sessionActionPermissionDefaults'];
   readScheduledRoleManagedDefaults?: (...args: [...Parameters<NonNullable<Materialization['effects']['readScheduledRoleManagedDefaults']>>,
     target: MachineTarget]) => ReturnType<NonNullable<Materialization['effects']['readScheduledRoleManagedDefaults']>>;
   readSetupConnectedServiceFacts?: (...args: [...Parameters<NonNullable<Materialization['effects']['readSetupConnectedServiceFacts']>>,
@@ -330,6 +331,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
         readWorkflowDefinition: (ref) => deps.readWorkflowDefinition(ref, target.signal),
         readLaunchProfile: (profileId) => deps.readLaunchProfile(profileId, target.signal),
         ...(deps.readDefaultSessionAgentTarget ? { readDefaultSessionAgentTarget: () => deps.readDefaultSessionAgentTarget!(target) } : {}),
+        sessionActionPermissionDefaults: deps.sessionActionPermissionDefaults,
         ...(deps.readScheduledRoleManagedDefaults ? { readScheduledRoleManagedDefaults: project => deps.readScheduledRoleManagedDefaults!(project, target) } : {}),
         readScheduledRoleAgentInventory,
         ...(deps.readSetupConnectedServiceFacts ? { readSetupConnectedServiceFacts: (choices, agentTarget, overrides) =>

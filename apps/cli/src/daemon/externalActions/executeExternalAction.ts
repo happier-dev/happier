@@ -1678,7 +1678,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     else if (rootBinding?.accountEncryptionMode === 'plain' && envelope.data.v === 1) {
       const providerSignIns = scopedRunStart || isScopedReviewStartBindingV1(admittedAuthorization.binding)
         ? envelope.data.workflowRunProviderSignIns : undefined;
-      const managedDefaults = scopedRunStart ? envelope.data.runManagedDefaults : undefined;
+      const managedDefaults = scopedRunStart || plainPressedStart ? envelope.data.runManagedDefaults : undefined;
       const omissions = plainRestrictedStart && !pressedWorkflowStart ? UNSEALED_PLAIN_GUEST_START_OMISSIONS_V1 : undefined;
       if (providerSignIns || managedDefaults || omissions) {
         retainScopedRunSignIns(admittedAuthorization, {

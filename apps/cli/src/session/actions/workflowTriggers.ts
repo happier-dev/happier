@@ -130,9 +130,13 @@ function createCliTriggerRequesterCustody(params: Readonly<{
         };
         const settingsRead = readAccountSettings(credentials, signal);
         const [start, census, { settings }, encryption] = await Promise.all([
-          readKeptWorkflow({ accountId: custodian.accountId, installationId, installationXWingPublicKey }, (start, renewal, keepStartContent) => readKeptWorkflowSignIns({
-            credentials, serverHttpBaseUrl: serverUrl, accountMode, custodianAccountId: custodian.accountId, signal, isCurrent: async () => await options.isCredentialCurrent?.() ?? true }, start, machineId,
-            renewal, { serverId: options.serverId, serverIdentityId: serverId }, keepStartContent), readSessionKey,
+          readKeptWorkflow({ accountId: custodian.accountId, installationId, installationXWingPublicKey }, async (start, renewal, keepStartContent) => {
+            const snapshot = await settingsRead;
+            return readKeptWorkflowSignIns({
+              credentials, serverHttpBaseUrl: serverUrl, accountMode, custodianAccountId: custodian.accountId, signal, isCurrent: async () => await options.isCredentialCurrent?.() ?? true }, start, machineId,
+              renewal, { serverId: options.serverId, serverIdentityId: serverId }, keepStartContent,
+              restricted && accountId !== custodian.accountId && snapshot.source !== 'none' ? snapshot.settings.sessionDefaultPermissionModeByTargetKey : undefined);
+          }, readSessionKey,
             restricted ? async workspace => {
               const [{ readKeptWorkflowSavedSettingsV1 }, { createCliManagedSessionDefaultsContextLoader }, { rawSettings }] = await Promise.all([
                 import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1'),

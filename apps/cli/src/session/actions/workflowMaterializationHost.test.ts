@@ -1,3 +1,14 @@
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { openAutomationKeptStartMaterialV1, prepareAutomationKeptStartGrantV1, projectArmedWorkflowLaunchFactsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { withWorkflowRunPermissionDefaultsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
+import { bindHeldRunKey, bindKeptStartToCredentials, bindPressedRestrictedStartToCredentials } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
+import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
+import { resolvePermissionModeSeedForAgentStart } from '@/settings/permissions/permissionModeSeed';
 import { observeForRunStart } from '@/daemon/workflows/missingAgentInstall';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -12,7 +23,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { bindHeldWorkflowRun } from '@/persistence';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, resolveRoleSelectionV1, materializeWorkflowAcceptedSnapshotV1, admitAgentStartV1, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, WorkflowActionFailureV1Schema, API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
-import { createCredentialedWorkflowMaterializationHostV1, createWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection, type WorkflowMaterializationHostDeps } from './workflowMaterializationHost';
+import { createCredentialedWorkflowMaterializationHostV1, createRestrictedWorkflowMaterializationHostV1, createWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection, type WorkflowMaterializationHostDeps } from './workflowMaterializationHost';
 import { resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -81,6 +92,99 @@ function sessionAdmissionHost(machineId: string, readHostActionContract?: Workfl
 }
 
 describe('exact-machine workflow materialization effects', () => {
+
+  it.each([
+    { mode: 'plain', kind: 'pressed' }, { mode: 'plain', kind: 'kept' },
+    { mode: 'e2ee', kind: 'pressed' }, { mode: 'e2ee', kind: 'kept' },
+    { mode: 'plain', kind: 'kept', missingSettings: true },
+    { mode: 'plain', kind: 'pressed', explicit: 'safe-yolo' },
+  ] as const)('starts a $mode $kind guest Create Session step with the guest permission (%j)', async (scenario) => {
+    const { mode, kind } = scenario;
+    const explicit = 'explicit' in scenario ? scenario.explicit : undefined;
+    const missingSettings = 'missingSettings' in scenario;
+    const homeId = 'srv_workflow_home';
+    const machineId = 'run-machine';
+    const directory = '/repo';
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const holder = { homeId, machineId, accountId: 'guest', automationId: 'automation', installationId: 'installation' };
+    const installed = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'installed-account' })).toString('base64url')}.fixture`, encryption: null };
+    const identity = { pluginId: 'happier.agent.claude', localId: 'claude' };
+    const agentTarget = { kind: 'agent' as const, identity };
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const settingsWithPermission = (mode: 'read-only' | 'safe-yolo') => accountSettingsParse({
+      sessionDefaultPermissionModeByTargetKey: { [agentTargetKey]: mode },
+    });
+    const guestSettings = settingsWithPermission('read-only');
+    const installedSettings = settingsWithPermission('safe-yolo');
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: { agentTarget }, blocks: [{
+      kind: 'action', id: 'start', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: {
+        executionTarget: { kind: 'literal', value: { serverId: homeId, machineId } },
+        directory: { kind: 'literal', value: { kind: 'path', path: directory } },
+        ...(explicit ? { permissionMode: { kind: 'literal', value: explicit } } : {}),
+      },
+    }] });
+    const needs = readWorkflowRunSignInNeedsV1({ request: { source: { kind: 'inline', definition } }, savedSources: [] });
+    const guestSignIns = withWorkflowRunPermissionDefaultsV1(undefined, needs.permissionDefaultAgentTargetKeys,
+      missingSettings ? undefined : { ...guestSettings.sessionDefaultPermissionModeByTargetKey, 'agent:codex': 'yolo' });
+    expect(guestSignIns?.managedDefaults?.memberDefaults?.permissionModeByAgentTargetKey)
+      .toEqual(explicit || missingSettings ? undefined : { [agentTargetKey]: 'read-only' });
+    const key = Buffer.alloc(32, 1).toString('base64');
+    const launchFacts = projectArmedWorkflowLaunchFactsV1(guestSettings);
+    const encryptedBirth = { dataEncryptionKey: key, runDataKey: key, launchFacts, signIns: guestSignIns };
+    const scoped = mode === 'e2ee'
+      ? kind === 'pressed'
+        ? bindPressedRestrictedStartToCredentials(installed, runId, holder.accountId, {
+          birth: encryptedBirth, accountXWingPublicKey: key,
+          accountXWingPublicKeyFingerprint: computeContentPublicKeyFingerprint(Buffer.alloc(32, 1)),
+        })
+        : bindHeldRunKey(installed, { runId, requesterAccountId: holder.accountId, birth: encryptedBirth,
+          accountXWingPublicKey: Buffer.alloc(32, 1) })
+      : kind === 'pressed' ? bindPressedRestrictedStartToCredentials(installed, runId, holder.accountId, null, undefined, guestSignIns)
+      : await (async () => {
+        const save = (templateVersion: number, signIns: WorkflowRunSignInsV1 | undefined, keepStartContent: boolean) =>
+          prepareAutomationKeptStartGrantV1({ mode: 'plain', computer: holder, settings: guestSettings, keepStartContent,
+            armingGrantId: '39a83d13-855f-48ae-be88-d67404f2f47d', start: { automationId: holder.automationId, templateVersion,
+              content: { workspace: { directory }, executionTarget: { kind: 'session' }, inlineDefinition: definition },
+              workflowCopy: { children: {} }, signIns } });
+        const oldSignIns = withWorkflowRunPermissionDefaultsV1(undefined, needs.permissionDefaultAgentTargetKeys,
+          installedSettings.sessionDefaultPermissionModeByTargetKey);
+        const saved = (await save(1, oldSignIns, false)).keptMaterial;
+        const renewed = (await save(2, guestSignIns, true)).keptMaterial;
+        if (saved.mode !== 'plain' || renewed.mode !== 'plain' || saved.partB === 'keep_saved') throw new Error('Expected Plain kept material');
+        const opened = await openAutomationKeptStartMaterialV1({ holder, keptMaterial: { ...renewed, partB: saved.partB } });
+        if (opened?.mode !== 'plain') throw new Error('Expected the saved guest start');
+        return bindKeptStartToCredentials(installed, runId, holder.accountId, { mode: 'plain', ...opened.material });
+      })();
+    const host = createRestrictedWorkflowMaterializationHostV1({ credentials: scoped, serverId: homeId,
+      readHostActionContract: async () => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(SESSION_SPAWN_NEW_ACTION_ID_V1))),
+      machineTransport: { machineId, invoke: async method => {
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
+          protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { claude: {
+            id: 'claude', identity, capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+          } } },
+        };
+        if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: { 'cli.claude': {
+          ok: true, data: { installed: true, version: '1', latestVersion: null, update: { supported: false, command: null },
+            signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
+            install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] },
+        } } };
+        throw new Error(`Unexpected Machine boundary: ${method}`);
+      } },
+    });
+    const { effects } = await host({ machineId, directory });
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, effects, admission: { kind: 'user' },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } }, origin: { kind: 'direct' },
+        authorization: { principal: { kind: 'host' } } } });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const seed = (explicitPermissionMode: unknown, accountSettings: unknown) =>
+      resolvePermissionModeSeedForAgentStart({ agentId: 'claude', backendTarget: agentTarget, explicitPermissionMode, accountSettings }).mode;
+    expect(seed(undefined, guestSettings)).toBe('read-only');
+    expect(seed(undefined, installedSettings)).toBe('safe-yolo');
+    expect(seed(undefined, {})).toBe('default');
+    expect(seed(accepted.snapshot.materializedLeaves[0]?.actionInput?.permissionMode,
+      createWithheldRequesterAccountSettings(scoped, 0).settings)).toBe(explicit ?? (missingSettings ? 'default' : 'read-only'));
+  });
   it.each(['account Session', 'external requester without content custody'] as const)(
     'uses one exact Session observation for Goal sourcing and target resolution for %s', async (requester) => {
       const goal = { id: 'installed-goal', kind: 'goal', title: 'Measure page load', status: 'active', origin: 'happier',

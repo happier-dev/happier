@@ -341,6 +341,7 @@ type WorkflowSignInRequest = Readonly<{
 type WorkflowRunSignInNeeds = WorkflowSignInNeeds & Readonly<{
   startAgentTargets: ReadonlyMap<string, AgentExecutionTargetV1>;
   stepAgentDefinitionIds: ReadonlySet<string>;
+  permissionDefaultAgentTargetKeys: ReadonlySet<string>;
 }>;
 
 /** Use the same defaults when selecting what to lend and when freezing the Step. */
@@ -365,6 +366,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   const agentTargets = new Map<string, AgentExecutionTargetV1>();
   const startAgentTargets = new Map<string, AgentExecutionTargetV1>();
   const stepAgentDefinitionIds = new Set<string>();
+  const permissionDefaultAgentTargetKeys = new Set<string>();
   const defaultServiceIdsByAgentTargetKey = new Map<string, ReadonlySet<string>>();
   const connectedServices: ConnectedServiceBindingsV2[] = [];
   const providerConnectionIds = new Set<ProviderConnectionId>();
@@ -401,7 +403,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
     addAccounts(connectedServices);
     return agentTarget;
   };
-  const needs = { agentTargets, startAgentTargets, stepAgentDefinitionIds, connectedServices, providerConnectionIds, roleIds, defaultServiceIdsByAgentTargetKey };
+  const needs = { agentTargets, startAgentTargets, stepAgentDefinitionIds, permissionDefaultAgentTargetKeys, connectedServices, providerConnectionIds, roleIds, defaultServiceIdsByAgentTargetKey };
 
   if ('acceptedStarts' in input) {
     for (const { facts } of input.acceptedStarts) {
@@ -478,7 +480,11 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
           needs.agentTargets.forEach((target, key) => addAgent(target, true, needs.defaultServiceIdsByAgentTargetKey?.get(key)));
           needs.providerConnectionIds.forEach(id => providerConnectionIds.add(id));
           connectedServices.push(...needs.connectedServices);
-        } else addStart(definition, { ...request.facts, roleId: roleId ?? request.roleId }, selectedRoleId);
+        } else {
+          const target = addStart(definition, { ...request.facts, roleId: roleId ?? request.roleId }, selectedRoleId);
+          if (target && request.kind === 'spawn_new' && isSessionSpawnNewActionIdV1(choice.actionId)
+            && request.facts.permissionMode === undefined) permissionDefaultAgentTargetKeys.add(buildBackendTargetKeyV2(target));
+        }
       }
       if (resolved.ok && isReviewAgentRunActionIdV1(choice.actionId)) {
         for (const reviewer of readEffectiveReviewRoster(resolved.effectiveInput)) {

@@ -17,6 +17,7 @@ import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1 } from '../dep
 import { ConnectedServiceSessionGrantContentV1Schema } from '../deployments/machineSessionSecretGrantContentV1.js';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '../connect/pluginConnectedAccountAuthenticationV2.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { parseAgentPermissionIntentV1Alias } from '../runtime/permissionIntentV1.js';
 import { ManagedSessionDefaultsContextV1Schema } from '../teams/managedDefaults.js';
 import { RestrictedRunStartContentV1Schema, RestrictedStartLaunchProfileV1Schema, type RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import { RunOwnAgentV1Schema, type RunOwnAgentV1 } from '../sessions/creation/restrictedStartAgentV1.js';
@@ -168,6 +169,22 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
   startContentOmissions: z.optional(RunStartContentOmissionsV1Schema),
 }));
 export type WorkflowRunSignInsV1 = Readonly<z.infer<typeof WorkflowRunSignInsV1Schema>>;
+export function withWorkflowRunPermissionDefaultsV1(signIns: WorkflowRunSignInsV1 | undefined,
+  agentTargetKeys: ReadonlySet<string>, settings: Readonly<Record<string, string>> | undefined): WorkflowRunSignInsV1 | undefined {
+  if (!settings) return signIns;
+  const modes = [...agentTargetKeys].flatMap(key => {
+    const saved = settings[key];
+    const permission = saved === undefined ? null : parseAgentPermissionIntentV1Alias(saved);
+    return permission ? [[key, permission] as const] : [];
+  });
+  if (!modes.length) return signIns;
+  return { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, managedDefaults: {
+    ...signIns?.managedDefaults, memberDefaults: {
+      ...signIns?.managedDefaults?.memberDefaults, permissionModeByAgentTargetKey: Object.fromEntries(modes),
+    },
+  } };
+}
+
 export const WorkflowRunProviderSignInsV1Schema = lazyZodSchema(() => z.strictObject({
   providers: WorkflowRunSignInsV1Schema.shape.providers,
   providerKeys: WorkflowRunSignInsV1Schema.shape.providerKeys,

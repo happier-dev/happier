@@ -807,6 +807,64 @@ it.each(modes)('runs a kept guest schedule on a Restricted computer and reopens 
   } finally { database.close(); }
 }, 600_000);
 
+it('uses the Plain guest sign-in when a message reopens a kept Workflow child after the Run settles', async () => {
+  const { guest, machine, act, namedAccount, keysOf, signedInWith, schedule, database, makeDue } =
+    await guestSchedules('plain-child-reopen', 'plain', 'restricted');
+  const first = `Workflow starts the guest Session ${randomUUID()}`;
+  const later = `The guest returns after the Run ${randomUUID()}`;
+  try {
+    const saved = await guest.withPersonActionClient(execute => schedule(execute, [{
+      kind: 'action', id: 'start', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: {
+        title: { kind: 'literal', value: first },
+        executionTarget: { kind: 'literal', value: machine.target },
+        agentTarget: { kind: 'literal', value: agentTarget },
+        directory: { kind: 'literal', value: { kind: 'path', path: machine.workspaceDir } },
+        connectedServices: { kind: 'literal', value: namedAccount.choice },
+      },
+    }]));
+    await makeDue(saved.triggerId);
+    await guest.withPersonActionClient(async (execute, compose) => {
+      const accountAction = async (actionId: ActionId, input: unknown) => {
+        const result = await execute(actionId, input);
+        if (!result.ok) throw new Error(`${actionId} refused: ${result.errorCode}`);
+        return result.result;
+      };
+      let runId: string | undefined;
+      await waitFor(async () => {
+        const page = await accountAction('workflow.run.list', { automationId: saved.automationId });
+        runId = WorkflowRunListResultV1Schema.parse(page).runs[0]?.id;
+        return runId !== undefined;
+      }, { timeoutMs: 60_000, intervalMs: 1_000, failFast: true, context: 'the kept schedule starts' });
+      if (!runId) throw new Error('The kept schedule did not start');
+      const finished = await accountAction('workflow.run.wait', { runId, conditions: ['terminal', 'attention'], timeoutSeconds: 180 });
+      const { invocationDetails } = WorkflowInvocationListResultV1Schema.parse(
+        await act(execute, 'workflow.run.invocations.list', { runId, includeContent: true }));
+      const launch = invocationDetails?.find(({ progress }) => progress.invocationPath.blockId === 'start');
+      const reason = launch?.progress.reason;
+      expect(finished, JSON.stringify({ code: reason?.code, phase: reason?.failureCause?.phase,
+        errorCode: reason?.failureCause?.errorCode })).toMatchObject({
+        observation: 'terminal', run: { id: runId, state: 'succeeded' },
+      });
+      const child = SessionSpawnNewActionResultV1Schema.parse(launch?.progress.result);
+      if (child.type !== 'success') throw new Error(`The Create Session step returned ${child.type}`);
+      const expectGuestSignIn = async (text: string) => {
+        await waitFor(async () => (await keysOf(text)).length > 0,
+          { timeoutMs: 65_000, context: 'Claude receives the guest message' });
+        expect(await keysOf(text)).toEqual(signedInWith(namedAccount));
+      };
+      const isChildActive = async () => (await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, child.sessionId)).active;
+      await waitFor(isChildActive, { timeoutMs: 65_000, context: 'the Workflow child is active' });
+      expect(await compose(child.sessionId, first)).toMatchObject({ type: 'success' });
+      await expectGuestSignIn(first);
+      await act(execute, 'session.stop', { sessionId: child.sessionId });
+      await waitFor(async () => !await isChildActive(),
+        { timeoutMs: 65_000, context: 'the Workflow child has stopped' });
+      expect(await compose(child.sessionId, later)).toMatchObject({ type: 'success' });
+      await expectGuestSignIn(later);
+    }, { confirmation: 'direct' });
+  } finally { database.close(); }
+}, 600_000);
+
 it.each(modes)('replies to chat from a kept guest Workflow on a Restricted computer (%s)', async mode => {
   const { guest, machine, act, step, agent, namedAccount, database } =
     await guestSchedules(`restricted-chat-${mode}`, mode, 'restricted');

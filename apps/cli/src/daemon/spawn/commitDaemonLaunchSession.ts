@@ -45,7 +45,7 @@ import { buildSessionCreationTerminalSpawnErrorResult } from '../sessions/onHapp
 import { mapExistingSessionAttachFailureToSpawnError } from './resolveSpawnBackendIdentity';
 import { listRestrictedStartProviderSessionGrantsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { readPlainWorkflowStepGrants, readPlainWorkflowStepProviderEnvironment, readRestrictedSessionBirthCarrier } from '../sessionEncryption/restrictedSessionBirthCarrier';
+import { readRestrictedSessionBirthCarrier } from '../sessionEncryption/restrictedSessionBirthCarrier';
 import type { HostAgentIsolationLaunchContext } from '../agentIsolation/agentIsolationLaunchPolicy';
 import { guestAgentRunsAsAnotherUser } from '../agentIsolation/sessionPreparation';
 import { SessionMoveRecapUnavailableError } from '../sessions/moveRecap';
@@ -321,7 +321,6 @@ export async function commitDaemonLaunchSession(input: Readonly<{
         key: requester.guestWorkKey, original: requester.startConnectedAccounts ?? [],
       } } : {}),
       suppliedSecretNames: requester?.startValues?.secretEnvironmentNames ?? [], chosenSkills: requester?.startValues?.skills ?? [],
-      admitted: readPlainWorkflowStepGrants(authorization),
       bringsProject: requester?.startValues?.project === true,
       projectRead: scopedSessionReopen ? 'reopen' : 'birth',
       bringsRunOwnAgents: requester?.startValues?.bringsRunOwnAgents,
@@ -388,7 +387,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     }
     return { ok: true, session: {
       sessionId: birth.sessionId, created: birth.created, sessionCreationOutcome: creationOutcome,
-      restrictedEnvironment: { ...grants.environment, ...readPlainWorkflowStepProviderEnvironment(authorization) },
+      restrictedEnvironment: grants.environment,
       ...(grants.connectedServices.size > 0 ? { restrictedConnectedServices: grants.connectedServices } : {}),
       ...(grants.teamCredentials.length > 0 ? { restrictedTeamCredentials: grants.teamCredentials } : {}),
       ...(grants.teamModel?.material ? { restrictedTeamModelMaterial: grants.teamModel.material } : {}),

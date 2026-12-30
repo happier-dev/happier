@@ -99,8 +99,8 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   if (refusal) throw refusal;
   const result = restrictedBirthResponse.safeParse(response.data);
   if (response.status !== 200 || !result.success || result.data.session.encryptionMode !== mode) return null;
-  // No device of the guest waits for this Session, so this computer publishes the key it made.
-  await encryptedStep?.publishKey(result.data.session.id);
+  // This computer publishes the admitted material for the Session it started for the Run.
+  await workflowStep?.publish?.(result.data.session.id);
   return {
     sessionId: result.data.session.id,
     currentStorageState: result.data.session.currentStorageState,
