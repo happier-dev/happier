@@ -13,6 +13,7 @@ import {
     readAccountLoginViabilityFactsByAccountIdAfterProviderRemovalInTx,
     resolveAvailableAccountAuthenticationMethodIdsForDecisions,
     resolveEffectiveAccountLoginMethodsForDecisions,
+    type AccountLoginViabilityFacts,
 } from "@/app/auth/methods/effectiveAccountLoginMethods";
 import { readMtlsMappingIdentitiesInTx, type MtlsIdentityChange } from "@/app/auth/providers/accountIdentityLifecycle";
 import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from "@/app/api/utils/apiRateLimitDefaults";
@@ -24,7 +25,7 @@ import { readTeamsUsingHomeIdentityMethodsInTx } from "@/app/teams/identity/team
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
-import { isMtlsIdentityEligible, isMtlsLinkRefusedAtSignIn, MtlsIdentityProfileSchema, projectMtlsIdentity } from "./mtlsIdentity";
+import { isMtlsIdentityEligible, isMtlsLinkBindingRefused, isMtlsLinkRefusedAtSignIn, MtlsIdentityProfileSchema, projectMtlsIdentity } from "./mtlsIdentity";
 
 const keys = FEATURE_ENV_KEYS;
 const proxyKey = API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY.key;
@@ -61,6 +62,15 @@ function normalizedMapping(env: NodeJS.ProcessEnv) {
 
 type ImpactItem = HomeMtlsMappingReviewV1["impact"]["items"][number];
 type Proposed = Omit<ImpactItem, "displayName"> & { next: MtlsIdentityChange["next"] | null };
+
+function withMtlsSignInRefusal(facts: AccountLoginViabilityFacts, refusedAtSignIn: boolean): AccountLoginViabilityFacts {
+    if (!refusedAtSignIn) return facts;
+    return {
+        ...facts,
+        providerIdentities: facts.providerIdentities.map(identity =>
+            identity.providerId === "mtls" ? { ...identity, refusedAtSignIn } : identity),
+    };
+}
 
 export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
     currentEnv: NodeJS.ProcessEnv;
@@ -157,13 +167,18 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
         excludedProviderId: null, identityEligibility: "current", judgesCertificateLinks: true,
     });
     const accountsLosingTeamProof: string[] = [];
-    for (const [accountId, entry] of impactByAccount) {
+    for (const row of rows) {
+        const { accountId } = row;
+        const entry = impactByAccount.get(accountId)!;
         const facts = readFacts.get(accountId);
         if (!facts) continue;
-        const before = resolveEffectiveAccountLoginMethodsForDecisions(currentDecisions, facts);
-        const proposedFacts = entry.next ? facts : {
-            ...facts, providerIdentities: facts.providerIdentities.filter(identity => identity.providerId !== "mtls"),
-        };
+        const currentFacts = withMtlsSignInRefusal(facts, isMtlsLinkBindingRefused(input.currentEnv, row, current));
+        const before = resolveEffectiveAccountLoginMethodsForDecisions(currentDecisions, currentFacts);
+        const proposedFacts = entry.next
+            ? withMtlsSignInRefusal(facts, isMtlsLinkBindingRefused(input.proposedEnv, {
+                ...entry.next, eligibilityStatus: row.eligibilityStatus,
+            }, proposed))
+            : { ...facts, providerIdentities: facts.providerIdentities.filter(identity => identity.providerId !== "mtls") };
         const verdict = checkAccountRetainsLoginRouteForDecisions(prospectiveLoginDecisions, proposedFacts);
         if (resolveAvailableAccountAuthenticationMethodIdsForDecisions(currentDecisions, facts).includes("mtls")
             && (!resolveAvailableAccountAuthenticationMethodIdsForDecisions(proposedDecisions, proposedFacts).includes("mtls")

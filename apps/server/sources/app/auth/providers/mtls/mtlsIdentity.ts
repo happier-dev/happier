@@ -169,19 +169,33 @@ export async function resolveNewMtlsMappingAdmissionInTx(
     return await ownsMtlsLinkUnderAnotherSourceInTx(tx, profile, settings) ? "inherited" : "compatible";
 }
 
+type MtlsIdentityLink = Readonly<{ providerUserId: string; profile: unknown; eligibilityStatus: string }>;
+
+/** Whether the stored binding refuses sign-in regardless of the presented certificate. */
+export function isMtlsLinkBindingRefused(
+    env: NodeJS.ProcessEnv,
+    link: MtlsIdentityLink,
+    settings: AuthMtlsFeatureEnv,
+    savedProfile?: MtlsIdentityProfile | null,
+): boolean {
+    if (link.eligibilityStatus === "ineligible" || !isMtlsIdentityDomainAllowed(link.providerUserId, settings)) return true;
+    const mapping = readMtlsMappingAdmission(env, settings);
+    if (mapping !== "unrecorded") return mapping === "changed";
+    const previous = savedProfile === undefined ? MtlsIdentityProfileSchema.safeParse(link.profile).data : savedProfile;
+    return !previous || projectMtlsIdentity(previous, settings)?.providerUserId !== link.providerUserId;
+}
+
 export function acceptsMtlsIdentityBinding(
     env: NodeJS.ProcessEnv,
-    existing: Readonly<{ providerUserId: string; profile: unknown; eligibilityStatus: string }>,
+    existing: MtlsIdentityLink,
     identity: MtlsIdentity,
     settings = readAuthMtlsFeatureEnv(env),
 ): boolean {
-    if (existing.providerUserId !== identity.providerUserId || existing.eligibilityStatus === "ineligible") return false;
-    const mapping = readMtlsMappingAdmission(env, settings);
-    const previous = MtlsIdentityProfileSchema.safeParse(existing.profile);
-    if (mapping === "changed" || (mapping === "unrecorded" && (!previous.success
-        || projectMtlsIdentity(previous.data, settings)?.providerUserId !== existing.providerUserId))) return false;
-    return !previous.success || ((!previous.data.directorySid || previous.data.directorySid === identity.profile.directorySid)
-        && (previous.data.evidence !== "verified_leaf_v1" || identity.profile.evidence === "verified_leaf_v1"));
+    if (existing.providerUserId !== identity.providerUserId) return false;
+    const previous = MtlsIdentityProfileSchema.safeParse(existing.profile).data ?? null;
+    if (isMtlsLinkBindingRefused(env, existing, settings, previous)) return false;
+    return !previous || ((!previous.directorySid || previous.directorySid === identity.profile.directorySid)
+        && (previous.evidence !== "verified_leaf_v1" || identity.profile.evidence === "verified_leaf_v1"));
 }
 
 /**
@@ -226,11 +240,12 @@ function readForwardedMtlsIdentity(params: MtlsRequestInput, mtlsEnv: AuthMtlsFe
     return projectMtlsIdentity({ email, upn, subject, fingerprint, issuer }, mtlsEnv);
 }
 
-function isAllowedEmailIdentity(params: { providerUserId: string; allowedDomains: readonly string[] }): boolean {
-    if (params.allowedDomains.length === 0) return true;
-    const atIndex = params.providerUserId.lastIndexOf("@");
-    const domain = atIndex >= 0 ? params.providerUserId.slice(atIndex + 1).trim().toLowerCase() : "";
-    return Boolean(domain) && params.allowedDomains.includes(domain);
+function isMtlsIdentityDomainAllowed(providerUserId: string, settings: AuthMtlsFeatureEnv): boolean {
+    const emailIdentity = settings.identitySource === "san_email" || settings.identitySource === "san_upn";
+    if (!emailIdentity || settings.allowedEmailDomains.length === 0) return true;
+    const atIndex = providerUserId.lastIndexOf("@");
+    const domain = atIndex >= 0 ? providerUserId.slice(atIndex + 1).trim().toLowerCase() : "";
+    return Boolean(domain) && settings.allowedEmailDomains.includes(domain);
 }
 
 function isAllowedIssuer(profile: MtlsIdentityProfile, allowedIssuers: readonly string[]): boolean {
@@ -256,11 +271,8 @@ function isAllowedIssuer(profile: MtlsIdentityProfile, allowedIssuers: readonly 
 }
 
 export function isMtlsIdentityEligible(identity: MtlsIdentity, settings: AuthMtlsFeatureEnv): boolean {
-    const emailIdentity = settings.identitySource === "san_email" || settings.identitySource === "san_upn";
     return isAllowedIssuer(identity.profile, settings.allowedIssuers)
-        && (!emailIdentity || isAllowedEmailIdentity({
-            providerUserId: identity.providerUserId, allowedDomains: settings.allowedEmailDomains,
-        }));
+        && isMtlsIdentityDomainAllowed(identity.providerUserId, settings);
 }
 
 /** Login, linking and operator diagnostics use the same presentation and filtering of peer evidence. */

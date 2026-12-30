@@ -80,7 +80,10 @@ describe("saved certificate gateway withdrawal (integration)", () => {
         return trackApp(app.withTypeProvider<ZodTypeProvider>() as unknown as Fastify);
     }
 
-    async function startHomeWithSavedGateway(github = false) {
+    async function startHomeWithSavedGateway(
+        github = false,
+        mapping: Readonly<{ allowedIssuers?: string; identitySource?: "san_email" | "san_upn" }> = {},
+    ) {
         harness.resetEnv({
             ...(github ? {
                 GITHUB_CLIENT_ID: "test-client",
@@ -93,6 +96,8 @@ describe("saved certificate gateway withdrawal (integration)", () => {
             HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
             HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
             HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS: mapping.allowedIssuers,
+            HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: mapping.identitySource,
             HAPPIER_PUBLIC_SERVER_URL: "https://gateway.example.test",
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
@@ -110,26 +115,35 @@ describe("saved certificate gateway withdrawal (integration)", () => {
         });
         expect(await saveGateway("127.0.0.1")).toMatchObject({ status: "applied" });
         const deployment = { ...process.env, HAPPIER_SERVER_TRUST_PROXY: undefined };
-        const restart = async () => {
-            const startup = await loadStartupHomeEnv({ env: { ...deployment }, readStored: readStoredHomeSettingsForStartup, log: () => {} });
+        const restart = async (allowedDomains?: string) => {
+            const env = allowedDomains === undefined
+                ? { ...deployment }
+                : { ...deployment, HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS: allowedDomains };
+            const startup = await loadStartupHomeEnv({ env, readStored: readStoredHomeSettingsForStartup, log: () => {} });
             applyStartupHomeEnvToProcess(startup, process.env);
             freezeRuntimeHomeBaseEnv(startup.env);
             const app = createTestApp();
             registerMtlsAuthRoutes(app);
             await app.ready();
-            const certificate = (subject: string) => ({
-                headers: { "x-happier-client-cert-email": subject }, remoteAddress: "127.0.0.1",
+            type CertificateFields = Readonly<{ upn?: string; issuer?: string }>;
+            const certificate = (subject: string, fields: CertificateFields = {}) => ({
+                headers: {
+                    "x-happier-client-cert-email": subject,
+                    ...(fields.upn === undefined ? {} : { "x-happier-client-cert-upn": fields.upn }),
+                    ...(fields.issuer === undefined ? {} : { "x-happier-client-cert-issuer": fields.issuer }),
+                },
+                remoteAddress: "127.0.0.1",
             });
-            const enter = (subject: string, provisionPlain?: true) => app.inject({
-                method: "POST", url: "/v1/auth/mtls", ...certificate(subject), payload: { provisionPlain },
+            const enter = (subject: string, provisionPlain?: true, fields?: CertificateFields) => app.inject({
+                method: "POST", url: "/v1/auth/mtls", ...certificate(subject, fields), payload: { provisionPlain },
             });
-            const enterInBrowser = async (subject: string) => {
+            const enterInBrowser = async (subject: string, fields?: CertificateFields) => {
                 const proof = `browser proof of ${subject}`;
                 const query = new URLSearchParams({
                     returnTo: "happier://auth/return", proofHash: createHash("sha256").update(proof).digest("hex"),
                 });
-                const start = await app.inject({ url: `/v1/auth/mtls/start?${query}`, ...certificate(subject) });
-                const complete = await app.inject({ url: String(start.headers.location), ...certificate(subject) });
+                const start = await app.inject({ url: `/v1/auth/mtls/start?${query}`, ...certificate(subject, fields) });
+                const complete = await app.inject({ url: String(start.headers.location), ...certificate(subject, fields) });
                 const code = new URL(String(complete.headers.location)).searchParams.get("code");
                 expect(code).toEqual(expect.any(String));
                 return app.inject({ method: "POST", url: "/v1/auth/mtls/claim", payload: { code, proof } });
@@ -146,7 +160,7 @@ describe("saved certificate gateway withdrawal (integration)", () => {
                 confirmWidening: true,
             },
         })).toMatchObject({ status: "applied" });
-        return { owner, enter, restart, withdraw: () => saveGateway("false") };
+        return { owner, enter, restart, saveGateway, withdraw: () => saveGateway("false") };
     }
 
     it.each([false, true])("protects fresh certificate sign-in across withdrawal (password fallback: %s)", async (fallback) => {
@@ -183,6 +197,130 @@ describe("saved certificate gateway withdrawal (integration)", () => {
         }
         const enterAfterRestart = await restart();
         expect((await enterAfterRestart(fallback ? existing : fresh)).statusCode).toBe(fallback ? 404 : 200);
+    });
+
+    it.each([
+        { identitySource: "san_email", allowed: false },
+        { identitySource: "san_email", allowed: true },
+        { identitySource: "san_upn", allowed: false },
+        { identitySource: "san_upn", allowed: true },
+    ] as const)("checks the saved $identitySource domain during gateway withdrawal (allowed: $allowed)", async ({
+        identitySource, allowed,
+    }) => {
+        const { enter, restart, saveGateway, withdraw } = await startHomeWithSavedGateway(false, { identitySource });
+        const email = "member@email.example.test";
+        const upn = "member@directory.example.test";
+        const emailMapping = identitySource === "san_email";
+        const allowedDomain = emailMapping === allowed ? "email.example.test" : "directory.example.test";
+        const providerUserId = emailMapping ? email : upn;
+        expect((await enter(email, true, { upn })).statusCode).toBe(200);
+        const link = await db.accountIdentity.findFirstOrThrow({ where: { provider: "mtls", providerUserId } });
+
+        const enterAfterDomainChange = await restart(allowedDomain);
+        const response = await enterAfterDomainChange(email, undefined, { upn });
+        expect(response.statusCode).toBe(allowed ? 200 : 403);
+        if (!allowed) expect(response.json()).toEqual({ error: "not-eligible" });
+
+        expect((await saveGateway("127.0.0.1,127.0.0.2")).status).toBe("applied");
+        const result = await withdraw();
+        expect(result.status).toBe(allowed ? "refused" : "applied");
+        if (allowed) expect(result).toMatchObject({ code: "account_would_lose_all_login_routes" });
+
+        const enterAfterGatewayChange = await restart(allowedDomain);
+        const reopened = await enterAfterGatewayChange(email, undefined, { upn });
+        expect(reopened.statusCode).toBe(allowed ? 200 : 404);
+        if (allowed) expect(await auth.verifyToken(reopened.json().token)).toMatchObject({ userId: link.accountId });
+    });
+
+    it.each([
+        { issuer: null, eligibilityStatus: "eligible", outcome: "refused" },
+        { issuer: "CN=Previous Test CA", eligibilityStatus: "eligible", outcome: "refused" },
+        { issuer: null, eligibilityStatus: "ineligible", outcome: "applied" },
+    ])("protects only a potentially usable certificate link (issuer: $issuer, status: $eligibilityStatus)", async ({
+        issuer, eligibilityStatus, outcome,
+    }) => {
+        const { enter, restart, saveGateway, withdraw } = await startHomeWithSavedGateway(false, { allowedIssuers: "cn=allowed test ca" });
+        const email = "older-link@example.test";
+        const certificate = { issuer: "CN=Allowed Test CA" };
+        expect((await enter(email, true, certificate)).statusCode).toBe(200);
+        const link = await db.accountIdentity.findFirstOrThrow({ where: { provider: "mtls", providerUserId: email } });
+        await db.accountIdentity.update({
+            where: { id: link.id },
+            data: { eligibilityStatus, profile: { email, upn: null, subject: null, fingerprint: null, issuer } },
+        });
+        const presented = eligibilityStatus === "ineligible" ? certificate : { issuer: issuer ?? undefined };
+        const response = await enter(email, undefined, presented);
+        expect(response.statusCode).toBe(403);
+        expect(response.json()).toEqual({ error: "not-eligible" });
+
+        const result = await withdraw();
+        if (outcome === "refused") {
+            expect(result.status).toBe("refused");
+            expect(result).toMatchObject({ code: "account_would_lose_all_login_routes" });
+            expect((await saveGateway("127.0.0.1,127.0.0.2")).status).toBe("applied");
+        } else {
+            expect(result).toMatchObject({ status: "applied" });
+        }
+
+        const enterAfterRestart = await restart();
+        const reopened = await enterAfterRestart(email, undefined, certificate);
+        expect(reopened.statusCode).toBe(outcome === "refused" ? 200 : 404);
+        if (outcome === "refused") {
+            expect(await auth.verifyToken(reopened.json().token)).toMatchObject({ userId: link.accountId });
+        }
+        await expect(db.accountIdentity.findUniqueOrThrow({ where: { id: link.id } }))
+            .resolves.toMatchObject({ accountId: link.accountId, providerUserId: email });
+    });
+
+    it("protects the last link when a certificate with the matching subject can still sign in", async () => {
+        const { enter, restart, withdraw } = await startHomeWithSavedGateway();
+        const email = "retained@example.test";
+        const upn = "retained@directory.example.test";
+        const login = await enter(email, true, { upn });
+        expect(login.statusCode).toBe(200);
+        const link = await db.accountIdentity.findFirstOrThrow({ where: { provider: "mtls", providerUserId: email } });
+        expect(await withdraw()).toEqual({ status: "refused", code: "account_would_lose_all_login_routes" });
+
+        await db.accountIdentity.update({
+            where: { id: link.id },
+            data: { providerUserId: upn, providerLogin: null },
+        });
+        for (const response of [await enter(email, true, { upn }), await enter.inBrowser(email, { upn })]) {
+            expect(response.statusCode).toBe(403);
+            expect(response.json()).toEqual({ error: "not-eligible" });
+        }
+        const result = await withdraw();
+        expect(result.status).toBe("refused");
+        expect(result).toMatchObject({ code: "account_would_lose_all_login_routes" });
+        const enterAfterRestart = await restart();
+        const response = await enterAfterRestart(upn, undefined, { upn });
+        expect(response.statusCode).toBe(200);
+        expect(await auth.verifyToken(response.json().token)).toMatchObject({ userId: link.accountId });
+    });
+
+    it("allows gateway withdrawal when the inherited mapping refuses an unreadable link", async () => {
+        const { enter, restart, withdraw } = await startHomeWithSavedGateway(false, { identitySource: "san_upn" });
+        const email = "inherited@example.test";
+        const upn = "inherited@directory.example.test";
+        const account = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+        const link = await db.accountIdentity.create({ data: {
+            accountId: account.id, provider: "mtls", providerUserId: upn, eligibilityStatus: "eligible",
+            profile: { email, upn, subject: null, fingerprint: null, issuer: null },
+        } });
+        const admitted = await enter(email, undefined, { upn });
+        expect(admitted.statusCode).toBe(200);
+        expect(await auth.verifyToken(admitted.json().token)).toMatchObject({ userId: account.id });
+
+        await db.accountIdentity.update({ where: { id: link.id }, data: { profile: {} } });
+        const refused = await enter(email, undefined, { upn });
+        expect(refused.statusCode).toBe(403);
+        expect(refused.json()).toEqual({ error: "not-eligible" });
+        expect((await withdraw()).status).toBe("applied");
+
+        const enterAfterRestart = await restart();
+        expect((await enterAfterRestart(email, undefined, { upn })).statusCode).toBe(404);
+        await expect(db.accountIdentity.findUniqueOrThrow({ where: { id: link.id } }))
+            .resolves.toMatchObject({ accountId: account.id, providerUserId: upn });
     });
 
     it.each([
