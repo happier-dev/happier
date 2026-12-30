@@ -138,12 +138,13 @@ export function findExecutionRunReturnSource(
         && deriveExecutionRunWorkerUpdateLocalId(run.terminalOccurrenceId) === source.localId ? run : undefined;
 }
 
-function readContinuedWork(
-    { controller, runId, runs }: RetainedExecutionRunInputDeliveryOptions,
-    localId: string,
-    receipt: SessionInputAdmissionReceiptV1 | null | undefined,
-) {
-    const reporting = findExecutionRunReturnSource(runs, runId, localId, receipt);
+/**
+ * The work the host itself goes on with: this Run's, or that of the child Run whose report it hands over. The host
+ * made the report's id, so the outside source and its limit also hold for a report that came without Home's receipt.
+ */
+function readContinuedWork({ controller, runId, runs }: RetainedExecutionRunInputDeliveryOptions, localId: string) {
+    const reporting = [...runs.values()].find(run => run.parentRunId === runId && run.terminalOccurrenceId
+        && deriveExecutionRunWorkerUpdateLocalId(run.terminalOccurrenceId) === localId);
     if (reporting) return reporting;
     if (localId === controller.pendingHostInput || localId === controller.initialHostInput) return runs.get(runId);
     return undefined;
@@ -567,7 +568,7 @@ export function createRetainedExecutionRunInputDelivery(
         const provenance = resolveSessionInputPromptProvenanceV1(input.meta);
         const authority = readSessionInputAuthority(input.meta, 'stored');
         const admittedAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
-        const continuedWork = readContinuedWork(options, localId, input.inputAdmissionReceipt);
+        const continuedWork = readContinuedWork(options, localId);
         const causalPermissionAuthority = admittedAuthority && withWorkSource(admittedAuthority, continuedWork?.launch?.workPermissionAuthority?.sourceAuthority);
         const requestLocalId = readRetainedExecutionRunStarter(continuedWork)?.requestLocalId;
         const senderLimits = input.inputAdmissionReceipt?.callerInputConstraints;
