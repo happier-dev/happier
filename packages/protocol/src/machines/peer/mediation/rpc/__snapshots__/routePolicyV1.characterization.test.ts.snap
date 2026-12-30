@@ -2628,6 +2628,20 @@ exports[`preserves every declared method and complete effective policy through d
   },
   {
     "agentMachineReach": "drive",
+    "method": "daemon.browser.page.picture",
+    "ownerPacket": "PMS-5",
+    "rationale": "Returns a private page picture from the managed Machine Browser with no durable server mutation or cross-device fanout.",
+    "routeClass": "direct_ephemeral",
+    "rpcClassification": "internal_only",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": false,
+    },
+    "sharedMachineAccess": "use",
+  },
+  {
+    "agentMachineReach": "drive",
     "method": "daemon.computer.actions.execute",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local present-user computer Action dispatch (target list/select, look, stop, hand back, privacy pane) to the computer owner with typed validation and no server persistence or cross-device fanout. Manage grants sight and control of the Machine desktop.",

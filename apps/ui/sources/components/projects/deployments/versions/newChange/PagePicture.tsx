@@ -12,7 +12,8 @@ const PAGE_PICTURE_RATIO = 320 / 236;
 export const PagePicture = React.memo(function PagePicture({ address, picture, size = 'tile', active = false }: Readonly<{
     /** The site and the path, as somebody reads it. */
     address: string;
-    picture: string | null;
+    /** Null while it is on its way: its place stands already, so nothing moves when it comes. */
+    picture: string | null | undefined;
     /** `large`: the one page this is about. */
     size?: 'tile' | 'large';
     /** The pointer is on it. */
@@ -22,7 +23,7 @@ export const PagePicture = React.memo(function PagePicture({ address, picture, s
     const frame = [styles.frame, size === 'large' ? styles.large : null, active ? styles.active : null];
     if (picture) return <View style={frame}><Image source={{ uri: picture }} style={styles.image} resizeMode="cover" accessibilityIgnoresInvertColors /></View>;
     return (
-        <View style={[frame, styles.address]}>
+        <View style={[frame, styles.address, picture === null ? styles.waiting : null]}>
             <Icon name="globe" size={22} color={theme.colors.text.secondary} />
             <View style={styles.addressWords}><MiddleEllipsisText variant="body" emphasis="semiBold" style={styles.words} value={address} /></View>
         </View>
@@ -35,6 +36,7 @@ const styles = StyleSheet.create((theme) => ({
     active: { boxShadow: `0 0 0 3px ${theme.colors.surface.selected}` },
     image: { width: '100%', aspectRatio: PAGE_PICTURE_RATIO },
     address: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.space.s10, height: 150, paddingHorizontal: theme.space.s16 },
+    waiting: { height: undefined, aspectRatio: PAGE_PICTURE_RATIO },
     addressWords: { flexShrink: 1, minWidth: 0 },
     words: { color: theme.colors.text.secondary },
 }));

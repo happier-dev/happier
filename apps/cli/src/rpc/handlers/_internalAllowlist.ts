@@ -292,6 +292,11 @@ export const INTERNAL_ONLY_RPC_METHODS = Object.freeze([
         ownerPacket: 'BRW-2',
     },
     {
+        method: RPC_METHODS.DAEMON_BROWSER_PAGE_PICTURE,
+        rationale: 'Managed Browser public page picture transport for the Apps deployment test composer.',
+        ownerPacket: 'BRW-2',
+    },
+    {
         method: RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE,
         rationale: 'Computer-use present-user bridge; validates the Action id against the present-user set and dispatches to the daemon computer owner with host-stamped present-user authority.',
         ownerPacket: 'U3-COMPUTER-USE',

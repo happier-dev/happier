@@ -1,5 +1,5 @@
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
-import { DaemonBrowserControlDispatchRequestV1Schema, DaemonBrowserControlDispatchResponseV1Schema, DaemonBrowserViewListRequestV1Schema, DaemonBrowserViewListResponseV1Schema, DaemonBrowserViewWatchRequestV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { BrowserPagePictureRequestV1Schema, type BrowserPagePictureResultV1, DaemonBrowserControlDispatchRequestV1Schema, DaemonBrowserControlDispatchResponseV1Schema, DaemonBrowserViewListRequestV1Schema, DaemonBrowserViewListResponseV1Schema, DaemonBrowserViewWatchRequestV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import type { DaemonBrowserControlDispatchResponseV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { BrowserBridgeStatusWatchRequestV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
@@ -56,6 +56,20 @@ export function registerDaemonBrowserViewWatchHandler(rpc: RpcHandlerRegistrar, 
         return DaemonBrowserViewListResponseV1Schema.parse({ protocolVersion: 1, views,
             ...(context?.authorization?.kind === 'session.browser' ? { machineId: context.authorization.machineId } : {}) });
     });
+}
+
+/** Machine Use admission is handled by the Machine RPC ingress. */
+export function registerDaemonBrowserPagePictureHandler(
+    rpc: RpcHandlerRegistrar,
+    capture: BrowserDaemonControlRoutes['capturePagePicture'],
+): void {
+    rpc.registerHandler(RPC_METHODS.DAEMON_BROWSER_PAGE_PICTURE,
+        async (raw: unknown, context?: RpcHandlerContext): Promise<BrowserPagePictureResultV1> => {
+            const request = BrowserPagePictureRequestV1Schema.safeParse(raw);
+            if (!request.success) return { ok: false, errorCode: 'command_malformed' };
+            if (!capture) return { ok: false, errorCode: 'adapter_unavailable' };
+            return capture(request.data.url, { signal: context?.signal, deadlineMs: context?.deadlineAtMs });
+        });
 }
 
 export function registerDaemonBrowserControlHandler(

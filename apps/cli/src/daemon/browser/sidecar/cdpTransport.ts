@@ -258,14 +258,16 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
         return { targetId, sessionId };
     }
 
-    async function openPage(pageInput: BrowserSidecarCdpCommandScope & Readonly<{ url: string; focus: boolean }>): Promise<BrowserSidecarCdpOpenedPage> {
+    async function openPage(pageInput: BrowserSidecarCdpCommandScope & Readonly<{ url: string; focus: boolean; browserContextId?: string }>): Promise<BrowserSidecarCdpOpenedPage> {
         const scope = { signal: pageInput.signal, deadlineMs: pageInput.deadlineMs };
         if (scope.signal?.aborted) throw new BrowserSidecarCdpRequestAbortedError('not_dispatched');
         // Drain an issued creation response on cancellation. Its target ID is needed to close the page.
         const createTargetResult = await sendCommand({
             deadlineMs: scope.deadlineMs,
             method: 'Target.createTarget',
-            params: { url: prepared ? 'about:blank' : pageInput.url, ...(!pageInput.focus ? { background: true } : {}) },
+            params: { url: prepared ? 'about:blank' : pageInput.url,
+                ...(pageInput.browserContextId ? { browserContextId: pageInput.browserContextId } : {}),
+                ...(!pageInput.focus ? { background: true } : {}) },
         });
         const targetId = readStringField(createTargetResult, 'targetId');
         if (!targetId) {

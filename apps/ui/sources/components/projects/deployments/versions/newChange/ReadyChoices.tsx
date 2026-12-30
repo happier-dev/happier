@@ -128,7 +128,7 @@ function Row({ title, sentence, onPress, children, icon, testID, wide }: React.P
     const { theme } = useUnistyles();
     return (
         <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={[title, sentence].filter(Boolean).join('. ')} onPress={onPress}
-            style={({ hovered }: { hovered?: boolean }) => [styles.row, wide || icon ? styles.rowWide : styles.rowNarrow, hovered ? styles.hovered : null]}>
+            style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.row, wide || icon ? styles.rowWide : styles.rowNarrow, hovered ? styles.hovered : null]}>
             {icon ? <View style={styles.mark}><Icon name={icon} size={20} color={theme.colors.text.primary} /></View> : <View style={[styles.pictures, wide ? styles.picturesWide : null]}>{children}</View>}
             <View style={styles.foot}>
                 <View style={styles.cardWords}>
@@ -146,7 +146,7 @@ function ValueCard({ title, value, tone, onPress, width, testID }: Readonly<{ ti
     const now = t('pageChanges.valueNow', { value: value.kind === 'text' ? t('pageChanges.quoted', { text: value.text }) : versionValueWords(value) });
     return (
         <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={`${title}. ${now}`} onPress={onPress}
-            style={({ hovered }: { hovered?: boolean }) => [styles.valueCard, { width: width ?? '100%' }, hovered ? styles.hovered : null]}>
+            style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.valueCard, { width: width ?? '100%' }, hovered ? styles.hovered : null]}>
             <View style={width ? styles.valuePicture : styles.valuePicturePhone}><VersionPicture version={{ value, picture: null }} heightPx={width ? 86 : 71} tone={tone} /></View>
             <View style={styles.cardWords}>
                 <Text variant="label" emphasis="semiBold" style={styles.name} numberOfLines={2}>{title}</Text>

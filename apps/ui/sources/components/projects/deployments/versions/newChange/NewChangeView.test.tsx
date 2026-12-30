@@ -48,6 +48,19 @@ describe('starting a test or a flag', () => {
         expect(asked.at(-1)).toMatchObject({ purpose: 'versions', versions: 3, page: { address: 'https://shop.example.com/newsletter', path: '/newsletter' } });
     });
 
+    it('asks for pictures of the pages on screen only, and stands their places while they come', async () => {
+        const inView: (readonly string[])[] = [];
+        const { screen } = await show('test', { initialStep: 'pageForVersions', onPagesInView: (paths) => inView.push(paths), pictures: { '/': null } });
+        expect(inView.at(-1)).toEqual(['/newsletter', '/']);
+        await act(async () => screen.changeTextByTestId('new-change.page-search', 'news'));
+        expect(inView.at(-1)).toEqual(['/newsletter']);
+        await screen.pressByTestIdAsync('new-change.page./newsletter');
+        expect(inView.at(-1)).toEqual(['/newsletter']);
+        await screen.pressByTestIdAsync('new-change.back');
+        await screen.pressByTestIdAsync('new-change.back');
+        expect(inView.at(-1)).toEqual([]);
+    });
+
     it('draws as many versions as the composer says, and with whom', async () => {
         const { screen, asked, around } = await show('test', { initialStep: 'say', initialPath: '/newsletter' });
         await act(async () => { around.at(-1)?.versionsChoice?.onVersions(2); around.at(-1)?.versionsChoice?.onDrawWith({ agentId: 'codex', name: 'Codex' }); });

@@ -845,6 +845,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
             browserControlRoutes = createBrowserDaemonControlRoutes({
               requestRules: browserSidecarControlAdapterResult.requestRules,
               har: browserSidecarControlAdapterResult.har,
+              capturePagePicture: browserSidecarControlAdapterResult.capturePagePicture,
               readRequestRulesRecording: async (path, context) => {
                 const machine = params.getApiMachineForSessions();
                 if (!machine) throw new Error('Workspace is unavailable');

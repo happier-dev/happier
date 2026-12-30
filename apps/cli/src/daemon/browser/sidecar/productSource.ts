@@ -27,6 +27,7 @@ import type {
     BrowserSidecarViewLifecycleSubscriber,
     BrowserSidecarCdpPageHandle,
     BrowserSidecarCdpCommandScope,
+    BrowserSidecarContextCaptureSurface,
     BrowserSidecarExtensionViewInput,
 } from './controlAdapter';
 import {
@@ -37,6 +38,7 @@ import { resolveManagedBrowserSidecarCandidate } from './source';
 import type { BrowserSidecarInteractions } from './interactions';
 import { inspectLocalBrowserWindowHost, type LocalBrowserWindowHost } from './localWindow';
 import { renderFiniteDocuments, type FiniteRenderFrame, type FiniteRenderResult } from './finiteRender';
+import { captureFinitePagePicture, type CapturePagePicture } from './pagePicture';
 import { beginBrowserHarRecording } from './diagnostics/har';
 
 type CreateLaunchOwnerFactory = (
@@ -486,8 +488,12 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             } as const;
             return undefined;
         }
-        async function renderFiniteBatch(frames: readonly FiniteRenderFrame[], scope?: BrowserSidecarCdpCommandScope): Promise<FiniteRenderResult> {
-            if (!frames.length) return { ok: true, observations: [] };
+        type FiniteBrowserFailure = Extract<FiniteRenderResult, { ok: false }>;
+        async function withFiniteBrowser<T extends { ok: boolean }>(
+            scope: BrowserSidecarCdpCommandScope | undefined,
+            run: (context: BrowserSidecarContextCaptureSurface,
+                openPage: NonNullable<BrowserSidecarContextCaptureSurface['transport']['openPage']>) => Promise<T>,
+        ): Promise<T | FiniteBrowserFailure> {
             await retireExitedEngines();
             if (scope?.signal?.aborted) return { ok: false, errorCode: 'cancelled' };
             if (disposal) return { ok: false, errorCode: 'adapter_unavailable' };
@@ -495,7 +501,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             if (denied) return { ok: false, errorCode: denied.code, message: denied.message };
 
             const batchId = randomUUID();
-            let result: FiniteRenderResult;
+            let result: T | FiniteBrowserFailure;
             try {
                 const launch = await launchSession(batchId, scope, undefined, 'headless', true);
                 if (!launch.ok) result = { ok: false, errorCode: launch.errorCode, message: launch.disabledReason };
@@ -503,7 +509,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                     const context = launch.contextCapture;
                     const openPage = context?.transport.openPage;
                     result = context && openPage
-                        ? await renderFiniteDocuments(context, openPage, frames, scope)
+                        ? await run(context, openPage)
                         : { ok: false, errorCode: 'cdp_unavailable' };
                 }
             } catch {
@@ -518,6 +524,21 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             }
             return result;
         }
+        function renderFiniteBatch(frames: readonly FiniteRenderFrame[], scope?: BrowserSidecarCdpCommandScope): Promise<FiniteRenderResult> {
+            return frames.length ? withFiniteBrowser(scope, (context, openPage) => renderFiniteDocuments(context, openPage, frames, scope))
+                : Promise.resolve({ ok: true, observations: [] });
+        }
+        const capturePagePicture: CapturePagePicture = async (url, scope) => {
+            const result = await withFiniteBrowser(scope, context => captureFinitePagePicture(context, url, scope));
+            if (result.ok) return result;
+            let { errorCode } = result;
+            if (errorCode === 'launch_failed' && scope?.signal?.aborted) errorCode = 'cancelled';
+            if ((errorCode === 'launch_failed' || errorCode === 'cancelled')
+                && scope?.deadlineMs !== undefined && Date.now() >= scope.deadlineMs) {
+                errorCode = 'cdp_request_timeout';
+            }
+            return { ok: false, errorCode, ...(result.cleanupFailed ? { cleanupFailed: true } : {}) };
+        };
         async function dispatchSessionCommand(
             command: Pick<BrowserCommandV1, 'commandId' | 'browserSessionId'> & Readonly<{
                 kind: BrowserCommandV1['kind']; profileId?: string; viewId?: string; retireOnAbort?: true;
@@ -589,6 +610,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
         return {
             ok: true,
             renderFiniteBatch,
+            capturePagePicture,
             requestRules,
             har: {
                 async start(browserSessionId, origins, owner) {

@@ -12,6 +12,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
+import type { DeploymentPagePicture } from '../useDeploymentPagePictures';
 import type { DeploymentPages } from '../useDeploymentPages';
 import { PagePicture } from './PagePicture';
 import { searchPages, typedPagePath } from './pageAddress';
@@ -22,7 +23,8 @@ const SEARCH_HEIGHT_PX = 40;
 const TILE_GAP_PX = 20;
 const TILE_GAP_NARROW_PX = 12;
 
-export type PagePictures = Readonly<Record<string, string>>;
+/** By path: the picture, or null while it is on its way. A page that has none is missing. */
+export type PagePictures = Readonly<Record<string, DeploymentPagePicture | null>>;
 
 export function weekWords(page: Readonly<{ visitorsPerWeek: number | null }>): string | null {
     return page.visitorsPerWeek === null ? null : t('pageChanges.peopleAWeek', { count: page.visitorsPerWeek, people: formatWithCachedNumberFormatter(page.visitorsPerWeek) });
@@ -31,7 +33,7 @@ export function weekWords(page: Readonly<{ visitorsPerWeek: number | null }>): s
 /** Which page it is about: the ones people open, or any address. */
 export const PageChoice = React.memo(function PageChoice({ pages, pictures, typed, onTyped, onChoose, onTurnOnInsights }: Readonly<{
     pages: DeploymentPages;
-    /** By path. A page without one is a line with its address. */
+    /** A page without one is a line with its address. */
     pictures: PagePictures;
     typed: string;
     onTyped: (typed: string) => void;
@@ -66,7 +68,7 @@ export const PageChoice = React.memo(function PageChoice({ pages, pictures, type
                 </View>
                 {offered ? (
                     <Pressable testID="new-change.typed" accessibilityRole="button" accessibilityLabel={t('pageChanges.takeAddress', { address: offered })} onPress={() => onChoose(offered)}
-                        style={({ hovered }: { hovered?: boolean }) => [styles.typed, hovered ? styles.hovered : null]}>
+                        style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.typed, hovered ? styles.hovered : null]}>
                         <Icon name="globe" size={16} color={theme.colors.text.secondary} />
                         <View style={styles.grow}><MiddleEllipsisText variant="body" style={styles.ink} value={t('pageChanges.takeAddress', { address: offered })} /></View>
                         <Icon name="caret-right" size={14} color={theme.colors.text.secondary} />
@@ -74,16 +76,21 @@ export const PageChoice = React.memo(function PageChoice({ pages, pictures, type
                 ) : null}
                 {pictured.length > 0 ? (
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: gap, rowGap: narrow ? 18 : 24 }}>
-                        {pictured.map((page) => (
-                            <Pressable key={page.path} testID={`new-change.page.${page.path}`} accessibilityRole="button" accessibilityLabel={[page.title ?? page.path, weekWords(page)].filter(Boolean).join('. ')}
+                        {pictured.map((page) => {
+                            const picture = pictures[page.path];
+                            // The page's own name comes with its picture.
+                            const name = page.title ?? picture?.title ?? page.path;
+                            return (
+                            <Pressable key={page.path} testID={`new-change.page.${page.path}`} accessibilityRole="button" accessibilityLabel={[name, weekWords(page)].filter(Boolean).join('. ')}
                                 onPress={() => onChoose(page.path)} style={{ width: tileWidth }}>
-                                {({ hovered }: { hovered?: boolean }) => (<>
-                                    <PagePicture address={page.path} picture={pictures[page.path]!} active={hovered === true} />
-                                    <Text variant="label" emphasis="semiBold" style={styles.tileName} numberOfLines={1}>{page.title ?? page.path}</Text>
+                                {({ hovered }: { pressed: boolean; hovered?: boolean }) => (<>
+                                    <PagePicture address={page.path} picture={picture && picture.uri} active={hovered === true} />
+                                    <Text variant="label" emphasis="semiBold" style={styles.tileName} numberOfLines={1}>{name}</Text>
                                     {weekWords(page) ? <Text variant="body" style={styles.quiet}>{weekWords(page)}</Text> : null}
                                 </>)}
                             </Pressable>
-                        ))}
+                            );
+                        })}
                     </View>
                 ) : null}
                 {rows.length > 0 ? (
@@ -116,7 +123,7 @@ function PageRow({ page, narrow, first, onPress }: Readonly<{ page: DeploymentPa
     return (
         <View style={first ? null : styles.rowLine}>
             <Pressable testID={`new-change.page.${page.path}`} accessibilityRole="button" accessibilityLabel={[name, week].filter(Boolean).join('. ')} onPress={onPress}
-                style={({ hovered }: { hovered?: boolean }) => [styles.row, narrow ? styles.rowNarrow : null, hovered ? styles.hovered : null]}>
+                style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.row, narrow ? styles.rowNarrow : null, hovered ? styles.hovered : null]}>
                 <Icon name="globe" size={16} color={theme.colors.text.secondary} />
                 <View style={styles.rowWords}>
                     <View style={styles.shrinks}>{page.title ? <Text variant="body" emphasis="medium" style={styles.ink} numberOfLines={1}>{name}</Text> : <MiddleEllipsisText variant="body" emphasis="medium" style={styles.ink} value={name} />}</View>

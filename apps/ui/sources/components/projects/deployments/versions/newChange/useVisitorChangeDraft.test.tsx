@@ -132,7 +132,7 @@ it('refuses to open after the Account lifetime ends', async () => {
 
 it('keeps an untouched page seed and its instructions out of Drafts, then keeps a real edit', async () => {
     const lifetime = await setup();
-    const hook = await renderHook((next: VisitorChangeDraftInput | null) => useVisitorChangeDraft(lifetime, next), { initialProps: input });
+    const hook = await renderHook((next: VisitorChangeDraftInput | null) => useVisitorChangeDraft(lifetime, next), { initialProps: input as VisitorChangeDraftInput | null });
     const ready = hook.getCurrent();
     if (ready.status !== 'ready' || typeof ready.params.draftId !== 'string') throw new Error('Expected the seeded draft');
     const draftId = ready.params.draftId;

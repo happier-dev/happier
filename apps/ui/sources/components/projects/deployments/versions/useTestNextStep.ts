@@ -2,7 +2,7 @@ import * as React from 'react';
 import { isDeploymentReadDemandActiveV1, type DeploymentReadDemandV1 } from '@happier-dev/deployments';
 import type { DeploymentVersionDraftLinksV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { buildSessionDetailsHref } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -58,7 +58,7 @@ export function useTestNextStep(
 
     const { serverId } = target.lifetime.scope;
     const session = { serverId, sessionId: target.sessionId };
-    const open = (href: string) => () => { if (target.lifetime.isCurrent()) push(href); };
+    const open = (href: string) => () => { if (target.lifetime.isCurrent()) push(href as Href); };
     switch (result.pullRequest.state) {
         case 'open':
         case 'draft':

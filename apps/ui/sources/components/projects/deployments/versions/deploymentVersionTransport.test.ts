@@ -147,7 +147,7 @@ describe('the Deployment Changes Home read', () => {
                 ],
             }] } });
             const snapshot = lease.getSnapshot();
-            if (snapshot.status !== 'ready') throw new Error('Expected the Home drafts to reopen');
+            if (snapshot.status !== 'ready' || !snapshot.value) throw new Error('Expected the Home drafts to reopen');
             const production = snapshot.value.items[0]!.environments[1]!;
             const demand = { mounted: true, visible: true, focused: true };
             const hook = await renderHook((environmentId: string) => useDeploymentTestLinks(lifetime,

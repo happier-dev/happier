@@ -19,7 +19,9 @@ afterEach(standardCleanup);
 afterAll(() => harness.dispose());
 
 it('opens where a test was made, each design in its own Home, without asking for the pull request', async () => {
-    const lifetime = captureServerCredentialAccountScopeLifetime(await resolveServerCredentialAccountScope(harness.serverId));
+    const signedIn = await resolveServerCredentialAccountScope(harness.serverId);
+    if (signedIn.kind !== 'bound') throw new Error('Expected the signed-in Home');
+    const lifetime = captureServerCredentialAccountScopeLifetime(signedIn);
     if (!lifetime) throw new Error('Expected the signed-in Home');
     const change = createVisitorChanges()[1]!;
     const built = change.environments[0]!.choices.find((choice) => !choice.original)!;

@@ -177,6 +177,7 @@
   ["daemon.localServices.publicPreview.status","use"],
   ["daemon.localServices.publicPreview.copyUrl","use"],
   ["daemon.browser.control.dispatch","use"],
+  ["daemon.browser.page.picture","use"],
   ["daemon.computer.actions.execute","manage"],
   ["daemon.computer.personal.actions.execute","use"],
   ["daemon.machines.liveStream.source.admit","use"],

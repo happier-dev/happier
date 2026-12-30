@@ -254,3 +254,16 @@ export const DaemonBrowserViewWatchRequestV1Schema = lazyZodSchema(() => z.exten
   knownViewIds: z.array(IdSchema),
 }));
 export type DaemonBrowserViewWatchRequestV1 = z.infer<typeof DaemonBrowserViewWatchRequestV1Schema>;
+
+export const BrowserPagePictureRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  url: z.pipe(BrowserHttpUrlV1Schema, z.string().check(z.refine(value => {
+    const url = new URL(value);
+    return !url.username && !url.password;
+  }))),
+}));
+
+export const BrowserPagePictureResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+  z.strictObject({ ok: z.literal(true), pngBase64: z.base64().check(z.minLength(1)), title: z.nullable(z.string()), cleanupFailed: z.optional(z.literal(true)) }),
+  z.strictObject({ ok: z.literal(false), errorCode: z.string().check(z.minLength(1)), cleanupFailed: z.optional(z.literal(true)) }),
+]));
+export type BrowserPagePictureResultV1 = z.infer<typeof BrowserPagePictureResultV1Schema>;

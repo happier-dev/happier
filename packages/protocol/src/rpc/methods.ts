@@ -265,6 +265,7 @@ export const RPC_METHODS = {
   DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_REVOKE: 'daemon.localServices.publicPreview.revoke',
   DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_COPY_URL: 'daemon.localServices.publicPreview.copyUrl',
   DAEMON_BROWSER_CONTROL_DISPATCH: 'daemon.browser.control.dispatch',
+  DAEMON_BROWSER_PAGE_PICTURE: 'daemon.browser.page.picture',
   // Owner-scoped present-user computer Actions (choose a window, look, stop, hand back, permission pane).
   DAEMON_COMPUTER_ACTION_EXECUTE: 'daemon.computer.actions.execute',
   // Present-user controls scoped to the authenticated requester's personal desktop.

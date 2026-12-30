@@ -8,6 +8,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
+import type { DeploymentPagePicture } from '../useDeploymentPagePictures';
 import { weekWords } from './PageChoice';
 import { PagePicture } from './PagePicture';
 
@@ -15,19 +16,20 @@ import { PagePicture } from './PagePicture';
 export const SayWhat = React.memo(function SayWhat({ host, page, picture, onAnotherPage, children }: Readonly<{
     host: string | null;
     page: Readonly<{ path: string; title: string | null; visitorsPerWeek: number | null }> | null;
-    picture: string | null;
+    picture: DeploymentPagePicture | null | undefined;
     onAnotherPage: () => void;
     children: React.ReactNode;
 }>) {
     const phone = useDeviceType() === 'phone';
+    const name = page?.title ?? picture?.title;
     const week = page && !phone ? weekWords(page) : null;
     return (
         <View style={styles.root}>
             {page ? (
                 <View style={[styles.page, phone ? null : styles.pageWide]}>
-                    <PagePicture address={`${host ?? ''}${page.path === '/' && host ? '' : page.path}`} picture={picture} size="large" />
+                    <PagePicture address={`${host ?? ''}${page.path === '/' && host ? '' : page.path}`} picture={picture && picture.uri} size="large" />
                     <View style={styles.line}>
-                        {page.title ? <Text variant="body" emphasis="semiBold" style={styles.name} numberOfLines={1}>{page.title}</Text> : null}
+                        {name ? <Text variant="body" emphasis="semiBold" style={styles.name} numberOfLines={1}>{name}</Text> : null}
                         <Text variant="meta" style={styles.path} numberOfLines={1}>{page.path}</Text>
                         {week ? <Text variant="body" style={styles.quiet} numberOfLines={1}>{week}</Text> : null}
                         <View style={styles.end}><TextLinkButton testID="new-change.another-page" size="body" tone="strong" presentation="inline" label={t('pageChanges.anotherPage')} onPress={onAnotherPage} /></View>

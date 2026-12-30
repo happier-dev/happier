@@ -18,6 +18,7 @@ import { projectBrowserDaemonViews } from './viewDiscovery';
 import type { BrowserProfileStore } from '../profiles/store';
 import type { SaveReviewedHar } from '../diagnostics/saveHar';
 import type { BrowserSidecarHarSurface } from '../sidecar/diagnostics/har';
+import type { CapturePagePicture } from '../sidecar/pagePicture';
 
 type ImportPasskeys = (input: BrowserProfilePasskeyActivation & Readonly<{ principalAccountId?: string }>) => Promise<BrowserProfileLoginsImportResultV1>;
 
@@ -35,6 +36,7 @@ export type BrowserDaemonControlRoutes = Readonly<{
   bridge?: BrowserBridgeActionHandler;
   requestRules?: import('../sidecar/requestRulesOwner').BrowserRequestRulesOwner;
   har?: BrowserSidecarHarSurface;
+  capturePagePicture?: CapturePagePicture;
   saveReviewedHar?: SaveReviewedHar;
   readRequestRulesRecording?: (path: string, context: ActionExecutorContext) => Promise<Uint8Array>;
 }>;
@@ -61,6 +63,7 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
   bridge?: BrowserBridgeActionHandler;
   requestRules?: import('../sidecar/requestRulesOwner').BrowserRequestRulesOwner;
   har?: BrowserSidecarHarSurface;
+  capturePagePicture?: CapturePagePicture;
   saveReviewedHar?: SaveReviewedHar;
   readRequestRulesRecording?: (path: string, context: ActionExecutorContext) => Promise<Uint8Array>;
 }>): BrowserDaemonControlRoutes {
@@ -92,6 +95,7 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
     ...(input.bridge ? { bridge: input.bridge } : {}),
     requestRules: input.requestRules,
     har: input.har,
+    capturePagePicture: input.capturePagePicture,
     saveReviewedHar: input.saveReviewedHar,
     readRequestRulesRecording: input.readRequestRulesRecording,
     listViews(browserSessionId, context) {

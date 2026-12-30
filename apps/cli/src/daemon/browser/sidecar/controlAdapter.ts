@@ -40,7 +40,7 @@ export type BrowserCdpInputPoint = Readonly<{ x: number; y: number }>;
 
 export type BrowserSidecarCdpControlTransport = Readonly<{
     attachPage?(targetId: string, scope?: BrowserSidecarCdpCommandScope): Promise<BrowserSidecarCdpPageHandle>;
-    openPage(input: BrowserSidecarCdpCommandScope & Readonly<{ url: string; focus: boolean }>): Promise<BrowserSidecarCdpOpenedPage>;
+    openPage(input: BrowserSidecarCdpCommandScope & Readonly<{ url: string; focus: boolean; browserContextId?: string }>): Promise<BrowserSidecarCdpOpenedPage>;
     dispatchPageCommand(input: BrowserSidecarCdpCommandScope & BrowserSidecarCdpPageHandle & Readonly<{
         method: string;
         params?: Record<string, unknown>;
@@ -149,6 +149,7 @@ export type BrowserSidecarControlAdapterFactoryResult =
         dispose?: () => void | Promise<void>;
         contextCapture?: BrowserSidecarContextCaptureSurface;
         har?: import('./diagnostics/har').BrowserSidecarHarSurface;
+        capturePagePicture?: import('./pagePicture').CapturePagePicture;
         renderFiniteBatch?: (frames: readonly import('./finiteRender').FiniteRenderFrame[], scope?: BrowserSidecarCdpCommandScope) =>
             Promise<import('./finiteRender').FiniteRenderResult>;
         readProcessRoots?: () => readonly HappierProcessRootSource[];

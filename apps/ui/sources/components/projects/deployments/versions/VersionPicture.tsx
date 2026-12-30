@@ -31,7 +31,7 @@ function wordSize(text: string, widthPx: number, heightPx: number): number {
  * Nothing is drawn that somebody could take for a screenshot.
  */
 export const VersionPicture = React.memo(function VersionPicture({ version, heightPx, page = false, footPx = 0, tone, testID }: Readonly<{
-    version: Pick<DeploymentVersionChoiceView, 'value' | 'picture'>;
+    version: Pick<DeploymentVersionChoiceView, 'value'> & Readonly<{ picture: Readonly<{ uri: string }> | null }>;
     /** A picture in a strip of its own height; otherwise it stands in its own proportions. */
     heightPx?: number;
     /** Every version in a page's proportions, also words, where pictures lie on each other or stand in rows. */

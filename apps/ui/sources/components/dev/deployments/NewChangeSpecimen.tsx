@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { NewChangeView } from '@/components/projects/deployments/versions/newChange/NewChangeView';
 import { ExampleLine, NoteLine } from '@/components/projects/deployments/versions/newChange/ExampleLine';
+import type { PagePictures } from '@/components/projects/deployments/versions/newChange/PageChoice';
 import { askedValues, readyChanges } from '@/components/projects/deployments/versions/newChange/ReadyChoices';
 import type { DeploymentPages } from '@/components/projects/deployments/versions/useDeploymentPages';
 import { createVisitorFlags } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
@@ -13,7 +14,7 @@ export type NewChangeSpecimenState = (typeof NEW_CHANGE_STATES)[number];
 
 const NOOP = () => {};
 const PLACES = [{ environmentId: 'env-production', name: 'production' }, { environmentId: 'env-app', name: 'phone app' }];
-const PICTURES = Object.fromEntries(['/newsletter', '/', '/shop/soup-bowl'].map((path, index) => [path, `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 236"><rect width="320" height="236" fill="${['#e7d9c3', '#c9d6c4', '#d3cbe0'][index]}"/></svg>`)}`]));
+const PICTURES: PagePictures = { ...Object.fromEntries(['/newsletter', '/', '/shop/soup-bowl'].map((path, index) => [path, { title: ['Sign up for our letters', 'Pots for every day', 'Soup bowl'][index]!, uri: `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 236"><rect width="320" height="236" fill="${['#e7d9c3', '#c9d6c4', '#d3cbe0'][index]}"/></svg>`)}` }])), '/presents': null };
 const PAGES: DeploymentPages = { status: 'ready', address: 'https://shop.example.com', pages: ([['/newsletter', 7400], ['/', 7380], ['/shop/soup-bowl', 4200], ['/presents', 2600], ['/shop/teapot', 1300],
     ['/about', 1120], ['/checkout', 610], ['/help/glazes', 480], ['/help/how-long-does-a-parcel-take-and-what-does-it-cost-abroad', 1]] as const).map(([path, visitorsPerWeek]) => ({ path, title: null, visitorsPerWeek })) };
 
@@ -36,7 +37,7 @@ export function NewChangeSpecimen({ state }: Readonly<{ state: NewChangeSpecimen
             <NewChangeView key={state} first={state === 'flag-first'} kind={flag ? 'flag' : 'test'} pages={state === 'pages-uncounted' ? { ...PAGES, status: 'notCounted', pages: [] } : PAGES}
                 outOfReach={state.endsWith('app') ? 'app' : null} ready={none ? [] : readyChanges(flags, 'env-production')} values={none ? [] : manyValues(flags)}
                 designs={none ? [] : [{ id: 'design-1', title: 'Newsletter with a letter', pictureUri: null, updatedAt: Date.now() - 6 * 86_400_000 }]}
-                pictures={state.endsWith('pictures') ? PICTURES : undefined} places={PLACES} placeId="env-production" onPlace={NOOP}
+                pictures={state.endsWith('pictures') || state === 'say' ? PICTURES : undefined} places={PLACES} placeId="env-production" onPlace={NOOP}
                 initialPath={state === 'say' ? '/newsletter' : null}
                 initialStep={state.startsWith('pages') ? 'pageForVersions' : state.startsWith('say') ? 'say' : state.startsWith('have') ? 'have' : state.startsWith('values') ? 'value' : 'ask'}
                 onBack={NOOP} onStartReady={NOOP} onOpenValue={NOOP} onBuildDesign={NOOP} onTurnOnInsights={NOOP}

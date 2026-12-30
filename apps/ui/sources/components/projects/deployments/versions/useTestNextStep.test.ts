@@ -29,7 +29,9 @@ const success = (state: 'open' | 'closed' | 'merged' | 'draft') => ({ success: t
 type Props = { address: typeof address; draft: typeof draft; demand: typeof shown };
 
 async function mount(initialProps: Props = { address, draft, demand: shown }) {
-    const lifetime = captureServerCredentialAccountScopeLifetime(await resolveServerCredentialAccountScope(harness.serverId));
+    const signedIn = await resolveServerCredentialAccountScope(harness.serverId);
+    if (signedIn.kind !== 'bound') throw new Error('Expected the signed-in Home');
+    const lifetime = captureServerCredentialAccountScopeLifetime(signedIn);
     expect(lifetime?.scope.accountId).toBe('scm-account');
     return await renderHook((props: Props) => useTestNextStep(lifetime, props.address, props.draft, props.demand), { initialProps });
 }

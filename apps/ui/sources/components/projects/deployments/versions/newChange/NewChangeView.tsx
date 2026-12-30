@@ -14,6 +14,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import type { DeploymentPages } from '../useDeploymentPages';
 import { SentenceLine, SentenceMenu } from '../SentenceMenu';
+import { searchPages } from './pageAddress';
 import { PageChoice, type PagePictures } from './PageChoice';
 import type { VersionDrawer, VisitorChangeDraftInput } from './useVisitorChangeDraft';
 import { ReadyTests, ValueChoice, type ReadyChange } from './ReadyChoices';
@@ -32,10 +33,12 @@ export type NewChangePlace = Readonly<{ environmentId: string; name: string }>;
 
 const DEFAULT_VERSIONS = 3;
 const NO_PICTURES: PagePictures = {};
+/** Two rows of tiles on a wide screen, the pages most people open. Each picture opens its page once on the person's computer; the rest are lines. */
+const PICTURED_PAGES = 6;
 const COLUMN_PX = { ask: 1016, pageForVersions: 820, have: 820, value: 820, say: 700 } as const;
 
 /** One question after the other, until it is clear what to change and how. Nothing is saved on the way. */
-export const NewChangeView = React.memo(function NewChangeView({ kind, pages, outOfReach, ready, values, designs, pictures = NO_PICTURES, places, placeId, onPlace, onBack, onStartReady, onOpenValue, onBuildDesign, onTurnOnInsights, renderComposer, first = false, initialStep = 'ask', initialPath = null }: Readonly<{
+export const NewChangeView = React.memo(function NewChangeView({ kind, pages, outOfReach, ready, values, designs, pictures = NO_PICTURES, onPagesInView, places, placeId, onPlace, onBack, onStartReady, onOpenValue, onBuildDesign, onTurnOnInsights, renderComposer, first = false, initialStep = 'ask', initialPath = null }: Readonly<{
     kind: 'test' | 'flag';
     pages: DeploymentPages;
     outOfReach: PageOutOfReach;
@@ -44,6 +47,8 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
     designs: readonly Readonly<{ id: string; title: string; pictureUri: string | null; updatedAt: number }>[];
     /** Pages whose picture is known, by path. */
     pictures?: PagePictures;
+    /** The pages somebody looks at now, by path: only these need a picture. */
+    onPagesInView?: (paths: readonly string[]) => void;
     /** Every place a flag could be for; one is no choice. */
     places: readonly NewChangePlace[];
     placeId: string;
@@ -104,6 +109,8 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
         : step === 'have' ? t('pageChanges.whatTest')
         : step === 'value' ? t(values.length > 0 ? 'pageChanges.whichValue' : 'pageChanges.firstValue')
         : t(flag ? 'pageChanges.whatBuild' : 'pageChanges.whatBetter');
+    const inView = JSON.stringify(step === 'say' && path !== null ? [path] : step === 'pageForVersions' ? searchPages(pages.pages, search).slice(0, PICTURED_PAGES).map((candidate) => candidate.path) : []);
+    React.useEffect(() => { onPagesInView?.(JSON.parse(inView) as string[]); }, [inView, onPagesInView]);
     const choose = (chosen: string) => {
         setPath(chosen);
         setStep('say');
@@ -130,7 +137,7 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
                             : step === 'have' ? <ReadyTests ready={ready} designs={designs} onStart={onStartReady} onBuild={onBuildDesign} />
                             : step === 'value' ? <ValueChoice values={values} wish={value} onWish={setValue} onOpen={onOpenValue} onAsk={(asked) => { setWish(asked); setStep('say'); }} />
                             : step === 'say' ? (
-                                <SayWhat host={pages.address === null ? null : new URL(pages.address).host} page={page} picture={page ? pictures[page.path] ?? null : null}
+                                <SayWhat host={pages.address === null ? null : new URL(pages.address).host} page={page} picture={page ? pictures[page.path] : undefined}
                                     onAnotherPage={() => setStep('pageForVersions')}>{renderComposer(say, around)}</SayWhat>
                             ) : <PageChoice pages={pages} pictures={pictures} typed={search} onTyped={setSearch} onChoose={choose} onTurnOnInsights={onTurnOnInsights} />}
                     </View>

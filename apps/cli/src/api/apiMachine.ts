@@ -261,6 +261,7 @@ import { registerDaemonProcessesRpcHandlers, type DaemonProcessesRoutes } from '
 import { registerDaemonDeploymentChildRpcHandler } from '@/deployments/daemonDeploymentChildRpc';
 import {
     registerDaemonBrowserControlHandler,
+    registerDaemonBrowserPagePictureHandler,
     registerDaemonBrowserViewWatchHandler,
 } from '@/rpc/handlers/daemonBrowserControl';
 import { registerDaemonComputerHandler } from '@/rpc/handlers/daemonComputer';
@@ -4937,6 +4938,7 @@ export class ApiMachineClient {
                 ...(routes.browserBridgeStatus ? { browserBridgeStatus: routes.browserBridgeStatus } : {}),
                 getNativeClient: () => this,
             });
+            registerDaemonBrowserPagePictureHandler(this.rpcHandlerManager, routes.browserControl?.capturePagePicture);
             if (routes.resolveComputer) registerDaemonComputerHandler(this.rpcHandlerManager, { resolveComputer: routes.resolveComputer });
             if (routes.browserViewDiscovery) registerDaemonBrowserViewWatchHandler(this.rpcHandlerManager, routes.browserViewDiscovery);
             if (routes.browserContext) registerDaemonBrowserContextHandler(this.rpcHandlerManager, { browserContext: routes.browserContext, resolveBrowserControl });

@@ -8,12 +8,16 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
+import { useServerScopedMachine, useWorkspaceRefsSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import { deploymentInsightsPath } from '../deploymentInsightsNavigation';
+import { readDeploymentMachineOnline } from '../deploymentPresentation';
 import { useDeploymentPlatformTargets } from '../DeploymentPlatformTargetSheet';
 import { useDeploymentProject } from '../useDeploymentProject';
 import { useDeploymentCollection, useDeploymentEnvironmentRecord } from '../useDeploymentReads';
+import type { PagePictures } from './newChange/PageChoice';
 import { NewChangeView, type NewChangeAround, type NewChangeSay } from './newChange/NewChangeView';
 import { pageCanChange } from './newChange/pageCanChange';
 import { askedValues, readyChanges, type ReadyChange } from './newChange/ReadyChoices';
@@ -21,8 +25,11 @@ import { buildFinishedDesign, useFinishedDesigns } from './newChange/useFinished
 import { VisitorChangeComposer } from './newChange/VisitorChangeComposer';
 import { useVisitorChangeDrafts } from './newChange/useVisitorChangeDraft';
 import { openTestStart } from './openTestStart';
+import { useDeploymentPagePictures } from './useDeploymentPagePictures';
 import { useDeploymentPages } from './useDeploymentPages';
 import { useDeploymentChanges, useDeploymentVersionActions } from './useDeploymentVersions';
+
+const NO_PAGES: readonly string[] = [];
 
 /** New test and New flag for one Environment: one question after the other, then the agent, the page or what is there already. */
 export function DeploymentNewChangePage({ lifetime, projectSourceId, environmentId, kind, first, open }: Readonly<{
@@ -45,6 +52,16 @@ export function DeploymentNewChangePage({ lifetime, projectSourceId, environment
     const places = React.useMemo(() => (inventory?.items ?? []).flatMap(({ environment: candidate, title }) =>
         candidate.deletedAtMs === undefined && candidate.capabilities.deploy ? [{ environmentId: candidate.id, name: title }] : []), [inventory]);
     const pages = useDeploymentPages(lifetime, { projectSourceId, environmentId });
+    const [inView, setInView] = React.useState<readonly string[]>(NO_PAGES);
+    const checkoutMachineId = useWorkspaceRefsSelector((refs) => selectMostRecentSourceCheckout(refs, projectSourceId, serverId, 'machine')?.machineId ?? null);
+    const pictureMachineId = useServerScopedMachine(serverId, checkoutMachineId, readDeploymentMachineOnline) === true ? checkoutMachineId : null;
+    const siteAddress = pages.address;
+    const pageAddresses = React.useMemo(() => siteAddress === null ? NO_PAGES : inView.map((path) => new URL(path, siteAddress).href), [inView, siteAddress]);
+    const taken = useDeploymentPagePictures(lifetime, pictureMachineId, pageAddresses);
+    const pictures = React.useMemo((): PagePictures => pictureMachineId === null ? {} : Object.fromEntries(pageAddresses.flatMap((address, index) => {
+        const picture = taken.get(address);
+        return picture === null ? [] : [[inView[index]!, picture ?? null]];
+    })), [inView, pageAddresses, pictureMachineId, taken]);
     const { items, closedEnvironments, refresh } = useDeploymentChanges(lifetime, { projectSourceId }, demand);
     const actions = useDeploymentVersionActions(lifetime, projectSourceId);
     const approval = useActionApprovalContinuation({ scopeKey: `${serverId}:${accountId}:new-change:${environmentId}`, serverId, onExecuted: () => { void refresh(); } });
@@ -86,7 +103,7 @@ export function DeploymentNewChangePage({ lifetime, projectSourceId, environment
         return <SurfaceStateCard testID="new-change.noRight" kind="denied" title={t('visitorVersions.noRight', { environment: closedEnvironments.find((candidate) => candidate.environmentId === environmentId)?.environmentName ?? environment.content?.name ?? environmentId })}
             action={{ label: t(kind === 'test' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: toList }} />;
     }
-    return <NewChangeView kind={kind} first={first} pages={pages} outOfReach={reach === 'yes' ? null : reach} ready={ready} values={values} designs={designs}
+    return <NewChangeView kind={kind} first={first} pages={pages} outOfReach={reach === 'yes' ? null : reach} ready={ready} values={values} designs={designs} pictures={pictures} onPagesInView={setInView}
         places={places} placeId={environmentId} onPlace={(id) => open(deploymentInsightsPath({ id, projectSourceId }, 'newFlag'))}
         onBack={toList} onStartReady={(entry) => void start(entry)}
         onOpenValue={(entry) => open(deploymentInsightsPath(address, 'flags', entry.change.key))} onBuildDesign={(designId) => void buildDesign(designId)}

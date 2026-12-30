@@ -15,7 +15,7 @@ export const ExampleLine = React.memo(function ExampleLine({ example, hidden, on
     return (
         <View style={[styles.line, hidden ? styles.hidden : null]} aria-hidden={hidden} importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}>
             <Pressable testID="new-change.example" accessibilityRole="button" accessibilityLabel={t('pageChanges.forExample', { example: quoted })} disabled={hidden} onPress={onPress}
-                style={({ hovered }: { hovered?: boolean }) => [styles.press, hovered ? styles.hovered : null]}>
+                style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.press, hovered ? styles.hovered : null]}>
                 <Text variant="body" style={styles.words}>{before}<Text variant="body" emphasis="medium" style={styles.example}>{quoted}</Text>{after}</Text>
             </Pressable>
         </View>
