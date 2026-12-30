@@ -255,6 +255,7 @@ export type CreateExecutionRunConnectedServicesBridgeDeps = Readonly<{
         /** Only a home is prepared; no Account custody follows from this identity. */
         requesterHome?: true;
         selectedDirectTeamAccount?: true;
+        ownAgentDefinitionId?: string;
     }>) => ExecutionRunRunnerIdentityResult | Promise<ExecutionRunRunnerIdentityResult>;
     acquireAgentPurposeContributions: (input: Readonly<{
         agentId: CatalogAgentId;
@@ -1424,11 +1425,10 @@ export function createExecutionRunConnectedServicesBridge(
     };
 
     const readBroughtAgents: ConnectedServiceRunBroughtAgentsReader = async ({ definitionId, ...run }) => {
-        const runner = await deps.captureRunnerIdentity(run);
+        const runner = await deps.captureRunnerIdentity({ ...run, ownAgentDefinitionId: definitionId });
         if (runner && 'failureCause' in runner) return runStateUnavailable(runner);
         if (!runner || !runner.isCurrent()) return blocked('Execution-run connected services runner identity is not current');
-        const agents = runner.broughtAgents?.agents.filter(({ definition }) => definition.id === definitionId) ?? [];
-        return { brought: runner.broughtAgents && agents.length > 0 ? { accountId: runner.broughtAgents.accountId, agents } : null };
+        return { brought: runner.broughtAgents ?? null };
     };
 
     const readLentRunAccounts: ExecutionRunConnectedServicesBridge['readLentRunAccounts'] = ({ runId, runnerIdentity }) => {

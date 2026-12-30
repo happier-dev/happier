@@ -10,6 +10,7 @@ import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connected
 import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '../connect/qualifiedConnectedAccountContentEnvelope.js';
 import { TeamCredentialDirectConnectedAccountConfigurationV1Schema, TeamCredentialDirectMaterialPayloadV1Schema } from '../teams/credentials/directMaterialV1.js';
 import { RetainedCrewRunStartsV1Schema } from '../sessions/crews/crewRowStartAvailabilityV1.js';
+import { RunOwnAgentV1Schema } from '../sessions/creation/restrictedStartAgentV1.js';
 
 /** One chosen Skill of the requester's own library, copied for one Session: its files and nothing else about it. */
 export const StartSkillV1Schema = lazyZodSchema(() => z.strictObject({
@@ -45,7 +46,8 @@ export const MachineSessionSecretGrantContentV1Schema = lazyZodSchema(() => z.di
     z.strictObject({ kind: z.literal('teamCredential'), payload: TeamCredentialDirectMaterialPayloadV1Schema }),
     /** Secret values with no resource of their own: typed into the Preset or Agent, or inside a longer value. */
     z.strictObject({ kind: z.literal('startEnvironment'), values: z.record(z.string().check(z.minLength(1)), z.string()),
-        crewStarts: z.optional(RetainedCrewRunStartsV1Schema) }),
+        crewStarts: z.optional(RetainedCrewRunStartsV1Schema),
+        runOwnAgents: z.optional(z.array(RunOwnAgentV1Schema).check(z.minLength(1))) }),
     z.strictObject({ kind: z.literal('startSkills'), skills: z.array(StartSkillV1Schema).check(z.minLength(1)) }),
     /** A renewal replaces it whole, so what the person removed is gone. */
     z.strictObject({ kind: z.literal('startProject'), project: StartProjectV1Schema }),

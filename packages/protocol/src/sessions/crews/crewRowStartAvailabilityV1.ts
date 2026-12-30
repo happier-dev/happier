@@ -11,7 +11,8 @@ import { resolveRolesSnapshotV1 } from '../../prompts/roles/resolveRoleSelection
 import { readSessionStartTargetChoiceV1 } from '../creation/resolveSessionStartV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { RestrictedStartLaunchProfileV1Schema, RestrictedRunStartContentV1Schema } from '../creation/restrictedSessionStartValuesV1.js';
+import { prepareRunOwnAgentsV1, RestrictedStartLaunchProfileV1Schema, RestrictedRunStartContentV1Schema } from '../creation/restrictedSessionStartValuesV1.js';
+import type { RunOwnAgentV1 } from '../creation/restrictedStartAgentV1.js';
 import { RunStartContentOmissionsV1Schema } from '../messages/sessionCapabilityNoticeV1.js';
 import { RunStartEnvironmentSelectorV1Schema } from '../../workflows/workflowRunSignInsV1.js';
 import type { CrewRowPresetUnavailableV1Schema, CrewRowV1 } from './crewArtifactV1.js';
@@ -44,29 +45,47 @@ export async function prepareRetainedCrewRunStartsV1(
   session: import('../../prompts/roles/sessionRolesSnapshot.js').SessionRolesV1 | undefined,
   requesterRoles: RequesterRolesV1 | undefined,
   parent: PersistedBackendTargetRefV2 | undefined,
+  agentReads: Pick<Parameters<typeof prepareRunOwnAgentsV1>[1], 'readAgentDefinition' | 'readSavedSecretValues'>,
   prepare: (input: Readonly<{ presetId: string; roleId?: string;
     selectTarget: (profile: RetainedCrewRunSetupV1['environment']['launchProfile']) =>
       Readonly<{ agentTargetKey: RetainedCrewRunSetupV1['agentTargetKey']; backendTarget: PersistedBackendTargetRefV2 }> | undefined }>) =>
     Promise<RetainedCrewRunSetupV1 | ActionExecuteFailure | null | undefined>,
-): Promise<RetainedCrewRunStartsV1 | undefined> {
+): Promise<Readonly<{ crewStarts?: RetainedCrewRunStartsV1; runOwnAgents?: RunOwnAgentV1[] }>> {
   const overrides = readRequesterRoleOverridesV1(requesterRoles);
   const roles = resolveRolesSnapshotV1({ roleSourceInventory: readRequesterRoleSourcesV1(requesterRoles),
     settingsOverrides: overrides.status === 'ready' ? overrides.overrides : undefined });
-  const starts = await Promise.all(selectSessionCrewRowsV1(session).flatMap(({ rowId, setup, roleId }) =>
+  const parentKey = parent ? buildBackendTargetKeyV2(parent) : undefined;
+  const selectTarget = (setup: Parameters<typeof getProfileDefaultBackendTarget>[0] | undefined, roleId?: string) => {
+    const rowTarget = setup && getProfileDefaultBackendTarget(setup);
+    const choice = readSessionStartTargetChoiceV1<string>({
+      row: rowTarget ? buildBackendTargetKeyV2(rowTarget) : undefined,
+      role: roleId && Object.hasOwn(roles, roleId) ? roles[roleId].engine?.agentTargetKey : undefined,
+      parent: parentKey,
+    });
+    const agentTargetKey = readBackendTargetKeyV2(choice?.value);
+    return agentTargetKey ? { agentTargetKey, backendTarget: parseBackendTargetKeyV2(agentTargetKey) } : undefined;
+  };
+  const rows = selectSessionCrewRowsV1(session);
+  const starts = await Promise.all(rows.flatMap(({ rowId, setup, roleId }) =>
     setup?.kind === 'preset' ? [(async () => ({
       rowId, presetId: setup.presetId,
-      start: await prepare({ presetId: setup.presetId, roleId, selectTarget: profile => {
-        const presetTarget = getProfileDefaultBackendTarget(profile);
-        const choice = readSessionStartTargetChoiceV1<string>({
-          row: presetTarget ? buildBackendTargetKeyV2(presetTarget) : undefined,
-          role: roleId && Object.hasOwn(roles, roleId) ? roles[roleId].engine?.agentTargetKey : undefined,
-          parent: parent ? buildBackendTargetKeyV2(parent) : undefined,
-        });
-        const agentTargetKey = readBackendTargetKeyV2(choice?.value);
-        return agentTargetKey ? { agentTargetKey, backendTarget: parseBackendTargetKeyV2(agentTargetKey) } : undefined;
-      } }) ?? refuseCrewRowPresetV1(setup),
+      start: await prepare({ presetId: setup.presetId, roleId, selectTarget: profile => selectTarget(profile, roleId) })
+        ?? refuseCrewRowPresetV1(setup),
     }))()] : []));
-  return starts.length > 0 ? RetainedCrewRunStartsV1Schema.parse(starts) : undefined;
+  const crewStarts = starts.length > 0 ? RetainedCrewRunStartsV1Schema.parse(starts) : undefined;
+
+  const lead = parentKey ? parseBackendTargetKeyV2(parentKey) : undefined;
+  const leadDefinitionId = lead?.kind === 'agent' ? lead.definitionId : undefined;
+  const ownTargets = rows.flatMap(row => {
+    const retained = readRetainedCrewRowStartV1(row, { roles, crewStarts });
+    if (!retained.ok) return [];
+    const target = retained.preset ? parseBackendTargetKeyV2(retained.preset.agentTargetKey)
+      : selectTarget(row.setup?.kind === 'custom' ? row.setup.setup : undefined, row.roleId)?.backendTarget;
+    return target?.kind === 'agent' && target.definitionId && target.definitionId !== leadDefinitionId ? [target] : [];
+  });
+  const own = await prepareRunOwnAgentsV1(ownTargets, { ...agentReads, required: false, skipUnavailableSecrets: true });
+  return { ...(crewStarts ? { crewStarts } : {}),
+    ...(own.ok && own.ownAgents.length ? { runOwnAgents: own.ownAgents } : {}) };
 }
 
 export function refuseCrewStartV1(errorCode: string, details?: unknown): ActionExecuteFailure {

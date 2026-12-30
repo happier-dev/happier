@@ -601,6 +601,16 @@ deleting such a secret doesn't withdraw it from a Session that has started:
 stopping that Session ends its use until a Resume, and archiving it deletes the
 grant. A Pool in the start is replaced by the account it uses now.
 
+On 0.3 development builds, the sealed start also lists which environment names
+belong to the lead's Agent. Its Run receives that Agent's launch definition and
+only its admitted secret values. For Crew rows that select a different own
+Agent, the App or CLI puts the definitions and secrets for those rows in the
+same `startEnvironment` grant as `runOwnAgents`. The Machine opens the grant
+with the Session key and uses it on start and reopen. A later edit to an Agent
+applies to a new Session. App, CLI and Machine builds need the updated readers
+for starts that include these optional fields. Earlier starts still open with
+the updated readers.
+
 `startValues.prompts` holds the text of the requester's own prompts: those every coding Session of
 theirs starts with, and the ones given to this Session. Their device reads them before the start;
 later changes count from the next start. No field means there are none. `incomplete` says that one

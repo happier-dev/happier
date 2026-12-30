@@ -112,6 +112,8 @@ export interface TrackedSession {
   lentConnectedAccounts?: import('./connectedServices/sessionGrants/lentConnectedAccounts').LentConnectedAccounts;
   /** The accounts this Session's person sent with the starts of its Runs, newest first. In memory only, and gone when this daemon restarts. */
   lentRunAccounts?: readonly import('./spawn/readRestrictedDaemonSessionEnvironment').RestrictedDaemonSessionConnectedServiceGrant[];
+  /** Own Agents with the credentials opened from this Session's admitted start. In memory only. */
+  admittedRunOwnAgents?: readonly import('@happier-dev/protocol/sessions/creation/restrictedStartAgentV1').RunOwnAgentV1[];
   /** The own Agents this Session's person sent with the starts of its Runs, newest first, with their keys. In memory only, and gone when this daemon restarts. */
   lentRunOwnAgents?: readonly import('@happier-dev/protocol/sessions/creation/restrictedStartAgentV1').RunOwnAgentV1[];
   /** The Provider lent to this Session, with its key. In memory only, and gone when this daemon restarts. */

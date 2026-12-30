@@ -47,6 +47,19 @@ export async function readRetainedRunStateForConnectedServices(runId: string): P
   }
 }
 
+function readSessionRunOwnAgent(tracked: TrackedSession, accountId: string, definitionId: string) {
+  const birth = tracked.scopedSessionRequester;
+  if (birth?.attribution.accountId === accountId) {
+    const admitted = tracked.admittedRunOwnAgents?.find(({ definition }) => definition.id === definitionId);
+    if (admitted) return admitted;
+    if (birth.startValues?.agent?.id === definitionId) {
+      // The marker keeps the definition. Its secrets can only come from the opened Session grant.
+      return birth.startValues.agentSecretEnvironmentNames ? undefined : { definition: birth.startValues.agent };
+    }
+  }
+  return tracked.lentRunOwnAgents?.find(({ definition }) => definition.id === definitionId);
+}
+
 /** One identity owner for Session runners and in-daemon detached Runs. */
 export function createExecutionRunConnectedServicesRunnerIdentityCapture(params: Readonly<{
   machineId: string;
@@ -56,7 +69,7 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
   getApiMachineForSessions(): ApiMachineClient | null;
   isCurrent(): boolean;
 }>): CreateExecutionRunConnectedServicesBridgeDeps['captureRunnerIdentity'] {
-  return async ({ runnerPid, expectedParentSessionId, runId, controllerOccurrenceId, requesterHome, selectedDirectTeamAccount }) => {
+  return async ({ runnerPid, expectedParentSessionId, runId, controllerOccurrenceId, requesterHome, selectedDirectTeamAccount, ownAgentDefinitionId }) => {
     const retained = runId === undefined ? { record: null } : await readRetainedRunStateForConnectedServices(runId);
     if ('failureCause' in retained) return retained;
     const record = retained.record;
@@ -124,12 +137,15 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
       && requesterAccountId && requesterAccountId !== params.externalActionAccountId && runId
       ? takePendingRunTeamAccount({ sessionId: parentSessionId, runId, requesterAccountId })
       : undefined;
+    const broughtAgent = ownAgentDefinitionId && sessionAccountId && !othersRun
+      && (requesterAccountId === undefined || requesterAccountId === sessionAccountId)
+      ? readSessionRunOwnAgent(tracked, sessionAccountId, ownAgentDefinitionId) : undefined;
     return Object.freeze({ identity: tracked, parentSessionId,
       ...(!othersRun ? { teamCredentialBindings: tracked.spawnOptions?.teamCredentialBindings } : {}),
       lentAccountsOwnMachine: reviewSignIns || restrictedReview ? false : params.externalActionAccountId === undefined
         ? undefined
         : (requesterAccountId ?? sessionAccountId) === params.externalActionAccountId,
-      ...(!othersRun && sessionAccountId && tracked.lentRunOwnAgents ? { broughtAgents: { accountId: sessionAccountId, agents: [...tracked.lentRunOwnAgents] } } : {}),
+      ...(broughtAgent && sessionAccountId ? { broughtAgents: { accountId: sessionAccountId, agents: [broughtAgent] } } : {}),
       ...(reviewSignIns || restrictedReview
         ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(reviewSignIns ? reviewSignIns.signIns : undefined) }
         : runTeamAccount ? { lentConnectedAccounts: createRunLentConnectedAccountsReader({

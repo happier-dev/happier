@@ -97,6 +97,7 @@ export type CommittedDaemonLaunchSession = Readonly<{
   restrictedTeamModelMaterial?: NonNullable<RestrictedDaemonSessionGrants['teamModel']>['material'];
   /** The Skills chosen for this Session, as its start brought them. */
   restrictedStartSkills?: RestrictedDaemonSessionGrants['startSkills'];
+  admittedRunOwnAgents?: RestrictedDaemonSessionGrants['runOwnAgents'];
 }>;
 
 /**
@@ -323,6 +324,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       admitted: readPlainWorkflowStepGrants(authorization),
       bringsProject: requester?.startValues?.project === true,
       projectRead: scopedSessionReopen ? 'reopen' : 'birth',
+      bringsRunOwnAgents: requester?.startValues?.bringsRunOwnAgents,
       ...(scopedSessionReopen && requester?.startValues?.mcp
         ? { optionalSecretNames: listStartToolKeysV1(requester.startValues.mcp).map(({ name }) => name) } : {}),
       openSession: () => openRestrictedDaemonSession(sessionRead(birth.sessionId)),
@@ -377,6 +379,13 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const startSkills = requester?.startValues?.skillsIncomplete
       ? { ...(grants.startSkills ?? { chosen: [], contents: new Map() }), incomplete: true as const }
       : grants.startSkills;
+    const lead = requester?.startValues?.agent;
+    const leadSecretNames = requester?.startValues?.agentSecretEnvironmentNames;
+    const admittedRunOwnAgents = (grants.runOwnAgents ?? []).filter(({ definition }) => definition.id !== lead?.id);
+    if (lead && leadSecretNames && leadSecretNames.every(name => Object.hasOwn(grants.environment, name))) {
+      admittedRunOwnAgents.push({ definition: lead,
+        secretEnvironment: Object.fromEntries(leadSecretNames.map(name => [name, grants.environment[name]])) });
+    }
     return { ok: true, session: {
       sessionId: birth.sessionId, created: birth.created, sessionCreationOutcome: creationOutcome,
       restrictedEnvironment: { ...grants.environment, ...readPlainWorkflowStepProviderEnvironment(authorization) },
@@ -384,6 +393,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ...(grants.teamCredentials.length > 0 ? { restrictedTeamCredentials: grants.teamCredentials } : {}),
       ...(grants.teamModel?.material ? { restrictedTeamModelMaterial: grants.teamModel.material } : {}),
       ...(startSkills ? { restrictedStartSkills: startSkills } : {}),
+      ...(admittedRunOwnAgents.length > 0 ? { admittedRunOwnAgents } : {}),
       attachPayload: { ...attach.attachPayload,
         restrictedSessionRuntime: buildRestrictedSessionRuntime({ sessionId: birth.sessionId, binding: authorization.binding,
           projection: authority.projection, machineBearer: token, proof: proof.data, detailProof: detailProof.data }),

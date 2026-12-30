@@ -109,10 +109,9 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
     const { refreshActiveAcpCatalog } = await import('@/agent/acp/catalog/hydrateAcpCatalog');
     return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => refreshActiveAcpCatalog({ credentials, signal, operationContext }));
   };
-  const readAgentDefinitions = async (): Promise<readonly AcpCatalogDefinitionV1[] | null> => {
-    const catalog = await readAcpCatalog();
-    return catalog.status === 'ready' ? catalog.record.definitions : null;
-  };
+  let agentDefinitions: Promise<readonly AcpCatalogDefinitionV1[] | null> | undefined;
+  const readAgentDefinitions = () => agentDefinitions ??= readAcpCatalog().then(catalog =>
+    catalog.status === 'ready' ? catalog.record.definitions : null);
   const readAgentDefinition = async (definitionId: string) =>
     (await readAgentDefinitions())?.find(definition => definition.id === definitionId) ?? null;
   /** Which version of these own Agents and their saved keys the person has now. Unreadable is not "deleted", so it fails. */

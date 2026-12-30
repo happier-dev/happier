@@ -34,8 +34,9 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   isCurrent(): Promise<boolean>;
 }>) {
   const { credentials, serverHttpBaseUrl, signal } = input;
-  const { readOperation, readAgentDefinition, readLaunchProfile, readSavedSecretValues } = createRequesterAgentReads({ credentials, serverHttpBaseUrl, signal,
+  const requesterAgentReads = createRequesterAgentReads({ credentials, serverHttpBaseUrl, signal,
     isCurrent: input.isCurrent, custodianAccountId: input.custodianAccountId });
+  const { readOperation, readAgentDefinition, readLaunchProfile, readSavedSecretValues } = requesterAgentReads;
   const { machineId, toolServersServerId } = input;
   const agentTarget = input.spawnInput.agentTarget;
   const { toolServers, ...capabilities } = createCliStartCapabilityReads(input, readOperation);
@@ -101,7 +102,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
       return pool?.activeConnectedAccountId ?? null;
     },
   });
-  return prepared.ok ? { ...prepared, readRequesterRoles,
+  return prepared.ok ? { ...prepared, readRequesterRoles, requesterAgentReads,
     readRequesterAccountSettings: async () => (await readOperation()).readSnapshot()?.settings } : prepared;
 }
 

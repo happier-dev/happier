@@ -202,6 +202,10 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
   /** Without its person's sign-in a start carries at most the one Role it starts with. */
   roles: z.optional(RequesterRolesV1Schema),
   bringsCrewStarts: z.optional(z.literal(true)),
+  /** Other own Agents named by retained Crew rows travel in the Session's start-environment grant. */
+  bringsRunOwnAgents: z.optional(z.literal(true)),
+  /** Only the selected Agent's secret variables, including those brought by individual Saved Secret grants. */
+  agentSecretEnvironmentNames: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
   /** Which variables the Session's `startEnvironment` grant brings. */
   secretEnvironmentNames: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
   /** The Skills chosen for this Session and those its person's rules add (`rule`). One with a version comes with its files in the
@@ -350,6 +354,7 @@ const refuseAgent = (definitionId: string) => refuse('ACP_CATALOG_UNAVAILABLE', 
  */
 export async function prepareRunOwnAgentsV1(agentTargets: Iterable<AgentExecutionTargetV1>, input: Readonly<{
   required: boolean;
+  skipUnavailableSecrets?: true;
   readAgentDefinition(definitionId: string): Promise<AcpCatalogDefinitionV1 | null>;
   readSavedSecretValues: Parameters<typeof readStartAgentSecretsV1>[1];
 }>): Promise<Readonly<{ ok: true; ownAgents: RunOwnAgentV1[] }> | ActionExecuteFailure> {
@@ -362,7 +367,10 @@ export async function prepareRunOwnAgentsV1(agentTargets: Iterable<AgentExecutio
     }
     const { agent, secrets } = splitStartAgentSecretsV1(definition);
     const values = await readStartAgentSecretsV1(secrets, input.readSavedSecretValues);
-    if (!values.ok) return refuseSavedSecret(values.name, values.reason);
+    if (!values.ok) {
+      if (input.skipUnavailableSecrets) continue;
+      return refuseSavedSecret(values.name, values.reason);
+    }
     ownAgents.push({ definition: agent, ...(secrets.size > 0 ? { secretEnvironment: values.environment } : {}) });
   }
   return { ok: true, ownAgents };
@@ -836,6 +844,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   }
 
   let agent: AcpCatalogDefinitionV1 | undefined;
+  let agentSecretEnvironmentNames: string[] | undefined;
   const definitionId = spawnInput.agentTarget?.definitionId;
   // Read the selected Agent before the batch so a shared default is observed only once.
   // Earlier Profile defaults retain their refusal precedence over the Agent lookup.
@@ -858,6 +867,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
           if (refusal) break;
         }
         agent = split.agent;
+        if (split.secrets.size > 0) agentSecretEnvironmentNames = [...split.secrets.keys()];
       }
     } catch (error) {
       agentReadFailure = { error };
@@ -980,6 +990,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
       ...(approvalProfile ? { approvalProfile } : {}),
       ...(connectedAccountModel ? { connectedAccountModel } : {}),
       ...(secretEnvironmentNames.length > 0 ? { secretEnvironmentNames } : {}),
+      ...(agentSecretEnvironmentNames ? { agentSecretEnvironmentNames } : {}),
       ...(tools ? { mcp: tools.mcp } : {}),
       ...(prompts ? { prompts } : {}),
       ...(gitIdentity ? { gitIdentity } : {}),

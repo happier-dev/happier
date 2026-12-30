@@ -316,7 +316,7 @@ describe('start values for another person\'s Machine', () => {
     });
     const prepared = await result;
     expect(prepared).toEqual({ ok: true,
-      startValues: { agent: agentEntry({ MODE: { t: 'literal', v: 'fast' } }),
+      startValues: { agent: agentEntry({ MODE: { t: 'literal', v: 'fast' } }), agentSecretEnvironmentNames: ['AGENT_TOKEN'],
         launchProfile: profile({ extraEnvironmentVariables: [{ name: 'REGION', value: 'eu' }, { name: 'PROFILE_TOKEN', value: '${PROFILE_TOKEN}' }],
           envVarRequirements: [{ name: 'PROFILE_TOKEN' }] }) },
       secretReferenceOverlay: { v: 1, bindings: { AGENT_TOKEN: { ref: shared, revision: 4 }, PROFILE_TOKEN: { ref: shared, revision: 4 } } } });

@@ -1048,10 +1048,14 @@ describe('createExecutionRunConnectedServicesBridge', () => {
     });
 
     it.each([
-        { asks: 'their Session', sessionId: 'guest-session', definitionId: 'mine', gets: true },
-        { asks: 'their Session for another Agent', sessionId: 'guest-session', definitionId: 'other', gets: false },
-        { asks: 'the Session of somebody else in the same process', sessionId: 'owner-session', definitionId: 'mine', gets: false },
-    ])("hands the own Agent a guest's device sent, with its key, to a Run of $asks: $gets", async ({ sessionId, definitionId, gets }) => {
+        { asks: 'their Session with a later loan', sessionId: 'guest-session', definitionId: 'mine', source: 'loan', gets: true },
+        { asks: 'their Session for another Agent', sessionId: 'guest-session', definitionId: 'other', source: 'loan', gets: false },
+        { asks: 'the Session of somebody else in the same process', sessionId: 'owner-session', definitionId: 'mine', source: 'loan', gets: false },
+        { asks: 'their Session with the Agent sent at birth', sessionId: 'guest-session', definitionId: 'mine', source: 'birth', gets: true },
+        { asks: 'their Session after editing and lending the same Agent', sessionId: 'guest-session', definitionId: 'mine', source: 'both', gets: true },
+        { asks: 'their Session for an Agent absent at birth', sessionId: 'guest-session', definitionId: 'other', source: 'birth', gets: false },
+        { asks: "the same Session as the computer's owner", sessionId: 'guest-session', definitionId: 'mine', source: 'birth', requester: 'owner', gets: false },
+    ])("hands the own Agent a guest's device sent to a Run of $asks: $gets", async ({ sessionId, definitionId, source, requester, gets }) => {
         const home = await mkdtemp(join(tmpdir(), 'happier-run-own-agent-'));
         const originalHome = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
         Object.defineProperty(configuration, 'happyHomeDir', { ...originalHome, value: home });
@@ -1062,9 +1066,18 @@ describe('createExecutionRunConnectedServicesBridge', () => {
                 happySessionId: `${accountId}-session`, requesterWorkAttributionV1: { serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' } }));
             const mine = RunOwnAgentV1Schema.parse({ definition: { id: 'mine', name: 'mine', title: 'Mine', launch: { kind: 'command', command: '/guest/mine' },
                 env: {}, createdAt: 1, updatedAt: 1 }, secretEnvironment: { KEY: 'mine-key' } });
-            // The start names the Session it is for.
-            for (const tracked of [guest!, owner!]) keepSignInsForSessionRuns(tracked, 'guest', { accounts: [], ownAgents: [mine] });
+            const atBirth = { definition: { ...mine.definition, launch: { kind: 'command' as const, command: '/guest/original', args: [] } } };
+            if (source !== 'loan') {
+                guest!.scopedSessionRequester = {
+                    attribution: guest!.requesterWorkAttributionV1!, homeServerIdentityId: 'home',
+                    startValues: { agent: atBirth.definition },
+                };
+            }
+            if (source !== 'birth') {
+                for (const tracked of [guest!, owner!]) keepSignInsForSessionRuns(tracked, 'guest', { accounts: [], ownAgents: [mine] });
+            }
             await retainExecutionRunState({ runId: 'run_abc', callId: 'call', sidechainId: 'side', sessionId, depth: 0, intent: 'delegate',
+                ...(requester ? { requesterWorkAttributionV1: { ...guest!.requesterWorkAttributionV1!, accountId: requester } } : {}),
                 backendTarget: { kind: 'configuredAcpBackend', backendId: 'mine' }, backendId: 'mine', instructions: 'Inspect', permissionMode: 'read_only',
                 retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 1 });
             const { bridge } = createBridge({ captureRunnerIdentity: createExecutionRunConnectedServicesRunnerIdentityCapture({
@@ -1080,7 +1093,7 @@ describe('createExecutionRunConnectedServicesBridge', () => {
                     headers: { 'x-happier-daemon-token': token }, payload: { runId: 'run_abc', runnerPid, definitionId } });
                 expect((await ask('another-token')).statusCode).toBe(401);
                 expect((await ask(deriveConnectedServiceRunMaterializeToken('master-token'))).json())
-                    .toEqual({ brought: gets ? { accountId: 'guest', agents: [mine] } : null });
+                    .toEqual({ brought: gets ? { accountId: 'guest', agents: [source === 'loan' ? mine : atBirth] } : null });
                 // Not finding this Run's process is another answer than holding no Agent for it.
                 expect((await app.inject({ method: 'POST', url: CONNECTED_SERVICE_RUN_BROUGHT_AGENTS_PATH, headers: { 'x-happier-daemon-token': deriveConnectedServiceRunMaterializeToken('master-token') },
                     payload: { runId: 'run_abc', runnerPid: runnerPid + 1, definitionId } })).json()).toMatchObject({ ok: false, errorCode: 'connected_service_run_materialization_blocked' });

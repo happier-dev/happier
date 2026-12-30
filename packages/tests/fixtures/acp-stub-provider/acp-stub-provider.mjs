@@ -24,7 +24,7 @@ import { exec, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { Readable, Writable } from 'node:stream';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -282,8 +282,20 @@ class AcpStubAgent {
     const rawText = extractPromptText(params.prompt);
     if (sessionCommands) {
       await runSessionCommand(rawText, state.mcpServers, update => this.connection.sessionUpdate({ sessionId, update }));
-      await this.connection.sessionUpdate({ sessionId, update: { sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: 'ACP_STUB_COMMAND_DONE' } } });
+      const label = process.env.HAPPIER_E2E_ACP_STUB_COMMAND_LABEL;
+      const preset = process.env.HAPPIER_E2E_ACP_STUB_COMMAND_PRESET;
+      const fingerprint = process.env.HAPPIER_E2E_ACP_STUB_SECRET_FINGERPRINT;
+      const secret = process.env.HAPPIER_E2E_ACP_STUB_SECRET;
+      const checkedSecret = fingerprint
+        ? (secret && createHash('sha256').update(secret).digest('hex') === fingerprint ? 'secret-verified' : 'secret-missing')
+        : undefined;
+      let text = 'ACP_STUB_COMMAND_DONE';
+      if (label) {
+        const tag = parseTaggedValue(rawText, 'ACP_STUB_REPLY_TAG=');
+        const summary = [text, label, preset, checkedSecret, tag].filter(Boolean).join(' ');
+        text = JSON.stringify({ summary, deliverables: [] });
+      }
+      await this.reply(sessionId, text);
       return { stopReason: 'end_turn', usage: sessionCommands.usage };
     }
 

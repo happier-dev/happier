@@ -8,6 +8,7 @@ import type { StartProjectV1 } from '@happier-dev/protocol/projects/projectAccou
 import type { ProjectAccountWorkspaceRefKeyV1 } from '@happier-dev/protocol/projects/workspaceRefKeyV1';
 import type { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import type { RunOwnAgentV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartAgentV1';
 import { listStartToolKeysV1, listToolServerSecretRefsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
 import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SessionSecretGrantWithheldV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
@@ -51,6 +52,7 @@ export type RestrictedDaemonSessionTeamModel = Readonly<{
 /** What a Restricted birth's own grants carry: secret values by name, each picked connected account's credential by service, each direct Team pick's material, the Skills chosen for the Session, and the person's Project. */
 export type RestrictedDaemonSessionGrants = Readonly<{
   crewStarts?: import('@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1').RetainedCrewRunStartsV1;
+  runOwnAgents?: readonly RunOwnAgentV1[];
   environment: Readonly<Record<string, string>>;
   connectedServices: ReadonlyMap<string, RestrictedDaemonSessionConnectedServiceGrant>;
   teamCredentials: readonly RestrictedDaemonSessionTeamGrant[];
@@ -111,6 +113,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   /** Reads the sign-in the person's device brought again for a Session whose own one ended. */
   bringsSignIn?: boolean;
   bringsCrewStarts?: true;
+  bringsRunOwnAgents?: true;
   /** Opens this Session with the key its grants were made with. */
   openSession: () => ReturnType<typeof openRestrictedDaemonSession>;
   onReadiness?: ApiMachineClient['onRestrictedSessionBirthReadiness'];
@@ -130,7 +133,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   const teamModel = teamSelection.find((entry): entry is TeamModelSelection => entry.pick.slot.kind === 'provider_model');
   const credentials = [...[...selection, ...connectedSelection].map(({ credential }) => credential),
     ...teamSelection.flatMap(({ direct }) => direct ? [direct.credential] : []),
-    ...(suppliedSecretNames.length > 0 || input.bringsCrewStarts ? [startEnvironment] : []), ...(bringsSkills ? [startSkills] : []),
+    ...(suppliedSecretNames.length > 0 || input.bringsCrewStarts || input.bringsRunOwnAgents ? [startEnvironment] : []), ...(bringsSkills ? [startSkills] : []),
     ...(input.bringsProject ? [startProject] : []), ...(input.bringsSignIn ? [requesterSignIn] : [])];
   // A secret that something else in the Session uses too isn't optional.
   const required = new Set(selection.flatMap(({ name, credential }) => input.optionalSecretNames?.includes(name) ? [] : [credential.resourceId]));
@@ -183,6 +186,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
     const broughtSignIn = input.bringsSignIn ? open(requesterSignIn) : undefined;
     return Object.freeze({ environment: Object.freeze(environment), connectedServices, teamCredentials: Object.freeze(teamCredentials),
       ...(input.bringsCrewStarts && content?.kind === 'startEnvironment' ? { crewStarts: content.crewStarts } : {}),
+      ...(input.bringsRunOwnAgents && content?.kind === 'startEnvironment' ? { runOwnAgents: content.runOwnAgents } : {}),
       ...(project?.kind === 'startProject' ? { startProject: project.project,
         ...(project.projectWorkspaceRef ? { projectWorkspaceRef: project.projectWorkspaceRef } : {}) } : {}),
       ...(broughtSignIn?.kind === 'requesterSignIn' ? { signIn: broughtSignIn.credentials } : {}),

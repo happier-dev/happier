@@ -151,6 +151,7 @@ import { createUiStartPromptPorts } from '@/sync/ops/actions/readUiStartPrompts'
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { prepareRetainedCrewRunStartsV1, type RetainedCrewRunStartsV1 } from '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1';
+import type { RunOwnAgentV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartAgentV1';
 import { prepareForeignRunLaunch, type readForeignRunLaunchProfile } from '@/sync/api/account/prepareForeignWorkflowLaunch';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
@@ -1875,11 +1876,20 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let crewBirthMemory: ReturnType<typeof mergeSessionBirthMemoryV1> | undefined;
     let startSecrets: Readonly<Record<string, string>> | undefined;
     let crewStarts: RetainedCrewRunStartsV1 | undefined;
+    let runOwnAgents: RunOwnAgentV1[] | undefined;
     let startSkills: PreparedRestrictedSessionStartV1['startSkills'];
     let startProject: PreparedRestrictedSessionStartV1['startProject'];
+    const computer = foreignSessionSpawn ? createSavedSecretComputerInContext(account, custody.custodian.accountId, params.signal) : undefined;
+    let openedAcpCatalog: ReturnType<typeof readAcpCatalogInContext> | undefined;
+    const startAgentReads = {
+        readAgentDefinition: async (definitionId: string) => {
+            const { catalog } = await (openedAcpCatalog ??= readAcpCatalogInContext(account, params.signal));
+            return catalog.status === 'ready' ? catalog.record.definitions.find(definition => definition.id === definitionId) ?? null : null;
+        },
+        readSavedSecretValues: (refs: readonly string[]) => readSavedSecretValuesInContext(account, refs, computer, params.signal),
+    };
     if (foreignSessionSpawn && spawnInput && binding.target.kind === 'machine') {
         const spawnMachineId = binding.target.machineId;
-        const computer = createSavedSecretComputerInContext(account, custody.custodian.accountId, params.signal);
         if (foreignGuest && params.readCrewLeadMemory) {
             const inherited = await params.readCrewLeadMemory(params.signal);
             crewBirthMemory = mergeSessionBirthMemoryV1(inherited, spawnInput);
@@ -1889,10 +1899,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             // The Session gets the person's sign-in there, and with it their tool servers can start.
             toolServers: createUiStartToolServerReader(account, spawnMachineId,
                 encryptedRestrictedSpawn && foreignGuest && !params.startsWithoutSignIn && custody.accessClass === 'full', params.signal)(spawnInput.agentTarget),
-            readAgentDefinition: async definitionId => {
-                const { catalog } = await readAcpCatalogInContext(account, params.signal);
-                return catalog.status === 'ready' ? catalog.record.definitions.find(definition => definition.id === definitionId) ?? null : null;
-            },
+            ...startAgentReads,
             readLaunchProfile: profileId => readSelectedProfileCatalogProfileInContext(account, profileId, { signal: params.signal }),
             readApprovalProfile: async id => {
                 const { readBoundApprovalProfile } = await import('@/sync/engine/settings/approvalProfileCatalog');
@@ -1906,7 +1913,6 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             },
             ...createPickedAccountStartReads(account, spawnMachineId, params.signal),
             readSavedSecretRevisions: resourceIds => readSelectedSavedSecretRevisionsInContext(account, resourceIds, params.signal),
-            readSavedSecretValues: refs => readSavedSecretValuesInContext(account, refs, computer, params.signal),
             readSkillArtifact: (skillId) => account.workflowArtifacts.read(skillId, { signal: params.signal, prepareRecipientKeys: false }),
             readSkillRules: () => readUiStartSkillRules(account, spawnMachineId, params.signal),
             ...createUiStartPromptPorts(account, params.signal),
@@ -2781,8 +2787,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     if (root.sealsRequesterSignIn && params.invocation?.admittedSessionRolesV1?.crew) {
                         const ports = createUiRunStartContentPorts(account, root, params.signal);
                         const cwd = spawnInput.directory.kind === 'path' ? spawnInput.directory.path : undefined;
-                        crewStarts = await prepareRetainedCrewRunStartsV1(params.invocation.admittedSessionRolesV1,
-                            restrictedStartValues?.roles, spawnInput.agentTarget, async ({ presetId, roleId, selectTarget }) => {
+                        ({ crewStarts, runOwnAgents } = await prepareRetainedCrewRunStartsV1(params.invocation.admittedSessionRolesV1,
+                            restrictedStartValues?.roles, spawnInput.agentTarget, startAgentReads, async ({ presetId, roleId, selectTarget }) => {
                                 const launch = await prepareForeignRunLaunch(account, { profileId: presetId },
                                     params.signal, undefined, undefined, undefined, { roleId });
                                 if (!launch.ok) return launch;
@@ -2796,8 +2802,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                                 }, root.machineId, ports, launch.crewContent);
                                 return { agentTargetKey, environment: { selection: launch.selection, values: launch.values,
                                     launchProfile: launch.launchProfile }, content, omissions };
-                            });
-                        if (crewStarts) restrictedStartValues = { ...restrictedStartValues, bringsCrewStarts: true };
+                            }));
+                        if (crewStarts || runOwnAgents) restrictedStartValues = { ...restrictedStartValues,
+                            ...(crewStarts ? { bringsCrewStarts: true } : {}), ...(runOwnAgents ? { bringsRunOwnAgents: true } : {}),
+                        };
                     }
                 } catch (error) {
                     if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
@@ -3330,8 +3338,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const material = await readSavedSecretReferenceInContext(current, ref, publishSignal,
                             { expectedRevision: revision, requireManage: false });
                         return material.ok && material.revision === revision ? { kind: 'savedSecret' as const, value: material.value } : null;
-                    } })), ...(values || crewStarts ? [{ credential: { kind: 'startEnvironment' as const },
-                        open: async () => ({ kind: 'startEnvironment' as const, values: values ?? {}, crewStarts }) }] : []),
+                    } })), ...(values || crewStarts || runOwnAgents ? [{ credential: { kind: 'startEnvironment' as const },
+                        open: async () => ({ kind: 'startEnvironment' as const, values: values ?? {}, crewStarts, runOwnAgents }) }] : []),
                     ...(skills ? [{ credential: { kind: 'startSkills' as const },
                         open: async () => ({ kind: 'startSkills' as const, skills: [...skills] }) }] : []),
                     ...(project ? [{ credential: { kind: 'startProject' as const },

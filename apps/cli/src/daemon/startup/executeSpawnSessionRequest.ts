@@ -2573,6 +2573,7 @@ export async function executeSpawnSessionRequest(
                         if (suppliedStart?.mcp) trackedSession.startToolKeys = startToolKeys;
                         trackedSession.lentTeamModelMaterial = committedLaunchSession?.restrictedTeamModelMaterial;
                         trackedSession.startSkills = committedLaunchSession?.restrictedStartSkills;
+                        trackedSession.admittedRunOwnAgents = committedLaunchSession?.admittedRunOwnAgents;
                     }
                     if (sessionGrantConnectedAccounts) trackedSession.lentConnectedAccountsOwner = sessionGrantConnectedAccounts.owner;
                     if (sessionGrantConnectedAccounts?.accessByServiceId.size) {

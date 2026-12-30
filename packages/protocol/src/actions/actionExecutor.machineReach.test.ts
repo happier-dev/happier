@@ -23,6 +23,10 @@ import type { ResolvedRoleV1 } from '../prompts/roles/rolesV1.js';
 import type { SessionCrewRosterV1 } from '../prompts/roles/sessionRolesSnapshot.js';
 import { prepareRetainedCrewRunStartsV1 } from '../sessions/crews/crewRowStartAvailabilityV1.js';
 import { projectRunStartEnvironmentSelectorV1 } from '../workflows/workflowRunSignInsV1.js';
+import { AcpCatalogDefinitionV1Schema } from '../acp/catalog/catalogSchemasV1.js';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '../agents/executionTargetV1.js';
+import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
+import { MachineSessionSecretGrantContentV1Schema } from '../deployments/machineSessionSecretGrantContentV1.js';
 
 const source = 'c123456789012345678901234';
 const target = 'c123456789012345678901235';
@@ -475,6 +479,59 @@ describe('Machine reach through existing Session Action targets', () => {
       expect(starts[0]).not.toHaveProperty('request.connectedServices.bindingsByServiceId.parent/auth');
     });
 
+  it('lends only the other own Agents its retained rows select and leaves an unavailable row behind', async () => {
+    const target = (definitionId: string) => ({ kind: 'agent' as const,
+      identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId });
+    const targetKey = (id: string) => buildBackendTargetKeyV2(target(id));
+    const baseRow = { as: 'session' as const, job: 'Read the diff' };
+    const customRow = (id: string) => ({ ...baseRow, rowId: id, roleId: 'assistant',
+      setup: { kind: 'custom' as const, setup: { preferredAgentTargetKey: targetKey(id) } } });
+    const crew: SessionCrewRosterV1 = { source: { kind: 'session_edit', sessionId: source }, rows: [
+      { ...baseRow, rowId: 'parent' },
+      { ...baseRow, rowId: 'role', roleId: 'assistant' },
+      { ...baseRow, rowId: 'preset', roleId: 'assistant',
+        setup: { kind: 'preset', presetId: 'saved', presetName: 'Saved' } },
+      customRow('custom'), customRow('missing'), customRow('unshareable'),
+      { ...customRow('unrelated'), parentRowId: 'parent' },
+    ] };
+    const definitionReads: string[] = [];
+    const borrowed = formatSharedSavedSecretRefV1('borrowed');
+    const owned = formatSharedSavedSecretRefV1('owned');
+    const { crewStarts, runOwnAgents } = await prepareRetainedCrewRunStartsV1({ crew, overrides: {}, sessionRoles: {}, notes: '' }, {
+      changes: { status: 'ready', overrides: { assistant: { roleId: 'assistant', engine: { agentTargetKey: targetKey('role') } } } },
+      own: { status: 'ready', entries: [] }, leftOut: [],
+    }, target('lead'), {
+      readAgentDefinition: async id => {
+        definitionReads.push(id);
+        if (id === 'missing') return null;
+        return AcpCatalogDefinitionV1Schema.parse({ id, name: id, title: id,
+          launch: { kind: 'command', command: '/guest/agent' }, createdAt: 1, updatedAt: 1, env:
+            id === 'unshareable' || id === 'custom' ? { TOKEN: { t: 'savedSecret', secretId: id === 'custom' ? owned : borrowed } } : {},
+        });
+      },
+      readSavedSecretValues: async refs => new Map(refs.map(ref => [ref, {
+        sendable: ref === owned, value: ref === owned ? 'own-value' : 'borrowed-value',
+      }])),
+    }, async ({ presetId, selectTarget }) => {
+      const profile = AiLaunchProfileV1Schema.parse({
+        v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Saved', createdAt: 1, updatedAt: 1,
+        preferredAgentTargetKey: targetKey('preset'),
+      });
+      const selected = selectTarget(profile);
+      if (!selected) throw new Error('Expected the Agent from the saved Preset');
+      return { agentTargetKey: selected.agentTargetKey, environment: {
+        selection: projectRunStartEnvironmentSelectorV1({ profileId: presetId }), values: {}, launchProfile: profile,
+      } };
+    });
+    const grant = MachineSessionSecretGrantContentV1Schema.parse({ kind: 'startEnvironment', values: {}, crewStarts, runOwnAgents });
+    expect(grant).toMatchObject({ runOwnAgents: [{ definition: { id: 'role' } }, { definition: { id: 'preset' } },
+      { definition: { id: 'custom', env: {} }, secretEnvironment: { TOKEN: 'own-value' } }],
+      crewStarts: [{ rowId: 'preset', start: { agentTargetKey: targetKey('preset') } }],
+    });
+    expect(definitionReads).toEqual(['role', 'preset', 'custom', 'missing', 'unshareable']);
+    expect(JSON.stringify(grant)).not.toContain('borrowed-value');
+  });
+
   it('starts a retained Crew Preset on its prepared Agent after the lead changes Agents', async () => {
     const { agentStartContext } = agent;
     if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
@@ -483,8 +540,8 @@ describe('Machine reach through existing Session Action targets', () => {
       rowId: 'review', label: 'Reviewer', as: 'session', job: 'Read the diff',
       setup: { kind: 'preset', presetId: 'saved', presetName: 'Saved' },
     }] };
-    const retained = await prepareRetainedCrewRunStartsV1({ crew, overrides: {}, sessionRoles: {}, notes: '' },
-      undefined, startHere.agentTarget, async ({ presetId, selectTarget }) => {
+    const { crewStarts: retained } = await prepareRetainedCrewRunStartsV1({ crew, overrides: {}, sessionRoles: {}, notes: '' },
+      undefined, startHere.agentTarget, { readAgentDefinition: async () => null, readSavedSecretValues: async () => new Map() }, async ({ presetId, selectTarget }) => {
         const profile = AiLaunchProfileV1Schema.parse({
           v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Saved', createdAt: 1, updatedAt: 1,
         });
