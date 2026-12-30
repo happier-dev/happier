@@ -74,7 +74,14 @@ describe('buildContinueSelectionModel', () => {
         console.log('Selection: ' + result.sessionId);
       `,
       JSON.stringify(model.rows),
-    ], { cwd: fileURLToPath(new URL('../../../', import.meta.url)), name: 'xterm-256color', cols: 80, rows: 24 });
+    ], {
+      cwd: fileURLToPath(new URL('../../../', import.meta.url)),
+      // Ink buffers frames in CI mode, but this test drives a live terminal.
+      env: { ...process.env, CI: 'false', CONTINUOUS_INTEGRATION: 'false' },
+      name: 'xterm-256color',
+      cols: 80,
+      rows: 24,
+    });
     const data = child.onData(chunk => screen.write(chunk));
     let exited = false;
     const exit = new Promise<number>(resolve => child.onExit(({ exitCode }) => {
