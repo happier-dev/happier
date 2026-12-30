@@ -15,7 +15,8 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import type { DeploymentChangeView, DeploymentClosedEnvironmentView, DeploymentVersionDraftView, DeploymentVersionView } from './deploymentVersionViews';
 import { FLAG_PLACES, flagPlaceEffect, flagPosition, hasChosen } from './flagPlaces';
-import { flagQuietDays, flagTidy, type FlagTidy } from './flagTidy';
+import { flagPublishedAt, flagTidy } from './flagTidy';
+import { FlagApps, flagAppName } from './FlagApps';
 import { FlagPile } from './FlagPile';
 import { servedChoice } from './servedChange';
 import { ShareBar } from './ShareBar';
@@ -24,29 +25,48 @@ import { VersionNotes } from './VersionNotes';
 import { VersionPicture } from './VersionPicture';
 import { VersionsEmpty } from './VersionsEmpty';
 import { MANY_VERSIONS, VersionsToolbar } from './VersionsToolbar';
-import { audienceWords, changeTitle, offForWords, versionTestHolds, versionValueWords } from './versionWords';
+import { audienceWords, changeTitle, countWord, offForWords, sentenceStart, versionTestHolds, versionValueWords } from './versionWords';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 
 const COLUMN_PX = 132;
 /** Room for what a flag can do now, at the end of its row. */
 const ACTION_PX = 168;
+const APP_PX = 130;
+/** Of each kind so many are shown first. */
+const FIRST_FLAGS = 5;
 
 /** How many get it in one Environment: a bar for a share, two dots for people chosen by name. */
-const AudienceBar = React.memo(function AudienceBar({ version }: Readonly<{ version: DeploymentVersionView | undefined }>) {
+const AudienceBar = React.memo(function AudienceBar({ version, beside = false }: Readonly<{ version: DeploymentVersionView | undefined; /** Its words stand beside it. */ beside?: boolean }>) {
     if (!version) return <View style={styles.column} />;
     const chosenOnly = !version.off && version.audience.share === 0 && hasChosen(version.audience);
     const offFor = offForWords(version);
     const share = version.off ? 0 : version.audience.share;
     return (
-        <View style={styles.column}>
+        <View style={beside ? styles.barBeside : styles.column}>
             <ShareBar share={chosenOnly ? 'chosen' : share} />
-            <Text variant="meta" style={styles.who} numberOfLines={1}>{audienceWords(version)}</Text>
+            <Text variant="meta" style={[styles.who, beside ? styles.whoBeside : null]} numberOfLines={1}>{audienceWords(version)}</Text>
             {offFor ? <Text variant="meta" style={styles.who} numberOfLines={1}>{t('visitorVersions.offFor', { who: offFor })}</Text> : null}
         </View>
     );
 });
 
 type FlagState = 'nobody' | 'some' | 'everybody' | 'test';
+/** Where a flag stands in a long list. */
+type FlagSection = 'waits' | 'run' | 'nobody' | 'everybody' | 'stays' | 'removable' | 'unchanged';
+const SECTIONS: readonly FlagSection[] = ['waits', 'run', 'nobody', 'everybody', 'stays', 'removable', 'unchanged'];
+
+function sectionTitle(section: FlagSection): string {
+    switch (section) {
+        case 'waits': return t('visitorVersions.waitsForYou');
+        case 'run': return t('visitorVersions.someSeeIt');
+        case 'nobody': return t('visitorVersions.nobodySeesIt');
+        case 'everybody': return t('visitorVersions.everybodySeesIt');
+        case 'stays': return t('visitorVersions.staysOnPurpose');
+        case 'removable': return t('visitorVersions.canGoShort');
+        case 'unchanged': return t('visitorVersions.unchangedShort');
+    }
+}
 
 /** What a flag is in the Environment people use: the last one, Production where there is one. */
 function shownVersion(change: DeploymentChangeView): DeploymentVersionView | undefined {
@@ -116,21 +136,31 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
     const [query, setQuery] = React.useState('');
     const [state, setState] = React.useState<string | null>(null);
     const [person, setPerson] = React.useState<string | null>(null);
+    const [app, setApp] = React.useState<string | null>(null);
+    const [whole, setWhole] = React.useState<ReadonlySet<string>>(() => new Set());
+    const sectionOf = React.useCallback((change: DeploymentChangeView): FlagSection => {
+        if (change.environments.some((version) => testWaits(version.test))) return 'waits';
+        const version = shownVersion(change);
+        const seenBy = flagState(version);
+        return version?.keptOnPurpose ? 'stays' : flagTidy(change, nowMs, complete) ?? (seenBy === 'nobody' || seenBy === 'everybody' ? seenBy : 'run');
+    }, [complete, nowMs]);
     const people = React.useMemo(() => [...new Set(changes.flatMap((change) => shownVersion(change)?.changedByName ?? []))].sort((a, b) => a.localeCompare(b)), [changes]);
+    const apps = React.useMemo(() => [...new Set(changes.flatMap((change) => shownVersion(change)?.askedBy ?? []))], [changes]);
     const found = React.useMemo(() => {
         const wanted = query.trim().toLocaleLowerCase();
         return changes.filter((change) => {
             const version = shownVersion(change);
             const words = [changeTitle(change), change.key, change.sentence, ...(version?.choices.flatMap((choice) => [choice.name, versionValueWords(choice.value)]) ?? [])].filter(Boolean).join(' ').toLocaleLowerCase();
-            return words.includes(wanted) && (state === null || flagState(version) === state) && (person === null || version?.changedByName === person);
+            return words.includes(wanted) && (state === null || sectionOf(change) === state) && (person === null || version?.changedByName === person) && (app === null || (version?.askedBy ?? []).some((kind) => kind === app));
         });
-    }, [changes, person, query, state]);
+    }, [app, changes, person, query, sectionOf, state]);
     // Nobody gets a draft yet, so it leaves with every other choice about who sees it.
-    const foundDrafts = !onOpenDraft || person !== null || (state !== null && state !== 'nobody') ? NO_DRAFTS
+    const foundDrafts = !onOpenDraft || person !== null || app !== null || (state !== null && state !== 'nobody') ? NO_DRAFTS
         : drafts.filter((draft) => [changeTitle(draft), draft.key, draft.sentence, ...draft.choices.map((choice) => choice.name)].filter(Boolean).join(' ').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
     if (changes.length === 0 && drafts.length === 0) {
         return <VersionsEmpty kind="flags" visible={visible} />;
     }
+    const many = changes.length >= MANY_VERSIONS;
     const bars = (change: DeploymentChangeView) => environments.map((environment) => {
         const version = change.environments.find((candidate) => candidate.environmentId === environment.id);
         return (
@@ -142,50 +172,49 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
             </View>
         );
     });
-    const row = (change: DeploymentChangeView, waits = false, quiet = false) => {
+    const day = (atMs: number) => formatCalendarDate(new Date(atMs), undefined, nowMs);
+    const row = (change: DeploymentChangeView, { waits = false, section = null }: Readonly<{ waits?: boolean; section?: FlagSection | null }> = {}) => {
         const latest = shownVersion(change);
         const tidy = flagTidy(change, nowMs, complete);
         const shown = latest && servedChoice(latest);
         const next = waits && latest ? FLAG_PLACES.find((place, index) => index > flagPosition(latest) && place !== 'us') : undefined;
-        const removes = tidy === 'removable' && onRemoveFromCode && !quiet;
+        const removes = tidy === 'removable' && onRemoveFromCode && section === null;
         const action = next && latest ? <RoundButton testID={`visitor-flags.${change.key}.next`} size="small" display="secondary" title={latest.test ? t('visitorVersions.openTest') : flagPlaceEffect(next, latest.audience).button} onPress={() => onOpen(change.key)} />
             : removes ? <RoundButton testID={`visitor-flags.${change.key}.remove`} size="small" display="secondary" title={t('visitorVersions.removeFromCode')} onPress={() => onRemoveFromCode([change.key])} /> : null;
-        const line = quiet ? t('visitorVersions.quietFor', { days: flagQuietDays(change, nowMs) })
-            : removes && latest && flagState(latest) === 'everybody' ? t('visitorVersions.everybodySince', { when: formatCalendarDate(new Date(latest.publishedAtMs ?? latest.changedAtMs), undefined, nowMs) }) : change.sentence;
+        const settled = section === 'removable' || section === 'unchanged';
+        const line = settled && latest ? t(section === 'removable' && flagState(latest) === 'everybody' ? 'visitorVersions.hasItSince' : 'visitorVersions.asItIsSince', { when: day(flagPublishedAt(change)) })
+            : removes && latest && flagState(latest) === 'everybody' ? t('visitorVersions.everybodySince', { when: day(latest.publishedAtMs ?? latest.changedAtMs) }) : change.sentence;
         return (
-            <View key={change.key} style={[styles.row, phone ? styles.rowPhone : null]}>
+            <View key={change.key} style={[styles.row, phone ? styles.rowPhone : many ? styles.rowMany : null]}>
                 <Pressable testID={`visitor-flags.${change.key}`} accessibilityRole="button"
-                    accessibilityLabel={[changeTitle(change), ...change.environments.map((version) => `${version.environmentName}: ${audienceWords(version)}`)].join('. ')}
+                    accessibilityLabel={[changeTitle(change), ...(many ? [...(latest?.askedBy ?? []).map(flagAppName), latest?.changedByName ?? []].flat() : []), ...change.environments.map((version) => `${version.environmentName}: ${audienceWords(version)}`)].join('. ')}
                     onPress={() => onOpen(change.key)}
                     style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.press, hovered ? styles.rowHovered : null]} />
-                <View pointerEvents="none" style={phone ? styles.picturePhone : styles.picture}>{shown ? <VersionPicture version={shown} page /> : null}</View>
+                <View pointerEvents="none" style={phone || many ? styles.picturePhone : styles.picture}>{shown ? <VersionPicture version={shown} page /> : null}</View>
                 <View pointerEvents="box-none" style={styles.main}>
                     <View pointerEvents="none" style={styles.words}>
                         <Text variant="heading" emphasis="semiBold" style={styles.name} numberOfLines={2}>{changeTitle(change)}</Text>
                         {line ? <Text variant="body" style={styles.sentence} numberOfLines={2}>{line}</Text> : null}
-                        {phone ? <View style={styles.phoneBars}>{bars(change)}</View> : null}
+                        {many && phone && latest ? <><FlagApps version={latest} line /><AudienceBar version={latest} beside /></> : phone ? <View style={styles.phoneBars}>{bars(change)}</View> : null}
                     </View>
                     {phone && action ? <View style={styles.next}>{action}</View> : null}
                 </View>
-                {phone ? null : <View pointerEvents="none" style={styles.bars}>{bars(change)}</View>}
+                {phone ? null : many ? <View pointerEvents="none" style={styles.bars}><View style={styles.app}>{latest ? <FlagApps version={latest} /> : null}</View><AudienceBar version={latest} /></View> : <View pointerEvents="none" style={styles.bars}>{bars(change)}</View>}
                 {phone ? null : <View pointerEvents="box-none" style={styles.action}>{action}</View>}
             </View>
         );
     };
-    const waiting = found.filter((change) => change.environments.some((version) => testWaits(version.test)));
-    const rest = found.filter((change) => !waiting.includes(change));
-    const many = changes.length >= MANY_VERSIONS;
-    // Few flags each carry their own button; many of them go together.
-    const pile = (wanted: FlagTidy) => !many ? [] : rest.filter((change) => flagTidy(change, nowMs, complete) === wanted);
-    const removable = pile('removable'), unchanged = pile('unchanged');
-    const some = rest.filter((change) => !removable.includes(change) && !unchanged.includes(change));
-    // Few flags say it in their own row.
-    const of = (wanted: readonly FlagState[]) => some.filter((change) => wanted.includes(flagState(shownVersion(change))));
-    const groups = many ? [
-        { id: 'some', title: t('visitorVersions.someSeeIt'), rows: of(['some', 'test']) },
-        { id: 'nobody', title: t('visitorVersions.nobodySeesIt'), rows: of(['nobody']) },
-        { id: 'everybody', title: t('visitorVersions.everybodySeesIt'), rows: of(['everybody']) },
-    ] : [{ id: 'all', title: null, rows: some }];
+    // Few flags each carry their own button; many of them stand in sections, and those that can go together in a pile.
+    const inSection = (section: FlagSection) => found.filter((change) => sectionOf(change) === section);
+    const waiting = inSection('waits');
+    const narrowed = query.trim() !== '' || state !== null || person !== null || app !== null;
+    const piled = many && !narrowed;
+    const removable = piled ? inSection('removable') : [], unchanged = piled ? inSection('unchanged') : [];
+    const sections: readonly Readonly<{ id: FlagSection | 'all'; rows: readonly DeploymentChangeView[] }>[] = many
+        ? SECTIONS.filter((section) => section !== 'waits' && (narrowed || (section !== 'removable' && section !== 'unchanged'))).map((id) => ({ id, rows: inSection(id) }))
+        : [{ id: 'all', rows: found.filter((change) => !waiting.includes(change)) }];
+    const everybodyHas = removable.every((change) => flagState(shownVersion(change)) === 'everybody');
+    const count = (flags: readonly unknown[]) => countWord(flags.length);
     const pictures = (flags: readonly DeploymentChangeView[]) => flags.flatMap((change) => {
         const version = shownVersion(change);
         return (version && servedChoice(version)) ?? [];
@@ -204,29 +233,39 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
             <ItemGroup surface="none" header="none"><BareSectionContent>
                 <View style={styles.list}>
                     {many ? <VersionsToolbar testID="visitor-flags" query={query} onQueryChange={setQuery} placeholder={t('visitorVersions.searchFlags')} anyLabel={t('visitorVersions.all')} filters={[
-                        { id: 'state', title: t('visitorVersions.filterState'), value: state, onChange: setState, choices: [
-                            { id: 'nobody', title: t('visitorVersions.nobodySeesIt') }, { id: 'some', title: t('visitorVersions.someSeeIt') },
-                            { id: 'everybody', title: t('visitorVersions.everybodySeesIt') }, { id: 'test', title: t('visitorVersions.inTest') }] },
+                        { id: 'state', title: t('visitorVersions.filterState'), value: state, onChange: setState, choices: SECTIONS.map((id) => ({ id, title: sectionTitle(id) })) },
+                        { id: 'app', title: t('visitorVersions.filterApp'), value: app, onChange: setApp, choices: apps.map((id) => ({ id, title: flagAppName(id) })) },
                         { id: 'person', title: t('visitorVersions.filterPerson'), value: person, onChange: setPerson, choices: people.map((name) => ({ id: name, title: name })) },
                     ]} /> : null}
                     {found.length + foundDrafts.length === 0 ? <EmptyState testID="visitor-flags.none" layout="centered" title={t('visitorVersions.noFlagFound')}
-                        primaryAction={{ label: t('visitorVersions.showAllFlags'), onPress: () => { setQuery(''); setState(null); setPerson(null); } }} /> : null}
-                    {phone || found.length === 0 ? null : (
+                        primaryAction={{ label: t('visitorVersions.showAllFlags'), onPress: () => { setQuery(''); setState(null); setPerson(null); setApp(null); } }} /> : null}
+                    {phone || many || found.length === 0 ? null : (
                         <View style={styles.heads}>
                             {environments.map((environment) => <Text key={environment.id} variant="body" style={[styles.head, styles.column]} numberOfLines={1}>{environment.name === environment.id ? '' : environment.name}</Text>)}
                         </View>
                     )}
-                    {waiting.length > 0 ? <View style={styles.group}>{head(t('visitorVersions.waitsForYou'), waiting.length, true)}{waiting.map((change) => row(change, true))}</View> : null}
+                    {waiting.length > 0 ? <View style={styles.group}>{head(t('visitorVersions.waitsForYou'), waiting.length, true)}{waiting.map((change) => row(change, { waits: true, section: 'waits' }))}</View> : null}
                     {removable.length > 0 || unchanged.length > 0 ? (
                         <View style={[styles.group, styles.piles]}>
-                            {removable.length > 0 ? <FlagPile testID="visitor-flags.removable" phone={phone} title={t('visitorVersions.canGo', { count: removable.length })} body={t('visitorVersions.canGoBody')} pictures={pictures(removable)}
-                                action={onRemoveFromCode ? { title: t('visitorVersions.removeFromCode'), onPress: () => onRemoveFromCode(removable.map((change) => change.key)) } : null}>{removable.map((change) => row(change, false, true))}</FlagPile> : null}
-                            {unchanged.length > 0 ? <FlagPile testID="visitor-flags.unchanged" phone={phone} title={t('visitorVersions.unchanged', { count: unchanged.length })} body={t('visitorVersions.unchangedBody')} pictures={pictures(unchanged)}
-                                action={onAskAgent ? { title: t('visitorVersions.askAgent'), onPress: () => onAskAgent(unchanged.map((change) => change.key)) } : null}>{unchanged.map((change) => row(change, false, true))}</FlagPile> : null}
+                            {removable.length > 0 ? <FlagPile testID="visitor-flags.removable" phone={phone} title={removable.length === 1 ? t('visitorVersions.canGoOne') : sentenceStart(t('visitorVersions.canGo', { count: count(removable) }))}
+                                body={t(!everybodyHas ? 'visitorVersions.canGoBody' : removable.length === 1 ? 'visitorVersions.canGoLongOne' : 'visitorVersions.canGoLong')} pictures={pictures(removable)}
+                                action={onRemoveFromCode ? { title: removable.length === 1 ? t('visitorVersions.removeOne') : t('visitorVersions.removeAll', { count: count(removable) }), onPress: () => onRemoveFromCode(removable.map((change) => change.key)) } : null}>{removable.map((change) => row(change, { section: 'removable' }))}</FlagPile> : null}
+                            {unchanged.length > 0 ? <FlagPile testID="visitor-flags.unchanged" phone={phone} title={unchanged.length === 1 ? t('visitorVersions.unchangedOne') : sentenceStart(t('visitorVersions.unchanged', { count: count(unchanged) }))}
+                                body={t('visitorVersions.leftSince', { when: day(Math.max(...unchanged.map(flagPublishedAt))) })} pictures={pictures(unchanged)}
+                                action={onAskAgent ? { title: t('visitorVersions.askAgent'), onPress: () => onAskAgent(unchanged.map((change) => change.key)) } : null}>{unchanged.map((change) => row(change, { section: 'unchanged' }))}</FlagPile> : null}
                         </View>
                     ) : null}
                     {onOpenDraft && foundDrafts.length > 0 ? <View style={styles.group}>{head(t('visitorVersions.notPublished'), foundDrafts.length)}{foundDrafts.map((draft) => <DraftRow key={`${draft.environmentId}:${draft.key}`} draft={draft} phone={phone} onOpen={onOpenDraft} />)}</View> : null}
-                    {groups.map((group) => group.rows.length === 0 ? null : <View key={group.id} style={styles.group}>{group.title ? head(group.title, group.rows.length) : null}{group.rows.map((change) => row(change))}</View>)}
+                    {sections.map(({ id, rows }) => {
+                        if (rows.length === 0) return null;
+                        // One more than fits is shown rather than counted.
+                        const cut = many && !narrowed && !whole.has(id) && rows.length > FIRST_FLAGS + 1;
+                        return <View key={id} style={styles.group}>
+                            {id === 'all' ? null : head(sectionTitle(id), rows.length)}
+                            {(cut ? rows.slice(0, FIRST_FLAGS) : rows).map((change) => row(change, id === 'all' ? {} : { section: id }))}
+                            {cut ? <View style={styles.all}><TextLinkButton testID={`visitor-flags.all.${id}`} label={t('visitorVersions.showAllCount', { count: rows.length })} onPress={() => setWhole((was) => new Set(was).add(id))} /></View> : null}
+                        </View>;
+                    })}
                     <View style={styles.notes}><VersionNotes notes={[
                         { id: 'protects', icon: 'info', text: t('visitorVersions.flagsProtect') },
                         ...(onSetUpGroups ? [{ id: 'groups', icon: 'users' as const, text: t('visitorVersions.appGroupsLine'), action: { label: t('visitorVersions.appGroupsSetUp'), onPress: onSetUpGroups } }] : []),
@@ -265,6 +304,11 @@ const styles = StyleSheet.create((theme) => ({
     sentence: { color: theme.colors.text.secondary },
     phoneBars: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s12, marginTop: theme.space.s8 },
     phoneColumn: { gap: theme.space.s4, flexGrow: 1, flexBasis: 100 },
+    rowMany: { paddingVertical: theme.space.s8 },
+    app: { width: APP_PX },
+    barBeside: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, marginTop: theme.space.s4 },
+    whoBeside: { marginTop: 0, flexShrink: 1 },
+    all: { alignItems: 'flex-start', paddingLeft: 92 + theme.space.s14, paddingVertical: theme.space.s8 },
     who: { color: theme.colors.text.secondary, marginTop: theme.space.s6 },
     notes: { marginTop: theme.space.s24 },
 }));

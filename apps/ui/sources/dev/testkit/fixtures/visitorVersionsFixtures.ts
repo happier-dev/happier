@@ -249,7 +249,7 @@ export function createVisitorStartNumbers(slow = false): TestStartNumbers {
 
 /** So many flags that they need a search: one waits, nine can go, four are forgotten. */
 export function createManyVisitorFlags(): readonly DeploymentChangeView[] {
-    const base = createVisitorFlags();
+    const base = createVisitorFlags().map((change) => ({ ...change, environments: change.environments.map((version) => ({ ...version, askedBy: ['website' as const], changedByName: 'Nora' })) }));
     const titles = ['Sign in with a code', 'New foot of the page', 'Look closer at a piece', 'Basket at the side', 'Warmer letter after an order', 'Stock counted every minute', 'Thank-you after an order', 'Tabs at the bottom', 'Pay with one press',
         'Gift wrapping', 'Wish list', 'Faster pictures', 'Night colours', 'Sold-out letter'];
     return [
@@ -258,7 +258,7 @@ export function createManyVisitorFlags(): readonly DeploymentChangeView[] {
         ...titles.map((title, index) => {
             const from = base[3]!;
             const key = title.toLowerCase().replaceAll(' ', '-');
-            return { ...from, key, title, sentence: null, environments: from.environments.map((version) => ({ ...version, key, changedByName: index % 2 ? 'Sam' : 'Nora', oneVersionId: index < 9 ? version.choices[1]!.id : null,
+            return { ...from, key, title, sentence: null, environments: from.environments.map((version) => ({ ...version, key, changedByName: index % 2 ? 'Sam' : 'Nora', askedBy: index % 5 === 4 ? ['server' as const] : index % 5 === 3 ? ['phone' as const] : index === 6 ? ['website' as const, 'server' as const] : ['website' as const], oneVersionId: index < 9 ? version.choices[1]!.id : null,
                 publishedAtMs: VISITOR_VERSIONS_NOW - (index < 9 ? 34 + index : index < 13 ? 87 + index : 4) * 86_400_000, lastAskedOnDay: '2026-05-14', audience: { ...version.audience, share: index < 9 ? 100 : 30 } })) };
         }),
     ];

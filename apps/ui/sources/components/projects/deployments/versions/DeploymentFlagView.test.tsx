@@ -141,3 +141,27 @@ it('offers what is left to do: everybody, the same in Production, the old code, 
     expect(text('visitor-flag.sentence')).toBe(t('visitorVersions.testDecidesUntil', { environment: 'Production', when: formatCalendarDate(new Date(resultOnMs), undefined, VISITOR_VERSIONS_NOW) }));
     expect(text('visitor-flag.off')).toBe(t('visitorVersions.turnOff'));
 });
+
+it('changes a number only here with − and +, and gives it out only with Save', async () => {
+    const saved: unknown[] = [];
+    const version = (number: number) => createVisitorVersion({ choices: [
+        { id: 'original', original: true, name: null, sentence: null, value: { kind: 'number', number: 120 }, picture: null },
+        { id: 'new', original: false, name: null, sentence: null, value: { kind: 'number', number }, picture: null },
+    ], audience: { us: true, people: [], groups: [], share: 0 } });
+    const page = (number: number) => <DeploymentFlagView change={createVisitorChange({ environments: [version(number)] })} environmentId="env-production" nowMs={VISITOR_VERSIONS_NOW}
+        actions={{ ...createVisitorVersionActions(), save: async (input) => { saved.push(input.draft.choices.map((choice) => choice.value)); return { status: 'done' }; } }} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} />;
+    const screen = await renderScreen(page(99));
+    const shown = () => screen.getTextContent(screen.findByTestId('visitor-flag.number')!);
+    await screen.pressByTestIdAsync('visitor-flag.number.more');
+    expect(shown()).toBe('100');
+    await screen.pressByTestIdAsync('visitor-flag.number.more');
+    expect(shown()).toBe('110');
+    expect(screen.findByTestId('visitor-flag.apply')).toBeNull();
+    await screen.pressByTestIdAsync('visitor-flag.undo');
+    expect(shown()).toBe('99');
+    expect(screen.findByTestId('visitor-flag.apply')).not.toBeNull();
+    await screen.pressByTestIdAsync('visitor-flag.number.less');
+    expect(saved).toEqual([]);
+    await screen.pressByTestIdAsync('visitor-flag.save');
+    expect(saved).toEqual([[{ kind: 'number', number: 120 }, { kind: 'number', number: 98 }]]);
+});

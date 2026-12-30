@@ -5,6 +5,15 @@ import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlForm
 
 import type { DeploymentChangeView, DeploymentVersionChoiceView, DeploymentVersionView } from './deploymentVersionViews';
 
+/** Two to twelve as a word, as prose writes them. */
+export function countWord(count: number): string {
+    return t('visitorVersions.smallNumbers').split(' ')[count - 2] ?? formatWithCachedNumberFormatter(count);
+}
+
+export function sentenceStart(words: string): string {
+    return words.charAt(0).toLocaleUpperCase() + words.slice(1);
+}
+
 /** A, B, C for everything beside today's version. */
 export function versionLetter(index: number): string {
     return String.fromCharCode(64 + index);

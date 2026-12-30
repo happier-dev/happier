@@ -8,6 +8,11 @@ export function widestRule(rules: readonly DeploymentVersionRuleV1[]): Deploymen
         ?? rules.find((rule) => rule.kind === 'share') ?? rules[0] ?? null;
 }
 
+/** Everybody whom another rule than the tested one gives the new version: they see it anyway and aren't counted. */
+export function rulesBesideTest({ rules, originalVersionId }: Pick<DeploymentVersionServingV1, 'rules' | 'originalVersionId'>, ruleId: string | null): readonly DeploymentVersionRuleV1[] {
+    return rules.filter((rule) => rule.id !== ruleId && !rule.off && rule.versionId !== originalVersionId);
+}
+
 /** Of 100 visitors, those who get another version than the original while `newShare` of 100 of the tested rule's visitors do; null when the rule reaches people by name only. */
 export function shareDuringTest({ rules, originalVersionId }: Pick<DeploymentVersionServingV1, 'rules' | 'originalVersionId'>, ruleId: string | null, newShare: number): number | null {
     const tested = rules.find((rule) => rule.id === ruleId) ?? null;

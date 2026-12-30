@@ -316,6 +316,50 @@ export type VisitorVersionsCopy = Readonly<{
     limitsBefore: string;
     limitVerdict: string;
     ofHundredVisitors: string;
+    asNow: string;
+    newNumber: string;
+    numberLess: string;
+    numberMore: string;
+    numberDraft: string;
+    smallNumbers: string;
+    twoWeeks: string;
+    tryTitle: string;
+    tryTitlePlain: string;
+    tryWhere: string;
+    tryWhereTest: string;
+    tryKeeps: string;
+    tryUsToo: string;
+    tryTheyToo: string;
+    tryAnswer: string;
+    tryHalf: string;
+    tryFew: string;
+    tryLetIn: string;
+    tryTestOnly: string;
+    tryNote: string;
+    moreThanNow: string;
+    fewerThanNow: string;
+    sameAsNow: string;
+    tryUncounted: string;
+    tryUncountedBody: string;
+    tryUncountedFlag: string;
+    canGoOne: string;
+    canGoLong: string;
+    canGoLongOne: string;
+    removeAll: string;
+    removeOne: string;
+    unchangedOne: string;
+    leftSince: string;
+    asItIsSince: string;
+    hasItSince: string;
+    showAllCount: string;
+    filterApp: string;
+    filterClear: string;
+    appWebsite: string;
+    appPhone: string;
+    appServer: string;
+    staysOnPurpose: string;
+    canGoShort: string;
+    unchangedShort: string;
     atMostHead: string;
     notShown: string;
     notShownBody: string;
@@ -535,7 +579,6 @@ export type VisitorVersionsCopy = Readonly<{
     appGroupsLine: string;
     appGroupsSetUp: string;
     tryWithVisitors: string;
-    unchangedBody: string;
     waitsForYou: string;
     whoChanged: string;
     whyAnybody: string;
@@ -709,7 +752,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             partOfCodePrompt: fillTranslation<{ name: string; key: string; path: string }>(copy.partOfCodePrompt),
             offFor: fillTranslation<{ who: string }>(copy.offFor),
             offForLine: fillTranslation<{ who: string }>(copy.offForLine),
-            canGo: fillTranslation<{ count: number }>(copy.canGo),
+            canGo: fillTranslation<{ count: string }>(copy.canGo),
             quietFor: fillTranslation<{ days: number }>(copy.quietFor),
             keepNowTitle: fillTranslation<{ version: string }>(copy.keepNowTitle),
             keepNowBody: fillTranslation<{ version: string }>(copy.keepNowBody),
@@ -717,7 +760,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             pagesKeptTitle: fillTranslation<{ environment: string }>(copy.pagesKeptTitle),
             pagesKeptBody: fillTranslation<{ environment: string }>(copy.pagesKeptBody),
             draftPurpose: fillTranslation<{ environment: string }>(copy.draftPurpose),
-            unchanged: fillTranslation<{ count: number }>(copy.unchanged),
+            unchanged: fillTranslation<{ count: string }>(copy.unchanged),
             daysGone: fillTranslation<{ gone: string | number; all: string | number }>(copy.daysGone),
             untilWithResult: fillTranslation<{ last: string }>(copy.untilWithResult),
             lastVisitorsLine: fillTranslation<{ last: string; result: string }>(copy.lastVisitorsLine),
@@ -782,6 +825,21 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             resultNoticeFew: fillTranslation<{ change: string }>(copy.resultNoticeFew),
             whyShare: fillTranslation<{ count: number }>(copy.whyShare),
             drawnTotal: fillTranslation<{ amount: string }>(copy.drawnTotal),
+            tryTitle: fillTranslation<{ goal: string }>(copy.tryTitle),
+            tryWhere: fillTranslation<{ environment: string; count: string }>(copy.tryWhere),
+            tryWhereTest: fillTranslation<{ environment: string }>(copy.tryWhereTest),
+            tryTheyToo: fillTranslation<{ who: string }>(copy.tryTheyToo),
+            tryAnswer: fillTranslation<{ time: string; goal: string }>(copy.tryAnswer),
+            tryHalf: fillTranslation<{ time: string }>(copy.tryHalf),
+            tryLetIn: fillTranslation<{ count: number }>(copy.tryLetIn),
+            tryTestOnly: fillTranslation<{ environment: string }>(copy.tryTestOnly),
+            moreThanNow: fillTranslation<{ count: number }>(copy.moreThanNow),
+            fewerThanNow: fillTranslation<{ count: number }>(copy.fewerThanNow),
+            removeAll: fillTranslation<{ count: string }>(copy.removeAll),
+            leftSince: fillTranslation<{ when: string }>(copy.leftSince),
+            asItIsSince: fillTranslation<{ when: string }>(copy.asItIsSince),
+            hasItSince: fillTranslation<{ when: string }>(copy.hasItSince),
+            showAllCount: fillTranslation<{ count: number }>(copy.showAllCount),
             countOnServerPrompt: fillTranslation<{ sentence: string }>(copy.countOnServerPrompt),
             countInCodePrompt: fillTranslation<{ meaning: string; name: string; address: string }>(copy.countInCodePrompt),
         },

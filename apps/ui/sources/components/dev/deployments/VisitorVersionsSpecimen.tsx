@@ -26,7 +26,7 @@ import { createManyVisitorFlags, createManyVisitorTests, createVisitorChange, cr
 /** After the merge: how the release with the change is doing. */
 const ONLINE_STATES = ['draft-waits', 'draft-running', 'draft-failed', 'draft-unknown', 'draft-online', 'draft-online-page', 'draft-asks', 'draft-unread', 'flag-made-waits', 'flag-made-running', 'flag-made-failed', 'flag-made-unknown', 'flag-made-online', 'flag-made-newer', 'flag-made-unread'] as const;
 const VISITOR_ANSWERS = ['one-winner', 'several-winners', 'too-close', 'too-few', 'limit-uncertain', 'limit-exceeded', 'uneven', 'display-gap', 'missing-evidence', 'in-order'] as const;
-export const VISITOR_VERSIONS_STATES = ['test', 'running', 'stopped', 'stopped-numbers', 'ended-keep', 'refused', 'uncounted', 'choose', 'last-visitors', 'four', 'numbers', 'numbers-begun', 'numbers-round', 'numbers-way-refused', 'between', 'numbers-two', 'start', 'start-slow', 'start-rule', 'start-filter', 'close-pending', 'close-away', 'close-off', 'close-nobody', ...VISITOR_ANSWERS, 'nobody-came', 'kept', 'kept-page', 'tests', 'tests-empty', 'flags', 'flags-empty', 'flags-drafts', 'draft', 'draft-page', 'draft-open', 'draft-merged', 'draft-closed', 'draft-refused', 'flag-made', 'flag-made-merged', ...ONLINE_STATES, 'flag', 'flag-half', 'flag-old', 'flag-number', 'flag-tested', 'flag-off-tested', 'flag-refused', 'flag-full', 'flag-closed', 'flag-away', 'closed', 'flag-page', 'flag-page-off', 'flag-page-some', 'flag-page-all', 'flag-try', 'why', 'removal', 'flags-many', 'tests-many', 'events', 'events-empty'] as const;
+export const VISITOR_VERSIONS_STATES = ['test', 'running', 'stopped', 'stopped-numbers', 'ended-keep', 'refused', 'uncounted', 'choose', 'last-visitors', 'four', 'numbers', 'numbers-begun', 'numbers-round', 'numbers-way-refused', 'between', 'numbers-two', 'start', 'start-slow', 'start-rule', 'start-filter', 'close-pending', 'close-away', 'close-off', 'close-nobody', ...VISITOR_ANSWERS, 'nobody-came', 'kept', 'kept-page', 'tests', 'tests-empty', 'flags', 'flags-empty', 'flags-drafts', 'draft', 'draft-page', 'draft-open', 'draft-merged', 'draft-closed', 'draft-refused', 'flag-made', 'flag-made-merged', ...ONLINE_STATES, 'flag', 'flag-half', 'flag-old', 'flag-number', 'flag-tested', 'flag-off-tested', 'flag-refused', 'flag-full', 'flag-closed', 'flag-away', 'closed', 'flag-page', 'flag-page-off', 'flag-page-some', 'flag-page-all', 'flag-try', 'flag-try-few', 'flag-try-uncounted', 'why', 'removal', 'flags-many', 'tests-many', 'events', 'events-empty'] as const;
 export type VisitorVersionsSpecimenState = (typeof VISITOR_VERSIONS_STATES)[number];
 
 const NOOP = () => {};
@@ -108,7 +108,7 @@ const pagePicture = (title: string, fill: string) => ({ uri: `data:image/svg+xml
 function pageFlag(state: VisitorVersionsSpecimenState): DeploymentChangeView {
     const flag = createVisitorFlags()[0]!;
     const share = state === 'flag-page-some' ? 10 : state === 'flag-page-all' ? 100 : 0;
-    return { ...flag, title: 'Teapot, for slow mornings', sentence: 'The page of the teapot, changed by hand.', environments: flag.environments.filter((version) => version.production).map((version) => ({ ...version, off: state === 'flag-page-off',
+    return { ...flag, title: 'Teapot, for slow mornings', sentence: 'The page of the teapot, changed by hand.', environments: flag.environments.filter((version) => version.production).map((version) => createVisitorVersion({ ...version, serving: undefined, off: state === 'flag-page-off',
         audience: { us: state !== 'flag-page-off', people: [], groups: [], share },
         choices: version.choices.map((choice) => ({ ...choice, picture: choice.original ? pagePicture('Teapot', '#e9b48a') : pagePicture('A teapot for slow mornings', '#cf8a5c') })) })) };
 }
@@ -126,6 +126,7 @@ function Flag({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
         const flag = createVisitorFlags()[state === 'flag-half' ? 1 : state === 'flag-number' ? 2 : 0]!;
         if (state.startsWith('flag-page')) return pageFlag(state);
         if (state === 'flag-old') return oldFlag(flag);
+        if (state === 'flag-try-few') return { ...flag, environments: flag.environments.map((version) => version.production ? { ...version, audience: { us: true, people: [], groups: [{ id: 'trade', name: 'Trade customers' }], share: 0 } } : version) };
         if (state === 'flag-closed') return { ...flag, environments: flag.environments.slice(0, 1) };
         if (state === 'flag-full') return { ...flag, environments: flag.environments.map((version) => version.production ? { ...version, offFor: { us: false, people: [], groups: [{ id: 'trade', name: 'Trade customers' }], share: 0 } } : version) };
         return state !== 'flag-tested' && state !== 'flag-off-tested' ? flag : { ...flag, environments: flag.environments.map((version) => version.production ? { ...version, off: state === 'flag-off-tested', test: { ...createVisitorTest('running', version.choices), ...createVisitorTestDates(false) } } : version) };
@@ -135,7 +136,9 @@ function Flag({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
     const answer = createVisitorVersionActions(state === 'flag-refused' ? REFUSED : undefined);
     const update = (id: string, next: Partial<DeploymentVersionView>) => setChange((current) => ({ ...current, environments: current.environments.map((version) =>
         version.environmentId === id ? { ...version, ...next, revision: version.revision + 1, changedAtMs: VISITOR_VERSIONS_NOW } : version) }));
-    const tryIt = () => void openTestStart({ change, version: change.environments.at(-1)!, fromFlag: change.environments.slice(0, 1), counted: true, actions: { start: createVisitorVersionActions().start }, numbers: createVisitorStartNumbers(false) });
+    const tryIt = () => void openTestStart({ change, version: change.environments.at(-1)!, fromFlag: change.environments.slice(0, -1), counted: state !== 'flag-try-uncounted', onTurnOnInsights: NOOP, actions: { start: createVisitorVersionActions().start }, numbers: createVisitorStartNumbers(false) });
+    const opens = React.useRef(state.startsWith('flag-try'));
+    React.useEffect(() => { if (opens.current) tryIt(); opens.current = false; });
     return <DeploymentFlagView change={change} us={US} {...(state.startsWith('flag-made') ? { making: makingOf(state, tryIt) } : {})} closedEnvironments={state === 'flag-closed' ? [CLOSED] : undefined} environmentId={environmentId === 'env-production' && state === 'flag-closed' ? 'env-test' : environmentId} nowMs={VISITOR_VERSIONS_NOW} onBack={NOOP} onSelectEnvironment={setEnvironmentId} {...(page ? { pageChange: { entries: PAGE_ENTRIES, onChange: NOOP, onLook: NOOP, onMakePartOfCode: () => openPartOfCode({ entries: PAGE_ENTRIES, onStart: async () => {} }) } } : {})} groups={[{ id: 'testers', name: 'Testers' }]}
         {...(state === 'flag-away' ? { groupsAgain: NOOP, historyAgain: NOOP } : state === 'flag' ? {} : { history: page ? HISTORY.slice(-1) : HISTORY, code: CODE, onWhy: () => openFlagWhy({ change, version: change.environments.at(-1)!, nowMs: VISITOR_VERSIONS_NOW, groups: [{ id: 'testers', name: 'Testers' }], useExplanation: answerWhy }) })}
         onTryWithVisitors={tryIt} {...(state === 'flag-old' ? { onRemoveFromCode: NOOP } : {})}

@@ -11,9 +11,14 @@ export type FlagTidy = 'removable' | 'unchanged';
 
 const publishedAt = (version: DeploymentVersionView) => version.publishedAtMs ?? version.changedAtMs;
 
-/** Whole days since what visitors get was last changed, in whichever Environment that was. */
+/** When what visitors get was last changed, in whichever Environment that was. */
+export function flagPublishedAt(change: Pick<DeploymentChangeView, 'environments'>): number {
+    return Math.max(...change.environments.map(publishedAt));
+}
+
+/** Whole days since then. */
 export function flagQuietDays(change: Pick<DeploymentChangeView, 'environments'>, nowMs: number): number {
-    return Math.max(0, Math.floor((nowMs - Math.max(...change.environments.map(publishedAt))) / DAY_MS));
+    return Math.max(0, Math.floor((nowMs - flagPublishedAt(change)) / DAY_MS));
 }
 
 /**

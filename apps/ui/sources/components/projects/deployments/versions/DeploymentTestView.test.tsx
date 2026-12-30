@@ -323,6 +323,56 @@ describe('a test with visitors', () => {
             { versionId: 'a', percent: 25 }, { versionId: 'c', percent: 25 }]);
     });
 
+    it('asks a flag’s test only for its start, from who has the flag now, and says when there is an answer', async () => {
+        const start = vi.fn<DeploymentVersionActions['start']>(async () => ({ status: 'done' }));
+        const numbers = { ...createVisitorStartNumbers(), loadTraffic: async () => ({ visitorsPerWeek: 7400, goalRate: 3, keepsDays: 180 }) };
+        const test = createVisitorVersion({ environmentId: 'env-test', environmentName: 'Test', production: false });
+        const open = async (version: DeploymentVersionView, more: Partial<Parameters<typeof openTestStart>[0]> = {}) => {
+            // A window nobody closed would still stand in the next page.
+            modal.spies.hideAll();
+            const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+            await act(async () => { void openTestStart({ change, version, fromFlag: [test], actions: { start }, counted: true, numbers, ...more }); });
+            return sheet;
+        };
+        const audience = { us: true, people: [], groups: [], share: 10 };
+        const sheet = await open(createVisitorVersion({ audience }));
+        // The 10 who have it keep it; of the other 90 one in ten gets it.
+        expect(sheet.getTextContent()).toContain(t('visitorVersions.moreThanNow', { count: 9 }));
+        expect(sheet.findByTestId('visitor-start.who.open')).toBeNull();
+        await sheet.pressByTestIdAsync('visitor-start.start');
+        const [input] = start.mock.calls[0]!;
+        expect(input.shares).toEqual([{ versionId: 'original', percent: 90 }, { versionId: 'a', percent: 10 }]);
+        const weeks = (input.newVisitorsUntilMs! - Date.now()) / (7 * 86_400_000);
+        expect(input.counted?.plan.dates.resultOnMs).toBe(input.resultOnMs);
+        standardCleanup();
+
+        const half = await open(createVisitorVersion({ audience }));
+        await half.pressByTestIdAsync('visitor-start.half');
+        await half.pressByTestIdAsync('visitor-start.start');
+        const [faster] = start.mock.calls[1]!;
+        expect(faster.shares).toEqual([{ versionId: 'original', percent: 50 }, { versionId: 'a', percent: 50 }]);
+        expect((faster.newVisitorsUntilMs! - Date.now()) / (7 * 86_400_000)).toBeLessThan(weeks);
+        standardCleanup();
+
+        // Chosen people are too few for an answer, so visitors have to be let in first.
+        const few = await open(createVisitorVersion({ audience: { us: true, people: [], groups: [{ id: 'trade', name: 'Trade customers' }], share: 0 } }));
+        expect(few.findByTestId('visitor-start.start')?.props.disabled).toBe(true);
+        await few.pressByTestIdAsync('visitor-start.half');
+        expect(few.findByTestId('visitor-start.start')?.props.disabled).toBe(false);
+        standardCleanup();
+
+        const onTurnOnInsights = vi.fn();
+        const uncounted = await open(createVisitorVersion({ audience }), { counted: false, onTurnOnInsights });
+        expect(uncounted.findByTestId('visitor-start.start')).toBeNull();
+        await uncounted.pressByTestIdAsync('visitor-start.insights');
+        expect(onTurnOnInsights).toHaveBeenCalledOnce();
+
+        // Nothing arrived yet to work the end out from: the whole window asks how long it runs.
+        const unknown = await open(createVisitorVersion({ audience }), { numbers: { ...numbers, loadTraffic: async () => null } });
+        expect(unknown.findByTestId('visitor-start.try')).toBeNull();
+        await act(async () => { modal.spies.hideAll(); });
+    });
+
     it('starts with the shares that were chosen before the window opened', async () => {
         const start = vi.fn<DeploymentVersionActions['start']>(async () => ({ status: 'done' }));
         const draft = createVisitorVersion({ test: null });

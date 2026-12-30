@@ -30,6 +30,7 @@ import { FlagFaces } from './FlagFaces';
 import { FlagPanel, SIDE_GAP_PHONE_PX, SIDE_GAP_PX } from './FlagPanel';
 import { flagTidy } from './flagTidy';
 import { servedChoice } from './servedChange';
+import { NumberStepper } from './NumberStepper';
 import { TestLinks, VersionDesignLink } from './TestLinks';
 import type { TestMakingFacts } from './TestMaking';
 import { testMakingLinks, TestNextStepLine, testNextStepAction } from './TestNextStepLine';
@@ -96,7 +97,9 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     const { busy, note, run, setNote } = useVersionEffect(version.environmentName);
     const [choosing, setChoosing] = React.useState(false);
     const [draft, setDraft] = React.useState<FlagPlace | null>(null);
-    React.useEffect(() => { setDraft(null); }, [version.environmentId, version.revision]);
+    /** A number tried with − and +; visitors get it only after Save. */
+    const [number, setNumber] = React.useState<number | null>(null);
+    React.useEffect(() => { setDraft(null); setNumber(null); }, [version.environmentId, version.revision]);
     const { audience, key, revision, choices } = version;
     const testRuns = versionTestHolds(version);
     const position = flagPosition(version);
@@ -113,6 +116,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
 
     const pick = (place: FlagPlace) => {
         setNote(null);
+        setNumber(null);
         setDraft(FLAG_PLACES.indexOf(place) === position ? null : place);
     };
     const setChosen = (next: DeploymentVersionAudienceView) => void run('people', () => actions.setAudience({ environmentId: version.environmentId, key, expectedRevision: revision, audience: next }));
@@ -141,18 +145,25 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
         ...(onSetUpGroups && groups.length === 0 ? [{ id: 'setUpGroups', title: t('visitorVersions.appGroups'), icon: <Icon name="users" size={16} color={theme.colors.text.secondary} /> }] : []),
     ];
     const typed = changed.value.kind === 'text' || changed.value.kind === 'number' ? changed.value : null;
+    const saveValue = (value: Extract<DeploymentVersionView['choices'][number]['value'], { kind: 'number' | 'text' }>) => run('value', () => actions.save({ environmentId: version.environmentId, expectedRevision: revision, draft: { key, title: changeTitle(change), sentence: change.sentence,
+        choices: choices.map((choice) => ({ id: choice.id, name: choice.name, sentence: choice.sentence, value: choice.id === changed.id ? value : choice.value })) } }));
+    const tryNumber = (next: number) => {
+        setNote(null);
+        setDraft(null);
+        setNumber(typed?.kind === 'number' && typed.number === next ? null : next);
+    };
     const changeValue = async () => {
         if (!typed) return;
-        const before = typed.kind === 'number' ? String(typed.number) : typed.text;
-        const entered = (await Modal.prompt(t('visitorVersions.changeValue'), changeTitle(change), { defaultValue: before, confirmText: t('common.save') }))?.trim();
+        const before = typed.kind === 'number' ? String(number ?? typed.number) : typed.text;
+        const entered = (await Modal.prompt(t('visitorVersions.changeValue'), changeTitle(change), { defaultValue: before, confirmText: t(typed.kind === 'number' ? 'common.done' : 'common.save') }))?.trim();
         if (!entered || entered === before) return;
-        const number = Number(entered.replace(',', '.'));
-        if (typed.kind === 'number' && !Number.isFinite(number)) {
-            setNote({ tone: 'refused', text: t('visitorVersions.notANumber') });
+        if (typed.kind === 'text') {
+            await saveValue({ kind: 'text', text: entered });
             return;
         }
-        await run('value', () => actions.save({ environmentId: version.environmentId, expectedRevision: revision, draft: { key, title: changeTitle(change), sentence: change.sentence,
-            choices: choices.map(({ id, name, sentence, value }) => ({ id, name, sentence, value: id !== changed.id ? value : typed.kind === 'number' ? { kind: 'number', number } : { kind: 'text', text: entered } })) } }));
+        const next = Number(entered.replace(',', '.'));
+        if (Number.isFinite(next)) tryNumber(next);
+        else setNote({ tone: 'refused', text: t('visitorVersions.notANumber') });
     };
     const apply = (place: FlagPlace) => void run('audience', () => place === 'nobody'
         ? actions.turnOff({ environmentId: version.environmentId, key, expectedRevision: revision })
@@ -205,11 +216,13 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
         { choice: original, who: share >= 100 ? t('visitorVersions.nobody') : share > 0 ? t('visitorVersions.ofHundred', { count: 100 - share }) : t('visitorVersions.everybody'), count: 100 - share },
         { choice: changed, who: share >= 100 ? t('visitorVersions.everybody') : share > 0 ? t('visitorVersions.ofHundred', { count: share }) : people ?? t('visitorVersions.nobody'), count: share },
     ];
-    const nameOf = (choice: (typeof choices)[number]) => pageChange && phone ? t(choice.original ? 'visitorVersions.today' : 'visitorVersions.newOne') : pageChange ? t(choice.original ? 'pageEditor.pictureToday' : 'pageEditor.pictureNew') : versionName(choice) || (choice.original ? originalLabel : t('visitorVersions.newOne'));
+    // A number is its own picture, so its side is only named as now and new.
+    const numberName = (isNow: boolean) => t(isNow ? phone ? 'visitorVersions.audienceNow' : 'visitorVersions.asNow' : phone ? 'visitorVersions.newOne' : 'visitorVersions.newNumber');
+    const nameOf = (choice: (typeof choices)[number]) => choice.value.kind === 'number' && !versionName(choice) && (choice.original || choice === changed) ? numberName(choice.original) : pageChange && phone ? t(choice.original ? 'visitorVersions.today' : 'visitorVersions.newOne') : pageChange ? t(choice.original ? 'pageEditor.pictureToday' : 'pageEditor.pictureNew') : versionName(choice) || (choice.original ? originalLabel : t('visitorVersions.newOne'));
     // Only we, or whom we chose by name, get it.
     const chosenOnly = !version.off && position === 1;
     // What a code flag does now is said out loud; a page changed by hand only while some get it. Everything else is a hint.
-    const quiet = draft !== null || testRuns || removes !== null || copyTo !== null || (pageChange !== undefined && (share <= 0 || share >= 100));
+    const quiet = draft !== null || number !== null || testRuns || removes !== null || copyTo !== null || (pageChange !== undefined && (share <= 0 || share >= 100));
     const grow = phone ? styles.grow : undefined;
     const effect = target ? flagPlaceEffect(target, audience) : null;
     const testUntil = version.test?.state === 'running' ? version.test.resultOnMs : null;
@@ -241,8 +254,9 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                         {phone && (environments || somebody) ? <View style={styles.headPhone}>{environments}{somebody}</View> : null}
                         <VersionEffectLine note={note} onOpenApproval={onOpenApproval} />
                         {making ? <TestNextStepLine making={making} startable={Boolean(onTryWithVisitors) && !testRuns} action={phone ? nextStep : undefined} /> : null}
-                        <FlagPanel sides={sides.map(({ choice, who }) => ({ choice, who, name: nameOf(choice), below: <>
-                            {choice === changed && !choice.original && typed && !testRuns ? <TextLinkButton testID="visitor-flag.value" label={t('visitorVersions.changeValue')} disabled={busy !== null} onPress={() => void changeValue()} /> : null}
+                        <FlagPanel sides={sides.map(({ choice, who }) => ({ choice, who, name: nameOf(choice), ...(choice === changed && number !== null ? { choice: { ...choice, value: { kind: 'number' as const, number } } } : {}),
+                            control: choice === changed && !choice.original && typed?.kind === 'number' && !testRuns ? <NumberStepper testID="visitor-flag.number" label={changeTitle(change)} value={number ?? typed.number} disabled={busy !== null} onChange={tryNumber} onType={() => void changeValue()} /> : null, below: <>
+                            {choice === changed && !choice.original && typed?.kind === 'text' && !testRuns ? <TextLinkButton testID="visitor-flag.value" label={t('visitorVersions.changeValue')} disabled={busy !== null} onPress={() => void changeValue()} /> : null}
                             {making ? <VersionDesignLink links={making.links} versionId={choice.id} /> : null}
                         </> }))}>
                             {testRuns ? null : <CrowdFaces us={us} end={shown.us && (draft !== null || !version.off) || share >= 100} gapPx={phone ? SIDE_GAP_PHONE_PX : SIDE_GAP_PX} phone={phone}>
@@ -277,10 +291,13 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                                     {tested ? t('visitorVersions.offTestRuns') : testRuns ? testUntil === null ? t('visitorVersions.testDecides', { environment: version.environmentName })
                                         : t('visitorVersions.testDecidesUntil', { environment: version.environmentName, when: formatCalendarDate(new Date(testUntil), undefined, nowMs) })
                                         : removes ? `${t('visitorVersions.everybodySince', { when: formatCalendarDate(new Date(version.publishedAtMs ?? version.changedAtMs), undefined, nowMs) })} ${oldName ? t('visitorVersions.oldInCode', { name: oldName }) : t('visitorVersions.oldOneInCode')}`
-                                        : draft && effect ? effect.sentence : pageChange && position <= 1 ? t(chosenOnly ? 'visitorVersions.lookAsThey' : 'visitorVersions.keptHere') : pageChange && share >= 100 ? t('visitorVersions.everybodyOnPage') : position === 0 ? t('visitorVersions.offLine') : position <= 1 ? t(!audience.us ? 'visitorVersions.onlyChosen' : 'visitorVersions.lookFirst') : share >= 100 ? t('visitorVersions.everybodyNow') : t('visitorVersions.pullShare', { count: share })}
+                                        : number !== null ? t('visitorVersions.numberDraft') : draft && effect ? effect.sentence : pageChange && position <= 1 ? t(chosenOnly ? 'visitorVersions.lookAsThey' : 'visitorVersions.keptHere') : pageChange && share >= 100 ? t('visitorVersions.everybodyOnPage') : position === 0 ? t('visitorVersions.offLine') : position <= 1 ? t(!audience.us ? 'visitorVersions.onlyChosen' : 'visitorVersions.lookFirst') : share >= 100 ? t('visitorVersions.everybodyNow') : t('visitorVersions.pullShare', { count: share })}
                                 </Text>
                                 {testRuns ? <RoundButton testID="visitor-flag.test" display="secondary" title={t('visitorVersions.openTest')} leading={<Icon name="flask" size={16} />} onPress={onOpenTest} />
-                                    : <View style={phone ? styles.buttonsPhone : styles.buttons}>
+                                    : number !== null ? <View style={phone ? styles.buttonsPhone : styles.buttons}>
+                                        <RoundButton testID="visitor-flag.undo" style={grow} display="inverted" title={t('visitorVersions.pullBack')} disabled={busy !== null} onPress={() => setNumber(null)} />
+                                        <RoundButton testID="visitor-flag.save" style={grow} title={t('common.save')} loading={busy === 'value'} onPress={() => void saveValue({ kind: 'number', number })} />
+                                    </View> : <View style={phone ? styles.buttonsPhone : styles.buttons}>
                                         {pageChange ? pageChange.onLook && !draft && chosenOnly ? <RoundButton testID="visitor-flag.look" style={grow} display="secondary" title={t('visitorVersions.lookAsVisitor')} leading={<Icon name="eye" size={16} />} onPress={pageChange.onLook} /> : null
                                             : onOpenPage && !draft && audience.us && !version.off && audience.share < 100 ? <RoundButton testID="visitor-flag.openPage" style={grow} display="secondary" title={t('visitorVersions.openToLook')} onPress={onOpenPage} /> : null}
                                         {pageChange?.onMakePartOfCode && !draft && share >= 100 ? <RoundButton testID="visitor-flag.partOfCode" style={grow} display="secondary" title={t('visitorVersions.makePartOfCode')} onPress={pageChange.onMakePartOfCode} /> : null}

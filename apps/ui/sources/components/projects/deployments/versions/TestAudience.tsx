@@ -9,34 +9,42 @@ import type { DeploymentVersionView } from './deploymentVersionViews';
 import { hasChosen } from './flagPlaces';
 import { ShareBar } from './ShareBar';
 import { shareDuringTest } from './testAudienceShare';
+import { useNarrowPage } from './useNarrowPage';
 import { audienceWords, ruleWords } from './versionWords';
 
 /** For a flag that becomes a test: who sees the new one now, who will, and that the other Environments stay. */
-export const TestAudience = React.memo(function TestAudience({ version, ruleId, newShare, others }: Readonly<{
+export const TestAudience = React.memo(function TestAudience({ version, ruleId, newShare, others, compared = false }: Readonly<{
     version: DeploymentVersionView;
     /** The rule the test runs on. */
     ruleId: string | null;
     /** Of 100 people it runs on, those who get a new version. */
-    newShare: number;
+    /** Null while nobody takes part beside those who have it now. */
+    newShare: number | null;
     others: readonly DeploymentVersionView[];
+    /** Says how many more or fewer get it than now. */
+    compared?: boolean;
 }>) {
+    const narrow = useNarrowPage();
     const { off, audience } = version;
     const now = off ? 0 : audience.share;
     const chosen = !off && hasChosen(audience);
-    const then = shareDuringTest(version.serving, ruleId, newShare);
+    const then = newShare === null ? now : shareDuringTest(version.serving, ruleId, newShare);
+    const more = (then ?? now) - now;
+    const difference = t(more > 0 ? 'visitorVersions.moreThanNow' : more < 0 ? 'visitorVersions.fewerThanNow' : 'visitorVersions.sameAsNow', { count: Math.abs(more) });
     const tested = version.serving.rules.find((rule) => rule.id === ruleId);
     const row = (id: string, name: string, share: number | 'chosen' | null, words: string, beside?: string) => (
         <View key={id} style={[styles.row, id === 'now' ? null : styles.divided]}>
             <Text variant="body" style={[styles.name, styles.quiet]} numberOfLines={1}>{name}</Text>
             {share === null ? null : <ShareBar share={share} />}
             <Text variant="body" style={styles.words}>{words}</Text>
-            {beside ? <Text variant="body" style={styles.quiet}>{beside}</Text> : null}
+            {beside ? <Text variant="body" style={[styles.quiet, compared && narrow ? styles.under : null]}>{beside}</Text> : null}
         </View>
     );
     return (
         <View testID="visitor-start.audience" style={styles.root}>
             {row('now', t('visitorVersions.audienceNow'), chosen && now === 0 ? 'chosen' : now, off ? t('visitorVersions.startOffNow') : audienceWords(version))}
-            {then !== null || !tested ? row('then', t('visitorVersions.audienceThen'), then ?? newShare, t('visitorVersions.ofHundred', { count: then ?? newShare }), off ? t('visitorVersions.startOffRest') : chosen ? t('visitorVersions.chosenKeep') : undefined)
+            {newShare === null ? row('then', t('visitorVersions.audienceThen'), 'chosen', audienceWords(version), t('visitorVersions.sameAsNow'))
+                : then !== null || !tested ? row('then', t('visitorVersions.audienceThen'), then ?? newShare, t('visitorVersions.ofHundred', { count: then ?? newShare }), compared ? difference : off ? t('visitorVersions.startOffRest') : chosen ? t('visitorVersions.chosenKeep') : undefined)
                 : row('then', t('visitorVersions.audienceThen'), 'chosen', `${ruleWords(tested, version)}: ${t('visitorVersions.ofHundred', { count: newShare })}`, off ? t('visitorVersions.startOffRest') : undefined)}
             {others.map((other) => row(other.environmentId, other.environmentName, null, t('visitorVersions.staysAsIs')))}
         </View>
@@ -49,5 +57,7 @@ const styles = StyleSheet.create((theme) => ({
     divided: { borderTopWidth: 1, borderTopColor: theme.colors.border.divider },
     name: { width: 110 },
     words: { flexGrow: 1, color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
+    /** Below the bar it belongs to. */
+    under: { width: '100%', paddingLeft: 110 + theme.space.s14 },
     quiet: { color: theme.colors.text.secondary },
 }));
