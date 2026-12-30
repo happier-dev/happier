@@ -50,6 +50,11 @@ export type ConfirmModalToggle = Readonly<{ label: string; description?: string 
 
 export type ConfirmModalToggleDecision = Readonly<{ confirmed: boolean; checked: boolean }>;
 
+export type ConfirmModalPeople = Readonly<{
+    label: string;
+    people: readonly Readonly<{ id: string; name: string; detail?: string }>[];
+}>;
+
 export interface ConfirmModalConfig extends BaseModalConfig {
     type: 'confirm';
     title: string;
@@ -58,6 +63,8 @@ export interface ConfirmModalConfig extends BaseModalConfig {
     messageParagraphs?: readonly Readonly<{ text: string; irreversible?: boolean; link?: Readonly<{ label: string; onPress: () => void }> }>[];
     /** What the choice changes, as label and value pairs under the message ("Frees" · "186 MB"). */
     facts?: readonly Readonly<{ label: string; value: string }>[];
+    /** Who the choice affects: each group says what happens to its people, and lists them one per row. */
+    people?: readonly ConfirmModalPeople[];
     /** Optional additional consequence. Every new confirmation starts unchecked. */
     toggle?: ConfirmModalToggle;
     cancelText?: string;
@@ -310,6 +317,7 @@ export interface IModal {
         destructive?: boolean;
         messageParagraphs?: ConfirmModalConfig['messageParagraphs'];
         facts?: ConfirmModalConfig['facts'];
+        people?: ConfirmModalConfig['people'];
         beforeConfirm?: ConfirmModalConfig['beforeConfirm'];
         describeFailure?: ConfirmModalConfig['describeFailure'];
         focusReturnRef?: FocusReturnRef;

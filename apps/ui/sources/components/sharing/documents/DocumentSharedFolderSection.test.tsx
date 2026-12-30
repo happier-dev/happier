@@ -19,21 +19,22 @@ import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEnc
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
 import { t } from '@/text';
+import type { ConfirmModalPeople } from '@/modal/types';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
 );
 const modal = vi.hoisted(() => ({ confirm: true, lastTitle: '', lastBody: '',
-  lastFacts: [] as readonly Readonly<{ label: string; value: string }>[] }));
+  lastPeople: [] as readonly ConfirmModalPeople[] }));
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
   return createModalModuleMock({
     renderCustomModals: true,
     spies: {
-      confirm: async (title: string, body?: string, options?: Readonly<{ facts?: readonly Readonly<{ label: string; value: string }>[] }>) => {
+      confirm: async (title: string, body?: string, options?: Readonly<{ people?: readonly ConfirmModalPeople[] }>) => {
         modal.lastTitle = title;
-        modal.lastFacts = options?.facts ?? [];
-        modal.lastBody = [body ?? '', ...(options?.facts ?? []).map((fact) => `${fact.label}: ${fact.value}`)].join('\n');
+        modal.lastPeople = options?.people ?? [];
+        modal.lastBody = [body ?? '', ...modal.lastPeople.flatMap(group => [group.label, ...group.people.map(person => `${person.name} ${person.detail ?? ''}`)])].join('\n');
         return modal.confirm;
       },
     },
@@ -62,6 +63,10 @@ function DocumentSharedFolderSection(props: Parameters<typeof useDocumentSharedF
   </>;
 }
 
+/** Who the last question listed under a heading. */
+const namesUnder = (heading: Parameters<typeof t>[0]) =>
+  modal.lastPeople.find(group => group.label === t(heading))?.people.map(person => person.name);
+
 const accountId = 'account-owner';
 let served: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
 
@@ -72,7 +77,7 @@ afterEach(async () => {
   modal.confirm = true;
   modal.lastTitle = '';
   modal.lastBody = '';
-  modal.lastFacts = [];
+  modal.lastPeople = [];
   retirePresentationNotice();
   await standardCleanup();
 });
@@ -415,9 +420,9 @@ describe('DocumentSharedFolderSection', () => {
       // Declining the server-owned access downgrade confirmation makes zero PUT writes.
       await screen.pressByTestIdAsync('document-shared-folder.option.folder-2');
       expect(modal.lastBody).toContain('Bob Rivera');
-      expect(modal.lastFacts.find(fact => fact.label === t('shareSheet.folders.moveOut.loses'))?.value).toContain('Alice Chen');
-      expect(modal.lastFacts.find(fact => fact.label === t('shareSheet.folders.moveOut.gains'))?.value).toBe('Zoe Lind');
-      expect(modal.lastFacts.find(fact => fact.label === t('shareSheet.folders.moveOut.retains'))?.value).toBe('Bob Rivera');
+      expect(namesUnder('shareSheet.folders.moveOut.loses')).toContain('Alice Chen');
+      expect(namesUnder('shareSheet.folders.moveOut.gains')).toEqual(['Zoe Lind']);
+      expect(namesUnder('shareSheet.folders.moveOut.retains')).toEqual(['Bob Rivera']);
       expect(modal.lastBody).toContain('Can edit');
       expect(modal.lastBody).toContain('Can view');
       expect(modal.lastTitle).toContain('Team Docs');
@@ -854,7 +859,7 @@ describe('DocumentSharedFolderSection', () => {
       await screen.pressByTestIdAsync('document-shared-folder.option.folder-2');
       await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.keys-pending')).not.toBeNull());
       expect(modal.lastBody).toContain(waiting);
-      expect(modal.lastFacts.map(fact => fact.label)).not.toContain(t('shareSheet.folders.moveOut.gains'));
+      expect(modal.lastPeople.map(group => group.label)).not.toContain(t('shareSheet.folders.moveOut.gains'));
       expect(screen.getTextContent()).not.toContain(t('shareSheet.folders.gained', { people: 'Dana Fox' }));
     } finally {
       await screen.unmount();

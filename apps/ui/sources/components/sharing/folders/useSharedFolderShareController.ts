@@ -122,8 +122,12 @@ export function presentSharedFolderFailure(
   }
 }
 
+const nameSharedFolderPerson = (person: ArtifactSharedFolderPersonV1) => person.displayName?.trim() || person.accountId;
 export const listSharedFolderPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []) =>
-  people.map(person => person.displayName?.trim() || person.accountId).join(', ');
+  people.map(nameSharedFolderPerson).join(', ');
+/** One row per person in the question before a move. */
+const showSharedFolderPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []) =>
+  people.map(person => ({ id: person.accountId, name: nameSharedFolderPerson(person) }));
 /** Names the people the Home lists for a folder although the owner hasn't shared it with them. */
 export const explainWaitingPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []): string[] =>
   people.length ? [t('shareSheet.folders.errors.keysWaitingFor', { people: listSharedFolderPeople(people) })] : [];
@@ -141,12 +145,12 @@ export function confirmSharedFolderAccessChange(
   preview: Omit<z.infer<typeof ArtifactSharedFolderPlacementPreviewV1Schema>, 'currentFolderId'>,
 ): Promise<boolean> {
   const losses = [
-    ...preview.accessLost.map(person => listSharedFolderPeople([person])),
+    ...showSharedFolderPeople(preview.accessLost),
     ...(preview.accessDowngraded ?? []).flatMap(person => {
       const from = presentArtifactSharedFolderGrantLevelV1(person.fromAccess);
       const to = presentArtifactSharedFolderGrantLevelV1(person.toAccess);
       return from === to ? [] : [
-        `${listSharedFolderPeople([person])} (${accessLevelLabel(from)} → ${accessLevelLabel(to)})`,
+        { id: person.accountId, name: nameSharedFolderPerson(person), detail: `${accessLevelLabel(from)} → ${accessLevelLabel(to)}` },
       ];
     }),
   ];
@@ -157,10 +161,10 @@ export function confirmSharedFolderAccessChange(
     {
       destructive: true,
       confirmText: t('shareSheet.folders.moveOut.confirm'),
-      facts: [
-        ...(losses.length ? [{ label: t('shareSheet.folders.moveOut.loses'), value: losses.join(', ') }] : []),
-        ...(preview.accessGained?.length ? [{ label: t('shareSheet.folders.moveOut.gains'), value: listSharedFolderPeople(preview.accessGained) }] : []),
-        ...(preview.accessRetained?.length ? [{ label: t('shareSheet.folders.moveOut.retains'), value: listSharedFolderPeople(preview.accessRetained) }] : []),
+      people: [
+        ...(losses.length ? [{ label: t('shareSheet.folders.moveOut.loses'), people: losses }] : []),
+        ...(preview.accessGained?.length ? [{ label: t('shareSheet.folders.moveOut.gains'), people: showSharedFolderPeople(preview.accessGained) }] : []),
+        ...(preview.accessRetained?.length ? [{ label: t('shareSheet.folders.moveOut.retains'), people: showSharedFolderPeople(preview.accessRetained) }] : []),
       ],
     },
   );
