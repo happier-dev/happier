@@ -75,7 +75,11 @@ export function registerActivePluginCollectionChangeWatch(input: Readonly<{
         retirement = null;
     };
     activeWatches.add(watch);
-    if (watch.collectionId !== undefined) {
+    if (watch.internalTasks === true) {
+        unsubscribeHome = subscribeHomeAccountChange(event => {
+            if (event.source === 'connected') notifyWatches([watch]);
+        }, { serverIds: [watch.lifetime.scope.serverId], reconnect: { readNotCurrent: () => true } });
+    } else if (watch.collectionId !== undefined) {
         unsubscribeHome = subscribeHomeAccountChange(event => {
             // Secondary Homes have no local change cursor. Re-read on their socket wakes
             // and reconnects. A Home with catch-up supplies the exact change below.

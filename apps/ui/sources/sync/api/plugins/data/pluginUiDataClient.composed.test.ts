@@ -1645,3 +1645,31 @@ it('observes external core Task changes through AccountChange without fetching',
         boundary.mockRestore();
     });
 });
+
+it('wakes the existing hosted Task watch on its Home connection without a Task change', async () => {
+    await withRowReadClient(() => undefined, async () => {
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected Account lifetime');
+        const client = createPluginUiDataClient({ pluginId, accountLifetime: lifetime,
+            readAvailability: () => createPluginAccountAvailabilityReader({ scope: lifetime.scope,
+                snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [] } }) });
+        const { createHostedWebAccountDataBridge } = await import('./hostedWebAccountDataBridge');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const selection = { kind: 'internalTasks' } as const;
+        const publish = vi.fn();
+        const bridge = createHostedWebAccountDataBridge({ dataClient: client, publish });
+        try {
+            const opened = await bridge.handle({ kind: 'data', operation: 'accountData.watch', arguments: [selection] });
+            expect(opened).toMatchObject({ kind: 'data', value: expect.any(String) });
+            const connected = { source: 'connected', changesCatchUp: true, firstConnect: true } as const;
+            publishHomeAccountChange('another-home', undefined, connected);
+            expect(publish).not.toHaveBeenCalled();
+            publishHomeAccountChange(lifetime.scope.serverId, undefined, connected);
+            expect(publish.mock.calls).toEqual([[{ kind: 'change', queryId: expect.any(String) }]]);
+        } finally {
+            bridge.dispose();
+        }
+        publishHomeAccountChange(lifetime.scope.serverId, undefined, { source: 'connected', changesCatchUp: true });
+        expect(publish).toHaveBeenCalledTimes(1);
+    });
+});
