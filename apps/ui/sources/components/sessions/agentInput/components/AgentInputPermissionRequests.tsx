@@ -25,7 +25,8 @@ import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permissions/permissionToolCallLocationTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { OpenApprovalAttentionArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
-import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { isPendingRequestAnswerableHere, requestWaitsForMachine, type TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import { t } from '@/text';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { isLeftBehindWithoutCall } from '@/components/approvals/approvalLeftBehind';
@@ -203,9 +204,13 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
             && !(item.kind === 'approval' && !('kind' in item.request.approval) && isLeftBehindWithoutCall(item.request.approval)
                 && readApprovalExecutionFailure(item.request.approval) === null)) };
     }, [attentionRequests]);
-    // The calls' transcript rows say "Answering below" only while this tray holds their exact request.
-    const heldRequestIds = React.useMemo(() => pendingRequests.flatMap((item) => item.kind === 'permission' ? [item.request.id]
-        : item.kind === 'approval' && item.request.approval.status === 'open' ? [item.request.artifact.id] : []), [pendingRequests]);
+    // The calls' transcript rows say "Answering below" only while this tray holds their exact request, and not while
+    // it can only be refused here until the computer is back.
+    const interaction = useSessionTranscriptSource().useInteraction();
+    const heldRequestIds = React.useMemo(() => pendingRequests.flatMap((item) => item.kind === 'approval'
+        ? item.request.approval.status === 'open' ? [item.request.artifact.id] : []
+        : (item.kind === 'permission' ? [item.request] : item.requests)
+            .filter((request) => !requestWaitsForMachine(interaction, request)).map((request) => request.id)), [interaction, pendingRequests]);
     useHoldInComposerTray(props.sessionId, heldRequestIds);
     // Shown for the requests now pending; a new request folds them again.
     const pendingKey = pendingRequests.map(getAttentionRequestKey).join('|');
@@ -360,7 +365,8 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
         <UserActionPromptCard
             chrome="inline"
             questionPresentation="tray"
-            waits={questionWaitsById.get(request.id)}
+            // Nothing waits for someone who can't answer it: the question's own line says why.
+            waits={isPendingRequestAnswerableHere(interaction, request) ? questionWaitsById.get(request.id) : undefined}
             request={request}
             location={props.permissionLocationsById.get(request.id) ?? null}
             sessionId={props.sessionId}

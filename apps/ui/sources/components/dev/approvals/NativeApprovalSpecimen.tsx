@@ -351,7 +351,7 @@ export function NativeApprovalSpecimen(
         metadata: null,
         reducerState: null,
         interaction: state === 'waitingOffline'
-          ? { canSendMessages: true, canApprovePermissions: false, permissionDisabledReason: 'inactive', machineOffline: true }
+          ? { canSendMessages: true, canApprovePermissions: true, machineOffline: true }
           : { canSendMessages: true, canApprovePermissions: true },
         actions: {
           respondToPermission: () =>

@@ -189,8 +189,9 @@ function readNewAgentRequests(
     body: SessionStateUpdate,
     previous: Pick<Session, 'agentStateVersion' | 'metadataLayoutVersion'> | undefined,
 ) {
-    if (!body.newAgentRequests?.length || !body.agentState) return undefined;
-    if (!previous) return body.newAgentRequests;
+    const requests = body.newAgentRequests;
+    if (!requests?.length || !body.agentState) return undefined;
+    if (!previous) return requests;
     const incoming = {
         agentStateVersion: body.agentState.version,
         metadataLayoutVersion: body.metadataLayoutVersion,
@@ -198,7 +199,7 @@ function readNewAgentRequests(
     if (!classifySessionTupleApplyCurrentness(previous, incoming).agentStateCurrent) return undefined;
     return incoming.agentStateVersion !== previous.agentStateVersion
         || (incoming.metadataLayoutVersion ?? 0) > (previous.metadataLayoutVersion ?? 0)
-        ? body.newAgentRequests
+        ? requests
         : undefined;
 }
 
@@ -213,9 +214,7 @@ function describeAgentRequests(
         const request = openedState?.requests?.[requestId];
         const sameTurn = request?.turnId === sourceTurnId;
         const committedTime = createdAtById && Object.hasOwn(createdAtById, requestId) ? createdAtById[requestId] : undefined;
-        const requestCreatedAt = requestKind === 'user_action'
-            ? committedTime ?? (sameTurn ? request?.createdAt ?? undefined : undefined)
-            : undefined;
+        const requestCreatedAt = committedTime ?? (sameTurn ? request?.createdAt ?? undefined : undefined);
         return {
             requestId, turnId: sourceTurnId, requestKind,
             ...(requestCreatedAt !== undefined ? { requestCreatedAt } : {}),

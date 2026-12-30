@@ -175,7 +175,11 @@ export const PendingNativeAnswerRefusalV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type PendingNativeAnswerRefusalV1 = z.infer<typeof PendingNativeAnswerRefusalV1Schema>;
 export type PendingNativeAnswerOutcomeV1 = 'applied' | PendingNativeAnswerRefusalV1;
-export const PendingNativeAnswerReadRequestV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1) }));
+export const PendingNativeAnswerReadRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  /** Answers this publisher has read and can't give yet; the Home hands out the next one. An older Home refuses the field. */
+  waitingLocalIds: z.optional(z.array(PendingNativeAnswerLocalIdV1Schema)),
+}));
 export const PendingNativeAnswerSettleRequestV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   localId: PendingNativeAnswerLocalIdV1Schema,

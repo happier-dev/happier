@@ -34,7 +34,8 @@ export function renderToolPermissionFooter({ tool, sessionId, showPrompt, compos
         && nativeChoices.choices.some(choice => choice.id === nativeChoice.choiceId && choice.followUp !== undefined);
     const genericPrompt = shouldShowGenericPermissionPromptForRequest({ toolName: tool.name, requestKind: permission.kind });
     if (!hasCatalogReceipt && !showPrompt && composerPointer && genericPrompt) {
-        return <PendingPromptPointer testID="permission-pending-pointer" inset={composerPointer} sessionId={sessionId} requestId={permission.id} />;
+        return <PendingPromptPointer testID="permission-pending-pointer" inset={composerPointer} sessionId={sessionId} requestId={permission.id}
+            canAnswer={props.canApprovePermissions} />;
     }
     if (!hasCatalogReceipt && !(showPrompt && genericPrompt)) return null;
 

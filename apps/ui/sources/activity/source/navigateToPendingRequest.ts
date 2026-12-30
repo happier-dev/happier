@@ -31,16 +31,17 @@ export function planPendingNavigationRoute(params: Readonly<{
         { ...target.address, requestId: candidate.id, ...pendingRequestOccurrenceFacts(candidate) },
     ));
     if (!request) {
-        if (!isPendingNavigationRequestAnswerable(session, { kind: target.requestKind, source: target.requestSource })) return { kind: 'unavailable', reason: 'target_unavailable' };
+        if (!isPendingNavigationRequestAnswerable(session, { kind: target.requestKind, source: target.requestSource }, details.machineReachability)) return { kind: 'unavailable', reason: 'target_unavailable' };
         return {
             kind: 'route', state: 'settled', focusTarget: 'prompt',
             route: buildPermissionToolCallRoute({ ...target.address, location: null }),
         };
     }
-    const attention = resolveSessionPersonalAttentionForViewer(session, params.nowMs, details.messages);
+    const attention = resolveSessionPersonalAttentionForViewer(session, params.nowMs, details.messages,
+        undefined, undefined, undefined, undefined, details.machineReachability);
     const reason = resolvePendingRequestAttentionReasonV1(request);
     if (attention.presentation === 'status_only' || !attention.reasons.includes(reason)
-        || !isPendingNavigationRequestAnswerable(session, request)) return { kind: 'unavailable', reason: 'target_unavailable' };
+        || !isPendingNavigationRequestAnswerable(session, request, details.machineReachability)) return { kind: 'unavailable', reason: 'target_unavailable' };
 
     // The mounted Session owns transcript hydration and reveal. Next always
     // opens its full context, including requests without a transcript sequence.

@@ -139,7 +139,8 @@ async function renderToolTimelineRow(overrides: Record<string, unknown> = {}, re
             tool={tool}
             metadata={null}
             {...Object.fromEntries(Object.entries(overrides).filter(([key]) => key !== 'tool'))}
-        />, createTestSessionTranscriptSource({ navigate: readOnly ? null : pushSpy, loadSidechain: readOnly ? null : (sidechainId) => ensureSidechainMessagesLoadedMock('s1', sidechainId) }));
+        />, createTestSessionTranscriptSource({ navigate: readOnly ? null : pushSpy, actions: readOnly ? null : {} as never,
+            interaction: { canSendMessages: !readOnly, canApprovePermissions: !readOnly }, loadSidechain: readOnly ? null : (sidechainId) => ensureSidechainMessagesLoadedMock('s1', sidechainId) }));
 }
 
 function findHeaderTitleFontSize(screen: Awaited<ReturnType<typeof renderToolTimelineRow>>) {

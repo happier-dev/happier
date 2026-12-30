@@ -149,7 +149,8 @@ function selectRequest(params: Readonly<{
     const { session } = details;
     if (!areSessionAddressesEqual(normalizeSessionAddress(session.serverId, session.id), candidate.address)) return unavailable;
     if (session.archivedAt != null || !isSessionPersonallyTrackedForViewer(session)) return { kind: 'none' };
-    const attention = resolveSessionPersonalAttentionForViewer(session, params.nowMs, details.messages);
+    const attention = resolveSessionPersonalAttentionForViewer(session, params.nowMs, details.messages,
+        undefined, undefined, undefined, undefined, details.machineReachability);
     if (attention.presentation === 'status_only') return unavailable;
     const targets: Array<PendingNavigationTarget & Pick<RefreshedTarget, 'section'>> = [];
     for (const request of details.requests) {
@@ -157,7 +158,7 @@ function selectRequest(params: Readonly<{
             ...pendingRequestOccurrenceFacts(request) };
         if (params.answered?.occurrences.some(answered => matchesPendingRequestOccurrence(answered, occurrence))) continue;
         const reason = resolvePendingRequestAttentionReasonV1(request);
-        if (attention.reasons.includes(reason) && isPendingNavigationRequestAnswerable(session, request)) {
+        if (attention.reasons.includes(reason) && isPendingNavigationRequestAnswerable(session, request, details.machineReachability)) {
             const rank = rankPendingRequest(request);
             targets.push({ address: candidate.address, requestId: rank.requestId, requestKind: request.kind, requestClass: rank.kind,
                 ...(request.source ? { requestSource: request.source } : {}), createdAt: rank.createdAt, occurrence,

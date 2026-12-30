@@ -284,7 +284,7 @@ function resolveSettingsCommand(actionIdentifier: string, target: ActivityIntera
     };
 }
 
-type ResolveLiveActivityAsk = (identity: ActivityInteractionIdentity, requestId: string) => Readonly<{
+type ResolveLiveActivityAsk = (identity: ActivityInteractionIdentity, requestId: string, requestCreatedAt?: number) => Readonly<{
     kind: 'permission' | 'question';
     turnId?: string;
     choices: ReadonlyMap<string, ReturnType<typeof buildSessionPermissionChoiceActionAnswer>>;
@@ -300,12 +300,12 @@ function resolveLiveActivityAskCommand(params: Readonly<{
     if (params.surfaceName !== HAPPIER_FOCUS_LIVE_ACTIVITY_NAME) return { kind: 'ignore', reason: 'unsupported' };
     const askTarget = parseLiveActivityAskTarget(params.actionIdentifier);
     if (!askTarget) return { kind: 'ignore', reason: 'malformed' };
-    const { serverId, sessionId, requestId, choiceId } = askTarget;
+    const { serverId, sessionId, requestId, choiceId, requestCreatedAt } = askTarget;
     const identity = params.knownIdentities?.find(candidate => candidate.activityName === params.surfaceName
         && candidate.serverId === serverId && candidate.sessionId === sessionId);
     if (!identity) return { kind: 'ignore', reason: 'stale' };
 
-    const ask = params.resolveLiveActivityAsk?.(identity, requestId);
+    const ask = params.resolveLiveActivityAsk?.(identity, requestId, requestCreatedAt);
     if (!ask) return { kind: 'ignore', reason: 'stale' };
     const route = createActivitySurfaceSessionRoute(sessionId, serverId);
     if (choiceId === null && ask.kind === 'question') {
@@ -320,7 +320,8 @@ function resolveLiveActivityAskCommand(params: Readonly<{
     return {
         kind: 'executeAction',
         actionId: 'session.permission.respond',
-        payload: { sessionId, requestId, ...(ask.turnId ? { turnId: ask.turnId } : {}), ...answer },
+        payload: { sessionId, requestId, ...(ask.turnId ? { turnId: ask.turnId } : {}),
+            ...(requestCreatedAt === undefined ? {} : { requestCreatedAt }), ...answer },
         defaultSessionId: sessionId,
         liveActivityAsk: { requestId, choiceId },
         target: identity,
@@ -481,6 +482,7 @@ export function resolveActivityInteractionCommand(params: Readonly<{
             kind: 'executeAction', actionId: 'session.user_action.answer',
             payload: { sessionId: parsed.questionAction.sessionId, requestId: parsed.questionAction.requestId,
                 turnId: parsed.questionAction.turnId,
+                ...(parsed.questionAction.requestCreatedAt === undefined ? {} : { requestCreatedAt: parsed.questionAction.requestCreatedAt }),
                 answers: Object.entries(parsed.questionAction.answers).map(([question, values]) => ({ question, values })) },
             defaultSessionId: identity?.sessionId ?? parsed.questionAction.sessionId,
             route: parsed.route ?? undefined, target, identity,
@@ -505,6 +507,7 @@ export function resolveActivityInteractionCommand(params: Readonly<{
                 sessionId: parsed.permissionAction.sessionId,
                 requestId: parsed.permissionAction.requestId,
                 ...(parsed.permissionAction.turnId ? { turnId: parsed.permissionAction.turnId } : {}),
+                ...(parsed.permissionAction.requestCreatedAt === undefined ? {} : { requestCreatedAt: parsed.permissionAction.requestCreatedAt }),
                 decision: parsed.permissionAction.action,
             },
             defaultSessionId: identity?.sessionId ?? parsed.permissionAction.sessionId,

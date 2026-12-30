@@ -1,7 +1,7 @@
 import React from 'react';
 import { afterEach, expect, it } from 'vitest';
 
-import { createTestSessionTranscriptSource, createToolCallMessageFixture, flushHookEffects, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture, createTestSessionTranscriptSource, createToolCallMessageFixture, flushHookEffects, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { createTranscriptSessionCommonPropsFixture } from '@/components/sessions/transcript/toolCalls/units/toolCallsGroupUnitsTestFixtures';
 import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
@@ -24,13 +24,13 @@ const surfaces = ['activity row', 'card', 'group'] as const;
 
 afterEach(standardCleanup);
 
-async function renderInactiveSession(surface: typeof surfaces[number], reachability: SessionMachineReachability, powerWord?: string, call = message) {
-    const interaction = deriveTranscriptInteractionFromSession({ active: false }, reachability, powerWord);
+async function renderInactiveSession(surface: typeof surfaces[number], reachability: SessionMachineReachability, powerWord?: string, call = message, archivedAt: number | null = null) {
+    const interaction = deriveTranscriptInteractionFromSession({ access: createSessionFixture({}).access, active: false, archivedAt }, reachability, powerWord);
     const screen = await renderWithSessionTranscriptSource(
         (surface === 'activity row' ? <ToolTimelineRow tool={call.tool} metadata={null} sessionId="s1" messageId="m1" />
             : surface === 'card' ? <ToolView tool={call.tool} metadata={null} sessionId="s1" messageId="m1" /> : null) ?? <ToolCallsGroupUnitHeaderRowWithSessionCommon {...createTranscriptSessionCommonPropsFixture()} sessionId="s1" groupId="g1"
             metadata={null} interaction={interaction} expanded={true} setExpanded={() => {}} toolMessages={[call]} />,
-        createTestSessionTranscriptSource({ sessionId: 's1', serverId: 'server-a', interaction }));
+        createTestSessionTranscriptSource({ sessionId: 's1', serverId: 'server-a', interaction, actions: {} as never }));
     await flushHookEffects();
     return { text: screen.getTextContent(), spinners: screen.findAllByType(ActivitySpinner).length,
         icons: screen.findAllByType(Icon).map(icon => icon.props.name) };
@@ -55,8 +55,10 @@ it.each(surfaces)('keeps a command that waits for permission open while its comp
     expect(asleep.text).toContain('Asleep');
     expect(asleep.text).not.toContain('sessionWork.workerFollow.offline');
     expect(asleep.text).not.toContain('approvals.status.canceled');
-    // Nobody can answer it from here until the computer runs.
-    expect(asleep.text).not.toContain('status.waitingForYourResponse');
+    // It can be answered while the computer is away, but no longer once its Session was archived.
+    if (surface !== 'group') expect(asleep.text).toContain('status.waitingForYourResponse');
+    const archived = await renderInactiveSession(surface, 'unreachable', 'Asleep', waitingMessage, 5);
+    expect(archived.text).not.toContain('status.waitingForYourResponse');
     expect(asleep.spinners).toBe(0);
 
     const offline = await renderInactiveSession(surface, 'unreachable', undefined, waitingMessage);

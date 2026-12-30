@@ -55,7 +55,7 @@ import {
     type PermissionActionFailureState,
 } from './permissionActionFailure';
 import type { PromptResponseOrigin } from './executionRunPromptResponseTarget';
-import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import { requestWaitsForMachine, type TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import { resolvePermissionDisabledMessage } from '@/components/tools/shell/permissions/permissionDisabledMessage';
 import { usePendingPromptPrimaryFocus, markTranscriptPromptAnswered } from './usePendingPromptPrimaryFocus';
 
@@ -64,6 +64,7 @@ type PermissionFooterProps = PromptResponseOrigin & {
     permission: {
         id: string;
         turnId?: string;
+        requestCreatedAt?: number;
         source?: string;
         nativeChoices?: NativePermissionChoicesV1;
         nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
@@ -319,10 +320,14 @@ const PermissionFooterBody = React.memo(({
     const onceOnlyApproval = executionRun === undefined
         && !supportsSessionPermissionPersistence(requestSource);
     const actions = source.actions;
+    const machineAway = executionRun === undefined && interaction.machineOffline === true;
+    const waitsForMachine = machineAway && requestPending && requestWaitsForMachine(interaction, {
+        tool: toolName, turnId: permission.turnId, createdAt: projectedRequest?.createdAt ?? loadedRequest?.createdAt });
     const canApprovePermissions = callerCanApprovePermissions !== false && (executionRun !== undefined
         ? executionRun.respond !== undefined
-        : actions !== null && interaction.canApprovePermissions);
-    disabledReason = disabledReason ?? (executionRun === undefined ? interaction.permissionDisabledReason : undefined);
+        : actions !== null && interaction.canApprovePermissions && !waitsForMachine);
+    disabledReason = disabledReason ?? (executionRun === undefined ? interaction.permissionDisabledReason : undefined)
+        ?? (waitsForMachine ? 'machineAway' : undefined);
     const styles = stylesheet;
     const historicalAgentId = useHistoricalTranscriptAgentId();
     // The catalog write targets the request's Home; a tray card may leave `serverId` to the transcript source.
@@ -438,6 +443,7 @@ const PermissionFooterBody = React.memo(({
     const submitPermissionChoice = async (choiceId: typeof choices[number]['id'], feedback?: string) => {
         const choice = choices.find(candidate => candidate.id === choiceId);
         if (!choice) return;
+        const requestCreatedAt = permission.requestCreatedAt ?? (planApproval ? occurrenceFacts.requestCreatedAt : undefined);
         const send = async (text?: string) => {
             const { nativeChoice } = buildSessionPermissionChoiceActionAnswer(choice, text);
             if (executionRun !== undefined && nativeChoice) {
@@ -449,7 +455,7 @@ const PermissionFooterBody = React.memo(({
                 ...(projectedTurnId !== undefined ? { turnId: projectedTurnId } : {}),
                 ...choice.response,
                 ...(nativeChoice ? { nativeChoice } : {}),
-                ...(planApproval && occurrenceFacts.requestCreatedAt != null ? { requestCreatedAt: occurrenceFacts.requestCreatedAt } : {}),
+                ...(requestCreatedAt == null ? {} : { requestCreatedAt }),
             });
         };
         if (!planApproval) {
@@ -837,7 +843,7 @@ const PermissionFooterBody = React.memo(({
     const isCodexApprovedForSession = isCodexDecision && isApproved && permission.decision === 'approved_for_session';
     const isCodexApprovedExecPolicy = isCodexDecision && isApproved && permission.decision === 'approved_execpolicy_amendment';
     const isCodexAborted = isCodexDecision && isDenied && permission.decision === 'abort';
-    const sleepingComputerNode = sleepingComputer && isPending
+    const sleepingComputerNode = isPending && canApprovePermissions && (sleepingComputer || machineAway)
         ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="permission-footer" /> : null;
     const actionStatusNode = answerUnconfirmed ? (
         <PermissionAnswerUnconfirmedNotice

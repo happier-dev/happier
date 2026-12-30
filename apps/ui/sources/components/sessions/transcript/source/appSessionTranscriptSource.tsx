@@ -6,7 +6,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import type { Message } from '@happier-dev/session-core/messages';
 import type { AgentEvent } from '@happier-dev/session-core/raw';
 import { shouldReadTranscriptForPendingRequestList, type SessionPendingRequestLists } from '@happier-dev/session-core/pending';
-import { listPendingRequestListsFromSession, readPendingRequestFactsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
+import { listPendingRequestListsFromSession, readPendingRequestFactsFromSession, withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { useSessionAwareness } from '@/sync/domains/session/awareness/useSessionAwareness';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
@@ -31,6 +31,7 @@ import {
     type MessageStoreRef,
 } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { useSessionMachineAway } from '@/components/sessions/model/useSessionMachineAway';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { readSessionRestart } from '@/components/sessions/work/readSessionWorkflowStepRunId';
 import { useSessionSelector } from '@/sync/store/hooks';
@@ -229,7 +230,7 @@ export function useTranscriptMessagesByRefs(refs: readonly MessageStoreRef[]): r
 }
 
 /** Live roots and ancestry share the same narrow app data readers. */
-function createAppSessionTranscriptReads(sessionId: string, serverId: string | null) {
+function createAppSessionTranscriptReads(sessionId: string, serverId: string | null, useMachineAway: () => boolean = () => false) {
     function useSessionField<T>(select: (session: Session | null) => T): T {
         return useSessionSelector(sessionId, serverId ?? undefined, select);
     }
@@ -350,9 +351,10 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         loadToolOutput: (target) => readSessionToolOutput({ ...target, sessionId }),
         usePendingRequests: () => {
             const normalizedSessionId = normalizeSessionId(sessionId);
+            const machineAway = useMachineAway();
             const activeServerId = useActiveServerSnapshot(Boolean(serverId)).serverId;
             const readsTranscript = useStorage(
-                (state) => shouldReadSourcePendingRequests(readScopedSession(state, sessionId, serverId, activeServerId)),
+                (state) => shouldReadSourcePendingRequests(withRequestsHeldByAwayMachine(readScopedSession(state, sessionId, serverId, activeServerId), machineAway)),
                 { sessions: [normalizedSessionId] },
             );
             const selector = React.useMemo(() => {
@@ -361,12 +363,13 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                 let previousTranscript: StorageState['sessionMessages'][string] | undefined;
                 let previousReadsTranscript = false;
                 return (state: StorageState) => {
-                    const session = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
-                    if (session === previousSession
+                    const stored = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
+                    if (stored === previousSession
                         && (!previousReadsTranscript || state.sessionMessages[normalizedSessionId] === previousTranscript)) return current;
+                    const session = withRequestsHeldByAwayMachine(stored, machineAway);
                     const readTranscript = shouldReadSourcePendingRequests(session);
                     const transcript = readTranscript ? state.sessionMessages[normalizedSessionId] : undefined;
-                    previousSession = session;
+                    previousSession = stored;
                     previousTranscript = transcript;
                     previousReadsTranscript = readTranscript;
                     const messages = readTranscript ? readSessionMessagesSnapshot(
@@ -378,16 +381,17 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                     if (!areSessionValuesDeepEqual(current, next)) current = next;
                     return current;
                 };
-            }, [activeServerId]);
+            }, [activeServerId, machineAway]);
             return useStorage(selector, {
                 sessions: [normalizedSessionId], sessionMessages: readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
             });
         },
         usePendingPermissionRequest: (requestId: string | null) => {
             const normalizedSessionId = normalizeSessionId(sessionId);
+            const machineAway = useMachineAway();
             const activeServerId = useActiveServerSnapshot(Boolean(serverId) && requestId !== null).serverId;
             const readsTranscript = useStorage(
-                (state) => requestId !== null && shouldReadSourcePendingRequests(readScopedSession(state, sessionId, serverId, activeServerId)),
+                (state) => requestId !== null && shouldReadSourcePendingRequests(withRequestsHeldByAwayMachine(readScopedSession(state, sessionId, serverId, activeServerId), machineAway)),
                 { sessions: requestId !== null ? [normalizedSessionId] : EMPTY_IDS },
             );
             const selector = React.useMemo(() => {
@@ -398,12 +402,13 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                 let previousReadsTranscript = false;
                 return (state: StorageState): PendingPermissionItem | null => {
                     if (requestId === null) return null;
-                    const session = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
-                    if (session === previousSession
+                    const stored = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
+                    if (stored === previousSession
                         && (!previousReadsTranscript || state.sessionMessages[normalizedSessionId] === previousTranscript)) return current;
+                    const session = withRequestsHeldByAwayMachine(stored, machineAway);
                     const readTranscript = shouldReadSourcePendingRequests(session);
                     const transcript = readTranscript ? state.sessionMessages[normalizedSessionId] : undefined;
-                    previousSession = session;
+                    previousSession = stored;
                     previousTranscript = transcript;
                     previousReadsTranscript = readTranscript;
                     const messages = readTranscript ? readSessionMessagesSnapshot(
@@ -417,7 +422,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                     if (!areSessionValuesDeepEqual(current, next)) current = next;
                     return current;
                 };
-            }, [activeServerId, requestId]);
+            }, [activeServerId, machineAway, requestId]);
             return useStorage(selector, {
                 sessions: requestId !== null ? [normalizedSessionId] : EMPTY_IDS,
                 sessionMessages: requestId !== null && readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
@@ -425,9 +430,10 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         },
         usePendingUserActionRequest: (requestId: string | null) => {
             const normalizedSessionId = normalizeSessionId(sessionId);
+            const machineAway = useMachineAway();
             const activeServerId = useActiveServerSnapshot(Boolean(serverId) && requestId !== null).serverId;
             const readsTranscript = useStorage(
-                (state) => requestId !== null && shouldReadSourcePendingRequests(readScopedSession(state, sessionId, serverId, activeServerId)),
+                (state) => requestId !== null && shouldReadSourcePendingRequests(withRequestsHeldByAwayMachine(readScopedSession(state, sessionId, serverId, activeServerId), machineAway)),
                 { sessions: requestId !== null ? [normalizedSessionId] : EMPTY_IDS },
             );
             const selector = React.useMemo(() => {
@@ -438,12 +444,13 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                 let previousReadsTranscript = false;
                 return (state: StorageState): PendingUserActionItem | null => {
                     if (requestId === null) return null;
-                    const session = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
-                    if (session === previousSession
+                    const stored = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
+                    if (stored === previousSession
                         && (!previousReadsTranscript || state.sessionMessages[normalizedSessionId] === previousTranscript)) return current;
+                    const session = withRequestsHeldByAwayMachine(stored, machineAway);
                     const readTranscript = shouldReadSourcePendingRequests(session);
                     const transcript = readTranscript ? state.sessionMessages[normalizedSessionId] : undefined;
-                    previousSession = session;
+                    previousSession = stored;
                     previousTranscript = transcript;
                     previousReadsTranscript = readTranscript;
                     const messages = readTranscript ? readSessionMessagesSnapshot(
@@ -457,7 +464,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                     if (!areSessionValuesDeepEqual(current, next)) current = next;
                     return current;
                 };
-            }, [activeServerId, requestId]);
+            }, [activeServerId, machineAway, requestId]);
             return useStorage(selector, {
                 sessions: requestId !== null ? [normalizedSessionId] : EMPTY_IDS,
                 sessionMessages: requestId !== null && readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
@@ -566,11 +573,14 @@ function TranscriptOriginAppSourceRoot(props: Readonly<{ source: SessionTranscri
 }
 
 function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
+    const { machineAway: currentMachineAway, machinePowerWord: currentPowerWord } = useSessionMachineAway(props.sessionId, props.serverId);
     const router = useRouter();
     const routerRef = React.useRef(router);
     React.useLayoutEffect(() => { routerRef.current = router; }, [router]);
     const [cell] = React.useState(() => {
         let interaction = props.interaction;
+        let machineAway = currentMachineAway;
+        let machinePowerWord = currentPowerWord;
         let pendingPrompt = props.pendingPrompt;
         let loadOlderOverride = props.loadOlder;
         let olderLoadCount = 0;
@@ -581,11 +591,12 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
         const notify = () => { for (const listener of listeners) listener(); };
         const readPendingPrompt = () => pendingPrompt;
         const usePendingPrompt = () => React.useSyncExternalStore(subscribe, readPendingPrompt, readPendingPrompt);
+        const useMachineAway = () => React.useSyncExternalStore(subscribe, () => machineAway, () => machineAway);
         const sessionId = props.sessionId;
         const serverId = props.serverId ?? null;
         const source: SessionTranscriptSource = {
             kind: 'app', sessionId, serverId,
-            ...createAppSessionTranscriptReads(sessionId, serverId),
+            ...createAppSessionTranscriptReads(sessionId, serverId, useMachineAway),
             ...(pendingPrompt ? {
                 useMetadata: () => {
                     const session = usePendingPrompt()?.session;
@@ -604,8 +615,11 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
             ...(props.answerSurface ? { answerSurface: props.answerSurface } : {}),
             useInteraction: () => {
                 const supplied = React.useSyncExternalStore(subscribe, () => interaction, () => interaction);
+                const away = useMachineAway();
+                const powerWord = React.useSyncExternalStore(subscribe, () => machinePowerWord, () => machinePowerWord);
                 const current = useSessionInteractionSource(sessionId, serverId);
-                return React.useMemo(() => deriveReadOnlyTranscriptInteraction(supplied ?? deriveTranscriptInteractionFromSession(current ?? {}), props.readOnly === true), [current, supplied]);
+                return React.useMemo(() => deriveReadOnlyTranscriptInteraction(supplied ?? deriveTranscriptInteractionFromSession(
+                    current ?? {}, away ? 'unreachable' : undefined, powerWord), props.readOnly === true), [away, current, powerWord, supplied]);
             },
             useConnectionState: () => {
                 const { status } = useSocketStatus();
@@ -688,15 +702,19 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
             },
             actions: props.readOnly === true ? null : createAppSessionTranscriptActions(sessionId, serverId),
         };
-        return { source, update(next: AppSourceProviderProps) {
+        return { source, update(next: AppSourceProviderProps, nextMachineAway: boolean, nextPowerWord: string | null) {
             loadOlderOverride = next.loadOlder;
-            if (interaction === next.interaction && pendingPrompt === next.pendingPrompt) return;
+            if (interaction === next.interaction && pendingPrompt === next.pendingPrompt
+                && machineAway === nextMachineAway && machinePowerWord === nextPowerWord) return;
+            machineAway = nextMachineAway;
+            machinePowerWord = nextPowerWord;
             interaction = next.interaction;
             pendingPrompt = next.pendingPrompt;
             notify();
         } };
     });
-    React.useLayoutEffect(() => { cell.update(props); }, [cell, props.interaction, props.loadOlder, props.pendingPrompt]);
+    React.useLayoutEffect(() => { cell.update(props, currentMachineAway, currentPowerWord); },
+        [cell, currentMachineAway, currentPowerWord, props.interaction, props.loadOlder, props.pendingPrompt]);
     const readReactionHome = React.useCallback(() =>
         resolveTranscriptMessageServerId(props.sessionId, props.serverId, getAppliedActiveServerId()),
     [props.serverId, props.sessionId]);

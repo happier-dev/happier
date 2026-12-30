@@ -703,6 +703,7 @@ describe('global Voice post-End permission custody', () => {
                 method: `${SESSION_ID}:${RPC_METHODS.SESSION_PERMISSION_RESPOND}`,
                 params: {
                     id: REQUEST_ID,
+                    requestCreatedAt: NOW_MS - 10,
                     approved,
                     decision: rpcDecision,
                     answeringClientCategory: 'web',
@@ -748,7 +749,7 @@ describe('global Voice post-End permission custody', () => {
         expect(permissionRpc).toHaveBeenCalledWith(expect.objectContaining({
             serverUrl: 'https://b.example.test',
             method: `${SESSION_ID}:${RPC_METHODS.SESSION_PERMISSION_RESPOND}`,
-            params: { id: REQUEST_ID, approved: true, decision: 'approved', answeringClientCategory: 'web' },
+            params: { id: REQUEST_ID, requestCreatedAt: NOW_MS - 10, approved: true, decision: 'approved', answeringClientCategory: 'web' },
         }));
     });
 

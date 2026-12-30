@@ -249,14 +249,14 @@ it('projects only the exact pending occurrence and honors Voice permission shari
   expect(JSON.stringify(voice)).not.toContain('Which colour?');
 });
 
-it.each([true, false])('uses the pending mark to select live or retained delivery (%s)', async (isSecret) => {
-  const serverId = await homes.addHome({ name: 'Question delivery', serverUrl: `https://question-delivery-${isSecret}.test`,
+it.each([[true, true], [false, true], [true, false], [false, false]])('uses the pending mark to select live or retained delivery (secret %s, active %s)', async (isSecret, active) => {
+  const serverId = await homes.addHome({ name: 'Question delivery', serverUrl: `https://question-delivery-${isSecret}-${active}.test`,
     accountId: 'alice', currentAccount: true });
   const sessionId = 'question-delivery';
   const requestId = 'ask';
   const turnId = 'turn-1';
   const requestCreatedAt = 200;
-  const session = createSessionFixture({ id: sessionId, active: true, encryptionMode: 'plain',
+  const session = createSessionFixture({ id: sessionId, active, encryptionMode: 'plain',
     access: createSessionAccessFixture('owner'), agentState: { requests: {
       [requestId]: { kind: 'user_action', tool: 'AskUserQuestion', turnId, createdAt: requestCreatedAt,
         arguments: { questions: [{ id: 'phrase', question: 'Enter the access phrase?', isSecret }] } },

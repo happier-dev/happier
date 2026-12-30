@@ -7,6 +7,7 @@ export type ActivityPermissionAction = Readonly<{
     sessionId: string;
     requestId: string;
     turnId?: string;
+    requestCreatedAt?: number;
 }>;
 
 /**
@@ -27,7 +28,7 @@ export type ParsedActivityInteraction = Readonly<{
     serverUrl: string | null;
     permissionAction: ActivityPermissionAction | null;
     questionTarget?: ActivityQuestionTarget;
-    questionAction?: Readonly<{ sessionId: string; requestId: string; turnId: string; answers: Readonly<Record<string, readonly string[]>> }> | null;
+    questionAction?: Readonly<{ sessionId: string; requestId: string; turnId: string; requestCreatedAt?: number; answers: Readonly<Record<string, readonly string[]>> }> | null;
     workflowRun: ActivityWorkflowRunTarget | null;
     guardAction?: 'keepRunning' | 'stopNow';
 }>;

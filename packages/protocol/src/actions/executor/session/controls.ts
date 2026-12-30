@@ -296,10 +296,8 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
           const occurrence = pending?.find(request => request.requestId === data.requestId
             && (data.turnId === undefined || data.turnId === null || request.turnId === data.turnId));
           const followUp = readOfferedPermissionFollowUp(occurrence?.nativeChoices, nativeChoice);
-          const input = parsed.data as AdmittedActionInputById['session.permission.respond'];
-          const requestCreatedAt = nativeChoice === undefined
-            ? readTriggeredSessionAttentionCreatedAt(input, ctx, 'permission') ?? input.requestCreatedAt
-            : undefined;
+          const requestCreatedAt = readTriggeredSessionAttentionCreatedAt(parsed.data, ctx, 'permission')
+            ?? (typeof data.requestCreatedAt === 'number' ? data.requestCreatedAt : undefined);
           const res = await deps.sessionPermissionRespond({
             sessionId,
             context: ctx,

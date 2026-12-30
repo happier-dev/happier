@@ -129,7 +129,8 @@ export function notifyActivityAgentRequest(params: Readonly<{
         address,
         requestId,
         ...(typeof params.turnId === 'string' && params.turnId.trim().length > 0
-            ? { turnId: params.turnId.trim() }
+            ? { turnId: params.turnId.trim(),
+                ...(params.requestCreatedAt !== undefined ? { requestCreatedAt: params.requestCreatedAt } : {}) }
             : {}),
         requestKind: params.requestKind,
         ...(params.requestCreatedAt !== undefined ? { requestCreatedAt: params.requestCreatedAt } : {}),

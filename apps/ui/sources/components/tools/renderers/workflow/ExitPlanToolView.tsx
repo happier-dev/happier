@@ -122,7 +122,9 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     const [changeRequestText, setChangeRequestText] = React.useState('');
 
     const isRunning = tool.state === 'running';
-    const canApprovePermissions = actions !== null && sourceInteraction.canApprovePermissions && interaction?.canApprovePermissions !== false;
+    // Approving a plan also sets how the agent goes on and writes its Tasks (`requestWaitsForMachine`).
+    const waitsForMachine = sourceInteraction.machineOffline === true;
+    const canApprovePermissions = actions !== null && sourceInteraction.canApprovePermissions && interaction?.canApprovePermissions !== false && !waitsForMachine;
     // A plan asked as a permission is answered in the one place that asks for it; other rows only show it.
     const answersHere = useNativePlanAnsweredByCard(permissionRequestId) || !shouldShowGenericPermissionPromptForRequest({ toolName: tool.name,
         requestKind: tool.permission?.kind ?? activeRequest?.kind });
@@ -161,7 +163,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         return typeof request?.tool === 'string' && normalizeToolNameForView(request.tool) === 'ExitPlanMode';
     }, []);
     const disabledMessage =
-        resolvePermissionDisabledMessage(interaction?.permissionDisabledReason ?? sourceInteraction.permissionDisabledReason);
+        resolvePermissionDisabledMessage(interaction?.permissionDisabledReason ?? sourceInteraction.permissionDisabledReason ?? (waitsForMachine ? 'machineAway' : undefined));
     const primaryAnswerRef = usePendingPromptPrimaryFocus(permissionRequestId,
         Boolean(canInteract) && !isApproving && !isRejecting && !isRequestingChanges, messageId, occurrenceFacts);
     const handleApprove = React.useCallback(async (mode?: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan', opts?: { updatedPermissions?: unknown }) => {

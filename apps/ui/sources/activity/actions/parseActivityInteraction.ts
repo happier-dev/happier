@@ -1,5 +1,6 @@
 import { NotificationsNotifyMeDataViewV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import { isNotificationQuestionAnswerAction, readNotificationQuestionAnswer } from '@happier-dev/protocol/push/notificationQuestionActions';
+import { SessionQuestionRequestCreatedAtSchema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { GuardStopWarningPushDataV1Schema, WorkflowRunUpdateNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
 
@@ -161,20 +162,27 @@ export function parseActivityInteraction(params: Readonly<{
         && (readServerId(params.data) || resolveServerUrl(params.data))
         ? readActivityQuestionTarget({ sessionId, requestId, turnId, requestCreatedAt: params.data.requestCreatedAt })
         : undefined;
-    const questionAction = answers && sessionId && requestId && turnId && accountId
-        ? { sessionId, requestId, turnId, answers } : null;
+    const rawStamp = isRecord(params.data) ? params.data.requestCreatedAt : undefined;
+    const stamp = rawStamp === undefined
+        ? { success: true as const, data: undefined }
+        : SessionQuestionRequestCreatedAtSchema.safeParse(rawStamp);
+    const requestOccurrence = stamp.success && turnId && stamp.data !== undefined
+        ? { requestCreatedAt: stamp.data } : {};
+    const questionAction = stamp.success && answers && sessionId && requestId && turnId && accountId
+        ? { sessionId, requestId, turnId, answers, ...requestOccurrence } : null;
     // A workflow Run is addressed by identity, so its route is derived here and
     // deliberately takes precedence over any `url` the payload carries.
     const route = workflowRun
         ? createWorkflowRunUpdateRoute(workflowRun, readServerId(params.data))
         : activitySurfaceRoute ?? resolveRoute(params.data);
     const resolvedPermissionAction =
-        permissionAction && sessionId && requestId
+        stamp.success && permissionAction && sessionId && requestId
             ? {
                 action: permissionAction,
                 sessionId,
                 requestId,
                 ...(turnId ? { turnId } : {}),
+                ...requestOccurrence,
             }
             : null;
 
@@ -185,7 +193,7 @@ export function parseActivityInteraction(params: Readonly<{
     return {
         actionIdentifier,
         isDefaultTap,
-        isOpenAction: isOpenAction || isQuestionAction && !questionAction,
+        isOpenAction: isOpenAction || isQuestionAction && !questionAction || permissionAction !== null && !stamp.success,
         route,
         serverUrl: resolveServerUrl(params.data),
         permissionAction: resolvedPermissionAction,

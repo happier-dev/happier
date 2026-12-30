@@ -1,9 +1,11 @@
+import { withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
+import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 
 import { resolveAgentIdForPermissionUi } from '@/agents/catalog/resolve';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
+import { isTranscriptPendingRequestAnswerable } from '@/utils/sessions/deriveTranscriptInteraction';
 import { listPendingPermissionRequests } from '@/utils/sessions/sessionUtils';
 import { formatPermissionRequestDisplaySummary } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import type { SessionPendingRequest } from '@happier-dev/session-core/pending';
@@ -47,14 +49,13 @@ export type SessionPendingPermission = Readonly<{
 export function listSessionPendingPermissions(
     session: Session,
     accountScope: ServerAccountScope | null | undefined,
-    permissionRequests: readonly SessionPendingRequest[] = listPendingPermissionRequests(session),
+    permissionRequests?: readonly SessionPendingRequest[],
+    machineReachability?: SessionMachineReachability,
 ): readonly SessionPendingPermission[] {
-    const canApprove = deriveTranscriptInteractionFromSession({
-        access: session.access,
-        active: session.active,
-    }).canApprovePermissions;
+    const requests = permissionRequests ?? listPendingPermissionRequests(withRequestsHeldByAwayMachine(session, machineReachability === 'unreachable'));
     const metadata = session.metadata as Readonly<{ flavor?: string | null }> | null | undefined;
-    return permissionRequests.map((request): SessionPendingPermission => {
+    return requests.map((request): SessionPendingPermission => {
+        const canApprove = isTranscriptPendingRequestAnswerable(session, request, machineReachability);
         const hasNativeChoices = request.nativeChoices !== undefined;
         const policy: SessionPermissionAnswerPolicy = hasNativeChoices ? { protocol: 'unavailable', usePermissionUpdates: false } : resolveSessionPermissionAnswerPolicy({
             permissionBehavior: resolveSessionPermissionBehavior({

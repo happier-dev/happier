@@ -875,10 +875,11 @@ export class ApiSessionClient extends EventEmitter {
     private readonly executionRunPendingCustody = new Map<string, BoundExecutionRunPendingInput>();
     private readonly executionRunPendingTargetListeners = new Set<(runId: string) => void | Promise<void>>();
     private pendingNativeAnswerHandler: ((answer: PendingNativeAnswerV1, params: unknown) =>
-        Promise<PendingNativeAnswerOutcomeV1>) | null = null;
+        Promise<PendingNativeAnswerOutcomeV1 | 'waiting'>) | null = null;
     private pendingNativeAnswerDrain: Promise<void> | null = null;
     private pendingNativeAnswerWake = false;
-    private pendingNativeAnswerSettlement: { localId: string; outcome: PendingNativeAnswerOutcomeV1 } | null = null;
+    /** The effect of each answer whose settlement the Home has not acknowledged, so none runs twice. */
+    private readonly pendingNativeAnswerSettlements = new Map<string, PendingNativeAnswerOutcomeV1>();
     private readonly initialExecutionRunPendingTargetIds: readonly string[];
     private readonly terminalPendingSettlementLocalIdsInFlight = new Set<string>();
     private readonly terminalPendingSettlementOperationAbortController = new AbortController();
@@ -992,6 +993,10 @@ export class ApiSessionClient extends EventEmitter {
         void this.wakePendingNativeAnswerDrain();
     }
 
+    notifyPendingNativeAnswerRequestReady(): void {
+        void this.wakePendingNativeAnswerDrain();
+    }
+
     private wakePendingNativeAnswerDrain(): Promise<void> | undefined {
         if (!this.pendingNativeAnswerHandler || !this.socket?.connected
             || (this.sessionSyncPendingInputServerContractResult?.pendingInputProtocolVersion ?? 0)
@@ -1017,40 +1022,53 @@ export class ApiSessionClient extends EventEmitter {
         const isCurrent = () => !signal.aborted && this.socket === socket
             && this.sessionConnectionEpoch === sessionConnectionEpoch && socket.connected;
         if (!handler) return;
+        // Answers whose request has no waiting Agent yet. The Home hands out the next one behind them;
+        // one to the same request stays behind the older answer to it.
+        const waitingLocalIds: string[] = [];
+        const waitingRequestIds = new Set<unknown>();
         while (isCurrent()) {
             const read = await emitSocketWithAck({ socket, event: SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1,
-                payload: { v: 1 as const }, signal });
+                payload: { v: 1 as const, ...(waitingLocalIds.length > 0 ? { waitingLocalIds } : {}) }, signal });
             if (!isCurrent() || !read || typeof read !== 'object' || !('ok' in read) || read.ok !== true
                 || !('answer' in read)) return;
             const answer = readPendingNativeAnswerV1(read.answer);
             if (!answer) {
-                if (read.answer === null) this.pendingNativeAnswerSettlement = null;
+                if (read.answer === null) this.pendingNativeAnswerSettlements.clear();
                 return;
             }
-            if (this.pendingNativeAnswerSettlement?.localId !== answer.localId) {
+            let outcome = this.pendingNativeAnswerSettlements.get(answer.localId);
+            if (outcome === undefined) {
                 const opened = await this.rpcHandlerManager.decodePendingNativeAnswerParams(answer);
                 if (!isCurrent()) return;
-                // Remember the effect while an ACK is outstanding, so reconnect can
-                // settle the same row without re-running the native answer.
-                this.pendingNativeAnswerSettlement = { localId: answer.localId,
-                    outcome: opened ? await handler(answer, opened.params).catch(() => {
+                const requestId = readRecordProperty(opened?.params, 'id');
+                const result = !opened ? 'permission_request_not_found'
+                    : waitingRequestIds.has(requestId) ? 'waiting'
+                    : await handler(answer, opened.params).catch(() => {
                         // It may already have taken effect, so it never runs again. A request still open can be answered again.
                         logger.debug('[pendingQueue] native answer failed', { sessionId: this.sessionId });
                         return 'permission_request_not_found' as const;
-                    }) : 'permission_request_not_found' };
+                    });
+                if (result === 'waiting') {
+                    waitingLocalIds.push(answer.localId);
+                    waitingRequestIds.add(requestId);
+                    continue;
+                }
+                outcome = result;
+                // Remember the effect while an ACK is outstanding, so reconnect can
+                // settle the same row without re-running the native answer.
+                this.pendingNativeAnswerSettlements.set(answer.localId, outcome);
             }
             if (!isCurrent()) return;
             const settled = await emitSocketWithAck({ socket, event: SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1,
-                payload: { v: 1 as const, ...this.pendingNativeAnswerSettlement }, signal });
-            const { outcome } = this.pendingNativeAnswerSettlement;
+                payload: { v: 1 as const, localId: answer.localId, outcome }, signal });
             if (settled && typeof settled === 'object' && 'error' in settled && settled.error === 'invalid_request'
                 && outcome !== 'applied' && outcome !== 'permission_request_not_found') {
                 // An older Home knows only one ending for an answer that wasn't given. Without it the row would stay.
-                this.pendingNativeAnswerSettlement = { localId: answer.localId, outcome: 'permission_request_not_found' };
+                this.pendingNativeAnswerSettlements.set(answer.localId, 'permission_request_not_found');
                 continue;
             }
             if (!settled || typeof settled !== 'object' || !('ok' in settled) || settled.ok !== true) return;
-            this.pendingNativeAnswerSettlement = null;
+            this.pendingNativeAnswerSettlements.delete(answer.localId);
         }
     }
 
@@ -1232,7 +1250,7 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     async respondToSessionActionConfirmation(
-        response: Readonly<{ id: string; turnId?: string; approved: boolean; decision?: string;
+        response: Readonly<{ id: string; turnId?: string; requestCreatedAt?: number; approved: boolean; decision?: string;
             answeringClientCategory?: import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').SessionPermissionAnsweringClientCategoryV1 }>,
         actor: import('@happier-dev/protocol').SessionPermissionAccountUserDecisionActorV1,
     ): Promise<'resolved' | 'not_found' | 'invalid'> {
@@ -1249,7 +1267,8 @@ export class ApiSessionClient extends EventEmitter {
         const outstanding = store.readOutstandingRequest(response.id);
         if (!outstanding || outstanding.source !== HAPPIER_ACTION_REQUEST_SOURCE) {
             const completedTarget = store.readCompletedResponseTarget(response.id);
-            if (!completedTarget) return 'not_found';
+            if (!completedTarget || (response.requestCreatedAt !== undefined
+                && completedTarget.completedRequest.createdAt !== response.requestCreatedAt)) return 'not_found';
             if (!decision || hasForbiddenNativeFields) return 'invalid';
             const completed = store.readCompletedPermissionResponseClaim({
                 requestId: response.id,
@@ -1264,6 +1283,7 @@ export class ApiSessionClient extends EventEmitter {
             });
             return completed.status === 'rejoined' ? 'resolved' : 'not_found';
         }
+        if (response.requestCreatedAt !== undefined && outstanding.createdAt !== response.requestCreatedAt) return 'not_found';
         if (hasForbiddenNativeFields) return 'invalid';
         const target = SessionActionConfirmationResponseTargetV1Schema.safeParse(outstanding.responseTarget);
         if (!target.success || !decision || response.turnId !== target.data.turnId) return 'invalid';
@@ -1626,7 +1646,11 @@ export class ApiSessionClient extends EventEmitter {
             sessionId: this.sessionId,
             onArchivedAtFromServer: archivedAt => this.applyArchivedAtSnapshot(archivedAt),
             onProjectKeyFromServer: projectKey => { this.projectKey = projectKey; },
-            onTurnStatusFromServer: this.materializationRuntime.observeHomeTurnStatus,
+            onTurnStatusFromServer: (status, observedAt, turnId) => {
+                this.materializationRuntime.observeHomeTurnStatus(status, observedAt, turnId);
+                // The daemon ends the turn of a process that died; a kept answer may wait for just that.
+                if (status !== null && status !== 'in_progress') this.notifyPendingNativeAnswerRequestReady();
+            },
             ...this.storedContentCrypto,
             getMetadataLayoutVersion: () => this.metadataLayoutVersion,
             getMetadata: () => this.metadata,
@@ -3498,6 +3522,7 @@ export class ApiSessionClient extends EventEmitter {
 
     private acceptFinishedTurn(turnId: string): void {
         this.lastFinishedTurnId = turnId;
+        this.notifyPendingNativeAnswerRequestReady();
         const observation = this.finishedTurnObservation;
         if (observation?.turnId !== turnId) return;
         this.finishedTurnObservation = null;
@@ -3667,6 +3692,9 @@ export class ApiSessionClient extends EventEmitter {
      */
     private observeDurableTerminalSessionTurnMutationForPendingDrain(mutation: SessionTurnMutationV1): void {
         if (this.closed) return;
+        if (mutation.action === 'complete' || mutation.action === 'cancel' || mutation.action === 'fail') {
+            this.notifyPendingNativeAnswerRequestReady();
+        }
         const pendingQueueState = this.materializationRuntime.getPendingQueueState();
         logger.debug('[pendingQueue] turn-end drain trigger', {
             sessionId: this.sessionId,

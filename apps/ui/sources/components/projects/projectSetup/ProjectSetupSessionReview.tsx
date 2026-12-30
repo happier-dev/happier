@@ -41,6 +41,8 @@ export const ProjectSetupSessionReviews = React.memo(
   ) {
     const transcriptSource = useSessionTranscriptSource();
     const interaction = transcriptSource.useInteraction();
+    // It decides a running Action on that computer, which nothing keeps for later.
+    const canDecide = interaction.canApprovePermissions && interaction.machineOffline !== true;
     const { serverId, accountId, binding, operations } = useSessionSetupOperations(props);
     // A decided review stays as its settled line after the hold clears, for this mounted transcript.
     const [decided, setDecided] = React.useState<
@@ -91,7 +93,7 @@ export const ProjectSetupSessionReviews = React.memo(
             scope={scope}
             decided={entry.decision}
             onDecided={onDecided}
-            canApprovePermissions={interaction.canApprovePermissions}
+            canApprovePermissions={canDecide}
           />
         ))}
         {live.map((operation) => (
@@ -101,7 +103,7 @@ export const ProjectSetupSessionReviews = React.memo(
             scope={scope}
             decided={null}
             onDecided={onDecided}
-            canApprovePermissions={interaction.canApprovePermissions}
+            canApprovePermissions={canDecide}
           />
         ))}
       </View>

@@ -2283,7 +2283,9 @@ function SessionViewLoaded(props: Omit<Parameters<typeof SessionViewLoadedConten
     });
     const interaction = React.useMemo(
         () => narrowTranscriptInteractionForPresentation(deriveTranscriptInteractionFromSession(props.session, props.machineReachability, props.machinePower?.word), props.embedded, ownsComposerSeat),
-        [props.session.access, props.session.active, props.session.presence, props.machineReachability, props.machinePower?.word, props.embedded, ownsComposerSeat],
+        [props.session.access, props.session.active, props.session.presence, props.session.archivedAt, props.session.metadata,
+            props.session.ownerMetadataView, props.session.historicalContentReadOnly, props.machineReachability,
+            props.machinePower?.word, props.embedded, ownsComposerSeat],
     );
     return <AppSessionTranscriptSourceProvider sessionId={props.sessionId} serverId={props.routeServerId ?? props.session.serverId} interaction={interaction} navigation={props.embedded?.navigation}>
         <SessionDraftAdmissionContext.Provider value={ownsComposerSeat && draftHydrationAdmitted}>

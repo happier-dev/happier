@@ -1,3 +1,4 @@
+import { createActivityRequestMachineReachabilitySelector } from '@/activity/source/activityRequestMachineReachability';
 import * as React from 'react';
 import { usePendingNavigationProjection } from '@/activity/source/usePendingNavigationOverview';
 import { nextPendingRequest, selectNextPendingInboxItems } from '@/activity/source/nextPendingRequest';
@@ -52,10 +53,13 @@ export function NextPendingNavigationHost() {
         return next;
     }, [activeServerId, pending.candidates]);
     const bindings = useServerCredentialAccountScopeBindings(homeIds);
-    const readSource = React.useCallback(() => ({
-        ...selectSource(storage.getState()),
-        audienceScopes: new Map([...bindings].map(([serverId, binding]) => [serverId, binding.scope])),
-    }), [bindings, selectSource]);
+    const selectReachability = React.useMemo(createActivityRequestMachineReachabilitySelector, []);
+    const audienceScopes = React.useMemo(() => new Map([...bindings].map(([serverId, binding]) => [serverId, binding.scope])), [bindings]);
+    const readSource = React.useCallback(() => {
+        const state = storage.getState();
+        const source = { ...selectSource(state), audienceScopes };
+        return { ...source, requestMachineReachability: selectReachability(source, state) };
+    }, [audienceScopes, selectReachability, selectSource]);
     const frameRef = React.useRef({ readSource, bindings, router });
     frameRef.current = { readSource, bindings, router };
     const mountedRef = React.useRef(false);

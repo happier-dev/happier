@@ -7,6 +7,7 @@ import { isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentR
 import { t } from '@/text';
 import { resolvePermissionRequestId } from '@/components/tools/renderers/core/resolvePermissionRequestId';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
+import { isPendingRequestAnswerableHere, type AnswerableRequest, type TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 /** Answer identity is a separate, host-stamped actor, never the worker's requester. */
@@ -82,6 +83,17 @@ export function isComposerTrayQuestion(request: Readonly<{ tool: string; kind?: 
   if (!isStructuredAgentQuestion({ toolName: request.tool, requestKind: request.kind, questionV1: request.questionV1 })) return false;
   const context = request.questionV1;
   return !(typeof context === 'object' && context !== null && 'mode' in context && context.mode === 'continue');
+}
+
+/**
+ * The questions a Session's composer tray holds for this person. Its transcript always shows a waiting question too, on
+ * the call's row or after the last message; one they can't answer stays only there, whole and with its one reason.
+ */
+export function listComposerTrayQuestions<Request extends AnswerableRequest & Readonly<{ kind: 'permission' | 'user_action'; tool: string }>>(
+  requests: readonly Request[],
+  interaction: TranscriptInteraction,
+): Request[] {
+  return requests.filter((request) => isComposerTrayQuestion(request) && isPendingRequestAnswerableHere(interaction, request));
 }
 
 export type AskUserQuestionFooterHint =

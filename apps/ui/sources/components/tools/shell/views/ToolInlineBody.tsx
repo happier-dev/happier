@@ -119,7 +119,7 @@ function ToolInlineBodyContent(props: ToolInlineBodyProps) {
                     kind: 'user_action',
                     source: tool.permission.source,
                     arguments: tool.input,
-                    createdAt: tool.createdAt,
+                    createdAt: tool.permission.requestCreatedAt ?? null,
                     turnId: tool.permission.turnId,
                 }}
                 sessionId={props.sessionId}

@@ -471,13 +471,14 @@ describe('ToolTimelineRow (permission pending)', () => {
             permission: { id: 'perm-landed', kind: 'command', status: 'pending' },
         };
         function Tray(props: { requestIds: readonly string[] }) { useHoldInComposerTray('s1', props.requestIds); return null; }
-        const render = (trayHolds: readonly string[] | null) => renderWithSessionTranscriptSource(
+        const render = (trayHolds: readonly string[] | null, canApprovePermissions = true) => renderWithSessionTranscriptSource(
             <>
                 {trayHolds ? <Tray requestIds={trayHolds} /> : null}
                 <ToolTimelineRow tool={tool} metadata={null} sessionId="s1" serverId="home" messageId="m-landed"
-                    interaction={{ canSendMessages: true, canApprovePermissions: true }} />
+                    interaction={{ canSendMessages: true, canApprovePermissions }} />
             </>,
-            createTestSessionTranscriptSource({ serverId: 'home', loadSidechain: (sidechainId) => ensureSidechainMessagesLoadedMock('s1', sidechainId) }));
+            createTestSessionTranscriptSource({ serverId: 'home', actions: {} as never,
+                interaction: { canSendMessages: true, canApprovePermissions }, loadSidechain: (sidechainId) => ensureSidechainMessagesLoadedMock('s1', sidechainId) }));
         const pointer = (screen: Awaited<ReturnType<typeof render>>) => {
             expect(screen.findAllByType('PermissionFooter' as any)).toHaveLength(0);
             return screen.findByTestId('permission-pending-pointer')?.props.accessibilityLabel;
@@ -487,6 +488,8 @@ describe('ToolTimelineRow (permission pending)', () => {
             expect(pointer(await render(null))).toBe('status.waitingForYourResponse');
             expect(pointer(await render(['perm-other']))).toBe('status.waitingForYourResponse');
             expect(pointer(await render(['perm-landed']))).toBe('tools.askUserQuestion.answeringBelow');
+            // Someone who can't answer it isn't sent to the tray's refusal.
+            expect(pointer(await render(['perm-landed'], false))).toBe('session.sharing.permissionApprovalsDisabledTitle');
             // A Next landing reveals the call; the tray keeps the one set of buttons.
             setPendingNavigationLanding({ serverId: 'home', sessionId: 's1' }, 'perm-landed', 'pending', 'transcript');
             expect(pointer(await render(['perm-landed']))).toBe('tools.askUserQuestion.answeringBelow');

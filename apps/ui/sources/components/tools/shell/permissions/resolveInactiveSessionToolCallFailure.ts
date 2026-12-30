@@ -9,11 +9,10 @@ type SessionReach = Readonly<{
 
 /**
  * An open call whose Session reads as inactive only because its Machine is offline. Nobody knows yet how it ends;
- * one that waits for permission still waits, and can be answered once the Machine is back.
+ * one that waits for permission still waits, and an answer to it is kept until the Machine is back.
  */
-export function isToolCallOnOfflineMachine(params: SessionReach): boolean {
-    return params.machineOffline === true && params.permissionDisabledReason === 'inactive'
-        && params.tool.state === 'running';
+export function isToolCallOnOfflineMachine(params: Pick<SessionReach, 'tool' | 'machineOffline'>): boolean {
+    return params.machineOffline === true && params.tool.state === 'running';
 }
 
 export function resolveInactiveSessionToolCallFailure(params: SessionReach): ToolCall {

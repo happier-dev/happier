@@ -431,7 +431,8 @@ vi.mock('@/components/plugins/surfaces/PluginContextualResourceStoreProvider', (
         children: (snapshot: null) => React.ReactNode;
     }>) => <>{props.children(null)}</>,
 }));
-vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
+vi.mock('@/components/sessions/model/useSessionMachineTarget', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/sessions/model/useSessionMachineTarget')>(),
     useSessionMachineTarget: () => ({ machineId: 'machine-1' }),
 }));
 vi.mock('@/hooks/server/useFeatureEnabled', async (importOriginal) => {

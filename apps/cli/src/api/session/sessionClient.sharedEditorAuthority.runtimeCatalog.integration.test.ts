@@ -654,7 +654,7 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
             decodeBase64(request.patch.sharedMetadata.ciphertext),
         )).toHaveProperty('actionConfirmationsV1.requests');
         const actionState = (client.getMetadataSnapshot() as Record<string, unknown>)
-            .actionConfirmationsV1 as { requests: Record<string, { turnId: string }> };
+            .actionConfirmationsV1 as { requests: Record<string, { turnId: string; createdAt: number }> };
         const requestId = Object.keys(actionState.requests)[0];
         if (!requestId) throw new Error('Expected one Action confirmation request');
         await expect(client.respondToSessionActionConfirmation({
@@ -667,17 +667,16 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
             accountId: 'authorized-approver',
             relationship: 'sharedApprover',
         })).resolves.toBe('invalid');
-        await expect(client.respondToSessionActionConfirmation({
-            id: requestId,
-            turnId: 'turn-1',
-            approved: true,
-            decision: 'approved',
-        }, {
-            kind: 'accountUser',
-            accountId: 'authorized-approver',
-            relationship: 'sharedApprover',
-        })).resolves.toBe('resolved');
+        const requestCreatedAt = actionState.requests[requestId]!.createdAt;
+        const response = { id: requestId, turnId: 'turn-1', approved: true, decision: 'approved', requestCreatedAt };
+        const actor = { kind: 'accountUser', accountId: 'authorized-approver', relationship: 'sharedApprover' } as const;
+        await expect(client.respondToSessionActionConfirmation({ ...response, requestCreatedAt: requestCreatedAt + 1 }, actor))
+            .resolves.toBe('not_found');
+        await expect(client.respondToSessionActionConfirmation(response, actor)).resolves.toBe('resolved');
         await expect(confirmation).resolves.toMatchObject({ decision: 'approve' });
+        await expect(client.respondToSessionActionConfirmation(response, actor)).resolves.toBe('not_found');
+        await expect(client.respondToSessionActionConfirmation({ ...response, requestCreatedAt: requestCreatedAt + 1 }, actor))
+            .resolves.toBe('not_found');
         const completed = ((client.getMetadataSnapshot() as Record<string, unknown>)
             .actionConfirmationsV1 as { completedRequests: Record<string, Record<string, unknown>> })
             .completedRequests[requestId];

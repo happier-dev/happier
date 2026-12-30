@@ -84,7 +84,7 @@ describe('PermissionFooter source authority', () => {
         expect(choices.filter(node => !['permission-footer.allow', 'permission-footer.deny', 'permission-footer.stop']
             .includes(node.props.testID))).toHaveLength(0);
         await screen.pressByTestIdAsync('permission-footer.allow');
-        expect(respondToPermission).toHaveBeenCalledWith({ id: 'edit', approved: true, turnId: 'native-turn' });
+        expect(respondToPermission).toHaveBeenCalledWith({ id: 'edit', approved: true, turnId: 'native-turn', requestCreatedAt: 1 });
     });
 
     it.each([

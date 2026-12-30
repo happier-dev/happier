@@ -5,8 +5,8 @@ import { resolveActivityInteractionCommand } from './resolveActivityInteractionC
 it('routes a two-string LiveActivityIntent to the current permission or reply', () => {
     const source = 'HappierFocusLiveActivity';
     const sessionTarget = createActivitySurfaceSessionTarget('session', 'home');
-    const resolve = (requestId: string, choiceId: string | null, serverId = 'home') => resolveActivityInteractionCommand({
-        actionIdentifier: createLiveActivityAskTarget(createActivitySurfaceSessionTarget('session', serverId), requestId, choiceId),
+    const resolve = (requestId: string, choiceId: string | null, serverId = 'home', requestCreatedAt?: number) => resolveActivityInteractionCommand({
+        actionIdentifier: createLiveActivityAskTarget(createActivitySurfaceSessionTarget('session', serverId), requestId, choiceId, requestCreatedAt),
         defaultActionIdentifier: 'open-inbox',
         data: {},
         surfaceName: source,
@@ -23,7 +23,9 @@ it('routes a two-string LiveActivityIntent to the current permission or reply', 
         payload: { sessionId: 'session', requestId: 'ask', turnId: 'turn', nativeChoice: { requirementId: 'ask', choiceId: 'one' } },
         surface: { interaction: createLiveActivityAskTarget(sessionTarget, 'ask', 'one') },
     });
-    expect(resolve('ask', 'deny')).toMatchObject({ kind: 'executeAction', payload: { decision: 'denied' } });
+    expect(resolve('ask', 'deny', 'home', 4321)).toMatchObject({
+        kind: 'executeAction', payload: { decision: 'denied', requestCreatedAt: 4321 },
+    });
     expect(resolve('question', null)).toMatchObject({ kind: 'focusComposer', sessionId: 'session', serverId: 'home' });
     expect(resolve('old', 'one')).toEqual({ kind: 'ignore', reason: 'stale' });
     expect(resolve('ask', 'forged')).toEqual({ kind: 'ignore', reason: 'stale' });

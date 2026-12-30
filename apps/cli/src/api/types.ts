@@ -964,6 +964,7 @@ export type AgentState = {
            * Timestamp (ms) when a push notification was sent for this permission request.
            * Used to avoid duplicate notifications across restarts/resumes.
            */
+          replacedRequestCreatedAt?: number
           pushNotifiedAt?: number
           /**
            * Private, outstanding-only first-answer-wins permission claim.
@@ -992,6 +993,7 @@ export type AgentState = {
         currentHandler?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionHandlerV1,
         answeredBy?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionHandlerV1,
         structuredAnswersV1?: import('@happier-dev/protocol/tools/structuredQuestionAnswersV1').StructuredQuestionAnswersV1,
+        answerDetails?: import('@happier-dev/protocol/tools/structuredQuestionAnswersV1').StructuredQuestionAnswerDetailsV1,
         status: 'canceled' | 'denied' | 'approved',
       reason?: string,
       mode?: PermissionMode,

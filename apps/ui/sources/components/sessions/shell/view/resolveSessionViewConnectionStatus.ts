@@ -75,8 +75,8 @@ export type SessionViewProviderBindingLine = Readonly<{
 
 /**
  * Whether a permission request waits on the person, decided once from the Session's status and its
- * open requests: `card` (the approval card shows it), `unreachable` (one waits, but no card can
- * show it while the machine is offline or asleep), `owner` (somebody else answers it: the
+ * open requests: `card` (the approval card shows it), `unreachable` (one waits while the
+ * machine is offline or asleep: its card takes the answer, and the line says what the agent still needs), `owner` (somebody else answers it: the
  * ordinary status line says so), `answered` (the Home keeps every answer until the machine is back:
  * only the machine is waited for) or `none` (nothing to answer).
  * The composer's card and this line both read it, so they never disagree.
@@ -86,7 +86,7 @@ export type PermissionRequestWait = 'card' | 'unreachable' | 'owner' | 'answered
 export function resolvePermissionRequestWait(input: Readonly<{
     /** The presented Session state is `permission_required` (`presentSessionAwarenessV1`). */
     statusSaysPermission: boolean;
-    /** Permission requests the Session still holds while its machine is away and its status went quiet with it. */
+    /** Permission requests that still wait for this person while the machine is away and the status went quiet with it. */
     openRequestCount?: number;
     /** Permission requests the transcript source can present as a card. */
     presentedRequestCount: number;
@@ -97,10 +97,11 @@ export function resolvePermissionRequestWait(input: Readonly<{
     /** Only the owner (or an approver) may answer it, not this person (`waitsForOwner`). */
     waitsForOwner?: boolean;
 }>): PermissionRequestWait {
+    if ((input.openRequestCount ?? 0) > 0 && !input.machineReachable) return 'unreachable';
     if (input.presentedRequestCount > 0) return 'card';
     if (input.requestsAnswered) return 'answered';
     if (input.statusSaysPermission && input.waitsForOwner) return 'owner';
-    return (input.statusSaysPermission || (input.openRequestCount ?? 0) > 0) && !input.machineReachable ? 'unreachable' : 'none';
+    return input.statusSaysPermission && !input.machineReachable ? 'unreachable' : 'none';
 }
 
 export type SessionComposerNotice = 'blocking_question' | 'start_failure' | 'footer';
@@ -176,7 +177,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     permissionRequest?: PermissionRequestWait;
     /** An Action approval ask is open in the composer's approval cards (their own source); its card says it. */
     approvalAskWaiting?: boolean;
-    /** The line when a request waits on a machine that is offline: what it is and why it can't be answered here. */
+    /** The line when a request waits while its machine is away, with that machine's start when it sleeps. */
     permissionUnreachableLine?: Readonly<{ text: string; detail?: string; wrapText?: boolean; machineAction?: 'start' }>;
     composerNotice?: SessionComposerNotice | null;
     /** A new Session's first message states its launch outcome (starting, failed or unresolved). */
@@ -271,7 +272,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             ...(binding.action ? { providerBindingAction: binding.action } : {}),
         };
     }
-    // A request that waits on an offline machine has no card: the line says so and why, with the attention ink.
+    // A request that waits while its machine is away: the line says both, with the attention ink; its card takes the answer.
     if ((input.sessionStatusState === 'permission_required' || input.sessionStatusState === 'disconnected' || input.sessionStatusState === 'unknown')
         && input.permissionRequest === 'unreachable'
         && input.permissionUnreachableLine && !restartActive && !input.sessionStatusResuming) {

@@ -3,10 +3,10 @@ import { comparePendingOccurrences, type PendingOccurrenceKind, type PendingOccu
 import { areSessionAddressesEqual, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { createSessionListPresentationSource, type SessionListPresentationSource, type SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionPersonalAttentionExpirationsForViewer, resolveSessionPersonalAttentionForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
-import { isTranscriptPendingRequestAnswerable as isPendingNavigationRequestAnswerable } from '@/utils/sessions/deriveTranscriptInteraction';
+import { deriveTranscriptInteractionFromSession, isTranscriptPendingRequestAnswerable as isPendingNavigationRequestAnswerable } from '@/utils/sessions/deriveTranscriptInteraction';
 import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
-import { collectSourceSessions, readHydratedSourceSession } from './buildActivityOverviewFromSource';
+import { collectSourceSessions, readActivityRequestMachineReachability, readHydratedSourceSession } from './buildActivityOverviewFromSource';
 
 /** What the session waits on, from the same viewer attention that admits it (a permission wins over input). */
 export type PendingNavigationWaitsFor = 'permission' | 'input';
@@ -45,23 +45,28 @@ export type PendingNavigationEntry = Readonly<{ candidate: PendingNavigationCand
 export function classifyPendingNavigationCandidates(source: ActivityAttentionSource, nowMs: number,
     addresses?: readonly SessionAddress[]): ReadonlyMap<string, PendingNavigationEntry> {
     const entries = new Map<string, PendingNavigationEntry>();
-    for (const { address, session, presentationSource } of collectSourceSessions(source, false, true, addresses)) {
+    for (const entry of collectSourceSessions(source, false, true, addresses)) {
+        const { address, session, presentationSource } = entry;
         if (!isSessionContentReadable(readSessionContentAvailability(session))) continue;
         // Explicit messages avoid borrowing an active Home's same-ID transcript. This
         // summary-only projection must never hydrate or scan messages just to count.
-        const attention = resolveSessionPersonalAttentionForViewer(session, nowMs, [], undefined, undefined, presentationSource);
-        // The list producer suppresses inactive native prompts, retaining only
-        // shared-metadata Action confirmations in its permission summary.
+        const machineReachability = readActivityRequestMachineReachability(source, entry, true);
+        const attention = resolveSessionPersonalAttentionForViewer(session, nowMs, [], undefined, undefined, presentationSource,
+            undefined, machineReachability);
+        if (attention.presentation === 'status_only'
+            || (!attention.reasons.includes('permission_required') && !attention.reasons.includes('user_action_required'))) continue;
         const active = presentationSource?.lifecycle.active ?? session.active;
-        const interaction = { active, access: session.access };
+        const interaction = session.active === active ? session : { ...session, active };
+        const transcript = deriveTranscriptInteractionFromSession(interaction, machineReachability);
+        // A summary has no request identity. Detail admission checks the exact request before navigating.
+        const waitsForMachine = transcript.machineOffline && transcript.permissionDisabledReason !== 'inactive';
         const inactiveAction = active !== true
             && source.sessionListRowsByServerId[address.serverId]?.[address.sessionId]?.hasPendingPermissionRequests === true;
-        const permission = attention.reasons.includes('permission_required') && isPendingNavigationRequestAnswerable(interaction, {
-            kind: 'permission', ...(inactiveAction ? { source: 'happier_action' } : {}),
-        });
-        const input = attention.reasons.includes('user_action_required') && isPendingNavigationRequestAnswerable(interaction, { kind: 'user_action' });
+        const permission = attention.reasons.includes('permission_required') && ((waitsForMachine && transcript.canApprovePermissions)
+            || isPendingNavigationRequestAnswerable(interaction, { kind: 'permission', ...(inactiveAction ? { source: 'happier_action' } : {}) }));
+        const input = attention.reasons.includes('user_action_required') && (waitsForMachine ? transcript.canSendMessages
+            : isPendingNavigationRequestAnswerable(interaction, { kind: 'user_action' }));
         if (!permission && !input) continue;
-        if (attention.presentation === 'status_only') continue;
         let nextAttentionBoundaryMs: number | null = null;
         for (const expiresAtMs of readSessionPersonalAttentionExpirationsForViewer(session, nowMs, [], presentationSource)) {
             if (expiresAtMs > nowMs && (nextAttentionBoundaryMs === null || expiresAtMs < nextAttentionBoundaryMs)) {

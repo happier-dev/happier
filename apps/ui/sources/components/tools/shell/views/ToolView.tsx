@@ -204,7 +204,8 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     }, [contributedActionTitle, historicalAgentId, props.messages, props.metadata, theme.colors.text.primary, theme.colors.text.secondary, toolForSession]);
 
     const toolForRendering = headerModel.toolForRendering;
-    const isWaitingForPermission = headerModel.isWaitingForPermission && !isMachineOffline;
+    // A command whose computer is away still asks, unless its Session was stopped.
+    const isWaitingForPermission = headerModel.isWaitingForPermission && !(isMachineOffline && interaction.permissionDisabledReason === 'inactive');
     const answerWaits = useToolAnswerWaits(transcriptSource, toolForRendering);
     const pendingLanding = usePendingPromptLanding(resolvePermissionRequestId(toolForRendering), messageId, {
         turnId: toolForRendering.permission?.turnId,

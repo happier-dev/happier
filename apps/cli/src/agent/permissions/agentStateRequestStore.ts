@@ -841,6 +841,17 @@ export class AgentStateRequestStore {
         return this.readOutstandingRequest(requestId) !== null;
     }
 
+    readCompletedRequestCreatedAt(requestId: string, turnId: string | undefined): number | undefined {
+        const completed = this.target.readState()?.completedRequests?.[requestId];
+        return completed?.turnId === turnId && typeof completed?.createdAt === 'number' ? completed.createdAt : undefined;
+    }
+
+    hasReplacedRequestOccurrence(requestId: string, turnId: string | undefined, createdAt: number): boolean {
+        const request = this.target.readState()?.requests?.[requestId];
+        return turnId !== undefined && request?.turnId === turnId && request.createdAt === createdAt
+            && typeof request.replacedRequestCreatedAt === 'number' && request.replacedRequestCreatedAt !== createdAt;
+    }
+
     readCompletedResponseTarget(requestId: string): AgentStateResponseTargetDispatch | null {
         return createResponseTargetDispatchFromUnknown(
             requestId,
@@ -1082,6 +1093,7 @@ export class AgentStateRequestStore {
      */
     readCompletedPermissionResponseClaim(params: Readonly<{
         requestId: string;
+        requestCreatedAt?: number;
         claim: PermissionResponseClaim;
     }>): PermissionResponseClaimSettlement {
         const claim = readPermissionResponseClaim(params.claim);
@@ -1096,6 +1108,9 @@ export class AgentStateRequestStore {
             return { status: 'not_settled' };
         }
 
+        if (params.requestCreatedAt !== undefined && entry.createdAt !== params.requestCreatedAt) {
+            return { status: 'conflict' };
+        }
         const hasActor = Object.prototype.hasOwnProperty.call(entry, 'permissionDecisionActorV1');
         if (!hasActor) return { status: 'not_settled' };
         const actorSchema = z.discriminatedUnion('kind', [
@@ -1141,6 +1156,10 @@ export class AgentStateRequestStore {
         const unsubscribe = this.responseTargetDispatcher.register(kind, handler, options);
         this.replayCompletedResponseTargetsForHandler(kind.trim());
         return unsubscribe;
+    }
+
+    hasResponseTargetHandler(kind: string): boolean {
+        return [...this.responseTargetDispatcher.kinds()].includes(kind);
     }
 
     /** A successful snapshot/reconnect retries retained source-owned deliveries. */
@@ -1246,6 +1265,16 @@ export class AgentStateRequestStore {
                 }
             }
             if (replay && existingOutstanding && !isSameAgentStateRequestOccurrence(existingOutstanding, entry)) return currentState;
+            // An unstamped reply is ambiguous only when this Session published another
+            // occurrence for the same turn and id. Keep that evidence with the pending request.
+            const predecessor = existingOutstanding ?? answeredSince;
+            if (entry.turnId !== undefined && predecessor?.turnId === entry.turnId) {
+                if (typeof predecessor.createdAt === 'number' && predecessor.createdAt !== entry.createdAt) {
+                    entry.replacedRequestCreatedAt = predecessor.createdAt;
+                } else if (existingOutstanding?.replacedRequestCreatedAt !== undefined) {
+                    entry.replacedRequestCreatedAt = existingOutstanding.replacedRequestCreatedAt;
+                }
+            }
             delete completedRequests[params.requestId];
             if (isAgentStateRequestCoveredByCompletedRequests({
                 requestId: params.requestId,

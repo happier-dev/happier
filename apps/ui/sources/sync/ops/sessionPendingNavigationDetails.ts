@@ -1,3 +1,6 @@
+import { withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
+import { readPendingRequestMachineReachability } from '@/sync/domains/session/pending/readPendingRequestMachineReachability';
+import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import type { Message } from '@happier-dev/session-core/messages';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -12,10 +15,11 @@ import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/home
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionSnapshotsForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import type { ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { storage } from '@/sync/domains/state/storage';
 import { runSessionMessagesPagePipeline } from '@/sync/engine/sessions/sessionMessagesPagePipeline';
 
 export type PendingNavigationDetailsResult =
-    | Readonly<{ kind: 'available'; session: Session; messages: readonly Message[]; requests: readonly SessionPendingRequest[] }>
+    | Readonly<{ kind: 'available'; session: Session; machineReachability?: SessionMachineReachability; messages: readonly Message[]; requests: readonly SessionPendingRequest[] }>
     | Readonly<{ kind: 'unavailable'; reason: string }>;
 
 /** Reuses a caller's admitted batched snapshot without a second Session read. */
@@ -37,12 +41,14 @@ export async function readPendingNavigationDetailsForAuthority(
 
     // Pending state is the cheapest canonical identity source. A full
     // request snapshot avoids transcript paging independent of its size.
-    const stateRequests = listPendingSessionRequests(session, []);
+    const machineReachability = readPendingRequestMachineReachability(storage.getState(), session, authority.scope.serverId, authority.scope);
+    const asking = withRequestsHeldByAwayMachine(session, machineReachability === 'unreachable');
+    const stateRequests = listPendingSessionRequests(asking, []);
     const projectedCount = (session.pendingPermissionRequestCount ?? 0) + (session.pendingUserActionRequestCount ?? 0);
     const stateComplete = (stateRequests.length > 0 && stateRequests.length >= projectedCount)
         || (session.metadataLayoutVersion === 1 && projectedCount === 0);
     if (stateComplete) {
-        return { kind: 'available', session, messages: [], requests: stateRequests };
+        return { kind: 'available', session, machineReachability, messages: [], requests: stateRequests };
     }
     const reduction = createReducer();
     const requestCoverage = readPendingRequestFactsFromSession(session).requestCoverage;
@@ -77,7 +83,7 @@ export async function readPendingNavigationDetailsForAuthority(
         for (const message of update.messages) {
             messagesById.set(message.id, message);
         }
-        requests = listPendingSessionRequests(session, Array.from(messagesById.values()));
+        requests = listPendingSessionRequests(asking, Array.from(messagesById.values()));
         // Known incomplete snapshots need only their missing identities;
         // legacy snapshots without a count still exhaust the fallback.
         if (projectedCount > stateRequests.length && requests.length >= projectedCount) break;
@@ -90,7 +96,7 @@ export async function readPendingNavigationDetailsForAuthority(
     }
     const messages = Array.from(messagesById.values());
     if (!isCurrent()) return { kind: 'unavailable', reason: unavailableReason() };
-    return { kind: 'available', session, messages,
+    return { kind: 'available', session, machineReachability, messages,
         requests: stateComplete ? stateRequests : requests };
 }
 

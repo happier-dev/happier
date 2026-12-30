@@ -76,9 +76,10 @@ export const AcpHistoryImportView = React.memo<ToolViewProps>(({ tool, sessionId
   const permissionId = resolvePermissionRequestId(tool);
   if (!permissionId) return null;
 
-  const canApprovePermissions = actions !== null && sourceInteraction.canApprovePermissions && interaction?.canApprovePermissions !== false;
+  const waitsForMachine = sourceInteraction.machineOffline === true;
+  const canApprovePermissions = actions !== null && sourceInteraction.canApprovePermissions && interaction?.canApprovePermissions !== false && !waitsForMachine;
   const disabledMessage =
-    resolvePermissionDisabledMessage(interaction?.permissionDisabledReason ?? sourceInteraction.permissionDisabledReason);
+    resolvePermissionDisabledMessage(interaction?.permissionDisabledReason ?? sourceInteraction.permissionDisabledReason ?? (waitsForMachine ? 'machineAway' : undefined));
 
   const display = readHistoryImportDisplay(tool);
   const { localTail, remoteTail } = display;
@@ -87,12 +88,18 @@ export const AcpHistoryImportView = React.memo<ToolViewProps>(({ tool, sessionId
     tool.permission?.status === 'pending'
       || (tool.permission == null && tool.state === 'running');
 
+  const request = {
+    id: permissionId,
+    turnId: tool.permission?.turnId,
+    requestCreatedAt: tool.permission?.requestCreatedAt,
+  };
+
   const onImport = async () => {
     if (!isPending || loading || !canApprovePermissions) return;
     setLoading('import');
     try {
       if (!actions) return;
-      await actions.respondToPermission({ id: permissionId, approved: true });
+      await actions.respondToPermission({ ...request, approved: true });
     } catch (e) {
       Modal.alert(t('common.error'), e instanceof Error ? e.message : t('errors.failedToSendMessage'));
     } finally {
@@ -105,7 +112,7 @@ export const AcpHistoryImportView = React.memo<ToolViewProps>(({ tool, sessionId
     setLoading('skip');
     try {
       if (!actions) return;
-      await actions.respondToPermission({ id: permissionId, approved: false, decision: 'denied' });
+      await actions.respondToPermission({ ...request, approved: false, decision: 'denied' });
     } catch (e) {
       Modal.alert(t('common.error'), e instanceof Error ? e.message : t('errors.failedToSendMessage'));
     } finally {

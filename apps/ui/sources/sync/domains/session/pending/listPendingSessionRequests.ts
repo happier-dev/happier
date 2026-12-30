@@ -141,11 +141,11 @@ export function listPendingPermissionRequestsFromSession(session: Session, messa
 }
 
 /**
- * Permission requests a Session still holds while its computer is away. The Session reads as inactive then, which
- * takes its requests off every list that can answer them; they return with the computer.
+ * The Session these lists read while its computer is away. It reads as inactive then, which drops its requests, though
+ * nothing ended them and they can still be answered (`deriveTranscriptInteractionFromSession`).
  */
-export function listPermissionRequestsHeldByAwayMachine(session: Session): SessionPendingRequest[] {
-    return listPendingPermissionRequestsFromSession({ ...session, active: true });
+export function withRequestsHeldByAwayMachine<T extends Readonly<{ active?: boolean | null }> | null>(session: T, machineAway: boolean): T {
+    return machineAway && session?.active === false ? { ...session, active: true } : session;
 }
 
 export function listPendingUserActionRequestsFromSession(session: Session, messages?: ReadonlyArray<Message>): SessionPendingRequest[] {

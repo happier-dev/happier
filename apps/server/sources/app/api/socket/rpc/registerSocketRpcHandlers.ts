@@ -2902,9 +2902,12 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const homeStopSessionId = sessionAuthorization?.method === 'abort' && authorization?.kind === 'session.write'
                 ? authorization.sessionId : null;
             let sessionRunnerAbsent = false;
+            let targetDisconnectedAfterSubmission = false;
             const forwarded = await forwardRpcCall({
                 io: params.io,
                 targetUserId,
+                ...(authorization?.kind === 'session.permission.respond'
+                    ? { onTargetDisconnectedAfterSubmission: () => { targetDisconnectedAfterSubmission = true; } } : {}),
                 ...(homeStopSessionId ? { onSessionRunnerAbsent: () => { sessionRunnerAbsent = true; } } : {}),
                 scope,
                 method,
@@ -3050,8 +3053,10 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     return;
                 }
             }
-            if (!forwarded.ok && 'errorCode' in forwarded && forwarded.errorCode === 'target_unavailable'
-                && forwarded.effectAttempted === false && authorization?.kind === 'session.permission.respond'
+            if (!forwarded.ok && 'errorCode' in forwarded && authorization?.kind === 'session.permission.respond'
+                && ((forwarded.errorCode === 'target_unavailable' && forwarded.effectAttempted === false)
+                    || (forwarded.errorCode === RPC_ERROR_CODES.OUTCOME_UNKNOWN && targetDisconnectedAfterSubmission
+                        && !cancellation?.controller.signal.aborted))
                 && requestAuthentication.authority === 'present_user' && !viewer && !sessionActionOrigin
                 && !params.ephemeralRunnerAdmission && !requestAuthentication.sentByEmbedVisitor
                 && !requestAuthentication.apiTokenGrant && !requestAuthentication.sessionRuntimePrincipal) {
@@ -3059,10 +3064,16 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 const pendingAnswerLocalId = (data as { pendingAnswerLocalId?: unknown } | undefined)?.pendingAnswerLocalId;
                 if (nativeMethod.success && pendingAnswerLocalId !== undefined) {
                     const localId = PendingNativeAnswerLocalIdV1Schema.safeParse(pendingAnswerLocalId);
-                    callback?.(localId.success
-                        ? await retainPendingNativeAnswer({ localId: localId.data, method: nativeMethod.data,
+                    const keep = () => localId.success
+                        ? retainPendingNativeAnswer({ localId: localId.data, method: nativeMethod.data,
                             authorization, callParams, readAdmittedWakeInTx: readAdmittedNativeAnswerWakeInTx })
-                        : { ok: false, error: 'invalid_request', errorCode: 'invalid_request', effectAttempted: false });
+                        : Promise.resolve({ ok: false as const, error: 'invalid_request', errorCode: 'invalid_request', effectAttempted: false as const });
+                    if (targetDisconnectedAfterSubmission) {
+                        const kept = await keep().catch(() => forwarded);
+                        callback?.(kept.ok ? kept : forwarded);
+                    } else {
+                        callback?.(await keep());
+                    }
                     return;
                 }
             }

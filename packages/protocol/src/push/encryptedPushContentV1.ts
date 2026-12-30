@@ -39,7 +39,7 @@ export { ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1 };
 /** Ids a device needs before it can decrypt; also the order of the additional data. */
 const PUSH_CONTENT_BOUND_KEYS_V1 = ['serverId', 'accountId', 'sessionId', 'requestId', 'turnId', 'runId', 'kind', 'type', 'topic'] as const;
 /** Navigation-only facts that stay readable so a tap still opens the right place without decryption. */
-const PUSH_CLEAR_NAVIGATION_KEYS_V1 = ['url', 'page', 'machineId', 'artifactId', 'permissionId', 'primarySessionId', 'updateKind', 'pluginNotification', 'activityEvent', 'requestCreatedAt'] as const;
+const PUSH_CLEAR_NAVIGATION_KEYS_V1 = ['url', 'page', 'machineId', 'artifactId', 'permissionId', 'primarySessionId', 'updateKind', 'pluginNotification', 'activityEvent'] as const;
 const PUSH_CONTENT_RECIPIENT_KEYS_V1 = [...PUSH_CONTENT_RECIPIENT_BINDING_KEYS_V1, 'serverUrl'] as const;
 const PUSH_CLEAR_KEYS_V1: ReadonlySet<string> = new Set([
   ...PUSH_CONTENT_BOUND_KEYS_V1, ...PUSH_CONTENT_RECIPIENT_KEYS_V1, ...PUSH_CLEAR_NAVIGATION_KEYS_V1,
@@ -79,9 +79,14 @@ export function splitPushDataForEncryptionV1(data: Readonly<Record<string, unkno
   const clear: Record<string, unknown> = {};
   const sealed: Record<string, unknown> = {};
   const routeKeys = readPushTapRouteKeysV1(data.topic);
+  const hasRequestRoute = (data.kind === 'permission' || data.kind === 'user_action')
+    && typeof data.requestId === 'string' && data.requestId.length > 0
+    && typeof data.turnId === 'string' && data.turnId.length > 0;
   for (const [key, value] of Object.entries(data)) {
     if (value === undefined) continue;
-    (PUSH_CLEAR_KEYS_V1.has(key) || routeKeys?.has(key) ? clear : sealed)[key] = value;
+    (PUSH_CLEAR_KEYS_V1.has(key) || routeKeys?.has(key)
+      || (key === 'requestCreatedAt' && hasRequestRoute && typeof value === 'number' && Number.isFinite(value))
+      ? clear : sealed)[key] = value;
   }
   return { clear, sealed };
 }

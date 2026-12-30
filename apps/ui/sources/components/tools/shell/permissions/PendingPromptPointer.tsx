@@ -9,7 +9,8 @@ import { useComposerTrayHolds } from './composerTrayHolds';
 /**
  * A call whose permission or approval is answered elsewhere folds to this one quiet line. While the composer
  * tray right below holds that exact request it reads "Answering below" (lab session-orchestration A1), and the
- * tray has the one set of buttons; otherwise it reads "Waiting for your response".
+ * tray has the one set of buttons; otherwise it reads "Waiting for your response". Someone who can't answer it
+ * reads "Waiting for approval": nothing waits for them, and nothing below is theirs to answer.
  * `inset` follows the row it sits in: the activity-feed row or the tool card.
  */
 export const PendingPromptPointer = React.memo(function PendingPromptPointer(props: Readonly<{
@@ -17,13 +18,17 @@ export const PendingPromptPointer = React.memo(function PendingPromptPointer(pro
     inset: 'timeline' | 'card';
     sessionId: string | null | undefined;
     requestId: string;
+    /** Whether this person can answer it; left out, they can. */
+    canAnswer?: boolean;
 }>) {
-    const inTray = useComposerTrayHolds(props.sessionId, props.requestId);
+    const canAnswer = props.canAnswer !== false;
+    const answersBelow = useComposerTrayHolds(props.sessionId, props.requestId) && canAnswer;
     return (
         <View style={props.inset === 'timeline' ? styles.timeline : styles.card}>
             <ToolOutcomeStatus testID={props.testID}
-                label={inTray ? t('tools.askUserQuestion.answeringBelow') : t('status.waitingForYourResponse')}
-                glyph={inTray ? 'arrow-down' : 'clock'} tone="quiet" />
+                label={answersBelow ? t('tools.askUserQuestion.answeringBelow')
+                    : canAnswer ? t('status.waitingForYourResponse') : t('session.sharing.permissionApprovalsDisabledTitle')}
+                glyph={answersBelow ? 'arrow-down' : 'clock'} tone="quiet" />
         </View>
     );
 });

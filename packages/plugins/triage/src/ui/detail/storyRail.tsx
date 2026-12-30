@@ -294,6 +294,7 @@ export function TriagePermissionCard(props: Readonly<{
         const result = await host.respondToSessionPermission({
           sessionId: props.sessionId,
           requestId: props.request.requestId,
+          ...(props.request.createdAtMs === undefined ? {} : { requestCreatedAt: props.request.createdAtMs }),
           ...choice.response,
         });
         if (result.status !== 'answered') setRefused(true);
@@ -303,7 +304,7 @@ export function TriagePermissionCard(props: Readonly<{
         setPending(null);
       }
     })();
-  }, [host, props.request.requestId, props.sessionId]);
+  }, [host, props.request.createdAtMs, props.request.requestId, props.sessionId]);
 
   // The Agent asks, never the Session's title ("Fix failing checks on #2476 wants to run…" names no one).
   const agent = props.state.agent;

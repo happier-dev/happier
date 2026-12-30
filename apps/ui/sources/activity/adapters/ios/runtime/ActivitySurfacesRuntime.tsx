@@ -1199,13 +1199,13 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                     homeWidgetReplayScopes: homeWidgetIntent
                         ? [...audienceScopes.values(), ...(activeScope ? [activeScope] : [])] : undefined,
                     homeWidgetActionsEnabled: widgetPolicy.widgets.enabled,
-                    resolveLiveActivityAsk: (identity, requestId) => {
+                    resolveLiveActivityAsk: (identity, requestId, requestCreatedAt) => {
                         if (!liveSnapshotsRef.current.some(snapshot => snapshot.activityInstanceKey === identity.activityInstanceKey
                             && snapshot.ask?.requestId === requestId)) return null;
                         const candidate = sourceOverview.candidates.find(item => item.activityInstanceKey === identity.activityInstanceKey);
                         if (!candidate) return null;
                         const request = readLiveActivityAskRequest(candidate);
-                        if (request?.id !== requestId) return null;
+                        if (request?.id !== requestId || (requestCreatedAt !== undefined && request.createdAt !== requestCreatedAt)) return null;
                         const permission = request.kind === 'permission';
                         return {
                             kind: permission ? 'permission' : 'question',

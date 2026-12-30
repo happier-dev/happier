@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { renderScreen } from '@/dev/testkit';
+import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } from '@/dev/testkit';
 import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { buildRunScopedExecutionPermissionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
@@ -9,6 +9,10 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
 import { subscribeRunningExecutionRunRoster } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import type { AgentInputPermissionRequests as AgentInputPermissionRequestsComponent } from './AgentInputPermissionRequests';
+
+/** The tray stands in a Session's composer, whose transcript source says what this person can answer. */
+const renderScreen = (element: React.ReactElement) => renderWithSessionTranscriptSource(element,
+    createTestSessionTranscriptSource({ interaction: { canSendMessages: true, canApprovePermissions: true } }));
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 

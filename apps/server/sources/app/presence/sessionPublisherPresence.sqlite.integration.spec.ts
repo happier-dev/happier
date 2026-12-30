@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { revokeMachineInTx } from '@/app/machines/machineMutations';
+import { applyReleasedUiV021SessionEnd } from '@/app/session/compatibility/applyReleasedUiV021SessionEnd';
+import { countSessionPersonalAttentionRowsInTx } from '@/app/session/personal/queries';
 import { loadSessionViewerProjection } from '@/app/session/personal/projection';
 import { setAccountSessionFollow } from '@/app/session/follow/accountFollowService';
 import { parsePersistedPersonalFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
@@ -7,6 +11,7 @@ import type { Server, Socket } from "socket.io";
 import {
     UpdateBodySchema,
     MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1,
+    MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1,
     MachineSessionTerminalCaptureResponseV1Schema,
 } from "@happier-dev/protocol";
 import { createFakeSocket, getSocketHandler } from "@/app/api/testkit/socketHarness";
@@ -29,6 +34,7 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import {
     applySessionTurnMutation,
+    updateSessionAgentState,
     updateSessionMetadataEnvelopeTuple,
     updateSessionRuntimeActivityProjection,
 } from "@/app/session/sessionWriteService";
@@ -48,12 +54,13 @@ import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/m
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
 import { LIMA_PLUGIN } from '../../../../../packages/plugins/machine-lima/src/manifest';
-import { preparePresenceTimeouts } from './timeout';
+import { preparePresenceTimeouts, recordMachineDisconnect, resolvePresenceTimeoutConfig, runPresenceTimeoutTick } from './timeout';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 
 describe("session publisher presence on SQLite", () => {
     let harness: LightSqliteHarness;
+    let attentionStatements: string[] | undefined;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
@@ -61,6 +68,7 @@ describe("session publisher presence on SQLite", () => {
             initAuth: false,
             initEncrypt: false,
             initFiles: false,
+            onSqliteStatementAttempt: statement => attentionStatements?.push(statement),
             env: { HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1' },
         });
     });
@@ -106,6 +114,224 @@ describe("session publisher presence on SQLite", () => {
             fence,
         };
     }
+
+    it.each(['active successor question', 'shared confirmation', 'held questions'] as const)(
+      'preserves Inbox attention after kept native answers for %s', async (scenario) => {
+        const { binding: { accountId, sessionId, machineId }, fence } = await seed();
+        const installationId = randomUUID();
+        const held = scenario === 'held questions';
+        const homeId = await getOrCreateServerIdentityId();
+        await db.machine.update({ where: { id: machineId }, data: { active: !held, installationId } });
+        await db.session.update({ where: { id: sessionId }, data: {
+            active: !held, publisherGeneration: 1n, publisherGenerationLastActiveAt: fence,
+            runtimeMachineTarget: { homeId, machineId, accountId, sessionId, installationId },
+            pendingUserActionRequestCount: scenario === 'shared confirmation' ? 0 : 1,
+            pendingSharedActionConfirmationCount: 0,
+        } });
+        await db.sessionPendingMessage.createMany({ data: Array.from({ length: held ? 2 : 1 }, (_, index) => ({
+            sessionId, localId: randomUUID(), position: index + 1, authorAccountId: accountId,
+            requestedAction: PENDING_NATIVE_ANSWER_REQUESTED_ACTION,
+            content: { t: 'encrypted', c: 'answer-to-first-question' },
+        })) });
+        if (held) {
+            await db.session.update({ where: { id: sessionId }, data: { pendingUserActionRequestCount: 2 } });
+        } else if (scenario === 'shared confirmation') {
+            await db.session.update({ where: { id: sessionId }, data: { pendingSharedActionConfirmationCount: 1 } });
+        } else {
+            // The first question settled and a second opened while its answer is still queued.
+            await db.session.update({ where: { id: sessionId }, data: { agentState: 'second-question' } });
+        }
+        expect.soft(await inTx(tx => countSessionPersonalAttentionRowsInTx(tx, {
+            accountId, authentication, where: {},
+        }))).toBe(1);
+        expect((await loadSessionViewerProjection({ accountId, sessionId, authentication }))?.attention.needsAttention).toBe(true);
+    });
+
+    it.each(['answered', 'stop', 'released stop', 'runner exit', 'normal end', 'archive', 'removed', 'returned', 'successor'] as const)(
+      'keeps one unanswered native question after Machine loss, then clears its Inbox signal on %s', async (outcome) => {
+        const { binding, participantIds } = await seed();
+        const { accountId, sessionId, machineId } = binding;
+        const now = new Date();
+        let clock = now;
+        await getOrCreateServerIdentityId();
+        await db.machine.update({ where: { id: machineId },
+            data: { active: true, lastActiveAt: now, installationId: randomUUID() } });
+        const presence = createSessionPublisherPresence({ now: () => clock });
+        const socket = {};
+        const registered = await presence.registerPublisher({ socket, binding,
+            completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        expect(registered.status).toBe('registered');
+        const turnId = randomUUID();
+        if (outcome === 'returned') {
+            expect(await applySessionTurnMutation({ actorUserId: accountId, authentication,
+                mutation: { v: 1, sessionId, turnId, action: 'begin', mutationId: randomUUID(), observedAt: now.getTime() },
+            })).toMatchObject({ ok: true, didApply: true });
+        }
+        const notices = vi.spyOn(eventRouter, 'announceMcpEventNotice');
+        const ourNotices = () => notices.mock.calls.filter(([notice]) =>
+            notice.name === 'session.needs_you' && notice.sessionId === sessionId);
+        try {
+            expect(await updateSessionAgentState({
+                actorUserId: accountId, sessionId, expectedVersion: 0,
+                agentStateCiphertext: JSON.stringify({ requests: { question: {
+                    kind: 'user_action', tool: 'AskUserQuestion', arguments: {}, createdAt: now.getTime(),
+                } } }),
+                pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 1,
+                pendingRequestNewestCreatedAt: now.getTime(),
+                ...(outcome === 'returned' ? { userActionRequiredOccurrences: [{
+                    sourceTurnId: turnId, requestId: 'question', requestKind: 'user_action' as const, occurredAt: now.getTime(),
+                }] } : {}),
+            })).toMatchObject({ ok: true });
+            if (outcome === 'returned') expect(ourNotices()).toHaveLength(1);
+
+            const count = (viewerId: string) => inTx(tx => countSessionPersonalAttentionRowsInTx(tx, {
+                accountId: viewerId, authentication, where: { id: sessionId },
+            }));
+            const readAccountAttention = async () => {
+                const statements: string[] = [];
+                attentionStatements = statements;
+                try {
+                    const total = await inTx(tx => countSessionPersonalAttentionRowsInTx(tx, { accountId, authentication, where: {} }));
+                    return { total, statements };
+                } finally {
+                    attentionStatements = undefined;
+                }
+            };
+            if (outcome === 'returned') {
+                const active = await readAccountAttention();
+                console.info('Inbox account SQL for one active question', active.statements.length);
+                expect(active.total).toBe(1);
+            }
+            const point = () => loadSessionViewerProjection({ accountId, sessionId, authentication });
+            const persisted = () => db.session.findUniqueOrThrow({ where: { id: sessionId }, select: {
+                active: true, archivedAt: true, publisherGenerationLastActiveAt: true, pendingUserActionRequestCount: true,
+            } });
+            const outsider = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+            expect(await count(accountId)).toBe(1);
+            expect((await point())?.attention.needsAttention).toBe(true);
+            expect(await count(outsider.id)).toBe(0);
+            const before = await persisted();
+            expect(before).toMatchObject({ active: true, archivedAt: null, pendingUserActionRequestCount: 1 });
+            expect(before.publisherGenerationLastActiveAt).toEqual(now);
+
+            await recordMachineDisconnect({ accountId, machineId }, async () => true, async () => {});
+            const config = resolvePresenceTimeoutConfig();
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                clock = new Date(now.getTime() + config.sessionTimeoutMs + 1);
+                vi.setSystemTime(clock);
+                await runPresenceTimeoutTick(config);
+                expect(await db.machine.findUniqueOrThrow({ where: { id: machineId }, select: {
+                    active: true, revokedAt: true, replacedByMachineId: true,
+                } })).toEqual({ active: false, revokedAt: null, replacedByMachineId: null });
+                expect(await persisted()).toEqual({ ...before, active: false });
+                expect(await count(outsider.id)).toBe(0);
+                expect.soft(await count(accountId)).toBe(1);
+                expect.soft((await point())?.attention.needsAttention).toBe(true);
+                if (outcome === 'returned') {
+                    const held = await readAccountAttention();
+                    expect(held.total).toBe(1);
+                    const beforeNoise = held.statements;
+                    await db.session.createMany({ data: Array.from({ length: 256 }, () => ({
+                        accountId, tag: randomUUID(), active: false, metadata: '{}',
+                    })) });
+                    const noisy = await readAccountAttention();
+                    expect(noisy.total).toBe(1);
+                    const withNoise = noisy.statements;
+                    expect(withNoise.length).toBe(beforeNoise.length);
+                    const addedQueries = withNoise.filter(statement =>
+                        statement.includes('WITH signal_ids') || statement.includes(' AS placement')
+                        || statement.includes('"Machine"') || (statement.includes('SessionPendingMessage') && statement.includes('GROUP BY')));
+                    const plan = await Promise.all(addedQueries.map(async statement => ({
+                        relation: statement.includes('WITH signal_ids') ? 'candidates'
+                            : statement.includes(' AS placement') ? 'retained publishers'
+                            : statement.includes('GROUP BY') ? 'answers' : 'machines',
+                        indexes: (await db.$queryRawUnsafe<Array<{ detail: string }>>(
+                            'EXPLAIN QUERY PLAN ' + statement.replace(/\?\d*/g, '1'),
+                        )).map(row => row.detail).filter(detail => detail.includes('INDEX')),
+                    })));
+                    console.info('Inbox account SQL with 0 and 256 quiet Sessions', beforeNoise.length, withNoise.length, plan);
+                }
+                switch (outcome) {
+                    case 'answered':
+                        // The encrypted payload is opaque to attention. This is the committed shape of a kept answer.
+                        await db.sessionPendingMessage.create({ data: {
+                            sessionId, localId: randomUUID(), position: 1, authorAccountId: accountId,
+                            requestedAction: PENDING_NATIVE_ANSWER_REQUESTED_ACTION, content: { t: 'encrypted', c: 'ciphertext' },
+                        } });
+                        break;
+                    case 'stop': {
+                        const captured = await presence.captureExplicitMachineStop({ binding });
+                        expect(captured.status).toBe('captured');
+                        if (captured.status === 'captured') await presence.finalizeExplicitMachineStop({ target: captured.target });
+                        break;
+                    }
+                    case 'released stop':
+                        expect(await applyReleasedUiV021SessionEnd({ accountId, sessionId, observedAt: clock.getTime() }))
+                            .toEqual({ status: 'applied' });
+                        break;
+                    case 'runner exit': {
+                        await db.machine.update({ where: { id: machineId }, data: { active: true } });
+                        const changes = () => db.accountChange.findMany({
+                            where: { kind: 'session', entityId: sessionId }, orderBy: { accountId: 'asc' },
+                            select: { accountId: true, cursor: true },
+                        });
+                        const beforeClose = await changes();
+                        const machineSocket = createFakeSocket({ data: { clientType: 'machine-scoped', machineId } });
+                        machineUpdateHandler(accountId, machineSocket as unknown as Socket, {
+                            operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } },
+                            sessionPublisherPresence: presence,
+                        });
+                        const capture = vi.fn();
+                        await getSocketHandler(machineSocket, MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1)({ v: 1, sessionId }, capture);
+                        const captured = MachineSessionTerminalCaptureResponseV1Schema.parse(capture.mock.calls[0]?.[0]);
+                        if (captured.status !== 'captured') throw new Error('Expected to capture the expired fence');
+                        const updates = vi.spyOn(eventRouter, 'emitUpdate');
+                        try {
+                            const finalize = vi.fn();
+                            await getSocketHandler(machineSocket, MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1)(
+                                { v: 1, sessionId, authority: captured.authority }, finalize,
+                            );
+                            const afterClose = await changes();
+                            expect(afterClose.map(row => row.accountId)).toEqual(participantIds);
+                            expect.soft(afterClose.every((row, i) => row.cursor > beforeClose[i]!.cursor)).toBe(true);
+                            expect(updates.mock.calls.flatMap(([event]) => event.payload.body.t === 'update-session'
+                                ? [{ accountId: event.userId, cursor: event.payload.seq }] : []))
+                                .toEqual(afterClose);
+                        } finally { updates.mockRestore(); }
+                        break;
+                    }
+                    case 'normal end':
+                        await presence.closePublisher({ socket });
+                        break;
+                    case 'archive':
+                        await inTx(tx => transitionSessionArchiveStateInTx({ tx, sessionId, wasArchived: false, archivedAt: clock }));
+                        break;
+                    case 'removed':
+                        expect(await inTx(tx => revokeMachineInTx(tx, { accountId, machineId }))).toMatchObject({ ok: true });
+                        break;
+                    case 'returned':
+                        expect(ourNotices()).toHaveLength(1);
+                        await db.machine.update({ where: { id: machineId }, data: { active: true } });
+                        break;
+                    case 'successor': {
+                        const successor = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}', active: false } });
+                        await db.machine.update({ where: { id: machineId }, data: { replacedByMachineId: successor.id } });
+                        expect(await count(accountId)).toBe(1);
+                        await db.machine.update({ where: { id: successor.id }, data: { active: true } });
+                        break;
+                    }
+                }
+                expect(await count(accountId)).toBe(0);
+                expect((await point())?.attention.needsAttention).toBe(false);
+                if (outcome === 'returned') expect(ourNotices()).toHaveLength(1);
+            } finally {
+                vi.useRealTimers();
+            }
+        } finally {
+            notices.mockRestore();
+        }
+    });
 
     it('expires Session presence at 120 seconds after restart while renewals preserve content clocks', async () => {
         const seeded = await seed();
@@ -1958,7 +2184,9 @@ describe("session publisher presence on SQLite", () => {
             candidates: [{ sessionId: seeded.binding.sessionId, observedFence: registered.committedFence }],
         })).resolves.toMatchObject([{ status: "expired" }]);
         await expect(presence.finalizeMachineSessionTerminal({ target: captured.target }))
-            .resolves.toEqual({ status: "already_inactive" });
+            .resolves.toMatchObject({ status: "closed", recipientCursors: expect.arrayContaining([
+                { accountId: seeded.binding.accountId, cursor: expect.any(Number) },
+            ]) });
         now = new Date(registered.committedFence.getTime() + 10);
         await expect(presence.touchPublisher({ socket })).resolves.toEqual({ status: "superseded" });
         await expect(db.session.findUniqueOrThrow({
@@ -2267,7 +2495,9 @@ describe("session publisher presence on SQLite", () => {
             const closed = kind === "explicit_stop"
                 ? await presence.finalizeExplicitMachineStop({ target: captured.target })
                 : await presence.finalizeMachineSessionTerminal({ target: captured.target });
-            expect(closed).toEqual({ status: "already_inactive" });
+            expect(closed).toMatchObject({ status: "closed", recipientCursors: expect.arrayContaining([
+                { accountId: seeded.binding.accountId, cursor: expect.any(Number) },
+            ]) });
             await expect(db.machine.findUniqueOrThrow({
                 where: { id: seeded.binding.machineId },
                 select: { active: true, revokedAt: true },

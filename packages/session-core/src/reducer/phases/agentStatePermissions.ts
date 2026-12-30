@@ -114,6 +114,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
             for (const permId in agentState.requests) {
                 if (!Object.hasOwn(agentState.requests, permId)) continue;
                 const request = agentState.requests[permId]!;
+                const requestCreatedAt = request.createdAt ?? undefined;
                 // If this permission is also in completedRequests, use the shared coverage rule to decide
                 // whether that terminal/equivalent completion really covers this exact pending request.
                 // Some agents can re-prompt with the same permission id (same toolCallId) even after
@@ -137,8 +138,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                         toolCallId: request.toolCallId,
                         sidechainId: typeof request.sidechainId === 'string' ? request.sidechainId : undefined,
                         permission: {
-                            id: permId, status: 'pending', turnId: request.turnId, source: request.source,
-                            requestCreatedAt: request.createdAt ?? undefined,
+                            id: permId, status: 'pending', turnId: request.turnId, requestCreatedAt, source: request.source,
                             kind: typeof request.kind === 'string' ? request.kind : undefined,
                             nativeChoices: request.nativeChoices, nativeChoiceAvailability: request.nativeChoiceAvailability,
                             suggestions: request.permissionSuggestions, mcpTool: request.mcpTool,
@@ -188,7 +188,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             message.tool.permission = {
                                 id: permId,
                                 turnId: request.turnId,
-                                requestCreatedAt: request.createdAt ?? undefined,
+                                requestCreatedAt,
                                 source: request.source,
                                 status: 'pending',
                                 kind: typeof request.kind === 'string' ? request.kind : undefined,
@@ -228,6 +228,10 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                         }
                         if (message.tool.permission && message.tool.permission.turnId !== request.turnId) {
                             message.tool.permission.turnId = request.turnId;
+                            hasChanged = true;
+                        }
+                        if (message.tool.permission && message.tool.permission.requestCreatedAt !== requestCreatedAt) {
+                            message.tool.permission.requestCreatedAt = requestCreatedAt;
                             hasChanged = true;
                         }
                         if (message.tool.permission && message.tool.permission.source !== request.source) {
@@ -278,7 +282,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                         permission: {
                             id: permId,
                             turnId: request.turnId,
-                            requestCreatedAt: request.createdAt ?? undefined,
+                            requestCreatedAt,
                             source: request.source,
                             status: 'pending',
                             kind: typeof request.kind === 'string' ? request.kind : undefined,

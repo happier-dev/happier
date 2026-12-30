@@ -1,3 +1,5 @@
+import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
+import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import {
     QUIET_SESSION_PERSONAL_ATTENTION_V1,
     resolveSessionPersonalAttentionV1,
@@ -105,7 +107,9 @@ export function withOthersMessageAttention(
 export function readSessionViewerAttentionSignature(session: Session | SessionListRenderableSession): string {
     const viewer = session.viewer;
     const once = viewer?.follow.onceDelivery;
-    return `${session.archivedAt ?? ''}|${isSessionPersonallyTrackedForViewer(session) ? 1 : 0}|${viewer?.attention.needsAttention ? 1 : 0}|${viewer?.attention.primary ?? ''}|${viewer?.attention.presentation ?? ''}|${viewer?.attention.reasons.join(',') ?? ''}|${viewer?.latestFailureSeq ?? ''}|${formatRuleReadStatesSignature(viewer?.ruleReadStates)}|${once?.event ?? ''}|${once?.wakeExit ?? ''}|${once?.requestId ?? ''}|${once?.turnId ?? ''}|${once?.agentStateVersion ?? ''}|${session.latestTurnId ?? ''}|${session.latestTurnStatus ?? ''}`;
+    const stopped = session.active === false && viewer?.attention.reasons.some(isNativeRequestReason) === true
+        && isSessionHeldByPersonStop(session);
+    return `${stopped ? 1 : 0}|${session.archivedAt ?? ''}|${isSessionPersonallyTrackedForViewer(session) ? 1 : 0}|${viewer?.attention.needsAttention ? 1 : 0}|${viewer?.attention.primary ?? ''}|${viewer?.attention.presentation ?? ''}|${viewer?.attention.reasons.join(',') ?? ''}|${viewer?.latestFailureSeq ?? ''}|${formatRuleReadStatesSignature(viewer?.ruleReadStates)}|${once?.event ?? ''}|${once?.wakeExit ?? ''}|${once?.requestId ?? ''}|${once?.turnId ?? ''}|${once?.agentStateVersion ?? ''}|${session.latestTurnId ?? ''}|${session.latestTurnStatus ?? ''}`;
 }
 
 /** Exact accepted occurrence currently represented by the source, never ongoing tracking. */
@@ -281,6 +285,10 @@ function addRuleAttentionForViewer(session: ViewerAttentionSession, existing: Se
         presentation: existing.needsAttention ? existing.presentation : baseline.presentation };
 }
 
+function isNativeRequestReason(reason: SessionPersonalAttentionProjectionV1['reasons'][number]): boolean {
+    return reason === 'permission_required' || reason === 'user_action_required';
+}
+
 /** Modern viewer facts plus transient private rule interest; no persisted viewer mutation. */
 export function resolveSessionPersonalAttentionForViewer(
     session: ViewerAttentionSession,
@@ -291,6 +299,7 @@ export function resolveSessionPersonalAttentionForViewer(
     source?: SessionListPresentationSource,
     /** Transcript request states the caller already read (e.g. the Store aggregate); shared by every pending read here. */
     statesCache?: TranscriptRequestStatesCache,
+    requestMachineReachability?: SessionMachineReachability,
 ): SessionPersonalAttentionProjectionV1 {
     if (session.archivedAt != null) {
         return QUIET_SESSION_PERSONAL_ATTENTION_V1;
@@ -306,11 +315,13 @@ export function resolveSessionPersonalAttentionForViewer(
         const homeAttention = withOthersMessageAttention(session.viewer.attention, source?.lifecycle ?? session, session.archivedAt);
         const attention = session.viewer.readState.state === 'tracking' && readExternalSessionUnread(session, source) === true
             ? addSessionPersonalAttentionReasonV1(homeAttention, 'unread') : homeAttention;
+        const useLocalRequestFlags = (source?.lifecycle.active ?? session.active) !== false
+            || requestMachineReachability === undefined || requestMachineReachability === 'reachable';
         // The Session's request projection can observe settlement before private viewer attention catches up.
         const permissionCount = source ? source.pending.projected?.permissionCount
             : (session as Session).pendingPermissionRequestCount;
         const checkPermission = permissionCount === 0 && attention.reasons.includes('permission_required');
-        const pending = checkPermission || attention.reasons.includes('user_action_required')
+        const pending = useLocalRequestFlags && (checkPermission || attention.reasons.includes('user_action_required'))
             ? source ? readSessionListPresentationPendingFlags(source, messages)
                 : derivePendingRequestFlagsFromSession(session as Session, messages, statesCache)
             : null;
@@ -324,7 +335,14 @@ export function resolveSessionPersonalAttentionForViewer(
         };
         const existing = current ? addSessionPersonalAttentionReasonV1(openedAttention, current.event === 'permission_required'
             ? 'permission_required' : 'user_action_required') : openedAttention;
-        return addRuleAttentionForViewer(session, existing, nowMs, messages, rulePolicies, ruleMatches, source, statesCache);
+        const projected = addRuleAttentionForViewer(session, existing, nowMs, messages, rulePolicies, ruleMatches, source, statesCache);
+        if ((source?.lifecycle.active ?? session.active) !== false || !projected.reasons.some(isNativeRequestReason)
+            || !isSessionHeldByPersonStop({
+                metadata: ownerMetadataForAttention(session, source),
+                workerQuestionHandling: source?.metadataFromRow ? source.row.workerQuestionHandling : undefined,
+            })) return projected;
+        const remaining = projected.reasons.filter(reason => !isNativeRequestReason(reason));
+        return { ...projected, reasons: remaining, needsAttention: remaining.length > 0, primary: remaining[0] ?? null };
     }
     if (!isSessionPersonallyTrackedForViewer(session)) {
         return QUIET_SESSION_PERSONAL_ATTENTION_V1;

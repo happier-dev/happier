@@ -324,11 +324,10 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
     const { theme } = useUnistyles();
     const styles = React.useMemo(() => createSessionMessageDetailsStyles(theme), [theme]);
     const { machineReachability, machinePower } = useSessionMachineReachability(props.sessionId, props.session.serverId);
-    const interaction = React.useMemo(() => deriveTranscriptInteractionFromSession({
-        access: props.session.access,
-        active: props.session.active,
-        presence: props.session.presence,
-    }, machineReachability, machinePower?.word), [machinePower?.word, machineReachability, props.session.access, props.session.active, props.session.presence]);
+    const interaction = React.useMemo(() => deriveTranscriptInteractionFromSession(
+        props.session, machineReachability, machinePower?.word),
+    [props.session.access, props.session.active, props.session.presence, props.session.archivedAt, props.session.metadata,
+        props.session.ownerMetadataView, props.session.historicalContentReadOnly, machineReachability, machinePower?.word]);
 
     return (
         <AppSessionTranscriptSourceProvider sessionId={props.sessionId} serverId={props.session.serverId} interaction={interaction}>

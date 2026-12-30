@@ -48,7 +48,7 @@ import type { SessionAccessAuthentication } from "@/app/session/access/sessionAc
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { readStoredSessionInputAdmissionReceipt, readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
-import { settlePendingNativeAnswerForPublisherInTx } from './retainedPendingNativeAnswer';
+import { readPendingNativeAnswerForPublisherInTx, settlePendingNativeAnswerForPublisherInTx } from './retainedPendingNativeAnswer';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ACCEPTED_PENDING_SETTLEMENT_EVENT_V1 } from '@happier-dev/protocol/sessions/pending/acceptedPendingSettlementV1';
 import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } from '@happier-dev/protocol/sessions/runtime/activity/transport';
@@ -1543,6 +1543,27 @@ describe("pendingMessageService (shared sessions)", () => {
             where: { sessionId_localId: { sessionId: session.id, localId: "native-answer" } },
         })).resolves.toMatchObject({ status: "queued", deliveryState: null });
         await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId: "native-answer" } })).resolves.toBe(0);
+    });
+
+    it("hands out the oldest kept answer that isn't waiting, and keeps a waiting one", async () => {
+        const owner = await createAccount("waiting-answer");
+        const session = await createSession(owner.id);
+        const authority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id, installationId: randomUUID() });
+        const target = readStoredSessionMachineBinding(await db.session.findUniqueOrThrow({ where: { id: session.id },
+            select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true } }));
+        const [first, second] = ["aa", "bb"].map(id => id.repeat(16));
+        for (const [position, localId] of [first!, second!].entries()) {
+            await db.sessionPendingMessage.create({ data: { sessionId: session.id, localId, authorAccountId: owner.id, position,
+                requestedAction: { v: 3, kind: "respond_to_agent" }, content: { t: "encrypted", c: `cipher-${localId}` },
+                inputAdmissionReceipt: { v: 1, kind: "native_answer", method: "session.permission.respond", target,
+                    authorization: { kind: "session.permission.respond", sessionId: session.id, actor: { kind: "accountUser", accountId: owner.id, relationship: "owner" } } } } });
+        }
+        const read = (waitingLocalIds?: string[]) => inTx(tx => readPendingNativeAnswerForPublisherInTx(tx, { authority, waitingLocalIds }));
+        expect(await read()).toMatchObject({ ok: true, answer: { localId: first } });
+        expect(await read([first!])).toMatchObject({ ok: true, answer: { localId: second } });
+        expect(await inTx(tx => settlePendingNativeAnswerForPublisherInTx(tx, { authority, localId: second!, outcome: "applied" }))).toEqual({ ok: true });
+        expect(await read([first!])).toEqual({ ok: true, answer: null });
+        expect(await read()).toMatchObject({ ok: true, answer: { localId: first } });
     });
 
     it("keeps the typed cause of a refused answer for the person who gave it", async () => {

@@ -316,6 +316,8 @@ async function executeRpcForwardCall(params: Readonly<{
      * The normal Socket-RPC result remains backward-compatible.
      */
     onSubmittedUnknown?: () => void;
+    /** Local signal for an owner that can keep an already submitted answer. */
+    onTargetDisconnectedAfterSubmission?: () => void;
     onSessionRunnerAbsent?: () => void;
     /** Accepted wake discovery consumes the original invocation's budget and currentness. */
     callerLifetime?: NonNullable<Parameters<typeof waitForRpcTargetAvailability>[0]['callerLifetime']>
@@ -737,6 +739,10 @@ async function executeRpcForwardCall(params: Readonly<{
             && !params.cancellation?.signal.aborted
             && error instanceof Error && 'code' in error && error.code === 'SOCKET_DISCONNECTED') throw error;
         if (requestSubmitted) params.onSubmittedUnknown?.();
+        const targetDisconnected = error instanceof Error && 'code' in error && error.code === 'SOCKET_DISCONNECTED';
+        if (requestSubmitted && targetDisconnected && !params.cancellation?.signal.aborted) {
+            params.onTargetDisconnectedAfterSubmission?.();
+        }
         recordRpcCallFailure(params.scope, "request_error");
         observeRpcCall({
             scope: params.scope,
@@ -750,7 +756,7 @@ async function executeRpcForwardCall(params: Readonly<{
                 : !requestSubmitted && targetRevalidationFailure
                 ? { error: 'RPC target revalidation unavailable', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
                     failureCause: targetRevalidationFailure }
-                : error instanceof Error && 'code' in error && error.code === 'SOCKET_DISCONNECTED'
+                : targetDisconnected
                 ? { error: 'RPC target disconnected after request submission', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN }
                 : params.method.endsWith(`:${RPC_METHODS.APPROVAL_REQUEST_SECRET_CONTINUE}`)
                 ? { error: 'confidential_continuation_failed', errorCode: 'confidential_continuation_failed' }

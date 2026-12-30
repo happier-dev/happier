@@ -219,6 +219,21 @@ describe('SessionMessageDetailsView permission prompt fallback', () => {
         }));
     });
 
+    it('gives the tool page a new interaction only when what it may do changed, not for each arriving message', async () => {
+        const { SessionMessageDetailsView } = await import('./SessionMessageDetailsView');
+        const view = (current: typeof session) => React.createElement(SessionMessageDetailsView, { sessionId: session.id, session: current, message });
+        toolFullViewSpy.mockClear();
+        const screen = await renderScreen(view(session));
+        const interactions = () => new Set(toolFullViewSpy.mock.calls.map(([props]) => props.interaction));
+        const first = interactions().size;
+        for (const seq of [1, 2, 3]) await screen.update(view({ ...session, seq, updatedAt: seq + 1 }));
+        expect(interactions().size).toBe(first);
+        await screen.update(view({ ...session, historicalContentReadOnly: true }));
+        expect(toolFullViewSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+            interaction: expect.objectContaining({ canApprovePermissions: false }),
+        }));
+    });
+
     it('tells the tool page that the Session is away because its computer sleeps', async () => {
         const { SessionMessageDetailsView } = await import('./SessionMessageDetailsView');
         const away = createSessionFixture({ ...session, active: false, presence: 0,

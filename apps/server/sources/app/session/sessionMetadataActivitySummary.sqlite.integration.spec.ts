@@ -324,7 +324,10 @@ describe("Session metadata tuple pending summary (SQLite)", () => {
         };
         expect(await updateSessionMetadataEnvelopeTuple(pendingPatch)).toMatchObject({ ok: true,
             recipientCursors: expect.arrayContaining([expect.objectContaining({ accountId: current.account.id })]),
-            runtimeProjection: { newAgentRequests: [question] },
+            runtimeProjection: {
+                newAgentRequests: [question],
+                newAgentRequestCreatedAtById: { question: 100 },
+            },
         });
         expect(await current.readSummary()).toEqual({
             pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 1, pendingRequestObservedAt: new Date(100),
@@ -385,6 +388,7 @@ describe("Session metadata tuple pending summary (SQLite)", () => {
             userActionRequiredOccurrences: [{ ...question, occurredAt: 100 }] }))
             .toMatchObject({ ok: true, version: 1,
                 newAgentRequests: [question],
+                newAgentRequestCreatedAtById: { question: 100 },
                 recipientCursors: expect.arrayContaining([expect.objectContaining({ accountId: current.account.id })]) });
         expect((await current.readViewer())?.attention.needsAttention).toBe(true);
         const cursor = await db.accountChange.findUnique({ where: { accountId_kind_entityId: {

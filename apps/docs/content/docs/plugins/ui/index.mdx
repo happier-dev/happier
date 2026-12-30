@@ -1202,7 +1202,7 @@ at its normal text size.
 |---|---|
 | `readSession(sessionId)` | Returns the Session's current state, or `null` for confirmed absence or denied access. A failed hydration rejects with its error code and retryability; it does not imply that the Session is missing. |
 | `watchSession(sessionId, listener)` | Subscribes to changes. It uses the same acknowledged-async setup and bounded `invalidated` signal as `watchResource`. After each `invalidated` event, re-read with `readSession`. An `error` event means the Session became unreachable. |
-| `respondToSessionPermission({ sessionId, requestId, answer })` | Answers one pending permission request with `allowOnce`, `allowForSession` or `deny`. |
+| `respondToSessionPermission({ sessionId, requestId, requestCreatedAt, answer })` | Answers one pending permission request with `allowOnce`, `allowForSession` or `deny`. Pass the displayed request's `createdAtMs` so Home can hold the answer for that request if the computer disconnects. |
 
 ```tsx
 import { Button, Text, usePluginHostApi, useSessionState } from '@happier-dev/plugin-ui';
@@ -1219,7 +1219,10 @@ function AgentStep({ sessionId }: { sessionId: string }) {
     <Button
       key={answer}
       title={answer}
-      onPress={() => host.respondToSessionPermission({ sessionId, requestId: request.requestId, answer })}
+      onPress={() => host.respondToSessionPermission({
+        sessionId, requestId: request.requestId, answer,
+        ...(request.createdAtMs === undefined ? {} : { requestCreatedAt: request.createdAtMs }),
+      })}
     />
   ));
 }

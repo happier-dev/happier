@@ -186,6 +186,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
     hasOutstandingRequest(requestId: string): boolean;
     hasPermissionResponseClaim?(requestId: string): boolean;
     readOutstandingRequest(requestId: string): AgentStateOutstandingRequest | null;
+    readCompletedRequestCreatedAt?(requestId: string, turnId: string | undefined): number | undefined;
     readCompletedResponseTarget?(requestId: string): AgentStateResponseTargetDispatch | null;
     listOutstandingRequests(): readonly AgentStateOutstandingRequest[];
     acquirePermissionResponseClaim?(params: Readonly<{
@@ -202,6 +203,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
     }>): Promise<void> | void;
     readCompletedPermissionResponseClaim?(params: Readonly<{
         requestId: string;
+        requestCreatedAt?: number;
         claim: PermissionResponseClaim;
     }>): PermissionResponseClaimSettlement;
 }>;
@@ -372,13 +374,17 @@ export class PermissionRequestCoordinator<TResult> {
         }
 
         const owner = normalizePermissionRequestOwner(request.owner);
+        const proposedCreatedAt = request.createdAt ?? Date.now();
+        const previousCreatedAt = this.store.readCompletedRequestCreatedAt?.(request.requestId, request.turnId);
+        // A provider can reuse its ID within the same turn and millisecond.
+        const createdAt = previousCreatedAt === undefined ? proposedCreatedAt : Math.max(proposedCreatedAt, previousCreatedAt + 1);
         entry = {
             requestId: request.requestId,
             toolName: request.toolName,
             ...(typeof request.nativeChoices !== 'undefined' ? { nativeChoices: request.nativeChoices } : {}),
             ...(request.nativeChoiceAvailability ? { nativeChoiceAvailability: request.nativeChoiceAvailability } : {}),
             toolInput: request.toolInput,
-            createdAt: request.createdAt ?? Date.now(),
+            createdAt,
             ...(request.questionV1 ? { questionV1: request.questionV1 } : {}),
             ...(request.currentHandler ? { currentHandler: request.currentHandler } : {}),
             ...(request.mcpTool ? { mcpTool: request.mcpTool } : {}),
@@ -624,6 +630,7 @@ export class PermissionRequestCoordinator<TResult> {
 
     readCompletedResponseClaim(params: Readonly<{
         requestId: string;
+        requestCreatedAt?: number;
         claim: PermissionResponseClaim;
     }>): PermissionResponseClaimSettlement {
         return (this.store.readCompletedPermissionResponseClaim?.(params) ?? missingResponseClaimOwner());

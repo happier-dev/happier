@@ -25,6 +25,10 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 
+const deviceType = vi.hoisted(() => ({ current: 'desktop' as 'desktop' | 'phone' }));
+vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/utils/platform/responsive')>()), useDeviceType: () => deviceType.current }));
+
 const SESSION_ID = 'waiting-answer';
 const PERMISSION = { tool: 'Read', kind: 'permission' as const, arguments: { file_path: 'a.ts' }, createdAt: 1, turnId: 'turn-1',
     nativeChoices: { requirementId: 'permission', source: 'agent', choices: [
@@ -78,7 +82,7 @@ describe('an answer the Home keeps until the computer is back', () => {
         return await renderScreen(<AppPaneProvider><AppSessionTranscriptSourceProvider sessionId={SESSION_ID} serverId={serverId}>
             {card === 'permission'
                 ? <PermissionFooter sessionId={SESSION_ID} serverId={serverId} toolName="Read" toolInput={PERMISSION.arguments}
-                    permission={{ id: 'permission', status: 'pending', turnId: 'turn-1', nativeChoices: PERMISSION.nativeChoices }} />
+                    permission={{ id: 'permission', status: 'pending', turnId: 'turn-1', requestCreatedAt: 1, nativeChoices: PERMISSION.nativeChoices }} />
                 : <AskUserQuestionView {...makeToolViewProps(makeToolCall({ name: 'AskUserQuestion', state: 'running', input: QUESTION_INPUT,
                     permission: { id: 'question', status: 'pending', turnId: 'turn-1' } }), { sessionId: SESSION_ID, serverId })} />}
         </AppSessionTranscriptSourceProvider></AppPaneProvider>);
@@ -122,11 +126,11 @@ describe('an answer the Home keeps until the computer is back', () => {
         const { projectPendingTranscriptItems } = await import('@/components/sessions/transcript/items/projectPendingTranscriptItems');
         const { PendingMessagesTranscriptBlock } = await import('@/components/sessions/pending/PendingMessagesTranscriptBlock');
         const { useSessionPendingMessages } = await import('@/sync/store/hooks');
-        const { isComposerTrayQuestion } = await import('@/components/tools/renderers/workflow/askUserQuestionCardState');
+        const { listComposerTrayQuestions } = await import('@/components/tools/renderers/workflow/askUserQuestionCardState');
         const serverId = home.homes.a!.id;
         const messages = [
             createToolCallMessageFixture({ id: 'read-row', createdAt: 1, tool: { name: 'Read', input: PERMISSION.arguments,
-                permission: { id: 'permission', status: 'pending', kind: 'permission', turnId: 'turn-1', nativeChoices: PERMISSION.nativeChoices } } }),
+                permission: { id: 'permission', status: 'pending', kind: 'permission', turnId: 'turn-1', requestCreatedAt: 1, nativeChoices: PERMISSION.nativeChoices } } }),
             createToolCallMessageFixture({ id: 'question-row', createdAt: 2, tool: { name: 'AskUserQuestion', input: QUESTION_INPUT,
                 permission: { id: 'question', status: 'pending', kind: 'user_action', turnId: 'turn-1' } } }),
         ];
@@ -137,8 +141,9 @@ describe('an answer the Home keeps until the computer is back', () => {
         function Page() {
             const source = useSessionTranscriptSource();
             const { permissionRequests, userActionRequests } = source.usePendingRequests();
+            const interaction = source.useInteraction();
             const queue = useSessionPendingMessages(SESSION_ID);
-            const questions = React.useMemo(() => userActionRequests.filter(isComposerTrayQuestion), [userActionRequests]);
+            const questions = React.useMemo(() => listComposerTrayQuestions(userActionRequests, interaction), [interaction, userActionRequests]);
             const items = projectPendingTranscriptItems({ items: [], messageIdsOldestFirst, messagesById,
                 pendingMessages: queue.messages, discardedMessages: queue.discarded });
             return <>
@@ -149,7 +154,8 @@ describe('an answer the Home keeps until the computer is back', () => {
                     serverId={serverId} pendingMessages={item.pendingMessages} discardedMessages={item.discardedMessages} /> : null)}</View>
                 <View testID="page-composer"><AgentInput sessionId={SESSION_ID} value="" onChangeText={() => {}} onSend={() => {}} placeholder=""
                     autocompleteKinds={[]} autocompleteSuggestions={async () => []} messageHistory="none"
-                    permissionRequests={permissionRequests} questionRequests={questions} canApprovePermissions /></View>
+                    permissionRequests={permissionRequests} questionRequests={questions}
+                    canApprovePermissions={interaction.canApprovePermissions} permissionDisabledReason={interaction.permissionDisabledReason} /></View>
             </>;
         }
         return await renderScreen(<AppPaneProvider><AppSessionTranscriptSourceProvider sessionId={SESSION_ID} serverId={serverId}><Page /></AppSessionTranscriptSourceProvider></AppPaneProvider>);
@@ -202,13 +208,52 @@ describe('an answer the Home keeps until the computer is back', () => {
         await page.unmount();
     });
 
+    it('gives a person who can only read one whole question and one whole permission, each with its reason', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        await import('@/components/tools/shell/views/ToolInlineBody');
+        const session = storage.getState().sessions[SESSION_ID]!;
+        storage.getState().applySessions([{ ...session, access: { ...session.access!, level: 'view',
+            capabilities: { ...session.access!.capabilities, submitAgentInput: false, approveRuntimePermissions: false } } }]);
+        const page = await renderPage();
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+        const text = (testID: string) => readText(page.findByTestId(testID));
+        const waits = t('session.sharing.permissionApprovalsDisabledTitle');
+        const reason = t('session.sharing.permissionApprovalsDisabledReadOnly');
+
+        // The question stands in its own row alone; the composer has no second, disabled form of it.
+        for (const words of ['Which build?', waits, reason]) expect(text('page-row:question').split(words), words).toHaveLength(2);
+        expect(page.findByTestId('user-action-prompt-card')).toBeNull();
+        // The permission stands above the composer; its row only names the wait.
+        expect(text('page-row:permission')).toContain(waits);
+        expect(text('page-composer').split(reason)).toHaveLength(2);
+        for (const words of [t('status.waitingForYourResponse'), t('tools.askUserQuestion.answeringBelow')]) {
+            expect(page.getTextContent()).not.toContain(words);
+        }
+        await page.unmount();
+    });
+
+    it('leaves the question and its wait to the tray on a phone, where the row is right above it', async () => {
+        await import('@/components/tools/shell/views/ToolInlineBody');
+        deviceType.current = 'phone';
+        try {
+            const page = await renderPage();
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+            const row = readText(page.findByTestId('page-row:question'));
+            expect(row).toContain(t('tools.askUserQuestion.answeringBelow'));
+            expect(row).not.toContain('Which build?');
+            expect(row).not.toContain(t('status.waitingForYourResponse'));
+            expect(readText(page.findByTestId('page-composer'))).toContain('Which build?');
+            await page.unmount();
+        } finally { deviceType.current = 'desktop'; }
+    });
+
     describe('once the computer is offline and its Session inactive', () => {
         const PLAN = { tool: 'ExitPlanMode', kind: 'user_action' as const, arguments: { plan: 'Ship it' }, createdAt: 1, turnId: 'turn-1' };
         const CONFIRMATION = { tool: 'Happier Action confirmation', kind: 'user_action' as const, source: 'happier_action' as const, createdAt: 1, turnId: 'turn-1',
             arguments: { actionId: 'session.title.set', preview: { summary: 'Rename it' }, sessionId: SESSION_ID, turnId: 'turn-1' } };
         const REQUESTS = { permission: PERMISSION, question: QUESTION, plan: PLAN, confirmation: CONFIRMATION };
         const KEPT = [
-            ['permission', () => 'Allow once', { nativeChoice: { requirementId: 'permission', choiceId: 'once' } }],
+            ['permission', () => 'Allow once', { requestCreatedAt: 1, nativeChoice: { requirementId: 'permission', choiceId: 'once' } }],
             ['question', () => 'Internal track', { approved: true, requestCreatedAt: 1, answers: { 'Which build?': ['Internal track'] } }],
             ['plan', () => t('tools.exitPlanMode.approve'), { approved: true }],
             ['confirmation', () => t('common.yes'), { approved: true }],
@@ -265,10 +310,185 @@ describe('an answer the Home keeps until the computer is back', () => {
             const item = { key: 'worker', title: 'Builder', agentId: null, status: { word: 'Question' } } as unknown as React.ComponentProps<typeof WorkNeedsYouCard>['item'];
             const card = await renderScreen(<AppPaneProvider><WorkNeedsYouCard item={item} onOpen={() => {}} sessionId={SESSION_ID} serverId={home.homes.a!.id} /></AppPaneProvider>);
             await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-            // An inactive Session lists its questions, plans and confirmations; its permissions come back with the computer.
-            for (const [, answer] of KEPT.slice(1)) expect(card.getTextContent()).toContain(answer());
-            expect(card.getTextContent().split(waits())).toHaveLength(4);
+            for (const [, answer] of KEPT) expect(card.getTextContent()).toContain(answer());
+            expect(card.getTextContent().split(waits())).toHaveLength(5);
             await card.unmount();
+        });
+    });
+
+    describe('before an answer, while the Session is inactive', () => {
+        const PLAN = { tool: 'ExitPlanMode', kind: 'user_action' as const, arguments: { plan: 'Ship it' }, createdAt: 1, turnId: 'turn-1' };
+        const waits = () => t('session.pendingMessages.answerWaitsForComputer');
+        const notGranted = () => t('session.sharing.permissionApprovalsDisabledNotGranted');
+        type SessionInput = Parameters<typeof createSessionFixture>[0];
+
+        /** Its computer is off, unless `online`: then only the Session's own process ended. */
+        async function goInactive(session: SessionInput = {}, online = false, requests: Record<string, unknown> = { permission: PERMISSION, question: QUESTION }) {
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            const { sync } = await import('@/sync/sync');
+            await import('@/components/tools/shell/views/ToolInlineBody');
+            await act(() => sync.refreshMachines());
+            await act(async () => {
+                if (online) storage.getState().applyMachines([createAnsweredMachineFixture({ id: 'cloud', active: true, activeAt: Date.now() })],
+                    false, { sourceServerId: home.homes.a!.id });
+                storage.getState().applySessions([createSessionFixture({ id: SESSION_ID, serverId: home.homes.a!.id, active: false, encryptionMode: 'e2ee',
+                    metadata: { machineId: 'cloud', path: '/work', host: 'cloud', homeDir: '/home/happier' },
+                    agentState: AgentStateSchema.parse({ requests }), ...session })]);
+            });
+        }
+        const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+        /** Chooses the question's first answer; only then can it be sent. */
+        const choose = (screen: Awaited<ReturnType<typeof render>>) => act(async () => {
+            screen.findHostByTestId('ask-user-question.option:0:0')?.props.onPress?.({ stopPropagation: () => {} });
+        });
+        /** The permission's two choices, or what sends the question. */
+        const choices = (screen: Awaited<ReturnType<typeof render>>) => buttons(screen).filter(node =>
+            /Allow once|Reject/.test(readText(node)) || node.props.testID === 'ask-user-question.submit');
+
+        it('can still be answered on its call and above the composer while the computer is off', async () => {
+            await goInactive();
+            const page = await renderPage();
+            await settle();
+            for (const id of ['permission', 'question']) {
+                expect(readText(page.findByTestId(`page-row:${id}`)), id).toContain(t('tools.askUserQuestion.answeringBelow'));
+            }
+            const composer = readText(page.findByTestId('page-composer'));
+            // One at a time: the question first, the permission after it.
+            for (const text of ['Internal track', waits()]) expect(composer).toContain(text);
+            expect(page.getTextContent()).not.toContain(notGranted());
+            expect(page.getTextContent()).not.toContain(t('session.permissionUnreachable.detail'));
+            await page.unmount();
+            for (const card of ['permission', 'question'] as const) {
+                const screen = await render(card);
+                await choose(screen);
+                expect(choices(screen), card).toHaveLength(card === 'permission' ? 2 : 1);
+                expect(screen.getTextContent().split(waits()), card).toHaveLength(2);
+                expect(screen.getTextContent(), card).not.toContain(t('tools.askUserQuestion.hintNextStep'));
+                await screen.unmount();
+            }
+        });
+
+        it.each([
+            ['its process ended on a computer that is reachable', {}, true],
+            ['a person stopped it', { metadata: { machineId: 'cloud', path: '/work', host: 'cloud', homeDir: '/home/happier',
+                sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 2 } } }, false],
+            ['it is archived', { archivedAt: 5 }, false, () => t('tools.askUserQuestion.withdrawn')],
+        ] as const)('stays closed, with the real reason, when %s', async (_why, session, online, reason = () => t('errors.sessionNotRunning')) => {
+            await goInactive(session as unknown as SessionInput, online);
+            for (const card of ['permission', 'question'] as const) {
+                const screen = await render(card);
+                await choose(screen);
+                expect(choices(screen), card).toEqual([]);
+                if (card === 'question') expect(screen.getTextContent()).toContain(reason());
+                expect(screen.getTextContent(), card).not.toContain(notGranted());
+                expect(screen.getTextContent(), card).not.toContain(waits());
+                await screen.unmount();
+            }
+        });
+
+        it.each([
+            ['permission', { level: 'edit', approveRuntimePermissions: false }, notGranted],
+            ['question', { level: 'view', approveRuntimePermissions: false, submitAgentInput: false },
+                () => t('session.sharing.permissionApprovalsDisabledReadOnly')],
+        ] as const)('keeps a %s closed for a person without the right, who reads that', async (card, { level, ...capabilities }, reason) => {
+            const access = createSessionFixture({}).access!;
+            await goInactive({ access: { ...access, level, capabilities: { ...access.capabilities, ...capabilities } } } as SessionInput);
+            const screen = await render(card);
+            await choose(screen);
+            expect(choices(screen)).toEqual([]);
+            expect(screen.getTextContent()).toContain(reason());
+            expect(screen.getTextContent()).not.toContain(waits());
+            await screen.unmount();
+        });
+
+        it('offers no answer the Home could not match to one exact request', async () => {
+            const { createdAt: _permissionTime, ...permission } = PERMISSION;
+            const { createdAt: _questionTime, ...question } = QUESTION;
+            await goInactive({}, false, { permission, question });
+            for (const card of ['permission', 'question'] as const) {
+                const screen = await render(card);
+                await choose(screen);
+                expect(choices(screen), card).toEqual([]);
+                expect(screen.getTextContent(), card).not.toContain(waits());
+                await screen.unmount();
+            }
+        });
+
+        it('keeps a plan closed, whose approval also sets how the running agent goes on', async () => {
+            await goInactive({}, false, { plan: PLAN });
+            const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+            const { ExitPlanToolView } = await import('@/components/tools/renderers/workflow/ExitPlanToolView');
+            const serverId = home.homes.a!.id;
+            const screen = await renderScreen(<AppPaneProvider><AppSessionTranscriptSourceProvider sessionId={SESSION_ID} serverId={serverId}>
+                <ExitPlanToolView {...makeToolViewProps(makeToolCall({ name: 'ExitPlanMode', state: 'running', input: PLAN.arguments,
+                    permission: { id: 'plan', status: 'pending', kind: 'user_action', turnId: 'turn-1' } }), { sessionId: SESSION_ID, serverId })} />
+            </AppSessionTranscriptSourceProvider></AppPaneProvider>);
+            expect(screen.getTextContent()).toContain(t('session.permissionUnreachable.detail'));
+            expect(buttons(screen).map(readText)).not.toContain(t('tools.exitPlanMode.approve'));
+        });
+
+        it('keeps a plan closed that the agent asks as a permission', async () => {
+            await goInactive({}, false, { plan: { ...PLAN, kind: 'permission', nativeChoices: PERMISSION.nativeChoices } });
+            const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+            const { PermissionFooter } = await import('./PermissionFooter');
+            const serverId = home.homes.a!.id;
+            const screen = await renderScreen(<AppPaneProvider><AppSessionTranscriptSourceProvider sessionId={SESSION_ID} serverId={serverId}>
+                <PermissionFooter sessionId={SESSION_ID} serverId={serverId} toolName="ExitPlanMode" toolInput={PLAN.arguments}
+                    permission={{ id: 'plan', status: 'pending', turnId: 'turn-1', nativeChoices: PERMISSION.nativeChoices }} />
+            </AppSessionTranscriptSourceProvider></AppPaneProvider>);
+            expect(choices(screen)).toEqual([]);
+            expect(screen.getTextContent()).toContain(t('session.permissionUnreachable.detail'));
+            expect(screen.getTextContent()).not.toContain(waits());
+        });
+
+        it('marks the phone tab that holds the ask until it is answered or the Session is ended', async () => {
+            await goInactive({}, false, { permission: PERMISSION });
+            const { useSessionCockpitTabDefinitions } = await import('@/components/navigation/mobile/chrome/bars/SessionCockpitTabBar');
+            const { resolveSessionCockpitMobileCatalog } = await import('@/components/workspaceCockpit/session/sessionCockpitMobileCatalog');
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            const catalog = resolveSessionCockpitMobileCatalog({ terminalTabAvailable: false, sessionSharingAvailable: false, browserFeatureEnabled: false });
+            let badge: unknown;
+            function Tabs() {
+                const tabs = useSessionCockpitTabDefinitions({ sessionId: SESSION_ID, serverId: home.homes.a!.id, catalog, openDetailsTabCount: 0 });
+                badge = catalog.map(entry => tabs.tabForEntry(entry)).find(tab => tab.id === 'companion')?.badge;
+                return null;
+            }
+            await renderScreen(<AppPaneProvider><Tabs /></AppPaneProvider>);
+            await settle();
+            expect(badge).toEqual({ kind: 'attention' });
+            await act(() => publish({ content: { t: 'plain', v: { id: 'permission', turnId: 'turn-1', nativeChoice: { requirementId: 'permission', choiceId: 'once' } } } }));
+            expect(badge).toBeUndefined();
+            await act(() => publish(null));
+            expect(badge).toEqual({ kind: 'attention' });
+            await act(async () => { storage.getState().applySessions([{ ...storage.getState().sessions[SESSION_ID]!, archivedAt: 5 }]); });
+            expect(badge).toBeUndefined();
+        });
+
+        it('asks on a worker in Needs you and in a voice conversation too', async () => {
+            await goInactive();
+            const { WorkNeedsYouCard } = await import('@/components/sessions/work/WorkNeedsYouCard');
+            const { useSessionPendingPrompts } = await import('@/components/voice/presence/VoiceNeedsYouPrompts');
+            const { useSessionSummaryModel } = await import('@/components/sessions/companion/summary/useSessionSummaryModel');
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            const serverId = home.homes.a!.id;
+            const item = { key: 'worker', title: 'Builder', agentId: null, status: { word: 'Question' } } as unknown as React.ComponentProps<typeof WorkNeedsYouCard>['item'];
+            const card = await renderScreen(<AppPaneProvider><WorkNeedsYouCard item={item} onOpen={() => {}} sessionId={SESSION_ID} serverId={serverId} /></AppPaneProvider>);
+            await settle();
+            await choose(card);
+            expect(choices(card)).toHaveLength(3);
+            expect(card.getTextContent()).toContain(waits());
+            await card.unmount();
+            const read: { voice?: number; companion?: unknown } = {};
+            function Reader() {
+                const { prompts } = useSessionPendingPrompts({ serverId, sessionId: SESSION_ID });
+                read.voice = (prompts?.permissions.length ?? 0) + (prompts?.userActions.length ?? 0);
+                const summary = useSessionSummaryModel({ session: storage.getState().sessions[SESSION_ID]!, serverId } as Parameters<typeof useSessionSummaryModel>[0]);
+                read.companion = { first: summary.needsYou?.request.id, more: summary.needsYou?.moreCount };
+                return null;
+            }
+            await renderScreen(<AppPaneProvider><Reader /></AppPaneProvider>);
+            await settle();
+            expect(read).toEqual({ voice: 2, companion: { first: expect.stringMatching(/^(permission|question)$/), more: 1 } });
         });
     });
 

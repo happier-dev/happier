@@ -666,6 +666,7 @@ async function closeSessionPublisherBindingInTx(
     const closesInactiveWake = params.authority.kind !== 'legacy-heartbeat'
         && session.publisherGenerationLastActiveAt !== null && session.runtimeActivityScheduledWake !== null;
     if (!session.active && !retiredPlacement && !closesInactiveWake) {
+        let recipientCursors: Awaited<ReturnType<typeof markSessionProjectionRecipientsChanged>> | undefined;
         if (
             params.authority.kind !== "legacy-heartbeat"
             && session.publisherGenerationLastActiveAt !== null
@@ -683,11 +684,16 @@ async function closeSessionPublisherBindingInTx(
             });
             if (terminalized.count !== 1) return { status: "superseded" };
             await retirePendingNativeAnswersForPublisherInTx(tx, { sessionId: params.binding.sessionId, accountId: session.accountId });
+            recipientCursors = await markSessionProjectionRecipientsChanged({
+                tx, sessionId: params.binding.sessionId, usageAccountingChanged: false, memoryInputsChanged: false,
+            });
         }
         if (machineBinding && runnerBindingState === "current") {
             await revokeMaterializedEphemeralRunnerBindingInTx(tx, machineBinding);
         }
-        return { status: "already_inactive" };
+        return recipientCursors
+            ? sessionRecipientPublicationResult({ status: "closed", activeAt: session.lastActiveAt, recipientCursors })
+            : { status: "already_inactive" };
     }
     // A guest's runner may hold no owner sign-in to say why it ended, so the Home records the lost access itself.
     const withdrawnPlacement = !retiredPlacement && placement && "machineId" in placement
@@ -1392,9 +1398,6 @@ export function createSessionPublisherPresence(options: Readonly<{
         }
         const runnerAccessCurrent = mayBeTemporary && (!session.active || params.captureRunnerAccess)
             && await readMaterializedEphemeralRunnerBindingStateInTx(tx, params.binding) === "current";
-        if (!session.active && !runnerAccessCurrent) {
-            return { status: "already_inactive" };
-        }
         const authority = session.publisherGeneration > 0n
             && session.publisherGenerationLastActiveAt?.getTime() === session.lastActiveAt.getTime()
             ? {
@@ -1405,6 +1408,14 @@ export function createSessionPublisherPresence(options: Readonly<{
                 kind: "legacy-heartbeat" as const,
                 committedFence: new Date(session.lastActiveAt.getTime()),
             };
+        if (!session.active && !runnerAccessCurrent) {
+            // Presence expiry does not end a publisher. A terminal report or confirmed
+            // Stop can still retire the exact retained publisher on its committed Machine.
+            const target = readRetainedSessionMachineBinding({ ...session, id: params.binding.sessionId });
+            if (authority.kind !== "generation" || target?.machineId !== params.binding.machineId) {
+                return { status: "already_inactive" };
+            }
+        }
         return {
             status: "captured",
             ...(runnerAccessCurrent ? { runnerAccessCurrent: true } : {}),

@@ -62,8 +62,10 @@ export function buildAgentRequestNotificationContent(params: Readonly<{
     data: {
       sessionId: params.sessionId,
       requestId: params.requestId,
-      ...(params.turnId ? { turnId: params.turnId } : {}),
-      ...(params.kind === 'user_action' && params.requestCreatedAt !== undefined ? { requestCreatedAt: params.requestCreatedAt } : {}),
+      ...(params.turnId ? {
+        turnId: params.turnId,
+        ...(params.requestCreatedAt !== undefined ? { requestCreatedAt: params.requestCreatedAt } : {}),
+      } : {}),
       ...(question ? { questionAnswerV1: question.descriptor } : {}),
       ...(includeText ? { tool: params.toolName } : {}),
       type,

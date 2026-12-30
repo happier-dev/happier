@@ -2688,7 +2688,9 @@ describe('socket update handling: plaintext update-session', () => {
                     metadataDocument: 'omitted', metadataLayoutVersion: 0, metadataVersion: 1,
                     agentState: { version, value: encryptionMode === 'plain' ? '{}' : 'opaque-agent-state' },
                     pendingUserActionRequestCount: 1, pendingPermissionRequestCount: 1,
-                    ...(requests ? { newAgentRequests: requests } : {}),
+                    ...(requests ? { newAgentRequests: requests,
+                        newAgentRequestCreatedAtById: Object.fromEntries(requests.map(({ requestId }) => [requestId, version * 10])),
+                    } : {}),
                 },
             } });
 
@@ -2700,8 +2702,8 @@ describe('socket update handling: plaintext update-session', () => {
         await send(6, [question]);
         await send(6, [question]);
         await send(7, [approval]);
-        expect(notifyActivityAgentRequest.mock.calls.map(([event]) => [event.requestId, event.turnId, event.requestKind]))
-            .toEqual([['question', 'turn-1', 'user_action'], ['approval', 'turn-1', 'permission']]);
+        expect(notifyActivityAgentRequest.mock.calls.map(([event]) => [event.requestId, event.turnId, event.requestKind, event.requestCreatedAt]))
+            .toEqual([['question', 'turn-1', 'user_action', 60], ['approval', 'turn-1', 'permission', 70]]);
         expect(params.hydrateSessionById).not.toHaveBeenCalled();
         expect(refreshSessionRows).not.toHaveBeenCalled();
         expect(params.applySessions).not.toHaveBeenCalled();
@@ -2715,16 +2717,20 @@ describe('socket update handling: plaintext update-session', () => {
         notifyActivityAgentRequest.mockClear();
         const state = { requests: { approval: {
             tool: 'Bash', kind: 'permission' as const, turnId: 'turn-1', arguments: { command: 'echo fixture' },
+            createdAt: 600,
         } } };
         storage.getState().applySessions([{ ...session, agentStateVersion: 6, agentState: state }]);
         markSessionSurfaceVisible(session.id, serverId);
         const params = buildBaseParams({ sourceServerId: serverId, applySessions: storage.getState().applySessions });
-        const send = async (version: number, requestId: string, value: Session['agentState']) => handleSocketUpdate({
+        const send = async (version: number, requestId: string, value: Session['agentState'], requestCreatedAt?: number) => handleSocketUpdate({
             ...params,
             update: { id: `u-${version}`, seq: version, createdAt: version * 100, body: {
                 t: 'update-session', id: session.id,
                 agentState: { version, value: JSON.stringify(value) },
                 newAgentRequests: [{ requestId, sourceTurnId: 'turn-1', requestKind: 'permission' }],
+                ...(requestCreatedAt !== undefined ? {
+                    newAgentRequestCreatedAtById: { [requestId]: requestCreatedAt },
+                } : {}),
             } },
         });
 
@@ -2735,7 +2741,13 @@ describe('socket update handling: plaintext update-session', () => {
         await send(7, 'approval2', nextState);
         expect(notifyActivityAgentRequest).toHaveBeenCalledExactlyOnceWith({
             address: { serverId, sessionId: session.id }, requestId: 'approval2', turnId: 'turn-1',
-            requestKind: 'permission', toolName: 'Bash', toolArgs: { command: 'echo fixture' },
+            requestKind: 'permission', requestCreatedAt: 600, toolName: 'Bash', toolArgs: { command: 'echo fixture' },
+        });
+        notifyActivityAgentRequest.mockClear();
+        await send(8, 'approval2', { requests: { approval2: { ...state.requests.approval, createdAt: 800 } } }, 700);
+        expect(notifyActivityAgentRequest).toHaveBeenCalledExactlyOnceWith({
+            address: { serverId, sessionId: session.id }, requestId: 'approval2', turnId: 'turn-1',
+            requestKind: 'permission', requestCreatedAt: 700,
         });
     });
 

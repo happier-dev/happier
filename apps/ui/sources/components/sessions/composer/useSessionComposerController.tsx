@@ -237,7 +237,7 @@ import { shouldShowAbortButtonForSessionState, useSessionStatus } from "@/utils/
 import { useSessionTranscriptSource } from "@/components/sessions/transcript/source/SessionTranscriptSourceContext";
 import { useUnansweredRequests } from "@/components/sessions/transcript/source/waitingAnswers";
 import { isContextCompactionRunning } from "@/components/sessions/transcript/events/contextCompactionLifecycleProjection";
-import { isComposerTrayQuestion } from '@/components/tools/renderers/workflow/askUserQuestionCardState';
+import { listComposerTrayQuestions } from '@/components/tools/renderers/workflow/askUserQuestionCardState';
 import { fireAndForget } from "@/utils/system/fireAndForget";
 import type { ModelMode, PermissionMode } from "@/sync/domains/permissions/permissionTypes";
 import { getPermissionModeOverrideForSpawn } from "@/sync/domains/permissions/permissionModeOverride";
@@ -446,7 +446,6 @@ import { useSessionViewExternalControlFooter } from "@/components/sessions/shell
 import type { resolveExternalSessionRuntimePresentation } from "@/components/sessions/presentation/externalSessionRuntimePresentation";
 import type { resolveExternalSessionIdentityPresentation } from "@/components/sessions/presentation/externalSessionIdentityPresentation";
 import { formatSessionFailureLine } from "@/components/sessions/presentation/sessionRuntimeIssuePresentation";
-import { listPermissionRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { resolvePermissionRequestWait, resolveSessionComposerNotice, resolveSessionViewConnectionStatus, type SessionViewPendingQueueAction, type SessionViewPendingQueueLine, type SessionViewProviderBindingLine } from "@/components/sessions/shell/view/resolveSessionViewConnectionStatus";
 import { isPendingMessageForRecipient } from "@/sync/domains/pending/pendingMessageRecipient";
 import { releaseHomeCloudCredentialBlockedPending } from "@/sync/domains/session/input/releaseHomeCloudCredentialBlockedPending";
@@ -579,7 +578,6 @@ function readResumeReplacementContinuation(details: unknown): ResumeReplacementC
     return parsed.success && parsed.data?.status === 'resume' ? parsed.data : null;
 }
 
-const NO_HELD_PERMISSION_REQUESTS: ReturnType<typeof listPermissionRequestsHeldByAwayMachine> = [];
 const EMPTY_AGENT_INPUT_STATUS_BADGES: readonly AgentInputStatusBadge[] = Object.freeze([]);
 
 function isUsageLimitRecoverySwitchAction(kind: SessionUsageLimitRecoveryActionKind): boolean {
@@ -944,14 +942,16 @@ export function useSessionComposerController({
         }
     }, [sessionId]);
     const transcriptSource = useSessionTranscriptSource();
+    const transcriptInteraction = transcriptSource.useInteraction();
     const pendingRequestLists = transcriptSource.usePendingRequests();
     const pendingPermissionRequests = pendingRequestLists.permissionRequests;
-    const pendingQuestionRequests = React.useMemo(() => pendingRequestLists.userActionRequests.filter(isComposerTrayQuestion),
-        [pendingRequestLists.userActionRequests]);
+    const pendingQuestionRequests = React.useMemo(() => listComposerTrayQuestions(pendingRequestLists.userActionRequests, transcriptInteraction),
+        [pendingRequestLists.userActionRequests, transcriptInteraction]);
     // What the composer's own text can still answer or decline: not what the Home already keeps an answer for.
     const unansweredPermissionRequests = useUnansweredRequests(transcriptSource, pendingPermissionRequests);
     const unansweredUserActionRequests = useUnansweredRequests(transcriptSource, pendingRequestLists.userActionRequests);
-    const unansweredQuestionRequests = React.useMemo(() => unansweredUserActionRequests.filter(isComposerTrayQuestion), [unansweredUserActionRequests]);
+    const unansweredQuestionRequests = React.useMemo(() => listComposerTrayQuestions(unansweredUserActionRequests, transcriptInteraction),
+        [transcriptInteraction, unansweredUserActionRequests]);
     const intentionalRestartSourceEvents = useSessionIntentionalRestartSourceEvents();
     // One derivation of this Session's Home, used for routing and for every
     // capability/feature scope below. `routeServerId` is already the outer view's
@@ -5926,7 +5926,6 @@ export function useSessionComposerController({
         if (composerFocusAvailable && focused) flushPendingRegisteredSessionComposerFocus(sessionComposerAddress);
         if (composerFocusAvailable && focused && current.presented) flushPendingRegisteredSessionComposerActionChip(sessionComposerAddress);
     }), [activeComposerRef, composerAttachmentAvailabilityEntriesById, composerFocusAvailable, daemonMergedProjection.phase, presence, sessionComposerAddress, sessionComposerRef]);
-    const transcriptInteraction = transcriptSource.useInteraction();
 
     const cliAuthState: CliAuthStatusData['state'] | null = machineAgent?.signIn.status === 'signedIn' ? 'logged_in'
         : machineAgent?.signIn.status === 'signedOut' ? 'logged_out'
@@ -6850,13 +6849,10 @@ export function useSessionComposerController({
         const recoverHome = useEventCallback(() => homeNotice?.action.onPress());
         const homeNoticeRetryLabel = homeNotice?.secondaryAction?.label;
         const retryHome = useEventCallback(() => homeNotice?.secondaryAction?.onPress());
-        const heldPermissionRequests = React.useMemo(() => transcriptInteraction.machineOffline === true
-            && autoResumeAdmission !== 'held_by_person' && session.access?.capabilities.approveRuntimePermissions === true
-            ? listPermissionRequestsHeldByAwayMachine(session) : NO_HELD_PERMISSION_REQUESTS,
-        [autoResumeAdmission, session, transcriptInteraction.machineOffline]);
-        const permissionRequestsHeldByAwayMachine = useUnansweredRequests(transcriptSource, heldPermissionRequests).length;
-        const requestsAnswered = pendingPermissionRequests.length + pendingRequestLists.userActionRequests.length + heldPermissionRequests.length > 0
-            && unansweredPermissionRequests.length + unansweredUserActionRequests.length + permissionRequestsHeldByAwayMachine === 0
+        const permissionRequestsHeldByAwayMachine = transcriptInteraction.machineOffline && transcriptInteraction.canApprovePermissions
+            ? unansweredPermissionRequests.length : 0;
+        const requestsAnswered = pendingPermissionRequests.length + pendingRequestLists.userActionRequests.length > 0
+            && unansweredPermissionRequests.length + unansweredUserActionRequests.length === 0
             && sessionStatus.actionRequiredReason !== 'blocked_input';
         // The Start the Session's Work pane offers for the same sleeping computer.
         const machineToStart = useWaitingMachine(sessionRouteServerId || null,
@@ -6955,12 +6951,11 @@ export function useSessionComposerController({
                 machineReachable: machineReachability === 'unknown' || isMachineReachable,
             }),
             permissionUnreachableLine: {
-                // A computer that sleeps comes back when it's started, so the line says whole what happens to the question.
+                // The request's own card says what happens to an answer; the line offers the start of a computer that sleeps.
                 ...(machinePower ? {
-                    text: [`${t('status.permissionRequired')} · ${machinePowerText}. ${t('session.permissionUnreachable.detail')}`, machineStartReason]
-                        .filter(Boolean).join(' '), wrapText: true,
+                    text: [`${t('status.permissionRequired')} · ${machinePowerText}`, machineStartReason].filter(Boolean).join('. '), wrapText: true,
                     ...(machineStartLabel ? { machineAction: 'start' as const } : {}),
-                } : { text: t('session.permissionUnreachable.status'), detail: t('session.permissionUnreachable.detail') }),
+                } : { text: t('session.permissionUnreachable.status') }),
             },
             approvalAskWaiting,
             composerNotice,
@@ -7658,7 +7653,8 @@ export function useSessionComposerController({
     const canRedirectPermission = canChooseComposerSendActions && !armedRouteContinuation && !recipientState.sessionMessage
         && !embeddedComposerControlsOnly && !isReadOnly && !isResuming
         && !externalSessionOperationShell.blocksNewOperation && composerInputEffects.composerInputLock === null
-        && transcriptInteraction.canApprovePermissions;
+        // Declining with a message steers the running agent; an answer kept for an absent computer can't.
+        && transcriptInteraction.canApprovePermissions && transcriptInteraction.machineOffline !== true;
     const permissionRedirectTargets = React.useMemo<readonly PermissionRedirectTarget[]>(() => {
         if (!canRedirectPermission || unansweredPermissionRequests.length === 0) return NO_PERMISSION_REDIRECT_TARGETS;
         const targets = unansweredPermissionRequests.flatMap(request => {
@@ -8376,7 +8372,7 @@ export function useSessionComposerController({
                                     ? feedback.answer : buildSessionPermissionChoiceActionAnswer(target.choice);
                                 const result = await actionExecutor.execute('session.permission.respond', {
                                     sessionId, requestId: target.requestId, turnId: target.turnId,
-                                    ...answer,
+                                    requestCreatedAt: target.requestCreatedAt, ...answer,
                                 }, { surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId, ...redirectActionContext });
                                 if (!result.ok && result.errorCode === 'permission_request_not_found') {
                                     // The denial and its feedback were refused together. Keep the text for the message path.

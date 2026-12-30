@@ -1405,6 +1405,31 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         expect(rpc.calls[0]).toMatchObject({ serverUrl: homeA.serverUrl, payload: expect.objectContaining({ id: REQUEST_ID, approved: true }) });
     });
 
+    it('sends the displayed occurrence from a status-only approval through the background executor', async () => {
+        const { homeA, setActiveServerId } = await setupHomes();
+        await saveNotificationAccount(homeA);
+        await setActiveServerId(homeA.id);
+        await prepareNotificationRuntime();
+        const { buildAgentRequestNotificationContent } = await import('@happier-dev/protocol/activity/agentRequestNotificationContent');
+        const { splitPushDataForEncryptionV1 } = await import('@happier-dev/protocol/push/encryptedPushContentV1');
+        const { handleNotificationBackgroundTask } = await import('./notificationPermissionActions');
+        const notice = buildAgentRequestNotificationContent({
+            kind: 'permission', sessionId: SESSION_ID, requestId: REQUEST_ID, turnId: 'original-approval-turn',
+            requestCreatedAt: 27, toolName: 'Write', toolInput: { path: '/private' }, includeMessageText: false,
+        });
+        expect(notice.data).not.toHaveProperty('tool');
+        const { clear } = splitPushDataForEncryptionV1(notice.data);
+        const response = permissionResponse({ serverId: homeA.id, serverUrl: homeA.serverUrl,
+            identifier: 'status-approval', accountId: 'notification-account' });
+        const content = response.notification.request.content;
+        Object.assign(content.data, clear);
+        await expect(handleNotificationBackgroundTask({ data: response })).resolves.toMatchObject({ status: 'confirmed' });
+        expect(rpc.calls).toHaveLength(1);
+        expect(rpc.calls[0]?.payload).toMatchObject({
+            id: REQUEST_ID, turnId: 'original-approval-turn', requestCreatedAt: 27, approved: true,
+        });
+    });
+
     it.each([
         ['HAPPIER_QUESTION_CHOICE_1_V1', { kind: 'choices', questionKey: 'Branch?', values: ['main-value', 'dev-value'] }, undefined, 'main-value'],
         ['HAPPIER_QUESTION_TEXT_V1', { kind: 'text', questionKey: 'Branch?', allowEmpty: false }, 'my branch', 'my branch'],
@@ -1416,13 +1441,13 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         const original = permissionResponse({ serverId: homeA.id, serverUrl: homeA.serverUrl,
             identifier: 'question-native', turnId: 'turn-question', accountId: 'notification-account', actionIdentifier });
         const response = { ...original, ...(userText === undefined ? {} : { userText }), notification: { request: {
-            ...original.notification.request, content: { data: { ...original.notification.request.content.data, questionAnswerV1: descriptor } },
+            ...original.notification.request, content: { data: { ...original.notification.request.content.data, requestCreatedAt: 41, questionAnswerV1: descriptor } },
         } } };
         const { handleNotificationBackgroundTask, executeNotificationPermissionAction } = await import('./notificationPermissionActions');
         await expect(handleNotificationBackgroundTask({ data: response })).resolves.toMatchObject({ status: 'confirmed' });
         expect(rpc.calls).toHaveLength(1);
         expect(rpc.calls[0]).toMatchObject({ serverUrl: homeA.serverUrl, method: 'session.user_action.answer',
-            payload: { id: REQUEST_ID, turnId: 'turn-question', approved: true, answers: { 'Branch?': [answer] } } });
+            payload: { id: REQUEST_ID, turnId: 'turn-question', requestCreatedAt: 41, approved: true, answers: { 'Branch?': [answer] } } });
         expect(rpc.calls[0]?.token).toBe(servedHomeTokens.get(homeA.serverUrl));
         const { parseNotificationTap } = await import('../notificationRouting');
         const parsed = parseNotificationTap({ response, defaultActionIdentifier: 'default' });
@@ -1434,14 +1459,17 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         expect(getActiveServerSnapshot().serverId).toBe(homeB.id);
     });
 
-    it('dismisses only the acknowledged turn on the credential-bound Account without Session presentation', async () => {
+    it.each([undefined, 123])('dismisses only the acknowledged occurrence on the credential-bound Account (stamp: %s)', async (requestCreatedAt) => {
         const { homeA, homeB, setActiveServerId } = await setupHomes();
         await saveNotificationAccount(homeA);
         await setActiveServerId(homeB.id);
         const pressed = permissionResponse({ serverUrl: homeA.serverUrl, identifier: 'original', turnId: 'old-turn' });
-        const data = { ...pressed.notification.request.content.data, kind: 'permission', accountId: 'notification-account' };
+        const stamp = requestCreatedAt === undefined ? {} : { requestCreatedAt };
+        Object.assign(pressed.notification.request.content.data, stamp);
+        const data = { ...pressed.notification.request.content.data, ...stamp, kind: 'permission', accountId: 'notification-account' };
         notifications.presented = [
             { request: { identifier: 'settled-copy', content: { data } } },
+            { request: { identifier: 'same-turn-replacement', content: { data: { ...data, requestCreatedAt: 456 } } } },
             { request: { identifier: 'original', content: { data: { ...data, turnId: 'new-turn' } } } },
             { request: { identifier: 'other-account', content: { data: { ...data, accountId: 'other' } } } },
             { request: { identifier: 'other-home', content: { data: { ...data, serverUrl: homeB.serverUrl } } } },

@@ -3869,6 +3869,50 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         });
     });
 
+    it.each([
+        { method: RPC_METHODS.SESSION_PERMISSION_RESPOND, cancel: false },
+        { method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, cancel: false },
+        { method: RPC_METHODS.SESSION_PERMISSION_RESPOND, cancel: true },
+        { method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, cancel: true },
+    ])("preserves uncertainty if retention is refused or the caller cancels ($method, cancel=$cancel)", async ({ method, cancel }) => {
+        vi.stubEnv('HAPPIER_DB_PROVIDER', 'sqlite');
+        onTestFinished(() => vi.unstubAllEnvs());
+        sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({
+            id: 'share-1', accountId: 'shared-user', accessLevel: 'edit', canApprovePermissions: true,
+        }));
+        const previousRead = sessionFindUniqueMock.getMockImplementation()!;
+        const readRetainedSession = vi.fn(async () => null);
+        sessionFindUniqueMock.mockImplementation(async query => query?.select?.publisherGenerationLastActiveAt
+            ? readRetainedSession() : previousRead(query));
+        const ack = Promise.withResolvers<never>();
+        const emitWithAck = vi.fn(() => ack.promise);
+        const target = { id: 'target-socket', timeout: () => ({ emitWithAck }) };
+        const { io } = createTargetRoutingIo({
+            [`rpc:session-owner:sess_1:${method}`]: [target], [target.id]: [target],
+        });
+        Object.assign(io, { to: vi.fn(() => ({ emit: vi.fn() })) });
+        const socket = createFakeSocket({
+            id: 'caller-socket', data: { userId: 'shared-user', authTokenAuthenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] },
+            join: vi.fn().mockResolvedValue(undefined), leave: vi.fn().mockResolvedValue(undefined),
+        });
+        registerSocketRpcHandlers({ userId: 'shared-user', socket: socket as any, io });
+        const response = vi.fn();
+        const call = triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+            method: `sess_1:${method}`, params: 'opaque-encrypted-answer',
+            requestId: 'caller-request', pendingAnswerLocalId: '00000000000040008000000000000001',
+        }, response);
+
+        await vi.waitFor(() => expect(emitWithAck).toHaveBeenCalledOnce());
+        if (cancel) await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CANCEL, { requestId: 'caller-request' });
+        ack.reject(Object.assign(new Error('target disconnected'), { code: 'SOCKET_DISCONNECTED' }));
+        await call;
+        expect(readRetainedSession).toHaveBeenCalledTimes(cancel ? 0 : 1);
+        expect(response).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN,
+        }));
+        expect(response.mock.calls[0]?.[0]).not.toHaveProperty('effectAttempted');
+    });
+
     it("routes a requester approval decision to the retained Session computer’s owner while its Bot is stopped", async () => {
         const homeId = `srv_${'a'.repeat(32)}`;
         const machineOwnerId = 'computer-owner';

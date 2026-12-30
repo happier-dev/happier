@@ -852,10 +852,14 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         installSessionActionFixture({ homes, storage, serverId, session: waitingSession() });
         const mounted = mountSurface({ serverId, accountId: 'account-a' });
 
+        const shown = await mounted.api.readSession('linked-1');
+        const requestCreatedAt = shown?.pendingPermissions.find(request => request.requestId === 'req-1')?.createdAtMs;
+        expect(requestCreatedAt).toBe(NOW - 1_000);
         await expect(mounted.api.respondToSessionPermission({
             sessionId: 'linked-1',
             requestId: 'req-1',
             answer: 'allowForSession',
+            requestCreatedAt,
         })).resolves.toEqual({ status: 'answered' });
 
         const call = mockSessionRpcWithPreferredSessionScope.mock.calls.at(-1)?.[0] as
@@ -866,6 +870,7 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         expect(call.payload).toMatchObject({
             id: 'req-1',
             turnId: 'turn-1',
+            requestCreatedAt,
             approved: true,
             allowedTools: ['Bash'],
         });

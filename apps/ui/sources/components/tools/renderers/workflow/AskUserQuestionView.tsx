@@ -45,6 +45,8 @@ import { usePendingPromptPrimaryFocus, markTranscriptPromptAnswered, moveOnFromT
 import { PermissionDecisionButton } from '@/components/tools/shell/permissions/PermissionDecisionButton';
 import { PermissionAnswerUnconfirmedNotice } from '@/components/tools/shell/permissions/PermissionAnswerUnconfirmedNotice';
 import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissions/PermissionAnswerWaitingNotice';
+import { useDeviceType } from '@/utils/platform/responsive';
+import { requestWaitsForMachine } from '@/utils/sessions/deriveTranscriptInteraction';
 import { SleepingComputerNotice } from '@/components/tools/shell/permissions/SleepingComputerNotice';
 import {
     clearPermissionAnswerUnconfirmed,
@@ -396,6 +398,10 @@ const styles = StyleSheet.create((theme) => ({
         marginLeft: 'auto',
         paddingLeft: theme.space.s12,
     },
+    trayAnchorTailAlone: {
+        marginLeft: 0,
+        paddingLeft: 0,
+    },
     trayAnchorText: {
         ...Typography.variant('meta', 'medium'),
         color: theme.colors.text.tertiary,
@@ -609,6 +615,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const currentFacts = React.useRef({ request, ownerMetadata });
     currentFacts.current = { request, ownerMetadata };
     const inTray = presentation === 'tray';
+    const isPhone = useDeviceType() === 'phone';
     const approvedPermission = tool.permission?.status === 'approved' ? tool.permission : undefined;
     // A request row without a native call has the request's creation time. A native
     // tool's creation time can instead be the call time, so use its completed request.
@@ -641,7 +648,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         : request !== undefined;
     const withdrawn = executionRun === undefined && isRunning && activeMatchingRequest != null
         && !hasActiveAskUserQuestionRequest;
-    const eligible = isRunning && canApprovePermissions && hasActiveAskUserQuestionRequest;
+    const waitsForMachine = executionRun === undefined && request !== undefined && requestWaitsForMachine(sourceInteraction, request);
+    const eligible = isRunning && canApprovePermissions && hasActiveAskUserQuestionRequest && !waitsForMachine;
     const { state: form, previousDraft, update: updateForm, canEdit, isEditor, otherPresentation } = useQuestionForm(
         accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null,
         sessionId, request ?? tellLeadRequest, eligible, presentation,
@@ -655,6 +663,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const waitingAnswer = source.useWaitingAnswer?.(!containsSecret && isRunning && executionRun === undefined && toolCallId
         ? { id: toolCallId, turnId: request?.turnId ?? transcriptTurnId } : null) ?? null;
     const sleepingComputer = source.useSleepingComputer?.(!containsSecret && eligible && executionRun === undefined && !waitingAnswer) ?? null;
+    const computerAway = sleepingComputer !== null
+        || (!containsSecret && eligible && executionRun === undefined && !waitingAnswer && sourceInteraction.machineOffline === true);
     const canInteract = eligible && !waitingAnswer && canEdit && !submissionOutcome && !isSubmitting && !answerUnconfirmed;
     const primaryAnswerRef = usePendingPromptPrimaryFocus(toolCallId, executionRun === undefined && canInteract, messageId, pendingRequestOccurrenceFacts(request));
     const questionV1 = activeMatchingRequest?.questionV1 ?? completedRequest?.questionV1;
@@ -667,7 +677,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const [remembered, setRemembered] = React.useState(false);
 
     const disabledMessage =
-        resolvePermissionDisabledMessage(interaction?.permissionDisabledReason ?? sourceInteraction.permissionDisabledReason);
+        resolvePermissionDisabledMessage(canApprovePermissions && waitsForMachine ? 'machineAway' : interaction?.permissionDisabledReason ?? sourceInteraction.permissionDisabledReason);
     const attachedTerminalNotice = Boolean(
         declaredDialog?.terminalNotice
         && isRecord(normalizedInput?.happierDialog)
@@ -1117,16 +1127,21 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     if (isRunning && otherPresentation === 'tray') {
         return (
             <ToolSectionView>
-                {/* One quiet line keeps what was asked where it was asked (lab R6 A1): ? Asked · <question> ··· Answering below ↓ */}
+                {/* One quiet line keeps what was asked where it was asked (lab R6 A1): ? Asked · <question> ··· Answering below ↓
+                    A phone shows the row right above the tray, so there only the pointer stays. */}
                 <View testID="ask-user-question.answering-in-tray" style={styles.trayAnchor}>
-                    <Icon name="question" size={14} color={theme.colors.state.attention.textForeground} />
-                    <Text style={styles.trayAnchorLead}>{t('tools.askUserQuestion.askedLead')}</Text>
-                    {questions?.[0]?.question ? (
-                        <Text testID="ask-user-question.answering-in-tray.question" numberOfLines={1} style={styles.trayAnchorQuestion}>
-                            {questions[0].question}
-                        </Text>
-                    ) : null}
-                    <View style={styles.trayAnchorTail}>
+                    {isPhone ? null : (
+                        <>
+                            <Icon name="question" size={14} color={theme.colors.state.attention.textForeground} />
+                            <Text style={styles.trayAnchorLead}>{t('tools.askUserQuestion.askedLead')}</Text>
+                            {questions?.[0]?.question ? (
+                                <Text testID="ask-user-question.answering-in-tray.question" numberOfLines={1} style={styles.trayAnchorQuestion}>
+                                    {questions[0].question}
+                                </Text>
+                            ) : null}
+                        </>
+                    )}
+                    <View style={[styles.trayAnchorTail, isPhone && styles.trayAnchorTailAlone]}>
                         <Text style={styles.trayAnchorText}>{t('tools.askUserQuestion.answeringBelow')}</Text>
                         <Icon name="arrow-down" size={14} color={theme.colors.text.tertiary} />
                     </View>
@@ -1141,9 +1156,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         return freeform.value.length > 0 || Boolean(selections.get(qIndex)?.size);
     }).length;
     const footerHint = resolveAskUserQuestionFooterHint({ total: questions.length, answered: answeredCount });
-    // A grouped question goes out with the set's one Send, so its own line would describe a button it lacks; a sleeping
-    // computer has no next step.
-    const showsFooterHint = footerHint.kind === 'progress' || !sleepingComputer && (!grouped || sendFooter?.single === true);
+    // A grouped question goes out with the set's one Send, so its own line would describe a button it lacks; while
+    // the computer is away the agent has no next step.
+    const showsFooterHint = footerHint.kind === 'progress' || !computerAway && (!grouped || sendFooter?.single === true);
     const recommendation = resolveAskUserQuestionRecommendation({ recommendation: questionV1?.recommendation, questions });
     // Enter on a chosen answer or in a one-line typed answer sends a complete form; in a group the group's one Send does.
     const submitFromKeyboard = () => {
@@ -1165,7 +1180,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         <ToolFindText messageId={messageId} blockId="tool-question-title" text={input.title} style={styles.headerText} />
                     </View>
                 ) : null}
-                {!canApprovePermissions && isRunning ? (
+                {(!canApprovePermissions || waitsForMachine) && isRunning ? (
                     <Text style={{ color: theme.colors.text.secondary }}>
                         {disabledMessage}
                     </Text>
@@ -1193,7 +1208,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         {attachedTerminalUnavailableMessage}
                     </Text>
                 ) : null}
-                {sleepingComputer ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="ask-user-question" /> : null}
+                {computerAway ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="ask-user-question" /> : null}
                 {lead ? <AskUserQuestionLeadLine lead={lead} /> : null}
                 {recommendation?.kind === 'note' ? (
                     <Text testID="ask-user-question.recommendation" style={styles.leadText}>

@@ -58,7 +58,8 @@ function PendingScriptPermission({ ids, fallback, composerPointer, ...props }: P
     if (composerPointer) {
         return <>
             {fallback}
-            <PendingPromptPointer testID="permission-pending-pointer" inset={composerPointer} sessionId={props.sessionId} requestId={request.id} />
+            <PendingPromptPointer testID="permission-pending-pointer" inset={composerPointer} sessionId={props.sessionId} requestId={request.id}
+                canAnswer={props.canApprovePermissions} />
         </>;
     }
     return <PermissionPromptCard {...props} key={request.id} request={request} chrome="inline" location={null} />;

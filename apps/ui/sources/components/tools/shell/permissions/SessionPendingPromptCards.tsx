@@ -6,6 +6,7 @@ import { PermissionPromptCard } from '@/components/tools/shell/permissions/Permi
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { useSessionMachineAway } from '@/components/sessions/model/useSessionMachineAway';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
@@ -57,11 +58,12 @@ const SessionPendingPromptCardsBody = React.memo(function SessionPendingPromptCa
         }),
         [session.metadata, session.metadataLayoutVersion, session.ownerMetadataView],
     );
+    const { machineAway } = useSessionMachineAway(props.sessionId, serverId ?? sourceServerId);
     const interaction = React.useMemo(() => deriveTranscriptInteractionFromSession({
         access: session.access,
         active: session.active,
         presence: session.presence,
-    }), [session.access, session.active, session.presence]);
+    }, machineAway ? 'unreachable' : undefined), [machineAway, session.access, session.active, session.presence]);
     const address = normalizeSessionAddress(serverId ?? sourceServerId, props.sessionId);
     const chrome = props.chrome ?? 'inline';
     return (

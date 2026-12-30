@@ -32,7 +32,7 @@ import {
     type SessionPersonalDiscussionFacts,
 } from "./discussionFacts";
 import { projectSessionFollowFacts } from "./followFacts";
-import { readLiveNativeRequestCounts } from "./pendingRequestAttention";
+import { attachNativeRequestAttentionFactsInTx, readLiveNativeRequestCounts, type NativeRequestAttentionFacts } from "./pendingRequestAttention";
 import { loadSessionRuleReadStatesInTx, type SessionRuleReadStates } from "./readState";
 import { readAccountDefaultFollowPreferences, readAccountFollowRuleProjectionRowsInTx } from "@/app/session/follow/accountFollowRuleService";
 import { activePendingMessageWhere } from "@/app/session/pending/pendingQueueVisibility";
@@ -133,20 +133,22 @@ type OptionalPersonalProjectionField = "responsibleAccountId" | "pendingCount"
     | Extract<keyof SelectedSessionPersonalProjectionRow, `pendingActivation${string}`>;
 
 export type SessionPersonalAttentionProjectionRow = Omit<SelectedSessionPersonalAttentionProjectionRow, OptionalPersonalProjectionField>
-    & Partial<Pick<SelectedSessionPersonalAttentionProjectionRow, OptionalPersonalProjectionField>> & SessionPendingFromOthersFact;
+    & Partial<Pick<SelectedSessionPersonalAttentionProjectionRow, OptionalPersonalProjectionField>> & SessionPendingFromOthersFact & NativeRequestAttentionFacts;
 export type SessionPersonalProjectionRow = Omit<SelectedSessionPersonalProjectionRow, OptionalPersonalProjectionField>
-    & Partial<Pick<SelectedSessionPersonalProjectionRow, OptionalPersonalProjectionField>> & SessionPendingFromOthersFact;
+    & Partial<Pick<SelectedSessionPersonalProjectionRow, OptionalPersonalProjectionField>> & SessionPendingFromOthersFact & NativeRequestAttentionFacts;
 
 /** Queued Session messages whose author is another Account than the owner. Read by the owner's projections only. */
 export type SessionPendingFromOthersFact = Readonly<{ pendingFromOthersCount?: number }>;
 
 /**
- * Attach that count to the given owners' rows with one grouped read; rows without a queued message cost nothing.
+ * Attach native request attention and count queued messages from others for the given owners.
  * A message queued by the owner, their Automation or Agent carries the owner or no author and is not counted.
  */
-export async function attachSessionPendingFromOthersInTx<Row extends Readonly<{ id: string; accountId: string; pendingCount?: number }> & SessionPendingFromOthersFact>(
-    tx: Pick<Tx, "sessionPendingMessage">, rows: readonly Row[], ownerAccountIds: readonly string[],
+export async function attachSessionPendingFromOthersInTx<Row extends Readonly<{ id: string; accountId: string; pendingCount?: number }> & SessionPendingFromOthersFact
+    & Parameters<typeof readLiveNativeRequestCounts>[0]>(
+    tx: Pick<Tx, "$queryRaw" | "machine" | "sessionPendingMessage">, selectedRows: readonly Row[], ownerAccountIds: readonly string[],
 ): Promise<Row[]> {
+    const rows = await attachNativeRequestAttentionFactsInTx(tx, selectedRows);
     const owners = new Map(rows.flatMap(row => (row.pendingCount ?? 0) > 0 && row.pendingFromOthersCount === undefined
         && ownerAccountIds.includes(row.accountId) ? [[row.id, row.accountId] as const] : []));
     if (owners.size === 0) return [...rows];
@@ -276,7 +278,7 @@ function projectSessionViewerAttentionState(params: Readonly<{
         pendingBlockedCount: live ? row.pendingBlockedCount
             + (mapPendingActivationAuthorization(row)?.status === 'failed' ? 1 : 0)
             + (ownedByMe && isOthersMessageWaitingForOwnerV1({ ...row, pendingStartRefused: mapPendingActivationFailureDetails(row) !== undefined }) ? 1 : 0) : 0,
-        pendingPermissionRequestCount: nativeRequests.permission + (live ? row.pendingSharedActionConfirmationCount : 0),
+        pendingPermissionRequestCount: nativeRequests.permission + (live ? row.pendingSharedActionConfirmationCount ?? 0 : 0),
         pendingUserActionRequestCount: nativeRequests.userAction,
         capabilities: {
             canSubmitAgentInput: access?.capabilities.submitAgentInput === true,

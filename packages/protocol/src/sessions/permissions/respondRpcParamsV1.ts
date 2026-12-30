@@ -17,12 +17,12 @@ export const SessionPermissionAutomationAttributionV1Schema = lazyZodSchema(() =
 export type SessionPermissionAutomationAttributionV1 = z.infer<typeof SessionPermissionAutomationAttributionV1Schema>;
 
 const requestCreatedAt = z.number();
-/** The displayed creation time selects a question occurrence within the request and turn. */
+/** The displayed creation time selects an occurrence within the request and turn. */
 export const SessionQuestionRequestCreatedAtSchema = requestCreatedAt;
 
 const common = {
   ...SessionPermissionRespondPayloadV1Schema.shape,
-  id: z.string(), turnId: z.optional(z.string()),
+  id: z.string(), turnId: z.optional(z.string()), requestCreatedAt: z.optional(requestCreatedAt),
   answers: z.optional(StructuredQuestionAnswersV1Schema),
   answerDetails: z.optional(StructuredQuestionAnswerDetailsV1Schema),
   nativeChoice: z.optional(NativePermissionChoiceAnswerV1Schema),
@@ -30,10 +30,9 @@ const common = {
 };
 /** Closed mutation carrier; approval authority remains with admission and the runtime. */
 export const SessionPermissionRespondRpcParamsV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...common, approved: z.literal(true), requestCreatedAt: z.optional(requestCreatedAt) }),
-  z.strictObject({ ...common, approved: z.literal(false), requestCreatedAt: z.optional(requestCreatedAt) }),
-  z.strictObject({ ...common, approved: z.optional(z.never()), nativeChoice: NativePermissionChoiceAnswerV1Schema,
-    requestCreatedAt: z.optional(z.never()) }),
+  z.strictObject({ ...common, approved: z.literal(true) }),
+  z.strictObject({ ...common, approved: z.literal(false) }),
+  z.strictObject({ ...common, approved: z.optional(z.never()), nativeChoice: NativePermissionChoiceAnswerV1Schema }),
 ]));
 export type SessionPermissionRespondRpcParamsV1 = z.infer<typeof SessionPermissionRespondRpcParamsV1Schema>;
 
@@ -52,6 +51,16 @@ export const SessionUserActionAnswerRpcParamsV1Schema = lazyZodSchema(() => z.un
 export type SessionUserActionAnswerRpcParamsV1 = z.infer<typeof SessionUserActionAnswerRpcParamsV1Schema>;
 export type SessionUserActionResponseRpcParamsV1 = Exclude<SessionUserActionAnswerRpcParamsV1, SessionUserActionPassUpRpcParamsV1>;
 
+/** Older Session processes require the approval arm when a native choice carries a creation time.
+ * The stored native offer decides the effect of this choice; the compatibility bit carries no grant.
+ */
+export function encodeSessionPermissionResponseV1(
+  response: SessionPermissionRespondRpcParamsV1,
+): SessionPermissionRespondRpcParamsV1 {
+  return response.nativeChoice && response.requestCreatedAt !== undefined && response.approved === undefined
+    ? { ...response, approved: false } : response;
+}
+
 /** One Action-to-RPC compatibility seam, consumed by both first-party hosts. */
 export function buildSessionPermissionRespondRpcParamsV1(input: Readonly<
   Omit<SessionPermissionRespondRpcParamsV1, 'approved' | 'decision' | 'execPolicyAmendment'> & {
@@ -60,12 +69,13 @@ export function buildSessionPermissionRespondRpcParamsV1(input: Readonly<
   }
 >): SessionPermissionRespondRpcParamsV1 {
   if (input.nativeChoice) {
-    return SessionPermissionRespondRpcParamsV1Schema.parse({
+    return encodeSessionPermissionResponseV1(SessionPermissionRespondRpcParamsV1Schema.parse({
       id: input.id, nativeChoice: input.nativeChoice,
       ...(input.turnId === undefined ? {} : { turnId: input.turnId }),
+      ...(input.requestCreatedAt === undefined ? {} : { requestCreatedAt: input.requestCreatedAt }),
       ...(input.answeringClientCategory === undefined ? {} : { answeringClientCategory: input.answeringClientCategory }),
       ...(input.automationAttribution === undefined ? {} : { automationAttribution: input.automationAttribution }),
-    });
+    }));
   }
   const { decision, ...fields } = input;
   if (decision === undefined) throw new Error('permission_decision_required');

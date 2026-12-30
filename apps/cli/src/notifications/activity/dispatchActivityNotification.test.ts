@@ -2253,7 +2253,8 @@ describe('dispatchActivityNotificationAsync', () => {
           waitingForCommandLabel: 'Agent', assistantPreviewText: previewWithSecret },
         ...(['permission_request', 'user_action_request'] as const).map((topic) => ({
           topic, sessionId: 'privacy-session', sessionTitle: privateTitle,
-          requestId: `${topic}-privacy`, toolName: 'Bash', toolDetails: previewWithSecret,
+          requestId: `${topic}-privacy`, turnId: 'original-turn', toolName: 'Bash', toolDetails: previewWithSecret,
+          liveActivityRequest: { sinceMs: 180, turnStartedAtMs: null },
         })),
       ];
       for (const event of events) {
@@ -2264,6 +2265,9 @@ describe('dispatchActivityNotificationAsync', () => {
         activityEventLocalId: 'ready-local-1',
         activityEvent: { type: 'ready', sequenceDomain: 'session_transcript', messageSeq: 42 },
       });
+      for (const [, , data] of sendToAllDevicesAsync.mock.calls.slice(1)) {
+        expect(data).toMatchObject({ turnId: 'original-turn', requestCreatedAt: 180 });
+      }
       expect(webhookRequests).toHaveLength(events.length);
       for (const output of [
         ...sendToAllDevicesAsync.mock.calls,

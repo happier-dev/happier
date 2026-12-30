@@ -21,7 +21,7 @@ import { readExternalSessionAttention } from '@/sync/domains/session/external/re
 import { ownerMetadataForAttention } from '@/sync/domains/session/readState/sessionViewerAttention';
 import { readSessionListPresentationOwnerMetadataField } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
-import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
+import { listPendingSessionRequests, withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 
 export type InboxSessionAttentionEntry = Readonly<{
     appearanceColor?: SessionAppearanceColor | null;
@@ -65,6 +65,7 @@ function buildInboxSessionRequestDetails(
     reasons: readonly SessionPersonalAttentionReasonV1[],
     interaction: Parameters<typeof isTranscriptPendingRequestAnswerable>[0],
     order?: PendingOccurrenceOrder,
+    machineReachability = entry.candidate.requestMachineReachability,
 ): InboxSessionAttentionEntry {
     const permissions: PendingPermissionRequest[] = [];
     const userActions: PendingPermissionRequest[] = [];
@@ -75,7 +76,7 @@ function buildInboxSessionRequestDetails(
         // A Session Action approval still uses the Session's user-action answer form.
         const permission = request.kind === 'permission';
         (permission ? permissions : userActions).push(request);
-        if (isTranscriptPendingRequestAnswerable(interaction, request)) {
+        if (isTranscriptPendingRequestAnswerable(interaction, request, machineReachability)) {
             (permission ? pendingPermissions : pendingUserActions).push(request);
         }
     }
@@ -87,7 +88,7 @@ export function applyInboxPendingRequestRead(entry: InboxSessionAttentionEntry,
     order?: PendingOccurrenceOrder,
 ): InboxSessionAttentionEntry {
     return buildInboxSessionRequestDetails({ ...entry, requestSession: details.session },
-        details.requests, entry.candidate.personalAttention.reasons, details.session, order);
+        details.requests, entry.candidate.personalAttention.reasons, details.session, order, details.machineReachability);
 }
 
 /**
@@ -148,7 +149,8 @@ export function buildInboxSessionPresentation(params: Readonly<{
         if (classification.section === null) continue;
 
         const reasons = candidate.personalAttention.reasons;
-        const interaction = { active: candidate.presentationSource?.lifecycle.active ?? candidate.session.active, access: candidate.session.access };
+        const interaction = { ...candidate.session, active: candidate.presentationSource?.lifecycle.active ?? candidate.session.active };
+        const machineAway = candidate.requestMachineReachability === 'unreachable';
         const serverId = candidate.address?.serverId ?? candidate.serverId ?? null;
         const appearanceColor = serverId ? params.appearanceColorsBySessionKey?.get(sessionAddressKey({ serverId, sessionId: candidate.sessionId })) ?? null : null;
 
@@ -165,8 +167,8 @@ export function buildInboxSessionPresentation(params: Readonly<{
             let requests: readonly PendingPermissionRequest[] = [];
             if (inboxSessionCandidateNeedsRequestDetails(candidate, classification)) {
                 const messages = params.resolveMessages?.(candidate) ?? [];
-                requests = candidate.presentationSource ? listSessionListPresentationPendingRequests(candidate.presentationSource, messages)
-                    : 'agentState' in candidate.session ? listPendingSessionRequests(candidate.session, messages) : [];
+                requests = candidate.presentationSource ? listSessionListPresentationPendingRequests(candidate.presentationSource, messages, machineAway)
+                    : 'agentState' in candidate.session ? listPendingSessionRequests(withRequestsHeldByAwayMachine(candidate.session, machineAway), messages) : [];
             }
             const entry = buildInboxSessionRequestDetails({ appearanceColor, candidate }, requests, reasons, interaction, params.order);
             sessionsNeedingAttention.push(entry);
@@ -179,7 +181,7 @@ export function buildInboxSessionPresentation(params: Readonly<{
                     && !entry.pendingUserActions.some(request => resolvePendingRequestAttentionReasonV1(request) === 'permission_required'))
                 || (reasons.includes('user_action_required')
                     && !entry.pendingUserActions.some(request => resolvePendingRequestAttentionReasonV1(request) === 'user_action_required')
-                    && (!hasRequestState || isTranscriptPendingRequestAnswerable(interaction, { kind: 'user_action' })))
+                    && (!hasRequestState || machineAway || isTranscriptPendingRequestAnswerable(interaction, { kind: 'user_action' })))
             )) pendingRequestHydrationTargets.push(candidate.address);
             continue;
         }

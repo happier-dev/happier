@@ -2112,7 +2112,9 @@ export function sessionUpdateHandler(
         try {
             const result = await trustedSessionPublisher.presence.runAsCurrentPublisherInTx({
                 socket, isolationLevel: 'ReadCommitted',
-                operation: (authority, tx) => readPendingNativeAnswerForPublisherInTx(tx, { authority }),
+                operation: (authority, tx) => readPendingNativeAnswerForPublisherInTx(tx, {
+                    authority, waitingLocalIds: request.data.waitingLocalIds,
+                }),
             });
             acknowledge?.(result ?? { ok: false, error: 'forbidden' });
         } catch { acknowledge?.({ ok: false, error: 'unavailable' }); }

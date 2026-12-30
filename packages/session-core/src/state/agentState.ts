@@ -42,6 +42,7 @@ const AgentStateObjectSchema = z.looseObject({
         questionV1: z.optional(SessionQuestionContextV1Schema),
         currentHandler: z.optional(SessionQuestionHandlerV1Schema),
         [SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1]: z.optional(SessionFollowRuleSourceEvidenceV1Schema),
+        replacedRequestCreatedAt: z.optional(z.number()),
         pushNotifiedAt: z.optional(z.number()),
         /**
          * Optional provider-provided permission suggestions for this request.

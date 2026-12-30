@@ -126,7 +126,21 @@ Pending retains the original answer in the Session's plain or encrypted
 envelope. On an encrypted Session, Home can see the answer kind and its admitted
 author, while the runner opens the request, turn and choice. The native answer
 coordinator accepts the first matching answer and ends a stale one with
-`permission_request_not_found`. An explicit Session Stop ends answers from that
+`permission_request_not_found`. An answer to a Run's request goes to that Run, as
+a direct one does, and ends when the Run is gone.
+
+After a restart the request may have no waiting Agent yet. The answer then stays
+queued while the Home records the request's turn as the running one, or while the
+runner can't read the turns: only an answer of the Home ends a turn. It is tried
+again when the Agent asks again, a turn ends, Pending changes or the connection
+returns. Once the turn is over, a
+question's answer goes to the Session like a direct answer, and a permission's
+answer ends. A waiting answer doesn't hold back answers to other requests: the
+runner names it in `waitingLocalIds` and Home hands out the next one. Answers to
+the same request keep their order. An older Home refuses that field, and its later
+answers wait behind the first.
+
+An explicit Session Stop ends answers from that
 runner and withdraws their wake. The Pending status carries the answer's author
 on shared Sessions. A connected publisher still gets the direct RPC. An older
 Home or daemon uses the existing direct answer flow.
@@ -137,12 +151,25 @@ request stays open and the App uses its existing start of the computer. A
 connected or starting computer and a person's own unmanaged computer accept the
 answer as described above.
 
+The App keeps offering an open permission, question or Action confirmation after
+the Session reads as inactive, as long as its computer can't be reached and
+nobody stopped or archived it (`deriveTranscriptInteractionFromSession`). It
+offers no answer without the request's turn and creation time, and none for a
+plan form, a history import or a project setup review, which need the running
+agent. When the computer is reachable, an inactive Session has really ended and
+its requests are closed.
+
 While a kept answer waits, the App shows it on the request itself, with the
 choice given and that the agent gets it once its computer is on, and offers no
 second answer. A runner that refuses the answer while the request is still open
 settles the row with the typed cause of the direct RPC. The App shows that cause's
-sentence on the ended row and opens the request again. Kept answers do not count
-as queued messages in the Session list or in attention.
+sentence on the ended row and opens the request again. Kept answers are excluded
+from the Session list's queued message count. While a Machine is away, the Home
+hides the native Inbox signal for a held Session with exactly one open native
+request and a kept answer. With multiple open native requests, the Inbox still
+shows the Session because encrypted answers cannot be matched to individual
+requests on the Home. Active Sessions and shared Action confirmations keep
+their existing attention behavior.
 
 ## Composer send choices (0.3 development)
 

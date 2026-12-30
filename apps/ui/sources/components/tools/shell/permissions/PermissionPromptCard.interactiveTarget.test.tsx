@@ -82,7 +82,7 @@ describe('PermissionPromptCard interactive targets', () => {
             && node.props.testID === undefined);
         expect(reusableGrants).toHaveLength(0);
         await screen.pressByTestIdAsync('permission-footer.allow');
-        expect(respondToPermission).toHaveBeenCalledWith({ id: 'edit', approved: true, turnId: 'native-turn' });
+        expect(respondToPermission).toHaveBeenCalledWith({ id: 'edit', approved: true, turnId: 'native-turn', requestCreatedAt: 1 });
     });
 
     it('shows the settled landing after the request disappears without stale answer controls', async () => {

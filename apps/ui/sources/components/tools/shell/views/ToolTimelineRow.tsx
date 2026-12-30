@@ -45,6 +45,7 @@ import { isGenericSubAgentToolName, isSubAgentTranscriptToolName } from '@happie
 import { buildToolCallMessageRouteId } from "@happier-dev/session-core/messages";
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { PendingPromptPointer } from '../permissions/PendingPromptPointer';
+import { useComposerTrayHolds } from '../permissions/composerTrayHolds';
 import { useToolAnswerWaits } from '../permissions/useToolAnswerWaits';
 import { NativePlanApprovalScope } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
@@ -54,6 +55,7 @@ import { resolvePermissionRequestId } from '@/components/tools/renderers/core/re
 import { ApprovalPromptCard } from '../approvals/ApprovalPromptCard';
 import { ScriptChildPrompt } from './ScriptChildPrompt';
 import { isToolCallOnOfflineMachine, resolveInactiveSessionToolCallFailure } from '../permissions/resolveInactiveSessionToolCallFailure';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 import { resolveToolErrorSummary } from '@/components/tools/shell/presentation/resolveToolErrorSummary';
 import { resolveToolInlineErrorDisplay } from '@/components/tools/shell/presentation/resolveToolInlineErrorDisplay';
@@ -171,7 +173,8 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         permissionPromptSurface,
     } = props.displaySettings;
 
-    const isWaitingForPermission = headerModel.isWaitingForPermission && !isMachineOffline;
+    // A command whose computer is away still asks, unless its Session was stopped.
+    const isWaitingForPermission = headerModel.isWaitingForPermission && !(isMachineOffline && interaction.permissionDisabledReason === 'inactive');
     const isPendingUserAction = isPendingUserActionRequest({
         toolName: toolForRendering.name,
         requestKind: toolForRendering.permission?.kind,
@@ -437,11 +440,21 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
 
     // An answer the Home keeps for the computer asks nothing more; the row shows it, wherever the question was answered.
     const answerWaits = useToolAnswerWaits(transcriptSource, toolForRendering);
+    const asksQuestion = isPendingUserAction && isAskUserQuestionToolName(toolForRendering.name);
+    const canApprovePermissions = interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null;
+    // Answering a question is sending to the agent; every other request takes the approval right.
+    const canAnswer = asksQuestion ? interaction.canSendMessages && sourceInteraction.canSendMessages && transcriptSource.actions !== null
+        : canApprovePermissions;
+    // The question's tray right below says who asks and that it waits: a phone's title line has no room to say it twice.
+    const trayAsksQuestion = useComposerTrayHolds(props.sessionId, asksQuestion ? resolvePermissionRequestId(toolForRendering) : null);
+    const isPhone = useDeviceType() === 'phone';
     const pendingUserActionStatusText = !isPendingUserAction || answerWaits
         ? null
-        : isAskUserQuestionToolName(toolForRendering.name)
-            ? t('status.waitingForYourResponse')
-            : t('status.actionRequired');
+        : !canAnswer
+            ? t('session.sharing.permissionApprovalsDisabledTitle')
+            : !asksQuestion
+                ? t('status.actionRequired')
+                : trayAsksQuestion && isPhone ? null : t('status.waitingForYourResponse');
     const headerStatusText = effectiveDetailLevel === 'title' ? null : (pendingUserActionStatusText ?? statusText);
     // One owner decides where a waiting prompt is answered; a Next landing reveals the call but leaves its answer in the tray.
     const resolvedPermissionPromptSurface = props.forcePermissionPromptsInTranscript
@@ -453,7 +466,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const permissionFooter = renderToolPermissionFooter({
         tool: toolForRendering, toolName: normalizedToolName, sessionId: props.sessionId,
         serverId: props.serverId, messageId: props.messageId, metadata: props.metadata,
-        canApprovePermissions: interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null,
+        canApprovePermissions,
         disabledReason: interaction.permissionDisabledReason,
         showPrompt: asksPermissionHere || answerWaits,
         composerPointer: !showPermissionPromptsInTranscript && isWaitingForPermission ? 'timeline' : undefined,
@@ -478,7 +491,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
                 contentDemand={contentDemand}
                 sessionId={props.sessionId!}
                 metadata={props.metadata}
-                canApprovePermissions={interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null}
+                canApprovePermissions={canApprovePermissions}
                 disabledReason={interaction.permissionDisabledReason}
             />
         ));
@@ -486,15 +499,13 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         contentDemand,
         declinedApprovalShown,
         matchingApprovalRequests,
-        interaction.canApprovePermissions,
+        canApprovePermissions,
         interaction.permissionDisabledReason,
         props.messageId,
         props.metadata,
         props.sessionId,
         showPermissionPromptsInTranscript,
-        sourceInteraction.canApprovePermissions,
         toolForRendering,
-        transcriptSource.actions,
     ]);
 
     // An agent's finite Project command or its wait reads its live operation (plan 21 §8); other rows subscribe to nothing.
@@ -589,7 +600,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
                 <ScriptChildPrompt sessionId={props.sessionId} serverId={props.serverId} metadata={props.metadata}
                     sidechainId={toolForRendering.id} approval={scriptChildApproval}
                     composerPointer={showPermissionPromptsInTranscript ? undefined : 'timeline'}
-                    canApprovePermissions={interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null}
+                    canApprovePermissions={canApprovePermissions}
                     disabledReason={interaction.permissionDisabledReason} />
             ) : null}
             {approvalCards}

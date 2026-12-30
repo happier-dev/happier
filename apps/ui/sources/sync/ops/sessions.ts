@@ -57,10 +57,12 @@ import type {
 import type {
     SessionInitialGoalRequestV1} from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
-import type {
-    SessionPermissionRespondRpcParamsV1,
-    SessionUserActionAnswerRpcParamsV1,
-    SessionUserActionResponseRpcParamsV1} from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import {
+    encodeSessionPermissionResponseV1,
+    type SessionPermissionRespondRpcParamsV1,
+    type SessionUserActionAnswerRpcParamsV1,
+    type SessionUserActionResponseRpcParamsV1,
+} from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type {
     SessionForkPoint,
     SessionForkRpcResult,
@@ -1099,11 +1101,12 @@ async function sendSessionPermissionResponse(
     const recoveryScope = exactScope?.scope ?? activeAccount?.scope ?? null;
     const recoveryServerId = exactScope?.scope.serverId ?? serverId
         ?? resolvePreferredServerIdForSessionId(sessionId) ?? getActiveServerSnapshot().serverId;
-    const request: SessionPermissionRespondRpcParamsV1 = {
+    const request = encodeSessionPermissionResponseV1({
         ...params,
         answeringClientCategory: readAnsweringClientCategory(),
-        turnId: exactScope ? params.turnId : resolveSessionPermissionTurnId(sessionId, params.id, params.turnId, serverId),
-    };
+        turnId: exactScope || params.requestCreatedAt !== undefined
+            ? params.turnId : resolveSessionPermissionTurnId(sessionId, params.id, params.turnId, serverId),
+    });
     const call = {
         sessionId,
         method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
@@ -1262,7 +1265,7 @@ export async function sessionRespondToUserAction(
         ...(options?.onIssued ? { onIssued: options.onIssued } : {}),
         ...(options?.retainNativeAnswer && !('disposition' in params) && TurnIdSchema.safeParse(params.turnId).success
             ? { retainNativeAnswer: true as const } : {}),
-        payload: 'disposition' in params ? params : { ...params, answeringClientCategory: readAnsweringClientCategory() },
+        payload: 'disposition' in params ? params : encodeSessionPermissionResponseV1({ ...params, answeringClientCategory: readAnsweringClientCategory() }),
     };
     const result = options?.scope
         ? await sessionRpcWithServerAccountScope<unknown, SessionUserActionAnswerRpcParamsV1>({

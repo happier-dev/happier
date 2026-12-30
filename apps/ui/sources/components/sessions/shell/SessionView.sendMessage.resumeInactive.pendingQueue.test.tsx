@@ -2756,7 +2756,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
     });
 
     it.each([
-        { away: 'asleep', text: 'status.permissionRequired · managedPower.asleep. session.permissionUnreachable.detail' },
+        { away: 'asleep', text: 'status.permissionRequired · managedPower.asleep' },
         { away: 'offline', text: 'session.permissionUnreachable.status' },
     ] as const)('keeps saying that a permission question waits while its Machine is $away', async ({ away, text }) => {
         updateSession({ active: false, presence: 0, agentStateVersion: 1, agentState: { controlledByUser: false,
@@ -2765,6 +2765,8 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
         try {
             expect(queueLine(screen)?.text).toBe(text);
+            // Its card stays above the composer and takes the answer.
+            expect(findAgentInput(screen).props).toMatchObject({ canApprovePermissions: true, permissionRequests: [{ id: 'perm-1' }] });
             // Without an open question the Session is simply out of reach.
             await act(async () => { updateSession({ agentStateVersion: 2, agentState: { controlledByUser: false, requests: {},
                 completedRequests: { 'perm-1': { tool: 'Bash', kind: 'permission', arguments: { command: 'date' }, createdAt: 100, completedAt: 200, status: 'denied' } } } }); });
@@ -2772,7 +2774,21 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['Bash', 'AskUserQuestion', 'ExitPlanMode'])('says only that the Machine is away once the answer to %s waits for it', async (tool) => {
+    it.each(['archived', 'stopped'] as const)('takes no answer any more on a page that stays open while its Session is %s', async (end) => {
+        const { writeSessionExplicitStopV1ToMetadata } = await import('@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1');
+        updateSession({ metadataLayoutVersion: 1, ownerMetadataView: readSessionOwnerMetadataView(currentSession())!, active: false, presence: 0, agentStateVersion: 1,
+            agentState: { controlledByUser: false, requests: { 'perm-1': { tool: 'Bash', kind: 'permission', arguments: { command: 'date' }, createdAt: 100, turnId: 'turn-1' } } } });
+        setMachineOnline(false);
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            expect(findAgentInput(screen).props).toMatchObject({ canApprovePermissions: true });
+            await act(async () => { updateSession(end === 'archived' ? { archivedAt: 5 } : { ownerMetadataView: writeSessionExplicitStopV1ToMetadata(
+                readSessionOwnerMetadataView(currentSession())!, { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 100 }) }); });
+            expect(findAgentInput(screen).props).toMatchObject({ canApprovePermissions: false });
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['Bash', 'AskUserQuestion', 'ExitPlanMode'])('says only that the Machine is away once the answer to %s waits for it, also after a reload', async (tool) => {
         const request = (createdAt: number) => tool === 'Bash'
             ? { tool, kind: 'permission' as const, arguments: { command: 'date' }, createdAt, turnId: 'turn-1' }
             : { tool, kind: 'user_action' as const, arguments: { plan: 'Go', questions: [{ header: 'Colour', question: 'Which?', options: [{ label: 'Green', description: '' }] }] }, createdAt, turnId: 'turn-1' };

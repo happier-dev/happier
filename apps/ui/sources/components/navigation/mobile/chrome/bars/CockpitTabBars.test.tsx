@@ -134,7 +134,8 @@ async function seedCockpitState(element: React.ReactNode) {
                     ...sessionMetadataState.ownerMetadataView,
                 })
                 : undefined;
-        const session = createSessionFixture({ id: route.sessionId, serverId,
+        // A running Session: the bar reads its computer's state only while a Session is inactive.
+        const session = createSessionFixture({ id: route.sessionId, serverId, active: true,
             metadata, metadataLayoutVersion: sessionMetadataState.metadataLayoutVersion, ownerMetadataView,
             ...(sessionMetadataState.accessLevel ? { accessLevel: sessionMetadataState.accessLevel } : {}),
         });

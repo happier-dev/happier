@@ -124,7 +124,7 @@ async function readNativeAnswerPublisherTargetInTx(tx: Tx, authority: CurrentSes
 const nativeAnswerRowSelect = { localId: true, content: true, inputAdmissionReceipt: true, deliveryState: true } as const;
 
 export async function readPendingNativeAnswerForPublisherInTx(tx: Tx, input: Readonly<{
-    authority: CurrentSessionPublisherAuthority;
+    authority: CurrentSessionPublisherAuthority; waitingLocalIds?: readonly string[];
 }>): Promise<PendingNativeAnswerReadResultV1> {
     const { authority } = input;
     if (!await fenceExactCurrentPublisherAuthorityInTx(
@@ -138,6 +138,7 @@ export async function readPendingNativeAnswerForPublisherInTx(tx: Tx, input: Rea
         orderBy: [{ position: 'asc' }, { localId: 'asc' }], select: nativeAnswerRowSelect,
     });
     for (const row of rows) {
+        if (input.waitingLocalIds?.includes(row.localId)) continue;
         const receipt = readRetainedPendingNativeAnswerReceipt(row.inputAdmissionReceipt);
         if (!receipt || !sameMachineTarget(receipt.target, target)) continue;
         const answer = readPendingNativeAnswerV1({ localId: row.localId, content: row.content,

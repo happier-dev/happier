@@ -603,6 +603,66 @@ describe('BasePermissionHandler allowlist', () => {
     });
   });
 
+  it.each(['question', 'permission'] as const)('takes a chat answer to a %s whose Agent reused the request ID within one turn', async kind => {
+    const session = new FakeSession();
+    const rows = new Map<string, PermissionMediationStoredRecord>();
+    const recordStore: PermissionMediationRecordStore = {
+      read: async ({ identity }) => {
+        const stored = rows.get(JSON.stringify(identity));
+        return stored ? { status: 'found', stored } : { status: 'absent' };
+      },
+      createExpectedAbsent: async input => {
+        const stored = { ...input, revision: 'ssr1.AAAACHNldHRsZW1lbnQtMQAAAAE' } as PermissionMediationStoredRecord;
+        rows.set(JSON.stringify(input.identity), stored);
+        return { status: 'created', stored };
+      },
+      list: async () => ({ status: 'ready', records: [], nextCursor: null, hasNext: false }),
+      pruneInactive: async () => ({ status: 'unavailable' }),
+      compareAndSet: async () => ({ status: 'unavailable' }),
+    };
+    const handler = new TestPermissionHandler(session as any, { mediationRecordStore: recordStore });
+    const turnId = 'turn-reused';
+    const requestId = 'reused';
+    const source = { sourceRef: 'binding:ops', sourceRevisionOrEpoch: '42' };
+    const ask = (name: string) => {
+      const context = { causalPermissionContext: { turnId, causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const,
+        sourceAuthority: { kind: 'mediatedExternal' as const, mediatorPluginId: 'happier.channels', ...source,
+          admittedPermissionCeiling: 'default' as const, remoteApprovalMaxScope: 'request' as const } } } };
+      const pending = kind === 'question'
+        ? handler.request(requestId, 'AskUserQuestion', { questions: [{ question: name, options: [{ label: 'main' }] }] }, context)
+        : handler.request(requestId, 'Bash', { command: ['bash', '-lc', `echo ${name}`] }, context);
+      void pending.catch(() => undefined);
+      return pending;
+    };
+    const common = { sessionId: session.sessionId, turnId, requestId, ...source };
+    const mediator = { pluginId: 'happier.channels', contributionLocalId: 'discord' };
+    const answer = () => kind === 'question'
+      ? handler.respondToMediatedPendingUserAction({ ...common, answers: [{ questionIndex: 0, values: ['main'] }], mediator })
+      : handler.respondToMediatedPendingPermission({ ...common, idempotencyKey: 'press-1', mediator,
+        actor: { namespace: 'discord', principalId: 'person-1' }, decision: 'allow', scope: 'request' });
+    try {
+      const first = ask('First?');
+      await vi.waitFor(() => expect(session.agentState.requests[requestId]).toBeDefined());
+      const direct = kind === 'question' ? 'session.user_action.answer' : 'session.permission.respond';
+      if (kind === 'question') await expect(answer()).resolves.toMatchObject({ status: 'applied' });
+      else await session.rpcHandlerManager.handlers.get(direct)!({ id: requestId, turnId, approved: true, decision: 'approved' },
+        serverStampedPermissionContext());
+      await first;
+      const second = ask('Second?');
+      await vi.waitFor(() => expect(session.agentState.requests[requestId]?.replacedRequestCreatedAt).toEqual(expect.any(Number)));
+      await expect(answer()).resolves.toMatchObject({ status: 'applied' });
+      await expect(second).resolves.toMatchObject({ decision: 'approved' });
+      if (kind === 'permission') {
+        // The same press delivered again answers only the request it was given for.
+        const third = ask('Third?');
+        await vi.waitFor(() => expect(session.agentState.requests[requestId]).toBeDefined());
+        await answer();
+        expect(await settledState(third)).toBe('pending');
+      }
+    } finally { await handler.reset(); }
+  });
+
   it('redacts credentials from the one bounded remote summary while preserving safe command, path, prompt, and choice context', async () => {
     const session = new FakeSession();
     const handler = new TestPermissionHandler(session as any);

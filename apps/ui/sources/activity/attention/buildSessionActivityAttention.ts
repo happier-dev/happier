@@ -1,3 +1,4 @@
+import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import type { SessionAttentionOptions } from '@/sync/domains/session/attention/sessionAttention';
 import type { Message } from "@happier-dev/session-core/messages";
 import { readSessionListPresentationDisplay, type SessionPresentationRecord, type SessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
@@ -22,6 +23,7 @@ export function buildSessionActivityAttention<T extends SessionPresentationRecor
     session: T;
     presentationSource?: SessionListPresentationSource;
     sessionMessages?: readonly Message[];
+    requestMachineReachability?: SessionMachineReachability;
     sessionOptions?: SessionAttentionOptions;
     nowMs?: number;
     /** Count/status consumers use the same facts without private display details. */
@@ -34,7 +36,7 @@ export function buildSessionActivityAttention<T extends SessionPresentationRecor
     const lifecycle = source?.lifecycle ?? params.session;
     const display = source ? readSessionListPresentationDisplay(source) : params.session;
     const followRulePolicies = params.followRulePolicies ?? params.followRuleMatches?.map(match => match.policy);
-    const personal = resolveSessionPersonalAttentionForViewer(params.session, nowMs, params.sessionMessages, followRulePolicies, params.followRuleMatches, source);
+    const personal = resolveSessionPersonalAttentionForViewer(params.session, nowMs, params.sessionMessages, followRulePolicies, params.followRuleMatches, source, undefined, params.requestMachineReachability);
     const personalReasons = personal.reasons.filter((reason) => {
         if (reason === 'unread' || reason === 'unread_discussion' || reason === 'ready_after_read') return params.sessionOptions?.showUnread !== false;
         if (reason === 'permission_required') return params.sessionOptions?.showPendingPermissionRequests !== false;
@@ -68,6 +70,7 @@ export function buildSessionActivityAttention<T extends SessionPresentationRecor
     return {
         session: params.session,
         ...(source ? { presentationSource: source } : {}),
+        ...(params.requestMachineReachability ? { requestMachineReachability: params.requestMachineReachability } : {}),
         meaningfulActivityAt: resolveSessionListRenderableMeaningfulActivityAt({ ...lifecycle, createdAt: params.session.createdAt }),
         awareness,
         sessionId: params.session.id,

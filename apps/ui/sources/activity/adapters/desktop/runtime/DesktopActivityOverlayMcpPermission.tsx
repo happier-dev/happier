@@ -11,7 +11,7 @@ import { acknowledgeDesktopActivityOverlayInteraction, emitDesktopActivityOverla
 
 /** Main hosts the same request-owned MCP controller as the Session; the auxiliary webview has no Sync. */
 export function DesktopActivityOverlayMcpPermission(props: Readonly<{
-    sessionId: string; requestId: string; turnId?: string; scope: ServerAccountScope;
+    sessionId: string; requestId: string; turnId?: string; requestCreatedAt?: number; scope: ServerAccountScope;
     choice: SessionPermissionChoice & { catalog: NonNullable<SessionPermissionChoice['catalog']> };
 }>): null {
     const execute = React.useMemo(() => createRequestOwnedActionExecution(props.scope), [props.scope]);
@@ -22,7 +22,8 @@ export function DesktopActivityOverlayMcpPermission(props: Readonly<{
         answerForSession: async () => {
             const response = buildSessionPermissionChoiceActionAnswer(props.choice);
             requireActionSuccess(await execute('session.permission.respond', { sessionId: props.sessionId,
-                requestId: props.requestId, ...(props.turnId ? { turnId: props.turnId } : {}), ...response }));
+                requestId: props.requestId, ...(props.turnId ? { turnId: props.turnId } : {}),
+                ...(props.requestCreatedAt === undefined ? {} : { requestCreatedAt: props.requestCreatedAt }), ...response }));
         },
     });
     const latest = React.useRef(always);
@@ -33,7 +34,8 @@ export function DesktopActivityOverlayMcpPermission(props: Readonly<{
         fireAndForget(listenDesktopWindowAction(payload => {
             if (disposed || payload.windowLabel !== 'activity_overlay' || payload.actionIdentifier !== 'overlay-mcp-always-allow'
                 || payload.data.serverId !== props.scope.serverId || payload.data.sessionId !== props.sessionId
-                || payload.data.requestId !== props.requestId || payload.data.turnId !== props.turnId) return;
+                || payload.data.requestId !== props.requestId || payload.data.turnId !== props.turnId
+                || payload.data.requestCreatedAt !== props.requestCreatedAt) return;
             acknowledgeDesktopActivityOverlayInteraction(payload.requestId);
             fireAndForget((async () => {
                 const result = await latest.current.allow().catch(() => null);
@@ -45,6 +47,6 @@ export function DesktopActivityOverlayMcpPermission(props: Readonly<{
         }).then(dispose => { if (disposed) dispose(); else unlisten = dispose; }),
         { tag: 'DesktopActivityOverlay.mcpAlwaysAllow.listen' });
         return () => { disposed = true; unlisten?.(); };
-    }, [props.scope.serverId, props.sessionId, props.requestId, props.turnId]);
+    }, [props.scope.serverId, props.sessionId, props.requestId, props.turnId, props.requestCreatedAt]);
     return null;
 }

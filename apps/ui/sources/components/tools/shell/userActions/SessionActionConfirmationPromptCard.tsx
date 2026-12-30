@@ -13,7 +13,8 @@ import { useSessionTranscriptSource } from '@/components/sessions/transcript/sou
 import { t } from '@/text';
 import { resolveActionTitle } from '@/text/actionTitles';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
-import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import { requestWaitsForMachine, type TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import { SleepingComputerNotice } from '@/components/tools/shell/permissions/SleepingComputerNotice';
 import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissions/PermissionAnswerWaitingNotice';
 import { markTranscriptPromptAnswered } from '@/components/tools/shell/permissions/usePendingPromptPrimaryFocus';
 import { isSessionActionConfirmationRequest } from '@/sync/domains/session/pending/listPendingSessionRequests';
@@ -78,10 +79,12 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
         [props.request, source.sessionId],
     );
     const waitingAnswer = source.useWaitingAnswer?.({ id: props.request.id, turnId: presentation?.turnId ?? props.request.turnId }) ?? null;
+    const sleepingComputer = source.useSleepingComputer?.(interaction.machineOffline === true && !waitingAnswer) ?? null;
     const [isDeciding, setIsDeciding] = React.useState(false);
     const decisionInFlightRef = React.useRef(false);
     const chrome = props.chrome ?? 'card';
-    const disabled = actions === null || !interaction.canApprovePermissions || !props.canApprovePermissions || Boolean(props.disabledReason);
+    const waitsForMachine = requestWaitsForMachine(interaction, { ...props.request, turnId: presentation?.turnId ?? props.request.turnId });
+    const disabled = actions === null || !interaction.canApprovePermissions || !props.canApprovePermissions || Boolean(props.disabledReason) || waitsForMachine;
 
     const decide = React.useCallback(async (decision: 'approve' | 'reject') => {
         if (decisionInFlightRef.current || disabled || !actions) return;
@@ -89,11 +92,12 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
         setIsDeciding(true);
         try {
             const turnId = presentation?.turnId ?? props.request.turnId;
+            const requestCreatedAt = props.request.createdAt ?? undefined;
             if (decision === 'approve') {
                 if (!presentation?.isCurrentTarget) return;
-                await actions.respondToPermission({ id: props.request.id, approved: true, decision: 'approved', turnId });
+                await actions.respondToPermission({ id: props.request.id, approved: true, decision: 'approved', turnId, requestCreatedAt });
             } else {
-                await actions.respondToPermission({ id: props.request.id, approved: false, decision: 'denied', turnId });
+                await actions.respondToPermission({ id: props.request.id, approved: false, decision: 'denied', turnId, requestCreatedAt });
             }
             markTranscriptPromptAnswered(source, props.request.id, { ...pendingRequestOccurrenceFacts(props.request), accountId });
         } catch (error) {
@@ -118,16 +122,19 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
                 <PermissionAnswerWaitingNotice testIDPrefix="action-confirmation"
                     answer={t(waitingAnswer.approved ? 'common.yes' : 'notifications.actions.deny')} />
             ) : (
+                <>
+                {interaction.machineOffline && !disabled ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="action-confirmation" /> : null}
                 <ApprovalDecisionFooter
                     requestId={props.request.id}
                     testIDPrefix="action-confirmation"
                     disabled={disabled}
-                    disabledReason={props.disabledReason}
+                    disabledReason={props.disabledReason ?? (waitsForMachine ? 'machineAway' : undefined)}
                     approveDisabled={!presentation?.isCurrentTarget}
                     isDeciding={isDeciding}
                     onApprove={() => { void decide('approve'); }}
                     onReject={() => { void decide('reject'); }}
                 />
+                </>
             )}
         >
             <View style={styles.details}>

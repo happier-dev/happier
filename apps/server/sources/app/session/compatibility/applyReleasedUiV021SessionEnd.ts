@@ -16,6 +16,7 @@ import {
     applyLatestSessionTurnEndInTx,
     writeSessionRuntimeActivityObserverLossInTx,
 } from "@/app/session/sessionWriteService";
+import { retirePendingNativeAnswersForPublisherInTx } from '@/app/session/pending/retainedPendingNativeAnswer';
 import { inReadSnapshot, inTx, transactionResult } from "@/storage/inTx";
 import { assertSessionOwnerInTx } from '@/app/session/access/sessionAccess';
 import { prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
@@ -70,6 +71,7 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
                 archivedAt: true,
                 active: true,
                 lastActiveAt: true,
+                publisherGenerationLastActiveAt: true,
                 ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
                 pendingCount: true,
                 pendingBlockedCount: true,
@@ -121,22 +123,29 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
             throw new Error(`Released UI Stop could not clear Runtime Activity: ${activity.reason}`);
         }
 
-        if (session.active) {
+        const retiresPublisher = session.publisherGenerationLastActiveAt?.getTime() === session.lastActiveAt.getTime();
+        if (session.active || retiresPublisher) {
             await tx.session.update({
                 where: { id: params.sessionId },
                 data: {
-                    active: false,
-                    lastActiveAt: new Date(params.observedAt),
-                    thinking: false,
-                    thinkingAt: new Date(params.observedAt),
+                    ...(session.active ? {
+                        active: false,
+                        lastActiveAt: new Date(params.observedAt),
+                        thinking: false,
+                        thinkingAt: new Date(params.observedAt),
+                    } : {}),
+                    ...(retiresPublisher ? { publisherGenerationLastActiveAt: null } : {}),
                 },
                 select: { id: true },
             });
-            await publishSessionProviderBrokerConsumersChangedInTx(tx, params.sessionId);
+            if (retiresPublisher) await retirePendingNativeAnswersForPublisherInTx(tx, {
+                sessionId: params.sessionId, accountId: params.accountId,
+            });
+            if (session.active) await publishSessionProviderBrokerConsumersChangedInTx(tx, params.sessionId);
         }
 
         const turnApplied = turn?.ok === true && turn.didApply;
-        const didApply = session.active || turnApplied || activity.status === "applied";
+        const didApply = session.active || retiresPublisher || turnApplied || activity.status === "applied";
         if (!didApply) return { status: "unchanged" as const };
 
         const recipientCursors = await markSessionProjectionRecipientsChanged({ tx, sessionId: params.sessionId, usageAccountingChanged: false });

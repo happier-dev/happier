@@ -3184,10 +3184,9 @@ const SessionUserActionRequiredOccurrencesArraySchema = z.array(SessionUserActio
 
 function projectNewAgentRequests(occurrences: readonly SessionUserActionRequiredOccurrenceV1[]) {
     if (occurrences.length === 0) return {};
-    const questions = occurrences.filter(occurrence => occurrence.requestKind === 'user_action');
     return {
         newAgentRequests: occurrences.map(({ requestId, sourceTurnId, requestKind }) => ({ requestId, sourceTurnId, requestKind })),
-        ...(questions.length ? { newAgentRequestCreatedAtById: Object.fromEntries(questions.map(({ requestId, occurredAt }) => [requestId, occurredAt])) } : {}),
+        newAgentRequestCreatedAtById: Object.fromEntries(occurrences.map(({ requestId, occurredAt }) => [requestId, occurredAt])),
     };
 }
 

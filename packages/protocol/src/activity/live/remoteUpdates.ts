@@ -50,8 +50,13 @@ export const HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS = {
 
 export const LIVE_ACTIVITY_ASK_TARGET_PREFIX = 'live-activity-ask:';
 
-export function createLiveActivityAskTarget(sessionTarget: string, requestId: string, choiceId: string | null): string {
-  return LIVE_ACTIVITY_ASK_TARGET_PREFIX + encodeURIComponent(JSON.stringify([sessionTarget, requestId, choiceId]));
+export function createLiveActivityAskTarget(
+  sessionTarget: string, requestId: string, choiceId: string | null, requestCreatedAt?: number,
+): string {
+  const target = requestCreatedAt === undefined
+    ? [sessionTarget, requestId, choiceId]
+    : [sessionTarget, requestId, choiceId, requestCreatedAt];
+  return LIVE_ACTIVITY_ASK_TARGET_PREFIX + encodeURIComponent(JSON.stringify(target));
 }
 
 const LiveActivityAskSchema = lazyZodSchema(() => z.strictObject({
@@ -115,7 +120,7 @@ export function projectLiveActivityAsk(input: Readonly<{
         kind: deny ? 'deny' : 'approve',
         labelKey: deny ? 'liveActivity.deny' : 'liveActivity.allowOnce',
         primary,
-        target: createLiveActivityAskTarget(sessionTarget, requestId, choice.id),
+        target: createLiveActivityAskTarget(sessionTarget, requestId, choice.id, sinceMs ?? undefined),
       });
     }
     // Transcript choices and raw offers may arrive ordered differently.

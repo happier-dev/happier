@@ -1,16 +1,51 @@
 import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { normalizeToolNameForView } from '@happier-dev/session-core/tools';
+import { isSessionStoppedOrArchived } from '@/sync/domains/session/control/sessionStopHold';
 import { isPendingRequestAnswerableV1 } from '@happier-dev/protocol/sessions/personal/attention';
+import { buildAgentRequestSemanticSummary, hasSecretAgentRequestQuestion, isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
 
-/** Native prompts need a live runtime; host Action decisions retain their approval grant. */
-export function isTranscriptPendingRequestAnswerable(
-    session: Pick<Session, 'access' | 'active' | 'historicalContentReadOnly'>,
-    request: Readonly<{ kind: 'permission' | 'user_action'; source?: string }>,
+export type AnswerableRequest = Readonly<{
+    turnId?: string | null; createdAt?: number | null;
+    kind?: 'permission' | 'user_action'; tool?: string; source?: string; questionV1?: unknown; arguments?: unknown;
+}>;
+
+/**
+ * Whether this request can't be answered before the Session's computer is back. While that computer is away the Home
+ * keeps an answer to a permission or a question, for one exact request named by its Turn and creation time. A form that
+ * does more than answer needs the running agent: a history to import, or a plan, also when it is asked as a permission.
+ * So does a question for a secret, whose answer is never kept.
+ */
+export function requestWaitsForMachine(
+    interaction: Pick<TranscriptInteraction, 'machineOffline'>,
+    request: AnswerableRequest,
 ): boolean {
-    const interaction = deriveTranscriptInteractionFromSession(session);
+    if (interaction.machineOffline !== true) return false;
+    if (!request.turnId?.trim() || typeof request.createdAt !== 'number') return true;
+    if (normalizeToolNameForView(request.tool ?? '') === 'ExitPlanMode') return true;
+    if (request.kind !== 'user_action' || isSessionActionConfirmationRequest(request)) return false;
+    const toolName = request.tool ?? '';
+    return !isStructuredAgentQuestion({ toolName, requestKind: request.kind, questionV1: request.questionV1 })
+        || hasSecretAgentRequestQuestion(buildAgentRequestSemanticSummary({ kind: request.kind, toolName, toolInput: request.arguments }).questions);
+}
+
+/** Native prompts need a live runtime, or a Home that keeps the answer for it; host Action decisions retain their approval grant. */
+export function isTranscriptPendingRequestAnswerable(
+    session: Parameters<typeof deriveTranscriptInteractionFromSession>[0],
+    request: AnswerableRequest & Readonly<{ kind: 'permission' | 'user_action'; source?: string }>,
+    machineReachability?: SessionMachineReachability,
+): boolean {
+    return isPendingRequestAnswerableHere(deriveTranscriptInteractionFromSession(session, machineReachability), request);
+}
+
+/** The same question for a surface that already reads its transcript's interaction. */
+export function isPendingRequestAnswerableHere(
+    interaction: TranscriptInteraction,
+    request: AnswerableRequest & Readonly<{ kind: 'permission' | 'user_action' }>,
+): boolean {
     if (isSessionActionConfirmationRequest(request)) return interaction.canApproveActions === true;
-    if (session.active !== true) return false;
+    if (interaction.permissionDisabledReason === 'inactive' || requestWaitsForMachine(interaction, request)) return false;
     return isPendingRequestAnswerableV1(request, {
         canSubmitAgentInput: interaction.canSendMessages,
         canApprovePermissions: interaction.canApprovePermissions,
@@ -21,7 +56,9 @@ export function isTranscriptPendingRequestAnswerable(
  * Why this presentation cannot answer a prompt. `openSession` is the embedded read-only view: the
  * prompt is answerable, but in the full Session rather than here.
  */
-export type TranscriptPermissionDisabledReason = 'public' | 'readOnly' | 'historicalReadOnly' | 'notGranted' | 'inactive' | 'openSession';
+export type TranscriptPermissionDisabledReason = 'public' | 'readOnly' | 'historicalReadOnly' | 'notGranted' | 'inactive' | 'openSession'
+    /** This one request can't be answered before the Session's computer is back (`requestWaitsForMachine`). */
+    | 'machineAway';
 
 export function isReadOnlyTranscriptPermissionReason(
     reason: TranscriptPermissionDisabledReason | undefined,
@@ -41,7 +78,10 @@ export type TranscriptInteraction = Readonly<{
     /** Grant for resolving and opening session media previews. Missing grants fail closed. */
     canPreviewMedia?: boolean;
     permissionDisabledReason?: TranscriptPermissionDisabledReason;
-    /** The Session reads as inactive while its Machine is offline: its open work is out of reach, not known to have ended. */
+    /**
+     * The Session reads as inactive while its Machine is offline: its open work is out of reach, not known to have ended.
+     * Its requests can still be answered, and the Home keeps the answer; whatever else needs a running agent can't be done.
+     */
     machineOffline?: boolean;
     /** Why that Machine is away when it is known ("Asleep"): its rows say this instead of "Machine offline". */
     machinePowerWord?: string;
@@ -71,17 +111,20 @@ export function deriveTranscriptInteractionFromSession(
         active?: boolean | null | undefined;
         presence?: 'online' | number | null | undefined;
         historicalContentReadOnly?: Session['historicalContentReadOnly'];
-    }>,
+    }> & Parameters<typeof isSessionStoppedOrArchived>[0],
     machineReachability?: SessionMachineReachability,
     machinePowerWord?: string | null,
 ): TranscriptInteraction {
     // Treat `session.active` as the source of truth. When `active` is missing/unknown, be conservative
     // and treat the session as inactive for interaction surfaces like permission approvals.
     const isSessionActive = session.active === true;
+    const machineOffline = !isSessionActive && machineReachability === 'unreachable';
+    // Only its computer is away, so what the agent asked is still open, unless somebody ended the Session.
+    const acceptsAnswers = isSessionActive || (machineOffline && !isSessionStoppedOrArchived(session));
 
     const interaction: TranscriptInteraction = {
-        ...deriveTranscriptInteraction({ kind: 'session', access: session.access, isSessionActive }),
-        ...(!isSessionActive && machineReachability === 'unreachable' ? { machineOffline: true, ...(machinePowerWord ? { machinePowerWord } : {}) } : {}),
+        ...deriveTranscriptInteraction({ kind: 'session', access: session.access, isSessionActive: acceptsAnswers }),
+        ...(machineOffline && !session.historicalContentReadOnly ? { machineOffline: true, ...(machinePowerWord ? { machinePowerWord } : {}) } : {}),
     };
     if (!session.historicalContentReadOnly) return interaction;
     return {

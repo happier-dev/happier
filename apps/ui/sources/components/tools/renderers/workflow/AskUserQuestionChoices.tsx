@@ -163,7 +163,7 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
           (inTray
             ? styles.optionButtonSelectedInTray
             : styles.optionButtonSelected),
-        dimmed && styles.optionButtonDisabled,
+        props.recorded && dimmed && styles.optionButtonDisabled,
         pressed && props.canInteract && styles.optionButtonPressed,
       ]}
     >
@@ -172,6 +172,7 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
           style={[
             styles.checkboxOuter,
             selected && styles.checkboxOuterSelected,
+            !props.canInteract && !props.recorded && styles.markerDisabled,
           ]}
         >
           {selected ? (
@@ -180,7 +181,11 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
         </View>
       ) : (
         <View
-          style={[styles.radioOuter, selected && styles.radioOuterSelected]}
+          style={[
+            styles.radioOuter,
+            selected && styles.radioOuterSelected,
+            !props.canInteract && !props.recorded && styles.markerDisabled,
+          ]}
         >
           {selected ? <View style={styles.radioInner} /> : null}
         </View>
@@ -245,7 +250,11 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface.base,
     borderColor: theme.colors.radio.active,
   },
+  // Someone who can't answer still reads the choices: only their mark dims.
   optionButtonDisabled: {
+    opacity: 0.6,
+  },
+  markerDisabled: {
     opacity: 0.6,
   },
   optionButtonPressed: {

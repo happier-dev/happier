@@ -16,6 +16,7 @@ import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { readDisplayMachineIdForSession } from '@/sync/ops/sessionMachineTarget';
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
+import { useSessionMachineAway } from '@/components/sessions/model/useSessionMachineAway';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { isInboxSessionStatusOnly, readInboxSessionTitle } from './inboxSessionPrivacy';
@@ -87,14 +88,15 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
         statusOnly ? '' : machineId,
         selectMachineDisplayName,
     );
+    const sessionServerId = props.serverId ?? props.presentationSource?.serverId;
+    const { machineAway } = useSessionMachineAway(session.id, sessionServerId);
     const transcriptInteraction = React.useMemo(() => {
         return deriveTranscriptInteractionFromSession({
             access: session.access,
             active: session.active,
             presence: session.presence,
-        });
-    }, [session.access, session.active, session.presence]);
-    const sessionServerId = props.serverId ?? props.presentationSource?.serverId;
+        }, machineAway ? 'unreachable' : undefined);
+    }, [machineAway, session.access, session.active, session.presence]);
     const openSession = React.useCallback(() => {
         props.onBeforeNavigate?.();
         router.push(createActivitySurfaceSessionRoute(session.id, sessionServerId));

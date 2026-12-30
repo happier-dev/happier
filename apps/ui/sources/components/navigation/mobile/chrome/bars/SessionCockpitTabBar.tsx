@@ -9,6 +9,9 @@ import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdF
 import { storage, useSessionProjectScmStatus, useSessionSelector, useSetting } from '@/sync/domains/state/storage';
 import { useShallow } from 'zustand/react/shallow';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { useSessionMachineAway } from '@/components/sessions/model/useSessionMachineAway';
+import { useSessionWaitingAnswerIds, withoutAnswered } from '@/components/sessions/transcript/source/waitingAnswers';
+import { withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { useSessionReachableMachineTarget } from '@/components/sessions/model/useSessionMachineReachability';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
@@ -98,27 +101,34 @@ function SessionCockpitTabBarPreview(props: Readonly<{
 /** Catalog admission and presentation facts shared by both phone bar presenters. */
 type SessionCockpitTabFacts = Readonly<{ serverId: string | null; agentId: string; pendingPermissionCount: number }>;
 
+type PendingPermissionRef = Readonly<{ id: string; turnId?: string }>;
+
 /**
  * The three Session facts the cockpit tabs show. A message arriving in the Session moves its seq, updatedAt and
  * activity time, none of which the tabs show, so the bar subscribes to these facts rather than the whole Session.
  */
 function useSessionCockpitTabFacts(sessionId: string, serverId?: string | null): SessionCockpitTabFacts {
+    const { machineAway } = useSessionMachineAway(sessionId, serverId);
     const select = React.useMemo(() => {
         let source: Session | null | undefined;
-        let facts: SessionCockpitTabFacts = { serverId: null, agentId: '', pendingPermissionCount: 0 };
-        return (session: Session | null): SessionCockpitTabFacts => {
+        let facts = { serverId: null as string | null, agentId: '', pendingPermissions: '[]' };
+        return (session: Session | null) => {
             if (session === source) return facts;
             source = session;
+            const asking = withRequestsHeldByAwayMachine(session, machineAway);
             facts = {
                 serverId: session?.serverId ?? null,
                 // A session whose Agent cannot be named has no brand for this tab (see below).
                 agentId: (session ? readSessionPresentationAgentId(session) : null) ?? '',
-                pendingPermissionCount: session ? listPendingPermissionRequests(session).length : 0,
+                pendingPermissions: JSON.stringify(asking ? listPendingPermissionRequests(asking).map(({ id, turnId }) => ({ id, turnId })) : []),
             };
             return facts;
         };
-    }, []);
-    return useSessionSelector(sessionId, serverId, useShallow(select));
+    }, [machineAway]);
+    const { pendingPermissions, ...facts } = useSessionSelector(sessionId, serverId, useShallow(select));
+    const requests = React.useMemo(() => JSON.parse(pendingPermissions) as readonly PendingPermissionRef[], [pendingPermissions]);
+    const answeredIds = useSessionWaitingAnswerIds(sessionId, requests);
+    return { ...facts, pendingPermissionCount: withoutAnswered(requests, answeredIds).length };
 }
 
 export function useSessionCockpitTabDefinitions(props: Pick<SessionCockpitTabBarProps,

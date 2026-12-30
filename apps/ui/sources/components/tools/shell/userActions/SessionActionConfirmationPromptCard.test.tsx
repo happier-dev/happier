@@ -147,13 +147,13 @@ describe('SessionActionConfirmationPromptCard', () => {
         await act(async () => {
             await screen.pressByTestIdAsync('action-confirmation-approve');
         });
-        expect(sessionAllowSpy).toHaveBeenCalledWith({ id: 'action:request-1', approved: true, decision: 'approved', turnId: 'turn-1' }
+        expect(sessionAllowSpy).toHaveBeenCalledWith({ id: 'action:request-1', approved: true, decision: 'approved', turnId: 'turn-1', requestCreatedAt: 1 }
         );
 
         await act(async () => {
             await screen.pressByTestIdAsync('action-confirmation-reject');
         });
-        expect(sessionDenySpy).toHaveBeenCalledWith({ id: 'action:request-1', approved: false, decision: 'denied', turnId: 'turn-1' }
+        expect(sessionDenySpy).toHaveBeenCalledWith({ id: 'action:request-1', approved: false, decision: 'denied', turnId: 'turn-1', requestCreatedAt: 1 }
         );
     });
 

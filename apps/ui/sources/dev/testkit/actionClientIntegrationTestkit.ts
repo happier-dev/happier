@@ -605,6 +605,10 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                         };
                         return readChoice(Object.values(storage.getState().sessionMessages[sessionId]?.messagesMap ?? {}));
                     },
+                    requestCreatedAt: (requestId: string, turnId?: string) => {
+                        const request = storage.getState().sessions[sessionId]?.agentState?.requests?.[requestId];
+                        return request?.turnId === turnId ? request?.createdAt : undefined;
+                    },
                     /** The Agent's questions that the page waits on. */
                     questions: async () => {
                         const { listPendingUserActionRequestsFromSession } = await import('@/sync/domains/session/pending/listPendingSessionRequests');

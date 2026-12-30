@@ -453,6 +453,8 @@ export const PluginUiRespondToSessionPermissionRequestV1Schema = lazyZodSchema((
   requestId: z.string().check(z.trim(), z.minLength(1)),
   answer: z.optional(PluginUiSessionPermissionAnswerV1Schema),
   nativeChoice: z.optional(NativePermissionChoiceAnswerV1Schema),
+  /** Echo the creation time from the displayed pending permission. */
+  requestCreatedAt: z.optional(z.number()),
   /** Opts in to the waiting-answer field on the reply. */
   includeWaitingAnswer: z.optional(z.literal(true)),
 }).check(z.refine((value) => value.answer !== undefined || value.nativeChoice !== undefined, 'A permission answer is required')));

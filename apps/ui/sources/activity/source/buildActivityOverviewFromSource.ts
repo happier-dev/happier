@@ -1,3 +1,4 @@
+import { hasPendingRequestMachineReachability } from '@/sync/domains/session/pending/readPendingRequestMachineReachability';
 import { buildActivityOverviewFromCandidates } from '@/activity/attention/buildActivityOverviewSnapshot';
 import { buildWorkflowActivityItem } from './buildWorkflowActivityItem';
 import { buildAccountNoticeActivityItem } from './buildAccountNoticeActivityItem';
@@ -139,6 +140,13 @@ function buildLookupState(source: ActivityAttentionSource): SessionServerLookupS
         sessionListIndexByServerId: source.sessionListIndexByServerId,
         concurrentSessionListCacheByServerId: source.concurrentSessionListCacheByServerId,
     };
+}
+
+export function readActivityRequestMachineReachability(
+    source: ActivityAttentionSource, entry: ActivitySourceSessionEntry, preferList = false,
+) {
+    if (!hasPendingRequestMachineReachability(entry.session)) return undefined;
+    return source.requestMachineReachability?.[preferList ? 1 : 0].get(sessionAddressKey(entry.address)) ?? 'unknown';
 }
 
 export type ActivitySourceSessionEntry = Readonly<{
@@ -429,6 +437,7 @@ export function buildActivityOverviewFromSource(params: Readonly<{
                 candidate: buildSessionActivityAttention({
                     session: entry.session,
                     presentationSource: entry.presentationSource,
+                    requestMachineReachability: readActivityRequestMachineReachability(params.source, entry),
                     sessionMessages: entry.hasHydratedMessages
                         ? readSourceSessionMessages(params.source, entry.address.sessionId)
                         : undefined,
@@ -574,6 +583,7 @@ export function forEachActivitySummaryCandidate(params: Readonly<{
         const candidate = buildSessionActivityAttention({
             session: entry.session,
             presentationSource: entry.presentationSource,
+            requestMachineReachability: readActivityRequestMachineReachability(params.source, entry, params.includeHydratedMessages !== true),
             sessionMessages: messages,
             sessionOptions,
             nowMs: params.nowMs,
