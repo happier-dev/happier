@@ -58,6 +58,9 @@ describe('workflowProblemPresentation', () => {
         ['machine_access_withdrawn', undefined, 'session.machineNoLongerAvailable'],
         ['saved_secret_unavailable', undefined, 'workflows.problem.preExecution.savedSecretUnavailable'],
         ['role_target_unavailable', undefined, 'workflows.problem.roleTargetUnavailable'],
+        ['database_finding_unreadable', undefined, 'workflows.problem.databaseFindingUnreadable'],
+        ['database_finding_filtered', undefined, 'workflows.problem.databaseFindingFiltered'],
+        ['database_finding_trigger_changed', undefined, 'workflows.problem.databaseFindingTriggerChanged'],
     ] as const)('uses the recorded %s / %s cause when it is available', (errorCode, reason, message) => {
         const cause: ActionFailureCauseV1 | undefined = reason === undefined ? undefined : {
             phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode,

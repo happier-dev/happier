@@ -131,6 +131,8 @@ export const LocalServiceLaunchTargetV1Schema = lazyZodSchema(() => z.strictObje
     workspace: z.optional(WorkspaceAddressV1Schema),
     cwd: z.optional(WorkspaceRefV1WriteSchema.shape.rootPath),
     declaration: z.optional(ProjectServiceDeclarationRefV1Schema),
+    /** Candidate variable names from the launcher declaration, only on the explicit source projection. */
+    databaseFindingMembers: z.optional(z.array(z.string().check(z.minLength(1)))),
     /** Admitted Environment identity; release paths and actor attribution stay host-private. */
     environment: z.optional(z.strictObject({
       environmentId: LocalServiceLauncherIdV1Schema,
@@ -234,8 +236,8 @@ export type LocalServiceLauncherSnapshotV1 = z.infer<typeof LocalServiceLauncher
 
 export const DaemonLocalServiceLauncherSnapshotRequestV1Schema = lazyZodSchema(() => z.strictObject({
     machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-    // Explicit native-custody read: complete owned targets, not dismissible launcher suggestions.
-    projection: z.optional(z.literal('managed_bindings')),
+    // Complete owned bindings, or candidate names from the requester's scoped declarations.
+    projection: z.optional(z.enum(['managed_bindings', 'database_finding_sources'])),
     sessionId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
     // Explicit scope discriminator: `workspace` keeps the session/workspaceRoot scoping,
     // `machine` requests the full machine view even when a session is supplied. Defaults to
@@ -289,6 +291,8 @@ export type DaemonLocalServiceLauncherStartRequestV1 = z.infer<
 export const LocalServiceStartApprovalReviewV1Schema = lazyZodSchema(() => z.strictObject({
     request: DaemonLocalServiceLauncherStartRequestV1Schema,
     target: WorkspaceAddressV1Schema,
+    /** Environment variable names only, scoped to this checkout and Service. */
+    databaseMembers: z.optional(z.array(z.string().check(z.minLength(1)))),
     reviewedEffect: StrictJsonValueSchema,
     reviewedEffectDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
     setup: z.strictObject({

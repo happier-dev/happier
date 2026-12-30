@@ -1,3 +1,5 @@
+import { ServiceDatabaseFindingStartV1Schema, type ServiceDatabaseFindingStartV1 } from '../automations/serviceDatabaseFindingEvidenceV1.js';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, LOCAL_SERVICE_START_ACTION_ID_V1 } from './actionIds.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { projectExternalActionBrowserSessionIdV1 } from './executor/browser.js';
 import { projectWorkspaceSyncAdmissionInputV1 } from '../workspaces/workspaceSyncAdmissionV1.js';
@@ -142,10 +144,17 @@ const requestShape = () => ({
   registryThemeContent: ExternalActionRequestEnvelopeV1Schema.shape.registryThemeContent,
   selectedActionInputDigest: ExternalActionRequestEnvelopeV1Schema.shape.selectedActionInputDigest,
   invocationContent: z.optional(InvocationContentSchema),
+  serviceDatabaseFinding: z.optional(ServiceDatabaseFindingStartV1Schema),
 });
 const RequestSchema = lazyZodSchema(() => z.union([
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ApiTokenBindingSchema, { ...requestShape(), apiTokenContentAccess: z.optional(ApiTokenContentAccessSchema), limitedApiToken: z.optional(LimitedApiTokenProofSchema) })), (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AccountBindingSchema, requestShape())),
 ]).check(z.superRefine((value, context) => {
+  if (value.serviceDatabaseFinding && (value.target.kind !== 'machine' || 'credentialId' in value
+    || (value.actionId !== LOCAL_SERVICE_START_ACTION_ID_V1 && (value.actionId !== APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
+      || !value.input || typeof value.input !== 'object' || !('openedAsk' in value.input)
+      || !('decision' in value.input) || value.input.decision !== 'approve')))) {
+    context.addIssue({ code: 'custom', path: ['serviceDatabaseFinding'], message: 'Finding material requires a machine Service Start' });
+  }
   if (!value.workflowPreparation) return;
   const expected = projectExternalActionWorkflowPreparationTargetV1(value.workflowPreparation);
   if (!expected || !externalActionTargetsEqualV1(expected, value.target)) {
@@ -280,6 +289,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   pluginInvocation?: ExternalActionRequestEnvelopeV2['pluginInvocation'];
   selectedActionInputDigest?: z.infer<typeof ExternalActionRequestEnvelopeV1Schema>['selectedActionInputDigest'];
   invocationContent?: ExternalActionInvocationContentV1;
+  serviceDatabaseFinding?: ServiceDatabaseFindingStartV1;
   limitedApiToken?: Omit<z.infer<typeof LimitedApiTokenProofSchema>, 'signature'> & Readonly<{ proofSecretKey: Uint8Array }>;
   invocationKeys?: ExternalActionRequestEnvelopeV2['invocationKeys'];
   /** Sender knows the target Machine is another Account's: only then can a terminal session root exist. */
@@ -289,7 +299,8 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(params.resourceContinuation ? { resourceContinuation: params.resourceContinuation } : {}),
     ...(params.machineServiceLogsGeneration ? { machineServiceLogsGeneration: params.machineServiceLogsGeneration } : {}),
     ...(params.registryThemeContent ? { registryThemeContent: params.registryThemeContent } : {}),
-    ...(params.selectedActionInputDigest ? { selectedActionInputDigest: params.selectedActionInputDigest } : {}) };
+    ...(params.selectedActionInputDigest ? { selectedActionInputDigest: params.selectedActionInputDigest } : {}),
+    ...(params.serviceDatabaseFinding ? { serviceDatabaseFinding: params.serviceDatabaseFinding } : {}) };
   const content = RequestSchema.parse({ ...params.binding, v: 2, direction: 'request',
     input: projectNativeJsonValueForTransport(params.input), ...operands,
     ...(params.invocationContent ? { invocationContent: params.invocationContent } : {}),
@@ -405,6 +416,7 @@ type OpenedExternalActionRequestV2 = Readonly<{ input: z.infer<typeof StrictJson
   registryThemeContent?: z.infer<typeof ExternalActionRequestEnvelopeV1Schema>['registryThemeContent'];
   selectedActionInputDigest?: z.infer<typeof ExternalActionRequestEnvelopeV1Schema>['selectedActionInputDigest'];
   invocationContent?: ExternalActionInvocationContentV1;
+  serviceDatabaseFinding?: ServiceDatabaseFindingStartV1;
   apiTokenContentAccess?: ExternalActionApiTokenContentAccessV2 }>;
 
 /** No error details from unauthenticated plaintext may cross this boundary. */
@@ -548,7 +560,8 @@ export function openExternalActionRequestV2(params: Readonly<{
       ...(decoded.data.resourceContinuation ? { resourceContinuation: decoded.data.resourceContinuation } : {}),
       ...(decoded.data.machineServiceLogsGeneration ? { machineServiceLogsGeneration: decoded.data.machineServiceLogsGeneration } : {}),
       ...(decoded.data.registryThemeContent ? { registryThemeContent: decoded.data.registryThemeContent } : {}),
-      ...(decoded.data.selectedActionInputDigest ? { selectedActionInputDigest: decoded.data.selectedActionInputDigest } : {}) };
+      ...(decoded.data.selectedActionInputDigest ? { selectedActionInputDigest: decoded.data.selectedActionInputDigest } : {}),
+      ...(decoded.data.serviceDatabaseFinding ? { serviceDatabaseFinding: decoded.data.serviceDatabaseFinding } : {}) };
     return isExternalActionRequestWithinLimit({ v: 1, requestId: decoded.data.requestId,
       target: decoded.data.target, input: decoded.data.input, ...operands }) ? { input: decoded.data.input, ...operands,
         ...(decoded.data.invocationContent ? { invocationContent: decoded.data.invocationContent } : {}),

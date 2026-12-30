@@ -91,6 +91,7 @@ function formatTriggerDispositionTitle(entry: AutomationTriggerDispositionEntryV
     switch (entry.disposition) {
         case 'source_unavailable':
             if (entry.reasonCode === 'concurrentRunLimitReached') return t('workflows.triggers.activity.history.runLimit', { retry: false });
+            if (entry.reasonCode === 'database_finding_trigger_changed') return t('workflows.problem.databaseFindingTriggerChanged');
             if (entry.reasonCode === NO_COMPUTER_REASON) return t('workflows.triggers.activity.history.noComputer');
             if (entry.reasonCode === WATCHER_ERROR_REASON) return t('workflows.triggers.activity.history.watcherError');
             return t(entry.reasonCode === 'observation_gap' ? 'workflows.triggers.activity.history.observationGap'

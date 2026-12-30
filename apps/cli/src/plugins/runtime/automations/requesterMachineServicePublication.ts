@@ -1,10 +1,14 @@
+import type { ServiceDatabaseFindingSealedReportV1 } from '@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1';
 import type { CapturedDatabaseFindingV1, OpenServiceDatabaseFindingPublication,
     ServiceDatabaseFindingPublicationRequest, ServiceDatabaseFindingPublicationResult } from '@happier-dev/database-protocol';
+
+export type ServiceDatabaseFindingPublicationCommand = ServiceDatabaseFindingPublicationRequest
+    | (ServiceDatabaseFindingSealedReportV1 & Readonly<{ id: string }>);
 
 type PublicationReply = ServiceDatabaseFindingPublicationResult | Readonly<{ kind: 'opened'; id: string }>;
 
 export interface ServiceDatabaseFindingReporter {
-    (finding: CapturedDatabaseFindingV1): Promise<ServiceDatabaseFindingPublicationResult>;
+    (finding: CapturedDatabaseFindingV1 | ServiceDatabaseFindingSealedReportV1): Promise<ServiceDatabaseFindingPublicationResult>;
     signal: AbortSignal;
 }
 
@@ -12,7 +16,7 @@ export async function bindServiceDatabaseFindingPublication({
     request, send, serviceSignal, isConnected, subscribe,
 }: Readonly<{
     request: OpenServiceDatabaseFindingPublication;
-    send(request: OpenServiceDatabaseFindingPublication | ServiceDatabaseFindingPublicationRequest): Promise<PublicationReply | undefined>;
+    send(request: OpenServiceDatabaseFindingPublication | ServiceDatabaseFindingPublicationCommand): Promise<PublicationReply | undefined>;
     serviceSignal: AbortSignal;
     isConnected(): boolean;
     subscribe(connect: () => void, disconnect: () => void): () => void;
@@ -53,11 +57,11 @@ export async function bindServiceDatabaseFindingPublication({
     serviceSignal.addEventListener('abort', stop, { once: true });
     await open();
     if (!proof) return;
-    return Object.assign(async (finding: CapturedDatabaseFindingV1): Promise<ServiceDatabaseFindingPublicationResult> => {
+    return Object.assign(async (finding: CapturedDatabaseFindingV1 | ServiceDatabaseFindingSealedReportV1): Promise<ServiceDatabaseFindingPublicationResult> => {
         if (!proof) return { kind: 'closed' };
         if (!id) return { kind: 'rejected' };
         const reportingConnection = connection;
-        const result = await send({ kind: 'report', id, finding });
+        const result = await send('kind' in finding ? { ...finding, id } : { kind: 'report', id, finding });
         if (result?.kind === 'closed' && connection === reportingConnection) end();
         return !result || result.kind === 'opened' ? { kind: 'rejected' } : result;
     }, { signal: lifetime.signal });

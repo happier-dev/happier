@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { ManagedActivityPresenceV1Schema } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { decodeMachineStoredContent, encodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { LOCAL_SERVICE_START_ACTION_ID_V1 } from '@happier-dev/protocol';
+import { ServiceDatabaseFindingSealedReportV1Schema } from '@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1';
 import { DatabaseWorktreeTargetV1Schema } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { CapturedDatabaseFindingV1Schema, SERVICE_DATABASE_FINDING_SOCKET_EVENT,
     type ServiceDatabaseFindingPublicationResult } from '@happier-dev/database-protocol';
@@ -392,9 +393,12 @@ function registerServiceDatabaseFindingPublication(userId: string, socket: Socke
             reports.delete(raw.id);
             return { kind: 'closed' };
         }
-        if (raw.kind !== 'report' || !('finding' in raw)) return { kind: 'rejected' };
-        const parsed = CapturedDatabaseFindingV1Schema.safeParse(raw.finding);
-        if (!parsed.success) return { kind: 'rejected' };
+        const parsed = raw.kind === 'sealed' && 'findingId' in raw && 'occurredAt' in raw && 'triggers' in raw
+            ? ServiceDatabaseFindingSealedReportV1Schema.safeParse({
+                kind: 'sealed', findingId: raw.findingId, occurredAt: raw.occurredAt, triggers: raw.triggers,
+            })
+            : raw.kind === 'report' && 'finding' in raw ? CapturedDatabaseFindingV1Schema.safeParse(raw.finding) : null;
+        if (!parsed?.success) return { kind: 'rejected' };
         const result = await lease.report(parsed.data);
         if (result.kind === 'closed') reports.delete(raw.id);
         return result;

@@ -80,6 +80,11 @@ export function databaseFindingEventSourceInstanceId(source: DatabaseFindingEven
     ]);
 }
 
+export const DatabaseFindingEventPayloadV1Schema = defineProtocolObject({
+    subject: AutomationDatabaseFindingSubjectV1ProtocolSchema, observation: DatabaseFindingObservationV1ProtocolSchema,
+    detail: defineProtocolObject({ normalizedShape: defineProtocolString() }, { policy: 'closed' }).optional(),
+}, { policy: 'closed' });
+
 export function databaseFindingEventOccurrenceId(observation: DatabaseFindingObservationV1): string {
     return computeCanonicalDomainSeparatedDigest('happier.database.finding-evidence.v1', [
         createCanonicalJsonSigningInput(observation.sourceRef), observation.evidenceIdentity,

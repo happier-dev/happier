@@ -35,6 +35,7 @@ export type AccountActionTransport = (input: Readonly<{
     /** The existing Review this admitted start or new round uses. */
     reviewDiscussionId?: string;
     onTransportIssued?: () => void;
+    nativeServiceStartApproval?: ActionExecutorContext['nativeServiceStartApproval'];
 }>) => Promise<unknown>;
 
 export type UiAccountActionExecute = (args: Readonly<{
@@ -123,6 +124,7 @@ export function createUiAccountActionTransport(params: Readonly<{
             ...(args.context.acquiredWorkflowComputer ? { acquiredWorkflowComputer: args.context.acquiredWorkflowComputer } : {}),
             ...(agreedWorkflowFiles ? { agreedWorkflowFiles } : {}),
             ...(reviewDiscussionId ? { reviewDiscussionId } : {}),
+            ...(args.context.nativeServiceStartApproval ? { nativeServiceStartApproval: args.context.nativeServiceStartApproval } : {}),
             ...(args.context.onTransportIssued ? { onTransportIssued: args.context.onTransportIssued } : {}),
             ...(signal ? { signal } : {}),
             // Admission may finish after connection/key hydration consumed the

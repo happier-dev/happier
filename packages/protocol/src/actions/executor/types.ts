@@ -775,6 +775,8 @@ export type ActionExecutorContext = Readonly<{
   accountMadeRunContentOnly?: true;
   /** Host-local retained Workflow read used by deployment target role admission. */
   readWorkflowInvocation?: Parameters<NonNullable<ActionExecutorDeps['prepareDeploymentTeardown']>>[0]['readWorkflowInvocation'];
+  /** Opened requester Start operand; never part of public Action input. */
+  serviceDatabaseFinding?: import('../../automations/serviceDatabaseFindingEvidenceV1.js').ServiceDatabaseFindingStartV1;
   /** Opened requester registry-read operand; never part of public Action input. */
   registryThemeContent?: import('../externalActionApi.js').ExternalActionRequestEnvelopeV1['registryThemeContent'];
   /** Host-private admission shared by direct dispatch, prepared invocation and approved continuation. */

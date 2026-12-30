@@ -30,7 +30,7 @@ export type LocalServiceLauncherFeedSnapshotRequest = Readonly<{
     sessionId?: string;
     /** Host-only mutation read: an unresolved Workspace must not broaden to Machine scope. */
     requireWorkspaceScope?: true;
-    projection?: 'managed_bindings';
+    projection?: DaemonLocalServiceLauncherSnapshotRequestV1['projection'];
     /** Host-private Home admission; never accepted from launcher wire operands. With the
      * requester's own Session, the read is that Session's workspace, whatever scope or root was
      * asked, discovered under their own Account, or none when their sign-in isn't here. Without a Session it is the
@@ -444,6 +444,8 @@ export function createLocalServiceLauncherFeed(
                     // Start means review this declaration. The existing Start owner
                     // still admits its current files, placement and execution policy.
                     return { ...target, workspace: declaration.workspace, declaration: declaration.declaration,
+                        ...(request?.projection === 'database_finding_sources' && declaration.databaseFindingMembers
+                            ? { databaseFindingMembers: [...declaration.databaseFindingMembers] } : {}),
                         actions: [...target.actions, 'start' as const] };
                 }), (input.startOperations?.() ?? []).filter(operation => ownSession === undefined || ownSessionId !== undefined && operation.scope.sessionId === ownSessionId),
                     input.machineId, workspaceScopePaths))

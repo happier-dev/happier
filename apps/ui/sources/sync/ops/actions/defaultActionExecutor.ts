@@ -153,7 +153,7 @@ import {
 import { buildApprovalDecisionResult } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { observeSentApprovalDecision } from './observeSentApprovalDecision';
 import { requiresReviewWorkflowCompositionV1 } from '@happier-dev/protocol/reviews/reviewStart';
-import { buildActionExecuteResultFromRecordedApprovalExecution, completeActionResult, createActionExecutor, prepareVoiceNamedModelSpawn, readConfirmedRequesterDisclosureV1, readHostReviewedChildOperationV1, readHostReviewedParentV1, readRestrictedSpawnBeforeActionSelectionV1, settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
+import { buildActionExecuteResultFromRecordedApprovalExecution, completeActionResult, createActionExecutor, prepareVoiceNamedModelSpawn, readConfirmedRequesterDisclosureV1, readHostReviewedChildOperationV1, readHostReviewedParentV1, readNativeServiceStartApproval, readRestrictedSpawnBeforeActionSelectionV1, settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
 import { actionAutomationAdmissionUnavailableV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { withoutHostReviewedParentV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -680,7 +680,7 @@ import { invokeScopeAction } from './scopeActionFamily';
 import { invokeDiagnosticAction } from '@/components/settings/diagnosis/diagnosticsActionRuntime';
 import { signOutEverywhere } from '@/sync/api/account/signOutEverywhere';
 import { listAccountSignIns, revokeAccountSignIn, revokeLegacyAccountSignIns } from '@/sync/api/account/accountSignIns';
-import { DaemonLocalServiceLauncherSnapshotResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { readLocalServiceStartApproval } from './readLocalServiceStartApproval';
 import { MachineServiceControlResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import { invalidateLocalServiceLauncherStores } from '@/sync/domains/local/services/launch/sharedStore';
 import {
@@ -3837,14 +3837,7 @@ function deferActionPort<T>(create: () => T): () => T {
     prepareLocalServiceStartApproval: async ({ input, context }) => {
       const unavailable = { ok: false as const, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
       if (!accountContext || !context.surface) return unavailable;
-      accountContext.assertCurrent();
-      const raw = await actionMachineRpc<unknown, unknown>({ serverId: accountContext.serverId, accountId: accountContext.accountId,
-        machineId: input.machineId, method: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT,
-        payload: { machineId: input.machineId, startReview: { request: input, surface: context.surface } },
-        ...(context.signal ? { signal: context.signal } : {}) });
-      accountContext.assertCurrent();
-      const response = DaemonLocalServiceLauncherSnapshotResponseV1Schema.safeParse(raw);
-      return response.success && response.data.startReview ? response.data.startReview : unavailable;
+      return await readLocalServiceStartApproval(accountContext, input, context.surface, context.signal) ?? unavailable;
     },
     readBrowserNavigationRefusal: runtimeActionExecute.readBrowserNavigationRefusal,
     runtimeActionExecute: async (args) => {
@@ -5322,7 +5315,10 @@ function deferActionPort<T>(create: () => T): () => T {
           serverIdentityId: replayRoute.serverIdentityId, originServerId: replayRoute.originServerId,
           ...(triggerConsent ? { triggerConsent } : {}),
           ...(narrowedInput === undefined ? {} : { narrowedInput }) };
+        const serviceStartReview = decideInput.decision === 'approve'
+          ? readNativeServiceStartApproval(request.actionId, request.actionArgs, request.preview) : undefined;
         const execution = await executeOriginalAccountMachineAction({ account: accountContext,
+          ...(serviceStartReview?.ok ? { nativeServiceStartApproval: serviceStartReview.review } : {}),
           actionId: 'approval.request.decide', requestId, machineId,
           onTransportIssued: () => onReplayDispatched?.(),
           input: decideInput,

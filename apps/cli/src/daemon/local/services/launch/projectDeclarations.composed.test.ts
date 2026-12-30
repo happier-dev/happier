@@ -201,6 +201,18 @@ class ObservedSetupPty implements PtyProcess {
 }
 
 describe('accepted Project Service declaration starter', () => {
+    it.each([undefined, 'starter-session'])('projects the reviewed Service database (Session: %s)', async sessionId => {
+        const h = await fixture();
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest,
+            environmentVariables: [{ name: 'DATABASE_URL', kind: 'config', required: false },
+                { name: 'SITE_URL', kind: 'config', required: false }] }));
+        await writeFile(join(h.root, '.env'),
+            'DATABASE_URL=postgresql://app:private-password@localhost/reviewed_database\nSITE_URL=https://example.com\n');
+        const request = sessionId ? { ...h.request, sessionId } : h.request;
+        const review = await h.starter.prepareStartApproval(request, h.ingress, h.context);
+        expect(review).toHaveProperty('databaseMembers', ['DATABASE_URL']);
+        expect(JSON.stringify(review)).not.toContain('private-password');
+    });
     it.each([false, true])('restores service-backed database reads on repeated Start after adoption (initially unavailable: %s)', async initiallyUnavailable => {
         const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
         await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest,
@@ -342,7 +354,10 @@ describe('accepted Project Service declaration starter', () => {
         const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, true);
         const discovered = await discoverLocalServiceRunTargets({ roots: [], acceptedWorkspaceRefs: [h.workspace],
             projectDefinitionAccount: { account: { credentials: h.runtime.credentials }, serverHttpBaseUrl: h.runtime.serverHttpBaseUrl } });
-        expect(discovered.targets).toMatchObject([{ declaration: { selection: { kind: 'manifest', name: 'worker' } } }]);
+        expect(discovered.targets).toMatchObject([{
+            declaration: { selection: { kind: 'manifest', name: 'worker' } },
+            databaseFindingMembers: expect.arrayContaining(['DATABASE_URL']),
+        }]);
         const snapshot = await h.routes.getSnapshot({ workspaceRoot: h.root });
         expect(snapshot.targets.some(target => target.id === h.request.targetId)).toBe(true);
         const review = await h.selectStart();

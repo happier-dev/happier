@@ -1,4 +1,5 @@
 import { AutomationEventActionHttpPathsV1, AutomationEventAdmitHttpRequestV1Schema } from '@happier-dev/protocol/automations/event';
+import { AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/event-setup-result';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
@@ -237,6 +238,8 @@ it('runs each Worktree finding under the Account that started its Service', asyn
       if (!setup.ok) throw new Error(`Database source setup refused (${setup.errorCode})`);
       const configuredSource = PluginEventAutomationSetupResultV1Schema.parse(setup.result);
       const eventSource = { kind: 'pluginEvent', eventRef: DATABASE_FINDING_EVENT_REF,
+        // The encrypted source configuration is private. The attached trigger uses the authored subject.
+        ...(guestAccountMode === 'e2ee' ? { subject } : {}),
         sourceInstanceId: configuredSource.sourceInstanceId, sourceContractVersion: configuredSource.sourceContractVersion,
         sourceConfig: configuredSource.sourceConfig, displayLabel: configuredSource.displayLabel,
         observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: materialization },
@@ -257,6 +260,15 @@ it('runs each Worktree finding under the Account that started its Service', asyn
       expect(armed.ok, JSON.stringify(armed)).toBe(true);
       if (!armed.ok) throw new Error(`Database trigger refused (${armed.errorCode})`);
       const { set, triggerId } = WorkflowActionOutputSchemasV1['workflow.trigger.add'].parse(armed.result);
+      if (guestAccountMode === 'e2ee') {
+        const response = await fetchJson<unknown>(`${fixture.server.baseUrl}/v3/automations/query`, {
+          method: 'POST', headers: { Authorization: `Bearer ${account.credentials.token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ subject }),
+        });
+        expect(response.status, 'Read the authored Database finding attachment').toBe(200);
+        expect(AutomationDefinitionListResponseSchema.parse(response.data).attached, 'Find the authored Database trigger by its binding')
+          .toContainEqual(expect.objectContaining({ automationId: set.automationId, triggerId, relation: 'direct', enabled: true }));
+      }
       if (!triggerId) throw new Error('Database trigger save omitted its identity');
       return { automationId: set.automationId, triggerId, definitionId: workflow.definitionId, machineId: execution.machineId };
     }

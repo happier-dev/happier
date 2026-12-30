@@ -173,6 +173,11 @@ function sameOccurrenceCause(left: AutomationRunCause, right: AutomationRunCause
         === createCanonicalJsonSigningInput(withoutMutableOccurrenceFields(right));
 }
 
+type RunOccurrenceEvidenceInput = string | Readonly<{
+    kind: "serviceDatabaseFinding";
+    envelope: Readonly<{ t: "encrypted"; c: string }>;
+}>;
+
 export type AutomationRunAdmissionRequest = Readonly<{
     automationId: string;
     /** Invocation placement, frozen on this Run rather than the consent definition. */
@@ -183,7 +188,7 @@ export type AutomationRunAdmissionRequest = Readonly<{
     cause: AutomationRunCause;
     /** Effective calendar zone for the occurrence already selected by the scheduler. */
     scheduleTimezone?: string | null;
-    triggerEvidenceEnvelope?: string | null;
+    triggerEvidenceEnvelope?: RunOccurrenceEvidenceInput | null;
     executionTriggerEvidenceEnvelope?: string | null;
     workflowSubject?: WorkflowRunTriageSubjectIndexV1;
     occurrenceEvidenceEqualityTag?: string | null;
@@ -225,8 +230,8 @@ function parseTriggerEvidenceEnvelope(raw: string | null | undefined): unknown |
     }
 }
 
-function readAdmissionCiphertext(raw: string | null | undefined): string | null {
-    if (raw == null) return null;
+function readAccountScopedAdmissionCiphertext(raw: RunOccurrenceEvidenceInput | null | undefined): string | null {
+    if (typeof raw !== "string") return null;
     const parsed = AutomationEncryptedTriggerEvidenceEnvelopeV1Schema.safeParse(parseTriggerEvidenceEnvelope(raw));
     return parsed.success ? parsed.data.c : null;
 }
@@ -417,6 +422,7 @@ type ManagedWakeBindings = ReadonlyMap<string, Awaited<ReturnType<typeof readMan
 
 type PreparedAutomationRunAdmission = Readonly<{
     request: AutomationRunAdmissionRequest;
+    storedTriggerEvidenceEnvelope: string | null;
     cause: AutomationRunAdmissionCause;
     executionInputEnvelope: string | null;
     triggerDefinitionEnvelope: string | null;
@@ -757,8 +763,12 @@ function prepareAutomationRunAdmission(params: Readonly<{
         && params.pausedBotSessionIds.has(automation.scopeSessionId);
     const keptConversationRecipient = cause.kind === 'conversation' && cause.triggerId === undefined
         ? readAutomationKeptConversationRecipient(automation.armedWorkflowGrant) : null;
+    const occurrenceEvidence = params.request.triggerEvidenceEnvelope;
+    const storedTriggerEvidenceEnvelope = occurrenceEvidence != null && typeof occurrenceEvidence !== "string"
+        ? createCanonicalJsonSigningInput(occurrenceEvidence.envelope)
+        : occurrenceEvidence ?? null;
     const keptConversationEvidence = keptConversationRecipient
-        ? AutomationEncryptedTriggerEvidenceEnvelopeV1Schema.safeParse(parseTriggerEvidenceEnvelope(params.request.triggerEvidenceEnvelope)).data
+        ? AutomationEncryptedTriggerEvidenceEnvelopeV1Schema.safeParse(parseTriggerEvidenceEnvelope(storedTriggerEvidenceEnvelope)).data
             ?.installationRecipient : undefined;
     const assignmentMayBeFrozen = (assignment: AutomationAdmissionDefinition["assignments"][number]): boolean => {
         if (assignment.restricted && (!assignment.keptStart || !(
@@ -865,7 +875,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
         definition: automation,
         cause,
         assignmentMachineIds: admissionAutomation.assignments.map((assignment) => assignment.machineId),
-        triggerEvidenceEnvelope: params.request.executionTriggerEvidenceEnvelope ?? params.request.triggerEvidenceEnvelope,
+        triggerEvidenceEnvelope: params.request.executionTriggerEvidenceEnvelope ?? storedTriggerEvidenceEnvelope,
         parsedTemplate: params.parsedTemplate,
     });
     if (frozen.kind === "ineligible") return frozen;
@@ -874,6 +884,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
         kind: "prepared",
         admission: {
             request: params.request,
+            storedTriggerEvidenceEnvelope,
             cause,
             // The queued row must already carry its frozen bytes; the Workflow
             // attachment below changes custody under the same transaction.
@@ -915,7 +926,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     admission: PreparedAutomationRunAdmission;
     batchCache?: AutomationRunBatchAdmissionCache;
 }>): Promise<AutomationRunAdmissionResult> {
-    const { request, cause, workflowDefinitionEnvelope, automation, presetTarget, scheduledPreset } = params.admission;
+    const { request, cause, workflowDefinitionEnvelope, storedTriggerEvidenceEnvelope, automation, presetTarget, scheduledPreset } = params.admission;
     let { terminal } = params.admission;
     if (terminal === null && automation.cloudJobKind === 'workflow_template') {
         // New Cloud Learning occurrences in this Account batch share the plan decision.
@@ -1107,7 +1118,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
                     ?? (automation.cloudJobKind === 'social_publish' && cause.kind === 'manual' ? randomUUID() : undefined),
             }),
             occurrenceEvidenceEqualityTag: request.occurrenceEvidenceEqualityTag ?? null,
-            triggerEvidenceEnvelope: request.triggerEvidenceEnvelope ?? null,
+            triggerEvidenceEnvelope: storedTriggerEvidenceEnvelope,
             executionInputEnvelope,
             admittedPresetPlacement: withAdmittedTriggerDefinition(
                 presetTarget && (!scheduledPreset || managedCreationId)
@@ -1797,17 +1808,18 @@ export async function admitAutomationRunsTx(params: Readonly<{
         const { position } = placedAdmissions[index]!;
         if (result.kind === "prepared") {
             const { request, cause, terminal, workflowDefinitionEnvelope, executionInputEnvelope } = result.admission;
-            // A freeze copies the admitted definition. Only newly supplied content uses today's write rule.
+            // A freeze copies the admitted definition. The Account write rule covers newly supplied
+            // Account ciphertext. Service findings carry the starter's recipient box in the typed input.
             const writes: AccountScopedWrite[] = [];
-            const occurrenceEvidence = readAdmissionCiphertext(request.triggerEvidenceEnvelope);
+            const occurrenceEvidence = readAccountScopedAdmissionCiphertext(request.triggerEvidenceEnvelope);
             if (occurrenceEvidence !== null) writes.push({ kind: "automation_trigger_evidence", ciphertext: occurrenceEvidence });
             if (terminal?.state !== "skipped") {
                 const executionEvidence = workflowDefinitionEnvelope === null && executionInputEnvelope !== null
-                    ? readAdmissionCiphertext(request.executionTriggerEvidenceEnvelope) : null;
+                    ? readAccountScopedAdmissionCiphertext(request.executionTriggerEvidenceEnvelope) : null;
                 if (executionEvidence !== null && executionEvidence !== occurrenceEvidence) {
                     writes.push({ kind: "automation_trigger_evidence", ciphertext: executionEvidence });
                 }
-                const replyContext = readAdmissionCiphertext(request.replyHandoff?.contextEnvelope);
+                const replyContext = readAccountScopedAdmissionCiphertext(request.replyHandoff?.contextEnvelope);
                 if (replyContext !== null) writes.push({ kind: "automation_conversation_reply_context", ciphertext: replyContext });
             }
             if (writes.length > 0) {

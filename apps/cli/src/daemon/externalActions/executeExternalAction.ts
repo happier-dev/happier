@@ -745,6 +745,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let decodedInput: unknown;
   let decodedWorkflowPreparation: ActionExecutorContext['workflowPreparation'];
   let registryThemeContent: ActionExecutorContext['registryThemeContent'];
+  let serviceDatabaseFinding: ActionExecutorContext['serviceDatabaseFinding'];
   let selectedActionInputDigest: string | undefined;
   let decodedTokenContentAccess: NonNullable<ReturnType<typeof openExternalActionRequestV2>>['apiTokenContentAccess'];
   let tokenContentAccessSource: Parameters<typeof retainApiTokenDeploymentContentAccess>[2];
@@ -896,6 +897,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     decodedInput = opened.input;
     decodedWorkflowPreparation = opened.workflowPreparation;
     registryThemeContent = opened.registryThemeContent;
+    serviceDatabaseFinding = opened.serviceDatabaseFinding;
     selectedActionInputDigest = opened.selectedActionInputDigest;
     if (opened.invocationContent) {
       const invocation = requesterContext?.invocation && !recipientTransport
@@ -1906,6 +1908,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         } : {}),
     ...(sessionActionOrigin ? projectSessionActionOriginContextV1(sessionActionOrigin) : {}),
     ...(registryThemeContent ? { registryThemeContent } : {}),
+    ...(serviceDatabaseFinding && input.machineAdmission && input.machineAdmission.actorAccountId !== input.machineAdmission.custodianAccountId
+      ? { serviceDatabaseFinding } : {}),
     ...(apiTokenPrincipal && tokenGrant
       ? {
           externalActionCredential: {

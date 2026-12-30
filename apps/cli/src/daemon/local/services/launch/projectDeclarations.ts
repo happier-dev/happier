@@ -1,4 +1,5 @@
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
+import { DatabaseConnectionUrlError, parseDatabaseConnectionUrl } from '@happier-dev/databases';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readFiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -23,6 +24,7 @@ import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projec
 import { startProjectSetupAutostartServices } from '@/workspaces/projectSetup/projectSetupAutostart';
 import { projectRuntimeAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { resolveProjectSetupAcceptedWorkspace } from '@/workspaces/projectSetup/projectSetupAcceptedWorkspace';
+import { databaseDiscoveryEnvironmentNames } from '@/workspaces/projectSetup/projectDotenv';
 import { prepareProjectSetup, type PreparedProjectSetupCommand, type PreparedProjectSetupPlan, type ProjectSetupPreparationInput } from '@/workspaces/projectSetup/projectSetupPreparation';
 import { authorizePreparedProjectCommand, createProjectNativeInvocationCustody, executeProjectSetup, projectBaseEnvironment, publishProjectFiniteAdmission, type ProjectSetupExecutionInput, type ProjectSetupExecutionOutcome, type ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
 import { ProjectPackageManagerVersionV1Schema, type ProjectPackageManagerVersionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
@@ -776,8 +778,23 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             if (request.expectedEffectDigest && request.expectedEffectDigest !== current.reviewedEffectDigest) {
                 throw new ServiceStartRefusal('project_service_effect_changed', current);
             }
+            const environment = current.plan.preparedLaunchInput.environment;
+            const candidates = [...new Set(databaseDiscoveryEnvironmentNames(current.plan.manifest?.environmentVariables ?? []))];
+            const knownMembers = candidates.filter(name => {
+                const value = environment[name];
+                if (value === undefined) return false;
+                try {
+                    parseDatabaseConnectionUrl(value);
+                    return true;
+                } catch (error) {
+                    if (error instanceof DatabaseConnectionUrlError) return false;
+                    throw error;
+                }
+            });
+            const databaseMembers = knownMembers.length ? knownMembers : candidates.filter(name => environment[name] === undefined);
             return LocalServiceStartApprovalReviewV1Schema.parse({ request,
                 target: current.approvalTarget,
+                ...(databaseMembers.length ? { databaseMembers } : {}),
                 reviewedEffect: current.reviewedEffect, reviewedEffectDigest: current.reviewedEffectDigest,
                 setup: { required: !current.setupNotRequired, project: current.plan.project,
                     reviewedEffect: projectNativeJsonValueForTransport(current.plan.reviewedEffect),

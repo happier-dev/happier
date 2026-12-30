@@ -868,7 +868,7 @@ function widgetRemovalDeletesStoredContent(instance: ReturnType<typeof WidgetIns
   return !instance || instance.definition.kind === 'inline';
 }
 
-function readNativeServiceStartApproval(actionId: string, actionArgs: unknown, preview: unknown) {
+export function readNativeServiceStartApproval(actionId: string, actionArgs: unknown, preview: unknown) {
   if (actionId !== 'localServices.launcher.start' || readRecord(actionArgs).declaration === undefined) return null;
   const review = LocalServiceStartApprovalReviewV1Schema.safeParse(readRecord(preview).serviceStartReview);
   if (!review.success || !sameStrictJsonValue(review.data.request, actionArgs)) {
@@ -3160,7 +3160,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(origin?.success && origin.data.callerPermissionMode !== undefined
         ? { callerPermissionMode: origin.data.callerPermissionMode } : {}),
       ...(retainedLogsContext ? { machineServiceLogsResource: retainedLogsContext.machineServiceLogsResource } : {}),
-      ...(serviceStartReview?.ok ? { nativeServiceStartApproval: serviceStartReview.review } : {}),
+      ...(serviceStartReview?.ok ? { nativeServiceStartApproval: serviceStartReview.review,
+        ...(args.ctx.serviceDatabaseFinding ? { serviceDatabaseFinding: args.ctx.serviceDatabaseFinding } : {}),
+      } : {}),
       ...(args.ctx.signal ? { signal: args.ctx.signal } : {}),
       ...(retainsHostOperation || continuesLiveOperation ? {
         operationAcceptance: args.ctx.operationAcceptance,

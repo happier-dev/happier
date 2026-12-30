@@ -904,6 +904,15 @@ export function describeKnownWorkflowRunFailure(
     });
     const replayRefusal = REPLAY_REFUSAL_COPY[code];
     if (replayRefusal) return present(null, { ...GENERIC_RUN_FAILURE, messageKey: replayRefusal });
+    if (code === 'database_finding_trigger_changed') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.databaseFindingTriggerChanged',
+    });
+    if (code === 'database_finding_unreadable') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.databaseFindingUnreadable',
+    });
+    if (code === 'database_finding_filtered') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.databaseFindingFiltered',
+    });
     if (code === 'credential_scope_denied') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.recovery.starterAccessEnded',
     });

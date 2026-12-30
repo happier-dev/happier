@@ -74,13 +74,19 @@ import { AutomationKeptStartClaimV1Schema, automationRunGrantXWingContextV1 } fr
 import { deriveKeptWorkflowObservationKeyV1, prepareAutomationKeptStartGrantV1, sealKeptWorkflowStartV1, sealRestrictedWorkflowRunDeliveryV1, useArmedWorkflowRunClaimV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { bindServiceDatabaseFindingEvidence } from '@/plugins/runtime/automations/serviceDatabaseFindingEvidence';
+import { computeServiceDatabaseFindingReportMacV1, deriveServiceDatabaseFindingReportKeyV1, serializeServiceDatabaseFindingEvidenceV1 } from '@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1';
+import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
+  DatabaseFindingEventPayloadV1Schema, databaseFindingEventOccurrenceId, databaseFindingEventSourceInstanceId } from '@happier-dev/database-protocol';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { getRandomBytes } from '@/api/encryption';
 import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
-import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
 const previousRunId = '1d4dd16c-d69b-4115-a3b0-e3c92f47f3bd';
@@ -133,6 +139,8 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
     readFiles: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['readGithubPullRequestChangedFilesForAdmission']>;
     children: Readonly<Record<string, WorkflowDefinitionV1>>;
   }>,
+  resolveAccountEncryption: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveAccountEncryption'] =
+    async () => ({ kind: 'available', witness }),
 ) {
   const snapshots: WorkflowAcceptedSnapshotV1[] = [];
   const acceptedEnvelopes: string[] = [];
@@ -140,7 +148,7 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
   const admission = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' } });
   const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId,
     resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
-    resolveAccountEncryption: async () => ({ kind: 'available', witness }), isAcceptedAuthorizationCurrent: async () => true,
+    resolveAccountEncryption, isAcceptedAuthorizationCurrent: async () => true,
     execution: execution(), onCommittedTransition: () => {},
     prepareAcceptedWorkspaceTarget: prepareWorkspace,
     ...workspaceTransport,
@@ -968,6 +976,101 @@ describe('scoped workflow claim admission', () => {
     expect(harness.snapshots[0]).toBeDefined();
     if (matching) expect(harness.snapshots[0]).toHaveProperty('subject', entryRef);
     else expect(harness.snapshots[0]).not.toHaveProperty('subject');
+  });
+
+  it.each([
+    ['publisher finding', 'workspace_unavailable'],
+    ['publisher wildcard finding', 'workspace_unavailable'],
+    ['other trigger', 'database_finding_unreadable'],
+    ['changed revision', 'database_finding_unreadable'],
+    ['unreadable envelope', 'database_finding_unreadable'],
+    ['forged finding', 'database_finding_filtered'],
+    ['other database', 'database_finding_unreadable'],
+    ['missing report MAC', 'database_finding_unreadable'],
+    ['wrong report MAC', 'database_finding_unreadable'],
+  ] as const)('checks recipient-sealed database evidence at the saved trigger handoff: %s', async (scenario, reason) => {
+    const contentRoot = new Uint8Array(32).fill(41);
+    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'contentRoot', contentRoot } });
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 });
+    const encryptedWitness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'starter-root' };
+    // This downstream refusal proves the publisher's evidence opened and passed trigger admission.
+    const prepareWorkspace = vi.fn<typeof prepareWorkflowAcceptedWorkspaceTarget>(
+      async () => ({ ok: false, code: 'workspace_unavailable' }));
+    const harness = admissionHarness(prepareWorkspace, undefined, undefined, undefined, undefined, undefined,
+      async () => ({ kind: 'available', witness: encryptedWitness, material, writePolicy }));
+    const triggerId = AutomationTriggerIdSchema.parse('database-trigger');
+    const eventRef = DATABASE_FINDING_EVENT_REF;
+    const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631');
+    const subject = { kind: 'database' as const, serverId: 'server-1',
+      target: { kind: 'binding' as const, bindingId: 'a'.repeat(43) } };
+    const sourceScope = { serverId: 'server-1', machineId: 'borrowed-machine' };
+    const normalizedShape = 'SELECT id FROM widgets';
+    const payload = DatabaseFindingEventPayloadV1Schema.parse({
+      subject: scenario === 'other database' ? { ...subject, target: { ...subject.target, bindingId: 'b'.repeat(43) } } : subject,
+      observation: { v: 1, sourceRef: CAPTURED_DATABASE_FINDING_EVENT_REF_V1, sourceScope, evidenceIdentity: 'finding-1',
+        kind: scenario === 'forged finding' ? 'duplicate_work' : 'suspected_n_plus_one', observedWindow: { fromMs: 1, toMs: 2 }, coverage: { status: 'complete' }, summary: { records: 3 } },
+      detail: { normalizedShape },
+    });
+    const occurrenceId = databaseFindingEventOccurrenceId(payload.observation);
+    const occurrence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef, sourceSelectorId, occurrenceId, occurredAt: 2,
+      payload: PluginJsonValueV2Schema.parse(payload) };
+    const evidence = AutomationRunPluginEventTriggerEvidenceV1Schema.parse({ ...occurrence,
+      sourceInstanceId: databaseFindingEventSourceInstanceId({ v: 1, ...(scenario === 'publisher wildcard finding' ? {} : { subject }), sourceScope }),
+      sourceContractVersion: DATABASE_FINDING_SOURCE_CONTRACT_VERSION, observationReceivedAt: 2,
+      filter: { version: 1, result: 'matched' },
+    });
+    const sealedForTrigger = scenario === 'other trigger' ? 'different-trigger' : triggerId;
+    const sealedForRevision = scenario === 'changed revision' ? 1 : 2;
+    const context = new TextEncoder().encode(JSON.stringify([accountId, sealedForTrigger, sealedForRevision, occurrenceId]));
+    const seed = deriveAccountXWingSeedV1(contentRoot);
+    const recipient = await createXWingDraft11Recipient(seed);
+    seed.fill(0);
+    const reportKey = deriveServiceDatabaseFindingReportKeyV1(contentRoot, { triggerId, triggerRevision: 2, sourceInstanceId: evidence.sourceInstanceId });
+    const reportMac = computeServiceDatabaseFindingReportMacV1(
+      scenario === 'wrong report MAC' ? new Uint8Array(32) : reportKey, evidence);
+    const reported = scenario === 'missing report MAC' ? evidence : { ...evidence, reportMac };
+    let ciphertext = scenario === 'unreadable envelope' ? 'invalid' : encodeBase64(sealXWingBoxV1({
+      plaintext: new TextEncoder().encode(JSON.stringify(reported)), recipientPublicKey: recipient.publicKey,
+      purpose: 'database-finding-event', context, kem: await loadXWingDraft11(), randomBytes: getRandomBytes,
+    }));
+    recipient.secretKey.fill(0);
+    const binding = { v: 1 as const, automationId: 'automation-1', triggerId, triggerRevision: 2,
+      triggerKind: 'pluginEvent' as const, eventRef, sourceSelectorId };
+    const filter = { v: 1 as const, all: [{ op: 'eq' as const, field: '/observation/kind', value: 'suspected_n_plus_one' }] };
+    if (scenario === 'publisher finding' || scenario === 'publisher wildcard finding') {
+      const service = new AbortController();
+      const seal = bindServiceDatabaseFindingEvidence({ accountId, signal: service.signal, sourceScope,
+        sourceInstanceId: databaseFindingEventSourceInstanceId({ v: 1, subject, sourceScope }),
+        start: { publicKey: encodeBase64(recipient.publicKey),
+          triggers: [{ binding, sourceInstanceId: evidence.sourceInstanceId, reportKey: encodeBase64(reportKey, 'base64url'),
+            filter, maximumObservationAgeMs: 60_000 }] } });
+      if (!seal) throw new Error('Expected the live Service to accept the matching Database');
+      const finding = { observation: payload.observation, subject: payload.subject, observationReceivedAt: 2, observedDelta: 1 as const };
+      const report = await seal(finding, normalizedShape);
+      expect(JSON.stringify(report)).not.toContain(normalizedShape);
+      ciphertext = report?.triggers[0]?.box ?? '';
+      expect(ciphertext).not.toBe('');
+      service.abort();
+      await expect(seal(finding, normalizedShape)).resolves.toBeUndefined();
+    }
+    const source = claim(definition);
+    const template = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload', writePolicy,
+      material: material.material, randomBytes: getRandomBytes, payload: JSON.parse(source.definitionEnvelope!).v }) };
+    const trigger = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', material: material.material,
+      writePolicy, randomBytes: getRandomBytes, binding,
+      definition: { v: 1, sourceInstanceId: evidence.sourceInstanceId, sourceConfig: { v: 1, ...(scenario === 'publisher wildcard finding' ? {} : { subject }), sourceScope },
+        displayLabel: 'Database', filter, maximumObservationAgeMs: 60_000 } });
+    const result = await harness.coordinate({ ...source, accountCurrentness: encryptedWitness,
+      definitionEnvelope: JSON.stringify(template), triggerDefinitionEnvelope: JSON.stringify(trigger),
+      automationEvidenceEnvelope: JSON.stringify(serializeServiceDatabaseFindingEvidenceV1(occurrenceId, ciphertext)),
+      automationCause: { kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 2,
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: occurrence }), occurredAt: 2,
+        evidence: { eventRef, sourceSelectorId } } });
+    expect(result).toMatchObject({ state: 'failed', reason, admission: 'refused' });
+    if (reason === 'workspace_unavailable') expect(prepareWorkspace).toHaveBeenCalledOnce();
+    else expect(prepareWorkspace).not.toHaveBeenCalled();
+    expect(harness.effects).toEqual([]);
   });
 
   it('carries the admitted exception fingerprint into a saved Workflow snapshot', async () => {

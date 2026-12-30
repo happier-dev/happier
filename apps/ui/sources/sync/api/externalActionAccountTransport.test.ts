@@ -97,6 +97,21 @@ import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowMutationRequestV1
 import { computeWorkspaceSyncPolicyDigest, WorkspaceSyncRelationshipV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 
+const launcherRpc = vi.hoisted(() => ({ snapshot: undefined as ((payload: unknown) => unknown) | undefined }));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>();
+    return {
+        ...actual,
+        machineRpcWithServerScope: async (request: Parameters<typeof actual.machineRpcWithServerScope>[0]) => {
+            if (request.method === 'daemon.localServices.launcher.snapshot' && launcherRpc.snapshot) {
+                return launcherRpc.snapshot(request.payload);
+            }
+            return actual.machineRpcWithServerScope(request);
+        },
+    };
+});
+afterEach(() => { launcherRpc.snapshot = undefined; });
+
 const disclosureConsent = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -601,6 +616,169 @@ it('opens the latest, older, and catch-up pages of a stopped Session with its ow
                 installationId, installationPublicKey: installation.publicKey, custodian, accessClass: 'full' },
         })).resolves.toEqual({ ok: true, result });
     }
+});
+
+it.each(['exact', 'attached machine wildcard', 'project-scoped'] as const)('seals only the selected %s Database trigger, its report key and the starter’s public key for borrowed Service Start', async (selection) => {
+    const { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION, databaseFindingEventSourceInstanceId } =
+        await import('@happier-dev/database-protocol');
+    const { projectAutomationDatabaseFindingSubjectV1 } = await import('@happier-dev/protocol/automations/automationSubjectV1');
+    const { AutomationSourceSelectorIdV1Schema } = await import('@happier-dev/protocol/automations/automationEventJsonBoundsV1');
+    const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
+    const { sealAutomationTriggerDefinitionStoredEnvelopeV1 } =
+        await import('@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent');
+    const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const { createProjectServiceDeclarationTargetIdV1 } = await import('@happier-dev/protocol/local/services/actions/v1');
+    const { LocalServiceStartApprovalReviewV1Schema } = await import('@happier-dev/protocol/local/services/launcher/v1');
+    const { LOCAL_SERVICE_START_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { deriveServiceDatabaseFindingReportKeyV1 } = await import('@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1');
+    const secret = new Uint8Array(32).fill(59);
+    const starter = await captureEncryptedActionHome(secret);
+    if (!starter) throw new Error('Expected an encrypted starter');
+    const contentRoot = deriveAccountContentRootV2(secret);
+    const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    homes.answer(serverId, 'GET /v2/account/settings', { body: { version: 1, content: {
+        t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', payload: {},
+            randomBytes: getRandomBytes, writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
+            material: { type: 'legacy', secret, contentRoot } }),
+    } } });
+    const workspace = { serverId: binding.serverIdentityId, machineId: 'borrowed-machine', workspaceId: 'workspace-1', rootPath: '/repo' };
+    const folder = { id: workspace.workspaceId, serverId: workspace.serverId, machineId: workspace.machineId,
+        rootPath: workspace.rootPath, projectKey: 'project-1', createdAtMs: 1 };
+    const key = { kind: 'workspace-ref' as const, serverId: folder.serverId, id: folder.id };
+    const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
+        material: { type: 'legacy', secret, contentRoot }, randomBytes: getRandomBytes });
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete',
+        rows: selection === 'project-scoped' ? [{ key, revision: 0, content: cipher.seal({ key, value: folder }) }] : [] } });
+
+    const installationId = 'installation-1';
+    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const custodian = { accountId: 'publisher' };
+    const selectionRef = { kind: 'manifest', name: 'app' } as const;
+    const targetId = createProjectServiceDeclarationTargetIdV1({ ...workspace, id: workspace.workspaceId }, selectionRef);
+    const localWorkspace = { ...workspace, serverId: 'local-home-profile' };
+    const request = { machineId: workspace.machineId, targetId, workspace: localWorkspace,
+        declaration: { workspaceRefId: workspace.workspaceId, selection: selectionRef } };
+    const reviewedEffect = { kind: 'projectService' };
+    const reviewedEffectDigest = 'a'.repeat(64);
+    const review = LocalServiceStartApprovalReviewV1Schema.parse({
+        request, target: localWorkspace, reviewedEffect, reviewedEffectDigest,
+        setup: { required: false, project: { serverId: workspace.serverId, projectId: 'project-1' },
+            reviewedEffect, reviewedEffectDigest },
+        databaseMembers: ['DATABASE_URL'],
+    });
+    const sourceScope = { serverId: workspace.serverId, machineId: workspace.machineId };
+    const target = { kind: 'worktree' as const, workspace, projectKey: 'project-1', accountId: starter.accountId,
+        installationId, source: { kind: 'service' as const, serviceId: targetId, variable: 'DATABASE_URL' } };
+    const subject = projectAutomationDatabaseFindingSubjectV1(workspace.serverId, target);
+    const otherSubject = projectAutomationDatabaseFindingSubjectV1(workspace.serverId, {
+        ...target, source: { ...target.source, variable: 'OTHER_DATABASE_URL' },
+    });
+    const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('22222222-2222-4222-8222-222222222222');
+    const triggerRows = [subject, otherSubject].map((selected, index) => {
+        const id = AutomationTriggerIdSchema.parse(`11111111-1111-4111-8111-11111111111${index}`);
+        const revision = 2;
+        const envelopeBinding = { v: 1 as const, automationId: 'automation-1', triggerId: id, triggerRevision: revision,
+            triggerKind: 'pluginEvent' as const, eventRef: DATABASE_FINDING_EVENT_REF, sourceSelectorId };
+        const sourceConfig = { v: 1 as const, sourceScope,
+            ...(selection === 'attached machine wildcard' && index === 0 ? {} : { subject: selected }) };
+        const sourceInstanceId = databaseFindingEventSourceInstanceId(sourceConfig);
+        const filter = index === 0 ? null : { v: 1 as const, all: [{ op: 'eq' as const, field: '/observation/kind',
+            value: index === 0 ? 'duplicate_work' : 'different-database-filter' }] };
+        const triggerDefinitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+            binding: envelopeBinding, mode: 'e2ee', material: { type: 'legacy', secret, contentRoot },
+            writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, randomBytes: getRandomBytes,
+            definition: { v: 1, sourceInstanceId, sourceConfig, filter, displayLabel: 'Database', maximumObservationAgeMs: null },
+        });
+        return { row: { id, revision, enabled: true, createdAt: 1, updatedAt: 1, kind: 'pluginEvent',
+            eventRef: DATABASE_FINDING_EVENT_REF, sourceSelectorId, sourceContractVersion: DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
+            observation: { kind: 'checkpointedPull', watcher: { machineId: 'runner', machineInstallationId: 'runner-installation',
+                pluginId: DATABASE_FINDING_EVENT_REF.pluginId, materializationId: 'runner-workbench' } },
+            sourceStatus: null, sourceCatalogStatus: null, triggerDefinitionEnvelope: JSON.stringify(triggerDefinitionEnvelope) },
+            transferred: { binding: envelopeBinding, sourceInstanceId, filter, maximumObservationAgeMs: null,
+                reportKey: encodeBase64(deriveServiceDatabaseFindingReportKeyV1(contentRoot, {
+                    triggerId: id, triggerRevision: revision, sourceInstanceId,
+                }), 'base64url') } };
+    });
+    const definition = { id: 'automation-1', name: 'Database alerts', enabled: true, description: null,
+        targetType: 'existingSession', existingSessionId: 'session-1', templateVersion: 1, lastRunAt: null,
+        createdAt: 1, updatedAt: 1, assignments: [] };
+    const subjects: unknown[] = [];
+    homes.answer(serverId, 'POST /v3/automations/query', { select: query => {
+        if (query && typeof query === 'object' && 'details' in query) {
+            expect(query).toMatchObject({ automationIds: ['automation-1'], details: true });
+            return { body: { automations: [{ ...definition, triggers: triggerRows.map(item => item.row),
+                executionRecipe: { v: 1, templateVersion: 1, template: { t: 'encrypted', c: 'unused' },
+                    triggerEvidence: null, target: { kind: 'existingSession', sessionId: 'session-1' } } }], nextCursor: null } };
+        }
+        const requestedSubject = query && typeof query === 'object' && 'subject' in query ? query.subject : undefined;
+        subjects.push(requestedSubject);
+        if (!requestedSubject || JSON.stringify(requestedSubject) !== JSON.stringify(subject)) {
+            return { body: { automations: [], attached: [], skippedNotSharedCount: 0, nextCursor: null } };
+        }
+        const attachment = { automationId: 'automation-1', triggerId: triggerRows[0].row.id,
+            workflowDefinitionId: null, revision: triggerRows[0].row.revision, enabled: true, relation: 'direct',
+            summary: { kind: 'pluginEvent', eventRef: DATABASE_FINDING_EVENT_REF },
+            setUpBy: { accountId: starter.accountId, displayName: null } };
+        return { body: { automations: [], attached: [attachment, { ...attachment, automationId: 'peer-automation',
+            setUpBy: { accountId: 'peer-account', displayName: 'Peer' } }], skippedNotSharedCount: 0, nextCursor: null } };
+    } });
+    const route = { ...binding, actionId: LOCAL_SERVICE_START_ACTION_ID_V1, requestId: 'start-borrowed-service',
+        target: { kind: 'machine' as const, machineId: workspace.machineId } };
+    const endpoint = `/v1/actions/${route.actionId}`;
+    const sentRequest: import('./externalActionAccountTransport').UiActionSentRequest = {};
+    let offeredEnvelope: unknown;
+    homes.answer(serverId, `${endpoint}/execution-authorization`, { select: body => {
+        offeredEnvelope = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope;
+        return { status: 503, body: { error: 'target_unavailable', requestId: route.requestId } };
+    } });
+    if (selection === 'project-scoped') launcherRpc.snapshot = payload => {
+        if (payload && typeof payload === 'object' && 'startReview' in payload) throw new Error('requester_credentials_unavailable');
+        expect(payload).toEqual({ machineId: workspace.machineId, projection: 'database_finding_sources',
+            workspaceRoot: workspace.rootPath,
+            workspaceRef: { id: workspace.workspaceId, serverId: localWorkspace.serverId } });
+        return { protocolVersion: 1, snapshot: { v: 1, machineId: workspace.machineId, updatedAt: 1,
+            targets: [{ id: targetId, source: 'package_script', machineId: workspace.machineId, workspace: localWorkspace,
+                declaration: request.declaration, title: 'app', confidence: 'high', state: 'available', actions: ['start'],
+                databaseFindingMembers: ['DATABASE_URL'] }] } };
+    };
+    await executeOriginalAccountActionTransport({ account: starter, accountMode: 'e2ee', binding: route,
+        input: request, ...(selection !== 'project-scoped' ? { nativeServiceStartApproval: review } : {}), authority: 'present_user', sentRequest,
+        machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey,
+            custodian, accessClass: 'full' },
+    });
+    expect(subjects).toEqual([subject]);
+    const envelope = ExternalActionRequestEnvelopeV2Schema.parse(offeredEnvelope);
+    if (!sentRequest.sent?.requestKey) throw new Error('Expected the one-request key');
+    const start = openExternalActionRequestV2({ envelope, binding: route, material: sentRequest.sent.requestKey,
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+    expect(start).toMatchObject({ serviceDatabaseFinding: {
+        publicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot)), triggers: [triggerRows[0].transferred],
+    } });
+});
+
+it('sends an ordinary sealed approval request without database finding material', async () => {
+    const captured = await captureEncryptedActionHome(new Uint8Array(32).fill(39));
+    const { encryption } = await captured.resolveAccountEncryption();
+    if (!encryption || !captured.serverIdentityId) throw new Error('Expected encrypted Account material');
+    const material = { type: 'dataKey' as const, machineKey: encryption.getContentPrivateKey() };
+    const route = { ...binding, serverIdentityId: captured.serverIdentityId, accountId: captured.accountId,
+        actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, requestId: 'ordinary-protected-approval' };
+    const input = { artifactId: 'existing-approval', decision: 'approve' };
+    const execution = { ok: true as const, result: { status: 'executed' } };
+    const endpoint = `/v1/actions/${route.actionId}`;
+    let opened: ReturnType<typeof openExternalActionRequestV2>;
+    homes.answer(serverId, endpoint, { select: body => {
+        const envelope = ExternalActionRequestEnvelopeV2Schema.parse(body);
+        opened = openExternalActionRequestV2({ envelope, binding: route, material,
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+        return { body: prepareExternalActionResponseV2({ binding: route, request: envelope, material,
+            randomBytes: getRandomBytes, executedMachineId: 'machine-1', execution }).response };
+    } });
+    await expect(executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee', binding: route, input,
+        authority: 'present_user' })).resolves.toEqual(execution);
+    expect(opened!).toMatchObject({ input });
+    expect(opened!).not.toHaveProperty('serviceDatabaseFinding');
 });
 
 function answerOwnedMachine() {

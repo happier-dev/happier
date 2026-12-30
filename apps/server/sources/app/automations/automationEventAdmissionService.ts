@@ -1,6 +1,10 @@
 import type { BrokerEventWorkflowTriggerV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
     databaseFindingEventOccurrenceId, databaseFindingEventSourceInstanceId, type CapturedDatabaseFindingV1 } from '@happier-dev/database-protocol';
+import {
+    readServiceDatabaseFindingEvidenceV1, serializeServiceDatabaseFindingEvidenceV1,
+    type ServiceDatabaseFindingSealedReportV1,
+} from '@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { buildSep3415EventDedupeKeyV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, type AutomationEventAdmitHostEvidenceV1, type AutomationEventAdmitPlainHostEvidenceV1, type AutomationEventTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/event';
@@ -14,7 +18,7 @@ import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-de
 import type { AutomationOverlapPolicyV1 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DeploymentReceiptChangedEventV1Schema, isDeploymentReceiptEventSourceV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1, isAutomationEventOccurredAtEvidenceV1, type AutomationOccurrenceKeyV1, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationOccurrenceEvidenceEqualityTagV1Schema, buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1, isAutomationEventOccurredAtEvidenceV1, type AutomationOccurrenceKeyV1, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { isAutomationTriggerEvidenceCiphertextV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -39,7 +43,7 @@ import { inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import { readActiveAutomationRunsByTriggerId } from "./automationActiveRuns";
-import { matchesAutomationAccountContentIdentityAtFence } from "./automationAccountCurrentness";
+import { fetchAutomationAccountCurrentnessWitnessTx, matchesAutomationAccountContentIdentityAtFence } from "./automationAccountCurrentness";
 import {
     assertCurrentAutomationEventCallerMaterializationTx,
     readCurrentAutomationEventDurablePushEndpointTargetTxV1,
@@ -67,6 +71,7 @@ import {
     toPreloadedAdmissionTrigger,
     matchesAutomationRunOccurrenceEvidenceEquality,
     type AutomationRunAdmissionIneligibleReason,
+    type AutomationRunAdmissionRequest,
     type AutomationRunAdmissionResult,
     AutomationRunAdmissionFeatureDisabledError,
 } from "./automationRunAdmissionService";
@@ -226,7 +231,7 @@ type EncryptedCandidate = Readonly<{
     overlapPolicy?: AutomationOverlapPolicyV1;
     occurrenceEvidenceEqualityTag: string;
     predecessorOccurrenceEvidenceEqualityTag?: string;
-    triggerEvidenceEnvelope: string;
+    triggerEvidenceEnvelope: NonNullable<AutomationRunAdmissionRequest["triggerEvidenceEnvelope"]>;
 }>;
 
 type ExistingOccurrenceRow = Readonly<{
@@ -705,6 +710,7 @@ function encryptedExistingEvidenceDisposition(params: Readonly<{
     occurredAt: number;
     occurrenceEvidenceEqualityTag: string;
     predecessorOccurrenceEvidenceEqualityTag?: string;
+    serviceDatabaseFinding?: boolean;
 }>): "match" | "mismatch" | "unavailable" {
     if (
         params.row.automationId !== params.automationId
@@ -724,9 +730,9 @@ function encryptedExistingEvidenceDisposition(params: Readonly<{
         mode: "e2ee",
     });
     if (outer.kind !== "available" || outer.envelope.t !== "encrypted") return "unavailable";
-    return isAutomationTriggerEvidenceCiphertextV1(outer.envelope.c)
-        ? "match"
-        : "unavailable";
+    return (params.serviceDatabaseFinding
+        ? readServiceDatabaseFindingEvidenceV1(outer.envelope.c) != null
+        : isAutomationTriggerEvidenceCiphertextV1(outer.envelope.c)) ? "match" : "unavailable";
 }
 
 function selectedWatcherTargetMatchesCaller(
@@ -785,8 +791,11 @@ export function createRequestLocalDurablePushCurrentnessReads<TValidation, TEndp
 
 async function admitEncryptedAutomationEventV1(params: Readonly<{
     accountId: string;
-    caller: AutomationEventAdmissionCallerV1;
-    hostEvidence: Extract<AutomationEventAdmitHostEvidenceV1, Readonly<{ t: "encrypted" }>>;
+    caller: Omit<AutomationEventAdmissionCallerV1, "sourceCustody">;
+    hostEvidence: Omit<Extract<AutomationEventAdmitHostEvidenceV1, Readonly<{ t: "encrypted" }>>,
+        "adoptedRevision" | "eventDeclarationRelease"> & Partial<Pick<Extract<AutomationEventAdmitHostEvidenceV1,
+        Readonly<{ t: "encrypted" }>>, "adoptedRevision" | "eventDeclarationRelease">>;
+    serviceFinding?: Readonly<{ active: () => boolean; machineId: string }>;
     serverIdentityId: string;
     presetPoolSelections: ReadonlyMap<string, AutomationPresetPoolSelection>;
 }>): Promise<AutomationEventAdmitHttpResultV1> {
@@ -853,6 +862,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 occurredAt: definition.occurredAt,
                 occurrenceEvidenceEqualityTag: definition.occurrenceEvidenceEqualityTag,
                 predecessorOccurrenceEvidenceEqualityTag: definition.predecessorOccurrenceEvidenceEqualityTag,
+                serviceDatabaseFinding: params.serviceFinding !== undefined,
             });
             assignGroupResult(results, group, disposition === "match"
                 ? occurrenceResult("rejoined", existing)
@@ -883,10 +893,10 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             });
         }
 
-        if (!isSameAutomationEventDeclarationReleaseV1(
+        if (!params.serviceFinding && (!params.hostEvidence.eventDeclarationRelease || !isSameAutomationEventDeclarationReleaseV1(
             params.hostEvidence.eventDeclarationRelease,
             eventDeclarationRelease,
-        )) {
+        ))) {
             for (const group of missing) assignGroupResult(results, group, refresh("definitionStale"));
             return assertAllResultsWithReadyContinuation({
                 accountCurrentness: params.hostEvidence.accountCurrentness,
@@ -924,7 +934,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             where: { accountId: params.accountId },
             select: { eventSourceDefinitionsRevision: true },
         });
-        if (catalog === null || catalog.eventSourceDefinitionsRevision.toString() !== params.hostEvidence.adoptedRevision) {
+        if (!params.serviceFinding && (catalog === null || catalog.eventSourceDefinitionsRevision.toString() !== params.hostEvidence.adoptedRevision)) {
             for (const group of missing) assignGroupResult(results, group, refresh("definitionStale"));
             return assertAllResultsWithReadyContinuation({
                 accountCurrentness: params.hostEvidence.accountCurrentness,
@@ -955,6 +965,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                     }),
             })
             : null;
+        const changedFindingTriggers: AutomationTriggerDispositionWrite[] = [];
         const candidates: EncryptedCandidate[] = [];
         const entries: AutomationTriggerDispositionWrite[] = [];
         const evaluated = new Map<number, EvaluatedTrigger>();
@@ -970,6 +981,11 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 continue;
             }
             if (trigger.revision !== definition.triggerRevision) {
+                if (params.serviceFinding) changedFindingTriggers.push({
+                    id: `database-finding-trigger-changed:${trigger.id}:${definition.triggerRevision}`,
+                    automationId: trigger.automationId, triggerId: trigger.id,
+                    disposition: "source_unavailable", reasonCode: "database_finding_trigger_changed",
+                });
                 assignGroupResult(results, group, refresh("definitionStale"));
                 continue;
             }
@@ -1100,9 +1116,9 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 overlapPolicy: resolveEventOverlapPolicy(automation, definition.overlapPolicy),
                 occurrenceEvidenceEqualityTag: definition.occurrenceEvidenceEqualityTag,
                 predecessorOccurrenceEvidenceEqualityTag: definition.predecessorOccurrenceEvidenceEqualityTag,
-                triggerEvidenceEnvelope: createCanonicalJsonSigningInput(
-                    definition.triggerEvidenceEnvelope,
-                ),
+                triggerEvidenceEnvelope: params.serviceFinding
+                    ? { kind: "serviceDatabaseFinding", envelope: definition.triggerEvidenceEnvelope }
+                    : createCanonicalJsonSigningInput(definition.triggerEvidenceEnvelope),
             });
         }
 
@@ -1140,6 +1156,14 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 return [[trigger.id, toPreloadedAdmissionTrigger(trigger)] as const];
             }),
         );
+        if (params.serviceFinding) {
+            if (!params.serviceFinding.active()) throw new AutomationEventAdmissionError("caller_materialization_not_current");
+            if (changedFindingTriggers.length > 0) await appendAutomationTriggerDispositionsInTx(tx, {
+                accountId: params.accountId, observedAt: now, entries: changedFindingTriggers,
+                sourceMachineId: params.serviceFinding.machineId,
+            });
+            if (!params.serviceFinding.active()) throw new AutomationEventAdmissionError("caller_materialization_not_current");
+        }
         const admissions = await admitAutomationRunsTx({
             tx,
             accountId: params.accountId,
@@ -1588,30 +1612,34 @@ export function createServiceDatabaseFindingAdmission(scope: ServiceDatabaseFind
     const anyDatabaseSource = databaseFindingEventSourceInstanceId({ v: 1, sourceScope });
     let withdrawn = false;
     const active = () => !withdrawn && !serviceSignal.aborted && !connectionSignal.aborted;
-    return async (finding: CapturedDatabaseFindingV1) => {
+    return async (finding: CapturedDatabaseFindingV1 | ServiceDatabaseFindingSealedReportV1) => {
         if (!active()) return { kind: "closed" as const };
         if (!await resolveEffectiveMachineRoleInTx(db, { machineId, actorAccountId: accountId })) {
             withdrawn = true;
             return { kind: "closed" as const };
         }
-        if (finding.checkpointSource !== undefined
-            || databaseFindingEventSourceInstanceId({ v: 1, subject: finding.subject, sourceScope: finding.observation.sourceScope }) !== exactSource) {
+        const sealed = 'kind' in finding;
+        if (!sealed && (finding.checkpointSource !== undefined
+            || databaseFindingEventSourceInstanceId({ v: 1, subject: finding.subject, sourceScope: finding.observation.sourceScope }) !== exactSource)) {
             return { kind: "rejected" as const };
         }
-        const account = await db.account.findUnique({ where: { id: accountId }, select: { encryptionMode: true, seq: true } });
-        if (account?.encryptionMode !== "plain") return { kind: "closed" as const };
+        const accountCurrentness = await fetchAutomationAccountCurrentnessWitnessTx(db, accountId);
+        if (accountCurrentness?.mode !== (sealed ? "e2ee" : "plain")) return { kind: "closed" as const };
         const eventRef = DATABASE_FINDING_EVENT_REF;
         const triggers = await db.automationTrigger.findMany({
             where: { kind: "pluginEvent", eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId,
                 observationTransport: "checkpointedPull", sourceContractVersion: DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
-                enabled: true, deletedAt: null, automation: { accountId, enabled: true, deletedAt: null } },
+                enabled: true, deletedAt: null, automation: { accountId, enabled: true, deletedAt: null },
+                ...(sealed ? { id: { in: finding.triggers.map(({ binding }) => binding.triggerId) } } : {}) },
             select: { id: true, automationId: true, revision: true, sourceSelectorId: true,
                 watcherMachineId: true, watcherMachineInstallationId: true, watcherMaterializationId: true },
         });
         const groups = new Map<string, {
             caller: Omit<AutomationEventAdmissionCallerV1, "sourceCustody">;
             definitions: AutomationEventAdmitHttpInputV1["definitions"][number][];
+            sealedDefinitions: EncryptedDefinition[];
         }>();
+        const reports = sealed ? new Map(finding.triggers.map(report => [report.binding.triggerId, report])) : undefined;
         for (const trigger of triggers) {
             const sourceSelectorId = AutomationSourceSelectorIdV1Schema.safeParse(trigger.sourceSelectorId);
             if (!trigger.watcherMachineId || !trigger.watcherMachineInstallationId || !trigger.watcherMaterializationId
@@ -1620,24 +1648,59 @@ export function createServiceDatabaseFindingAdmission(scope: ServiceDatabaseFind
             let group = groups.get(key);
             if (!group) {
                 group = { caller: { pluginId: eventRef.pluginId, machineId: trigger.watcherMachineId,
-                    machineInstallationId: trigger.watcherMachineInstallationId, materializationId: key }, definitions: [] };
+                    machineInstallationId: trigger.watcherMachineInstallationId, materializationId: key }, definitions: [], sealedDefinitions: [] };
                 groups.set(key, group);
             }
-            group.definitions.push({ automationId: trigger.automationId, triggerId: AutomationTriggerIdSchema.parse(trigger.id),
-                triggerRevision: trigger.revision, sourceSelectorId: sourceSelectorId.data });
+            if (!sealed) {
+                group.definitions.push({ automationId: trigger.automationId, triggerId: AutomationTriggerIdSchema.parse(trigger.id),
+                    triggerRevision: trigger.revision, sourceSelectorId: sourceSelectorId.data });
+                continue;
+            }
+            const report = reports?.get(AutomationTriggerIdSchema.parse(trigger.id));
+            const binding = report?.binding;
+            if (!binding || binding.triggerKind !== 'pluginEvent' || binding.automationId !== trigger.automationId
+                || binding.eventRef.pluginId !== eventRef.pluginId || binding.eventRef.localId !== eventRef.localId
+                || (binding.triggerRevision === trigger.revision && binding.sourceSelectorId !== trigger.sourceSelectorId)) continue;
+            const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+                eventRef, sourceSelectorId: binding.sourceSelectorId, occurrenceId: finding.findingId,
+                occurredAt: finding.occurredAt, payload: null,
+            });
+            const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId: binding.triggerId, evidence });
+            // A recipient envelope has no sender equality assertion. This subtype rejoins by the
+            // immutable finding identity authenticated inside the recipient context at takeover.
+            group.sealedDefinitions.push({
+                automationId: binding.automationId, triggerId: binding.triggerId, triggerRevision: binding.triggerRevision,
+                sourceSelectorId: binding.sourceSelectorId, observationTransport: 'checkpointedPull',
+                sourceContractVersion: DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
+                occurrenceKey, occurredAt: finding.occurredAt,
+                occurrenceEvidenceEqualityTag: AutomationOccurrenceEvidenceEqualityTagV1Schema.parse(occurrenceKey),
+                triggerEvidenceEnvelope: serializeServiceDatabaseFindingEvidenceV1(finding.findingId, report.box ?? '-'),
+                outcome: report.box === undefined ? { kind: 'skipped', reason: 'filtered' } : { kind: 'matched' },
+            });
         }
-        const payload = PluginJsonValueV2Schema.parse({ subject, observation: finding.observation });
-        for (const { caller, definitions } of groups.values()) {
+        for (const { caller, definitions, sealedDefinitions } of groups.values()) {
             if (!active()) return { kind: "closed" as const };
             try {
+                if (sealed) {
+                    if (sealedDefinitions.length === 0) continue;
+                    const presetPoolSelections = scope.io ? await resolveAutomationPresetPoolSelections({
+                        accountId, io: scope.io, requests: sealedDefinitions.map(definition => ({
+                            automationId: definition.automationId, requestKey: definition.occurrenceKey,
+                        })),
+                    }) : new Map<string, AutomationPresetPoolSelection>();
+                    await admitEncryptedAutomationEventV1({
+                        accountId, caller, presetPoolSelections, serverIdentityId: sourceScope.serverId,
+                        serviceFinding: { active, machineId },
+                        hostEvidence: { v: 1, t: 'encrypted', accountCurrentness, eventRef, definitions: sealedDefinitions },
+                    });
+                    continue;
+                }
                 await admitPlainAutomationEventV1({ accountId, caller, io: scope.io,
                     serverIdentityId: sourceScope.serverId, serviceFinding: { active, exactSource, anyDatabaseSource },
-                    hostEvidence: { v: 1, t: "plain", accountCurrentness: {
-                        mode: "plain", version: account.seq, contentKeyFingerprint: null,
-                    } },
+                    hostEvidence: { v: 1, t: "plain", accountCurrentness },
                     input: { eventRef, definitions, occurrenceId: databaseFindingEventOccurrenceId(finding.observation),
                         occurredAt: finding.observation.observedWindow.toMs, observationReceivedAt: finding.observationReceivedAt,
-                        payload,
+                        payload: PluginJsonValueV2Schema.parse({ subject, observation: finding.observation }),
                         subjectContexts: [{ role: "operand", subject }] },
                 });
             } catch (error) {

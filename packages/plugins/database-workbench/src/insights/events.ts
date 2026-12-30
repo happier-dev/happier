@@ -1,11 +1,9 @@
 import { type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { AutomationDatabaseFindingSubjectV1ProtocolSchema,
-    type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
+import type { AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { admitCheckpointedPluginEventObservationForSourcesV1,
     createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/plugin-sdk/events';
-import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { DATABASE_FINDING_CHECKPOINT_ACTION_REF_V1, DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
-    DatabaseFindingCheckpointResultV1Schema, databaseFindingEventSourceInstanceId, databaseFindingEventOccurrenceId, type CapturedDatabaseFindingV1 } from '@happier-dev/database-protocol';
+    DatabaseFindingCheckpointResultV1Schema, DatabaseFindingEventPayloadV1Schema, databaseFindingEventSourceInstanceId, databaseFindingEventOccurrenceId, type CapturedDatabaseFindingV1 } from '@happier-dev/database-protocol';
 import {
     DatabaseFindingObservationV1ProtocolSchema,
     type DatabaseFindingObservationV1,
@@ -17,9 +15,7 @@ export { databaseFindingEventSourceInstanceId } from '@happier-dev/database-prot
 export const DATABASE_FINDING_SETUP_LOCAL_ID = 'insights/observation/setup';
 export { DATABASE_FINDING_SOURCE_CONTRACT_VERSION } from '@happier-dev/database-protocol';
 
-export const DatabaseFindingEventPayloadV1Schema = defineProtocolObject({
-    subject: AutomationDatabaseFindingSubjectV1ProtocolSchema, observation: DatabaseFindingObservationV1ProtocolSchema,
-}, { policy: 'closed' });
+export { DatabaseFindingEventPayloadV1Schema } from '@happier-dev/database-protocol';
 
 /** Arming observes future completed reads; setup performs no database operation. */
 export const databaseFindingEventSetupAction = {

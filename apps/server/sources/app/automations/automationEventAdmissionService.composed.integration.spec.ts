@@ -2351,7 +2351,7 @@ describe("Automation Event admission", () => {
         });
     });
 
-    it.each(["stop", "exit", "revoke"] as const)(
+    it.each(["stop", "exit", "revoke", "sealed"] as const)(
         "keeps a borrowed Service database finding in the starter's saved Workflow and closes reporting on %s",
         async (end) => {
             const admission = await import("./automationEventAdmissionService");
@@ -2405,6 +2405,13 @@ describe("Automation Event admission", () => {
                         sourceScope, evidenceIdentity, kind, observedWindow: { fromMs: observedAt, toMs: observedAt },
                         coverage: { status: "complete" }, summary: { records: 3 } },
                 });
+            if (end === "sealed") {
+                await db.account.update({ where: { id: ACCOUNT_ID }, data: { accountScopedWriteV2At: new Date(1) } });
+                const { e2ee } = await configureE2eeEventAutomation({
+                    eventRef, sourceInstanceId, recoverySecret: new Uint8Array(32).fill(13),
+                });
+                expect(e2ee.accountScopedWriteV2At).toBe(1);
+            }
             const service = new AbortController();
             const connection = new AbortController();
             // The already authenticated Start and installation connection are the trust boundary for this owner.
@@ -2415,6 +2422,34 @@ describe("Automation Event admission", () => {
                 accountId: ACCOUNT_ID, machineId: machine.id,
                 member, serviceSignal: service.signal, connectionSignal: connection.signal,
             });
+            if (end === "sealed") {
+                expect(admission).toHaveProperty("createServiceDatabaseFindingAdmission");
+                const candidate = (triggerId: string, triggerRevision: number) => ({
+                    v: 1 as const, triggerKind: "pluginEvent" as const, automationId: AUTOMATION_ID,
+                    triggerId: AutomationTriggerIdSchema.parse(triggerId), triggerRevision, sourceSelectorId: SOURCE_SELECTOR_ID, eventRef,
+                });
+                const observation = finding("sealed").observation;
+                const findingId = database.databaseFindingEventOccurrenceId(observation);
+                // Admission routes opaque evidence. The runner test exercises a real recipient envelope.
+                const box = "recipient-ciphertext";
+                const send = async (binding: ReturnType<typeof candidate>, id = findingId) =>
+                    await report({
+                        kind: "sealed", findingId: id, occurredAt: observation.observedWindow.toMs,
+                        triggers: [{ binding, box }],
+                    });
+                await send(candidate("other-account-trigger", 1));
+                await expect(db.automationRun.count()).resolves.toBe(0);
+                await send(candidate(TRIGGER_ID, 1));
+                await send(candidate(TRIGGER_ID, 1));
+                await expect(db.automationRun.findMany({ select: { accountId: true, triggerId: true } }))
+                    .resolves.toEqual([{ accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }]);
+                await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: { revision: 2 } });
+                await send(candidate(TRIGGER_ID, 1), "different-finding");
+                await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))
+                    .resolves.toContainEqual(expect.objectContaining({ reasonCode: "database_finding_trigger_changed" }));
+                await expect(db.automationRun.count()).resolves.toBe(1);
+                return;
+            }
             await report(finding("filtered", "duplicate_work"));
             await expect(db.automationRun.count()).resolves.toBe(0);
             await report(finding("first"));
@@ -3181,7 +3216,7 @@ describe("Automation Event admission", () => {
     });
 
     async function configureE2eeEventAutomation(params: Readonly<{
-        eventRef?: typeof SENTRY_TEST_EVENT_REF;
+        eventRef?: Readonly<{ pluginId: string; localId: string }>;
         sourceInstanceId?: string;
         recoverySecret?: Uint8Array;
     }> = {}) {

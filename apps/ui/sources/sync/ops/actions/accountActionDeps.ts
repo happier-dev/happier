@@ -186,6 +186,7 @@ export function createUiAccountAction(params: Readonly<{
                 ...(input.acquiredWorkflowComputer ? { acquiredWorkflowComputer: input.acquiredWorkflowComputer } : {}),
                 ...(input.agreedWorkflowFiles ? { agreedWorkflowFiles: input.agreedWorkflowFiles } : {}),
                 ...(input.reviewDiscussionId ? { reviewDiscussionId: input.reviewDiscussionId } : {}),
+                ...(input.nativeServiceStartApproval ? { nativeServiceStartApproval: input.nativeServiceStartApproval } : {}),
                 ...(input.onTransportIssued ? { onTransportIssued: input.onTransportIssued } : {}),
                 ...(input.signal ? { signal: input.signal } : {}) });
             return execution.ok ? execution.result : execution;

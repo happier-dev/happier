@@ -26,7 +26,7 @@ type FindingTrace = Awaited<ReturnType<ReturnType<typeof createCaptureReader>['t
 type FindingEvidence = Pick<FindingTrace, 'summaries' | 'repeatedQueries'> & Partial<Pick<FindingTrace, 'worktreeRepetitions'>>;
 type SelectedFindingSubject = Readonly<{
     subject: AutomationDatabaseFindingSubjectV1;
-    report?: (finding: CapturedDatabaseFindingV1) => Promise<void>;
+    report?: (finding: CapturedDatabaseFindingV1, normalizedShape: string) => Promise<void>;
 }>;
 export type AdmitWorktreeFindingSubject = () => Promise<SelectedFindingSubject | undefined>;
 export type WorktreeFindingSubjects = ReadonlyMap<string, AdmitWorktreeFindingSubject>;
@@ -101,7 +101,7 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
         const stillActive = () => !context.signal.aborted && isCurrent?.() !== false;
         const pageSize = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
         async function project(trace: FindingEvidence, traceId: string, endpointKeys?: ReadonlyMap<string, string>) {
-            const result: { finding: CapturedDatabaseFindingV1; evidenceIds: readonly string[];
+            const result: { finding: CapturedDatabaseFindingV1; normalizedShape: string; evidenceIds: readonly string[];
                 report?: SelectedFindingSubject['report'] }[] = [];
             if (!stillActive()) return result;
             const selected = await input.selectSubjects(trace, endpointKeys);
@@ -117,7 +117,7 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
                         : computeCanonicalDomainSeparatedDigest('happier.database.capture-binding-shape.v1', [
                             automationSubjectKeyV1(subject), repetition.shape,
                         ]);
-                    result.push({ evidenceIds: repetition.observationIds, report,
+                    result.push({ evidenceIds: repetition.observationIds, normalizedShape: repetition.shape, report,
                         finding: { subject, observationReceivedAt, observedDelta: 1,
                             ...(source.kind === 'environment' ? { checkpointSource: { environmentId: source.environmentId, traceId } } : {}),
                             observation: { v, sourceRef, sourceScope, evidenceIdentity, kind: repetition.kind, observedWindow, coverage, summary } } });
@@ -134,9 +134,9 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
                 partition,
                 eligible.map(({ finding }) => terminalFindingKey(finding.observation.evidenceIdentity)),
             );
-            for (const { finding, report } of eligible) {
+            for (const { finding, normalizedShape, report } of eligible) {
                 if (report) {
-                    await report(finding);
+                    await report(finding, normalizedShape);
                     continue;
                 }
                 if (!seen?.has(terminalFindingKey(finding.observation.evidenceIdentity))) {

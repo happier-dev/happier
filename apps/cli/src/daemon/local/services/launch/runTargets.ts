@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { join, relative, resolve } from 'node:path';
 import type { MachineWorkspaceRefV1, WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createProjectServiceDeclarationTargetIdV1, type ProjectServiceDeclarationRefV1 } from '@happier-dev/protocol/local/services/actions/v1';
+import { databaseDiscoveryEnvironmentNames } from '@/workspaces/projectSetup/projectDotenv';
 import { readProjectManifest } from '@/workspaces/projectSetup/projectManifestFile';
 import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projectEffectiveDefinition';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -46,6 +47,7 @@ export type LocalServiceDeclarationRunTarget = Readonly<{
     workspace: WorkspaceAddressV1;
     declaration: ProjectServiceDeclarationRefV1;
     title: string;
+    databaseFindingMembers?: readonly string[];
     /** Naming evidence only; it never gives a detected process managed custody. */
     displayMatch?: Readonly<{ port?: number; command?: string }>;
     packageScript?: Readonly<{ packageName: string; packageManager: LocalServicePackageManager; scriptName: string }>;
@@ -222,8 +224,9 @@ export async function discoverLocalServiceRunTargets(input: Readonly<{
                 packageScript: { packageName: target.packageName, packageManager, scriptName: target.scriptName } });
         }
         if (effectiveManifest) {
+            const databaseFindingMembers = databaseDiscoveryEnvironmentNames(effectiveManifest.environmentVariables ?? []);
             for (const [name, service] of Object.entries(manifestServices)) {
-                declarations.push({ ...declarationTarget(workspace, { kind: 'manifest', name }),
+                declarations.push({ ...declarationTarget(workspace, { kind: 'manifest', name }), databaseFindingMembers,
                     displayMatch: { ...(service.port !== undefined ? { port: service.port } : {}),
                         ...(service.source.kind === 'command' ? { command: service.source.command } : {}) } });
             }

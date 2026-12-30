@@ -55,7 +55,9 @@ import type { WorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/a
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema, matchesCauseEvidence } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
-import { AutomationEventAdmitDefinitionSelectorV1Schema, type AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/protocol/automations/automationEventV1';
+import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION, DatabaseFindingEventPayloadV1Schema, DatabaseFindingEventSourceV1Schema,
+  databaseFindingEventOccurrenceId, databaseFindingEventSourceInstanceId } from '@happier-dev/database-protocol';
+import { AutomationEventAdmitDefinitionSelectorV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterResultV1, type AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/protocol/automations/automationEventV1';
 import { AutomationSessionLifecycleTriggerSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { readAutomationTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { isHomeMonitorEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -2764,11 +2766,21 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         };
         const reader = createAutomationStoredContentReader(contentEncryption, claim.signal);
         try {
+          const cause = claim.automationCause;
+          const serviceFinding = cause?.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
+            && cause.evidence.eventRef.pluginId === DATABASE_FINDING_EVENT_REF.pluginId
+            && cause.evidence.eventRef.localId === DATABASE_FINDING_EVENT_REF.localId
+            && claim.automationEvidenceEnvelope != null
+            ? await reader.openServiceDatabaseFinding(claim.automationEvidenceEnvelope, {
+              accountId: params.accountId, triggerId: cause.triggerId, triggerRevision: cause.triggerRevision,
+            }) : undefined;
           return {
+            serviceFinding,
             definition: restricted?.definition ?? (frozen.success ? null : await reader.open(definitionEnvelope, 'automation_template_payload')),
             legacyTemplate: !restricted && frozen.success ? await reader.openLegacyTemplate(frozen.data.templateCiphertext) : null,
-            triggerEvidence: claim.automationEvidenceEnvelope == null ? null
-              : await reader.open(claim.automationEvidenceEnvelope, 'automation_trigger_evidence'),
+            triggerEvidence: serviceFinding !== undefined ? serviceFinding?.payload ?? null
+              : claim.automationEvidenceEnvelope == null ? null
+                : await reader.open(claim.automationEvidenceEnvelope, 'automation_trigger_evidence'),
             triggerDefinition: claim.triggerDefinitionEnvelope == null ? null
               : await reader.open(claim.triggerDefinitionEnvelope, 'automation_trigger_definition'),
           };
@@ -2906,6 +2918,32 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const savedTriggerPayload = openedContent.triggerDefinition;
       const openedPluginTrigger = !restricted || (savedTriggerPayload !== null && typeof savedTriggerPayload === 'object' && 'binding' in savedTriggerPayload)
         ? readBoundPluginEventTrigger(claim.automationId, cause, savedTriggerPayload) : undefined;
+      const serviceFinding = 'serviceFinding' in openedContent ? openedContent.serviceFinding : undefined;
+      let verifiedFindingTrigger: unknown;
+      if (serviceFinding !== undefined && cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent') {
+        if (!serviceFinding || !pluginEvent?.success || !matchedOccurrence
+          || matchedOccurrence.occurrenceId !== serviceFinding.findingId) {
+          return refuse('trigger_evidence', 'database_finding_unreadable');
+        }
+        const trigger = openedPluginTrigger ?? readBoundPluginEventTrigger(claim.automationId, cause, savedTriggerPayload);
+        if (trigger?.kind === 'bindingMismatch') return refuse('trigger_definition', 'database_finding_trigger_changed');
+        const definition = trigger?.kind === 'available' ? AutomationEventTriggerDefinitionStoredPayloadV1Schema.safeParse(trigger.definition) : null;
+        if (!definition?.success || definition.data.sourceInstanceId !== pluginEvent.data.sourceInstanceId) {
+          return refuse('trigger_definition', 'database_finding_unreadable');
+        }
+        const payload = DatabaseFindingEventPayloadV1Schema.safeParse(matchedOccurrence.payload);
+        const savedSource = DatabaseFindingEventSourceV1Schema.safeParse(definition.data.sourceConfig);
+        if (!savedSource.success || !payload.success || pluginEvent.data.sourceContractVersion !== DATABASE_FINDING_SOURCE_CONTRACT_VERSION
+          || databaseFindingEventOccurrenceId(payload.data.observation) !== serviceFinding.findingId
+          || databaseFindingEventSourceInstanceId({ v: 1, ...(savedSource.data.subject ? { subject: payload.data.subject } : {}),
+            sourceScope: payload.data.observation.sourceScope }) !== definition.data.sourceInstanceId) {
+          return refuse('trigger_evidence', 'database_finding_unreadable');
+        }
+        if (!evaluateAutomationEventFilterResultV1(definition.data.filter, payload.data).matched) {
+          return refuse('trigger_evidence', 'database_finding_filtered');
+        }
+        verifiedFindingTrigger = definition.data;
+      }
       const isHomeMonitor = cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
         && isHomeMonitorEventV1(cause.evidence.eventRef);
       // A Home check starts with the saved approvals, so nothing but the Home's own status may carry its name.
@@ -3384,7 +3422,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent' && !isHomeMonitor) {
         return refuse('trigger_definition', 'content_unavailable');
       }
-      if (openedPluginTrigger) {
+      if (verifiedFindingTrigger !== undefined) {
+        triggerDefContent = verifiedFindingTrigger;
+      } else if (openedPluginTrigger) {
         if (openedPluginTrigger.kind !== 'available' && (claim.triggerDefinitionEnvelope != null || triggerDefContent !== null)) {
           return refuse('trigger_definition', 'content_unavailable');
         }

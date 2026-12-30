@@ -54,7 +54,7 @@ export type PluginServiceLaunchEnvironmentInputV1 = Readonly<{
             subject: AutomationDatabaseFindingSubjectV1;
             observationReceivedAt: number;
             observedDelta: 1;
-        }>) => Promise<void>) | undefined>;
+        }>, normalizedShape: string) => Promise<void>) | undefined>;
 }>;
 type UnavailableServiceLaunchEnvironmentV1 = Readonly<{
     kind: 'unavailable';

@@ -1,5 +1,8 @@
 import { artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { databaseFindingEventSourceInstanceId } from '@happier-dev/database-protocol';
+import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { bindServiceDatabaseFindingEvidence } from './automations/serviceDatabaseFindingEvidence';
 import { declareMachineMcpEvents, readDeclaringMachineMcpEventSources } from '@/mcp/events/declaredMachineMcpEvents';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
 import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
@@ -8315,7 +8318,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
             // Later observations use the Machine publisher. Only Start can bind an eligible member to it.
             const ownStart = admission && admission.actorAccountId === admission.custodianAccountId;
             const authorization = startContext?.callerInputAuthorization;
+            const sealedFindingStart = startContext?.serviceDatabaseFinding;
             const openFindingPublication = admission && !ownStart && !input.restoreDatabaseMembersOnly && authorization
+                && (authorization.binding.accountEncryptionMode === 'plain' || sealedFindingStart)
                 ? getDaemonServiceDatabaseFindingPublisher(input.workspace.serverId)
                 : undefined;
             return prepareServiceLaunchEnvironments({ targets: authoritativeContributes.activationTargets, registry: activatedRegistry,
@@ -8337,7 +8342,21 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     async openWorktreeDatabaseFindingPublication(member, signal) {
                         const report = await openFindingPublication({ kind: 'open', member,
                             authorizationToken: authorization.token, requestId: authorization.binding.requestId }, signal);
-                        return report && (async finding => { await report(finding); });
+                        if (!report) return;
+                        if (authorization.binding.accountEncryptionMode === 'plain' && !sealedFindingStart) {
+                            return async finding => { await report(finding); };
+                        }
+                        if (!sealedFindingStart) return;
+                        const sourceScope = { serverId: input.workspace.serverId, machineId: input.workspace.machineId };
+                        const sourceInstanceId = databaseFindingEventSourceInstanceId({ v: 1, sourceScope,
+                            subject: projectAutomationDatabaseFindingSubjectV1(sourceScope.serverId, member) });
+                        const seal = bindServiceDatabaseFindingEvidence({
+                            accountId: authorization.binding.accountId, sourceInstanceId, sourceScope, start: sealedFindingStart, signal: report.signal,
+                        });
+                        return seal && (async (finding, normalizedShape) => {
+                            const sealed = await seal(finding, normalizedShape);
+                            if (sealed) await report(sealed);
+                        });
                     },
                 } : {}) },
             });
