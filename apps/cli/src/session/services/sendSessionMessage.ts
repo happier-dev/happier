@@ -278,6 +278,8 @@ export type WaitForSessionInputResultParams = Readonly<{
    * (`?wait=settled`) and wakes it when this input's reply custody settles.
    */
   observeThroughHomeReplyWait?: boolean;
+  /** A Workflow daemon with Session socket access can re-read the transcript after a held reply. */
+  reconnectAfterHeldReply?: boolean;
   /**
    * `resolvedSessionTarget` was opened through a signed start, which gives no Account connection: Home holds the reply
    * read as above. The reader checks by itself that the sealed answer belongs to this input, because Home only names a row.
@@ -1458,22 +1460,33 @@ function openHomeReplyWaitEventSource(params: Readonly<{
   observePublisherLoss?: boolean;
   resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
-  /** A signed start waits as long as its Agent does, also for a person. An API token's caller is gone with the Home. */
+  openReconnectEvents?: (watch: SessionEventSourceWatch | undefined) => SessionEventSource;
+  /** Signed starts and Workflow daemons wait through a Home restart. An API token's caller is gone with the Home. */
   outlivesHomeRestart: boolean;
 }>): SessionEventSource {
   const publishAttention = params.onAttentionRequired && createSessionInputAttentionPublisher(params.onAttentionRequired);
   let knownPendingRequests: SessionMessageReplyKnownPendingRequestsV1 = 'unknown';
   let revision = 0;
   let settled = false;
+  let watch: SessionEventSourceWatch | undefined;
+  let reconnectEvents: SessionEventSource | undefined;
   const closed = new AbortController();
   return {
-    currentRevision: () => revision,
-    setWatch: () => {},
+    currentRevision: () => revision + (reconnectEvents?.currentRevision() ?? 0),
+    setWatch: next => {
+      watch = next;
+      reconnectEvents?.setWatch(next);
+    },
     setHandlers: () => {},
     waitForChange: async (observedRevision, wait) => {
-      if (revision !== observedRevision) return true;
-      if (settled || closed.signal.aborted || wait.signal?.aborted) return false;
+      if (closed.signal.aborted || wait.signal?.aborted) return false;
       if (wait.deadlineMs !== null && Date.now() >= wait.deadlineMs) return false;
+      if (settled) {
+        // Home has settled custody. A missing transcript still needs a wake from the Session.
+        reconnectEvents ??= params.openReconnectEvents?.(watch);
+        return reconnectEvents?.waitForChange(observedRevision - revision, wait) ?? false;
+      }
+      if (revision !== observedRevision) return true;
       const callerSignal = wait.signal ? AbortSignal.any([closed.signal, wait.signal]) : closed.signal;
       const deadline = wait.deadlineMs === null ? undefined : openSessionInputWaitDeadline(wait.deadlineMs, callerSignal);
       const signal = deadline?.signal ?? callerSignal;
@@ -1518,7 +1531,10 @@ function openHomeReplyWaitEventSource(params: Readonly<{
         deadline?.dispose();
       }
     },
-    close: async () => { closed.abort(); },
+    close: async () => {
+      closed.abort();
+      await reconnectEvents?.close();
+    },
   };
 }
 
@@ -1577,21 +1593,20 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     const readReply = () => heldReply ? Promise.resolve(heldReply) : readOriginalReply({ credentials: params.credentials,
       sessionId: sessionTarget.sessionId, localId, signal, resolveAuthorizationHeaders: params.resolveAuthorizationHeaders,
       observePublisherLoss });
+    const openEvents = (watch: SessionEventSourceWatch | undefined) => openSessionEventSource({
+      token: params.credentials.token, sessionId: sessionTarget.sessionId, scope: params.scope,
+      onSessionDeleted: () => removed.abort(), watch,
+    });
     events = usesHomeReplyWait
       ? openHomeReplyWaitEventSource({ credentials: params.credentials, sessionId: sessionTarget.sessionId, localId,
-          outlivesHomeRestart: params.throughSignedStart === true,
+          outlivesHomeRestart: params.throughSignedStart === true || params.reconnectAfterHeldReply === true,
           onSessionDeleted: () => removed.abort(),
           onReply: reply => { heldReply = reply; },
           observePublisherLoss,
+          ...(params.reconnectAfterHeldReply ? { openReconnectEvents: openEvents } : {}),
           ...(params.onAttentionRequired ? { onAttentionRequired: params.onAttentionRequired } : {}),
           ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) })
-      : openSessionEventSource({
-          token: params.credentials.token,
-          sessionId: sessionTarget.sessionId,
-          scope: params.scope,
-          onSessionDeleted: () => removed.abort(),
-          watch: buildPromptDeliveryWatch(sessionTarget.sessionId, localId, observePublisherLoss),
-        });
+      : openEvents(buildPromptDeliveryWatch(sessionTarget.sessionId, localId, observePublisherLoss));
     const diagnosticTranscript = { token: params.credentials.token, sessionId: sessionTarget.sessionId, ctx: sessionTarget.ctx,
       signal, resolveAuthorizationHeaders: params.resolveAuthorizationHeaders };
     const notifyEarlierBlocked = params.observeEarlierBlocked;
