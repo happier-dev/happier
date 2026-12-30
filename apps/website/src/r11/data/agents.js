@@ -627,7 +627,7 @@ export default {
       id: 'which-agent',
       title: 'Which agent can do&nbsp;what.',
       lede: 'They differ, and Happier shows you what the one you picked can do. No tick isn’t always a no: your message then waits for the next turn, and a fork starts from a replay of the conversation.',
-      html: `${can.html}<p class="can__n">All 19 can lead a session of their own or lend a hand in somebody else’s. Some need a recent version of the agent.</p>`,
+      html: `${can.html}<p class="can__n">All ${NAMED_AGENTS.length} can lead a session of their own or lend a hand in somebody else’s. Some need a recent version of the agent.</p>`,
     },
 
     {

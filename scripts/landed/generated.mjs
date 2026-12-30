@@ -70,6 +70,7 @@ export const generators = [
     { run: ['apps/website/scripts/i18n-dump-route-meta.mjs', '--write-locales'], writes: [website + 'routeMeta.en.json', 'apps/website/src/data/routeMetaI18n.ts'] },
     { run: () => ['apps/website/scripts/i18n-slice-overlays.mjs', '--refresh-content', ...slices()], writes: [website + 'slices/'] },
     { run: ['apps/website/scripts/generate-workflow-starters.mjs'], writes: ['apps/website/src/r11/generated/workflow-starter'] },
+    { run: ['apps/website/scripts/generate-agent-capabilities.mjs'], writes: ['apps/website/src/r11/generated/agent-capabilities.json'] },
   ],
   [
     { run: ['apps/website/scripts/i18n-extract.mjs'], writes: [website + 'en.json', website + 'dnt.json'] },

@@ -1,0 +1,191 @@
+{
+  "antigravity": {
+    "fork": true,
+    "steer": true,
+    "plan": true,
+    "back": false,
+    "compact": false,
+    "todo": false,
+    "cloud": false
+  },
+  "auggie": {
+    "fork": true,
+    "steer": false,
+    "plan": false,
+    "back": false,
+    "compact": false,
+    "todo": false,
+    "cloud": false
+  },
+  "claude": {
+    "fork": true,
+    "steer": true,
+    "plan": true,
+    "back": false,
+    "compact": true,
+    "todo": true,
+    "cloud": false
+  },
+  "codebuddy": {
+    "fork": false,
+    "steer": false,
+    "plan": true,
+    "back": false,
+    "compact": false,
+    "todo": false,
+    "cloud": false
+  },
+  "codex": {
+    "fork": true,
+    "steer": true,
+    "plan": true,
+    "back": true,
+    "compact": true,
+    "todo": true,
+    "cloud": true
+  },
+  "copilot": {
+    "fork": true,
+    "steer": true,
+    "plan": true,
+    "back": false,
+    "compact": false,
+    "todo": false,
+    "cloud": false
+  },
+  "cursor": {
+    "fork": false,
+    "steer": false,
+    "plan": true,
+    "back": false,
+    "compact": false,
+    "todo": true,
+    "cloud": true
+  },
+  "custom-acp": {
+    "fork": false,
+    "steer": false,
+    "plan": false,
+    "back": false,
+    "compact": false,
+    "todo": false,
+    "cloud": false
+  },
+  "devin": {
+    "fork": false,
+    "steer": false,
+    "plan": true,
+    "back": false,
+    "compact": false,
+    "todo": false,
+    "cloud": true
+  },
+  "droid": {
+    "fork": true,
+    "steer": false,
+    "plan": false,
+    "back": false,
+    "compact": false,
+    "todo": false,
+    "cloud": true
+  },
+  "fx": {
+    "fork": true,
+    "steer": true,
+    "plan": false,
+    "back": false,
+    "compact": false,
+    "todo": false,
+    "cloud": false
+  },
+  "gemini": {
+    "fork": false,
+    "steer": false,
+    "plan": true,
+    "back": false,
+    "compact": false,
+    "todo": false,
+    "cloud": false
+  },
+  "grok": {
+    "fork": true,
+    "steer": false,
+    "plan": true,
+    "back": true,
+    "compact": false,
+    "todo": false,
+    "cloud": false
+  },
+  "kilo": {
+    "fork": true,
+    "steer": false,
+    "plan": true,
+    "back": false,
+    "compact": false,
+    "todo": false,
+    "cloud": true
+  },
+  "kimi": {
+    "fork": true,
+    "steer": false,
+    "plan": true,
+    "back": false,
+    "compact": false,
+    "todo": false,
+    "cloud": false
+  },
+  "kiro": {
+    "fork": true,
+    "steer": true,
+    "plan": false,
+    "back": false,
+    "compact": false,
+    "todo": false,
+    "cloud": false
+  },
+  "muse": {
+    "fork": true,
+    "steer": true,
+    "plan": false,
+    "back": false,
+    "compact": true,
+    "todo": false,
+    "cloud": false
+  },
+  "ohmypi": {
+    "fork": true,
+    "steer": true,
+    "plan": true,
+    "back": false,
+    "compact": false,
+    "todo": false,
+    "cloud": false
+  },
+  "opencode": {
+    "fork": true,
+    "steer": true,
+    "plan": true,
+    "back": true,
+    "compact": true,
+    "todo": true,
+    "cloud": false
+  },
+  "pi": {
+    "fork": true,
+    "steer": true,
+    "plan": false,
+    "back": true,
+    "compact": true,
+    "todo": false,
+    "cloud": false
+  },
+  "qwen": {
+    "fork": true,
+    "steer": false,
+    "plan": true,
+    "back": true,
+    "compact": false,
+    "todo": false,
+    "cloud": false
+  }
+}
