@@ -257,12 +257,22 @@ describe('consumed ACP input → host turn → Pending', () => {
         }, 35_000,
     );
 
-    it.each(['held message', 'continuation', 'account switched'] as const)('waits for a usage limit at the Home and goes on once when the wait ends (%s)', async kind => {
+    it.each([
+        { agentId: 'claude', kind: 'held message' },
+        { agentId: 'claude', kind: 'continuation' },
+        { agentId: 'claude', kind: 'account switched' },
+        { agentId: 'claude', kind: 'ordered recovery' },
+        { agentId: 'codex', kind: 'ordered recovery' },
+        { agentId: 'codex', kind: 'ordinary steering' },
+    ] as const)('$agentId handles Pending input at the Home ($kind)', async ({ agentId, kind }) => {
+        const orderedRecovery = kind === 'ordered recovery';
+        const ordinarySteering = kind === 'ordinary steering';
+        const steeringCase = orderedRecovery || ordinarySteering;
         harness.resetEnv();
         vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
         await runWithServerHttpBaseUrl(origin, async () => {
             const machineId = randomUUID();
-            const metadata = createTestMetadata({ path: harness.baseDir, flavor: 'claude', machineId });
+            const metadata = createTestMetadata({ path: harness.baseDir, flavor: agentId, machineId });
             const projected = createSessionOwnerMetadataV1({ metadata });
             if (!projected.ok) throw new Error('Expected owner Session metadata');
             const ownerMetadataEnvelope = createPlainSessionOwnerMetadataEnvelopeV1(projected.ownerMetadata);
@@ -296,61 +306,101 @@ describe('consumed ACP input → host turn → Pending', () => {
             clients.add(client);
             const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
                 mode => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
-            registerPermissionModeMessageQueueBinding({ session: client, queue,
-                getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {} });
+            const claim = vi.spyOn(client, 'materializeNextPendingMessageSafely');
+            const consumer = createSessionProviderInputConsumer({ messageQueue: queue,
+                session: createSessionProviderInputConsumerSessionAdapter(client), pendingQueueDeliveryTiming: 'after_foreground_ready' });
+            const acceptance = createSessionProviderInputOutcomeBinding({ getTarget: () => client });
             expect(await client.claimCurrentSessionPublisherAuthorityForStartup()).toMatchObject({ status: 'claimed' });
             await client.updateRuntimeActivityProjection({ runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 });
 
-            // The Agent's turn ends on its limit; the runner's own Auto Wait saves the wait.
-            const failedTurn = { v: 1 as const, sessionId: session.id, turnId: randomUUID(), agentId: 'claude' };
+            const readWait = () => db.sessionUsageLimitWait.findUnique({ where: { sessionId: session.id }, select: { armed: true } });
             const occurredAt = Date.now();
             const resetAtMs = occurredAt + (kind === 'account switched' ? 3_600_000 : 4_000);
-            await client.enqueueSessionTurnMutation({ ...failedTurn, action: 'begin', mutationId: randomUUID(), observedAt: occurredAt - 1,
-                transcriptAnchors: { startUserMessageSeq: 1 } });
-            await client.enqueueSessionTurnMutation({ ...failedTurn, action: 'fail', mutationId: randomUUID(), observedAt: occurredAt,
-                issue: { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt, agentId: 'claude',
-                    usageLimit: { v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } } });
-            const readWait = () => db.sessionUsageLimitWait.findUnique({ where: { sessionId: session.id }, select: { armed: true } });
-            await waitForCondition(async () => (await readWait())?.armed === true, { timeoutMs: 3_000, intervalMs: 10, label: 'wait saved at the Home' });
+            if (!ordinarySteering) {
+                // The Agent's turn ends on its limit; the runner's own Auto Wait saves the wait.
+                const failedTurn = { v: 1 as const, sessionId: session.id, turnId: randomUUID(), agentId };
+                await client.enqueueSessionTurnMutation({ ...failedTurn, action: 'begin', mutationId: randomUUID(), observedAt: occurredAt - 1,
+                    transcriptAnchors: { startUserMessageSeq: 1 } });
+                await client.enqueueSessionTurnMutation({ ...failedTurn, action: 'fail', mutationId: randomUUID(), observedAt: occurredAt,
+                    issue: { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt, agentId,
+                        usageLimit: { v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } } });
+                await waitForCondition(async () => (await readWait())?.armed === true, { timeoutMs: 3_000, intervalMs: 10, label: 'wait saved at the Home' });
+            }
 
-            const localId = randomUUID();
-            // The interrupted work goes on first, then the message that waited with it.
-            const turns = kind === 'held message' ? 2 : 1;
-            if (kind !== 'continuation') expect((await axios.post(origin + '/v2/sessions/' + session.id + '/pending', {
-                localId, messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Sent while waiting' } } },
-                requestedAction: { v: 1, kind: 'steer_if_active' },
-            }, { headers: { Authorization: 'Bearer ' + token } })).data).toMatchObject({ didWrite: true });
+            const enqueue = async (label: string, action: 'enqueue' | 'steer_if_active' | 'steer_now', authorToken = token) => {
+                const localId = label + '-' + randomUUID();
+                expect((await axios.post(origin + '/v2/sessions/' + session.id + '/pending', {
+                    localId, messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: label } } },
+                    requestedAction: { v: 1, kind: action },
+                }, { headers: { Authorization: 'Bearer ' + authorToken } })).data).toMatchObject({ didWrite: true });
+                return localId;
+            };
+            const held: string[] = [];
+            if (orderedRecovery) {
+                const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+                await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id,
+                    accountId: editor.id, accessLevel: 'edit', canApprovePermissions: false } });
+                const editorToken = await auth.createToken(editor.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                held.push(await enqueue('First held', 'enqueue'), await enqueue('Second held', 'enqueue', editorToken),
+                    await enqueue('Third held', 'enqueue'));
+            } else if (kind === 'held message' || kind === 'account switched' || ordinarySteering) {
+                held.push(await enqueue('First input', 'steer_if_active'));
+            }
 
-            const received: { atMs: number; armed: boolean | undefined; localIds: readonly string[] }[] = [];
+            const received: { atMs: number; kind: 'newTurn' | 'steer'; localIds: readonly string[] }[] = [];
+            const turns = orderedRecovery ? 6 : ordinarySteering ? 4 : kind === 'held message' ? 2 : 1;
+            let finishAnswer: (() => void) | undefined;
             const stop = new AbortController();
+            const publications = steeringCase ? createNativeAgentSessionPublications({ agentId, session: client, signal: stop.signal,
+                isCurrent: () => !stop.signal.aborted, supportsInFlightSteer: true }) : undefined;
             let emitNative: ((event: AgentSessionRuntimeEvent) => void) | undefined;
             let sequence = 0;
             const runtime = createNativeAgentSessionOperations({
+                ...(steeringCase ? { inFlightSteerSupported: true } : {}),
                 send: async request => {
-                    if (request.delivery.kind !== 'newTurn') throw new Error('Expected a new turn');
-                    received.push({ atMs: Date.now(), armed: (await readWait())?.armed, localIds: request.inputIds });
+                    const { delivery } = request;
+                    if (delivery.kind !== 'newTurn' && delivery.kind !== 'steer') throw new Error('Expected foreground input');
+                    received.push({ atMs: Date.now(), kind: delivery.kind, localIds: request.inputIds });
                     const envelope = () => ({ sessionId: session.id, sequence: ++sequence, emittedAtMs: Date.now() });
-                    emitNative?.({ ...envelope(), kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
-                    emitNative?.({ ...envelope(), kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' });
-                    emitNative?.({ ...envelope(), kind: 'turn-complete', turnId: request.delivery.turnId });
+                    emitNative?.({ ...envelope(), kind: 'input-accepted', inputIds: request.inputIds, delivery });
+                    if (delivery.kind === 'newTurn') {
+                        emitNative?.({ ...envelope(), kind: 'turn-start', turnId: delivery.turnId, startedBy: 'host' });
+                        const complete = () => emitNative?.({ ...envelope(), kind: 'turn-complete', turnId: delivery.turnId });
+                        if (steeringCase && request.inputIds.includes(held[0]!)) finishAnswer = complete;
+                        else complete();
+                    }
                     return { status: 'admitted' };
                 },
                 watch: handler => { emitNative = handler; return { dispose() { emitNative = undefined; } }; },
                 dispose: async () => {},
             }, session.id, undefined, undefined, undefined, undefined, undefined, {
                 context: { signal: stop.signal } as AgentSessionRuntimeContext,
-                cwd: harness.baseDir, connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+                cwd: harness.baseDir, connectedAccounts: [], capabilities: { open: ['create'], delivery: steeringCase ? ['newTurn', 'steer'] : ['newTurn'], cancel: false },
                 cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
-            });
-            const turn = createSessionTurnLifecycle({ agentId: 'claude', onAcceptedTurnLifecycle: async () => {}, session: client });
+            }, publications);
+            const turn = createSessionTurnLifecycle({ agentId, onAcceptedTurnLifecycle: async () => {}, session: client });
             const unsubscribe = runtime.subscribeRuntimeEvents(event => turn.observeRuntimeEvent(AgentSessionRuntimeEventV1Schema.parse(event)));
-            const acceptance = createSessionProviderInputOutcomeBinding({ getTarget: () => client });
+            registerPermissionModeMessageQueueBinding({ session: client, queue,
+                getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {},
+                ...(steeringCase ? { inFlightSteer: {
+                    readActivePermissionMode: () => 'default',
+                    isTurnInFlight: () => runtime.isTurnInFlight?.() === true,
+                    supportsInFlightSteer: () => runtime.supportsInFlightSteer?.() === true,
+                    canSteerPrompt: message => runtime.canSteerPrompt?.(message) === true,
+                    isProviderInputAdmitted: () => consumer.readProviderInputAdmission().kind === 'admitted',
+                    runProviderInputDispatch: consumer.runProviderInputDispatch,
+                    registerProviderAcceptedEffect: acceptance.registerProviderAcceptedEffect,
+                    steerText: async (text, options) => {
+                        client.markPendingProviderInputDispatched([...(options?.localIds ?? [])]);
+                        await runtime.steerInFlightTurn(text, options);
+                    },
+                } } : {}),
+            });
             const unbind = bindSessionProviderInputOutcome({ runtime, observe: acceptance.observeProviderInputOutcome,
                 wakePendingMaterialization: () => client.wakePendingMaterialization() });
             const loop = runPermissionModePromptLoop({
-                providerName: 'Fixture', agentMessageType: 'claude', explicitPermissionMode: undefined,
-                session: client, runtime, messageQueue: queue, inputConsumer: createSessionProviderInputConsumer({ messageQueue: queue,
-                    session: createSessionProviderInputConsumerSessionAdapter(client), pendingQueueDeliveryTiming: 'after_foreground_ready' }),
+                providerName: 'Fixture', agentMessageType: agentId, explicitPermissionMode: undefined,
+                session: client, runtime, messageQueue: queue, inputConsumer: consumer,
                 permissionHandler: { setPermissionMode() {}, reset() {} },
                 createOverrideSynchronizer: () => ({ syncFromMetadata() {}, async flushPendingAfterStart() {} }),
                 messageBuffer: new MessageBuffer(), shouldExit: () => stop.signal.aborted, getAbortSignal: () => stop.signal,
@@ -367,26 +417,73 @@ describe('consumed ACP input → host turn → Pending', () => {
                         normalizedBindings: { v: 2, bindingsByServiceId: { 'happier.agent.claude/claude-subscription': {
                             source: 'connected', selection: 'profile', profileId: 'other' } } } });
                 }
+                let later: string[] = [];
+                if (steeringCase) {
+                    await waitForCondition(() => Promise.resolve(finishAnswer !== undefined),
+                        { timeoutMs: 15_000, intervalMs: 20, label: 'the first answer has started' });
+                    await waitForCondition(() => Promise.resolve(runtime.canSteerPrompt?.() === true
+                        && client.getAgentStateSnapshot()?.capabilities?.inFlightSteerAvailable === true),
+                        { timeoutMs: 5_000, intervalMs: 10, label: 'native turn accepts steer input' });
+                    if (orderedRecovery) {
+                        await waitForCondition(async () => (await db.sessionPendingMessage.count({
+                            where: { sessionId: session.id, localId: held[0], deliveryState: 'delivering' },
+                        })) === 0, { timeoutMs: 5_000, intervalMs: 10, label: 'the first held input has settled while its answer remains active' });
+                        const fourth = await enqueue('Typed during the first held answer', 'steer_if_active');
+                        await consumer.drainPending({ reason: 'active-turn' });
+                        expect(await db.sessionPendingMessage.findFirst({
+                            where: { sessionId: session.id, localId: fourth },
+                            select: { deliveryState: true, providerAction: true },
+                        })).toEqual({ deliveryState: null, providerAction: null });
+                        const chosen = await enqueue('Chosen to steer now', 'steer_now');
+                        later = [chosen, fourth];
+                        await waitForCondition(() => Promise.resolve(received.some(input => input.localIds.includes(chosen))),
+                            { timeoutMs: 5_000, intervalMs: 10, label: 'explicit steer arrives while the first answer is active' });
+                    } else {
+                        for (const label of ['First steer', 'Second steer', 'Third steer']) {
+                            later.push(await enqueue(label, 'steer_if_active'));
+                        }
+                        await waitForCondition(() => Promise.resolve(received.length === turns),
+                            { timeoutMs: 5_000, intervalMs: 10, label: 'all ordinary inputs steer one active answer' });
+                    }
+                    finishAnswer!();
+                }
                 await waitForCondition(() => Promise.resolve(received.length >= turns),
                     { timeoutMs: 15_000, intervalMs: 20, label: 'the Agent receives input after the reset' });
                 await loop;
                 await client.flush();
                 await turn.drainAcceptedLifecycle();
                 expect(received).toHaveLength(turns);
-                if (kind !== 'account switched') expect(received[0]!.atMs).toBeGreaterThanOrEqual(resetAtMs);
-                if (kind !== 'continuation') expect(received.at(-1)!.localIds).toEqual([localId]);
-                if (kind !== 'account switched') expect(received[0]!.localIds).toEqual([
+                if (!ordinarySteering && kind !== 'account switched') expect(received[0]!.atMs).toBeGreaterThanOrEqual(resetAtMs);
+                if (orderedRecovery) {
+                    const [chosen, fourth] = later;
+                    expect(received.map(input => [input.kind, ...input.localIds])).toEqual([
+                        ['newTurn', expect.stringMatching(/^connected-service-continuation:/)],
+                        ['newTurn', held[0]], ['steer', chosen], ['newTurn', held[1]], ['newTurn', held[2]], ['newTurn', fourth],
+                    ]);
+                    const replies = await Promise.all(claim.mock.results.map(result => result.value));
+                    expect(replies).toContainEqual(expect.objectContaining({ type: 'materialized', localId: fourth }));
+                } else if (ordinarySteering) {
+                    expect(received.map(input => [input.kind, ...input.localIds])).toEqual([
+                        ['newTurn', held[0]], ...later.map(localId => ['steer', localId]),
+                    ]);
+                } else if (held.length > 0) {
+                    expect(received.at(-1)!.localIds).toEqual(held);
+                }
+                if (!ordinarySteering && kind !== 'account switched') expect(received[0]!.localIds).toEqual([
                     expect.stringMatching(/^connected-service-continuation:/),
                 ]);
-                await waitForCondition(async () => (await readWait())?.armed === false, { timeoutMs: 3_000, intervalMs: 10, label: 'wait ended' });
+                if (!ordinarySteering) await waitForCondition(async () => (await readWait())?.armed === false,
+                    { timeoutMs: 3_000, intervalMs: 10, label: 'wait ended' });
                 expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
                 expect(await db.sessionMessage.count({ where: { sessionId: session.id, messageRole: 'user' } })).toBe(turns + 1);
             } finally {
+                finishAnswer?.();
                 stop.abort();
                 await loop.catch(() => undefined);
                 unsubscribe();
                 unbind();
                 await runtime.resetOrDisposeRuntime();
+                publications?.dispose();
             }
         });
     }, 40_000);

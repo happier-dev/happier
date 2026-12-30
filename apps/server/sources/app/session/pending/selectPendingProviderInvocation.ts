@@ -176,8 +176,13 @@ const priorityActions = [
     ...explicitPriorityActions, steeringPolicyAction, { v: 2, kind: 'recover_execution_run' },
 ] as const satisfies readonly PendingRequestedActionV1[];
 
-export function readExactPendingProviderActions(foregroundState: PendingClaimForegroundState, explicitActionsOnly = false) {
+export function readExactPendingProviderActions(
+    foregroundState: PendingClaimForegroundState,
+    explicitActionsOnly = false,
+    allowConditionalSteerPriority = false,
+) {
     const actions = (explicitActionsOnly ? explicitPriorityActions : priorityActions).flatMap(action => {
+        if (action.kind === steeringPolicyAction.kind && !allowConditionalSteerPriority) return [];
         const providerAction = resolvePendingPriorityInvocation(action.kind, foregroundState, false);
         return providerAction ? [{ action, providerAction }] : [];
     });
@@ -266,6 +271,7 @@ export function selectPendingProviderInvocation(params: Readonly<{
     /** Set while only what a person or a reset sends now goes to the Agent: why the rest waits. */
     explicitActionsOnly?: PendingExplicitActionsOnlyReason;
     quotaRetryAfter?: Date;
+    allowConditionalSteerPriority?: boolean;
     allowBackgroundSteering?: boolean;
     waitingSendNowLocalIds?: ReadonlySet<string>;
     sendAsNewHeadLocalId?: string;
@@ -282,7 +288,9 @@ export function selectPendingProviderInvocation(params: Readonly<{
 
     // A person's blocked input also holds later conditional steers.
     // An explicit action can target its own localId past a blocked predecessor.
-    let actions = readExactPendingProviderActions(params.foregroundState, params.explicitActionsOnly !== undefined);
+    let actions = readExactPendingProviderActions(
+        params.foregroundState, params.explicitActionsOnly !== undefined, params.allowConditionalSteerPriority,
+    );
     let waitingForReturnedSteer = false;
     let returnedSteer: ReturnType<typeof selectExactAction> = null;
     for (const row of ordered) {
@@ -311,6 +319,18 @@ export function selectPendingProviderInvocation(params: Readonly<{
         return exactAction;
     }
     if (returnedSteer && ordered[0]?.localId !== params.sendAsNewHeadLocalId) return returnedSteer;
+    if (!params.allowConditionalSteerPriority && !params.explicitActionsOnly && params.foregroundState === 'active_steerable') {
+        // A conditional steer is an ordinary Session send. Only its way into
+        // the Agent changes while the foreground turn can take it.
+        const head = ordered.find(row => !isAutonomousCheckInHold(row)
+            && (!steerPipelineOpen || row.deliveryState !== 'delivering'));
+        if (head?.deliveryBlockedReason === RETURNED_CONDITIONAL_STEER_REASON) {
+            waitingForReturnedSteer = true;
+        } else if (head && !holdsPendingQueuePosition(head)) {
+            const steer = selectExactAction(head, [{ action: steeringPolicyAction, providerAction: 'steer' }]);
+            if (steer) return steer;
+        }
+    }
     if (params.canSteerWaitingInput && params.foregroundState === 'active_steerable'
         && !steerPipelineOpen && params.explicitActionsOnly !== 'waiting_for_quota_reset' && !waitingForReturnedSteer) {
         // Wait for earlier steering to settle so a returned input still holds the front.
@@ -321,20 +341,18 @@ export function selectPendingProviderInvocation(params: Readonly<{
             return { localId: head.localId, providerAction: 'steer' };
         }
     }
-    if (params.quotaRetryAfter && params.foregroundState === 'ready') {
-        const retryAfter = params.quotaRetryAfter;
-        const fresh = ordered.find(row => isNewPersonInput(row, retryAfter));
-        if (fresh && (params.deliveryTiming === 'after_foreground_ready' || params.readRuntimeActivity() === 'idle')) {
-            return { localId: fresh.localId, providerAction: 'send' };
-        }
-    }
-    if (params.explicitActionsOnly) return { deferredReason: params.explicitActionsOnly };
+    let activity: 'idle' | 'active' | 'unknown' | undefined;
+    const readRuntimeActivity = () => activity ??= params.readRuntimeActivity();
+    const quotaRetryAfter = params.quotaRetryAfter;
+    // A new human send can reopen ordinary admission for an untimed hold.
+    const reopensQuotaWait = quotaRetryAfter && params.foregroundState === 'ready'
+        && ordered.some(row => isNewPersonInput(row, quotaRetryAfter))
+        && (params.deliveryTiming === 'after_foreground_ready' || readRuntimeActivity() === 'idle');
+    if (params.explicitActionsOnly && !reopensQuotaWait) return { deferredReason: params.explicitActionsOnly };
     if (waitingForReturnedSteer) return { deferredReason: 'waiting_for_foreground_turn' };
     if (steerPipelineOpen) return { deferredReason: 'waiting_for_predecessor' };
 
-    let activity: 'idle' | 'active' | 'unknown' | undefined;
-    const readRuntimeActivity = () => activity ??= params.readRuntimeActivity();
-    const backgroundSteering = params.allowBackgroundSteering !== false
+    const backgroundSteering = !reopensQuotaWait && params.allowBackgroundSteering !== false
         ? readBackgroundSteeringInvocation(params.foregroundState, params.deliveryTiming, readRuntimeActivity)
         : null;
     if (backgroundSteering) {

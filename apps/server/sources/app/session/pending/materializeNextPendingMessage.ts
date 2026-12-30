@@ -841,22 +841,21 @@ async function materializePendingTargetInTx(
                         });
                     }
                 }
+                const fifoScope = {
+                    ...candidateScope,
+                    localId: { notIn: [...ignoredProviderPredecessors, ...(steerPipelineOpen ? heldSteerLocalIds : [])] },
+                };
                 const readFifoPosition = () => tx.sessionPendingMessage.findFirst({
-                    where: candidateScope, orderBy: { position: 'asc' }, select: { position: true },
+                    where: fifoScope, orderBy: { position: 'asc' }, select: { position: true },
                 });
-                const earliest = earliestExact ?? (explicitActionsOnly ? null : await readFifoPosition());
+                const canRetryUntimedQuotaWait = quotaRetryAfter && foregroundState === 'ready';
+                const earliest = earliestExact ?? (explicitActionsOnly && !canRetryUntimedQuotaWait ? null : await readFifoPosition());
                 // Keep the selector's existing tie order independent of the database collation.
                 const headCandidates = earliest ? await tx.sessionPendingMessage.findMany({
-                    where: { ...(earliestExact ? exactActionWhere : candidateScope), position: earliest.position },
+                    where: { ...(earliestExact ? exactActionWhere : fifoScope), position: earliest.position },
                     select: pendingClaimCandidateSelect,
                 }) : [];
                 pendingCandidates = visibleCandidates(headCandidates);
-                if (!earliestExact && quotaRetryAfter && foregroundState === 'ready') {
-                    pendingCandidates = visibleCandidates(await tx.sessionPendingMessage.findMany({
-                        where: { ...candidateScope, createdAt: { gt: quotaRetryAfter }, deliveryState: null, messageRole: 'user' },
-                        select: pendingClaimCandidateSelect,
-                    }));
-                }
                 let needsFifoSuccessors = earliest !== null && !earliestExact && pendingFifoNeedsSuccessors(pendingCandidates);
                 const blockedPredecessors = earliestExact && !explicitActionsOnly && (sessionBefore.pendingBlockedCount ?? 0) > 0
                     ? visibleCandidates(await tx.sessionPendingMessage.findMany({
@@ -870,7 +869,7 @@ async function materializePendingTargetInTx(
                     if (fifo && fifo.position <= earliestExact.position) {
                         const seen = new Set(pendingCandidates.map(row => row.localId));
                         const head = visibleCandidates(await tx.sessionPendingMessage.findMany({
-                            where: { ...candidateScope, position: fifo.position },
+                            where: { ...fifoScope, position: fifo.position },
                             select: pendingClaimCandidateSelect,
                         }));
                         needsFifoSuccessors = pendingFifoNeedsSuccessors(head);
@@ -899,9 +898,16 @@ async function materializePendingTargetInTx(
                 }
                 if (needsFifoSuccessors) {
                     pendingCandidates = visibleCandidates(await tx.sessionPendingMessage.findMany({
-                        where: candidateScope,
+                        where: fifoScope,
                         select: pendingClaimCandidateSelect,
                     }));
+                } else if (!earliestExact && earliest && canRetryUntimedQuotaWait) {
+                    // Supply later arrivals to prove the wait can lift, alongside the FIFO head.
+                    pendingCandidates.push(...visibleCandidates(await tx.sessionPendingMessage.findMany({
+                        where: { ...fifoScope, position: { gt: earliest.position }, createdAt: { gt: quotaRetryAfter },
+                            deliveryState: null, messageRole: 'user' },
+                        select: pendingClaimCandidateSelect,
+                    })));
                 }
                 if (openingActor) {
                     // A FIFO head with a non-delivering row already supplies all ties for steering.
@@ -931,6 +937,7 @@ async function materializePendingTargetInTx(
                 explicitActionsOnly,
                 quotaRetryAfter,
                 sendAsNewHeadLocalId: sendAsNewHead?.localId,
+                allowConditionalSteerPriority: params.targetExecutionRunId !== null,
                 allowBackgroundSteering: ordinarySessionClaim,
                 waitingSendNowLocalIds: params.waitingSendNowLocalIds?.length ? new Set(params.waitingSendNowLocalIds) : undefined,
                 ...(openingActor ? { canSteerWaitingInput: (candidate) => {

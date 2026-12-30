@@ -146,7 +146,6 @@ describe('selectPendingProviderInvocation', () => {
     it.each([
         ['send_now', 'active_unsteerable', { localId: 'selected', providerAction: 'interrupt_and_send' }],
         ['steer_now', 'active_steerable', { localId: 'selected', providerAction: 'steer' }],
-        ['steer_if_active', 'active_steerable', { localId: 'selected', providerAction: 'steer' }],
     ] as const)('selects the exact later %s row while its ordinary FIFO neighbor remains queued', (
         kind,
         foregroundState,
@@ -200,14 +199,14 @@ describe('selectPendingProviderInvocation', () => {
         expect(select([second, fresh], 'active_unsteerable', waiting)).toEqual({ localId: 'fresh', providerAction: 'interrupt_and_send' });
     });
 
-    it('admits steering past an ordinary row waiting for background work, while preserving eligible FIFO order', () => {
+    it('holds a conditional steer behind the foreground FIFO head and preserves background steering', () => {
         const rows = [row('fifo', 'enqueue', 1), row('selected', 'steer_if_active', 2)];
         expect(selectPendingProviderInvocation({
             rows,
             foregroundState: 'active_steerable',
             deliveryTiming: 'after_runtime_idle',
             readRuntimeActivity: () => 'active',
-        })).toEqual({ localId: 'selected', providerAction: 'steer' });
+        })).toEqual({ deferredReason: 'waiting_for_foreground_turn' });
         expect(selectPendingProviderInvocation({
             rows,
             foregroundState: 'ready',

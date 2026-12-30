@@ -4500,7 +4500,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         let latestInput = { localId: 'quota-input', text: 'Continue' };
         const arrivedBeforeWait = new Date(nowMs - 1);
         const arrival = new Map<string, Date>();
-        const refuse = new Set(['quota-input', 'more-questions', 'still-refused']);
+        const refuse = new Set(['quota-input', 'more-questions', 'waiting-next-1']);
         const presentReceipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'session-guest',
           sessionRelationship: 'sharedEditor', verifiedPresentUser: true } as const;
         const nextWaitingInputs = [
@@ -4702,8 +4702,8 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
             if (inputId === 'more-questions') {
               latestInput = { localId: inputId, text: 'More questions' };
               pendingAtHome.push(...nextWaitingInputs);
-            } else if (inputId === 'still-refused') {
-              latestInput = { localId: inputId, text: 'Try again' };
+            } else if (inputId === nextWaitingInputs[0]!.localId) {
+              latestInput = nextWaitingInputs[0]!;
             } else if (singleAccount) pendingAtHome.push(...waitingInputs);
             else if (waiting) {
               for (const input of waitingInputs) queue.pushIsolate(input, { permissionMode: 'default' });
@@ -4897,7 +4897,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
                     publishPendingChange();
                   };
                   sendNew('Credit is available again', 'after-credit', 4);
-                  const firstDrain = ['after-credit', 'waiting-3', 'waiting-4'];
+                  const firstDrain = ['waiting-3', 'waiting-4', 'after-credit'];
                   await vi.waitFor(() => expect(deliveredWaitingInputs).toEqual(firstDrain));
                   expect(scheduler.readForSession(sessionId)[0]).toMatchObject({ status: 'recovered', nextRetryAtMs: null });
                   expect(homeWait).toEqual({ status: 'cleared', dueAtMs: null });
@@ -4905,12 +4905,13 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
                   sendNew('More questions', 'more-questions', 5);
                   await vi.waitFor(() => expect(committedWaitCount).toBe(2));
                   expect(homeWait).toEqual({ status: 'armed', dueAtMs: null });
-                  sendNew('Try again', 'still-refused', 8);
+                  sendNew('Try again', 'credit-retry', 8);
                   await vi.waitFor(() => expect(committedWaitCount).toBe(3));
                   expect(homeWait).toEqual({ status: 'armed', dueAtMs: null });
-                  const beforeResume = [...firstDrain, 'more-questions', 'still-refused'];
+                  const beforeResume = [...firstDrain, 'more-questions', 'waiting-next-1'];
                   expect(deliveredWaitingInputs).toEqual(beforeResume);
-                  expect(pendingAtHome).toEqual(nextWaitingInputs);
+                  const stillWaiting = [nextWaitingInputs[1]!, { text: 'Try again', localId: 'credit-retry', userMessageSeq: 8 }];
+                  expect(pendingAtHome).toEqual(stillWaiting);
                   const wait = scheduler.readForSession(sessionId)[0];
                   expect(wait).toMatchObject({ status: 'waiting', nextRetryAtMs: null, profileId: 'selected-profile', groupId: null });
                   await expect(checkRuntimeAuthUsageLimitRecovery({
@@ -4918,7 +4919,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
                   })).resolves.toEqual({ ok: true, status: 'resumed' });
                   expect(priorityAdmissions).toHaveLength(1);
                   await vi.waitFor(() => expect(deliveredWaitingInputs).toEqual([
-                    ...beforeResume, priorityAdmissions[0], ...nextWaitingInputs.map(input => input.localId),
+                    ...beforeResume, priorityAdmissions[0], ...stillWaiting.map(input => input.localId),
                   ]));
                   expect(scheduler.readForSession(sessionId)[0]).toMatchObject({ status: 'recovered', nextRetryAtMs: null });
                   return;

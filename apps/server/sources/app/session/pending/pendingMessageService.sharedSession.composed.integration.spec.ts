@@ -6404,6 +6404,59 @@ describe("pendingMessageService (shared sessions)", () => {
         });
     });
 
+    it("uses a new present-user send to retry the oldest input during an untimed account wait", async () => {
+        const owner = await createAccount("untimed-account-wait-owner");
+        const session = await createSession(owner.id);
+        const publisher = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        const scope = { actorUserId: owner.id, sessionId: session.id };
+        const token = await auth.createToken(owner.id, undefined, {
+            signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+        });
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const enqueue = async (localId: string) => {
+                const response = await app.inject({
+                    method: "POST", url: `/v2/sessions/${session.id}/pending`, headers: { authorization: `Bearer ${token}` },
+                    payload: { localId, messageRole: "user", ciphertext: `cipher-${localId}`,
+                        requestedAction: { v: 1, kind: "enqueue" } },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ didWrite: true });
+            };
+            await enqueue("first-waiting");
+            await enqueue("second-waiting");
+            const occurredAt = Date.now() - 1;
+            await db.sessionPendingMessage.updateMany({ where: { sessionId: session.id }, data: { createdAt: new Date(occurredAt - 1) } });
+            await db.session.update({ where: { id: session.id }, data: { lastRuntimeIssue: JSON.stringify({
+                v: 1, scope: "primary_session", status: "failed", source: "usage_limit", code: "usage_limit", occurredAt,
+                agentId: "claude",
+                usageLimit: {
+                    v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: "account", recoverability: "manual",
+                    connectedService: { serviceId: "happier.agent.claude/anthropic", profileId: "selected-profile", groupId: null },
+                },
+            }) } });
+            await db.sessionUsageLimitWait.create({ data: {
+                sessionId: session.id, accountId: owner.id, armed: true, intentRevision: 1, dueAtMs: null,
+            } });
+            const claim = () => materializeNextPendingMessage({
+                ...scope, publisherAuthority: publisher, deliveryState: "provider", deliveryTiming: "after_foreground_ready",
+                foregroundState: "ready",
+            });
+            await expect(claim()).resolves.toMatchObject({
+                ok: true, didMaterialize: false, deferredReason: "waiting_for_quota_reset",
+            });
+            await enqueue("credit-retry");
+            for (const localId of ["first-waiting", "second-waiting", "credit-retry"]) {
+                const next = await claim();
+                expect(next, JSON.stringify(next)).toMatchObject({
+                    ok: true, didMaterialize: true, message: { localId, providerAction: "send" },
+                });
+                await expect(resolveAcceptedPendingDelivery({ ...scope, publisherAuthority: publisher, localId }))
+                    .resolves.toMatchObject({ ok: true, didResolve: true });
+            }
+            await expect(claim()).resolves.toMatchObject({ ok: true, didMaterialize: false });
+        }, { authentication: "real" });
+    });
+
     it.each(["ordinary Session", "kept Run"] as const)("delivers a refused conditional steer in the %s before later steers", async destination => {
         const owner = await createAccount("conditional-steer-fallback-owner");
         const session = await createSession(owner.id);
@@ -6441,7 +6494,9 @@ describe("pendingMessageService (shared sessions)", () => {
             ...scope, ...target, publisherAuthority: publisher, deliveryState: "provider",
             deliveryTiming: "after_runtime_idle", foregroundState,
         });
-        await expect(enqueue("queue-on-purpose", "enqueue")).resolves.toMatchObject({ ok: true });
+        if (target.targetExecutionRunId) {
+            await expect(enqueue("queue-on-purpose", "enqueue")).resolves.toMatchObject({ ok: true });
+        }
         await expect(enqueue(localId, "steer_if_active")).resolves.toMatchObject({ ok: true });
         const claim = await claimNext("active_steerable");
         expect(claim).toMatchObject({
@@ -6498,6 +6553,9 @@ describe("pendingMessageService (shared sessions)", () => {
             ok: true, didMaterialize: true, message: { localId: laterId, providerAction: "steer" },
         });
         await expect(accept(laterId)).resolves.toMatchObject({ ok: true, didResolve: true });
+        if (!target.targetExecutionRunId) {
+            await expect(enqueue("queue-on-purpose", "enqueue")).resolves.toMatchObject({ ok: true });
+        }
         await expect(claimNext("active_steerable")).resolves.toMatchObject({
             ok: true, didMaterialize: false, deferredReason: "waiting_for_foreground_turn",
         });

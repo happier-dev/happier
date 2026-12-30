@@ -56,8 +56,6 @@ describe('a blocked Pending input and the messages behind it', () => {
             }),
             block: async (localId: string, runtimeIssueV1?: SessionRuntimeIssueV1) => expect(await blockPendingDelivery({ ...actor, publisherAuthority, localId,
                 reason: 'provider_unavailable_before_acceptance', runtimeIssueV1 })).toMatchObject({ ok: true }),
-            returnSteer: async (localId: string) => expect(await blockPendingDelivery({ ...actor, publisherAuthority, localId,
-                reason: 'conditional_steer_unavailable' })).toMatchObject({ ok: true, didUpdate: true }),
             sendAgain: async (localId: string) => expect(await updatePendingRequestedAction({ ...actor, authentication, localId,
                 requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable: false })).toMatchObject({ ok: true }),
             remove: async (localId: string) => expect(await deletePendingMessage({ ...actor, authentication, localId, withdraw: true }))
@@ -126,9 +124,7 @@ describe('a blocked Pending input and the messages behind it', () => {
         const earlier = await f.write('first');
         const blocked = await f.write('send this now');
         const steered = await f.write('steer if available', undefined, 'steer_if_active');
-        expect(await f.claimNext('active_steerable')).toMatchObject({ ok: true, didMaterialize: true,
-            message: { localId: steered, providerAction: 'steer' } });
-        await f.returnSteer(steered);
+        expect(await f.claimNext('active_steerable')).toMatchObject({ ok: true, didMaterialize: false });
 
         const beforePromotion = await f.row(blocked);
         await f.sendAgain(blocked);

@@ -195,13 +195,7 @@ describe('a message that starts a stopped Session', () => {
                 expect(retry.json()).toMatchObject({ didUpdate: true, requestedAction });
             }
             const taken: string[] = [];
-            if (foreground === 'active_steerable') {
-                const next = await claim(foreground);
-                expect(next).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'later', providerAction: 'steer' } });
-                expect(await resolveAcceptedPendingDelivery({ actorUserId: owner.id, sessionId, localId: 'later', publisherAuthority }))
-                    .toMatchObject({ ok: true });
-                taken.push('later');
-            } else if (foreground === 'active_unsteerable') {
+            if (foreground === 'active_steerable' || foreground === 'active_unsteerable') {
                 expect(await claim(foreground)).toMatchObject({ ok: true, didMaterialize: false });
             }
             while (taken.length < 2) {
@@ -212,7 +206,7 @@ describe('a message that starts a stopped Session', () => {
                     .toMatchObject({ ok: true });
             }
             expect(start).toEqual({ pendingActivationRequestId: 'later', pendingActivationStatus: 'waiting' });
-            expect(taken).toEqual(foreground === 'active_steerable' ? ['later', 'earlier'] : ['earlier', 'later']);
+            expect(taken).toEqual(['earlier', 'later']);
             expect(await claim('ready')).toMatchObject({ ok: true, didMaterialize: false });
         } finally {
             uninstall();
