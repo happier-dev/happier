@@ -65,7 +65,9 @@ export function useSuiteSignIns(sources: SuiteStartingStateSources | null, wante
 }
 
 /** The saved profile the suite's browser opens with. */
-export function SuiteSignInMenu({ signIns, state, target, trigger, open, onOpenChange }: MenuProps & Readonly<{
+export function SuiteSignInMenu({ offers, signIns, state, target, trigger, open, onOpenChange }: MenuProps & Readonly<{
+    /** Without it, the menu only takes out the profile the suite carries. */
+    offers: boolean;
     signIns: ReturnType<typeof useSuiteSignIns>;
     open: boolean;
     onOpenChange: (open: boolean) => void;
@@ -73,7 +75,7 @@ export function SuiteSignInMenu({ signIns, state, target, trigger, open, onOpenC
     const { theme } = useUnistyles();
     const machine = target.sources?.machineName;
     const items: DropdownMenuItem[] = [
-        ...(signIns.value ?? []).map(profile => ({ id: `profile:${profile.profileId}`, title: profile.name, category: 'profiles', checked: profile.profileId === state.signedInAs,
+        ...(signIns.value ?? []).filter(profile => offers || profile.profileId === state.signedInAs).map(profile => ({ id: `profile:${profile.profileId}`, title: profile.name, category: 'profiles', checked: profile.profileId === state.signedInAs,
             icon: <Icon name="key" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> })),
         ...(state.signedInAs === null ? [] : [{ id: 'none', title: t('workflowSuites.start.dontSignIn'), category: 'none' }]),
     ];

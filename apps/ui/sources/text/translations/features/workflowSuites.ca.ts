@@ -146,6 +146,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         moveTo: ({ moment }) => `Mou a «${moment}»`,
         moveUp: 'Amunt',
         moveDown: 'Avall',
+        heldByBranch: 'Inicia l’app a la branca nova',
         branchLead: 'Cada execució té la seva base de dades. Res del que fa una prova arriba a la teva',
         database: 'Base de dades',
         chooseDatabase: 'Tria una base de dades',

@@ -126,6 +126,8 @@ export type WorkflowSuiteCopy = Readonly<{
         noScripts: string; noServices: string; noTests: string; noPlace: string; noPlaceNote: string;
         profilesOn: (params: Readonly<{ machine: string }>) => string; dontSignIn: string; noProfiles: string; profileGone: string; profile: string;
         stepMenu: (params: Readonly<{ name: string }>) => string; moveTo: (params: Readonly<{ moment: string }>) => string; moveUp: string; moveDown: string;
+        /** Why the step that starts the app can't be moved while each run has its own database. */
+        heldByBranch: string;
         branchLead: string; database: string; chooseDatabase: string; noDatabase: string; noDatabaseNote: string;
         /** Why this suite can't take the data choice, with what to do about it. */
         dataUnavailable: Readonly<Record<'missing_app_launch' | 'ambiguous_app_launch' | 'app_environment_already_bound' | 'missing_project_workspace' | 'unsupported_data_layout', string>>;

@@ -68,7 +68,7 @@ function BranchSheet(props: SuiteSheetProps): React.ReactElement {
     return (
         <SuiteSheetBody setChrome={props.setChrome} title={title} subtitle={subtitle} testID={testID} footer={footer}>
             {refusal !== null ? <SurfaceStateCard testID={`${testID}-refused`} kind="empty" size="line" title={refusal}
-                {...(refused.kind === 'unavailable' && refused.reason === 'missing_app_launch' ? { action: { label: t('workflowSuites.start.addService'), onPress: addApp } } : {})} />
+                {...(refused.kind === 'unavailable' && refused.reason === 'missing_app_launch' ? { action: { label: t('workflowSuites.start.newService'), onPress: addApp } } : {})} />
                 : sources === null ? <SuiteNoPlace testID={testID} />
                 : databases.error !== null ? <SurfaceStateCard testID={`${testID}-failed`} kind="error" size="line" title={databases.error} action={{ label: t('common.retry'), onPress: databases.retry }} />
                     : usable === null ? <SurfaceStateCard testID={`${testID}-loading`} kind="loading" size="line" title={t('common.loading')} />

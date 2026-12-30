@@ -146,6 +146,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         moveTo: ({ moment }) => `Nach „${moment}“ verschieben`,
         moveUp: 'Nach oben',
         moveDown: 'Nach unten',
+        heldByBranch: 'Startet die App auf dem frischen Branch',
         branchLead: 'Jeder Lauf bekommt seine eigene Datenbank. Nichts aus einem Test erreicht deine',
         database: 'Datenbank',
         chooseDatabase: 'Datenbank auswählen',

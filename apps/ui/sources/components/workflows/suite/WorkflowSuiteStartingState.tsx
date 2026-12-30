@@ -29,7 +29,7 @@ export type WorkflowSuiteStartingStateProps = Readonly<{
     place?: SuitePlace | null;
     accountLifetime?: ServerAccountScopeLifetime | null;
     issues?: ReadonlyMap<string, string>;
-    /** `false` leaves "Signed in as" out: its line and its offer. */
+    /** `false` offers no sign-in; one the suite already carries still shows, and can be taken out. */
     signIn?: boolean;
     onOpenStep?: (blockId: string, anchorRef: React.RefObject<View | null>) => void;
 }>;
@@ -50,7 +50,7 @@ export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps
     const target = React.useMemo((): SuiteSheetTarget => ({ draftStore, onChange, sources, testID: testIDPrefix }), [draftStore, onChange, sources, testIDPrefix]);
     const anchorRef = React.useRef<View | null>(null);
     const [signInOpen, setSignInOpen] = React.useState(false);
-    const signIns = useSuiteSignIns(sources, signIn && (state.signedInAs !== null || signInOpen));
+    const signIns = useSuiteSignIns(sources, state.signedInAs !== null || signInOpen);
 
     const data = describeTestData(state.data);
     const signedIn = state.signedInAs === null ? null : signIns.value === null ? t('workflowSuites.start.profile')
@@ -62,8 +62,8 @@ export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps
             )} />
         ) }]),
         // "Add… Sign-in" opens the line it is about to fill.
-        ...(!signIn || signedIn === null && !signInOpen ? [] : [{ key: 'sign-in', label: t('workflowSuites.start.signedInAs'), content: (
-            <SuiteSignInMenu target={target} state={state} signIns={signIns} open={signInOpen} onOpenChange={setSignInOpen} trigger={({ open, toggle }) => (
+        ...(signedIn === null && !signInOpen ? [] : [{ key: 'sign-in', label: t('workflowSuites.start.signedInAs'), content: (
+            <SuiteSignInMenu offers={signIn} target={target} state={state} signIns={signIns} open={signInOpen} onOpenChange={setSignInOpen} trigger={({ open, toggle }) => (
                 <SuiteStartingStateValue testID={`${testIDPrefix}-sign-in`} label={t('workflowSuites.start.signedInAs')} value={{ name: signedIn ?? t('common.choose'), detail: null }}
                     editable={editable} expanded={open} onPress={toggle} />
             )} />

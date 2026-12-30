@@ -146,6 +146,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         moveTo: ({ moment }) => `移到「${moment}」`,
         moveUp: '上移',
         moveDown: '下移',
+        heldByBranch: '在新分支上啟動應用程式',
         branchLead: '每次執行都有自己的資料庫。測試的任何操作都不會影響你的資料庫',
         database: '資料庫',
         chooseDatabase: '選擇資料庫',

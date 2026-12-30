@@ -138,7 +138,8 @@ it('gives every run a database of its own, with only the schema unless the perso
     const app: WorkflowBlock = { kind: 'action', id: 'shop-web', name: 'shop-web', actionId: 'localServices.launcher.start',
         input: { machineId: literal('mac'), workspace, targetId: literal('project-service:shop') } };
     const link = { environmentId: 'qa', targetLinkId: 'shop-db' };
-    const store = await open(suite(setup(app), test), { sources: sources({ readDatabases: async () => [{ ...link, name: 'shop-db', platform: 'Neon' }] }) });
+    const opened: string[] = [];
+    const store = await open(suite(setup(app), test), { sources: sources({ readDatabases: async () => [{ ...link, name: 'shop-db', platform: 'Neon' }] }), onOpenStep: id => { opened.push(id); } });
     const choice = () => readSuiteStartingState(store.get()).data;
     await press('start-add');
     await choose('data');
@@ -148,6 +149,14 @@ it('gives every run a database of its own, with only the schema unless the perso
     await press('start-branch-use');
     await gone('start-branch-use');
     expect(choice()).toMatchObject({ kind: 'branch', link: { ...link, copy: 'schema' }, scripts: [] });
+    // The step that starts the app stays in sight; its menu opens it and says why it stands still.
+    await press('start-step-shop-web-menu');
+    await option('open');
+    expect(document.body.textContent).toContain('Starts the app on the fresh branch');
+    expect(find('dropdown-option-remove')).toBeNull();
+    expect(find('dropdown-option-afterAll')).toBeNull();
+    await choose('open');
+    expect(opened).toEqual(['shop-web']);
 
     await press('start-data');
     await choose('branch');
@@ -156,6 +165,13 @@ it('gives every run a database of its own, with only the schema unless the perso
     await press('start-branch-use');
     await gone('start-branch-use');
     expect(readSuiteStartingState(await reopen(store.get())).data).toMatchObject({ kind: 'branch', link: { ...link, copy: 'data' } });
+    await open(await reopen(store.get()));
+    await shown('start-step-shop-web');
+    await press('start-data');
+    await choose('app');
+    await press('start-step-shop-web-menu');
+    await option('remove');
+    await option('afterAll');
 });
 
 it('says what to do when the suite starts no app the new database could go to, and takes the person there', async () => {
@@ -178,10 +194,16 @@ it('says what to do when the suite starts no app the new database could go to, a
     expect(find('start-branch-refused')).toBeNull();
 });
 
-it('can leave "Signed in as" out', async () => {
+it('offers no sign-in when told so, yet shows and takes out one the suite carries', async () => {
     const opened = { ...browser, input: { ...browser.input, profileId: literal('accountant') } } as WorkflowBlock;
-    await open(suite(setup(opened), test), { signIn: false });
-    expect(find('start-line:sign-in')).toBeNull();
+    const store = await open(suite(setup(opened), test), { signIn: false });
+    await vi.waitFor(async () => { await act(async () => {}); expect(find('start-sign-in')?.textContent).toContain('Accountant'); });
+    await press('start-sign-in');
+    await option('profile_accountant');
+    expect(find('dropdown-option-profile_viewer')).toBeNull();
+    await choose('none');
+    await gone('start-line:sign-in');
+    expect(readSuiteStartingState(store.get()).signedInAs).toBeNull();
     await press('start-add');
     await option('step-script');
     expect(find('dropdown-option-sign-in')).toBeNull();

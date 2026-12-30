@@ -173,7 +173,7 @@ describe('suite Starting state after saving and reopening', () => {
             blocks: [setup([unknown, create, seed, { ...launch, input: { ...launch.input, environmentBindings } }]), test],
             alwaysAtEnd: [cleanup],
         });
-        expect(readSuiteStartingState(saved)).toMatchObject({ data: branch, moments: [{ moment: 'beforeAll', block: unknown }] });
+        expect(readSuiteStartingState(saved)).toMatchObject({ data: branch, moments: [{ moment: 'beforeAll', block: unknown }, { moment: 'beforeAll', block: { id: launch.id }, held: true }] });
         const copy: SuiteTestData = { ...branch, link: { ...branch.link, copy: 'data' }, scripts: ['db:scrub', 'db:seed'] };
         const replaced = await roundTrip(setSuiteTestData(saved, copy));
         expect(readSuiteStartingState(replaced).data).toEqual(copy);
@@ -218,6 +218,32 @@ describe('suite Starting state after saving and reopening', () => {
         const addressOnly = makeDraft('already-running', [test]);
         expect(trySetSuiteTestData(addressOnly, choice)).toEqual({ kind: 'unavailable', reason: 'missing_app_launch', draft: addressOnly });
         expect(setSuiteTestData(addressOnly, choice)).toBe(addressOnly);
+    });
+
+    it('keeps the app of a branch in sight and in place until the branch is taken away', async () => {
+        const choice = { kind: 'branch', link: { environmentId: 'staging', targetLinkId: 'postgres', copy: 'schema' }, scripts: ['seed'] } as const;
+        const appStep = (draft: WorkflowEditorDraft) => readSuiteStartingState(draft).moments.find(({ block }) => block.id === launch.id);
+        const saved = await roundTrip(setSuiteTestData(makeDraft('held-app', [setup([launch, unknown]), test]), choice));
+        expect(appStep(saved)).toMatchObject({ moment: 'beforeAll', held: true });
+        expect(moveSuiteMomentStep(saved, launch.id, 'afterAll')).toBe(saved);
+        expect(removeSuiteMomentStep(saved, launch.id)).toBe(saved);
+        const own = await roundTrip(setSuiteTestData(saved, { kind: 'app' }));
+        expect(appStep(own)).toEqual({ moment: 'beforeAll', block: launch });
+        expect(readSuiteStartingState(moveSuiteMomentStep(own, launch.id, 'afterAll')).moments).toContainEqual({ moment: 'afterAll', block: launch });
+        expect(appStep(removeSuiteMomentStep(own, launch.id))).toBeUndefined();
+    });
+
+    it.each(['once', 'each'] as const)('counts a move by the steps a person sees, not the data step before them (%s)', async when => {
+        const steps = ['a', 'b', 'c'].map(id => ({ ...unknown, id }));
+        const moment = when === 'once' ? 'beforeAll' : 'beforeEach';
+        const added = steps.reduce((next, step) => addSuiteMomentStep(next, moment, step), makeDraft('order', [test]));
+        const draft = await roundTrip(setSuiteTestData(added, { kind: 'script', when, script: 'seed' }, project));
+        const order = (next: WorkflowEditorDraft) => readSuiteStartingState(next).moments.filter(step => step.moment === moment).map(({ block }) => block.id).join('');
+        expect(order(draft)).toBe('abc');
+        expect(order(moveSuiteMomentStep(draft, 'a', moment, 2))).toBe('bac');
+        expect(order(moveSuiteMomentStep(draft, 'b', moment, 3))).toBe('acb');
+        expect(order(moveSuiteMomentStep(draft, 'c', moment, 1))).toBe('acb');
+        expect(order(moveSuiteMomentStep(draft, 'b', moment, 0))).toBe('bac');
     });
 
     it('can attach the branch to a root app while preserving its fields and suite teardown', async () => {

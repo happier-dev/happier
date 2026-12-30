@@ -33,6 +33,7 @@ export function SuiteMomentEntries(props: Readonly<{
     const steps = state.moments.filter(step => step.moment === moment);
     const act = (blockId: string, action: string) => {
         const draft = target.draftStore.get();
+        if (action === 'open') return props.onOpenStep?.(blockId);
         const index = steps.findIndex(step => step.block.id === blockId);
         if (action === 'remove') return target.onChange(removeSuiteMomentStep(draft, blockId));
         if (action === 'up' || action === 'down') return target.onChange(moveSuiteMomentStep(draft, blockId, moment, index + (action === 'up' ? -1 : 2)));
@@ -41,12 +42,12 @@ export function SuiteMomentEntries(props: Readonly<{
     };
     return (
         <View style={styles.entries}>
-            {steps.map(({ block }, index) => {
+            {steps.map(({ block, held }, index) => {
                 const testID = `${target.testID}-step-${block.id}`;
                 const name = workflowBlockCardName(block);
                 const issue = props.issues?.get(block.id);
                 const kind = block.kind === 'workflow' ? null : workflowBlockCardSubtitle(block, name);
-                const items: DropdownMenuItem[] = [
+                const items: DropdownMenuItem[] = held ? props.onOpenStep ? [{ id: 'open', title: t('common.open') }] : [] : [
                     ...(index > 0 ? [{ id: 'up', title: t('workflowSuites.start.moveUp'), category: 'order' }] : []),
                     ...(index < steps.length - 1 ? [{ id: 'down', title: t('workflowSuites.start.moveDown'), category: 'order' }] : []),
                     ...state.availableMoments.filter(known => known !== moment).map(known => ({ id: known, title: t('workflowSuites.start.moveTo', { moment: momentLabel(known) }), category: 'moment' })),
@@ -69,8 +70,8 @@ export function SuiteMomentEntries(props: Readonly<{
                                 {words}
                             </HappierPressable>
                         ) : <View style={styles.open}>{words}</View>}
-                        {!props.editable ? null : (
-                            <DropdownMenu testID={`${testID}-actions`} open={openMenu === block.id} onOpenChange={open => setOpenMenu(open ? block.id : null)} items={items} separateCategories
+                        {!props.editable || items.length === 0 ? null : (
+                            <DropdownMenu testID={`${testID}-actions`} open={openMenu === block.id} onOpenChange={open => setOpenMenu(open ? block.id : null)} items={items} separateCategories {...(held ? { footerNote: { icon: 'database', text: t('workflowSuites.start.heldByBranch') } as const } : {})}
                                 matchTriggerWidth={false} popoverAnchorAlign="end" popoverPhonePresentation="sheet" popoverAccessibilityLabel={t('workflowSuites.start.stepMenu', { name })}
                                 onSelect={id => { setOpenMenu(null); act(block.id, id); }}
                                 trigger={({ open, toggle }) => (

@@ -72,7 +72,7 @@ export const WORKFLOW_SUITE_STARTING_STATE_SOURCES: SuiteStartingStateSources = 
 };
 
 /** Dev-only: a suite's Starting state (QA lab "Nightly"), with a real draft that keeps what is chosen. `readOnly` shows it to a person who can't edit. */
-export function WorkflowSuiteStartingStateSpecimen(props: Readonly<{ scene: SceneId; readOnly?: boolean; noPlace?: boolean }>): React.ReactElement {
+export function WorkflowSuiteStartingStateSpecimen(props: Readonly<{ scene: SceneId; readOnly?: boolean; noPlace?: boolean; noSignIn?: boolean }>): React.ReactElement {
     const [draft, setDraft] = React.useState((): WorkflowEditorDraft => {
         const scene: Scene = SCENES[props.scene];
         return { ...createWorkflowEditorDraft({ draftId: `starting-${props.scene}`, name: 'Nightly', blocks: scene.blocks }), purpose: 'suite', ...(scene.end ? { alwaysAtEnd: scene.end } : {}) };
@@ -83,7 +83,7 @@ export function WorkflowSuiteStartingStateSpecimen(props: Readonly<{ scene: Scen
             <View>
                 <ListPresentationProvider value="page" pageInsets="contained">
                     <SuiteStartingStateSection draftStore={draftStore} onChange={setDraft} editable={!props.readOnly} testIDPrefix="suite-start"
-                        sources={props.noPlace ? null : WORKFLOW_SUITE_STARTING_STATE_SOURCES} {...(props.readOnly ? {} : { onOpenStep: () => {} })} />
+                        sources={props.noPlace ? null : WORKFLOW_SUITE_STARTING_STATE_SOURCES} signIn={!props.noSignIn} {...(props.readOnly ? {} : { onOpenStep: () => {} })} />
                 </ListPresentationProvider>
             </View>
         </ScrollView>

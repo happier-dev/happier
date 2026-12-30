@@ -65,6 +65,8 @@ export type SuiteMoment = 'beforeAll' | 'beforeEach' | 'afterEach' | 'afterAll';
 export type SuiteMomentStep = Readonly<{
     moment: SuiteMoment;
     block: WorkflowBlock;
+    /** It starts the app on the run's own database, so it stays where it is while that choice stands. */
+    held?: true;
 }>;
 
 export type SuiteStartingState = Readonly<{
@@ -246,7 +248,9 @@ export function readSuiteStartingState(draft: WorkflowEditorDraft): SuiteStartin
     availableMoments.push('afterAll');
     return {
         data, signedInAs, services: services.rules.success ? services.rules.data.services : [],
-        moments: represented.filter(({ block }) => !hidden.has(block.id)), availableMoments, stepIds,
+        moments: represented.filter(({ block }) => !hidden.has(block.id))
+            .map(step => step.block.id === branch?.app.id ? { ...step, held: true as const } : step),
+        availableMoments, stepIds,
     };
 }
 
@@ -392,23 +396,36 @@ export function addSuiteMomentStep(draft: WorkflowEditorDraft, moment: SuiteMome
     return place ? insertWorkflowBlock(place.draft, { list: place.list, index: place.index, block }) : draft;
 }
 
+/** `index` counts the moment's own steps as `readSuiteStartingState` lists them, the moved one included. */
 export function moveSuiteMomentStep(draft: WorkflowEditorDraft, blockId: string, moment: SuiteMoment, index?: number): WorkflowEditorDraft {
-    const entry = readSuiteStartingState(draft).moments.find(({ block }) => block.id === blockId);
-    if (!entry) return draft;
-    const wrapped = editWrappedMoment(draft, blockId, isPerTestMoment(moment) ? { moment, index } : undefined);
+    const { moments } = readSuiteStartingState(draft);
+    const entry = moments.find(({ block }) => block.id === blockId);
+    if (!entry || entry.held) return draft;
+    const shown = moments.filter(step => step.moment === moment).map(({ block }) => block.id);
+    if (index !== undefined && shown[index] === blockId) return draft;
+    // The data step and others with a line of their own share these lists, so a place is found beside a listed step.
+    const placeIn = (list: readonly WorkflowBlock[]) => {
+        if (index === undefined) return undefined;
+        const before = list.findIndex(({ id }) => id === shown[index]);
+        if (before >= 0) return before;
+        const after = list.findIndex(({ id }) => id === shown.filter(known => known !== blockId).at(-1));
+        return after >= 0 ? after + 1 : Math.min(index, list.length);
+    };
+    const wrapped = editWrappedMoment(draft, blockId, isPerTestMoment(moment) ? { moment, placeIn } : undefined);
     if (wrapped) return isPerTestMoment(moment) ? wrapped : addSuiteMomentStep(wrapped, moment, entry.block, index);
     const { rows, plain } = readSuiteTestRows(draft);
     if (isPerTestMoment(moment) && plain && sharedSuiteTestSteps(rows)) {
         return addSuiteMomentStep(removeMomentBlock(draft, blockId), moment, entry.block, index);
     }
-    const place = momentPlace(draft, moment, index);
-    if (!place) return draft;
+    const slot = momentPlace(draft, moment, undefined);
+    if (!slot) return draft;
+    const place = { ...slot, index: placeIn(getWorkflowBlockList(slot.draft, slot.list) ?? []) ?? slot.index };
     const moved = moveWorkflowBlockToSlot(place.draft, blockId, place);
     return moved === place.draft ? draft : moved;
 }
 
 export function removeSuiteMomentStep(draft: WorkflowEditorDraft, blockId: string): WorkflowEditorDraft {
-    return readSuiteStartingState(draft).moments.some(({ block }) => block.id === blockId)
+    return readSuiteStartingState(draft).moments.some(({ block, held }) => block.id === blockId && !held)
         ? editWrappedMoment(draft, blockId) ?? removeMomentBlock(draft, blockId) : draft;
 }
 
@@ -419,19 +436,21 @@ function isPerTestMoment(moment: SuiteMoment): moment is PerTestMoment {
 function editWrappedMoment(
     draft: WorkflowEditorDraft,
     blockId: string,
-    destination?: Readonly<{ moment: PerTestMoment; index?: number }>,
+    destination?: Readonly<{ moment: PerTestMoment; placeIn: (list: readonly WorkflowBlock[]) => number | undefined }>,
 ): WorkflowEditorDraft | undefined {
     const { rows } = readSuiteTestRows(draft);
     const owner = rows.find(({ steps }) => [...steps.beforeEach, ...steps.afterEach].some(block => block.id === blockId));
     if (!owner) return undefined;
     const from = owner.steps.beforeEach.some(block => block.id === blockId) ? 'beforeEach' : 'afterEach';
     const index = owner.steps[from].findIndex(block => block.id === blockId);
+    // Every test runs the same steps in the same order, so the place found in one holds for all.
+    const target = destination?.placeIn(owner.steps[destination.moment].filter(block => block.id !== blockId));
     return updateSuiteTestRows(draft, sharedSuiteTestSteps(rows) ? rows : [owner], steps => {
         const block = steps[from][index]!;
         const next = { ...steps, [from]: steps[from].filter((_, position) => position !== index) };
         if (!destination) return next;
         const to = next[destination.moment];
-        const at = Math.max(0, Math.min(destination.index ?? to.length, to.length));
+        const at = Math.min(target ?? to.length, to.length);
         return { ...next, [destination.moment]: [...to.slice(0, at), block, ...to.slice(at)] };
     });
 }
@@ -496,7 +515,7 @@ function readBranchSelection(layout: ReturnType<typeof suiteLayout>) {
 type BranchSelection = ReturnType<typeof readBranchSelection>;
 
 function branchOwnedIds(branch: BranchSelection): readonly string[] {
-    return branch ? [branch.create.id, branch.remove.id, branch.app.id, ...branch.scripts.map(({ action }) => action.id)] : [];
+    return branch ? [branch.create.id, branch.remove.id, ...branch.scripts.map(({ action }) => action.id)] : [];
 }
 
 function removeBranchSelection(draft: WorkflowEditorDraft, branch: BranchSelection): WorkflowEditorDraft {
