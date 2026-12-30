@@ -1,7 +1,6 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
-import { readArtifactReturnedV1, readReturnedBodyVersionV1, readReturnedSessionIdV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionInputHandoffResultV1Schema, type SessionInputHandoffInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputHandoffV1';
 
@@ -18,7 +17,7 @@ import { SESSION_INPUT_PENDING_CODE } from '@/sync/runtime/orchestration/serverS
 import { t } from '@/text';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 
-import { readArtifactProvenance } from './artifactBrowserModel';
+import { readArtifactEditionSessionId } from './artifactBrowserModel';
 import { artifactViewRoute } from './artifactViewRoute';
 
 /** Opens the existing confirmation for a correction authored against the saved edition on screen. */
@@ -35,11 +34,7 @@ export async function presentDocumentReviewCorrection(input: Readonly<{
     if (bodyVersion === undefined || !lifetime.isCurrent() || input.signal?.aborted || !input.text.trim()) return false;
     const { serverId } = lifetime.scope;
     // The exact body reader combines the displayed revision's provenance with the current header.
-    const returned = readArtifactReturnedV1(artifact.rawHeader ?? artifact.header ?? {});
-    const source = readArtifactProvenance(artifact);
-    const sessionId = returned && readReturnedBodyVersionV1(returned) === bodyVersion
-        ? readReturnedSessionIdV1(returned)
-        : source && 'sessionId' in source ? source.sessionId : undefined;
+    const sessionId = readArtifactEditionSessionId(artifact);
     let session: ActionSessionAddressV1 | undefined = sessionId ? { sessionId, serverId } : undefined;
     const retirement = new AbortController();
     const subscription = lifetime.onRetire(() => retirement.abort());

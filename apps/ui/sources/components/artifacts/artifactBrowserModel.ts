@@ -6,6 +6,7 @@ import { artifactKindIsTextDocumentV1, getArtifactKindPolicyV1, getArtifactUseTa
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
 import { ASSET_PACK_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, REVIEW_ARTIFACT_KIND_V1, readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { readArtifactReturnedV1, readReturnedBodyVersionV1, readReturnedSessionIdV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import type { ArtifactWorkspaceSourceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { workflowDefinitionPreviewStepsV1 } from '@happier-dev/protocol/workflows';
@@ -212,6 +213,23 @@ function nonEmptyString(value: unknown): string | null {
 
 export function readArtifactProvenance(artifact: Pick<DecryptedArtifact, 'provenance'>): ArtifactProvenance | null {
     return artifact.provenance?.source ?? null;
+}
+
+type ArtifactEdition = Pick<DecryptedArtifact, 'bodyVersion' | 'header' | 'rawHeader' | 'provenance'>;
+
+/** The conversation exactly this version came from. */
+export function readArtifactEditionSessionId(artifact: ArtifactEdition): string | undefined {
+    const returned = readArtifactReturnedV1(artifact.rawHeader ?? artifact.header ?? {});
+    if (returned && readReturnedBodyVersionV1(returned) === artifact.bodyVersion) return readReturnedSessionIdV1(returned);
+    const source = readArtifactProvenance(artifact);
+    return source && 'sessionId' in source ? source.sessionId : undefined;
+}
+
+/** The conversation whose Agent made it, also once somebody saved a version after it was given back. */
+export function readArtifactMakerSessionId(artifact: ArtifactEdition): string | null {
+    const returned = readArtifactReturnedV1(artifact.rawHeader ?? artifact.header ?? {});
+    const savedBy = artifact.provenance?.savedBy;
+    return readArtifactEditionSessionId(artifact) ?? (savedBy?.kind === 'agent' ? savedBy.sessionId : null) ?? (returned ? readReturnedSessionIdV1(returned) : null) ?? null;
 }
 
 /** What a card previews: the body when it is loaded, else the header's excerpt; never a request. */

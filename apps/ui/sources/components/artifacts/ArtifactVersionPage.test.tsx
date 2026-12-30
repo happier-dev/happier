@@ -13,6 +13,10 @@ import { ModalProvider } from '@/modal';
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useArtifactVersion } from './useArtifactVersion';
 import { presentDocumentReviewCorrection } from './presentDocumentReviewCorrection';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { readSessionDraftComposerSnapshot } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -79,6 +83,7 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     /** The page draws its own title row, without a navigation bar above it. */ ownTitle?: boolean;
     returns?: Readonly<{ earlier: string; later: string }>;
     render?: (serverId: string) => React.ReactElement;
+    page?: boolean;
 }>) {
     const provenance = (sessionId: string, bodyVersion: number) => sealArtifactPrivateRevisionMetadata({
         mode: 'plain', artifactId: 'report', bodyVersion,
@@ -90,7 +95,7 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     const retainedSource = input.returns ? await provenance(input.returns.earlier, 2) : undefined;
     const head: Artifact = { id: 'report', ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
         headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3_000,
-        header: encodePlainArtifactStoredContent({ kind: typeof input.v3 === 'string' ? 'markdown' : 'artifact.legacy', title: 'Customer update',
+        header: encodePlainArtifactStoredContent({ ...(input.page ? { kind: 'html', mime: 'text/html' } : { kind: typeof input.v3 === 'string' ? 'markdown' : 'artifact.legacy' }), title: 'Customer update',
             ...(input.returns ? { returned: { v: 1, at: 3_000, bodyVersion: 3, by: { kind: 'session', id: input.returns.later } } } : {}) }),
         ...(input.returns ? { provenance: await provenance(input.returns.earlier, 3) } : {}),
         body: encodePlainArtifactStoredContent({ body: input.v3 }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER };
@@ -218,7 +223,56 @@ describe('An Artifact opened at the version its link names', () => {
         const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', bodyVersion: 3 });
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Nine customers replied.'));
         expect(screen.findByTestId('artifact:earlierVersion')).toBeNull();
-        expect(screen.findByTestId('artifact:edit')).not.toBeNull();
+        await screen.pressByTestIdAsync('artifact:more.trigger');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:edit')).not.toBeNull());
+        await screen.unmount();
+    });
+});
+
+describe('What can be done with an opened result', () => {
+    const maker = 'later-return';
+    const holdMaker = (canWrite: boolean, goesOn = true) => act(() => getStorage().getState().applySessions([createSessionFixture({ id: maker,
+        accessLevel: canWrite ? 'owner' : 'view', canApprovePermissions: false,
+        metadata: { path: '/kiln', host: 'studio', machineId: 'machine-1', ...(goesOn ? { flavor: 'claude', claudeSessionId: 'kept' } : {}) } })]));
+    const readDraft = (serverId: string) => readSessionDraftComposerSnapshot({ kind: 'session', sessionId: maker }, createServerAccountScope(serverId, 'owner')!);
+
+    it('takes the result, with its version, back to the conversation that made it, once however often it is pressed', async () => {
+        const { screen, serverId } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', bodyVersion: 3,
+            returns: { earlier: 'earlier-return', later: maker } });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Nine customers replied.'));
+        expect(screen.findByTestId('artifact:askForChange')).toBeNull();
+        holdMaker(true);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:askForChange')).not.toBeNull());
+        await screen.pressByTestIdAsync('artifact:askForChange');
+        await screen.pressByTestIdAsync('artifact:askForChange');
+
+        expect(readDraft(serverId)?.references).toEqual([expect.objectContaining({ kind: 'happier.artifact', ref: expect.stringContaining('report'),
+            label: expect.stringMatching(/^Customer update · .*3/) })]);
+        expect(navigation.push).toHaveBeenLastCalledWith(buildScopedSessionRouteHref({ sessionId: maker, serverId }));
+        await screen.unmount();
+    });
+
+    it('offers no way back where the person can only read that conversation or it ended for good, and none from an earlier version', async () => {
+        for (const { bodyVersion, canWrite, goesOn } of [{ bodyVersion: 3, canWrite: false, goesOn: true },
+            { bodyVersion: 3, canWrite: true, goesOn: false }, { bodyVersion: 2, canWrite: true, goesOn: true }]) {
+            const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', bodyVersion,
+                returns: { earlier: maker, later: maker } });
+            holdMaker(canWrite, goesOn);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:actions')).not.toBeNull());
+            expect(screen.findByTestId('artifact:askForChange')).toBeNull();
+            await screen.unmount();
+            await disposeHome?.();
+            act(() => getStorage().getState().deleteSession(maker));
+        }
+    });
+
+    it('opens a page on the whole screen, and the page of an earlier version beside the way to the newest', async () => {
+        const { screen } = await openVersion({ v2: '<h1>Summer</h1>', v3: '<h1>Autumn</h1>', page: true });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:openPage')?.props.disabled).toBeFalsy());
+        expect(screen.findByTestId('artifact:earlierVersion')).not.toBeNull();
+        expect(screen.findByTestId('artifact:viewLatest')).not.toBeNull();
+        await screen.pressByTestIdAsync('artifact:openPage');
+        expect(screen.findByTestId('artifact:openedPage-screen')).not.toBeNull();
         await screen.unmount();
     });
 });

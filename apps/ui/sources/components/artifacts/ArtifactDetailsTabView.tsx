@@ -22,6 +22,7 @@ type ArtifactDetailsTabProps = Readonly<{
     /** What the tab was opened as, until the Artifact itself is read. */
     title: string;
     serverId: string | null;
+    sessionId: string;
     onChooseVersion: (bodyVersion: number, title: string) => void;
     onClose: () => void;
 }>;
@@ -57,7 +58,7 @@ function OpenedArtifact(props: ArtifactDetailsTabProps & Readonly<{ artifact: De
                 latestVersion={opened?.bodyVersion ?? artifact?.bodyVersion} home={props.lifetime?.scope} onChoose={choose} />}
             menuActions={[{ id: 'page', title: t('artifacts.browser.openAsPage'), testID: 'artifact:tab.openAsPage',
                 onSelect: () => router.push(artifactViewRoute(resource.artifactId, { serverId: serverId ?? undefined, bodyVersion: resource.bodyVersion }) as never) }]} />
-        <ArtifactView artifactId={resource.artifactId} artifact={props.artifact} presentation="pane" bodyVersion={resource.bodyVersion}
+        <ArtifactView artifactId={resource.artifactId} artifact={props.artifact} presentation="pane" besideSessionId={props.sessionId} bodyVersion={resource.bodyVersion}
             lifetime={props.lifetime} onChooseVersion={choose} onOpened={setOpened} onDeleted={props.onClose} />
     </View>;
 }

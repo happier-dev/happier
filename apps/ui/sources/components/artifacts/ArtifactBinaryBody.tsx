@@ -176,11 +176,14 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
     const filePreview = useFilePreviewSource(previewInput);
     const [columnWidth, setColumnWidth] = React.useState<number | null>(null);
     const openFullScreen = stage?.open ?? null;
+    const pdfPageCount = viewer.kind === 'pdf' && pdfPages?.key === key ? pdfPages.total : null;
+    const facts = [t(viewer.labelKey as never), formatFilePageBytes(reference.sizeBytes),
+        ...(pdfPageCount === null ? [] : [t('files.viewer.pdfPageCount', { count: pdfPageCount })])].join(' · ');
     // Download reads the same bytes, so it is not offered once the read has failed for good.
     const hasBodyActions = (previewable || pluginViewer !== null) && !readFailedForGood;
     const bodyActions = React.useMemo((): ArtifactBodyActions | null => hasBodyActions ? {
-        openFullScreen, download, downloading,
-    } : null, [hasBodyActions, openFullScreen, download, downloading]);
+        facts: previewable ? facts : undefined, openFullScreen, download, downloading,
+    } : null, [hasBodyActions, previewable, facts, openFullScreen, download, downloading]);
     // In the Artifact view these sit in its action row beside Share; a History version keeps them under its body.
     const hosted = usePublishArtifactBodyActions(bodyActions);
     const scrollingWellHeight = Math.round(window.height * 0.75);
@@ -188,9 +191,6 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
         // The page sits inside the well's gap on every side (the PDF page CSS uses the same step).
         ? Math.min(scrollingWellHeight, Math.round((columnWidth - theme.space.s16 * 2) * PDF_PAGE_ASPECT) + theme.space.s16 * 2)
         : scrollingWellHeight;
-    const pdfPageCount = viewer.kind === 'pdf' && pdfPages?.key === key ? pdfPages.total : null;
-    const facts = [t(viewer.labelKey as never), formatFilePageBytes(reference.sizeBytes),
-        ...(pdfPageCount === null ? [] : [t('files.viewer.pdfPageCount', { count: pdfPageCount })])].join(' · ');
     const openFailedTitle = artifactOpenFailedTitle(viewer.kind === 'image' || viewer.kind === 'pdf' ? viewer.kind : 'file');
     const card = <View style={{ gap: theme.space.s8 }} testID="artifact:fileCard">
         <Icon name={reference.mime.startsWith('image/') ? 'image' : 'file'} size={24} color={theme.colors.text.secondary} />
@@ -200,7 +200,7 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
         sizeBytes={reference.sizeBytes} isActive findSurfaceId={`artifact:${props.artifactId}`}
         onDownload={hasBodyActions ? undefined : download} testID="artifact" /> : null;
     return <View style={{ gap: theme.space.s16 }} testID="artifact:binaryBody">
-        {previewable ? <Text variant="meta" style={{ color: theme.colors.text.secondary }} testID="artifact:binaryFacts">{facts}</Text> : null}
+        {previewable && !(hosted && hasBodyActions) ? <Text variant="meta" style={{ color: theme.colors.text.secondary }} testID="artifact:binaryFacts">{facts}</Text> : null}
         {ready && filePreview.status === 'loaded' ? (
             // Pages, players and wells are the File page's bodies over these bytes (lab files AD1); a
             // scrolling page bounds the scrolling kinds to most of the window so the page still scrolls past.
