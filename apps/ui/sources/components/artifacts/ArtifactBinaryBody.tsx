@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { ArtifactBlobReferenceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
@@ -12,6 +12,7 @@ import { useFilePreviewSource, type UseFilePreviewSourceInput } from '@/componen
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { createArtifactActionsClient, createMountedArtifactActionExecute, type ArtifactActionsClient } from './artifactActionsClient';
 import { useArtifactDownload } from './useArtifactDownload';
+import { useArtifactWorkHeight } from './useArtifactWorkHeight';
 import { artifactOpenFailedTitle } from './artifactKindPresentation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -129,7 +130,6 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
         props.initialBytes, reference, platform, formFactor, props.officeWordReview]);
     const wordAuthor = useShareViewerProfile(pluginViewer?.keptWord ? scope : null);
     const wordAuthorName = wordAuthor ? resolveAccountDisplayLabelV1(wordAuthor) ?? undefined : undefined;
-    const window = useWindowDimensions();
     const [preview, setPreview] = React.useState<Preview>({ key, phase: 'loading' });
     const [attempt, setAttempt] = React.useState(0);
     const { download, downloading, failed: downloadFailed } = useArtifactDownload({ actions, artifactId: props.artifactId,
@@ -186,7 +186,7 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
     } : null, [hasBodyActions, previewable, facts, openFullScreen, download, downloading]);
     // In the Artifact view these sit in its action row beside Share; a History version keeps them under its body.
     const hosted = usePublishArtifactBodyActions(bodyActions);
-    const scrollingWellHeight = Math.round(window.height * 0.75);
+    const scrollingWellHeight = useArtifactWorkHeight();
     const wellHeight = viewer.kind === 'pdf' && columnWidth !== null
         // The page sits inside the well's gap on every side (the PDF page CSS uses the same step).
         ? Math.min(scrollingWellHeight, Math.round((columnWidth - theme.space.s16 * 2) * PDF_PAGE_ASPECT) + theme.space.s16 * 2)

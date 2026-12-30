@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, useWindowDimensions, View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { MarkdownTableBlock } from '@/components/markdown/table/MarkdownTableBlock';
@@ -15,6 +15,7 @@ import { Text } from '@/components/ui/text/Text';
 import { artifactDocumentMarkdown } from './artifactCodeLanguage';
 import { ArtifactProseBody } from './ArtifactProseBody';
 import { readArtifactTable } from './artifactTable';
+import { useArtifactWorkHeight } from './useArtifactWorkHeight';
 
 const SIDE_EDGES = { left: true, right: true } as const;
 const HEAD_FIRST = [0];
@@ -22,8 +23,7 @@ const HEAD_FIRST = [0];
 /** A saved .csv or .tsv as a table. A long one keeps its head in place and draws only the rows in view. */
 export const ArtifactTableBody = React.memo(function ArtifactTableBody({ text }: Readonly<{ text: string }>) {
     const table = React.useMemo(() => readArtifactTable(text), [text]);
-    // The height a page or a PDF takes here before it scrolls by itself.
-    const most = Math.max(560, Math.round(useWindowDimensions().height * 0.75));
+    const most = useArtifactWorkHeight();
     if (!table) return <ArtifactProseBody testID="artifact:body" markdown={artifactDocumentMarkdown(text, text === '' ? null : 'csv')} />;
     return <View testID="artifact:table">
         {table.rows.length * MARKDOWN_TABLE_SHEET_ROW_HEIGHT <= most

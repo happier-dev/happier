@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useWindowDimensions, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { projectArtifactVisualSnapshotWordsV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
@@ -18,6 +18,7 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 
 import { usePublishArtifactBodyActions, type ArtifactBodyActions } from './artifactBodyActions';
 import { artifactOpenFailedTitle } from './artifactKindPresentation';
+import { useArtifactWorkHeight } from './useArtifactWorkHeight';
 import { usePageHeight } from './usePageHeight';
 import { VisualSnapshotWords } from './VisualSnapshotWords';
 
@@ -40,7 +41,7 @@ export function ArtifactHtmlBody(props: Readonly<{
     onRetry?: () => void;
 }>) {
     // A page is read in most of the window; a shorter one ends where it ends.
-    const most = Math.max(560, Math.round(useWindowDimensions().height * 0.75));
+    const most = useArtifactWorkHeight();
     const key = `${props.artifactId}:${props.headerVersion}:${props.bodyVersion ?? ''}`;
     const [preview, setPreview] = React.useState<Preview>({ key, body: props.body, phase: 'loading' });
     const [attempt, setAttempt] = React.useState(0);

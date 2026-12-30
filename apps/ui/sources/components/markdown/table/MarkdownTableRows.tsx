@@ -259,7 +259,7 @@ const MarkdownTableCellView = React.memo(function MarkdownTableCellView(props: R
 }>) {
     const { sheet } = props;
     const cellTextStyle = React.useMemo(
-        () => [props.header ? styles.headerText : styles.cellText, sheet && styles.sheetText, textAlignmentStyle(props.alignment), webCellTextWrapStyle, props.textStyle],
+        () => [props.header ? styles.headerText : styles.cellText, sheet && styles.sheetText, sheet && props.alignment === 'right' && styles.sheetNumber, textAlignmentStyle(props.alignment), webCellTextWrapStyle, props.textStyle],
         [props.alignment, props.header, props.textStyle, sheet],
     );
     const content = props.renderCell({
@@ -352,7 +352,9 @@ const styles = StyleSheet.create((theme) => ({
     sheetFirstCell: {
         backgroundColor: theme.colors.surface.base,
     },
-    sheetText: (({ fontSize, lineHeight, letterSpacing }) => ({ fontSize, lineHeight, letterSpacing, ...Typography.tabular() }))(resolveHappierTypeScale('body', Platform.OS)),
+    sheetText: (({ fontSize, lineHeight, letterSpacing }) => ({ fontSize, lineHeight, letterSpacing }))(resolveHappierTypeScale('body', Platform.OS)),
+    // Even-width digits line numbers up; in a date or an order number they look like code.
+    sheetNumber: { ...Typography.tabular() },
 }));
 
 function cellAlignmentStyle(alignment: MarkdownTableAlignment) {
