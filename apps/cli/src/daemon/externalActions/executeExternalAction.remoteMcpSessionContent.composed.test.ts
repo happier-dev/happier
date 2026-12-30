@@ -3109,6 +3109,25 @@ it.each(['fix', 'human reviewer'] as const)('reports missing %s permission befor
   }, true);
 }, 90_000);
 
+it.each(['e2ee', 'plain'] as const)('refuses a detached %s Review that shall fix without a Session before creating it', async mode => {
+  await withPersonReview(async home => {
+    const plain = mode === 'plain' ? await createPlainAccount() : undefined;
+    const accountId = plain?.id ?? home.accountId;
+    const owner = plain ? await home.plainSdk(plain) : await home.sdk('encrypted');
+    const { machineId } = plain ? await home.mountAdditionalComputer(plain) : home;
+    try {
+      const { sessionId: _attached, ...input } = home.start(accountId);
+      const agent = { kind: 'engine', engineId: 'codex' } as const;
+      const review = ReviewStartInputSchema.parse({ ...input, target: { kind: 'detached' }, then: 'fix', reviewers: [agent, agent] });
+      const before = await db.artifact.count({ where: { accountId } });
+      const refused = await owner.actions.execute(REVIEW_START_ACTION_ID_V1, review, { target: { kind: 'machine', machineId } })
+        .then(() => null, (error: { code?: string }) => error);
+      expect({ code: refused?.code, reviews: await db.artifact.count({ where: { accountId } }) - before,
+        runs: await db.automationRun.count({ where: { accountId } }) }).toEqual({ code: 'session_not_selected', reviews: 0, runs: 0 });
+    } finally { await owner.close(); }
+  }, true);
+}, 90_000);
+
 it.each(['e2ee', 'plain'] as const)("refuses a limited token's start against a person's %s Review round", async mode => {
   await withPersonReview(async home => {
     const plain = mode === 'plain' ? await createPlainAccount() : undefined;

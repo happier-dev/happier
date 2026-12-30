@@ -614,6 +614,11 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               details: { reason: admission.reason, actionId: effect } };
           }
         }
+        // The fixing step writes to the named Session or the one this start came from. Refuse before a Review exists.
+        if (workflowComposition && reviewInput.then === 'fix' && !sourceSessionId && !normalizeId(ctx.defaultSessionId)
+          && reviewReviewerIdsForStartV1(reviewInput).length > 0) {
+          return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected', effectAttempted: false };
+        }
         const documentSubject = reviewInput.subject;
         const isDocumentWorkflowReviewer = ctx.actionCaller?.kind === 'workflowRun'
           && reviewInput.reviewRoundSettlement === 'workflow' && Boolean(reviewInput.reviewReviewerId);
