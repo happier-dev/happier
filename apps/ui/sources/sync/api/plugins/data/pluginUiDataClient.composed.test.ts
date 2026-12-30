@@ -1646,7 +1646,10 @@ it('observes external core Task changes through AccountChange without fetching',
     });
 });
 
-it('wakes the existing hosted Task watch on its Home connection without a Task change', async () => {
+it.each([
+    { kind: 'internalTasks' },
+    { kind: 'kv', key: 'saved-views' },
+] as const)('wakes the existing hosted $kind watch when its own Home connects with no data change', async selection => {
     await withRowReadClient(() => undefined, async () => {
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected Account lifetime');
@@ -1655,7 +1658,6 @@ it('wakes the existing hosted Task watch on its Home connection without a Task c
                 snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [] } }) });
         const { createHostedWebAccountDataBridge } = await import('./hostedWebAccountDataBridge');
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
-        const selection = { kind: 'internalTasks' } as const;
         const publish = vi.fn();
         const bridge = createHostedWebAccountDataBridge({ dataClient: client, publish });
         try {

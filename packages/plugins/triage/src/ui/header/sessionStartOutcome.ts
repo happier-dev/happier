@@ -56,6 +56,8 @@ export type TriageEntrySessionNoticeV1 = Readonly<{
   tone: 'muted' | 'warning' | 'danger' | 'attention';
   labelKey: string;
   label: string;
+  /** A dispatched start must be retried with its retained identity. */
+  retrySameStart?: true;
   /** Values the translated `labelKey` takes (the Session a send names); `label` already carries them in English. */
   labelParams?: Readonly<Record<string, string>>;
   failureCode?: string;
@@ -141,6 +143,17 @@ const REJECTION_NOTICE_V1: Readonly<Record<
   ),
 });
 
+function unknownCreationNotice(): TriageEntrySessionNoticeV1 {
+  return {
+    ...notice(
+      'warning',
+      'plugins.triage.surface.session.creationUnknown',
+      'Happier could not confirm whether this session was created. Pressing again resumes the same one rather than starting a second.',
+    ),
+    retrySameStart: true,
+  };
+}
+
 function settledNotice(
   result: TriageStartEntrySessionResultV1,
   reviewLinkPending: boolean,
@@ -149,6 +162,7 @@ function settledNotice(
     case 'opened':
       return null;
     case 'linked':
+      if (result.finalOpen === 'suppressed') return null;
       return notice(
         'warning',
         'plugins.triage.surface.session.linkedNotOpened',
@@ -184,11 +198,7 @@ function settledNotice(
           'plugins.triage.surface.session.creationAccepted',
           'This session is still being created.',
         )
-        : notice(
-          'warning',
-          'plugins.triage.surface.session.creationUnknown',
-          'Happier could not confirm whether this session was created. Pressing again resumes the same one rather than starting a second.',
-        );
+        : unknownCreationNotice();
     case 'creationFailed': {
       const codes = [result.failureCode, result.failureCause?.errorCode, result.failureCause?.nativeErrorCode]
         .filter((code): code is string => typeof code === 'string');
@@ -371,11 +381,14 @@ export function describeTriageEntrySessionPhaseV1(
           }
         }
         case 'uncertain':
-          return result.phase === 'link'
-            ? notice('warning', 'plugins.triage.surface.session.linkUncertain',
-              'The Session link could not be confirmed. Press again to resume the same request.')
-            : notice('warning', 'plugins.triage.surface.session.handoffUncertain',
-              'Happier could not confirm this action. Press again to resume the same request.');
+          return {
+            ...(result.phase === 'link'
+              ? notice('warning', 'plugins.triage.surface.session.linkUncertain',
+                'The Session link could not be confirmed. Press again to resume the same request.')
+              : notice('warning', 'plugins.triage.surface.session.handoffUncertain',
+                'Happier could not confirm this action. Press again to resume the same request.')),
+            retrySameStart: true,
+          };
         case 'unavailable': {
           const labels: Record<typeof result.reason, string> = {
             configuredActionUnavailable: 'This configured action is no longer available.',
@@ -538,11 +551,7 @@ function unavailableNotice(reason: string, failure?: Extract<TriageEntrySessionS
     // because the reader's next move is identical: press again, and the
     // retained identity resumes the one request rather than making a second.
     case 'startOutcomeUnknown':
-      return notice(
-        'warning',
-        'plugins.triage.surface.session.creationUnknown',
-        'Happier could not confirm whether this session was created. Pressing again resumes the same one rather than starting a second.',
-      );
+      return unknownCreationNotice();
     default: return notice('warning', 'plugins.triage.surface.session.handoffUnavailable', 'This action could not be completed.');
   }
 }

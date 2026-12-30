@@ -1784,10 +1784,13 @@ describe('the mounted PRs & Issues surface', () => {
         { host: 'Tasks page', detailsTarget: undefined, refused: false },
         { host: 'Discussion in the App', detailsTarget: 'app', refused: false },
         { host: 'Discussion in a Session', detailsTarget: 'session', refused: false },
+        { host: 'Discussion with a linked Session that stays closed', detailsTarget: 'app', refused: false, finalOpen: 'suppressed' },
+        { host: 'Discussion with a linked Session that should still open', detailsTarget: 'app', refused: false, finalOpen: 'deferred' },
         { host: 'Discussion with a refused open', detailsTarget: 'app', refused: true },
         { host: 'Discussion remounted after the chooser loses its host', detailsTarget: 'app', refused: false, placement: 'unavailable' },
     ] as const)('hands Create and start to the saved Task once from $host', async (scenario) => {
         const { detailsTarget, refused } = scenario;
+        const finalOpen = 'finalOpen' in scenario ? scenario.finalOpen : undefined;
         const placement = 'placement' in scenario ? scenario.placement : undefined;
         const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } } as const;
         let draftSettled = Promise.withResolvers<SelectActionInputResult>();
@@ -1808,7 +1811,9 @@ describe('the mounted PRs & Issues surface', () => {
         };
         const taken: TaskList['todos'][number] = { ...created, version: 4, updatedAt: 2, state: 'started', claimedAt: 2,
             readiness: { ready: false, reason: 'task_claimed' }, attemptBinding: { sessionId: 'somebody-else' } };
-        const currentTask = placement === undefined ? taken : created;
+        const currentTask = finalOpen !== undefined
+            ? { ...taken, attemptBinding: { sessionId: 'late-session' } }
+            : placement === undefined ? taken : created;
         let persisted = false;
         const harness = createHarness({ noExternalSources: true, details: true, readInternalTasks: async () => ({
             status: 'ok', scope, todos: persisted ? [currentTask] : [], undoneOrder: persisted ? [created.id] : [], completedOrder: [],
@@ -1838,6 +1843,10 @@ describe('the mounted PRs & Issues surface', () => {
             if (placement === 'unavailable' && starts.length === 1) {
                 // A reply lost after dispatch has an unknown outcome.
                 throw new PluginError({ code: 'server_unavailable', retryable: true });
+            }
+            if (finalOpen !== undefined) {
+                return { v: 1, type: 'linked', sessionId: 'late-session', disposition: 'created',
+                    finalOpen, delivery: 'accepted' };
             }
             // The registered Start action's test covers dispatch and zero message sends on this refusal.
             return { v: 1, type: 'linkPending', sessionId: 'late-session', disposition: 'created',
@@ -1972,6 +1981,25 @@ describe('the mounted PRs & Issues surface', () => {
                 }),
             })]);
             expect(starts[0]?.finalOpen).toBeUndefined();
+            const offlineRefusal = 'Happier cannot reach your account right now, so this action cannot start. Try again in a moment.';
+            harness.state.accountReadsUnavailable = true;
+            await pressStart(returning);
+            const catalogWatch = JSON.stringify({ kind: 'kv', key: TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 });
+            const startOptions = () => returning.queryByRole('button', { name: 'Start options' });
+            await vi.waitFor(async () => { expect(await startOptions()).toBeUndefined(); });
+            expect(starts).toHaveLength(1);
+            const outageCopy = document.body.textContent;
+            expect(outageCopy).toContain(unknown);
+
+            harness.state.accountReadsUnavailable = false;
+            await act(async () => {
+                for (const listener of harness.kvObservers.get(catalogWatch) ?? []) listener();
+            });
+            await vi.waitFor(async () => {
+                expect(await startOptions(), 'Start options should return on the same Task after Home reconnect').toBeDefined();
+            });
+            expect(document.body.textContent).not.toContain(offlineRefusal);
+            expect(outageCopy).not.toContain(offlineRefusal);
             await act(async () => { await returning.dispose(); });
             const reopened = await mountDetailsTab('saved-task-reopened-after-dispatch', savedOpen);
             await expect(reopened.getByText(unknown)).resolves.toBeDefined();
@@ -1983,7 +2011,12 @@ describe('the mounted PRs & Issues surface', () => {
             return;
         }
         if (refused) expect(starts).toEqual([]);
-        else {
+        else if (finalOpen !== undefined) {
+            assertStart();
+            const linkedNotOpened = 'The session was created and linked, but it was not opened.';
+            if (finalOpen === 'deferred') await expect(saved.getByText(linkedNotOpened)).resolves.toBeDefined();
+            else expect(document.body.textContent).not.toContain(linkedNotOpened);
+        } else {
             await expect(saved.getByText(startNotice)).resolves.toBeDefined();
             assertStart();
         }

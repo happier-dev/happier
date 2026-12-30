@@ -602,7 +602,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     // Said beside the control that was pressed, never swallowed.
     if (executable.status === 'missing') return { kind: 'missing' as const };
     if (executable.status === 'unavailable') {
-      return { kind: 'unavailable' as const, failure: executable.failure };
+      return { kind: 'catalogUnavailable' as const, failure: executable.failure };
     }
     // The person's launch for this press (the split's Start now / Add instructions…) over the record's own delivery.
     const action = request.launchMode === undefined ? executable.action
@@ -781,6 +781,8 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       {props.workflowSubject === null ? null : orchestrationPrompt === null ? <TriageEntryActionControls
         target={props.target}
         actions={props.actions.actions}
+        accountCatalogReadable={props.actions.read.kind !== 'unreadable'}
+        retrySameStartNotice={notice?.retrySameStart === true || retainedNotice?.retrySameStart === true}
         workflowSubject={props.workflowSubject}
         viewerIsAuthor={props.viewerIsAuthor}
         reviewPreparation={props.reviewPreparation}

@@ -90,7 +90,7 @@ export type TriageEntryActionRequestV1 = Readonly<{
  */
 export type TriageEntryActionRefusalV1 =
   | Readonly<{ kind: 'missing' }>
-  | Readonly<{ kind: 'unavailable'; failure?: PluginError }>;
+  | Readonly<{ kind: 'unavailable' | 'catalogUnavailable'; failure?: PluginError }>;
 
 export type TriageReviewPreparationV1 = 'ready' | 'pending' | 'unsupported';
 
@@ -173,6 +173,8 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
    * fixing code, so the seeded Fix reads "Start" (lab t1). A renamed action keeps the person's own words.
    */
   withoutRepository?: boolean;
+  accountCatalogReadable?: boolean;
+  retrySameStartNotice?: boolean;
   /** Starts the action; resolves to a refusal when the press could start nothing. */
   onAction: (request: TriageEntryActionRequestV1) => void | Promise<TriageEntryActionRefusalV1 | null | void>;
   /** Prepares the exact Send operand for a host press and receives its settlement. */
@@ -343,6 +345,10 @@ export function TriageEntryActionControls(
     return fixAvailable ? planned : planned.filter((action) => readTriageActionIntentV1(action) !== 'fix');
   }, [actions, workflowSubject, fixAvailable]);
   const [refusal, setRefusal] = React.useState<TriageEntryActionRefusalV1 | null>(null);
+  const catalogRecovered = refusal?.kind === 'catalogUnavailable' && props.accountCatalogReadable === true;
+  if (catalogRecovered) setRefusal(null);
+  const visibleRefusal = catalogRecovered || (refusal?.kind === 'catalogUnavailable' && props.retrySameStartNotice === true)
+    ? null : refusal;
   // Which action the last press started, so its own control can say it is starting.
   const [pressedActionId, setPressedActionId] = React.useState<string | null>(null);
   const startingActionId = props.starting === true ? pressedActionId : null;
@@ -749,7 +755,7 @@ export function TriageEntryActionControls(
           </Row>
         ) : props.leading === undefined ? verbs : null}
       </Row>
-      {refusal === null ? null : refusal.kind === 'missing' ? (
+      {visibleRefusal === null ? null : visibleRefusal.kind === 'missing' ? (
         <Status
           tone="warning"
           labelKey="plugins.triage.surface.actions.noLongerAvailable"
@@ -762,9 +768,9 @@ export function TriageEntryActionControls(
             labelKey="plugins.triage.surface.actions.startUnavailable"
             label="Happier cannot reach your account right now, so this action cannot start. Try again in a moment."
           />
-          {refusal.failure === undefined ? null : (
-            <ActionFailureDetails code={refusal.failure.code} details={refusal.failure.data}
-              requestId={readPluginErrorRequestIdV1(refusal.failure)} showReason={false} />
+          {visibleRefusal.failure === undefined ? null : (
+            <ActionFailureDetails code={visibleRefusal.failure.code} details={visibleRefusal.failure.data}
+              requestId={readPluginErrorRequestIdV1(visibleRefusal.failure)} showReason={false} />
           )}
         </Stack>
       )}

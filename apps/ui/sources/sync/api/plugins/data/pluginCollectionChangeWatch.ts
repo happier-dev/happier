@@ -75,7 +75,8 @@ export function registerActivePluginCollectionChangeWatch(input: Readonly<{
         retirement = null;
     };
     activeWatches.add(watch);
-    if (watch.internalTasks === true) {
+    if (watch.internalTasks === true || watch.kvKey !== undefined) {
+        // A failed keyed read may need retry even when catch-up finds no changed entities.
         unsubscribeHome = subscribeHomeAccountChange(event => {
             if (event.source === 'connected') notifyWatches([watch]);
         }, { serverIds: [watch.lifetime.scope.serverId], reconnect: { readNotCurrent: () => true } });
