@@ -625,7 +625,7 @@ describe('ProjectDetailScreen active worktree selection', () => {
                 ? { success: true, snapshot: payload?.cwd === other.rootPath ? addressedSnapshot : snapshot }
                 : { success: false, errorCode: 'FEATURE_UNSUPPORTED' });
         storage.getState().updateWorkspaceScmSnapshot({
-            serverId: otherServerId, machineId: other.machineId, rootPath: other.rootPath,
+            serverId: otherServerId, machineId: 'machine-1', rootPath: other.rootPath,
         }, addressedSnapshot);
 
         viewport.width = width;
