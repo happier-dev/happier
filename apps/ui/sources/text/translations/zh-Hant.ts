@@ -6706,6 +6706,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 question: 'Claude 正在顯示對話框。請開啟終端機查看並選擇如何繼續。',
                 openTerminal: '開啟終端機',
                 description: '在 Claude 終端機中查看並回答該對話框。',
+                openInHerdr: '請在 Herdr 中開啟此工作階段以使用其終端機。',
                 closedInTerminal: '已在 Claude 終端機中關閉',
             },
             multipleQuestions: ({ count }: { count: number }) => `${count} 個問題`,

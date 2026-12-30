@@ -1890,7 +1890,9 @@ attachment, and Stop retires that process before removing the attachment. The sh
 after Claude exits. Session metadata records `terminal.herdrCore = { sessionName, socketPath, terminalId }`.
 `happier attach` runs `hc attach` in the invoking terminal against the recorded Core socket for a
 managed session. From inside that Core or for a borrowed attachment, it names the terminal to
-switch to in Herdr.
+switch to in Herdr. The app hides its attach actions for a borrowed attachment and directs people to
+Herdr for dialog choices that require the terminal. The dialog broker keeps the choices it can apply
+in the app.
 
 Herdr-specific transport lives in `integrations/herdr`. In current development source, the socket client maps
 Windows marker endpoints to Herdr's namespaced pipe address and preserves already-qualified pipe

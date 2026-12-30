@@ -23,6 +23,9 @@ describe('terminalSessionDetails', () => {
             .toBeNull();
         expect(getAttachCommandForSession({ sessionId: 's-hc', terminal: { mode: 'herdr_core', herdrCore: { ...herdrCore, socketPath: '  ' } } }))
             .toBeNull();
+        // `happier attach` refuses a terminal the person started themselves.
+        expect(getAttachCommandForSession({ sessionId: 's-hc', terminal: { mode: 'herdr_core', herdrCore: { ...herdrCore, sessionName: 'adopted-t7-123-456' } } }))
+            .toBeNull();
     });
 
     it('offers attach for an agent-manager row only with its complete identity', () => {
