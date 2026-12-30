@@ -78,6 +78,7 @@ type TestActionExecutorOverrides = Partial<Pick<
     | 'pluginPermissionGrantAction'
     | 'sessionPermissionRespond'
     | 'sessionUserActionAnswer'
+    | 'sessionStatusGet'
     | 'pluginWebhookAction'
     | 'discussionAction'
     | 'sessionList'

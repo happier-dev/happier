@@ -245,8 +245,10 @@ describe('AgentInputPermissionRequests', () => {
         onTestFinished(() => clearPendingNavigationState());
         const address = { serverId: 'home', sessionId: 's1' };
         const request = (id: string) => ({ id, kind: 'permission' as const, tool: 'execute', arguments: { command: id }, turnId: 'turn', createdAt: 5 });
-        const land = (requestId: string, requestCreatedAt = 5) => setPendingNavigationLanding(address, requestId, 'pending', 'prompt', undefined,
-            { ...address, requestId, turnId: 'turn', requestCreatedAt }, 'exact');
+        const land = (requestId: string, requestCreatedAt = 5) => {
+            setPendingNavigationLanding(address, requestId, 'pending', 'prompt', undefined,
+                { ...address, requestId, turnId: 'turn', requestCreatedAt }, 'exact');
+        };
         land('p2');
         const screen = await renderScreen(<AgentInputPermissionRequests sessionId="s1" serverId="home" permissionRequests={['p1', 'p2', 'p3'].map(request)}
             permissionLocationsById={new Map()} metadata={null} canApprovePermissions maxHeightPx={280}
