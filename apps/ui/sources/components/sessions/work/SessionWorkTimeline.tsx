@@ -19,6 +19,8 @@ import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { isWorkStatusFailure } from '@/components/work/status/resolveWorkStatusTone';
+import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
+import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
 import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { findKnownModelName } from '@/sync/domains/models/knownModelName';
 import { t } from '@/text';
@@ -64,6 +66,17 @@ function describeEvent(event: Extract<TimelineItem, { kind: 'event' }>['event'],
         case 'interruption':
         case 'resumed': return { title: [{ name: nameOf(event.branchKey) }] };
     }
+}
+
+/** How one ended, in the state's own word. That nobody has read it yet is a dot beside it, not its ending. */
+function WorkTimelineEnd({ item, theme }: Readonly<{ item: WorkItem; theme: ReturnType<typeof useWorkTheme> }>) {
+    const { unread } = presentWorkItem(item);
+    return (
+        <View style={styles.end}>
+            {unread ? <WorkStatusRowMark status={item.status} testIDSuffix={`session-work-timeline:${item.key}`} /> : null}
+            <HappierWorkStatusWord tone={item.status.tone} theme={theme}>{unread ? describeWorkStatusBucket('finished') : item.status.word}</HappierWorkStatusWord>
+        </View>
+    );
 }
 
 /**
@@ -132,7 +145,7 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
                 return {
                     title: item.line === null ? [{ name: nameOf(lead.key) }] : readNames(joinList(members.map(({ key }) => marked(nameOf(key))))),
                     detail: work ? joinHappierFacts(...work.facts) || null : null,
-                    trailing: work ? <HappierWorkStatusWord tone={work.status.tone} theme={theme}>{work.status.word}</HappierWorkStatusWord> : null,
+                    trailing: work ? <WorkTimelineEnd item={work} theme={theme} /> : null,
                 };
             }
             case 'event': return describeEvent(item.event, nameOf);
@@ -205,4 +218,5 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
 const styles = StyleSheet.create((theme) => ({
     root: { gap: theme.space.s12 },
     names: { gap: theme.space.s6, paddingHorizontal: theme.space.s12 },
+    end: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
 }));

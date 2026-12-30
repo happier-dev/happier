@@ -134,3 +134,15 @@ it('opens Work Timeline on existing facts and reads nothing from the projection 
     });
     expect(projectSessionWorkTimeline(input)).toEqual(timeline);
 });
+
+it('draws a helper of this lead that never worked and never wrote, with no starter it cannot prove', () => {
+    const timeline = projectSessionWorkTimeline({
+        active: true, lead, projection: projectWork(workFixture()),
+        history: { kind: 'ready', pages: [{ nextCursor: null, exchanges: [], personInputs: [], members: [
+            { sessionId: 'lead', starterSessionId: null, startedAt: 0, endedAt: null, turns: [], models: [] },
+            { sessionId: 'helper', starterSessionId: 'lead', startedAt: 2, endedAt: null, turns: [], models: [] },
+        ] }] },
+    })!;
+    expect(timeline.branches.filter(({ key }) => key.startsWith('session:')).map(({ key, agentId, starterKey, startedAtMs }) => [key, agentId, starterKey, startedAtMs]))
+        .toEqual([['session:helper', null, 'session:lead', 2], ['session:replacement', 'claude', null, 3]]);
+});

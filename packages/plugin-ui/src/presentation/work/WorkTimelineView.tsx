@@ -138,8 +138,8 @@ function HappierWorkTimelineViewInner<TOpen>(props: HappierWorkTimelineViewProps
   const { Text } = resolveHappierWorkHost(props.host);
   const metrics = METRICS[props.size];
   const items = useMemo(() => orderItems(timeline, live), [live, timeline]);
-  // The picture never takes more than half of the width from the words, however many lines run at once.
-  const fit = props.width / 2 / timeline.columnCount;
+  // The picture leaves the words the larger part of the width, and never less than half however many lines run at once.
+  const fit = props.width * (timeline.columnCount >= MANY_COLUMNS ? 0.5 : 0.4) / timeline.columnCount;
   const column = Math.min(
     timeline.columnCount >= MANY_COLUMNS && props.size !== 'page' ? MANY_COLUMNS_WIDTH : metrics.column,
     fit >= DENSE_COLUMN ? Math.floor(fit) : fit,
@@ -208,7 +208,7 @@ function HappierWorkTimelineViewInner<TOpen>(props: HappierWorkTimelineViewProps
   const span = known.length > 1 ? known.at(-1)! - known[0]! : 0;
   // Times share one column as wide as the longest of them: "7:27 PM" needs more room than "19:27".
   const times = items.map(({ atMs }, index) => atMs === null ? '—' : props.formatTime(atMs, items[index - 1]?.atMs ?? null));
-  const timeWidth = Math.max(metrics.timeWidth, Math.max(...times.map(({ length }) => length)) * 7.2);
+  const timeWidth = Math.max(metrics.timeWidth, Math.max(...times.map(({ length }) => length)) * 7.2 + 6);
   const gapAfter = (index: number) => {
     const here = items[index]!;
     const next = items[index + 1];

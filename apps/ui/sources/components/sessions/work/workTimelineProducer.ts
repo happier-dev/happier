@@ -103,6 +103,9 @@ export function projectSessionWorkTimeline(input: Readonly<{
                 : member.endedAt !== null ? { kind: 'ended', atMs: member.endedAt } : { kind: 'ongoing' },
         });
     }
+    // Turns, exchanges and births say nothing of a Session that was put under this lead and never worked. It is still one of the helpers.
+    const told = new Set([lead.key, ...branches.map(({ key }) => key)]);
+    branches.push(...projection.sessions.filter(({ key }) => !told.has(key)).map(item => ({ ...toBranch(item), agentId: item.agentId })));
     // The line that comes back already tells its last reply.
     const replies = new Set([...returned.values()].map(reply => `exchange:${reply.recipient.messageId}`));
     return { lead: historicalLead, branches: [...branches, ...nonSessions], events: events.filter(({ key }) => !replies.has(key)) };
