@@ -2738,6 +2738,33 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         }
     });
 
+    it('says nothing was sent when the page was still busy with another command', async () => {
+        allowSpokenApproval(true);
+        const { machine, page, sent, work } = draft;
+        await draft.fill('#to', 'nora@example.test');
+        const asked = await draft.askToSend();
+        draft.readOut();
+        await draft.personSpeaks();
+        const reached = createDeferred<void>();
+        const release = createDeferred<void>();
+        const other = machine.executeControlCommand({ kind: 'reload', commandId: 'other-agent',
+            browserSessionId: page.browserSessionId, viewId: page.viewId }, 'account_automation', async () => {
+            reached.resolve();
+            await release.promise;
+            return { v: 1, commandId: 'other-agent', status: 'dispatched', adapterKind: 'externalUrl', events: [] };
+        });
+        await reached.promise;
+        try {
+            const result = await draft.tool('approval_request_decide', { artifactId: asked.artifactId, decision: 'approve' });
+            expect(result).toMatchObject({ status: 'error', errorCode: 'automation_busy' });
+            expect(work.read()).toMatchObject({ phase: 'refused', review: null });
+            expect(sent).toEqual([]);
+        } finally {
+            release.resolve();
+            await other;
+        }
+    });
+
     it('asks for the same step from a Session, a Workflow or a plugin, and for a tab nobody shared', async () => {
         const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         const execute = createFrontDoorActionExecute();
