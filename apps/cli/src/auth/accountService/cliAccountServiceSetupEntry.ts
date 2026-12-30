@@ -28,8 +28,12 @@ import {
   projectAuthenticationMethodCatalogFromAuthEntry,
   type ProjectedAuthenticationCatalog,
 } from '@happier-dev/cli-common/authentication/authMethodCatalog';
-import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, type HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
-import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
+import {
+  CredentialRequestRedirectError,
+  fetchWithCredentialRedirectRefusal,
+  resolveHomeTargetFromDescriptor,
+  type HomeTargetInput,
+} from '@happier-dev/cli-common/homeTarget';
 import { normalizeAccountServiceEndpoint } from '@happier-dev/protocol/auth/accountServiceEndpoint';
 import { HomeClientCertificateUnavailableError, readHomeHttpsOrigin } from '@/server/homeClientCertificateFiles';
 import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
@@ -46,7 +50,11 @@ import { readServerAdvertisedUrls } from '@/server/serverCapabilities';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { acquireTerminalAuthEnrollmentRuntime, closeTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
-import { verifyTerminalAuthEnrollmentFirstContact, verifyTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
+import {
+  KeptHomeEnrollmentDestinationError,
+  verifyTerminalAuthEnrollmentFirstContact,
+  verifyTerminalAuthEnrollmentRuntime,
+} from '@/auth/terminalAuthEnrollmentClient';
 import {
   adoptServerProfileHomeConnectionDescriptor,
   useServerProfile,
@@ -505,6 +513,7 @@ export async function runCliAccountServiceSetupEntry(
     && context.target.kind === 'https_url'
     && isPrivateHttpHomeApplicationUrl(context.target.url);
   let contextPolicy = context.kind === 'none' ? undefined : context.policy;
+  let observedContextHomeIdentity: string | undefined;
   let keptEnrollment: CliKeptHomeEnrollment | null = null;
   const acquireContextTransport = (target: NonNullable<typeof contextTarget>) => keptEnrollment?.kind === 'https'
     ? acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, input.signal, 'standard_only', keptEnrollment.redirect)
@@ -544,7 +553,9 @@ export async function runCliAccountServiceSetupEntry(
             ? { kind: 'cancelled' }
             : { kind: 'account_service_unavailable' };
         }
-        const homeServerIdentityId = verifyTerminalAuthEnrollmentFirstContact({ target: contextTarget, runtime: acquired?.runtime, snapshot });
+        observedContextHomeIdentity = verifyTerminalAuthEnrollmentFirstContact({
+          target: contextTarget, runtime: acquired?.runtime, snapshot,
+        });
         if (input.onHomeAdvertisedWebappUrl) {
           const webappUrl = readServerAdvertisedUrls(snapshot)?.webappUrl;
           if (webappUrl) input.onHomeAdvertisedWebappUrl(webappUrl);
@@ -567,7 +578,7 @@ export async function runCliAccountServiceSetupEntry(
             if (canCreateEncryptedAccount) {
               const { canonicalServerUrl } = snapshot.features.capabilities.server;
               input.onPrivateHomeKeySignup?.({
-                serverApiUrl: contextTarget.applicationUrl, serverIdentityId: homeServerIdentityId,
+                serverApiUrl: contextTarget.applicationUrl, serverIdentityId: observedContextHomeIdentity,
                 ...(canonicalServerUrl ? { canonicalServerUrl } : {}),
               });
             }
@@ -637,6 +648,14 @@ export async function runCliAccountServiceSetupEntry(
       return { kind: selectedEntry === 'direct' ? 'direct_home_selected' : 'cancelled' };
     }
   }
+  const explicitHomeServerIdentityId = input.intent?.kind === 'enter' && input.intent.target.kind === 'explicit'
+    ? input.intent.target.homeServerIdentityId
+    : observedContextHomeIdentity ?? contextTarget?.homeServerIdentityId ?? undefined;
+  if (context.kind !== 'none' && input.stopAfter !== 'sign_in' && explicitHomeServerIdentityId === undefined) {
+    if (selfTransport) await selfTransport.close().catch(() => undefined);
+    return { kind: 'home_unavailable' };
+  }
+
   if (effectiveService.kind === 'self') {
     try {
       selfTarget = contextTarget ?? await resolveCliHomeTarget(effectiveService.target);
@@ -942,8 +961,14 @@ export async function runCliAccountServiceSetupEntry(
           signal?: AbortSignal,
           preferredTransport?: Parameters<typeof acquireTerminalAuthEnrollmentRuntime>[1],
         ) => acquireTerminalAuthEnrollmentRuntime(
-          descriptor, preferredTransport, signal, undefined,
-          resolveDescriptorApplicationOrigin(descriptor) === kept?.applicationUrl ? kept.redirect : undefined,
+          kept
+            ? {
+              target: resolveHomeTargetFromDescriptor({ descriptor, authority: 'trusted_enrollment' }),
+              keptEnrollment: kept,
+            }
+            : descriptor,
+          preferredTransport,
+          signal,
         );
         const completeCommittedHomeCredential = async (inputValue: Readonly<{
           homeServerIdentityId: string;
@@ -1233,7 +1258,8 @@ export async function runCliAccountServiceSetupEntry(
               try {
                 commit = await failure.retryMaterial();
               } catch (retryError) {
-                if (retryError instanceof CredentialRequestRedirectError) throw retryError;
+                if (retryError instanceof CredentialRequestRedirectError
+                  || retryError instanceof KeptHomeEnrollmentDestinationError) throw retryError;
                 return mapCommittedMaterialFailure(homeServerIdentityId, retryError, selection, directoryAdoptionFailures)
                   ?? { kind: 'home_unavailable' };
               }
@@ -1302,7 +1328,8 @@ export async function runCliAccountServiceSetupEntry(
             };
           }
           if (enrollment.kind === 'unavailable') {
-            if (enrollment.error instanceof CredentialRequestRedirectError) throw enrollment.error;
+            if (enrollment.error instanceof CredentialRequestRedirectError
+              || enrollment.error instanceof KeptHomeEnrollmentDestinationError) throw enrollment.error;
             const materialFailure = mapCommittedMaterialFailure(
               homeServerIdentityId,
               enrollment.error,
@@ -1401,11 +1428,7 @@ export async function runCliAccountServiceSetupEntry(
         };
         return await mapJourney(await runAccountServiceDirectoryJourney({
           directory,
-          ...(input.intent?.kind === 'enter' && input.intent.target.kind === 'explicit'
-            ? { explicitHomeServerIdentityId: input.intent.target.homeServerIdentityId }
-            : contextTarget?.homeServerIdentityId
-              ? { explicitHomeServerIdentityId: contextTarget.homeServerIdentityId }
-            : {}),
+          explicitHomeServerIdentityId,
           issuerServerIdentityId: service.serverIdentityId,
           shouldCancel: () => signal?.aborted === true,
           adoptHome: adoptDirectoryHome,
@@ -1413,7 +1436,7 @@ export async function runCliAccountServiceSetupEntry(
         }));
       } catch (error) {
         if (error instanceof CredentialRequestRedirectError || error instanceof HomeClientCertificateUnavailableError
-          || error instanceof CliAccountModeDowngradeUnverifiedError) throw error;
+          || error instanceof KeptHomeEnrollmentDestinationError || error instanceof CliAccountModeDowngradeUnverifiedError) throw error;
         return { kind: 'account_service_unavailable' };
       }
     },
