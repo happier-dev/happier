@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
+import { createFetchPluginHttpRuntime, createPluginHttpService } from '@happier-dev/cli-common/plugins/http';
 import type { NotificationSendRequest } from '@happier-dev/plugin-sdk/notifications';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { senders, type SendContext } from './send.js';
@@ -66,7 +67,7 @@ describe('outbound notification provider contracts', () => {
     expect(await senders[provider](request, context)).toEqual({ deliveryId: request.deliveryId, channelId: request.channelId, status: 'accepted', evidence: 'provider' });
     expect(http).toHaveBeenCalledTimes(1);
     const [sent, options] = http.mock.calls[0];
-    expect(sent).toMatchObject({ url, method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', ...headers } });
+    expect(sent).toMatchObject({ url, method: 'POST', headers: { 'content-type': 'application/json', ...headers } });
     expect(JSON.parse(new TextDecoder().decode(sent.body))).toEqual(payload);
     expect(options?.signal).toBe(context.signal);
   });
@@ -88,6 +89,40 @@ describe('outbound notification provider contracts', () => {
     expect(await senders.gotify(request, context)).toEqual({ deliveryId: request.deliveryId, channelId: request.channelId,
       status: 'failed', code: 'notification_http_403', retryable: false });
     expect(http).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['returns an HTTP 308 without following it', 'redirect', { status: 'failed', code: 'notification_http_308', retryable: false }],
+    ['keeps a lost acknowledgment unknown without replaying the POST', 'disconnect', { status: 'outcomeUnknown', code: 'plugin_notification_outcome_unknown' }],
+  ] as const)('Gotify %s', async (_title, outcome, expected) => {
+    const received: Array<{ method: string | undefined; path: string | undefined; body: string }> = [];
+    const server = createServer((incoming, response) => {
+      let body = '';
+      incoming.setEncoding('utf8');
+      incoming.on('data', (chunk: string) => { body += chunk; });
+      incoming.on('end', () => {
+        received.push({ method: incoming.method, path: incoming.url, body });
+        if (incoming.url === '/redirect-target') {
+          response.writeHead(200).end();
+        } else if (outcome === 'redirect') {
+          response.writeHead(308, { location: '/redirect-target' }).end();
+        } else {
+          incoming.socket.destroy();
+        }
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('HTTP receiver did not bind');
+      const { context } = boundary({ settings: { 'gotify-url': `http://127.0.0.1:${address.port}/base` } });
+      context.services.http = createPluginHttpService({ adapter: createFetchPluginHttpRuntime(fetch) });
+
+      const result = await senders.gotify(request, context);
+
+      expect(received).toEqual([{ method: 'POST', path: '/base/message', body: JSON.stringify({ title: request.title, message: request.body }) }]);
+      expect(result).toEqual({ deliveryId: request.deliveryId, channelId: request.channelId, ...expected });
+    } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
   });
 
   it('retains the safe preparation cause without attempting delivery', async () => {
