@@ -173,6 +173,6 @@ const styles = StyleSheet.create((theme) => ({
     number: { minWidth: 16, fontVariant: ['tabular-nums'] },
     place: { ...Typography.mono(), color: theme.colors.text.secondary },
     add: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.divider },
-    addInput: { ...Typography.variant('reading'), color: theme.colors.text.primary, minHeight: 42, paddingHorizontal: theme.space.s14, paddingVertical: theme.space.s10, outlineStyle: 'none' as never, ...(Platform.OS === 'web' ? { fieldSizing: 'content' as never } : null) },
+    addInput: { ...Typography.variant('reading'), color: theme.colors.text.primary, minHeight: 42, paddingHorizontal: theme.space.s14, paddingVertical: theme.space.s10, ...(Platform.OS === 'web' ? { fieldSizing: 'content' } : null) },
     rest: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: theme.space.s8, marginTop: theme.space.s14 },
 }));

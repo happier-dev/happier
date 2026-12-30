@@ -264,7 +264,7 @@ function FindingBeside({ parts }: Readonly<{ parts: ReviewFindingParts }>) {
 
 const NONE: ReadonlySet<string> = new Set();
 /** Fixed goes to the right, as it is to the left, later down and out of sight. */
-const WAY_OF: Readonly<Record<ReviewFindingDecision, ReviewWalkWay | null>> = { accept: 'right', reject: 'left', defer: 'down', undecided: null };
+const WAY_OF: Readonly<Record<ReviewFindingDecision, ReviewWalkWay>> = { accept: 'right', reject: 'left', defer: 'down' };
 /** Enter presses what has the focus; it decides nothing by itself. */
 const noAdvance = () => {};
 const LETTERS = { reject: 'i', defer: 'd', ask: 'a', accept: 'f' } as const;
