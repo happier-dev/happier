@@ -1071,9 +1071,18 @@ describe('voice tool handlers', () => {
         metadata: { ...createSessionFixture().metadata!, summary: { text: 'Calling Home notes', updatedAt: 1 } },
       });
       storage.getState().applySessions([sameIdOnCallingHome]);
+      const { useSessionSurfaceActivation } = await import('@/components/sessions/shell/view/useSessionSurfaceActivation');
+      const { getFocusedSessionAddress } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+      const { resolveVoiceBindingBySessionId } = await import('@/voice/binding/resolveVoiceBindingBySessionId');
+      const foreground = await renderHook(() => useSessionSurfaceActivation({
+        sessionId: 's2', serverId: homeA, surfaceFocused: true, surfaceVisible: true, routeAnchor: false,
+      }));
       const { voiceHooks } = await import('@/voice/context/voiceHooks');
       const heardAnswer = vi.spyOn(voiceHooks, 'onSessionAnswerDelivered');
       try {
+        expect(getFocusedSessionAddress()).toEqual({ serverId: homeA, sessionId: 's2' });
+        expect(resolveVoiceBindingBySessionId({ sessionId: harness.controlSessionId })?.targetSessionAddress)
+          .toEqual({ serverId: homeA, sessionId: 's1' });
         harness.beginPersonTurn();
         await harness.deliverTool('cross-home-wait', 'sendSessionMessage', {
           sessionTitle: 'Other summary', serverId: homeB, message: 'Please run the checks.', reply: 'wait',
@@ -1088,6 +1097,7 @@ describe('voice tool handlers', () => {
         expect(heardAnswer).toHaveBeenCalledExactlyOnceWith({ serverId: target.serverIdentityId, sessionId: 's_other' });
       } finally {
         heardAnswer.mockRestore();
+        await foreground.unmount();
       }
 
       harness.beginPersonTurn();
