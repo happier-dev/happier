@@ -105,6 +105,7 @@ import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntim
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { storage } from '@/sync/domains/state/storage';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSideChatDeviceState } from '@/sync/domains/session/sideChatDeviceState';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
 import { sync } from '@/sync/sync';
@@ -1737,6 +1738,52 @@ it('keeps a record attachment out of a Session pinned to another record across S
         await act(async () => owner.replaceDocument(before));
       }
     } finally { holdHistory.resolve(undefined); release(); }
+  });
+});
+
+it.each([
+  { placement: 'docked', savedPlacement: 'floating' },
+  { placement: 'floating', savedPlacement: 'docked' },
+] as const)('moves a covered draft to $placement through the placement Action', async ({ placement, savedPlacement }) => {
+  await withSeedLifecycle(`covered-draft-${placement}`, false, async h => {
+    await h.open();
+    const press = async (label: string) => {
+      const control = h.container.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+      expect(control).not.toBeNull();
+      await act(async () => { control!.click(); });
+    };
+    await press(t('sideChat.dock'));
+    if (savedPlacement === 'floating') await press(t('sideChat.float'));
+    expect(readSideChatDeviceState(h.scope).placement).toBe(savedPlacement);
+
+    const words = 'Keep these words in the covered draft';
+    await h.edit(words);
+    const draftId = h.draftId();
+    const frame = (kind: 'docked' | 'floating') => kind === 'docked'
+      ? h.editor()?.closest('[data-testid="side-chat-draft-docked"]')?.parentElement
+      : h.editor()?.closest<HTMLElement>('[style*="translate3d"]');
+    expect(getComputedStyle(frame(savedPlacement)!).display).not.toBe('none');
+
+    const covering = h.registerSession(createSessionFixture({ id: 'covering-side-chat', serverId: h.scope.serverId }));
+    await act(async () => { expect(await h.existingAction(covering)).toEqual({ status: 'applied' }); });
+    expect(h.draftId()).toBe(draftId);
+    expect(getComputedStyle(frame(savedPlacement)!).display).toBe('none');
+
+    const actionContext = { surface: 'ui', serverId: h.scope.serverId, expectedAccountId: h.scope.accountId } as const;
+    await act(async () => {
+      expect(await invokeSideChatAction(SIDE_CHAT_ACTION_IDS.switch, {
+        target: { serverId: h.scope.serverId, draft: true }, placement,
+      }, actionContext)).toEqual({ status: 'applied' });
+    });
+    expect(getComputedStyle(frame(placement)!).display).toBe('none');
+    await act(async () => {
+      expect(await invokeSideChatAction(SIDE_CHAT_ACTION_IDS.close, { target: covering }, actionContext))
+        .toEqual({ status: 'applied' });
+    });
+    expect(getComputedStyle(frame(placement)!).display).not.toBe('none');
+    expect(h.draftId()).toBe(draftId);
+    expect(h.draft(draftId)?.input).toBe(words);
+    expect(readSideChatDeviceState(h.scope).placement).toBe(savedPlacement);
   });
 });
 

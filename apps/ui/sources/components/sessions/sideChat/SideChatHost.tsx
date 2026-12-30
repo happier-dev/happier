@@ -495,10 +495,12 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         current.seed.onCreated?.(target);
     }, [draftWindowId, lifetime, presentation]);
     const placeDraft = useEventCallback((placement: SideChatPlacement, options?: { remember: boolean }) => {
-        if (!desktopRef.current || (!draftVisible && !draftCollapsed)) return false;
-        if (options?.remember !== false) presentation?.choosePlacement(placement);
-        setDraft(current => current?.owner === presentation && current.frame.stagger === draftWindowId
-            ? { ...current, frame: { ...current.frame, placement } } : current);
+        const current = draftPresented.current;
+        if (!desktopRef.current || !current || current.owner !== presentation) return false;
+        const { owner, frame } = current;
+        if (options?.remember !== false) owner.choosePlacement(placement);
+        setDraft(draft => draft?.owner === owner && draft.frame.stagger === frame.stagger
+            ? { ...draft, frame: { ...draft.frame, placement } } : draft);
         return true;
     });
     const placeActionDraft = React.useCallback((placement: SideChatPlacement) =>
