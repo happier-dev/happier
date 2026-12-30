@@ -156,23 +156,34 @@ async function readRetainedBootCredentials(receivePrepared?: ReceivePreparedBoot
 }
 
 /** An exact web destination chooses the boot Home only when it can supply the boot Account. */
-async function readAddressedWebBootCredentials(target: BootHome & { serverId: string }, scope: 'device' | 'tab'): Promise<AuthCredentials | null> {
+async function readAddressedWebBootCredentials(
+    target: BootHome & { serverId: string },
+    scope: 'device' | 'tab',
+    preferForegroundHome: boolean,
+): Promise<AuthCredentials | null> {
     const active = getActiveServerSnapshot();
-    if (isSelectedBootHome(target)) {
-        const retained = await readBootHomeCredentials(target, false);
+    const isPending = () => getActiveServerSnapshot().generation === active.generation;
+    const targetIsForeground = isSelectedBootHome(target, active);
+    if (targetIsForeground || preferForegroundHome) {
+        const retained = targetIsForeground
+            ? await readBootHomeCredentials(target, false)
+            : await readRetainedBootCredentials(target.receivePrepared);
         if (retained) return retained;
-    } else {
+        if (!isPending()) return null;
+    }
+    if (!targetIsForeground) {
         const addressed = await readBootHomeCredentials(target, false, {
-            isPending: () => getActiveServerSnapshot().generation === active.generation,
+            isPending,
             select: () => setActiveServer({ serverId: target.serverId, scope }),
         });
         if (addressed) return addressed;
-        if (getActiveServerSnapshot().generation !== active.generation) return null;
-        const retained = await readRetainedBootCredentials(target.receivePrepared);
-        if (retained) return retained;
+        if (!isPending()) return null;
+        if (!preferForegroundHome) {
+            const retained = await readRetainedBootCredentials(target.receivePrepared);
+            if (retained) return retained;
+        }
     }
 
-    const isPending = () => getActiveServerSnapshot().generation === active.generation;
     for (const profile of listServerProfiles()) {
         if (!isPending()) return null;
         if (areServerProfileIdentifiersEquivalent(profile.id, target.serverId)
@@ -269,7 +280,8 @@ export async function resolveBootCredentials(platformOs: string, target?: Readon
             await finishNativeConfirmedAccountErasure(scope, getActiveServerSnapshot().serverUrl);
         }
     }
-    const routineSelectionScope = target ? 'tab' : resolveRoutineServerSelectionScope(platformOs, isDesktopHost());
+    const desktopHost = isDesktopHost();
+    const routineSelectionScope = target ? 'tab' : resolveRoutineServerSelectionScope(platformOs, desktopHost);
     const webServerOverride = platformOs === 'web' && !target
         ? readWebServerUrlOverrideFromLocation()
         : null;
@@ -300,11 +312,14 @@ export async function resolveBootCredentials(platformOs: string, target?: Readon
             return webServerOverride || destinationServerId ? null : await readRetainedBootCredentials(receivePrepared);
         }
         if (destinationServer && !target && !webServerOverride && !canUseStackDesktopBootCredentials(credentialServerUrl)) {
+            const navigation = desktopHost ? undefined : globalThis.window?.performance
+                ?.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined;
+            const preferForegroundHome = navigation?.type === 'reload' || navigation?.type === 'back_forward';
             return await readAddressedWebBootCredentials({
                 serverUrl: credentialServerUrl,
                 serverId: savedBootServer.id,
                 receivePrepared,
-            }, routineSelectionScope);
+            }, routineSelectionScope, preferForegroundHome);
         }
         if (webServerOverride) {
             await bootstrapActiveServerFromWebLocation({
