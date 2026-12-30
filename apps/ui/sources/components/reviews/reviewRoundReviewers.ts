@@ -15,7 +15,7 @@ import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/back
 import { resolveAgentIdFromFlavor, type AgentId } from '@/agents/catalog/catalog';
 import { resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { createSessionAgentSignInRoute, presentSessionAgentAuthRequired } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
-import { presentExecutionRunFailureSummary, presentProviderRuntimeRefusal, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isUsageLimitedRuntimeIssue, presentExecutionRunFailureSummary, presentProviderRuntimeRefusal, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
@@ -204,7 +204,8 @@ export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefine
   // one, the action owner's words for the code lead ("Choose another model…"), unless they are only the producer's
   // composed text, which carries the code inline and its CLI recovery (J5 N2): then a code the run-failure owner names
   // takes its words ("Provider is rate limited"). The code stays in Details.
-  const named = (code: string | undefined) => code && presentSessionStartupFailureCause(code, issue) !== null
+  const named = (code: string | undefined) => code
+    && (isUsageLimitedRuntimeIssue(issue) || presentSessionStartupFailureCause(code, issue) !== null)
     ? presentExecutionRunFailureSummary({ code, ...(issue ? { runtimeIssueV1: issue } : {}) }).summary : null;
   const issueWords = named(issue?.code);
   if (issueWords) return issueWords;
@@ -473,7 +474,7 @@ const MACHINE_PROVIDER_ERRORS: ReadonlySet<string> = new Set<ProviderErrorCodeV1
 function reviewerEngineStopped(reason: ReviewerReason | undefined): boolean {
   if (!reason || reason.run === 'cancelled') return false;
   const { source, code } = reason.runtimeIssue ?? {};
-  return source === 'usage_limit' || source === 'auth_error' || source === 'team_credential'
+  return isUsageLimitedRuntimeIssue(reason.runtimeIssue) || source === 'auth_error' || source === 'team_credential'
     || code === 'agent_startup_model_reconciliation_failed'
     || [reason.errorCode, code].some(value => ProviderErrorCodeV1Schema.safeParse(value).success && !MACHINE_PROVIDER_ERRORS.has(value!));
 }

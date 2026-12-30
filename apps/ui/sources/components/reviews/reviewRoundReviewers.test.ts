@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { createReviewRecordPortV1, ReviewArtifactBodyV1Schema, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { createReviewRecordPortV1, projectReviewRoundReviewerOutcomeV1, ReviewArtifactBodyV1Schema, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { projectReviewRunReasonV1, ReviewReviewerOutcomeV1Schema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import settledRound from '@/dev/testkit/fixtures/settledReviewRound.json';
 import historicalRound from '@/dev/testkit/fixtures/historicalReviewRound.json';
@@ -339,6 +339,22 @@ it('names the runtime issue a generic run failure carries, never the composed pr
   expect(reason).not.toBeNull();
   expect(reason).not.toContain('provider_endpoint_rate_limited');
   expect(reason).not.toContain('Reload current Provider state');
+});
+
+it('names the reviewer usage limit carried by a generic Run failure', async () => {
+  const { t } = await import('@/text');
+  const round = ReviewArtifactBodyV1Schema.parse(twoStepRound).rounds[0]!;
+  const reviewerId = round.reviewerIds[0]!;
+  const receipt = ReviewReviewerOutcomeV1Schema.parse({ key: reviewerId, outcome: 'failed',
+    ...projectReviewRunReasonV1({ status: 'failed', error: {
+      code: 'execution_run_failed', message: 'Execution failed',
+      runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', occurredAt: 5,
+        code: 'usage_limit_reached', source: 'usage_limit' },
+    } }, 'failed'),
+  });
+  const result = projectReviewRoundReviewerOutcomeV1(reviewerId, round, { outcome: 'failed', reviewerOutcomes: [receipt] });
+  const [reviewer] = projectReviewRoundReviewers({ ...round, reviewerOutcomes: [result] }, undefined);
+  expect(reviewer).toMatchObject({ reason: t('session.usageLimitRecovery.banner.title'), engineStopped: true });
 });
 
 it('says a reviewer stopped on its Agent sign-in, from the typed cause its Run settled with', async () => {

@@ -19,6 +19,7 @@ import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactSt
 // The Review page's quiet states (U8 R3 B3–B5): what it says with no score, no findings, and a finding it can't show.
 installSessionFilesViewBoundaries({ platformOS: 'web' });
 await prepareSessionFilesViewTestkit();
+const { ReviewDetailHost } = await import('./ReviewDetailHost');
 let fixture:
   | Awaited<ReturnType<typeof createSessionFilesViewFixture>>
   | undefined;
@@ -99,7 +100,6 @@ async function renderReview(
   fixture.artifacts.replaceStoredRow(
     createPlainArtifactHttpFixture(artifact, 'alice'),
   );
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
   return await fixture.render(
     <ReviewDetailHost
       artifact={artifact} presentation={params.presentation}
@@ -305,7 +305,8 @@ it('leads from the failed round\'s own reason to the sign-in of the Agent that n
 });
 
 it.each([
-  { stopped: 'its usage limit', offers: true, reason: { run: 'failed', runtimeIssue: { code: 'usage_limit', source: 'usage_limit' } } },
+  { stopped: 'its usage limit', offers: true, reason: { run: 'failed', errorCode: 'execution_run_failed',
+    error: 'Execution failed', runtimeIssue: { code: 'usage_limit_reached', source: 'usage_limit' } } },
   { stopped: 'its sign-in', offers: true, reason: { run: 'failed', errorCode: 'provider_endpoint_auth_required' } },
   { stopped: 'its computer', offers: false, reason: { run: 'failed', errorCode: 'machine_offline' } },
   { stopped: 'its gateway computer', offers: false, reason: { run: 'failed', errorCode: 'provider_gateway_machine_offline' } },
@@ -317,6 +318,9 @@ it.each([
   } });
   try {
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:failed-run')).not.toBeNull());
+    if ('runtimeIssue' in reason && reason.runtimeIssue?.source === 'usage_limit') {
+      expect(screen.getTextContent()).toContain(t('session.usageLimitRecovery.banner.title'));
+    }
     expect(screen.findHostByTestId('review-detail:failed-change-model') !== null).toBe(offers);
     if (offers) {
       const { Modal } = await import('@/modal');
