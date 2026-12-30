@@ -71,7 +71,8 @@ it.each(readBundledPluginPackageNames(repoRoot))('loads shipped runtime entries 
     if (daemon) {
       const sourceEntryPath = resolveBundledDaemonEntryPath(projectRoot, 'source');
       const { sessionRunnerFactories } = await evaluatePluginAuthorRuntimeStagingSource({
-        locator: sourceEntryPath, rootPath: projectRoot, loadModule: loadSource,
+        // The build reads the manifest from the root entry, also when the daemon has an entry of its own.
+        locator: join(projectRoot, 'src/index.ts'), rootPath: projectRoot, loadModule: loadSource,
         authority: { kind: 'bundled_first_party', pluginId: manifest.id, packageRootPath: projectRoot },
       });
       const daemonExternalReads = new Set<string>();

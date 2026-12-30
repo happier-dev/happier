@@ -705,7 +705,7 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
       // What failed did fail. Nothing else is known, not even that an earlier failure is gone.
       const lost = code === 137 ? `a part of the run was killed: ${reason}` : code === 124 ? reason : healthy ? '' : !suites.length && strays.length ? `no test ran: ${strays.map(({ text }) => cause(text)).join(' | ')}` : `no test failed, but the run did: ${reason}`;
       // A copy of the sources has no built packages, no full Chrome and no released version beside it. A case that needs one didn't run; GitHub, which has them, answers.
-      const unbuilt = /(?:Cannot find module '[^']*\/|entrypoint modules: |ENOENT: [^']*'[^']*\/)dist(?:\/|')|(?:Cannot find module '|Could not resolve ")@happier-dev\/|Real built SDK closure is missing|use a full Chrome via|Host system is missing dependencies to run browsers|require native preparation of the target artifacts|The released checkout was not found/u;
+      const unbuilt = /(?:Cannot find module '[^']*\/|entrypoint modules: |ENOENT: [^']*'[^']*\/)dist(?:\/|')|(?:Cannot find module '|Could not resolve ")@happier-dev(?:-canonical-workspace)?\/|Real built SDK closure is missing|use a full Chrome via|Host system is missing dependencies to run browsers|require native preparation of the target artifacts|The released checkout was not found/u;
       // Vitest shortens the message in its report, not in what it prints: a block for each error, headed by the cases that had it.
       const blocks = output.replace(/\u001b\[[\d;]*m/gu, '').split(/^⎯+\[\d+\/\d+\]⎯$/mu);
       const heads = (block, title) => lines(block).some(line => / FAIL {2}(?:\|[^|]*\| )?(.*)$/u.exec(line)?.[1].replaceAll(' > ', ' ') === title);
