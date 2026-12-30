@@ -288,6 +288,7 @@ function StepSessionFields(
   }>,
 ): React.ReactElement {
   const { inspector, draft, step, onChange, testIDPrefix } = props;
+  const stacked = React.useContext(WorkflowKindCardLabelTrack)?.stacked === true;
   const changedKey = listWorkflowStepSessionChanges(step).join('|');
   const [ownPolicy, inheritedPolicy] = React.useMemo(() => {
     const changed = new Set(changedKey.split('|'));
@@ -331,7 +332,7 @@ function StepSessionFields(
   return (
     <>
       {ownSummary.length === 0 && !ownQuietHelper ? null : (
-        <View style={styles.chipsSection}>{chips(ownPolicy, `${testIDPrefix}-step`, ownQuietHelper)}</View>
+        <View style={[styles.chipsSection, stacked ? styles.chipsSectionStacked : null]}>{chips(ownPolicy, `${testIDPrefix}-step`, ownQuietHelper)}</View>
       )}
       <View style={styles.disclosures}>
         {inheritedPolicy.length === 0 && ownQuietHelper ? null : (
@@ -398,6 +399,8 @@ const styles = StyleSheet.create((theme) => ({
   chipsSection: {
     paddingStart: HAPPIER_FILTER_CHIP_METRICS.paddingHorizontalPx + 1,
   },
+  // On a phone the field above already ends with room of its own (`actionFieldStack`), which counts toward the chips' gap.
+  chipsSectionStacked: { marginTop: -theme.space.s8 },
   // The two quiet lines stand together below every field (lab `.wc-discs`).
   disclosures: {
     marginTop: theme.space.s24,

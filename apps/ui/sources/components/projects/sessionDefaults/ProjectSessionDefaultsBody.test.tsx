@@ -127,7 +127,7 @@ describe('Project session defaults', () => {
         const id = 'coordinationHelperQuietReport';
         const defaults = (afterMinutes: number | null): ProjectSessionDefaultsV1 => ({ settings: { [id]: { afterMinutes } } });
         const accountId = 'account-project-quiet';
-        const source = { id: 'source-web', revision: 3, name: 'Web',
+        const source = { id: 'source-web', revision: 3, name: 'Storefront',
             owner: { kind: 'account', accountId }, audience: [], createdByAccountId: accountId } as const;
         let sourceRevision = source.revision as number;
         let personalRevision = 2;
@@ -197,6 +197,14 @@ describe('Project session defaults', () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(afterMinutes(5)));
         expect(personalWrites).toHaveBeenCalledExactlyOnceWith(defaults(5));
         expect(sharedWrites).not.toHaveBeenCalled();
+        // The row calls the Project what the page's title does, not what its shared source is called.
+        expect(screen.getTextContent()).toContain(t('leveledSettings.source.yoursOnlyIn', { project: 'web' }));
+        await screen.pressByTestIdAsync(`${row}.source`);
+        // The sheets lie down once their width is known.
+        const sheets = screen.findByTestId(`${row}.sheets`);
+        await act(async () => { sheets?.props.onLayout?.({ nativeEvent: { layout: { width: 664, height: 150, x: 0, y: 0 } } }); });
+        expect(screen.getTextContent()).toContain(t('leveledSettings.place.youIn', { project: 'web' }));
+        expect(screen.getTextContent()).toContain(t('leveledSettings.why.mineOnlyInProject', { project: 'web' }));
 
         await showShared(screen);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(afterMinutes(20)));

@@ -37,7 +37,7 @@ const LINE_REACH = { top: 2.5, bottom: 11.5 };
  */
 export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly<{
     testID: string; title: string; subtitle?: string; shared?: boolean;
-    /** What the page calls its Project; the read names only a shared one. */
+    /** What the page calls its Project. Its shared source can have another name; the page keeps to its own title. */
     projectName?: string;
     state: LeveledSettingState<Id>;
     options: readonly Readonly<{ id: string; value: LeveledSettingValueV1<Id> }>[];
@@ -59,7 +59,7 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
         detail={state.status === 'loading' ? t('common.loading') : t('common.unavailable')} mode="info" showChevron={false} />;
 
     const { counts, own } = state;
-    const names = { ...state.names, projectName: state.names.projectName ?? props.projectName };
+    const names = { ...state.names, projectName: props.projectName ?? state.names.projectName };
     const answer = readLeveledSettingAnswer({ state, words, names, started: props.started });
     const shown = shared ? own.state === 'chosen' ? own.value : undefined : answer.shown;
     const unreadable = shared ? own.state === 'unreadable' : answer.unreadable;
