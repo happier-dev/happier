@@ -331,7 +331,7 @@ export async function updateSessionMetadataWithRetry<M extends object, A = unkno
                 const next = updater(previous, metadataRevision);
                 // Asked again for each attempt, from the change that is written.
                 if (!params.teamCredentialBinding) {
-                    const changed = sessionModelChangeTeamBindingIntent({ previous: { ...previous }, next: { ...next },
+                    const changed = sessionModelChangeTeamBindingIntent({ previous, next,
                         accepted: params.getAcceptedTeamCredentialBinding?.() });
                     teamCredentialBinding = changed && { operation: 'session.model.set', teamCredentialBindings: [changed] };
                 }

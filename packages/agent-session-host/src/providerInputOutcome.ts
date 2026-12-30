@@ -1,9 +1,9 @@
-import { INPUT_STOPPED_DELIVERY_UNCERTAIN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { INPUT_STOPPED_DELIVERY_UNCERTAIN, TEAM_ACCESS_REMOVED } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type { AgentInputImageUnavailableSendResult, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { projectProviderSessionFailureCause, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import type { PendingDeliveryBlockedReason, TEAM_ACCESS_REMOVED } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import {
     SessionMessageAcceptedDeliveryFactsV1Schema,
     type SessionMessageAcceptedDeliveryFactsV1,
@@ -101,6 +101,7 @@ function readSessionProviderInputRejectedBeforeEffectReason(
     value: unknown,
 ): SessionProviderInputRejectedBeforeEffectReason {
     return isPreDispatchInputRejectionCodeV1(value)
+        || value === TEAM_ACCESS_REMOVED
         || value === 'terminal_composer_draft'
         || value === 'runtime_config_blocked'
         || value === 'provider_unavailable_before_acceptance'

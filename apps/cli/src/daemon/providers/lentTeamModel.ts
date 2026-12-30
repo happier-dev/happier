@@ -109,7 +109,7 @@ export async function readLentTeamModelForRun(home: Home, input: Readonly<{
   const recorded = restricted ? await restricted.reads.readRecorded(signal)
     : (await fetchSessionByIdCompat({ reason: 'session-control', sessionId, token: input.requesterToken ?? home.token, signal }))
       ?.acceptedTeamCredentialBinding;
-  if (recorded?.slot.kind !== 'provider_model' || recorded.deliveryMode !== 'direct' || recorded.resourceId !== selection.resourceId
+  if (!recorded || recorded.resourceId === null || recorded.slot.kind !== 'provider_model' || recorded.deliveryMode !== 'direct' || recorded.resourceId !== selection.resourceId
     || recorded.expectedResourceRevision !== selection.expectedResourceRevision) return {};
   const teamId = recorded.teamId === undefined ? tracked.spawnOptions?.primaryTeamId : recorded.teamId;
   if (teamId !== selection.teamId) return {};

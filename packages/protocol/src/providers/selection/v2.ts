@@ -114,13 +114,16 @@ export function sessionModelSelectionV2TeamBindingIntent(
   };
 }
 
+/** What a Session's metadata says about its model. */
+type SessionModelChoiceFields = Readonly<{ modelSelectionIntentV2?: unknown; modelSelectionIntentV1?: unknown; modelOverrideV1?: unknown }>;
+
 /**
  * The shared-model choice that has to reach the Home together with a change of the Session's metadata, or undefined
  * when the change leaves it as it is. Every metadata writer asks here, on each attempt of its write.
  */
 export function sessionModelChangeTeamBindingIntent(input: Readonly<{
-  previous: Readonly<Record<string, unknown>>;
-  next: Readonly<Record<string, unknown>>;
+  previous: SessionModelChoiceFields;
+  next: SessionModelChoiceFields;
   /** The choice the Home holds now. */
   accepted: SessionTeamCredentialBindingIntentV1 | null | undefined;
 }>): ReturnType<typeof sessionModelSelectionV2TeamBindingIntent> | undefined {
