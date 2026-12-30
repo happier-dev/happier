@@ -199,6 +199,31 @@ export function createPluginActionInputSelector(input: PluginActionInputSelectio
             const result = await (async (): Promise<PluginUiJsonValueV1> => {
                 if (signal?.aborted) return errorPayload('unavailable', 'select_action_input_aborted');
                 if ('hostAction' in parsed.data) {
+                    if (parsed.data.hostAction.projection === 'taskParticipant' && 'people' in parsed.data) {
+                        const lifetime = input.host.accountLifetime;
+                        const serverId = resolveServerProfileScopeIdForIdentifier(input.host.serverId);
+                        if (!lifetime || !serverId
+                            || serverId !== resolveServerProfileScopeIdForIdentifier(lifetime.scope.serverId)) {
+                            return errorPayload('unavailable', 'host_unavailable');
+                        }
+                        const { presentTaskParticipantSelection } = await import(
+                            '@/components/sessions/authoring/presentTaskParticipantSelection'
+                        );
+                        if (signal?.aborted) return { kind: 'cancelled' };
+                        if (!lifetime.isCurrent() || !input.isCurrent()) return errorPayload('stale_surface', 'host_retired');
+                        const presentation = presentTaskParticipantSelection(lifetime, parsed.data, input.anchor);
+                        const retirement = lifetime.onRetire(presentation.close);
+                        signal?.addEventListener('abort', presentation.close, { once: true });
+                        if (signal?.aborted) presentation.close();
+                        try {
+                            const choice = await presentation.result;
+                            if (!lifetime.isCurrent()) return errorPayload('stale_surface', 'host_retired');
+                            return readBoundedSelectionResult(choice);
+                        } finally {
+                            retirement.dispose();
+                            signal?.removeEventListener('abort', presentation.close);
+                        }
+                    }
                     if (parsed.data.hostAction.projection === 'machineTarget') {
                         const lifetime = input.host.accountLifetime;
                         const serverId = resolveServerProfileScopeIdForIdentifier(input.host.serverId);

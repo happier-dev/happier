@@ -1,4 +1,5 @@
 import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import type { AgentExecutionTargetV1 } from '@happier-dev/plugin-sdk/agents';
 import type { PluginUiHostApi, PluginUiSessionPlacementCandidateV1 } from '@happier-dev/plugin-sdk/ui';
 import type { TriageActionExecutionPlacementV1 } from '../../sessions/actionLaunch.js';
 import { selectTriageSessionPlacementV1 } from '../../sessions/newSessionAuthoring.js';
@@ -60,6 +61,7 @@ export async function requestTriageNewSessionDraft(
     input: Readonly<{
         preference: TriageNewSessionPreferenceV1;
         placement?: TriageActionExecutionPlacementV1;
+        agentTarget?: AgentExecutionTargetV1;
         subjectLabel?: string;
         actionContext?: TriageNewSessionDraftActionContextV1;
         projectQuery?: Parameters<typeof selectTriageSessionPlacementV1>[1];
@@ -99,7 +101,11 @@ export async function requestTriageNewSessionDraft(
             }
         }
         const baseSeed = triageNewSessionDraftSeedV1(preference, placement, input.actionContext);
-        const seed = input.subjectLabel === undefined ? baseSeed : { ...baseSeed, subjectLabel: input.subjectLabel };
+        const seed = input.subjectLabel === undefined && input.agentTarget === undefined ? baseSeed : {
+            ...baseSeed,
+            ...(input.subjectLabel === undefined ? {} : { subjectLabel: input.subjectLabel }),
+            ...(input.agentTarget === undefined ? {} : { agentTarget: input.agentTarget }),
+        };
         const placed = placement?.directory !== undefined || placement?.directoryIntent !== undefined;
         const previous = input.previousChoice;
         const choices = previous && projectTriageNextChoiceV1(previous.settlement);

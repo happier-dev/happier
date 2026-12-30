@@ -1,7 +1,10 @@
 import * as React from 'react';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1';
 import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import type { PluginUiActionBinding, PluginUiActionControlController, PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
+import { isPluginError } from '@happier-dev/plugin-sdk';
+import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import {
   Action, Banner, Button, DetailsPaneFooter, EmptyState, ErrorState, Form, Icon, IconButton, Item, ItemGroup, LoadingState, MarkdownEditor, MarkdownEditorModeToggle, Menu, Popover, PropertyList, RelationList, Row,
@@ -42,6 +45,7 @@ import { readTriageEntryGlyphV1 } from '../window/entryDisplay.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { TRIAGE_TASKS_SET_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from '../../actions/taskOriginProtocol.js';
+import type { TaskExecutableParticipant, TaskParticipantChoice, TriageCreatedTask } from './taskCreatedParticipant.js';
 import { TRIAGE_TASKS_SET_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1 } from '../../actions/taskReviewProtocol.js';
 import { prepareTriageTaskMove } from './taskGraphActions.js';
 
@@ -290,7 +294,9 @@ export function TriageCreateTaskFields(props: Readonly<{
   onApplied(): Promise<void>;
   onClose(): void;
   /** The source created the task: the draft becomes that task's detail in place. */
-  onCreated?(created: Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId: TriageSourceInstanceIdV1 }>): void;
+  onCreated?(created: TriageCreatedTask): void;
+  /** Session-side drafts hand the Task to another page after creation. */
+  useParticipantPicker?: boolean;
   /** The draft is the page (a phone): its band names the page, and the destination is a chip leading the draft. */
   pushed?: boolean;
 }>): React.ReactElement {
@@ -472,8 +478,8 @@ export function TriageCreateTaskFields(props: Readonly<{
     }
   };
   const assigneeChoices = assigneePage?.places.find(place => place.id === assigneeScope)?.taskFieldChoices?.assigneeIds;
-  const accountAssigneeDirectory = useTriageAssigneeDirectory({ scope: context.accountScope,
-    happier: chosen !== undefined && sameTriageSourceIdentity(chosen.source.configured.instance.source, INTERNAL_TASK_SOURCE_V1),
+  const happier = chosen !== undefined && sameTriageSourceIdentity(chosen.source.configured.instance.source, INTERNAL_TASK_SOURCE_V1);
+  const accountAssigneeDirectory = useTriageAssigneeDirectory({ scope: context.accountScope, happier,
     ...(chosen?.kind.taskCapabilities?.fieldChoices === true ? { otherwise: { status: 'unavailable' as const,
       unavailableLabel: text('plugins.triage.tasks.assignees.afterCreate', 'Assign people once the task is created') } } : {}) });
   const assigneeDirectory = assigneeScope === undefined ? accountAssigneeDirectory : {
@@ -486,6 +492,58 @@ export function TriageCreateTaskFields(props: Readonly<{
     },
   };
   const assigneeNames = useTriageAssigneeNames(assigneeLabels, assigneeDirectory);
+  const [pickerUnsupported, setPickerUnsupported] = React.useState(false);
+  const [participant, setParticipant] = React.useState<TaskParticipantChoice | null>(null);
+  const [pendingPickerPlace, setPendingPickerPlace] = React.useState<string | null>(null);
+  const picker = React.useRef<{ abort: AbortController; opened: boolean } | null>(null);
+  const submittedParticipant = React.useRef<TaskExecutableParticipant | null>(null);
+  const includeAccountPeople = happier && fields.includes('assigneeIds');
+  const peopleDirectory = !happier && fields.includes('assigneeIds') ? assigneeDirectory : undefined;
+  const pickerDirectory = peopleDirectory?.state;
+  const pickerPlace = JSON.stringify([context.accountScope, chosen?.source.sourceInstanceId, assigneeScope]);
+  const pickerPending = pendingPickerPlace === pickerPlace;
+  const canPickParticipant = props.useParticipantPicker !== false && props.onCreated !== undefined
+    && props.draft?.originError === undefined && props.draft?.originReview === undefined
+    && !pickerUnsupported && host.version().methods.includes('selectActionInput');
+  React.useEffect(() => () => {
+    picker.current?.abort.abort();
+    picker.current = null;
+  }, [pickerPlace]);
+  React.useEffect(() => {
+    const active = picker.current;
+    if (!pickerPending || active === null || active.opened || pickerDirectory?.status === 'loading') return;
+    active.opened = true;
+    const people = (peopleDirectory?.choices ?? []).map(({ id, label }) => ({ id, label }));
+    void host.selectActionInput({ hostAction: { action: SESSION_SPAWN_NEW_ACTION_ID_V1, projection: 'taskParticipant' }, people,
+      ...(includeAccountPeople ? { includeAccountPeople: true } : {}) }, { signal: active.abort.signal }).then(result => {
+      if (active.abort.signal.aborted || result.kind === 'cancelled') return;
+      if (result.kind !== 'taskParticipant') {
+        setPickerUnsupported(true);
+        return;
+      }
+      const choice = result.choice;
+      if (choice?.kind === 'person' && !includeAccountPeople && !people.some(person => person.id === choice.id)) return;
+      setParticipant(choice);
+      setDraft(previous => ({ ...previous, assigneeIds: choice?.kind === 'person' ? [choice.id] : [] }));
+    }).catch((error: unknown) => {
+      if (active.abort.signal.aborted) return;
+      if (isPluginError(error) && (error.code === 'invalid_payload' || error.code === 'unsupported_method')) {
+        setPickerUnsupported(true);
+        return;
+      }
+      return presentTriageMountedUiActionFailure(host, error, text);
+    }).finally(() => {
+      if (picker.current !== active) return;
+      picker.current = null;
+      setPendingPickerPlace(null);
+    });
+  }, [host, includeAccountPeople, peopleDirectory, pickerDirectory?.status, pickerPending, text]);
+  const openParticipant = () => {
+    if (picker.current !== null) return;
+    picker.current = { abort: new AbortController(), opened: false };
+    pickerDirectory?.onOpen?.();
+    setPendingPickerPlace(pickerPlace);
+  };
   const candidates = React.useMemo(() => triageTaskRelationCandidatesV1(props.suggestionRows ?? []), [props.suggestionRows]);
   const allPlaces = choices.map(choice => ({ source: choice.source.configured.instance.source, sourceInstanceId: choice.source.sourceInstanceId,
     kindId: choice.kind.id }));
@@ -732,7 +790,9 @@ export function TriageCreateTaskFields(props: Readonly<{
     ...Object.fromEntries(Object.entries(draft).filter(([field]) => field !== 'title' && field !== 'body' && field !== 'initialStatusId')),
   } as Partial<TriageTaskFieldsV1>;
   const setDraftFields = (next: TriageTaskFieldsV1) => setDraft(previous => ({ ...previous, ...next }));
-  const properties = projectTriageTaskPropertiesV1({ fields: draftFields, values: draftValues, candidates, assigneeLabels: assigneeNames,
+  const properties = projectTriageTaskPropertiesV1({
+    fields: canPickParticipant ? draftFields.filter(field => field !== 'assigneeIds') : draftFields,
+    values: draftValues, candidates, assigneeLabels: assigneeNames,
     source: chosen.source.configured.instance.source,
     assigneeFace: renderTriageAssigneeFace, commit: setDraftFields, text, locale: context.locale,
     ...(assigneeDirectory === undefined ? {} : { assigneeDirectory }) });
@@ -752,13 +812,13 @@ export function TriageCreateTaskFields(props: Readonly<{
   const title = typeof draft.title === 'string' ? draft.title : '';
   const prepareCreate = () => {
     const trimmed = title.trim();
-    if (trimmed.length === 0 || held || !sourcesReady) return null;
+    if (trimmed.length === 0 || held || pickerPending || !sourcesReady) return null;
     const chosenFields = Object.fromEntries(Object.entries(draftValues).filter(([field, value]) => draftFields.includes(field as TriageTaskFieldV1)
       && value !== null && value !== undefined && !(Array.isArray(value) && value.length === 0)));
     // The place's operands go to the source unchanged: its fields, then its narrower place's, and its opaque place id.
     const placeId = child?.placeId ?? chosen.place?.placeId;
     const body = formatDiscussionTaskBody(keptQuotes, notes);
-    return write.prepare(TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1, { v: 1,
+    const prepared = write.prepare(TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1, { v: 1,
       source: chosen.source.configured.instance.source, sourceInstanceId: chosen.source.sourceInstanceId,
       kindId: chosen.kind.id, fields: { ...chosenFields, ...chosen.place?.fields, ...child?.fields, title: trimmed,
         ...(fields.includes('body') && body.length > 0 ? { body } : {}),
@@ -769,13 +829,21 @@ export function TriageCreateTaskFields(props: Readonly<{
       ...(sessionTarget !== undefined && linkSession ? { linkSession: sessionTarget } : {}),
       ...(props.draft?.originError === undefined ? {} : { originError: props.draft.originError }),
       ...(props.draft?.originReview === undefined ? {} : { originReview: props.draft.originReview }) });
+    if (prepared !== null) submittedParticipant.current = participant?.kind === 'person' ? null : participant;
+    return prepared;
   };
   const settleCreate: typeof write.settle = execution => {
     const result = write.settle(execution);
+    const worker = submittedParticipant.current;
+    submittedParticipant.current = null;
     // A partial origin link stays here with its created identity; repair never resubmits Create.
     if (result?.kind === 'applied' && props.draft?.originError === undefined && props.draft?.originReview === undefined) props.onCreated?.({
       entryRef: { source: chosen.source.configured.instance.source, ...result.observation.localRef },
       sourceInstanceId: chosen.source.configured.instance.sourceInstanceId,
+      ...(worker === null || (happier && result.observation.snapshot.version === undefined) ? {} : { start: {
+        participant: worker,
+        ...(result.observation.snapshot.version === undefined ? {} : { expectedVersion: result.observation.snapshot.version }),
+      } }),
     });
     return result;
   };
@@ -858,6 +926,16 @@ export function TriageCreateTaskFields(props: Readonly<{
   // Status, Assignee, Labels and Due date are pills on one row, the same pills a task's detail wears; Parent and
   // Blocked by wait behind the pills' ⋯ until set (the property owner marks them), chosen there in one step.
   const pills = blockers === null ? properties : [...properties, blockers.property()];
+  const whoDoesIt = text('plugins.triage.tasks.whoDoesIt', 'Who does it');
+  const assignedPerson = Array.isArray(draftValues.assigneeIds) ? draftValues.assigneeIds[0] : undefined;
+  const matchesAssignee = participant?.kind === 'person' && participant.id === assignedPerson;
+  const participantLabel = (participant?.kind !== 'person' || matchesAssignee ? participant?.label : undefined)
+    ?? (assignedPerson === undefined ? null
+      : assigneeNames?.get(assignedPerson) ?? assigneeDirectory?.choices.find(person => person.id === assignedPerson)?.label ?? assignedPerson);
+  const participantPill = canPickParticipant ? <Button title={participantLabel ?? whoDoesIt}
+    accessibilityLabel={participantLabel === null ? whoDoesIt : `${whoDoesIt}, ${participantLabel}`}
+    icon={<Icon name="assigned" />} variant="secondary" size="small" disabled={locked} busy={pickerPending}
+    onPress={openParticipant} /> : null;
   // The draft is the task's detail before it exists (lab `create-*`, polish-1130): the title, the notes written in
   // place as the document they become, then the place's own properties. Create is pinned at the foot.
   return <Stack gap="none" style={TASK_DRAFT_FILL_STYLE}>
@@ -892,7 +970,8 @@ export function TriageCreateTaskFields(props: Readonly<{
             placeholder={text('plugins.triage.tasks.draft.notesPlaceholder', 'Add notes, or type / for blocks…')} disabled={locked}
             value={typeof draft.body === 'string' ? draft.body : ''} onChange={value => setDraft(previous => ({ ...previous, body: value }))} />}
         </Stack>
-        {pills.length === 0 ? null : <PropertyList key={assigneeScope === undefined ? undefined : JSON.stringify([chosen?.source.sourceInstanceId, assigneeScope])} presentation="pills" items={pills} disabled={locked}
+        {pills.length === 0 && participantPill === null ? null : <PropertyList key={assigneeScope === undefined ? undefined : JSON.stringify([chosen?.source.sourceInstanceId, assigneeScope])} presentation="pills" items={pills} disabled={locked}
+          leading={participantPill}
           accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />}
         {sessionTarget === undefined ? null : <Item title={text('plugins.triage.tasks.draft.linkSession', 'Link this Session')}
           accessory={<Toggle label={text('plugins.triage.tasks.draft.linkSession', 'Link this Session')} value={linkSession} onChange={setLinkSession}
@@ -912,8 +991,10 @@ export function TriageCreateTaskFields(props: Readonly<{
         {fields.includes('body') ? <MarkdownEditorModeToggle control={notesMode} /> : null}
         <Row gap="small" align="center" style={TASK_DRAFT_ACTIONS_STYLE}>
           <Button title={text('plugins.triage.tasks.cancel', 'Cancel')} variant="plain" size="small" disabled={write.busy} onPress={props.onClose} />
-          <Action.Control action={TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1} title={text('plugins.triage.tasks.create', 'Create task')} variant="primary"
-            disabled={held || title.trim().length === 0} controller={{ prepare: prepareCreate, onSettled: settleCreate }} />
+          <Action.Control action={TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1}
+            title={participant === null || participant.kind === 'person' ? text('plugins.triage.tasks.create', 'Create task')
+              : text('plugins.triage.tasks.createAndStart', 'Create and start')} variant="primary"
+            disabled={held || pickerPending || title.trim().length === 0} controller={{ prepare: prepareCreate, onSettled: settleCreate }} />
         </Row>
       </Row>
     </DetailsPaneFooter>

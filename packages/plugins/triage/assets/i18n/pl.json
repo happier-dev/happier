@@ -614,6 +614,8 @@
   "plugins.triage.tasks.canceled": "Anulowane",
   "plugins.triage.tasks.unclassified": "Inne stany",
   "plugins.triage.tasks.create": "Utwórz zadanie",
+  "plugins.triage.tasks.createAndStart": "Utwórz i rozpocznij",
+  "plugins.triage.tasks.whoDoesIt": "Kto to zrobi",
   "plugins.triage.tasks.taskTitle": "Tytuł",
   "plugins.triage.tasks.activity": "Aktywność",
   "plugins.triage.tasks.markCompleted": "Oznacz jako ukończone",

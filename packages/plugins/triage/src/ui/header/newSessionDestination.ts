@@ -180,7 +180,7 @@ export type TriageNewSessionDestinationRefusalV1 =
 export type TriageNewSessionDestinationV1 =
     | Readonly<{
         status: 'settled';
-        destination: TriageStartEntrySessionInputV1['destination'];
+        destination: Extract<TriageStartEntrySessionInputV1['destination'], { kind: 'new' }>;
     }>
     | Readonly<{ status: 'refused'; reason: TriageNewSessionDestinationRefusalV1 }>;
 

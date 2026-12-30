@@ -612,6 +612,8 @@
   "plugins.triage.tasks.canceled": "Cancel·lades",
   "plugins.triage.tasks.unclassified": "Altres estats",
   "plugins.triage.tasks.create": "Crea una tasca",
+  "plugins.triage.tasks.createAndStart": "Crea i inicia",
+  "plugins.triage.tasks.whoDoesIt": "Qui ho fa",
   "plugins.triage.tasks.taskTitle": "Títol",
   "plugins.triage.tasks.activity": "Activitat",
   "plugins.triage.tasks.markCompleted": "Marca com a completada",

@@ -9,7 +9,7 @@ import type { TriageAdmittedSourceV1 } from '../actions/listEntries.js';
 import { renderSourceQualifiedId } from '../corpus/identity/components.js';
 import type { TriageBulkSelectedEntryV1 } from '../ui/list/bulkSelectionEntries.js';
 import type { TriageBulkEntrySelectionV1 } from '../ui/list/bulkSessionPlan.js';
-import type { TriageHandoffStartInputV1 } from '../actions/configuredActionRunProtocol.js';
+import type { TriageStartEntrySessionInputV1 } from '../actions/entrySessionProtocol.js';
 import type { TriageReviewWorkspacePreparationV1 } from '../ui/header/newSessionDestination.js';
 import type { TriagePrepareReviewWorkspaceOperationV1 } from './entrySessionWorkspace.js';
 import { triageExactReadContentWithheldError } from '../sourceResourceFailure.js';
@@ -38,7 +38,7 @@ function sourceFacts(contributions: TriageEntrySessionSourceFactsV1, entryRef: T
 /** Reproject only facts already carried by this press; this never authorizes a fresh provider effect. */
 export function readTriageRetainedEntrySessionFactsV1(
     selected: Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId: string }>,
-    inputs: readonly (Pick<TriageHandoffStartInputV1, 'destination'> & Partial<Pick<TriageHandoffStartInputV1, 'entryRef' | 'display' | 'delivery'>>)[],
+    inputs: readonly (Pick<TriageStartEntrySessionInputV1, 'destination'> & Partial<Pick<TriageStartEntrySessionInputV1, 'entryRef' | 'display' | 'delivery'>>)[],
     contributions: TriageEntrySessionSourceFactsV1 | null,
 ): (TriageBulkSelectedEntryV1 & Pick<TriageBulkEntrySelectionV1, 'workflowSubject'>) | null {
     const key = triageEntryRowKey(selected.entryRef);

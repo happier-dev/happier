@@ -612,6 +612,8 @@
   "plugins.triage.tasks.canceled": "キャンセル",
   "plugins.triage.tasks.unclassified": "その他の状態",
   "plugins.triage.tasks.create": "タスクを作成",
+  "plugins.triage.tasks.createAndStart": "作成して開始",
+  "plugins.triage.tasks.whoDoesIt": "担当するのは誰",
   "plugins.triage.tasks.taskTitle": "タイトル",
   "plugins.triage.tasks.activity": "アクティビティ",
   "plugins.triage.tasks.markCompleted": "完了にする",

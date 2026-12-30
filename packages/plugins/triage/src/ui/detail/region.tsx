@@ -173,6 +173,7 @@ import type { TriageListWindowErrorV1 } from '../../projection/listWindowStore.j
  */
 
 export type TriageDetailRegionProps = Readonly<{
+  takeCreatedTaskStart?: TriageEntryActionControlsPropsV1['takeCreatedTaskStart'];
   /** Opening and subsequent exact reads belong to the shell's one read owner. */
   exactRead?: import('./postMutationReobservation.js').TriageExactEntryReadV1 | null;
   exactReadFailure?: Readonly<{ failure?: PluginError }>;
@@ -395,6 +396,7 @@ function TriagePrSessionAutomations({ links, serverId, label, close }: Readonly<
 }
 
 function TriageEntryScopedActionRegion(props: Readonly<{
+  takeCreatedTaskStart?: TriageEntryActionControlsPropsV1['takeCreatedTaskStart'];
   target: TriageActionTargetV1;
   actions: TriageMountedActionsV1;
   workflowSubject: TriageSourceWorkflowSubjectV1 | null;
@@ -581,6 +583,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       ),
       prefetchedComparison,
     ]);
+    if (!mounted.current) return null;
     // Said beside the control that was pressed, never swallowed.
     if (executable.status === 'missing') return { kind: 'missing' as const };
     if (executable.status === 'unavailable') {
@@ -607,10 +610,18 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       }
       if (!mounted.current) return null;
     }
+    const createdStart = request.createdStart;
     const taskVersion = isInternalTaskReferenceV1(request.entryRef) && action.target.kind === 'agent'
-      && readTriageActionIntentV1(action) !== 'ask' ? props.snapshot?.version : undefined;
+      && readTriageActionIntentV1(action) !== 'ask'
+      ? createdStart === undefined ? props.snapshot?.version : createdStart.expectedVersion
+      : undefined;
     const startRequest = {
       ...(taskVersion === undefined ? {} : { take: { expectedVersion: taskVersion } }),
+      ...(createdStart?.participant.kind === 'agent' ? { resolvedAgentTarget: createdStart.participant.agentTarget } : {}),
+      ...(createdStart?.participant.kind === 'crew' ? { crew: {
+        crewId: createdStart.participant.crewId,
+        ...(createdStart.participant.crewRowId === undefined ? {} : { crewRowId: createdStart.participant.crewRowId }),
+      } } : {}),
       action,
       savedAction: executable.action,
       entryRef: request.entryRef,
@@ -766,6 +777,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
             ...(props.taskSessionId === undefined ? {} : { linkSession: props.taskSessionId }) },
         })}
         onAction={onAction}
+        takeCreatedTaskStart={props.takeCreatedTaskStart}
         starting={starting || reviewBusy}
         sendControl={{ prepare: prepareSend, onSettled: controller.settleAction }}
         {...(props.workflowSubject === 'issue' ? { onLinkOnly: linkOnly.link } : {})}
@@ -1928,6 +1940,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       return (
         <TriageEntryScopedActionRegion
           key={actionKey}
+          takeCreatedTaskStart={detail?.kind === 'ready' ? props.takeCreatedTaskStart : undefined}
           reviewKey={workflowSubject === 'pullRequest' ? actionKey : undefined}
           target={props.target}
           actions={props.actions}

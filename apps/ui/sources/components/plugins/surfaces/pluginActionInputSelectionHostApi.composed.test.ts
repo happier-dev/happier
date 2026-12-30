@@ -1,5 +1,5 @@
 import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import {
@@ -672,5 +672,131 @@ describe('plugin Action input selection Host API producer', () => {
 
         await expect(handler(request())).resolves.toMatchObject({ kind: 'submitted' });
         expect(present).toHaveBeenCalledOnce();
+    });
+});
+
+describe('New Task participant selection through the App Host API', () => {
+    afterEach(async () => (await import('@/dev/testkit')).standardCleanup());
+
+    it('selects a whole Crew and distinguishes a connected person, None, and dismissal', async () => {
+        const React = await import('react');
+        const { renderHook, renderScreen } = await import('@/dev/testkit');
+        const { installRealActionExecutorModuleLoader, serveActionHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+        const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { buildCrewArtifactHeaderV1, CrewArtifactV1Schema } = await import('@happier-dev/protocol/sessions/crews/crewArtifactV1');
+        const { CREW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+        const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const { Modal } = await import('@/modal');
+        onTestFinished(await installRealActionExecutorModuleLoader());
+
+        const crewId = 'delivery';
+        const ownerAccountId = 'task-account';
+        const crew = CrewArtifactV1Schema.parse({
+            name: 'Delivery', lead: { rowId: 'lead', label: 'Lead', as: 'session', job: '' },
+            members: [],
+        });
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => ownerAccountId, encryptionMode: 'plain' });
+        artifacts.replaceStoredRow({
+            id: crewId, ownerAccountId, access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+            kindHint: deriveArtifactStoredKindV1({ kind: CREW_ARTIFACT_KIND_V1 }),
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(crew)),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(crew) }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        });
+        const served = await serveActionHomes({
+            homes: [{ key: 'task', serverUrl: 'https://task-participant.test', accountId: ownerAccountId, currentAccount: true }],
+            route: request => artifacts.handle(request.path + request.url.search, {
+                method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
+            }) ?? undefined,
+        });
+        onTestFinished(served.dispose);
+        const homeId = served.homes.task!.id;
+        const binding = await renderHook(() => useServerCredentialAccountScopeBindings([homeId]));
+        await vi.waitFor(() => expect(binding.getCurrent().get(homeId)?.scope.accountId).toBe(ownerAccountId));
+        const lifetime = binding.getCurrent().get(homeId)!;
+        const handler = createPluginActionInputSelectionHostApiHandler({
+            host: { serverId: homeId, accountLifetime: lifetime },
+            isCurrent: lifetime.isCurrent,
+        });
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('task-participant');
+        const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => {});
+        onTestFinished(() => { show.mockRestore(); hide.mockRestore(); });
+        const selectionRequest = { ...request(), payload: {
+            hostAction: { action: 'session.spawn_new', projection: 'taskParticipant' },
+            people: [{ id: 'connector-kim', label: 'Kim' }],
+        } };
+        const open = async () => {
+            const count = show.mock.calls.length;
+            const pending = handler(selectionRequest);
+            await Promise.race([
+                vi.waitFor(() => expect(show.mock.calls).toHaveLength(count + 1)),
+                pending.then(settlement => { throw new Error(`The picker settled before opening: ${JSON.stringify(settlement)}`); }),
+            ]);
+            const modal = show.mock.calls[count]?.[0];
+            if (!modal) throw new Error('Expected the App picker modal');
+            const screen = await renderScreen(React.createElement(modal.component, { ...modal.props, onClose: modal.onRequestClose }));
+            return { pending, screen, dismiss: modal.onRequestClose };
+        };
+
+        const wholeCrew = await open();
+        const wholeCrewId = 'task-participant-crew:' + crewId;
+        await vi.waitFor(() => expect(wholeCrew.screen.findByTestId(wholeCrewId), wholeCrew.screen.getTextContent()).toBeTruthy());
+        await wholeCrew.screen.pressByTestIdAsync(wholeCrewId);
+        await expect(wholeCrew.pending).resolves.toEqual({
+            kind: 'taskParticipant', choice: { kind: 'crew', crewId, label: 'Delivery' },
+        });
+        await wholeCrew.screen.update(React.createElement(React.Fragment));
+
+        const person = await open();
+        await person.screen.pressByTestIdAsync('task-participant-person:connector-kim');
+        await expect(person.pending).resolves.toEqual({ kind: 'taskParticipant', choice: { kind: 'person', id: 'connector-kim', label: 'Kim' } });
+        await person.screen.update(React.createElement(React.Fragment));
+
+        const none = await open();
+        await none.screen.pressByTestIdAsync('task-participant-none');
+        await expect(none.pending).resolves.toEqual({ kind: 'taskParticipant', choice: null });
+        await none.screen.update(React.createElement(React.Fragment));
+
+        const dismissed = await open();
+        dismissed.dismiss?.();
+        await expect(dismissed.pending).resolves.toEqual({ kind: 'cancelled' });
+    });
+
+    it('opens the requester-scoped picker and cancels it when its mounted surface retires', async () => {
+        const { Modal } = await import('@/modal');
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('task-participant');
+        const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => {});
+        const controller = new AbortController();
+        const lifetime = { ...accountLifetime, isCurrent: () => !controller.signal.aborted };
+        const host = { serverId: lifetime.scope.serverId, accountLifetime: lifetime, signal: controller.signal };
+        const handler = createPluginActionInputSelectionHostApiHandler({ host, isCurrent: lifetime.isCurrent });
+        const selectionRequest = { ...request(), payload: {
+            hostAction: { action: 'session.spawn_new', projection: 'taskParticipant' },
+            people: [{ id: 'connector-kim', label: 'Kim' }],
+        } };
+        try {
+            const unbound = createPluginActionInputSelectionHostApiHandler({ host: { serverId: 'other-home', accountLifetime: lifetime }, isCurrent: lifetime.isCurrent });
+            await expect(unbound(selectionRequest)).resolves.toMatchObject({ code: 'unavailable' });
+            await expect(handler({ ...selectionRequest, payload: { ...selectionRequest.payload, serverId: 'other-home' } }))
+                .resolves.toMatchObject({ code: 'invalid_payload' });
+            expect(show).not.toHaveBeenCalled();
+
+            const pending = handler(selectionRequest);
+            await Promise.race([
+                vi.waitFor(() => expect(show).toHaveBeenCalledOnce()),
+                pending.then(settlement => { throw new Error(`The picker settled before opening: ${JSON.stringify(settlement)}`); }),
+            ]);
+            expect(show.mock.calls[0]?.[0]).toMatchObject({
+                props: { accountLifetime: lifetime, people: selectionRequest.payload.people },
+            });
+            controller.abort();
+            await expect(pending).resolves.toMatchObject({ code: 'stale_surface' });
+            expect(hide).toHaveBeenCalledWith('task-participant');
+        } finally {
+            controller.abort();
+            show.mockRestore();
+            hide.mockRestore();
+        }
     });
 });

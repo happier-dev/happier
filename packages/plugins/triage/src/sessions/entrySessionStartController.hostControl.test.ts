@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createTriageEntrySessionStartController, type TriageStartHostV1, type TriageEntrySessionStartRequestV1 } from './entrySessionStartController.js';
 import { TriageRunConfiguredActionInputV1Schema } from '../actions/configuredActionRunProtocol.js';
-import { TRIAGE_DEFAULT_ACTIONS_V1 } from '../settings/actions.js';
+import { applyTriageActionLaunchModeV1, TRIAGE_DEFAULT_ACTIONS_V1 } from '../settings/actions.js';
 import { describeTriageEntrySessionPhaseV1 } from '../ui/header/sessionStartOutcome.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../internalTasks/identity.js';
+import { INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1 } from '../internalTasks/configuration.js';
 import { testkitEntryRef } from '../corpus/testkit/observations.test-support.js';
+
+import { TESTKIT_SPAWN_REQUEST } from './testkit/entrySessionTestkit.test-support.js';
 
 const request: TriageEntrySessionStartRequestV1 = {
     action: TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === 'fix')!,
@@ -12,6 +16,77 @@ const request: TriageEntrySessionStartRequestV1 = {
     presentation: { label: 'Example issue' },
 };
 describe('Session start host-control preparation', () => {
+    const taskEntry = {
+        ...request,
+        action: applyTriageActionLaunchModeV1(request.action, 'start')!,
+        entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-created') },
+        sourceInstance: { source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1.sourceInstanceId },
+        resolvedReferences: { status: 'resolved' },
+        take: { expectedVersion: 4 },
+    } as const;
+
+    it('retries the same Crew member and claim after uncertain delivery', async () => {
+        const sessionId = 'lead-session';
+        const chosen = {
+            ...taskEntry,
+            action: { ...taskEntry.action, workspaceMode: 'reference_only' },
+            settlement: { ...TESTKIT_SPAWN_REQUEST, directory: { kind: 'path', path: '/test/workspace' } },
+            crew: { crewId: 'release-crew', crewRowId: 'check-imports' },
+        } as const;
+        const session = { v: 1, disposition: 'created', sessionId,
+            sessionAddress: { serverId: 'crew-home', sessionId }, taskClaim: { attempt: { sessionId }, version: 5 } } as const;
+        const pending = { ...session, type: 'openPending', delivery: 'outcomeUnknown', retryDelivery: true } as const;
+        const executeAction = vi.fn()
+            .mockResolvedValueOnce(pending)
+            .mockResolvedValueOnce({ ...session, type: 'opened', delivery: 'accepted' });
+        let keys = 0;
+        const owner = createTriageEntrySessionStartController({ executeAction } as TriageStartHostV1, {
+            mintCreationKey: () => `task-key-${++keys}`,
+        });
+        try {
+            owner.getSnapshot().start(chosen);
+            await vi.waitFor(() => expect(owner.getSnapshot().phase).toMatchObject({ kind: 'settled', result: pending }));
+            const input = executeAction.mock.calls[0]?.[1];
+            expect(input).toMatchObject({
+                destination: { kind: 'crew', crewId: chosen.crew.crewId, crewRowId: chosen.crew.crewRowId },
+                entryRef: chosen.entryRef, sourceInstanceId: chosen.sourceInstance.sourceInstanceId, take: chosen.take,
+            });
+
+            owner.getSnapshot().start(taskEntry);
+            await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(2));
+            expect(executeAction.mock.calls[1]?.[1]).toEqual({
+                ...input, resume: { phase: 'openPending', sessionId, serverId: 'crew-home', disposition: 'created', taskClaim: session.taskClaim },
+            });
+        } finally { owner.dispose(); }
+    });
+
+    it.each([
+        { source: 'internal', entry: taskEntry },
+        { source: 'tracker', entry: { ...request, action: taskEntry.action, resolvedReferences: taskEntry.resolvedReferences } },
+    ])('seeds the selected Agent in the $source Task Start draft when placement needs setup', async ({ entry }) => {
+        const selectActionInput = vi.fn()
+            .mockResolvedValueOnce({ kind: 'sessionPlacement', candidate: {
+                serverId: 'server-a', machineId: 'machine-a', rootPath: '/test/workspace',
+            } })
+            .mockResolvedValueOnce({ kind: 'cancelled' });
+        const executeAction = vi.fn();
+        const owner = createTriageEntrySessionStartController({
+            executeAction, selectActionInput, version: () => ({ methods: ['selectActionInput'] }),
+        } as unknown as TriageStartHostV1);
+        try {
+            const agentTarget = TESTKIT_SPAWN_REQUEST.agentTarget;
+            owner.getSnapshot().start({
+                ...entry, action: { ...entry.action, workspaceMode: 'reference_only' },
+                preference: { directory: '/test/workspace' }, resolvedAgentTarget: agentTarget,
+            });
+            await vi.waitFor(() => expect(selectActionInput).toHaveBeenCalledTimes(2));
+            expect(selectActionInput.mock.calls[1]?.[0]).toMatchObject({
+                hostAction: { action: 'session.spawn_new', projection: 'serverStartDraft' },
+                draft: { agentTarget },
+            });
+            expect(executeAction).not.toHaveBeenCalled();
+        } finally { owner.dispose(); }
+    });
     it.each(['explicit Stop', 'ordinary exit', 'another Home'] as const)(
         'discloses only a person-Stop hold on the picked Session (%s)', async (outcome) => {
             const session = { sessionId: 'session-a', serverId: 'home-a' };

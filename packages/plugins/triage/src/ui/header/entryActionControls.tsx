@@ -1,3 +1,4 @@
+import type { TriageCreatedTaskStart } from '../detail/taskCreatedParticipant.js';
 import * as React from 'react';
 import { readPluginErrorRequestIdV1, type PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginUiActionBinding, PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
@@ -77,6 +78,7 @@ export type TriageEntryActionRequestV1 = Readonly<{
    * opens the prefilled composer. Absent, the action's own configured delivery decides.
    */
   launchMode?: TriageActionLaunchModeV1;
+  createdStart?: TriageCreatedTaskStart;
 }>;
 
 /**
@@ -102,6 +104,8 @@ export type TriageEntryOverflowItemV1 = Readonly<{
 export type TriageEntryActionControlsPropsV1 = Readonly<{
   /** Error detail supplies its exact reference; the existing task draft owns Where and creation. */
   taskDraft?: TriageTaskDraftV1;
+  /** The opening draft can hand this exact Task's primary Start a worker once. */
+  takeCreatedTaskStart?: (entryRef: TriageEntryRefV1, sourceInstanceId: TriageSourceInstanceIdV1) => TriageCreatedTaskStart | undefined;
   /** The one aggregate action target; it reads `selection`, never `focus`. */
   target: TriageActionTargetV1;
   /** The configured catalog. Filtering it for this entry happens in one place. */
@@ -385,6 +389,13 @@ export function TriageEntryActionControls(
       onSettled(execution) { latestAgent.current.sendControl?.onSettled(execution); },
     },
   }), []);
+  const takeCreatedTaskStart = props.takeCreatedTaskStart;
+  React.useEffect(() => {
+    const { request, press: start } = latestAgent.current;
+    if (request === null || readTriageActionIntentV1(request.action) === 'ask') return;
+    const createdStart = takeCreatedTaskStart?.(request.entryRef, request.sourceInstanceId);
+    if (createdStart !== undefined) start({ ...request, launchMode: 'start', createdStart });
+  }, [agentRequest?.action, agentRequest?.entryRef, agentRequest?.sourceInstanceId, takeCreatedTaskStart]);
   const onAgentEntry = props.onAgentEntry;
   const agentAvailable = agentRequest !== null;
   React.useEffect(() => {

@@ -68,6 +68,17 @@ describe('Session server-start draft composer', () => {
         }));
     });
 
+    it('prefills the exact selected Agent before the person chooses a Computer', async () => {
+        const present = vi.fn(() => presentResolved(null));
+        const draft = PluginUiJsonObjectV1Schema.parse({ directory: '/workspace', agentTarget: serverStartDraft.agentTarget });
+
+        await expect(composeSessionServerStartDraft({ draft, isCurrent: () => true, target, present }))
+            .resolves.toEqual({ kind: 'cancelled' });
+        expect(present).toHaveBeenCalledWith({
+            target, seed: { directory: '/workspace', agentTarget: serverStartDraft.agentTarget },
+        });
+    });
+
     it('seeds a maximum-length installed Agent routing id instead of refusing the draft', async () => {
         const agentId = buildQualifiedPluginContributionKey({
             pluginId: `${'a'.repeat(MAX_PLUGIN_IDENTIFIER_BYTES - 2)}.b`,

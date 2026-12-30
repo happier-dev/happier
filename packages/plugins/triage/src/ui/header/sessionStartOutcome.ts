@@ -2,10 +2,20 @@ import { defineProtocolJsonValue, type ProtocolJsonValue } from '@happier-dev/pl
 import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
 import type { TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
 
-import type { TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
+import type { TriageStartEntrySessionInputV1, TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
 import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../../sourceResourceFailure.js';
 import type { TriageEntrySessionStartPhaseV1 } from '../../sessions/entrySessionStartController.js';
 import type { TriageNewSessionFailureV1 } from './newSessionSeedCommand.js';
+
+export function readTriageCreationResumeV1(result: TriageStartEntrySessionResultV1):
+  Extract<NonNullable<TriageStartEntrySessionInputV1['resume']>, { phase: 'creationPending' }> | undefined {
+  if (result.type !== 'creationPending' && !(result.type === 'creationFailed'
+    && (result.preparedReviewWorkspace !== undefined || result.committedSessionId !== undefined))) return undefined;
+  return {
+    phase: 'creationPending',
+    ...(result.preparedReviewWorkspace === undefined ? {} : { preparedReviewWorkspace: result.preparedReviewWorkspace }),
+  };
+}
 
 /**
  * A Session id or a resumable creation answers for the logical start.
@@ -13,8 +23,7 @@ import type { TriageNewSessionFailureV1 } from './newSessionSeedCommand.js';
  * Both single and bulk controllers use this before releasing unknown custody.
  */
 export function resolvesTriageUnknownSessionStartV1(result: TriageStartEntrySessionResultV1): boolean {
-  return result.type === 'creationPending'
-    || (result.type === 'creationFailed' && result.preparedReviewWorkspace !== undefined)
+  return readTriageCreationResumeV1(result) !== undefined
     || result.type === 'linkPending'
     || result.type === 'openPending'
     || result.type === 'linked'

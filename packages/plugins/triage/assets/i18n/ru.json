@@ -614,6 +614,8 @@
   "plugins.triage.tasks.canceled": "Отменены",
   "plugins.triage.tasks.unclassified": "Другие состояния",
   "plugins.triage.tasks.create": "Создать задачу",
+  "plugins.triage.tasks.createAndStart": "Создать и запустить",
+  "plugins.triage.tasks.whoDoesIt": "Кто выполнит задачу",
   "plugins.triage.tasks.taskTitle": "Название",
   "plugins.triage.tasks.activity": "Активность",
   "plugins.triage.tasks.markCompleted": "Отметить как выполненную",

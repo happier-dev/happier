@@ -18,7 +18,7 @@ import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connected
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
 import { PluginActionHandlerInvocationV1Schema } from '../actions/failureResponse.js';
 import { ExternalActionTargetV1Schema } from '../../actions/externalActionApi.js';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { WorkflowProjectTargetV1Schema } from '../../workflows/workflowWorkspaceV1.js';
 import { ARTIFACT_CREATE_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
 import { ArtifactOwnerV1Schema } from '../../artifacts/artifactOwnerV1.js';
@@ -110,7 +110,7 @@ import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
 import {
   PluginUiTargetedContributionOperationV1Schema,
 } from './targetedContributions.js';
-import { SessionServerStartSpawnDraftV1Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { SessionServerStartSpawnDraftV1Schema, SessionSpawnNewInputV2BaseSchema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { ReviewStartInputFieldsSchema, ReviewStartInputSchema } from '../../reviews/reviewStart.js';
 import {
   SessionAwarenessLifecycleV1Schema,
@@ -727,8 +727,8 @@ export type PluginUiSelectActionInputTargetedRequestV1 =
 
 /** Exact host-owned no-invoke selection literals. */
 const PluginUiSelectActionInputSessionHostActionV1Schema = lazyZodSchema(() => z.strictObject({
-  action: z.literal('session.spawn_new'),
-  projection: z.enum(['serverStartDraft', 'sessionPlacement']),
+  action: z.literal(SESSION_SPAWN_NEW_ACTION_ID_V1),
+  projection: z.enum(['serverStartDraft', 'sessionPlacement', 'taskParticipant']),
 }));
 const PluginUiSelectActionInputReviewHostActionV1Schema = lazyZodSchema(() => z.strictObject({
   action: z.literal('review.start'),
@@ -1173,6 +1173,16 @@ export const PluginUiSelectActionInputHostRequestV1Schema = lazyZodSchema(() => 
     projectQuery: PluginUiSessionPlacementProjectQueryV1Schema,
   }),
   z.strictObject({
+    hostAction: z.strictObject({ action: z.literal(SESSION_SPAWN_NEW_ACTION_ID_V1), projection: z.literal('taskParticipant') }),
+    /** Use the mounted Home's Account directory for a Happier Task place. */
+    includeAccountPeople: z.optional(z.literal(true)),
+    /** Display choices from the Task place's assignee directory. The choice carries no assignment authority. */
+    people: z.readonly(z.array(z.strictObject({
+      id: z.string().check(z.minLength(1)),
+      label: z.string().check(z.minLength(1)),
+    }))),
+  }),
+  z.strictObject({
     hostAction: z.strictObject({ action: z.literal('review.start'), projection: z.literal('executionRunLaunch') }),
     sessionId: z.string().check(z.minLength(1)),
     serverId: z.optional(z.string().check(z.minLength(1))),
@@ -1263,6 +1273,19 @@ export const PluginUiSelectActionInputResultV1Schema = lazyZodSchema(() => z.dis
   z.strictObject({ kind: z.literal('artifactFolder'), folderId: z.nullable(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('artifactOwner'), owner: z.nullable(ArtifactOwnerV1Schema), label: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('sessionPlacement'), candidate: PluginUiSessionPlacementCandidateV1Schema }),
+  z.strictObject({
+    kind: z.literal('taskParticipant'),
+    choice: z.nullable(z.discriminatedUnion('kind', [
+      z.strictObject({ kind: z.literal('person'), id: z.string().check(z.minLength(1)), label: z.string().check(z.minLength(1)) }),
+      z.strictObject({ kind: z.literal('agent'), agentTarget: AgentExecutionTargetV1Schema, label: z.string().check(z.minLength(1)) }),
+      z.strictObject({
+        kind: z.literal('crew'),
+        crewId: SessionStartsAsCrewV1Schema.shape.crewId,
+        crewRowId: SessionSpawnNewInputV2BaseSchema.shape.crewRowId,
+        label: z.string().check(z.minLength(1)),
+      }),
+    ])),
+  }),
   z.strictObject({ kind: z.literal('projectCheckout'), checkout: WorkspaceAddressV1Schema }),
   z.strictObject({ kind: z.literal('sessionAddress'), session: ActionSessionAddressV1Schema }),
   PluginUiSelectActionInputTargetedSubmittedV1Schema,

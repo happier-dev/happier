@@ -272,7 +272,7 @@ const TriageStartEntrySessionMaterializationV1Schema = defineProtocolUnion([
  * `SessionCreationKeyV1`, the only identity for one logical new-Session request,
  * and this Action mints none of its own.
  */
-const startEntrySessionDestination = defineProtocolUnion([
+const configuredStartDestinations = [
     defineProtocolObject({
         kind: defineProtocolLiteral('existing'),
         sessionId: SessionIdSchema,
@@ -283,6 +283,16 @@ const startEntrySessionDestination = defineProtocolUnion([
         creationKey: triageIdentifier,
         spawn: TriageNewSessionSpawnV1Schema,
         materialization: TriageStartEntrySessionMaterializationV1Schema,
+    }, { policy: 'closed' }),
+] as const;
+const startEntrySessionDestination = defineProtocolUnion(configuredStartDestinations);
+const startEntrySessionInputDestination = defineProtocolUnion([
+    ...configuredStartDestinations,
+    defineProtocolObject({
+        kind: defineProtocolLiteral('crew'),
+        creationKey: triageIdentifier,
+        crewId: defineProtocolString({ minLength: 1 }),
+        crewRowId: defineProtocolString({ minLength: 1 }).optional(),
     }, { policy: 'closed' }),
 ]);
 export type TriageStartEntrySessionDestinationAuthoredV1 = ProtocolSchemaInput<typeof startEntrySessionDestination>;
@@ -443,6 +453,7 @@ export const TriageStartEntrySessionResumeV1Schema = defineProtocolUnion([
             defineProtocolLiteral('openPending'),
         ]),
         sessionId: SessionIdSchema,
+        serverId: triageIdentifier.optional(),
         disposition: TriageEntrySessionDispositionV1Schema,
         /** A genuinely unknown admission must resume through its identity owner. */
         delivery: triageSettledDeliveryOutcome.optional(),
@@ -477,7 +488,7 @@ const startEntrySessionInputMembers = {
     entryRef: TriageEntryRefV1Schema,
     sourceInstanceId: TriageSourceInstanceIdV1Schema.optional(),
     display: TriageEntrySessionLinkDisplayV1Schema,
-    destination: TriageStartEntrySessionDestinationV1Schema,
+    destination: startEntrySessionInputDestination,
     /** Take this internal Task for the started Session before anything is sent; the claim is the Session's relation. */
     take: TriageTakeTaskV1Schema.optional(),
     delivery: TriageStartEntrySessionDeliveryV1Schema.optional(),
@@ -722,6 +733,7 @@ const startEntrySessionOpenPending: ProtocolComposableSchema<Readonly<TriageStar
 const startEntrySessionCreationFailedMembers = {
     v: defineProtocolLiteral(1),
     type: defineProtocolLiteral('creationFailed'),
+    committedSessionId: SessionIdSchema.optional(),
     failureCode: defineProtocolString().optional(),
     failureCause: ActionFailureCauseV1ProtocolSchema.optional(),
     spawnFailure: defineProtocolJsonValue().optional(),

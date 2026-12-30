@@ -72,6 +72,78 @@ function targetedTaskSource(source: TriageEntryRefV1['source'], kindId: string, 
   };
 }
 
+it('hands a selected Crew member to the Task only after Create succeeds', async () => {
+  const { configuredInstance: configured, getResult: observation } = createTriageSourceV1Fixture();
+  const choice = { kind: 'crew', crewId: 'incident-crew', crewRowId: 'backend', label: 'Backend' } as const;
+  const onCreated = vi.fn();
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'task-create-who', mountNonce: 'crew-member' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <TriageCreateTaskFields sources={[{
+      configured, sourceInstanceId: configured.instance.sourceInstanceId, displayLabel: 'Engineering',
+    }]} sourcesLoaded sourcesUnavailableReason={null} draft={{ title: 'Investigate the outage' }}
+      onApplied={async () => undefined} onClose={() => undefined} onCreated={onCreated} />),
+    surfaceContext: createSurfaceContextFixture({
+      targetedContributions: targetedTaskSource(configured.instance.source, 'issue', 'create'),
+    }),
+    adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+      overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+    handlers: {
+      selectActionInput: () => ({ kind: 'taskParticipant', choice }),
+      executeAction: ({ input }) => {
+        expect(TriageCreateTaskActionInputV1Schema.parse(input).fields).toEqual({ title: 'Investigate the outage' });
+        return { kind: 'applied', observation };
+      },
+    },
+  });
+  mounted.push(fixture);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Issue' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Who does it' })); });
+  expect(onCreated).not.toHaveBeenCalled();
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create and start' })); });
+  expect(onCreated).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ start: { participant: choice },
+    entryRef: { source: configured.instance.source, ...observation.localRef }, sourceInstanceId: configured.instance.sourceInstanceId }));
+});
+
+it('creates an internal Task for a selected person without a start', async () => {
+  const configured = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
+  const { getResult } = createTriageSourceV1Fixture();
+  const onCreated = vi.fn();
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'task-create-who', mountNonce: 'person' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <TriageCreateTaskFields sources={[{
+      configured, sourceInstanceId: configured.instance.sourceInstanceId, displayLabel: 'Happier tasks',
+    }]} sourcesLoaded sourcesUnavailableReason={null} draft={{ title: 'Update the guide' }}
+      onApplied={async () => undefined} onClose={() => undefined} onCreated={onCreated} />),
+    surfaceContext: createSurfaceContextFixture({ accountScope: { serverId: 'fixture-home', accountId: 'viewer-account' },
+      targetedContributions: targetedTaskSource(configured.instance.source, 'task', 'create', false, ['title', 'assigneeIds']),
+    }),
+    adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+      overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+    handlers: {
+      selectActionInput: ({ request }) => {
+        expect(request).toMatchObject({ includeAccountPeople: true });
+        return { kind: 'taskParticipant', choice: { kind: 'person', id: 'editor-account', label: 'Guide editor' } };
+      },
+      executeAction: ({ input }) => {
+        expect(TriageCreateTaskActionInputV1Schema.parse(input).fields).toEqual({ title: 'Update the guide', assigneeIds: ['editor-account'] });
+        return { kind: 'applied', observation: { ...getResult, localRef: { kindId: 'task', collisionScope: 'personal', entryId: 'guide-task' } } };
+      },
+    },
+  });
+  mounted.push(fixture);
+  const place = await fixture.queryByRole('button', { name: 'Issue' });
+  if (place !== undefined) await act(async () => { await fixture.press(place); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Who does it' })); });
+  await expect(fixture.getByRole('button', { name: 'Who does it, Guide editor' })).resolves.toBeDefined();
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
+  expect(onCreated).toHaveBeenCalledExactlyOnceWith({
+    entryRef: { source: configured.instance.source, kindId: 'task', collisionScope: 'personal', entryId: 'guide-task' },
+    sourceInstanceId: configured.instance.sourceInstanceId,
+  });
+});
+
 it('creates once from an error and repairs only its failed origin link before opening the task', async () => {
   const source = createTriageSourceV1Fixture();
   const originError = { entryRef: testkitEntryRef({ kindId: 'error-issue', entryId: 'checkout-error' }),

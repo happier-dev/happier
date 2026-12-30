@@ -612,6 +612,8 @@
   "plugins.triage.tasks.canceled": "已取消",
   "plugins.triage.tasks.unclassified": "其他状态",
   "plugins.triage.tasks.create": "创建任务",
+  "plugins.triage.tasks.createAndStart": "创建并开始",
+  "plugins.triage.tasks.whoDoesIt": "由谁来做",
   "plugins.triage.tasks.taskTitle": "标题",
   "plugins.triage.tasks.activity": "动态",
   "plugins.triage.tasks.markCompleted": "标记为已完成",

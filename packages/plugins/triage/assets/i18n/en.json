@@ -613,6 +613,8 @@
   "plugins.triage.tasks.canceled": "Canceled",
   "plugins.triage.tasks.unclassified": "Other states",
   "plugins.triage.tasks.create": "Create task",
+  "plugins.triage.tasks.createAndStart": "Create and start",
+  "plugins.triage.tasks.whoDoesIt": "Who does it",
   "plugins.triage.tasks.taskTitle": "Title",
   "plugins.triage.tasks.activity": "Activity",
   "plugins.triage.tasks.markCompleted": "Mark completed",

@@ -84,6 +84,7 @@ import {
     TriageVerifyExistingReviewWorkspaceInputV1Schema,
     TriageVerifyExistingReviewWorkspaceResultV1Schema,
 } from './entrySessionProtocol.js';
+import { INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1 } from '../internalTasks/configuration.js';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { TaskResourceMutateRequestV1Schema, TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
@@ -1127,7 +1128,15 @@ describe('the Session-start Action a mounted header can actually press', () => {
         expect(invoker.callsFor('session.open')).toEqual([]);
     });
 
-    it('takes the Task for the new Session before it is sent, and sends nothing when somebody took it first', async () => {
+    it.each([
+        { name: 'Agent', destination: NEW_DESTINATION },
+        { name: 'Crew lead', destination: {
+            kind: 'crew', crewId: 'release-crew', creationKey: 'creation-key-1',
+        } },
+        { name: 'Crew member', destination: {
+            kind: 'crew', crewId: 'release-crew', crewRowId: 'check-imports', creationKey: 'creation-key-1',
+        } },
+    ] as const)('takes the Task before sending to the $name and sends nothing when somebody took it first', async ({ destination }) => {
         const scope = { serverId: 'home', accountId: 'account' };
         const rows = new Map<string, AccountJsonKvRow>([
             ['todo.task-1', { key: 'todo.task-1', version: 4, value: {
@@ -1169,38 +1178,54 @@ describe('the Session-start Action a mounted header can actually press', () => {
         });
         const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
         const entryRef = { source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task', collisionScope: 'personal', entryId: 'task-1' };
-        const display = { locator: testkitLocator(), scopeLabel: 'Tasks' };
+        const display = { locator: testkitLocator(), scopeLabel: 'Tasks', title: 'Fix the import' };
+        const sourceInstanceId = INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1.sourceInstanceId;
         const start = {
-            ...START_INPUT_BASE, entryRef, display, workspaceMode: 'reference_only' as const, destination: NEW_DESTINATION,
+            ...START_INPUT_BASE, entryRef, display, workspaceMode: 'reference_only' as const, destination,
             finalOpen: 'suppressed' as const, take: { expectedVersion: 4 },
             delivery: { kind: 'send' as const, text: 'Fix this.', idempotencyKey: 'creation-key-1',
-                attachments: [{ entryRef, display, title: 'Fix the import' }] },
+                attachments: [{ entryRef, display, sourceInstanceId, title: 'Fix the import' }] },
         };
 
-        const pending = TriageStartEntrySessionResultV1Schema.parse(await handler(start, context));
+        const pending = TriageStartEntrySessionResultV1Schema.parse(await handler(TriageStartEntrySessionInputV1Schema.parse(start), context));
         const taskClaim = { attempt: { sessionId: 'session-a' }, version: 5 };
         expect(pending).toMatchObject({ type: 'openPending', sessionId: 'session-a', taskClaim });
         expect(calls).toEqual(['session.spawn_new', 'tasks.internal.transition', 'session.message.send']);
         expect(rows.get('todo.task-1')?.value).toMatchObject({ state: 'started', attemptBinding: { sessionId: 'session-a' } });
 
+        if (pending.type !== 'openPending') throw new Error('Expected delivery to need a retry');
         const resumed = await handler({ ...start, resume: { phase: 'openPending', sessionId: 'session-a',
-            disposition: 'created', taskClaim } }, context);
+            disposition: 'created', taskClaim,
+            ...(destination.kind === 'crew' ? { serverId: pending.sessionAddress?.serverId } : {}),
+        } }, context);
         expect(TriageStartEntrySessionResultV1Schema.parse(resumed)).toMatchObject({ type: 'linked', taskClaim });
         expect(takeWrites).toBe(1);
         const messages = invoker.callsFor('session.message.send');
         expect(messages).toHaveLength(2);
         expect(messages[1].input).toEqual(messages[0].input);
-        expect(invoker.callsFor('session.spawn_new')).toHaveLength(1);
+        const launches = invoker.callsFor('session.spawn_new');
+        expect(launches).toHaveLength(1);
+        if (destination.kind === 'crew') {
+            expect(pending.sessionAddress).toEqual({ serverId: TESTKIT_SPAWN_REQUEST.executionTarget.serverId, sessionId: 'session-a' });
+            expect(launches[0].input).toEqual({ creationKey: destination.creationKey, crewId: destination.crewId,
+                ...('crewRowId' in destination ? { crewRowId: destination.crewRowId } : {}), title: display.title });
+        }
 
         // The second person still saw version 4 as ready.
         calls.length = 0;
-        expect(await handler({ ...start, destination: { ...NEW_DESTINATION, creationKey: 'creation-key-2' } }, context)).toMatchObject({
+        const conflict = TriageStartEntrySessionResultV1Schema.parse(await handler(
+            { ...start, destination: { ...destination, creationKey: 'creation-key-2' } }, context,
+        ));
+        expect(conflict).toMatchObject({
             type: 'linkPending', sessionId: 'session-b', sessionAddress: { sessionId: 'session-b' },
-            takeRefusal: 'task_version_conflict', failure: { codes: ['task_version_conflict'] },
+            takeRefusal: 'task_claimed', failure: { codes: ['task_claimed'] },
         });
         expect(calls).toEqual(['session.spawn_new', 'tasks.internal.transition']);
         expect(takeWrites).toBe(1);
         expect(invoker.callsFor('session.message.send')).toHaveLength(2);
+        expect(describeTriageEntrySessionPhaseV1({ kind: 'settled', result: conflict })).toMatchObject({
+            labelKey: 'plugins.triage.surface.session.linkPending', failure: { codes: ['task_claimed'] },
+        });
         expect(rows.get('todo.task-1')?.value).toMatchObject({ attemptBinding: { sessionId: 'session-a' } });
     });
 

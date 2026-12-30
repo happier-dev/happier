@@ -141,6 +141,7 @@ function destinationFrom(
     if (destination.kind === 'existing') {
         return { kind: 'existing', sessionId: destination.sessionId, serverId: destination.serverId, ...existingPlacement };
     }
+    if (destination.kind === 'crew') return destination;
     return {
         kind: 'new',
         creationKey: destination.creationKey,
@@ -151,6 +152,13 @@ function destinationFrom(
         },
         materialization: destination.materialization,
     };
+}
+
+function startResumeServerId(input: TriageStartEntrySessionInputV1): string | undefined {
+    const { destination, resume } = input;
+    if (destination.kind === 'new') return destination.spawn.executionTarget.serverId;
+    if (destination.kind === 'existing') return destination.serverId;
+    return resume?.phase === 'linkPending' || resume?.phase === 'openPending' ? resume.serverId : undefined;
 }
 
 /**
@@ -168,9 +176,10 @@ function projectStartResult(
         deliveryResult: SessionMessageSendResultV1ProtocolSchema.parse(result.deliveryResult),
     };
     const deliveryFailure = result.deliveryFailure === undefined ? {} : { deliveryFailure: result.deliveryFailure };
-    const serverId = input.destination.kind === 'new' ? input.destination.spawn.executionTarget.serverId : input.destination.serverId;
+    const serverId = result.serverId ?? startResumeServerId(input);
     const sessionAddress = 'sessionId' in result && serverId !== undefined
-        && (input.take !== undefined || (input.delivery?.returnResult === true && input.destination.kind === 'new'))
+        && (input.destination.kind === 'crew' || input.take !== undefined
+            || (input.delivery?.returnResult === true && input.destination.kind === 'new'))
         ? { sessionAddress: { serverId, sessionId: result.sessionId } } : {};
     const taskClaim = result.taskClaim === undefined ? {} : { taskClaim: result.taskClaim };
     const linkReceipt = result.linkTag === undefined ? {} : { linkTag: result.linkTag };
@@ -259,6 +268,8 @@ function projectStartResult(
                 type: 'creationFailed',
                 failureCode: result.failureCode,
                 spawnFailure: result.spawnFailure,
+                ...(input.destination.kind !== 'crew' || result.committedSessionId === undefined
+                    ? {} : { committedSessionId: result.committedSessionId }),
                 ...(result.failureCause === undefined ? {} : { failureCause: result.failureCause }),
                 ...(preparedReviewWorkspace === undefined ? {} : { preparedReviewWorkspace }),
             };
@@ -342,7 +353,7 @@ function resumedWorkspaceFacts(
     destination: TriageStartEntrySessionInputV1['destination'],
     resume: NonNullable<TriageStartEntrySessionInputV1['resume']>,
 ): TriageEntrySessionPendingPhaseV1['workspace'] | undefined {
-    if (destination.kind === 'existing') {
+    if (destination.kind !== 'new') {
         return { kind: 'referenceOnly' };
     }
     if (destination.materialization.kind !== 'reviewWorkspace') {
@@ -495,7 +506,9 @@ export async function startTriageEntrySession(
     // Session. Nothing rematerializes and no new creation key is minted. A selected-PR retry
     // carries the source result that its own previous pending response returned;
     // a raw caller that lacks it fails closed rather than invoking SCM again.
-    if (input.resume) {
+    // A Crew has no Triage materialization to recover. A creation retry
+    // uses its original native selector and creation key.
+    if (input.resume && !(input.resume.phase === 'creationPending' && input.destination.kind === 'crew')) {
         if (input.resume.phase !== 'creationPending' && input.take !== undefined && 'expectedVersion' in input.take) {
             const { sessionId, taskClaim } = input.resume;
             if ((input.destination.kind === 'existing' && sessionId !== input.destination.sessionId)
@@ -548,7 +561,7 @@ export async function startTriageEntrySession(
             entryRef: input.entryRef,
             display: input.display,
             pending,
-            serverId: input.destination.kind === 'existing' ? input.destination.serverId : input.destination.spawn.executionTarget.serverId,
+            serverId: startResumeServerId(input),
             ...(delivery === undefined ? {} : { delivery }),
             ...(input.orchestrate === undefined ? {} : { orchestrate: input.orchestrate }),
             ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
@@ -597,7 +610,7 @@ export async function startTriageEntrySessionInContext(
                 if (!isInternalTaskReferenceV1(link.entryRef)) return { status: 'failed' };
                 const { source: _source, ...localRef } = link.entryRef;
                 const attempt = { sessionId: link.sessionId };
-                const takeKey = input.delivery?.idempotencyKey ?? (input.destination.kind === 'new' ? input.destination.creationKey : undefined);
+                const takeKey = input.delivery?.idempotencyKey ?? (input.destination.kind === 'existing' ? undefined : input.destination.creationKey);
                 const taken = await transitionInternalTask({
                     v: 1, instance: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured, localRef, transitionId: 'started',
                     expectedVersion: take.expectedVersion,

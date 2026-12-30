@@ -145,7 +145,7 @@ export type ContextualStartSource = Readonly<{
     /** Add an agent of a host without participants: it opens the host's own Custom agent editor. */
     addAgent?: Readonly<{ testID: string; label?: string; open: () => void }>;
     participants?: Readonly<{ input: ContextualStartComposerInput; who: ReturnType<typeof useExecutableParticipantSections> }>;
-    search?: Readonly<{ value: string; onChange: (value: string) => void }>;
+    search?: Readonly<{ value: string; onChange: (value: string) => void; placeholder?: string }>;
     question?: Readonly<{ value: string; onChange: (value: string) => void }>;
     where: (Pick<React.ComponentProps<typeof WorkflowProjectTargetControl>, 'accountLifetime' | 'target' | 'machineName' | 'machines' | 'machineHomeDir' | 'machinePoolPurpose' | 'testIDPrefix'>
         & Readonly<{ choose?: React.ComponentProps<typeof WorkflowProjectTargetControl>['onChange'] }>) | null;
@@ -333,7 +333,7 @@ function WhoFactButton(props: Omit<React.ComponentProps<typeof SelectionListTile
  * under the list.
  * Change opens that recipe there too and sets the question aside until it closes.
  */
-export function ContextualStartComposerBody({ model, whoLabel, whoHint, question, whoContent, whoAccessory, details, added, presentationKey, whoCommandScope, choice = 'multiple', form = 'full' }: Readonly<{
+export function ContextualStartComposerBody({ model, whoLabel, whoHint, question, whoContent, whoAccessory, details, added, presentationKey, whoCommandScope, choice = 'multiple', form = 'full', expandChoices = false, whoListMaxHeight }: Readonly<{
     model: ContextualStartComposerModel;
     /**
      * `short` (lab T3-A): a few mixed rows, each naming its kind, as a list until the person sets tiles; the search,
@@ -341,6 +341,9 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
      * start that is one quick wish beside other work.
      */
     form?: 'full' | 'short';
+    /** A dedicated picker starts with every offered group visible. */
+    expandChoices?: boolean;
+    whoListMaxHeight?: number;
     /**
      * `single`: the host keeps one choice (`selectedIds` holds at most one) and replaces it from each tile's
      * `onSelect`. Tiles draw no box; the chosen tile stays marked in the list (lab presets-crews-final pcWho).
@@ -495,7 +498,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         }
         // A short list shows whole, people after it; only a longer one folds (people then wait inside Show all).
         // A search reaches every row, so it never searches only the folded picks.
-        const foldable = (short || candidates.length > WHO_PREVIEW.whole) && whoQuery.trim() === '';
+        const foldable = !expandChoices && (short || candidates.length > WHO_PREVIEW.whole) && whoQuery.trim() === '';
         if (showingAll || !foldable || (short && peopleChosen)) {
             // A long open list keeps whoever is chosen at its top too, in sight wherever the choice was made.
             const leads = (option: SelectionListOption) => foldable && !keepsPlace && selectedIds.has(option.id);
@@ -571,14 +574,14 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             sections: [...chosenFirst(lead),
                 ...byKind([...topSections, ...(peopleChosen ? peopleSections.map(section => decorateSection(section, true)) : [])]),
                 commandSection] }, selectedIds };
-    }, [addAgent, added, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, grid, hostAddAgent?.testID, hostAddAgent?.label, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, showingAll, short, keepsPlace, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
+    }, [addAgent, added, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, expandChoices, grid, hostAddAgent?.testID, hostAddAgent?.label, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, showingAll, short, keepsPlace, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
     const listSelection = React.useMemo(() => single
         ? { kind: 'single' as const, selectedId: [...display.selectedIds][0] ?? null }
         : { kind: 'multiple' as const, selectedIds: display.selectedIds }, [display.selectedIds, single]);
     // Lab dpRev: the Who list always offers its search and, when it mixes kinds, one chip per kind beneath it.
     const presentKinds = React.useMemo(() => {
         const present = new Set(source.sections.filter(entry => model.admissible.who.includes(entry.category)
-            && (entry.section.kind !== 'static' || entry.section.options.length > 0)).map(entry => entry.category));
+            && (entry.section.kind !== 'static' || entry.section.options.some(option => !isWhoListRow(option)))).map(entry => entry.category));
         return WHO_FILTER_KINDS.filter(kind => present.has(kind));
     }, [model.admissible.who, source.sections]);
     // A search empties a kind without withdrawing it: its chip stays, at 0, so a chosen filter can always be left.
@@ -590,10 +593,11 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         + (section.kind === 'static' ? section.options.filter(option => !isWhoListRow(option)).length : 0), 0), [source.sections]);
     const searching = source.search !== undefined && (!short || whoQuery.trim() !== '' || whoFilter !== 'all'
         || ((showingAll || (participants?.input.people?.chosen.length ?? 0) > 0) && (listedCount > WHO_SHORT_TOOLS_FROM || whoKinds.includes('person'))));
+    const placeholder = source.search?.placeholder;
     const choosingStep = React.useMemo<SelectionListStep>(() => searching ? { ...display.step,
-        inputPlaceholder: t(!whoKinds.includes('person') ? 'common.search'
+        inputPlaceholder: placeholder ?? t(!whoKinds.includes('person') ? 'common.search'
             : whoKinds.includes('role') || whoKinds.includes('preset') ? 'session.collaboration.discussion.controls.whoSearchWithSaved' : whoKinds.includes('engine') ? 'session.collaboration.discussion.controls.whoSearchWithEngines'
-            : 'session.collaboration.discussion.controls.whoSearch') } : display.step, [display.step, searching, whoKinds]);
+            : 'session.collaboration.discussion.controls.whoSearch') } : display.step, [display.step, placeholder, searching, whoKinds]);
     // While a search is typed, each agent kind's chip says how many it found (lab qa-1216 start-search).
     const whoMatchCounts = React.useMemo(() => {
         if (whoQuery.trim() === '' || source.loading) return null;
@@ -654,7 +658,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             {/* Tiles stand on the form's edge, with the search over them (lab qa-1216). */}
             <View>
                 <WhoOpenOptionsContext.Provider value={optionsOpen ? optionsId : null}>
-                <SelectionList testID="contextual-start-who" rootStep={choosingStep}
+                <SelectionList testID="contextual-start-who" rootStep={choosingStep} maxHeight={whoListMaxHeight}
                     currentUiContextCommandScope={busy ? undefined : whoCommandScope}
                     inputValue={searching ? source.search?.value : undefined}
                     onChangeInputValue={searching ? source.search?.onChange : undefined}

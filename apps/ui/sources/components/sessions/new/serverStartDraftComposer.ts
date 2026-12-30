@@ -33,6 +33,7 @@ const SessionServerStartDraftSeedSchema = z.strictObject({
     directoryIntent: z.optional(SessionDirectoryIntentV1Schema),
     // Host Agent routing id: qualified `<pluginId>/<localId>` for an installed
     // Agent, so the seed bound is that contract rather than a bare local id.
+    agentTarget: z.optional(SessionServerStartSpawnDraftV1Schema.shape.agentTarget),
     agentId: z.optional(z.string().check(z.trim(), z.minLength(1), maxCodeUnits(MAX_AGENT_ROUTING_ID_BYTES))),
     permissionMode: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(64))),
     profileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -130,6 +131,7 @@ function readSeed(draft: PluginUiJsonObjectV1 | undefined): ReadSeed | null {
             ...(parsed.data.directory ? { directory: parsed.data.directory } : {}),
             ...(parsed.data.directoryIntent ? { directoryIntent: parsed.data.directoryIntent } : {}),
             ...(parsed.data.agentId ? { agentId: parsed.data.agentId } : {}),
+            ...(parsed.data.agentTarget ? { agentTarget: parsed.data.agentTarget } : {}),
             ...(parsed.data.permissionMode ? { permissionMode: parsed.data.permissionMode as PermissionMode } : {}),
             ...(parsed.data.profileId ? { profileId: parsed.data.profileId } : {}),
             ...(parsed.data.subjectLabel === undefined ? {} : { subjectLabel: parsed.data.subjectLabel }),

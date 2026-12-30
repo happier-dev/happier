@@ -11,7 +11,8 @@ import { isKnownUnavailableDefaultTarget, readPurposeDefaultTargets, resolveRunn
 import { usePreferredAuthoringPlacement } from '@/components/sessions/authoring/controls/usePreferredAuthoringPlacement';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
 import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
-import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
+import { useScopedAccountSetting } from '@/sync/store/settingsReadHooks';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useLastUsedBackendSelection } from '@/hooks/session/useLastUsedBackendSelection';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
@@ -108,11 +109,13 @@ export type RoleEnginePresentation = Readonly<{
  * Names a role's engine with the Agent catalog's own identity (title and mark). It reads only the
  * Account's enabled agents, so a picker can name every role at once.
  */
-export function useRoleEngineCatalog(serverId?: string | null) {
-    const scope = useActiveServerAccountScope(serverId);
-    const catalogAvailable = serverId === undefined || scope !== null;
-    const { snapshot } = useAcpCatalog(serverId === undefined ? undefined : scope);
-    const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
+export function useRoleEngineCatalog(serverId?: string | null, accountScope?: ServerAccountScope) {
+    const activeScope = useActiveServerAccountScope(serverId, accountScope === undefined);
+    const scope = accountScope ?? activeScope;
+    const requestScope = accountScope ?? (serverId === undefined ? undefined : scope);
+    const catalogAvailable = requestScope !== null;
+    const { snapshot } = useAcpCatalog(requestScope);
+    const backendEnabledByTargetKey = useScopedAccountSetting(accountScope, 'backendEnabledByTargetKey');
     const ready = catalogAvailable && snapshot?.catalog.status === 'ready' && !snapshot.stale;
     const entries = React.useMemo(() => {
         // Bundled and installed identities do not depend on the configured Account row.

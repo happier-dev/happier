@@ -112,7 +112,8 @@ export type TriageEntrySessionDestinationV1 =
         creationKey: string;
         spawn: TriageSessionSpawnRequestV1;
         materialization: TriageWorkspaceMaterializationV1;
-    }>;
+    }>
+    | Extract<TriageStartEntrySessionInputV1['destination'], { kind: 'crew' }>;
 
 /**
  * A bulk owner may retain the final navigation while it finishes the rest of a
@@ -230,6 +231,7 @@ export type TriageEntrySessionStartResultV1 = (
     }>
     | Readonly<{ type: 'rejected'; reason: TriageEntrySessionRejectionReasonV1 }>
 ) & Readonly<{
+    serverId?: string;
     deliveryResult?: PluginActionResultById['session.message.send'];
     deliveryFailure?: TriageEntrySessionDeliveryFailureV1;
     linkTag?: string;
@@ -286,6 +288,7 @@ async function completeEntrySessionDestination(
     input: Omit<LinkedSessionDeliveryInput, 'sessionId' | 'disposition'> & Readonly<{
         entryRef?: TriageEntryRefV1;
         display?: TriageEntrySessionLinkDisplayV1;
+        reportServerId?: true;
         destination: Readonly<{ kind: 'existing'; sessionId: SessionId; serverId?: string; disposition: TriageEntrySessionDispositionV1 }>
             | Readonly<{ kind: 'new'; spawn: SessionSpawnInput; creationKey: string }>;
     }>,
@@ -297,14 +300,18 @@ async function completeEntrySessionDestination(
         spawn: async (spawn) => ({
             ok: true, result: await spawnSessionInputDestinationV1({ execute: deps.execute, spawn, signal: deps.signal }),
         }),
-        complete: (session, creation) => linkDeliverThenOpen(deps, {
-            entryRef: input.entryRef, display: input.display, workspace: input.workspace,
-            sessionId: session.sessionId, serverId: session.serverId,
-            disposition: destination.kind === 'existing' ? destination.disposition : creation!.disposition,
-            ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
-            ...(input.settledDelivery === undefined ? {} : { settledDelivery: input.settledDelivery }),
-            ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
-        }),
+        complete: async (session, creation) => {
+            const result = await linkDeliverThenOpen(deps, {
+                entryRef: input.entryRef, display: input.display, workspace: input.workspace,
+                sessionId: session.sessionId, serverId: session.serverId,
+                disposition: destination.kind === 'existing' ? destination.disposition : creation!.disposition,
+                ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
+                ...(input.settledDelivery === undefined ? {} : { settledDelivery: input.settledDelivery }),
+                ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
+            });
+            return input.reportServerId === true && session.serverId !== undefined
+                ? { ...result, serverId: session.serverId } : result;
+        },
     }, deps.signal);
     if (completed.kind === 'completed') return completed.result;
     const result = completed.result;
@@ -591,10 +598,11 @@ function rejectionFor(
             ? null : 'existingSessionRequiresReferenceOnlyMode';
     }
     const required = TRIAGE_WORKSPACE_MODE_MATERIALIZATION_V1[request.workspaceMode];
-    if (destination.materialization.kind !== required) {
+    const materializationKind = destination.kind === 'crew' ? 'referenceOnly' : destination.materialization.kind;
+    if (materializationKind !== required) {
         return MODE_MISMATCH_REJECTION_V1[request.workspaceMode];
     }
-    if (destination.materialization.kind === 'reviewWorkspace'
+    if (destination.kind === 'new' && destination.materialization.kind === 'reviewWorkspace'
         && (request.entryRef === undefined || !sameTriageEntryReference(
             request.entryRef,
             destination.materialization.request.entryRef,
@@ -615,6 +623,15 @@ function orchestrationRejection(
         ? null : 'orchestrationRequiresNewSessionWithEntryInput';
 }
 
+function entrySpawnTitle(
+    delivery: TriageEntrySessionDeliveryRequestV1 | undefined,
+    display: TriageEntrySessionLinkDisplayV1 | undefined,
+): { title?: string } {
+    const title = triageEntrySessionTitle(delivery !== undefined && delivery.attachments.length > 1
+        ? delivery.attachments.map(attachment => attachment.display) : [display]);
+    return title === undefined ? {} : { title };
+}
+
 /** The single spawn selection for initial creation and same-key creation retries. */
 function entrySpawnSelection(
     spawn: TriageSessionSpawnRequestV1,
@@ -623,9 +640,7 @@ function entrySpawnSelection(
     delivery: TriageEntrySessionDeliveryRequestV1 | undefined,
     display: TriageEntrySessionLinkDisplayV1 | undefined,
 ): SessionSpawnInput {
-    const title = triageEntrySessionTitle(delivery !== undefined && delivery.attachments.length > 1
-        ? delivery.attachments.map(attachment => attachment.display) : [display]);
-    const titleChoice = title === undefined ? {} : { title };
+    const titleChoice = entrySpawnTitle(delivery, display);
     if (isHomeSpawn(spawn)) return { ...withoutProhibitedSpawnMembers(spawn), ...titleChoice };
     // The retained carrier is a New Session recipe, not an Action operand.
     // Materialization supplies the real path before canonical admission and
@@ -689,15 +704,32 @@ export async function startEntrySession(
     if (rejection) return { type: 'rejected', reason: rejection };
 
     const destination = request.destination;
+    const completion = {
+        entryRef: request.entryRef,
+        display: request.display,
+        ...(request.delivery === undefined ? {} : { delivery: request.delivery }),
+        ...(request.finalOpen === undefined ? {} : { finalOpen: request.finalOpen }),
+    };
     if (destination.kind === 'existing') {
         return completeEntrySessionDestination(deps, {
-            entryRef: request.entryRef,
-            display: request.display,
+            ...completion,
             destination: { kind: 'existing', sessionId: destination.sessionId,
                 ...(destination.serverId === undefined ? {} : { serverId: destination.serverId }), disposition: 'existing' },
             workspace: destination.workspace ?? { kind: 'referenceOnly' },
-            ...(request.delivery === undefined ? {} : { delivery: request.delivery }),
-            ...(request.finalOpen === undefined ? {} : { finalOpen: request.finalOpen }),
+        });
+    }
+    if (destination.kind === 'crew') {
+        const { creationKey, crewId, crewRowId } = destination;
+        // The native creator resolves the saved Crew's placement and Agent.
+        return completeEntrySessionDestination(deps, {
+            ...completion,
+            reportServerId: true,
+            destination: { kind: 'new', creationKey, spawn: {
+                creationKey, crewId,
+                ...(crewRowId === undefined ? {} : { crewRowId }),
+                ...entrySpawnTitle(request.delivery, request.display),
+            } },
+            workspace: { kind: 'referenceOnly' },
         });
     }
 
@@ -720,11 +752,8 @@ export async function startEntrySession(
         creationKey: destination.creationKey,
     };
     return completeEntrySessionDestination(deps, {
-        entryRef: request.entryRef,
-        display: request.display,
+        ...completion,
         destination: { kind: 'new', creationKey: destination.creationKey, spawn: spawnInput },
         workspace,
-        ...(request.delivery === undefined ? {} : { delivery: request.delivery }),
-        ...(request.finalOpen === undefined ? {} : { finalOpen: request.finalOpen }),
     });
 }

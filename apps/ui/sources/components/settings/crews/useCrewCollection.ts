@@ -3,6 +3,7 @@ import { useProjectCrewReferences } from '@/hooks/projects/useProjectCrewReferen
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { useCrewMarkIds } from './crewMarks';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { CREW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { isArtifactOnlyHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -12,9 +13,13 @@ import { crewRowTitle } from './crewRowPresentation';
 import { useCrewLeadProblem } from './useCrewLeadProblem';
 import { useStartCrewSession } from './useStartCrewSession';
 
-export function useScopedCrewActions(serverId?: string | null, enabled = true) {
-    const profileScope = useActiveServerAccountScope(serverId, enabled && serverId === undefined);
-    const execution = useMountedActionExecution(enabled ? serverId ?? profileScope : null);
+export function useScopedCrewActions(home?: ServerAccountScopeLifetime | string | null, enabled = true) {
+    const accountLifetime = typeof home === 'object' ? home ?? undefined : undefined;
+    const serverId = typeof home === 'object' ? accountLifetime?.scope.serverId ?? null : home;
+    const profileScope = useActiveServerAccountScope(serverId, enabled && home === undefined);
+    const execution = useMountedActionExecution(enabled ? serverId ?? profileScope : null, {
+        accountLifetime: accountLifetime === undefined || enabled ? accountLifetime : null,
+    });
     const scope = serverId ? execution.binding?.scope ?? null : profileScope;
     const { execute } = execution;
     const api = React.useMemo(() => createCrewEditorActions((id, input, operation) => execute(id, input, operation)), [execute]);
