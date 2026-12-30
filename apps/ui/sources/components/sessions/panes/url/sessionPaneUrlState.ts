@@ -553,13 +553,15 @@ export function reconcileSessionPaneScopeFromUrlState(
     if (!state?.details) pane.closeDetails();
 }
 
+type SessionDetailsHref = `/session/${string}/details?${string}`;
+
 /** The Session details link for one Details tab, or null when a link cannot name it (a contributed tab). */
 export function buildSessionDetailsTabHref(input: Readonly<{
     sessionId: string;
     serverId?: string | null;
     tab: DetailsTab;
     sourcePaneScopeId?: string;
-}>): string | null {
+}>): SessionDetailsHref | null {
     const params = buildActiveDetailsRouteParams([input.tab], input.tab.key, undefined, input.sourcePaneScopeId);
     return params.details ? formatSessionDetailsHref(input, params) : null;
 }
@@ -572,14 +574,14 @@ export function buildSessionDetailsHref(input: Readonly<{
     sessionId: string;
     serverId?: string | null;
     details: SessionPaneUrlDetailsTarget;
-}>): string {
+}>): SessionDetailsHref {
     return formatSessionDetailsHref(input, serializeSessionPaneUrlState({ details: input.details }));
 }
 
 function formatSessionDetailsHref(
     input: Readonly<{ sessionId: string; serverId?: string | null }>,
     params: Readonly<Record<string, string>>,
-): string {
+): SessionDetailsHref {
     const query = new URLSearchParams();
     if (input.serverId) query.set('serverId', input.serverId);
     for (const [key, value] of Object.entries(params)) query.set(key, value);

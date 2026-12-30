@@ -58,7 +58,7 @@ export function useTestNextStep(
 
     const { serverId } = target.lifetime.scope;
     const session = { serverId, sessionId: target.sessionId };
-    const open = (href: string) => () => { if (target.lifetime.isCurrent()) push(href as Href); };
+    const open = (href: Href) => () => { if (target.lifetime.isCurrent()) push(href); };
     switch (result.pullRequest.state) {
         case 'open':
         case 'draft':
