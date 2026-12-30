@@ -10,9 +10,13 @@ import { act, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
 import { t } from '@/text';
+import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
+
+const modal = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }));
+vi.mock('@/modal', () => modal.module);
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -25,7 +29,7 @@ afterEach(async () => {
     await homes.reset();
 });
 
-async function openPage(lens: 'tests' | 'flags' | 'newTest' | 'newFlag', deploy: boolean, items: readonly unknown[] = [], key?: string) {
+async function openPage(lens: 'tests' | 'flags' | 'newTest' | 'newFlag', deploy: boolean, items: readonly unknown[] = [], key?: string, counted = false) {
     const serverIdentityId = `srv_${'d'.repeat(32)}`;
     const serverId = await homes.addHome({
         serverIdentityId, currentAccount: true, name: 'Shop Home',
@@ -33,7 +37,7 @@ async function openPage(lens: 'tests' | 'flags' | 'newTest' | 'newFlag', deploy:
     });
     const account = await captureLazyActionAccountContext(serverId);
     const owned = createDeploymentEnvironmentHeaderV1({ id: 'production', serverId: serverIdentityId, projectSourceId: 'site',
-        owner: { kind: 'account', accountId: 'shop-owner' }, createdByAccountId: 'shop-owner', contentArtifactId: 'art-production' });
+        owner: { kind: 'account', accountId: 'shop-owner' }, createdByAccountId: 'shop-owner', contentArtifactId: 'art-production', ...(counted ? { telemetryPlacement: 'hosted' } : {}) });
     const environment = { ...owned, capabilities: { ...owned.capabilities, deploy } };
     await account.createArtifactDocument({
         artifactId: environment.contentArtifactId,
@@ -42,6 +46,16 @@ async function openPage(lens: 'tests' | 'flags' | 'newTest' | 'newFlag', deploy:
     });
     homes.answer(serverId, '/v1/deployments/environments/production', { body: { ok: true, environment, targetLinks: [] } });
     homes.answer(serverId, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, { select: () => ({ body: { items } }) });
+    const queries: string[] = [];
+    homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: raw => {
+        const { operation } = HostedAnalyticsQueryInputV1Schema.parse(raw);
+        queries.push(operation);
+        if (operation === 'names') return { body: { ok: true, result: { hasMore: false, events: [
+            { name: 'Signup completed', count: 100 }, { name: 'Order confirmed', count: 70 },
+            { name: 'Opened basket', count: 65 }, { name: 'Refund requested', count: 60 },
+        ] } } };
+        return { status: 404, body: { ok: false, code: 'deployment_content_unavailable' } };
+    } });
     function Page() {
         const [subPath, open] = React.useState(`environment/site/production/${lens}${key ? `/${key}` : ''}`);
         return (
@@ -50,8 +64,8 @@ async function openPage(lens: 'tests' | 'flags' | 'newTest' | 'newFlag', deploy:
             </PluginSurfaceFocusEligibilityProvider>
         );
     }
-    const screen = await renderScreenWithHappierUi(<InjectedAuthProvider credentials={null}><Page /></InjectedAuthProvider>);
-    return { screen, close: async () => { await screen.unmount(); account.dispose(); } };
+    const screen = await renderScreenWithHappierUi(<InjectedAuthProvider credentials={null}><modal.module.ModalProvider><Page /></modal.module.ModalProvider></InjectedAuthProvider>);
+    return { screen, queries, close: async () => { await screen.unmount(); account.dispose(); } };
 }
 
 it('asks how to start from the New button of an Environment without any tests, and goes back to the list', async () => {
@@ -110,6 +124,42 @@ it.each([['stopped', 'visitor-test.again'], ['kept', 'visitor-test.back-to-origi
             versions: [], arrival: [], display: [], goals: [goal], limits: [], cohorts: [] } }] }], 'offers');
     try {
         await waitForHomeGovernance(() => expect(screen.findByTestId(next)).not.toBeNull());
+    } finally {
+        await close();
+    }
+});
+
+it.each([true, false])('opens the ready change with the right Start options (counted: %s)', async (counted) => {
+    const { screen, queries, close } = await openPage('newTest', true, [{
+        mayChange: true, environmentId: 'production', environmentName: 'Production', production: true,
+        key: 'offers', revision: 1, changedAtMs: Date.now(), lastAskedOnDay: null, content: null,
+        serving: {
+            originalVersionId: 'original',
+            versions: [{ id: 'original', value: { kind: 'text', text: 'first' } }, { id: 'b', value: { kind: 'text', text: 'second' } }],
+            rules: [{ id: 'rollout', versionId: 'original', kind: 'everyone', off: false }], allowedOrigins: [], test: null,
+        },
+    }], undefined, counted);
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('new-change.ask')).not.toBeNull());
+        await act(async () => {
+            for (const node of screen.root.findAll(candidate => typeof candidate.props.onLayout === 'function')) {
+                node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 904, height: 420 } } });
+            }
+        });
+        await screen.pressByTestIdAsync('new-change.have');
+        await screen.pressByTestIdAsync('new-change.ready.offers');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('visitor-start.start')).not.toBeNull());
+        if (counted) {
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Signup completed'));
+            await screen.pressByTestIdAsync('visitor-start.limits.open');
+            expect(screen.findByTestId('visitor-start.limit.add')).not.toBeNull();
+            await screen.pressByTestIdAsync('visitor-start.limit.add');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Refund requested'));
+        } else {
+            expect(screen.findByTestId('visitor-start.goal')).toBeNull();
+            expect(screen.getTextContent()).toContain(t('visitorVersions.notCountedStart'));
+            expect(queries).not.toContain('names');
+        }
     } finally {
         await close();
     }

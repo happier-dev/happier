@@ -84,10 +84,12 @@ export function DeploymentNewChangePage({ lifetime, projectSourceId, environment
         return useShownPageChange(lifetime, { projectSourceId, change, version, visible: presented, onOpenApproval: requestApproval })?.version ?? version;
     }, [lifetime, presented, projectSourceId, requestApproval]);
     const start = React.useCallback(async ({ change, version }: ReadyChange) => {
-        const result = await openTestStart({ change, version, counted, actions, onOpenApproval: (id) => router.pushRetainingCurrent(buildApprovalHref(id, serverId)) });
+        const result = await openTestStart({ change, version, counted, actions, pageAddress: version.pageAddress ?? siteAddress ?? undefined,
+            numberSource: { lifetime, projectSourceId, demand },
+            onOpenApproval: (id) => router.pushRetainingCurrent(buildApprovalHref(id, serverId)) });
         if (result?.status === 'approval') requestApproval(result.approvalId);
         if (result?.status === 'done') open(deploymentInsightsPath(address, 'tests', change.key));
-    }, [actions, address, counted, open, requestApproval, router, serverId]);
+    }, [actions, address, counted, demand, lifetime, open, projectSourceId, requestApproval, router, serverId, siteAddress]);
     const changePage = React.useCallback(async (pageAddress: string) => {
         presentPageEditorOpening(await openEditor({ projectSourceId, environmentId, address: pageAddress }), requestApproval);
     }, [environmentId, openEditor, projectSourceId, requestApproval]);

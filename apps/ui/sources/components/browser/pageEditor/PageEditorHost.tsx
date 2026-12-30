@@ -113,15 +113,15 @@ function Chrome({ active, screen, lifetime, title, compact, address }: Editing &
     return <>
         {compact ? <PageEditorPhoneBar editor={editor} mode={mode} address={address} onPublish={publish} onClose={close} />
             : <PageEditorRow editor={editor} mode={mode} onPublish={publish} onClose={close} />}
-        {comparison ? <StartComparison lifetime={lifetime} projectSourceId={projectSourceId} environmentId={environmentId} comparison={comparison} onOpenApproval={openApproval} onSettled={() => setComparison(null)} /> : null}
+        {comparison ? <StartComparison lifetime={lifetime} projectSourceId={projectSourceId} environmentId={environmentId} pageAddress={request.address} comparison={comparison} onOpenApproval={openApproval} onSettled={() => setComparison(null)} /> : null}
     </>;
 }
 
 const DEMAND = Object.freeze({ mounted: true, visible: true, focused: true });
 
 /** "Compare it with today's page" goes on to the ordinary start of a test: its shares, its length and what decides. */
-function StartComparison({ lifetime, projectSourceId, environmentId, comparison, onOpenApproval, onSettled }: Readonly<{
-    lifetime: ServerAccountScopeLifetime; projectSourceId: string; environmentId: string;
+function StartComparison({ lifetime, projectSourceId, environmentId, pageAddress, comparison, onOpenApproval, onSettled }: Readonly<{
+    lifetime: ServerAccountScopeLifetime; projectSourceId: string; environmentId: string; pageAddress: string;
     comparison: Readonly<{ key: string; revision: number; share: number }>;
     onOpenApproval: (approvalId: string) => void;
     onSettled: () => void;
@@ -135,7 +135,8 @@ function StartComparison({ lifetime, projectSourceId, environmentId, comparison,
         const [today, ...others] = version.choices;
         const each = Math.floor(comparison.share / Math.max(1, others.length));
         const shares = today ? [{ versionId: today.id, percent: 100 - each * others.length }, ...others.map((choice) => ({ versionId: choice.id, percent: each }))] : undefined;
-        await openTestStart({ change, version, actions, counted: true, shares, onOpenApproval });
+        await openTestStart({ change, version, actions, counted: true, pageAddress, shares, onOpenApproval,
+            numberSource: { lifetime, projectSourceId, demand: DEMAND } });
         onSettled();
     });
     const found = version !== undefined;

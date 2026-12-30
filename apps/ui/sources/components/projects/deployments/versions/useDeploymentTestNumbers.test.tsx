@@ -18,6 +18,8 @@ installHomeGovernanceBoundaries(homes);
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { t } = await import('@/text');
 const { readDeploymentReadRefusalRecovery } = await import('../deploymentPresentation');
+const { useDeploymentTestStartNumbers } = await import('./useDeploymentTestStartNumbers');
+const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
 const { DeploymentTestPage } = await import('./DeploymentTestPage');
 
 afterEach(async () => { standardCleanup(); await homes.reset(); });
@@ -80,6 +82,35 @@ it('shows who stands behind the numbers and the way to the goal, reads another k
             { dimension: 'test', operator: 'is', value: four.test!.id }, { dimension: 'browser', operator: 'is', value: 'a browser' }]);
     } finally {
         await screen.unmount();
+        account.dispose();
+    }
+});
+
+it('keeps the name of a saved page event alongside arrived events in the Start catalog', async () => {
+    const serverIdentityId = `srv_${'f'.repeat(32)}`;
+    const serverId = await homes.addHome({ serverIdentityId, currentAccount: true, name: 'Shop Home', serverUrl: 'https://start-numbers.test', accountId: 'sam', accountEncryptionMode: 'plain' });
+    const account = await captureLazyActionAccountContext(serverId);
+    const baseVersion = createVisitorChanges()[1]!.environments[0]!;
+    const version = { ...baseVersion, pageEvents: [
+        { versionId: 'original', ruleId: 'internal-rule', name: 'field_pressed', meaning: 'Pressed the field', address: 'https://shop.test/', pathIndex: 0 },
+    ] };
+    const environment = createDeploymentEnvironmentHeaderV1({ id: version.environmentId, serverId: serverIdentityId, projectSourceId: 'site',
+        owner: { kind: 'account', accountId: 'sam' }, createdByAccountId: 'sam', contentArtifactId: 'art-production', telemetryPlacement: 'hosted' });
+    await account.createArtifactDocument({ artifactId: environment.contentArtifactId, header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' },
+        body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment }).content) });
+    homes.answer(serverId, `/v1/deployments/environments/${environment.id}`, { body: { ok: true, environment, targetLinks: [] } });
+    homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { body: { ok: true, result: {
+        events: [{ name: 'signed_up', count: 9 }, { name: 'field_pressed', count: 3 }], hasMore: false,
+    } } });
+    const hook = await renderHook(() => useDeploymentTestStartNumbers(account.accountLifetime, { projectSourceId: 'site', environmentId: version.environmentId },
+        version, { mounted: true, visible: true, focused: true }));
+    try {
+        await waitForHomeGovernance(() => expect(hook.getCurrent()?.events).toEqual([
+            { name: 'signed_up', title: 'signed_up', meaning: null, perWeek: 9, conditions: [] },
+            { name: 'field_pressed', title: 'Pressed the field', meaning: null, perWeek: 3, conditions: [] },
+        ]));
+    } finally {
+        await hook.unmount();
         account.dispose();
     }
 });
