@@ -52,6 +52,27 @@ export type RepeatResultCopy = Readonly<{
     haveIt: string;
     earlierMonth: string;
     makeMonth: (params: Readonly<{ month: string }>) => string;
+    /** A finished Run other people saw, used again. */
+    reuse: Readonly<{
+        fresh: string;
+        freshBody: string;
+        exact: string;
+        exactBody: string;
+        goesTo: string;
+        team: string;
+        teamBody: string;
+        discussionBody: string;
+        sessionBody: string;
+        happensAgain: string;
+        notAgain: string;
+        fileGone: (params: Readonly<{ name: string }>) => string;
+        belongsToFirst: (params: Readonly<{ name: string }>) => string;
+        startsAnother: (params: Readonly<{ name: string }>) => string;
+        cannotStart: string;
+        startWithFile: string;
+        startItself: string;
+        notAgainBody: (params: Readonly<{ count: number }>) => string;
+    }>;
 }>;
 
 export function createRepeatResultTranslations(copy: RepeatResultCopy) {

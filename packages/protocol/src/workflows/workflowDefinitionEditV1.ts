@@ -936,14 +936,16 @@ type WorkflowBlockRemovalResult<TDraft> = Readonly<{
   removal: WorkflowBlockRemoval | null;
 }>;
 
-export function removeWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
+type WorkflowRemovableBlocks = WorkflowDraftLists & Pick<WorkflowDefinitionDraftV1, 'finalOutput' | 'observationFingerprint'>;
+
+export function removeWorkflowBlock<TDraft extends WorkflowRemovableBlocks>(
   draft: TDraft,
   blockId: string,
 ): WorkflowBlockRemovalResult<TDraft> {
   return hasPositionalWorkflowBranches(draft) ? { draft, removed: null, removal: null } : removePreparedWorkflowBlock(draft, blockId);
 }
 
-function removePreparedWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
+function removePreparedWorkflowBlock<TDraft extends WorkflowRemovableBlocks>(
   draft: TDraft,
   blockId: string,
 ): WorkflowBlockRemovalResult<TDraft> {

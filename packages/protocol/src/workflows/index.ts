@@ -40,6 +40,7 @@ export * from './workflowDiscussionRoundV1.js';
 export * from './composeWorkflowRunWorkerUpdateV1.js';
 export * from './actionsV1.js';
 export * from './workflowStartPreparationV1.js';
+export * from './workflowPrivateReuseV1.js';
 export { sameStrictJsonValue } from '../json/strictJsonValue.js';
 export * from './triggers/workflowTriggerActionsV1.js';
 export {

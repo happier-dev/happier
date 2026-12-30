@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { createMachineFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -271,8 +272,66 @@ describe('the ways into it', () => {
         // The two before the one that is here, the nearest one chosen.
         await waitForHomeGovernance(() => expect(screen.findByTestId('result-month.2025-12')).toBeTruthy());
         expect(screen.findByTestId('result-month.2026-02')).toBeNull();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('result-month.make')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('result-month.make');
         expect(written()).toMatchObject([{ actionId: 'workflow.run.start', input: { inputs: { period: { startDate: '2026-01-01', endDate: '2026-01-31' } } } }]);
+    });
+
+    it('recovers the same chat month Run after closing the review with a lost answer', async () => {
+        const runId = 'c0af8351-0f52-43bd-8777-1ddc0660b040';
+        const now = Date.parse('2026-03-02T12:00:00Z');
+        const header = { ...HEADER, returned: { v: 1, at: now, by: { kind: 'workflow_run', id: runId, sessionId: SESSION } } };
+        const february = { ...ARTIFACT, header, rawHeader: header, createdAt: now };
+        const target = readTarget();
+        if (target.kind !== 'inline') throw new Error('test needs an inline method');
+        const edited = 'Summarize last month with a separate section for online sales.';
+        saved = [savedSet(true, { ...target, definition: { ...target.definition,
+            blocks: target.definition.blocks.map(block => block.kind === 'step'
+                ? { ...block, document: { ...block.document, text: edited } } : block),
+        } })];
+        const previous = WorkflowRunGetResultV1Schema.parse({
+            run: createWorkflowRunSummaryFixture({ id: runId, state: 'succeeded', origin: { kind: 'direct', originSessionId: SESSION } }),
+            authoredDefinition: target.definition, definition: target.definition, checkpoint: null, callerAccess: { canEdit: true },
+            acceptedContext: { startedBy: 'user', source: { kind: 'inline' },
+                inputs: { period: { startDate: '2026-02-01', endDate: '2026-02-28' } },
+                machineId: 'machine-1', executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId: 'machine-1', directory: '/shop', checkoutRootPath: '/shop' } },
+                origin: { kind: 'direct', originSessionId: SESSION }, materializedLeaves: [], frozenChildren: {} },
+        });
+        const answer = server.answer;
+        let lost = false;
+        server.answer = (call) => {
+            if (call.actionId === 'workflow.run.get' && call.input.runId === runId) return previous;
+            if (call.actionId !== 'workflow.run.start') return answer(call);
+            if (!lost) {
+                lost = true;
+                throw new WorkflowActionError({ message: 'outcome_unknown', rawCode: 'outcome_unknown' });
+            }
+            return { admission: 'created', run: createWorkflowRunSummaryFixture({ id: String(call.input.runId),
+                origin: { kind: 'direct', originSessionId: SESSION }, state: 'succeeded' }) };
+        };
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><ModalProvider><UseResultAgainButton size="small" iconOnly={false}
+            artifact={february} bodyVersion={1} serverId={serverId} /></ModalProvider></AuthProvider>);
+        const openMonth = async () => {
+            await screen.pressByTestIdAsync('artifact:use-again');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('use-again.month')).toBeTruthy());
+            await screen.pressByTestIdAsync('use-again.month');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('result-month.make')?.props.disabled).toBe(false));
+        };
+        await openMonth();
+        await screen.pressByTestIdAsync('result-month.2025-12');
+        await screen.pressByTestIdAsync('result-month.make');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('result-month.status')).toBeTruthy());
+        await act(async () => { Modal.hideAll(); });
+        await openMonth();
+        await screen.pressByTestIdAsync('result-month.make');
+        const starts = written().filter(call => call.actionId === 'workflow.run.start');
+        expect(starts).toHaveLength(2);
+        expect(starts[0]).toMatchObject({ sessionId: SESSION, input: {
+            source: { kind: 'inline', definition: { blocks: [{ document: { text: edited } }] } },
+            inputs: { period: { startDate: '2025-12-01', endDate: '2025-12-31' } },
+        } });
+        expect(starts[0]?.input.source).not.toHaveProperty('replay');
+        expect(starts[1]).toEqual(starts[0]);
     });
 
     it('chooses no month while it is not known which one the result is about', async () => {

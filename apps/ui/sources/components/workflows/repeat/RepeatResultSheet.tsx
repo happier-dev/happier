@@ -7,7 +7,6 @@ import { useReturnedResults, type ReturnedResultRow } from '@/components/results
 import { useConversationName } from '@/components/sessions/presentation/useConversationName';
 import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { useWorkflowRunNowController } from '@/components/workflows/run/useWorkflowRunNowController';
 import { buildTriggerDefinition, readDeviceTimeZone } from '@/components/workflows/triggers/sessionTriggerForm';
 import { useProposedScheduleOccurrence } from '@/components/workflows/triggers/useProposedScheduleOccurrence';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
@@ -23,11 +22,11 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { RepeatResultView, type RepeatResultStep, type RepeatResultTrial } from './RepeatResultView';
 import { useRepeatResultOrigin } from './useRepeatResultOrigin';
+import { useRepeatResultStart } from './useRepeatResultStart';
 import { readRepeatResultRow } from './useRepeatResultRow';
 import { useRepeatResultFacts } from './RepeatResultOptions';
 import { describeRepeatResultCard, readRepeatSessionId } from './repeatResultCard';
 import {
-    buildRepeatResultRunRequest,
     buildRepeatResultWrite,
     createRepeatResultForm,
     findRepeatResultSchedules,
@@ -172,7 +171,7 @@ function RepeatResultForm(props: SheetProps & CustomModalInjectedProps & Readonl
     return <RepeatResultView {...props} step={step} onStep={setStep} result={result} form={form} dates={dates} datesProblem={datesProblem}
         onChange={(next) => { setStatus(null); setForm(next); }}
         onChangeWhen={(when) => { setStatus(null); setForm(current => followRepeatResultSchedule(current, when)); }}
-        trial={trial.trial} onMakeNow={missingPrompt || waiting ? null : trial.make} sources={sources} sessionTitle={sessionTitle} machineName={machineName} machineWaits={machineWaits}
+        trial={trial.trial} onMakeNow={waiting ? null : trial.make} sources={sources} sessionTitle={sessionTitle} machineName={machineName} machineWaits={machineWaits}
         facts={facts} pending={pending} problem={status} status={missingPrompt && step !== 'on' ? t('repeatResult.needsPrompt') : null}
         canSave={!waiting && write !== null && datesProblem === null} onSave={onSave} onTurnOff={onTurnOff} />;
 }
@@ -184,10 +183,10 @@ export function useRepeatTrial(input: Readonly<{
     form: RepeatResultForm;
     onProblem: (message: string) => void;
     onOpen: (path: string) => void;
-}>): Readonly<{ trial: RepeatResultTrial | null; make: () => void }> {
+}>): Readonly<{ trial: RepeatResultTrial | null; make: (() => void) | null }> {
     const { row, sessionId, form, onProblem, onOpen } = input;
     const lifetime = useActiveServerAccountScopeLifetime();
-    const controller = useWorkflowRunNowController(lifetime);
+    const review = useRepeatResultStart({ row, sessionId, form, surface: 'trial' });
     const [started, setStarted] = React.useState<Readonly<{ period: RepeatResultPeriod; runId: string | null }> | null>(null);
     const run = useWorkflowRun(started?.runId)?.summary ?? null;
     const ended = run !== null && isTerminalWorkflowRunState(run.state);
@@ -200,15 +199,13 @@ export function useRepeatTrial(input: Readonly<{
     const made = React.useMemo(() => outcome?.results[0]
         ?? (saved?.bodyVersion !== undefined && savedArtifact ? readRepeatResultRow(savedArtifact, saved.bodyVersion, row.serverId, sessionId) : null),
     [outcome, row.serverId, saved, savedArtifact, sessionId]);
-    const { runNow, pendingStop, refusal } = controller;
+    const { confirm, pendingStop, refusal, retainedPeriod } = review;
     React.useEffect(() => { if (refusal) { setStarted(null); onProblem(refusal.message); } }, [onProblem, refusal]);
     const make = React.useCallback(() => {
-        const period = readRepeatResultPeriod({ at: Date.now(), timezone: form.when.timezone ?? 'UTC' });
-        const request = buildRepeatResultRunRequest(form, sessionId, period);
-        if (!request) return;
+        const period = retainedPeriod ?? readRepeatResultPeriod({ at: Date.now(), timezone: form.when.timezone ?? 'UTC' });
         setStarted({ period, runId: null });
-        void runNow(request).then(admitted => setStarted(admitted ? { period, runId: admitted.run.id } : null));
-    }, [form, runNow, sessionId]);
+        void confirm(period).then(admitted => setStarted(admitted ? { period, runId: admitted.run.id } : null));
+    }, [confirm, form.when.timezone, retainedPeriod]);
     const trial = React.useMemo((): RepeatResultTrial | null => {
         if (!started) return null;
         const { period, runId } = started;
@@ -220,5 +217,5 @@ export function useRepeatTrial(input: Readonly<{
         return { kind: 'made', period, result: made ? describeRepeatResultCard(made, Date.now()) : null,
             onOpen: () => onOpen(made ? artifactViewRoute(made.artifact.id, { serverId: made.serverId, bodyVersion: made.returnedVersion }) : createWorkflowRunRoute({ kind: 'managed', runId: runId! }, row.serverId)) };
     }, [ended, lifetime, made, onOpen, onProblem, pendingStop, row.serverId, run, started]);
-    return { trial, make };
+    return { trial, make: review.canConfirm && !review.pending ? make : null };
 }

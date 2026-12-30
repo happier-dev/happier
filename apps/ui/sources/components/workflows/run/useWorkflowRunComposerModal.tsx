@@ -100,7 +100,7 @@ export function useWorkflowRunComposerModal(params: Readonly<{
         : { ...params.props, onRun: runForCurrentIntent, startWhenNothingToChoose: params.waitForStart !== true,
             keyboardContext, accountLifetime }, [accountLifetime, keyboardContext, params.props, params.waitForStart, runForCurrentIntent]);
     // A test run tries out the Workflow as it is being written, so it always asks for that Workflow's inputs.
-    const definition = params.props?.testRun === true ? undefined : params.props?.definition;
+    const definition = params.props?.testRun || params.props?.reuseReview ? undefined : params.props?.definition;
     const experiment = React.useMemo(() => isUnchangedExperimentStarter(definition), [definition]);
     useWorkflowCardModal({
         open: params.open,

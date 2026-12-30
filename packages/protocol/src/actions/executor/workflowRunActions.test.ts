@@ -46,6 +46,10 @@ import {
 
 import { bindManagedRunStartV1 } from '../../machines/managed/agentStartV1.js';
 import { prepareWorkflowRunStartV1 } from '../../workflows/workflowStartPreparationV1.js';
+import { preparePrivateWorkflowRunStartV1 } from '../../workflows/workflowPrivateReuseV1.js';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '../../runtime/input/mentionRefV1.js';
+import { DISCUSSION_CREATE_ACTION_ID_V1 } from '../../discussions/idsV1.js';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../notificationConfigurationActionIds.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { parseWorkflowDocumentYamlIngressV1 } from '../../workflows/workflowDocumentV1.js';
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
@@ -1149,6 +1153,121 @@ function ownerDeps(storage: WorkflowAccountRunActionDeps['storage']): WorkflowAc
     randomBytes: () => { throw new Error('plain_account_does_not_need_keys'); },
   };
 }
+
+it('starts a new private period from a completed Discussion Run', async () => {
+  const notice = {
+    kind: 'action' as const, id: 'personal-notice', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
+    input: {
+      message: { kind: 'literal' as const, value: 'Finished' },
+      channels: { kind: 'literal' as const, value: ['old-webhook'] },
+      open: { kind: 'literal' as const, value: { kind: 'session', sessionId: 'original-session' } },
+    },
+  };
+  const publish = {
+    kind: 'action' as const, id: 'publish-to-club', name: 'Post the report to the club', actionId: DISCUSSION_CREATE_ACTION_ID_V1,
+    input: {
+      title: { kind: 'literal' as const, value: 'Shared report' },
+      firstMessage: { kind: 'literal' as const, value: { content: { v: 1, parts: [{ t: 'text', text: 'Finished' }] } } },
+    },
+  };
+  const sharedDefinition = {
+    ...definition,
+    inputs: [{ name: 'fileEdition', valueType: 'json' as const, required: true }],
+    blocks: [...definition.blocks, {
+      kind: 'action' as const, id: 'read-kept-file', name: 'Read the billing export', actionId: ARTIFACT_GET_ACTION_ID_V1,
+      input: {
+        artifactId: { kind: 'literal' as const, value: 'kept-billing-export' },
+        revision: { kind: 'input' as const, name: 'fileEdition' },
+      },
+    }],
+    alwaysAtEnd: [notice],
+    onRunFailure: [{ kind: 'group' as const, id: 'cleanup', body: [{ ...definition.blocks[0]!, id: 'clean' }, publish] }],
+  };
+  const priorRunId = runId;
+  const nextRunId = 'ec0ba551-6680-4bdb-b7ec-ecaddca15bec';
+  const discussion = { serverId: 'home', discussionId: 'original-discussion' };
+  const admitted: Array<Readonly<Record<string, unknown>>> = [];
+  let previous: ReturnType<typeof runSnapshot> | undefined;
+  let next: ReturnType<typeof runSnapshot> | undefined;
+  const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+    if (operation.operation === 'get') {
+      const stored = operation.runId === priorRunId ? previous : next;
+      if (stored) return stored;
+      throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+    }
+    if (operation.operation === 'invocations.list') return { invocations: [] };
+    if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+    admitted.push(operation);
+    const stored = { ...runSnapshot(), acceptedEnvelope: String(operation.acceptedEnvelope),
+      run: { ...runSnapshot().run, id: String(operation.runId) },
+      keyCensus: { ...runSnapshot().keyCensus, runId: String(operation.runId) } };
+    if (operation.runId === priorRunId) previous = { ...stored, run: { ...stored.run, state: 'succeeded' } };
+    else next = stored;
+    return { kind: 'created', run: stored.run };
+  } }),
+    prepareWorkspace: async ({ projectTarget }) => ({ ok: true, workspaceTarget: { project: {
+      ...projectTarget, checkoutRootPath: projectTarget.directory,
+    } } }),
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+    } }),
+    resolveDiscussionOrigin: async () => ({ discussion, messageId: 'question', throughSeq: 7 }),
+  });
+  const context = (directory: string) => ({ surface: 'ui' as const, serverId: 'home', authority: 'present_user' as const,
+    callerPermissionMode: 'default' as const,
+    externalActionTarget: { kind: 'machine' as const, machineId: 'machine-a', project: { machineId: 'machine-a', directory } } });
+  await owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({
+    runId: priorRunId, source: { kind: 'inline', definition: sharedDefinition }, inputs: { fileEdition: { bodyVersion: 4 } },
+    origin: { kind: 'discussion', discussion, addressingMessageId: 'question' }, onComplete: { kind: 'originating_discussion' },
+  }), context: context('/original') });
+  const { acceptedContext, authoredDefinition } = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(await owner.execute({
+    actionId: 'workflow.run.get', input: { runId: priorRunId }, context: context('/original'),
+  }));
+  if (!acceptedContext) throw new Error('expected_accepted_context');
+  const fileLabel = 'billing/november.csv';
+  const fileToken = '@' + fileLabel;
+  const fileStep = {
+    ...authoredDefinition.blocks[0]!, kind: 'step' as const,
+    document: { text: fileToken, references: [{
+      kind: MENTION_KIND_V1.file, ref: buildMentionRefForKindV1(MENTION_KIND_V1.file, fileLabel), token: fileToken,
+    }], attachments: [] },
+  };
+  const fileDefinition = WorkflowDefinitionV1Schema.parse({ ...authoredDefinition, blocks: [fileStep] });
+  expect(preparePrivateWorkflowRunStartV1({ definition: fileDefinition, acceptedContext })).toMatchObject({
+    kind: 'unavailable', reason: 'file_edition_unavailable', blockId: fileStep.id, name: fileLabel,
+  });
+
+  const review = preparePrivateWorkflowRunStartV1({ definition: authoredDefinition, acceptedContext });
+  expect(review).toMatchObject({ kind: 'ready' });
+  if (review.kind !== 'ready') throw new Error('expected_private_review');
+  expect(review.omittedBlockIds).toEqual(['publish-to-club']);
+  expect(review).toHaveProperty('omittedBlocks', [{ blockId: 'publish-to-club', name: 'Post the report to the club' }]);
+  const prepared = review.prepared;
+  expect(prepared.inputs).toEqual({ fileEdition: { bodyVersion: 4 } });
+  const request = WorkflowRunStartRequestV1Schema.parse({ runId: nextRunId,
+    source: prepared.source, inputs: prepared.inputs, origin: prepared.origin });
+  await expect(owner.execute({ actionId: 'workflow.run.start', input: request, context: context('/december') }))
+    .resolves.toMatchObject({ admission: 'created', run: { id: nextRunId } });
+  const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+    envelope: parseWorkflowStoredContentEnvelopeV1(next!.acceptedEnvelope)!,
+    binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: nextRunId } });
+  expect(opened).toMatchObject({ kind: 'available', content: { origin: { kind: 'direct' } } });
+  expect(opened).not.toHaveProperty('content.origin.discussion');
+  expect(opened).not.toHaveProperty('content.origin.originSessionId');
+  expect(opened).not.toHaveProperty('content.resultDelivery');
+  expect(opened).toHaveProperty('content.authoredDefinition.alwaysAtEnd.0', {
+    kind: 'action', id: 'personal-notice', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
+    input: { message: { kind: 'literal', value: 'Finished' } },
+  });
+  expect(opened).not.toHaveProperty('content.authoredDefinition.onRunFailure.0.body.1');
+  expect(opened).toHaveProperty('content.workspaceTarget.project.directory', '/december');
+  expect(opened).toMatchObject({ content: { materializedLeaves: expect.arrayContaining([expect.objectContaining({
+    blockId: 'read-kept-file', actionInput: { artifactId: 'kept-billing-export', revision: { bodyVersion: 4 } },
+  })]) } });
+  await expect(owner.execute({ actionId: 'workflow.run.start', input: request, context: context('/december') }))
+    .resolves.toMatchObject({ admission: 'existing', run: { id: nextRunId } });
+  expect(admitted).toHaveLength(2);
+});
 
 it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'settings-withheld', 'available', 'personal-task', 'withheld', 'withheld-foreign-ref'] as const)('admits a manual Run subject only for an exact Triage result (%s)', async (result) => {
   const withheld = result === 'withheld' || result === 'withheld-foreign-ref';

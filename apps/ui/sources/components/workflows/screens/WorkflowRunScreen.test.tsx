@@ -43,6 +43,7 @@ import { parseToken } from '@/utils/auth/parseToken';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { AccountNoticeInvestigationBoundary } from '@/hooks/inbox/AccountNoticeInvestigationProvider';
+import { PathSelectionList } from '@/components/ui/pathPicker/PathSelectionList';
 import { SideChatHost } from '@/components/sessions/sideChat/SideChatHost';
 import { SideChatContextChip } from '@/components/sessions/sideChat/SideChatWindowChrome';
 import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
@@ -52,6 +53,7 @@ import { createWorkflowAccountRunActionOwner, getActionSpec, actionSpecToActionD
 import { WorkflowRunGetResultV1Schema, type WorkflowInvocationGetResultV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { type RoleArtifactV1} from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -81,7 +83,7 @@ import { clearMachineRequestReachabilityForMachine, isMachineReachable, recordMa
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderScreen as renderTestScreen, invokeTestInstanceHandler } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
+import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
 import {
     createWorkflowDefinitionFixture,
@@ -521,6 +523,7 @@ async function renderRunScreen(overrides: Readonly<{
     getRunFailure?: Error;
     canEdit?: boolean;
     wrap?: (screen: React.ReactElement) => React.ReactElement;
+    renderOptions?: Parameters<typeof renderScreen>[1];
 }> = {}) {
     const run = overrides.run ?? createWorkflowRunSummaryFixture({
         id: '11111111-1111-4111-8111-111111111111',
@@ -609,7 +612,7 @@ async function renderRunScreen(overrides: Readonly<{
         detailActions.listInvocations.mockRejectedValue(overrides.invocationListFailure);
     }
     const element = createRunScreenElement();
-    const screen = await renderScreen(overrides.wrap ? overrides.wrap(element) : element);
+    const screen = await renderScreen(overrides.wrap ? overrides.wrap(element) : element, overrides.renderOptions);
     await act(async () => {});
     return screen;
 }
@@ -4317,6 +4320,118 @@ describe('WorkflowRunScreen', () => {
             `/workflows/runs/${first.runId}?serverId=${encodeURIComponent(storeState.state.profileScope!.serverId)}`,
         ));
         expect(runStartCalls().map(([, input]) => WorkflowRunStartRequestV1Schema.parse(input))).toEqual([first, first]);
+    });
+
+    it.each([
+        { destination: 'original-chat', shared: false },
+        { destination: 'another-chat', shared: true },
+    ])('Run again treats an accepted destination of $destination as shared=$shared', async ({ destination, shared }) => {
+        const originSessionId = 'original-chat';
+        const origin = { kind: 'direct' as const, originSessionId };
+        const definition = createWorkflowDefinitionFixture({
+            ...DEFINITION,
+            defaults: { conversation: { kind: 'existing_session', sessionId: destination, machineId: 'machine-1' } },
+        });
+        const admitted = await materializeWorkflowAcceptedSnapshotV1({
+            definition,
+            admission: { kind: 'user' },
+            effects: { resolveTargetAvailability: async () => true },
+            context: { ...ACCEPTED_CONTEXT, origin, authorization: { principal: { kind: 'host' } } },
+        });
+        if (!admitted.ok) throw new Error(`Session destination fixture admission failed: ${JSON.stringify(admitted.error)}`);
+        const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'succeeded', workflowCustodyState: 'settled', origin });
+        const screen = await renderRunScreen({ run, acceptedSnapshot: admitted.snapshot });
+        await screen.pressByTestIdAsync('workflow-run-run-again');
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')).not.toBeNull());
+        expect(screen.findByTestId('workflow-run-reuse-private') !== null).toBe(shared);
+        expect(runStartCalls()).toHaveLength(0);
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
+        const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
+        expect(request.source).toMatchObject({ replay: { runId: routeState.runId } });
+    });
+
+    it('makes a private new Run from a Team Run with an editable file edition and retries the same reviewed request', async () => {
+        restoreRunPopoverGlobals = withPopoverWebGlobals({ frameScheduler: globalThis.requestAnimationFrame });
+        startResponse.mockRejectedValueOnce(new Error('Start response lost'));
+        const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'succeeded',
+            ownerAccountId: 'account-a', visibleTeamId: 'team-qa', workflowCustodyState: 'settled', origin: { kind: 'direct' } });
+        const definition = {
+            ...DEFINITION,
+            inputs: [{ name: 'fileEdition', valueType: 'json' as const, required: true }],
+            blocks: [...DEFINITION.blocks, {
+                kind: 'action' as const, id: 'read-report', name: 'Read the report', actionId: ARTIFACT_GET_ACTION_ID_V1,
+                input: {
+                    artifactId: { kind: 'literal' as const, value: 'monthly-report' },
+                    revision: { kind: 'input' as const, name: 'fileEdition' },
+                },
+            }],
+        };
+        const acceptedContext = { ...ACCEPTED_CONTEXT, inputs: { fileEdition: { bodyVersion: 4 } } };
+        const screen = await renderRunScreen({
+            run,
+            definition,
+            acceptedContext,
+            renderOptions: {
+                createNodeMock: () => ({
+                    getBoundingClientRect: () => ({ left: 600, top: 100, width: 160, height: 40 }),
+                    addEventListener: () => {},
+                    removeEventListener: () => {},
+                    querySelector: () => null,
+                    scrollTop: 0,
+                    scrollLeft: 0,
+                    scrollBy: () => {},
+                    scrollTo: () => {},
+                    measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) =>
+                        receive(600, 100, 160, 40),
+                }),
+            },
+        });
+        await screen.pressByTestIdAsync('workflow-run-run-again');
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('workflow-run-inputs-run'), screen.getTextContent()).not.toBeNull();
+            expect(screen.findByTestId('workflow-run-reuse-private'), screen.getTextContent()).not.toBeNull();
+        });
+        expect(screen.findByTestId('workflow-run-reuse-repeat')).not.toBeNull();
+        await screen.pressByTestIdAsync('workflow-run-reuse-private');
+        expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+        expect(runStartCalls()).toHaveLength(0);
+
+        await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+        expect(screen.findByTestId('workflow-run-inputs-fileEdition')?.props.value).toBe('{"bodyVersion":4}');
+        act(() => screen.changeTextByTestId('workflow-run-inputs-fileEdition', '{"bodyVersion":5}'));
+        await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-start-where-chip')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('workflow-start-where-chip');
+        await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+        const machineOption = 'workflow-private-reuse-where-machine-option:machine-1';
+        await vi.waitFor(() => expect(screen.findByTestId(machineOption), screen.getTextContent()).not.toBeNull());
+        await screen.pressByTestIdAsync(machineOption);
+        await screen.pressByTestIdAsync('workflow-start-where-chip-folder');
+        await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+        await act(async () => { screen.findByType(PathSelectionList).props.onCommit('/Users/me/private'); });
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.accessibilityLabel).toBe('workflows.start.retry.action'));
+        const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
+        expect(request.inputs).toEqual({ fileEdition: { bodyVersion: 5 } });
+        expect(request.source).toMatchObject({ kind: 'inline', definition: { inputs: definition.inputs } });
+        expect(request.source).not.toHaveProperty('replay');
+        expect(request.source).not.toHaveProperty('sourceArtifactId');
+        expect(request.source).not.toHaveProperty('visibleTeamId');
+        expect(request.origin).toBeUndefined();
+        expect(request.onComplete).toBeUndefined();
+        expect(runStartCalls()[0]?.[2]).toMatchObject({ externalActionTarget: { project: { directory: '/Users/me/private' } } });
+        await screen.unmount();
+
+        const reopened = await renderRunScreen({ run, definition, acceptedContext });
+        await reopened.pressByTestIdAsync('workflow-run-run-again');
+        await vi.waitFor(() => expect(reopened.findByTestId('workflow-run-inputs-run')?.props.accessibilityLabel).toBe('workflows.start.retry.action'));
+        await reopened.pressByTestIdAsync('workflow-run-inputs-run');
+        await vi.waitFor(() => expect(routerSpy.push).toHaveBeenCalledWith(
+            `/workflows/runs/${request.runId}?serverId=${encodeURIComponent(storeState.state.profileScope!.serverId)}`,
+        ));
+        expect(runStartCalls().map(([, input]) => WorkflowRunStartRequestV1Schema.parse(input))).toEqual([request, request]);
+        expect(runStartCalls()[1]?.[2]).toEqual(runStartCalls()[0]?.[2]);
     });
 
     it('reviews an unresolved Run again as the request it re-sends, read-only, across leaving and returning to the Run', async () => {

@@ -224,6 +224,20 @@ export function readRepeatMadeRunIds(session: RepeatResultSession): string[] {
     return [...new Set(session.turns.flatMap(turn => turn.workflowInvocation && readSavedInTurn(turn, session).length > 0 ? [turn.workflowInvocation.runId] : []))];
 }
 
+export function readRepeatResultInputPeriod(inputs: WorkflowRunNowRequest['inputs']): RepeatResultPeriod | null {
+    const period = inputs?.[PERIOD_INPUT.name];
+    if (!isJsonObject(period) || typeof period.startDate !== 'string' || typeof period.endDate !== 'string') return null;
+    return { startDate: period.startDate, endDate: period.endDate };
+}
+
+export function readWholeRepeatResultMonth(period: RepeatResultPeriod | null): string | null {
+    if (period === null) return null;
+    const month = period.startDate.slice(0, 7);
+    if (!CALENDAR_MONTH.test(month)) return null;
+    const full = readRepeatResultPeriod({ month });
+    return period.startDate === full.startDate && period.endDate === full.endDate ? month : null;
+}
+
 export function readRepeatResultMonths(
     runs: readonly Readonly<{ run: Pick<WorkflowRunGetResultV1['run'], 'id'>; acceptedContext: Pick<WorkflowRunGetResultV1['acceptedContext'], 'inputs'> }>[],
     /** The Runs a kept result came from; the dates of any other prove no month. */
@@ -232,12 +246,8 @@ export function readRepeatResultMonths(
     const months = new Set<string>();
     for (const { run, acceptedContext } of runs) {
         if (!madeByRunIds.includes(run.id)) continue;
-        const period = acceptedContext.inputs[PERIOD_INPUT.name];
-        if (!isJsonObject(period) || typeof period.startDate !== 'string') continue;
-        const month = period.startDate.slice(0, 7);
-        if (!CALENDAR_MONTH.test(month)) continue;
-        const full = readRepeatResultPeriod({ month });
-        if (period.startDate === full.startDate && period.endDate === full.endDate) months.add(month);
+        const month = readWholeRepeatResultMonth(readRepeatResultInputPeriod(acceptedContext.inputs));
+        if (month !== null) months.add(month);
     }
     return [...months].sort();
 }

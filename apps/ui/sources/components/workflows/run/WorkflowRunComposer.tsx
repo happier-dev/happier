@@ -1,6 +1,9 @@
+import type { PrivateWorkflowRunStartReviewV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
 import { useWorkflowRunAgentReadiness } from './useWorkflowRunAgentReadiness';
+import { WorkflowRunReuseChoiceView } from './WorkflowRunReuseChoice';
 import { formatWorkflowVisibilityTeamFailure, resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
@@ -210,6 +213,7 @@ const styles = StyleSheet.create((theme) => ({
   hiddenFields: { display: 'none' },
   /** A segmented choice is as wide as its words, starting at the field edge. */
   choice: { flexDirection: 'row' },
+  reuse: { paddingTop: theme.space.s16, paddingBottom: theme.space.s8 },
   secondary: {
     ...Typography.variant('meta'),
     color: theme.colors.text.secondary,
@@ -258,7 +262,26 @@ const NO_TEST_RUN_IDS: readonly string[] = [];
 
 type ResolvedTestStep = Pick<WorkflowTestStepRequest, 'mockOutputs' | 'lastResults'>;
 
+export type WorkflowRunReuseChoice = 'repeat' | 'private';
+
+export type WorkflowRunReuseReview = Readonly<{
+  choice: WorkflowRunReuseChoice;
+  onChangeChoice: (choice: WorkflowRunReuseChoice) => void;
+  repeatAvailable: boolean;
+  audience: Readonly<{
+    kind: 'accepted';
+    visibleTeamId: string | null;
+    teamLabel: string | null;
+    discussion: Extract<WorkflowRunSummaryV1['origin'], { kind: 'direct' }>['discussion'];
+    sessionIds: readonly string[];
+    sessionLabels: readonly string[];
+  }> | Readonly<{ kind: 'private' }>;
+  privateStart: Omit<Extract<PrivateWorkflowRunStartReviewV1, { kind: 'ready' }>, 'prepared'>
+    | Extract<PrivateWorkflowRunStartReviewV1, { kind: 'unavailable' }>;
+}>;
+
 export type WorkflowRunComposerProps = Readonly<{
+  reuseReview?: WorkflowRunReuseReview;
   inputs: readonly WorkflowInputDefinition[];
   /** Discovery reopens this admitted descriptor; local field bags cannot grant a source read. */
   optionsConsumer?: Extract<InputOptionsConsumerV1, { kind: 'workflow' }>;
@@ -1326,6 +1349,8 @@ export function WorkflowRunComposer(
       ) : null}
     </View>
   );
+  const reuseReview = props.reuseReview;
+  const reuseChoiceDisabled = props.pending === true || retained !== null || props.pendingApproval != null;
   const workflowSource = props.sourceArtifactId ? 'artifact' : parseWorkflowDefinitionRefV1(props.optionsConsumer?.workflow)?.kind;
   return (
     <View testID={prefix} style={[styles.root, phoneSheet ? styles.rootFill : null]}>
@@ -1334,7 +1359,7 @@ export function WorkflowRunComposer(
           <View style={columnInnerStyle}>
             {/* Hosted, the workflow's chip is its identity and the chip's popover previews it (description,
                 steps, inputs); a second header above the composer would repeat it (owner 08). */}
-            {props.definition && props.workflowName && !composerHosted && props.identityOnPage !== true ? <WorkflowStartDetailsLead
+            {(props.definition || reuseReview) && props.workflowName && !composerHosted && props.identityOnPage !== true ? <WorkflowStartDetailsLead
               name={props.workflowName} description={main === null || props.preview === stepNamesPreview ? undefined : props.preview} summary={summary}
               source={workflowSource === 'artifact' ? t('workflows.start.library')
                 : workflowSource === 'builtin' ? t('workflows.start.builtin')
@@ -1342,6 +1367,7 @@ export function WorkflowRunComposer(
               inputs={personFields.map(field => resolveWorkflowInputTitle(field.definition))}>
               {hasWhereChip ? null : props.leadContent}
             </WorkflowStartDetailsLead> : null}
+            {reuseReview ? <View style={styles.reuse}><WorkflowRunReuseChoiceView review={reuseReview} disabled={reuseChoiceDisabled} /></View> : null}
             {/* Hosted, the composer's own chips already say where and with what this starts. */}
             {reviewedDefinition && !composerHosted ? <HappierPageSectionContext.Provider value={REVIEW_ROWS_ON_COLUMN_EDGE}>
               {hasWhereChip ? null : <Item testID={`${prefix}-review-where`} title={t('workflows.page.sections.whereTitle')}
@@ -1362,7 +1388,7 @@ export function WorkflowRunComposer(
               serverId={props.serverId} disabled={locked || acceptedRepeat} testID={`${prefix}-review-composition`}
               title={compositionField ? resolveWorkflowInputTitle(compositionField.definition) : undefined} />
             </HappierPageSectionContext.Provider> : null}
-            {main === null ? (props.definition && props.workflowName ? null : (
+            {main === null ? ((props.definition || reuseReview) && props.workflowName ? null : (
               <Text
                 testID={`${prefix}-summary`}
                 selectable

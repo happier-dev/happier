@@ -8,7 +8,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
-import { useWorkflowRunNowController } from '@/components/workflows/run/useWorkflowRunNowController';
+import { useRepeatResultStart } from './useRepeatResultStart';
 import { readDeviceTimeZone } from '@/components/workflows/triggers/sessionTriggerForm';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { Modal } from '@/modal';
@@ -16,7 +16,6 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { shadowLevelStyle } from '@/shadowElevation';
-import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { REPEAT_SHEET_WIDTH, type RepeatResultCard } from './RepeatDeck';
@@ -27,7 +26,7 @@ import { SourceMarks } from './SourceMarks';
 import type { RepeatResultSource } from './repeatResultSources';
 import { useRepeatMadeMonths, useRepeatResultOrigin } from './useRepeatResultOrigin';
 import { monthName, offeredMonths, readTitledMonth } from './repeatDates';
-import { buildRepeatResultRunRequest, createRepeatResultForm, followRepeatResultSchedule, readRepeatResultForm, readRepeatResultPeriod, type RepeatResultSchedule } from './repeatResult';
+import { createRepeatResultForm, followRepeatResultSchedule, readRepeatResultForm, readRepeatResultPeriod, readWholeRepeatResultMonth, type RepeatResultSchedule } from './repeatResult';
 import { describeRepeatResultCard } from './repeatResultCard';
 
 /** A year back is what the menu names; the two newest free ones stand on the cards. */
@@ -52,8 +51,6 @@ function ResultMonthSheet(props: SheetProps & CustomModalInjectedProps) {
     const { coveredMonth, sources, prompt } = useRepeatResultOrigin(row, readSession);
     const { facts } = useRepeatResultFacts(row.serverId, sessionId);
     const navigateToSession = useNavigateToSession();
-    const { runNow, refusal } = useWorkflowRunNowController(useActiveServerAccountScopeLifetime());
-    const [making, setMaking] = React.useState(false);
     const [held] = React.useState(() => {
         const monthly = createRepeatResultForm({ result: row, session: readSession(), timezone: readDeviceTimeZone() ?? 'UTC' });
         const saved = schedule ? readRepeatResultForm(schedule) : null;
@@ -67,19 +64,18 @@ function ResultMonthSheet(props: SheetProps & CustomModalInjectedProps) {
     const covered = React.useMemo(() => coveredMonth ?? readTitledMonth(row.artifact.title ?? '', row.artifact.createdAt, timeZone), [coveredMonth, row.artifact, timeZone]);
     const months = React.useMemo(() => offeredMonths({ covered, made, at: Date.now(), timeZone, count: MONTHS_BACK }), [covered, made, timeZone]);
     const result = React.useMemo(() => describeRepeatResultCard(row, Date.now()), [row]);
+    const review = useRepeatResultStart({ row, sessionId, form, surface: 'month' });
     const make = React.useCallback((month: string) => {
-        const request = buildRepeatResultRunRequest(form, sessionId, readRepeatResultPeriod({ month }));
-        if (!request) return;
-        setMaking(true);
-        void runNow(request).then(admitted => {
-            setMaking(false);
+        void review.confirm(readRepeatResultPeriod({ month })).then(admitted => {
             if (!admitted) return;
             onClose();
             void navigateToSession(sessionId, { serverId: row.serverId });
         });
-    }, [form, navigateToSession, onClose, row.serverId, runNow, sessionId]);
-    return <ResultMonthView {...props} result={result} covered={covered} sources={sources} months={months} facts={facts} making={making}
-        problem={refusal?.message ?? null} status={form.then.prompt.trim() ? null : t('repeatResult.needsPrompt')} canMake={form.then.prompt.trim() !== ''} onMake={make} />;
+    }, [navigateToSession, onClose, review.confirm, row.serverId, sessionId]);
+    const retainedMonth = readWholeRepeatResultMonth(review.retainedPeriod);
+    return <ResultMonthView {...props} result={result} covered={covered} sources={sources} months={months} facts={facts}
+        making={review.pending} retainedMonth={retainedMonth} problem={review.refusal?.message ?? null}
+        status={review.canConfirm ? null : t('repeatResult.needsPrompt')} canMake={review.canConfirm} onMake={make} />;
 }
 
 /** The widest month names of our languages take this much of their font size per letter; the tick beside them stays clear. */
@@ -98,6 +94,8 @@ export function ResultMonthView(props: Readonly<{
     sources?: readonly RepeatResultSource[];
     facts?: readonly RepeatResultFact[];
     making: boolean;
+    /** The month this admission already sent. */
+    retainedMonth?: string | null;
     /** What pressing Make was answered with. */
     problem?: string | null;
     status: string | null;
@@ -111,7 +109,7 @@ export function ResultMonthView(props: Readonly<{
     const window = useWindowDimensions();
     const [picked, choose] = React.useState<string | null>(null);
     // The month of the one that is here may be read a moment later; it is never the one being offered. While that month isn't known, the person chooses.
-    const chosen = picked && months.includes(picked) ? picked : props.covered ? months[0]! : null;
+    const chosen = props.retainedMonth ?? (picked && months.includes(picked) ? picked : props.covered ? months[0]! : null);
     const [earlier, setEarlier] = React.useState(false);
     const [first, second] = [months[0]!, months[1]!];
     // The month taken from the menu stands on the older card.
@@ -135,7 +133,7 @@ export function ResultMonthView(props: Readonly<{
         <View style={[styles.months, { gap }]} accessibilityRole="radiogroup" accessibilityLabel={title}>
             {shown.map(month => <View key={month === first ? 'newest' : 'older'} style={[styles.place, chosen === month ? styles.lifted : null]}>
                 <HappierPressable testID={`result-month.${month}`} accessibilityRole="radio" accessibilityLabel={monthName(`${month}-01`, true)}
-                    checked={chosen === month} onPress={() => choose(month)}
+                    checked={chosen === month} disabled={props.retainedMonth != null} onPress={() => choose(month)}
                     style={[styles.card, phone ? styles.cardPhone : null, chosen === month ? styles.chosen : null, chosen === month && phone ? styles.chosenPhone : null]}>
                     <Text variant="heading" numberOfLines={1} style={[phone ? styles.monthPhone : styles.month, name]}>{monthName(`${month}-01`)}</Text>
                     <Text variant="label" emphasis="regular">{month.slice(0, 4)}</Text>
@@ -159,7 +157,8 @@ export function ResultMonthView(props: Readonly<{
             <DropdownMenu testID="result-month.earlier-menu" open={earlier} onOpenChange={setEarlier} selectedId={chosen ?? undefined} matchTriggerWidth={false}
                 items={months.slice(2).map(month => ({ id: month, title: monthName(`${month}-01`, true) }))}
                 onSelect={(month) => { setEarlier(false); choose(month); }}
-                trigger={({ toggle }) => <RoundButton testID="result-month.earlier" size="small" display="secondary" title={t('repeatResult.earlierMonth')} onPress={toggle} />} />
+                trigger={({ toggle }) => <RoundButton testID="result-month.earlier" size="small" display="secondary" title={t('repeatResult.earlierMonth')}
+                    disabled={props.retainedMonth != null} onPress={toggle} />} />
         </View>} />
     </View>;
 }
