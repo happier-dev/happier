@@ -3,7 +3,14 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { HappierLiveStreamInputLayer } from './LiveStreamInputLayer.js';
-import type { HappierLiveStreamInputGesture } from './inputGesture.js';
+import { HAPPIER_GESTURE_TIMING, type HappierLiveStreamInputGesture } from './inputGesture.js';
+
+function dispatchMousePointer(target: Element, type: string, init: MouseEventInit, at?: number): boolean {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...init });
+    Object.defineProperties(event, { pointerType: { value: 'mouse' }, pointerId: { value: 1 } });
+    if (at !== undefined) Object.defineProperty(event, 'timeStamp', { value: at });
+    return target.dispatchEvent(event);
+}
 
 describe('live stream touch input', () => {
     it.each([
@@ -236,16 +243,23 @@ describe('live stream keyboard focus', () => {
             expect(actions).toMatchObject([{ kind: 'drag', durationMs: 1300 }]);
         } finally { mounted.unmount(); }
     });
-    it('turns a double tap into exactly one double click and drops delayed taps after control is lost', async () => {
+    it.each(['responder', 'mouse'] as const)('sends one double click for two quick %s presses and drops delayed taps after input is disabled', async input => {
         vi.useFakeTimers();
         const onGesture = vi.fn();
         const render = (inputAccepted: boolean) => <HappierLiveStreamInputLayer inputAccepted={inputAccepted}
-            mode="trackpad" localZoom supports={() => true} viewport={{ width: 800, height: 400 }} onGesture={onGesture} testID="viewer" />;
+            mode={input === 'mouse' ? 'direct' : 'trackpad'} localZoom supports={() => true}
+            viewport={{ width: 800, height: 400 }} onGesture={onGesture} testID="viewer" />;
         const mounted = mountThroughReactNativeWeb(render(true));
         const capture = mounted.container.querySelector('[data-testid="viewer-capture"]')!;
         const tap = () => act(() => {
-            capture.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
-            capture.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+            const point = { button: 0, clientX: 10, clientY: 10 };
+            if (input === 'mouse') {
+                dispatchMousePointer(capture, 'pointerdown', { ...point, buttons: 1 });
+                dispatchMousePointer(capture, 'pointerup', point);
+            } else {
+                capture.dispatchEvent(new MouseEvent('mousedown', { ...point, bubbles: true }));
+                capture.dispatchEvent(new MouseEvent('mouseup', { ...point, bubbles: true }));
+            }
         });
         try {
             tap();
@@ -253,7 +267,9 @@ describe('live stream keyboard focus', () => {
             act(() => vi.advanceTimersByTime(100));
             tap();
             expect(onGesture).toHaveBeenCalledTimes(1);
-            expect(onGesture.mock.calls[0][0].action).toMatchObject({ kind: 'tap', clickCount: 2, point: { x: 0.5, y: 0.5 } });
+            expect(onGesture.mock.calls[0][0].action).toMatchObject({
+                kind: 'tap', clickCount: 2, point: input === 'mouse' ? { x: 10 / 800, y: 10 / 400 } : { x: 0.5, y: 0.5 },
+            });
             act(() => vi.advanceTimersByTime(400));
             tap();
             await mounted.render(render(false));
@@ -329,6 +345,52 @@ describe('live stream keyboard focus', () => {
             expect(actions.some(action => action.kind === 'pointer' && action.phase === 'cancel')).toBe(false);
             await mounted.render(render(false));
             expect(actions.at(-1)).toMatchObject({kind: 'pointer', phase: 'cancel'});
+        } finally { mounted.unmount(); }
+    });
+    it.each(['control loss', 'unmount'] as const)('cancels a held mouse drag on %s', async end => {
+        const actions: HappierLiveStreamInputGesture[] = [];
+        const render = (controlling: boolean) => <HappierLiveStreamInputLayer inputAccepted localZoom
+            supports={kind => kind !== 'pointer' || controlling} viewport={{ width: 800, height: 400 }}
+            onGesture={({ action }) => actions.push(action)} testID="viewer" />;
+        const mounted = mountThroughReactNativeWeb(render(true));
+        const capture = mounted.container.querySelector('[data-testid="viewer-capture"]')!;
+        try {
+            act(() => {
+                dispatchMousePointer(capture, 'pointerdown', { button: 0, buttons: 1, clientX: 10, clientY: 10 });
+                dispatchMousePointer(capture, 'pointermove', { button: -1, buttons: 1, clientX: 40, clientY: 10 });
+            });
+            expect(actions).toMatchObject([{ kind: 'pointer', phase: 'down' }]);
+            await mounted.render(render(true));
+            expect(actions).toMatchObject([{ kind: 'pointer', phase: 'down' }]);
+            if (end === 'control loss') await mounted.render(render(false));
+            else mounted.unmount();
+            expect(actions).toMatchObject([{ kind: 'pointer', phase: 'down' }, { kind: 'pointer', phase: 'cancel' }]);
+        } finally { mounted.unmount(); }
+    });
+    it.each([
+        { supportsPointer: true, kind: 'tap' },
+        { supportsPointer: false, kind: 'long_press' },
+    ] as const)('sends $kind for a stationary mouse hold with pointer capability $supportsPointer', ({ supportsPointer, kind }) => {
+        const actions: HappierLiveStreamInputGesture[] = [];
+        const mounted = mountThroughReactNativeWeb(<HappierLiveStreamInputLayer inputAccepted
+            supports={gesture => gesture !== 'pointer' || supportsPointer} viewport={{ width: 800, height: 400 }}
+            onGesture={({ action }) => actions.push(action)} testID="viewer" />);
+        const capture = mounted.container.querySelector('[data-testid="viewer-capture"]')!;
+        const point = { button: 0, clientX: 10, clientY: 10 };
+        const releaseAt = 2 + HAPPIER_GESTURE_TIMING.longPressMs;
+        const compatibilityMouse = (type: string, at: number) => {
+            const event = new MouseEvent(type, { ...point, bubbles: true });
+            Object.defineProperty(event, 'timeStamp', { value: at });
+            capture.dispatchEvent(event);
+        };
+        try {
+            act(() => {
+                const compatibility = dispatchMousePointer(capture, 'pointerdown', { ...point, buttons: 1 }, 1);
+                if (compatibility) compatibilityMouse('mousedown', 1);
+                dispatchMousePointer(capture, 'pointerup', point, releaseAt);
+                if (compatibility) compatibilityMouse('mouseup', releaseAt);
+            });
+            expect(actions).toMatchObject([{ kind }]);
         } finally { mounted.unmount(); }
     });
     it('retains an off-center hover across Direct to Trackpad and releases the native atomic drag after a host rerender', async () => {

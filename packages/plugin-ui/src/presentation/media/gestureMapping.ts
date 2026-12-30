@@ -16,12 +16,13 @@ type Context = HappierLiveStreamGestureGeometry & Readonly<{
     coveredBottom?: number;
     supports: (kind: HappierLiveStreamInputControlKind) => boolean;
 }>;
-type Input = Readonly<{ phase: 'start' | 'move' | 'end' | 'cancel'; point: Point; at: number; touches?: readonly Point[] }>;
+type Input = Readonly<{ phase: 'start' | 'move' | 'end' | 'cancel'; point: Point; at: number; mouse?: boolean; touches?: readonly Point[] }>;
 type Stroke = {
     start: Point; latest: Point; at: number; latestAt: number; pointerStart: Point; trail: Point[];
     multiStart?: TouchPair; multiLatest?: TouchPair; transformStart: HappierLiveStreamViewTransform;
     intent?: 'pinch' | 'scroll' | 'drag' | 'move' | 'pan';
     held: boolean;
+    mouse: boolean;
 };
 
 const distance = (a: Point, b: Point) => Math.hypot(b.x - a.x, b.y - a.y);
@@ -97,6 +98,12 @@ export function createLiveStreamGestureMapper() {
         x: (context.content.x + pointer.x * context.content.width) / context.viewport.width,
         y: (context.content.y + pointer.y * context.content.height) / context.viewport.height,
     });
+    const updatePointer = (normalized: Point, context: Context) => {
+        pointer = {
+            x: clamp((normalized.x * context.viewport.width - context.content.x) / context.content.width, 0, 1),
+            y: clamp((normalized.y * context.viewport.height - context.content.y) / context.content.height, 0, 1),
+        };
+    };
     const result = (actions: HappierLiveStreamInputGesture[] = []) => ({ actions, pointer, transform, trail: stroke?.trail ?? [] });
     return {
         resetZoom() { transform = rest; return result(); },
@@ -109,10 +116,7 @@ export function createLiveStreamGestureMapper() {
         /** Hardware hover is absolute in either touch mode. */
         hover(point: Point, context: Context) {
             const normalized = normalize(point, context);
-            pointer = {
-                x: clamp((normalized.x * context.viewport.width - context.content.x) / context.content.width, 0, 1),
-                y: clamp((normalized.y * context.viewport.height - context.content.y) / context.content.height, 0, 1),
-            };
+            updatePointer(normalized, context);
             return { ...result(), point: normalized };
         },
         map(input: Input, context: Context) {
@@ -120,11 +124,11 @@ export function createLiveStreamGestureMapper() {
             if (input.phase === 'start' && !stroke) {
                 const multi = pair(input.touches);
                 stroke = { start: input.point, latest: input.point, at: input.at, latestAt: input.at,
-                    pointerStart: pointerPoint(context), trail: [], transformStart: transform, held: false,
+                    pointerStart: pointerPoint(context), trail: [], transformStart: transform, held: false, mouse: input.mouse === true,
                     ...(multi ? { multiStart: multi, multiLatest: multi } : {}) };
                 return result();
             }
-            if (!stroke) return result();
+            if (!stroke || (input.mouse !== undefined && input.mouse !== stroke.mouse)) return result();
             const current = stroke;
             const actions: HappierLiveStreamInputGesture[] = [];
             const elapsedMs = Math.max(0, input.at - current.at);
@@ -134,6 +138,24 @@ export function createLiveStreamGestureMapper() {
             if (input.phase === 'cancel') {
                 if (current.held) actions.push({ kind: 'pointer', phase: 'cancel', point, ...geometry });
                 stroke = undefined;
+                return result(actions);
+            }
+            if (current.mouse) {
+                if (input.phase === 'start') return result();
+                const normalized = normalize(input.point, context);
+                updatePointer(normalized, context);
+                const position = pointerPoint(context);
+                if (input.phase === 'end') {
+                    stroke = undefined;
+                    if (current.held) return result([{ kind: 'pointer', phase: 'up', point: position, ...geometry }]);
+                    return result(context.supports('tap') ? [{ kind: 'tap', point: normalized, ...geometry }] : []);
+                }
+                // A plain click takes the existing tap path. A drag starts at the original press.
+                if (!current.held && distance(current.start, input.point) >= HAPPIER_GESTURE_TIMING.slopPx) {
+                    actions.push({ kind: 'pointer', phase: 'down', point: normalize(current.start, context), ...geometry });
+                    current.held = true;
+                }
+                if (current.held) actions.push({ kind: 'pointer', phase: 'move', point: position, ...geometry });
                 return result(actions);
             }
             if (input.phase === 'start' || input.phase === 'move') {

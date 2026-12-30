@@ -20,7 +20,10 @@ import { registerBrowserLiveCapture } from './registration';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe('streamed browser human input composition', () => {
-    it('coalesces unpressed hover to one real relayed CDP move per frame and retains click and typing', async () => {
+    it.each([0, 5])('relays hover, drag, right click and typing with %i reported touch points', async maxTouchPoints => {
+        vi.stubGlobal('navigator', Object.create(navigator, {
+            maxTouchPoints: { value: maxTouchPoints }, platform: { value: 'MacIntel' },
+        }));
         const frames: FrameRequestCallback[] = [];
         vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length; });
         vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation(() => {});
@@ -82,15 +85,22 @@ describe('streamed browser human input composition', () => {
                 }} />));
             const capture = container.querySelector<HTMLElement>('[data-testid="viewer-capture"]');
             expect(capture).not.toBeNull();
-            const pointer = (x: number, pointerType = 'mouse', buttons = 0) => {
-                const event = new MouseEvent('pointermove', { bubbles: true, clientX: x, clientY: 100, buttons });
-                Object.defineProperty(event, 'pointerType', { value: pointerType });
-                capture!.dispatchEvent(event);
+            const mouseEvent = (eventName: string, button: number, buttons: number, x: number,
+                options: { pointerType?: string; ctrlKey?: boolean } = {}) => {
+                const event = new MouseEvent(eventName, { bubbles: true, cancelable: true, button, buttons,
+                    clientX: x, clientY: 100, ctrlKey: options.ctrlKey });
+                if (options.pointerType !== undefined) {
+                    Object.defineProperties(event, { pointerType: { value: options.pointerType }, pointerId: { value: 1 } });
+                }
+                return capture!.dispatchEvent(event);
             };
+            const pointer = (eventName: string, button: number, buttons: number, x: number, pointerType = 'mouse') =>
+                mouseEvent(eventName, button, buttons, x, { pointerType });
+            const mouseCommands = () => commands.filter(command => command.method === 'Input.dispatchMouseEvent').map(command => command.params);
             await act(async () => {
-                for (let x = 1; x <= 100; x++) pointer(x);
-                pointer(700, 'touch');
-                pointer(750, 'mouse', 1);
+                for (let x = 1; x <= 100; x++) pointer('pointermove', -1, 0, x);
+                pointer('pointermove', -1, 0, 700, 'touch');
+                pointer('pointermove', -1, 1, 750);
             });
             expect(admissions).toHaveLength(0);
             expect(frames).toHaveLength(1);
@@ -123,10 +133,63 @@ describe('streamed browser human input composition', () => {
                 expect.objectContaining({ method: 'Input.dispatchKeyEvent', params: expect.objectContaining({ key: 'Enter' }) }),
             ]));
             expect(automation.getStatus(view)).toMatchObject({ controller: 'human', controlEpoch: 1 });
+
+            const beforeDrag = mouseCommands().length;
+            let compatibility = false;
+            await act(async () => {
+                compatibility = pointer('pointerdown', 0, 1, 200);
+                if (compatibility) mouseEvent('mousedown', 0, 1, 200);
+                pointer('pointermove', -1, 1, 300);
+                if (compatibility) mouseEvent('mousemove', 0, 1, 300);
+            });
+            const press = { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, x: 100, y: 50 };
+            await vi.waitFor(() => expect(mouseCommands().slice(beforeDrag)).toEqual([press]));
+
+            await act(async () => {
+                pointer('pointermove', -1, 1, 350);
+                pointer('pointermove', -1, 1, 400);
+                if (compatibility) mouseEvent('mousemove', 0, 1, 400);
+                pointer('pointerup', 0, 0, 450);
+                if (compatibility) mouseEvent('mouseup', 0, 0, 450);
+                const rightCompatibility = pointer('pointerdown', 2, 2, 600);
+                if (rightCompatibility) mouseEvent('mousedown', 2, 2, 600);
+                pointer('pointerup', 2, 0, 600);
+                if (rightCompatibility) mouseEvent('mouseup', 2, 0, 600);
+                expect(pointer('contextmenu', 2, 0, 610, 'touch')).toBe(true);
+                expect(pointer('contextmenu', 2, 0, 620, 'pen')).toBe(true);
+                const rightClick = maxTouchPoints === 0 ? pointer('contextmenu', 2, 0, 600) : mouseEvent('contextmenu', 2, 0, 600);
+                expect(rightClick).toBe(false);
+
+                const ctrlKey = true;
+                const macPointer = { pointerType: 'mouse', ctrlKey };
+                // Gecko can deliver a contextmenu from mousedown without a pointerdown.
+                const ctrlCompatibility = maxTouchPoints > 0 || mouseEvent('pointerdown', 0, 1, 700, macPointer);
+                if (ctrlCompatibility) mouseEvent('mousedown', 0, 1, 700, { ctrlKey });
+                const contextMenu = maxTouchPoints === 0 ? { ctrlKey } : macPointer;
+                expect(mouseEvent('contextmenu', 0, 1, 700, contextMenu)).toBe(false);
+                mouseEvent('pointerup', 0, 0, 700, macPointer);
+                if (ctrlCompatibility) mouseEvent('mouseup', 0, 0, 700, { ctrlKey });
+                capture!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }));
+            });
+            await vi.waitFor(() => expect(commands.at(-1)).toMatchObject({
+                method: 'Input.dispatchKeyEvent', params: { key: 'Enter' },
+            }));
+            expect(mouseCommands().slice(beforeDrag)).toEqual([
+                press,
+                { type: 'mouseMoved', button: 'left', buttons: 1, x: 200, y: 50 },
+                { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, x: 225, y: 50 },
+                { type: 'mouseMoved', x: 300, y: 50 },
+                { type: 'mousePressed', button: 'right', clickCount: 1, x: 300, y: 50 },
+                { type: 'mouseReleased', button: 'right', clickCount: 1, x: 300, y: 50 },
+                { type: 'mouseMoved', x: 350, y: 50 },
+                { type: 'mousePressed', button: 'right', clickCount: 1, x: 350, y: 50 },
+                { type: 'mouseReleased', button: 'right', clickCount: 1, x: 350, y: 50 },
+            ]);
         } finally {
             await act(async () => root.unmount()); container.remove();
             await relay.dispose(); registration.dispose(); await producer.dispose(); automation.dispose(); adapter.dispose();
             vi.restoreAllMocks();
+            vi.unstubAllGlobals();
         }
     });
 });
