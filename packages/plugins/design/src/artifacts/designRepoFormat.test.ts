@@ -82,6 +82,40 @@ it('reopens ordinary HTML void elements and named entities in Studio-produced fi
     expect(text.decode(saved.html)).not.toMatch(/(?<!\r)\n/u);
 });
 
+it('reopens a Studio-written frame with a hand-added one-line layer without adding a whitespace layer', async () => {
+    const { decodeDesignRepoFrame, encodeDesignRepoFrame } = await import('./designRepoFormat.js');
+    const label = (tag: string, child: string) => ({
+        kind: 'element' as const, namespace: 'html' as const, tag, attributes: {}, styles: {}, children: [child],
+    });
+    const layerTree = {
+        roots: ['headline', 'subtitle'],
+        nodes: {
+            headline: label('div', 'headline-text'),
+            'headline-text': { kind: 'text' as const, text: 'From Git' },
+            subtitle: label('span', 'subtitle-text'),
+            'subtitle-text': { kind: 'text' as const, text: 'In the checkout' },
+        },
+    };
+    const entry = { id: 'Frame', file: 'frames/one.html' };
+    const encoded = encodeDesignRepoFrame({ ...work.frames.Frame!, layerTree });
+    const html = text.decode(encoded.html).replace(/(\n<\/div>\s*)$/u,
+        '\n  <span data-node-id="checkout-added">Added outside Studio</span>$1');
+    const opened = decodeDesignRepoFrame(entry, utf8.encode(html), encoded.css, true);
+    expect(opened.diagnostics).toEqual([]);
+
+    const tree = opened.frame.layerTree;
+    expect(tree.roots).toEqual(['headline', 'subtitle', 'checkout-added']);
+    const added = tree.nodes['checkout-added'];
+    expect(added).toMatchObject({ kind: 'element', tag: 'span' });
+    if (added?.kind !== 'element') throw new Error('Expected the checkout layer.');
+    expect(added.children.map(id => tree.nodes[id])).toEqual([{ kind: 'text', text: 'Added outside Studio' }]);
+    for (const [id, node] of Object.entries(layerTree.nodes)) expect(tree.nodes[id]).toEqual(node);
+
+    tree.nodes['headline-text'] = { kind: 'text', text: 'Saved heading' };
+    const saved = encodeDesignRepoFrame(opened.frame, opened.eol, opened.layout);
+    expect(decodeDesignRepoFrame(entry, saved.html, saved.css).frame.layerTree).toEqual(tree);
+});
+
 it.each([['p', 'div'], ['li', 'li'], ['tr', 'tr'], ['td', 'td']] as const)(
     'reopens Studio-saved <%s> with a <%s> child without HTML implied closing', async (parentTag, childTag) => {
         const { decodeDesignRepoFrame, encodeDesignRepoFrame } = await import('./designRepoFormat.js');

@@ -740,14 +740,22 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
             if (!gaps) continue;
             // A stylesheet edit can change the style of an existing pretty-printed frame. Recognize its
             // named child lines before interpreting indentation as text under the new style.
+            // A hand-added text element can share Studio's layout lines. Only accept that mixed
+            // layout with evidence of a written child and when line breaks are not preserved.
+            const writtenLayout = !compactFrame && !group.preservesBreaks && siblings.some(node =>
+                node.type === 'tag' && (isLineIndent(node.children[0])
+                    || node.children.length === 0 && repoSourceText(node).endsWith(' />')));
             const formatted = !compactFrame && isLineIndent(siblings[0]) && siblings.every(node => {
                 if (node.type === 'text') return node.prev?.type === 'comment' && node.prev.data.startsWith(repoTextPrefix)
                     || isLineIndent(node);
                 const prefix = repoLinePrefix(node.startIndex);
                 if (prefix.length !== depth * 2 || !/^ +$/u.test(prefix)) return false;
                 if (node.type !== 'tag') return node.type === 'comment' && node.data.startsWith(repoTextPrefix);
+                const first = node.children[0];
                 return Object.hasOwn(node.attribs, layerIdAttribute)
-                    && (node.children.length === 0 || isLineIndent(node.children[0]));
+                    && (first === undefined || isLineIndent(first)
+                        || writtenLayout && node.children.length === 1 && first.type === 'text'
+                            && !/[\r\n]/u.test(repoSourceText(node)));
             });
             let cursor = 0;
             const merged: string[] = [];
