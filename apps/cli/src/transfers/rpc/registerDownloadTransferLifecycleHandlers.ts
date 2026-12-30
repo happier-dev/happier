@@ -57,6 +57,7 @@ export function registerDownloadTransferLifecycleHandlers<TInitResponse>(params:
       const session = await params.store.createDownloadSession({
         filePath: resolved.source.filePath,
         deleteFileOnClose: resolved.source.deleteFileOnClose,
+        sizeBytes: resolved.source.sizeBytes,
         chunkSizeBytes: configuration.filesTransferChunkBytes,
         recipientPublicKeyBase64: resolved.recipientPublicKeyBase64,
       });
@@ -64,7 +65,7 @@ export function registerDownloadTransferLifecycleHandlers<TInitResponse>(params:
       if (resolved.logContext) {
         logger.debug('Transfer download init:', {
           downloadId: session.downloadId,
-          sizeBytes: resolved.source.sizeBytes,
+          sizeBytes: session.sizeBytes,
           chunkSizeBytes: session.chunkSizeBytes,
           ...resolved.logContext,
         });
@@ -112,8 +113,14 @@ export function registerDownloadTransferLifecycleHandlers<TInitResponse>(params:
     }
 
     const buffer = Buffer.alloc(readSize);
-    const readResult = await session.file.read(buffer, 0, readSize, session.offset);
+    const readResult = await params.store.withSessionOperation(session, () => (
+      session.file.read(buffer, 0, readSize, session.offset)
+    ));
     const bytesRead = readResult.bytesRead ?? 0;
+    if (bytesRead === 0) {
+      await params.store.closeDownloadSession(downloadId);
+      return { success: false, error: 'Download source ended before the admitted size' };
+    }
     const slice = bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead);
 
     session.offset += bytesRead;

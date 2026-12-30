@@ -82,13 +82,31 @@ describe('sessionListRenderableStoreUpdate', () => {
 
     it('keeps merge no-op when an append page only repeats existing equivalent renderables', () => {
         const previous = makeRenderable('s_existing', { createdAt: 10 });
+        const rows = { s_existing: previous, s_other: makeRenderable('s_other') };
+        const incomingRenderables = [{ ...previous }];
+        let enumeratedKeys = 0;
+        let reads = 0;
+        const previousRenderables = new Proxy(rows, {
+            ownKeys(target) {
+                const keys = Reflect.ownKeys(target);
+                enumeratedKeys += keys.length;
+                return keys;
+            },
+            get(target, key) {
+                reads++;
+                return Reflect.get(target, key);
+            },
+        });
         const plan = planSessionListRenderableMerge({
-            previousRenderables: { s_existing: previous },
-            incomingRenderables: [{ ...previous, metadata: previous.metadata ? { ...previous.metadata } : null }],
+            previousRenderables,
+            incomingRenderables,
             isSessionListViewDataUninitialized: false,
         });
 
-        expect(plan.nextRenderables.s_existing).toBe(previous);
+        expect(enumeratedKeys).toBe(0);
+        expect(reads).toBe(incomingRenderables.length);
+        expect(plan.nextRenderables).toBe(previousRenderables);
+        expect(rows.s_existing).toBe(previous);
         expect(plan.noop).toBe(true);
         expect(plan.changedCount).toBe(0);
         expect(plan.removedCount).toBe(0);

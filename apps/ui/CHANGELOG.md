@@ -1,5 +1,96 @@
 # Changelog
 
+## Release 2026-12-28.1 - 2026-12-28
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": { "message": "Send one waiting message right away or steer the running turn without touching your other messages. Sessions recover better from usage limits and sign-in problems, reopened sessions answer again, and Mermaid diagrams open large with zoom. Update the CLI on your computers for the changes to agents, permissions and accounts." }
+}
+-->
+
+Messages reach your agent when you want them to, answers survive a lost connection, and permission modes do what they say in more agents. Sessions also recover better from usage limits and sign-in problems.
+
+### Sessions and messages
+
+- **Send now and Steer now:** send one waiting message right away, or steer the turn that is running, without touching your other waiting messages. Interrupting is its own choice: **Send now (interrupt)**.
+- **Steering in more agents:** you can now steer OpenCode 2 while it works. For a custom agent you can switch steering on in its settings. With Codex over ACP, a steered message arrives during the turn instead of after it.
+- **No lost answers:** if a Codex session or a run ends while the server is unreachable, the text of its answer is kept and appears when the session is opened again.
+- **Reopened sessions answer again:** a session whose process ended while its server was unreachable answers messages again after you reopen it.
+- **Accented text:** messages with accents copied from some apps or Mac file names are now sent in Claude terminal sessions, and no longer hold up the messages behind them.
+- **Models that are gone:** a session opens again when its provider no longer offers the chosen model, and tells you which model it uses now. This works for agents connected over ACP.
+- **Clearer status:** a session that keeps working after a failed turn shows as working and still names the failure. A session whose process has crashed is noticed and started again.
+
+### Permissions
+
+- **Factory Droid:** Ask for approval, Plan and YOLO now apply. Default stays as it was: Droid works without asking. Droid's own autonomy setting is no longer offered separately.
+- **OpenCode 2 over ACP:** your permission mode now applies. Read only and Plan no longer change files, and Default asks before edits, as in other OpenCode sessions.
+- **First message in OpenCode:** it uses the permission mode you chose just before sending it.
+- **Claude Code 2.1.353:** its permission questions show their choices in the app again.
+
+### Connected accounts and usage limits
+
+- **Sessions go on after a limit**, also when messages are waiting for background work to finish.
+- **Pools are steadier:** one refused sign-in is renewed once and shared, a busy session no longer holds up the checks of other accounts, and a loop that could stop the background service is gone.
+- **Account pools:** sessions continue as soon as another account in the pool has quota, and accounts no longer stay blocked after their quota is back.
+- **Remove an account** also when it needs a new sign-in. In the CLI: `happier connect disconnect <target> --profile <id>`.
+- **Usage resets** are applied through any of your online computers.
+- **Claude profiles with their own address** now always use that profile's key, in the app, in the terminal, in runs and when you continue a session. A built-in provider profile without its key tells you which key is missing.
+
+### Agents
+
+- **Goose** is available as an experimental agent.
+- **Gemini** keeps its conversation history and MCP sign-ins between sessions, and shows token counts.
+- **Claude and Codex subagents** show the model they really use.
+- **Claude transcripts** keep their order when the connection is slow.
+
+### App and desktop
+
+- **Voice can use the microphone** in the macOS and Windows desktop apps.
+- **Diagrams:** open a Mermaid diagram large, with zoom and pan.
+- **Browser notifications** arrive for hidden tabs and background sessions.
+- **Linux desktop:** pasting an image works again.
+- **The terminal stays open** when you move it to the sidebar.
+- **Sharing** explains that people with edit access work through your agent, on your computer and with your access.
+
+### Self-hosting
+
+- **Google sign-in** can be renewed without signing in again.
+- **People removed at your sign-in provider** stay signed out until the provider allows them again.
+- **PostgreSQL:** simultaneous writes to a session wait for each other instead of failing.
+
+### Updating and known problems
+
+- **Versions:** app 0.2.31, CLI 0.2.29, Stack 0.2.30, server and server runner 0.2.30.
+- **Update the app and the CLI:** the changes to agents, permissions and accounts need the new CLI on each computer. Reload the web app or install the updated desktop build. Phones on the 0.2.29 or 0.2.30 app receive this update over the air.
+- **Self-hosted servers:** this update does not change the database.
+- **Known problem:** a running Codex session can stop for good when its sign-in fails or its account is full.
+- **Claude profiles:** other cloud settings are switched off for these starts. A cloud setting that a future Claude version adds only in a settings file is not covered. This was not checked in the app's own screens or on Windows.
+- `hstack tui` now opens the running stack and leaves it running when you close it.
+
+Thank you to [@Chrisa142857](https://github.com/Chrisa142857), [@Interfish](https://github.com/Interfish), [@danljungstrom](https://github.com/danljungstrom), [@agenturix](https://github.com/agenturix), [@sergedc](https://github.com/sergedc), [@AlseinX](https://github.com/AlseinX), [@TANGandXUE](https://github.com/TANGandXUE), [@windschi3f](https://github.com/windschi3f), [@tengchuen-creator](https://github.com/tengchuen-creator), [@clemenssautter-ai](https://github.com/clemenssautter-ai), [@hufaei](https://github.com/hufaei), [@4gt-104](https://github.com/4gt-104), [@daxliniere](https://github.com/daxliniere) and [@thenthenthen12](https://github.com/thenthenthen12) for the features and fixes they contributed to this release.
+
+## Release 2026-12-23.1 - 2026-12-23
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": { "message": "Happier no longer signs you out when your server has a temporary problem or something in between gives a misleading answer. Your saved sign-in stays on the device unless the server itself says it is no longer valid." }
+}
+-->
+
+Two fixes: the app keeps you signed in through a temporary server problem, and `hstack` starts its daemon with the right settings.
+
+### Fixes
+
+- **Your sign-in survives a temporary problem:** the app removed your saved sign-in, including its encryption key, whenever a request came back as unauthorized. A server can answer that way for a moment when something inside it fails, and so can a proxy in front of it. The app now keeps your sign-in in those cases. It still signs you out when the server itself says the sign-in is not valid or the account no longer exists.
+- **`hstack` keeps server settings with the server:** the daemon was also started with settings meant only for the server. It now gets only the settings it uses.
+
+### Updating and compatibility
+
+- **Versions:** app 0.2.30 and Stack 0.2.29. The CLI stays at 0.2.28 and the server at 0.2.29.
+- **Action needed with `hstack`:** after updating Stack, run `hstack daemon restart` once (`hstack stack daemon <name> restart` for a named stack). A daemon that is already running keeps its old settings until then.
+- **App:** reload the web app or install the updated desktop build. Phones on the 0.2.29 build receive this update over the air.
+- If the app already signed you out, sign in again as usual. This update cannot bring back a sign-in that was removed.
+
 ## Release 2026-12-16.1 - 2026-12-16
 
 <!-- happier-release-note-projections:v1

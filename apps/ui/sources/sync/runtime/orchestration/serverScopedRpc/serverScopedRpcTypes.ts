@@ -1,3 +1,4 @@
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
 import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
 
@@ -18,7 +19,7 @@ export type ServerScopedMachineRpcParams<A> = Readonly<{
     preferScoped?: boolean;
     authorization?: SocketRpcAuthorizationContext;
     /** Called immediately before a fully prepared transport emission. */
-    onIssued?: () => void;
+    onIssued?: (scope?: ServerAccountScope | null) => void;
 }>;
 
 export type ActiveServerRpcContext = Readonly<{

@@ -2442,6 +2442,10 @@ eligible replacement use that member without replaying account selection or
 spending switch budget. If the pool's current member is still the failed member, recovery
 uses normal failure persistence and selection, including existing switch budgets
 and restart handling.
+Fresh quota can wake a recovery check for an interrupted turn. With automatic
+continuation enabled, matching provider activity settles the recovery after the
+turn resumes. When continuation is off, a fresh matching reading can settle the
+quota wait on its own.
 In development source, hard usage-limit recovery prefers fresh usable quota but
 can adopt an eligible replacement using last-known quota when probes are unavailable.
 The canonical selector excludes known exhaustion (including weekly allowances),

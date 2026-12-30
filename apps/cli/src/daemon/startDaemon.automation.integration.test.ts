@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ConnectedServiceBindingsV1Schema } from '@happier-dev/protocol';
 
 import type { Metadata } from '@/api/types';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -2286,7 +2287,7 @@ describe('startDaemon automation wiring (integration)', () => {
     }
   });
 
-  it('does not ACK Claude startup until authoritative readiness reconciliation settles', async () => {
+  it("ACKs mixed-pool Claude startup once the supported pool's reconciliation settles", async () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     const pid = 7421;
     let run: Promise<void> | null = null;
@@ -2294,7 +2295,7 @@ describe('startDaemon automation wiring (integration)', () => {
     harness.setAutoShutdownAfterAutomationStart(false);
 
     try {
-      await installActualDaemonClaudeReadinessWebhook(pid);
+      const webhook = await installActualDaemonClaudeReadinessWebhook(pid);
       const { callSessionRpc } = await import('@/session/transport/rpc/sessionRpc');
       const { fetchAccountProfile } = await import('@/api/accountProfile');
       const unavailableApplied = createDeferred<unknown>();
@@ -2310,6 +2311,24 @@ describe('startDaemon automation wiring (integration)', () => {
           && harness.getDaemonControlServerParams() !== null,
         'Expected canonical consumer and projection listener composition',
       );
+      const tracked = webhook.getTrackedSession();
+      const spawnOptions = tracked.spawnOptions!;
+      const { bindingsByServiceId } = ConnectedServiceBindingsV1Schema.parse(spawnOptions.connectedServices);
+      webhook.installTrackedSession({
+        ...tracked,
+        spawnOptions: {
+          ...spawnOptions,
+          connectedServices: {
+            v: 1,
+            bindingsByServiceId: {
+              ...bindingsByServiceId,
+              anthropic: {
+                source: 'connected', selection: 'group', groupId: 'api-pool', profileId: 'api-key',
+              },
+            },
+          },
+        },
+      });
       app = await createCapturedDaemonControlApp();
       const controlToken = readCapturedDaemonControlToken();
 

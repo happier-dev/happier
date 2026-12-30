@@ -515,6 +515,7 @@ describe('Session', () => {
       let inputReleased = false;
       try {
         await consumer.consumeUnavailable({ serviceId: 'claude-subscription', groupId: 'team',
+          executionAuthority: 'passive_projection',
           unavailableReason: 'active_profile_missing',
           sessions: [{ sessionId: session.client.sessionId, activity: 'live', applicationOwnerId: 'claude' }] });
         await pending.blockForSustainedBlocker({ localIds: ['pending-recovery'],

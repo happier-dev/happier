@@ -4,6 +4,7 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 import { createRpcCallError } from '@/sync/runtime/rpcErrors';
 import { apiSocket } from '@/sync/api/session/apiSocket';
+import { createServerAccountScope, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { recordCachedMachineRpcDirectRouteViable } from '@/sync/domains/transfers/runtime/transferRouteCache';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
@@ -15,6 +16,7 @@ import {
     type MachineEncryptRawAttributionEventName,
 } from '@/sync/encryption/machineEncryption';
 import { delay } from '@/utils/timing/time';
+import { parseToken } from '@/utils/auth/parseToken';
 
 import type { ServerScopedMachineRpcParams, SocketRpcResult } from './serverScopedRpcTypes';
 import {
@@ -97,9 +99,9 @@ function shouldFallbackToScopedMachineRpc(error: unknown): boolean {
 export async function machineRpcWithServerScope<R, A>(params: ServerScopedMachineRpcParams<A>): Promise<R> {
     let exactIssuanceAttempted = false;
     const onIssued = params.onIssued
-        ? () => {
+        ? (scope?: ServerAccountScope | null) => {
             exactIssuanceAttempted = true;
-            params.onIssued?.();
+            params.onIssued?.(scope);
         }
         : undefined;
     const runOnce = async (options?: { forceScoped?: boolean }): Promise<R> => {
@@ -192,7 +194,7 @@ export async function machineRpcWithServerScope<R, A>(params: ServerScopedMachin
                 async () => await machineEncryption.encodeRpcPayload(params.payload),
             );
             const socketEmission = socket.timeout(context.timeoutMs);
-            onIssued?.();
+            onIssued?.(createServerAccountScope(context.targetServerId, parseToken(context.token)));
             const result = await withMachineRpcTimeout(
                 socketEmission.emitWithAck(SOCKET_RPC_EVENTS.CALL, {
                     method: `${context.machineId}:${params.method}`,

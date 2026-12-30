@@ -1,8 +1,11 @@
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 
+import { log } from '@/log';
+
 import { createRpcCallError, interpretRpcResult } from '@/sync/runtime/rpcErrors';
 import { apiSocket } from '@/sync/api/session/apiSocket';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
 import { resolveScopedSessionCryptoContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveScopedSessionDataKey';
 import { resolveServerScopedSessionContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedSessionContext';
@@ -127,60 +130,78 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
   }
 }
 
+function assertSessionRpcAccountScope(
+  scope: ServerAccountScope | null,
+  expected: ServerAccountScope | null,
+): void {
+  if (!scope || (expected && !areServerAccountScopesEqual(scope, expected))) {
+    throw new Error('Authenticated account does not match the requested session scope');
+  }
+}
+
 export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
   sessionId: string;
   serverId?: string | null;
   method: string;
   payload: A;
   timeoutMs?: number | null;
-  onIssued?: () => void;
+  /** Pass null to bind a new operation to the account that issues it. */
+  expectedAccountScope?: ServerAccountScope | null;
+  onIssued?: (scope: ServerAccountScope | null) => void;
 }>): Promise<R> {
   const sessionId = normalizeId(params.sessionId);
-  const context = await resolveServerScopedSessionContext({
-    serverId: params.serverId,
+  const bindAccount = params.expectedAccountScope !== undefined;
+  let expectedScope = params.expectedAccountScope ?? null;
+  const resolution = {
+    serverId: expectedScope?.serverId ?? params.serverId ?? (params.onIssued ? getActiveServerSnapshot().serverId : undefined),
     ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),
-  });
+  };
+  let context = await resolveServerScopedSessionContext(resolution);
   const operationTimeoutMs = params.timeoutMs === null ? null : context.timeoutMs;
   let exactIssuanceAttempted = false;
-  const onIssued = params.onIssued
-    ? () => {
-        exactIssuanceAttempted = true;
-        params.onIssued?.();
-      }
-    : undefined;
+  const onIssued = (scope: ServerAccountScope | null) => {
+    exactIssuanceAttempted = true;
+    params.onIssued?.(scope);
+  };
 
   if (context.scope === 'active') {
-    try {
-      return await apiSocket.sessionRPC<R, A>(sessionId, params.method, params.payload, {
-        timeoutMs: operationTimeoutMs,
-        ...(onIssued ? { onIssued } : {}),
-      });
-    } catch (error) {
-      if (exactIssuanceAttempted) throw error;
-      if (!shouldRetryWithScopedSessionContext(error)) throw error;
-      const retryContext = await resolveServerScopedSessionContext({
-        serverId: params.serverId,
-        ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),
-        preferScoped: true,
-      });
-      if (retryContext.scope !== 'scoped') throw error;
-      return await callScopedSessionRpc({
-        sessionId,
-        method: params.method,
-        payload: params.payload,
-        context: retryContext,
-        operationTimeoutMs,
-        onIssued,
-      });
+    const activeContext = context;
+    if (!bindAccount || activeContext.accountScope) {
+      if (expectedScope) assertSessionRpcAccountScope(activeContext.accountScope, expectedScope);
+      let scopeChangedBeforeEmission = false;
+      const beforeEmission = params.onIssued || bindAccount ? () => {
+        if (!activeContext.isCurrent()) {
+          scopeChangedBeforeEmission = true;
+          throw new Error('Active session scope changed before RPC emission');
+        }
+        onIssued(activeContext.accountScope);
+      } : undefined;
+      try {
+        return await apiSocket.sessionRPC<R, A>(sessionId, params.method, params.payload, {
+          timeoutMs: operationTimeoutMs,
+          ...(beforeEmission ? { onIssued: beforeEmission } : {}),
+        });
+      } catch (error) {
+        if (exactIssuanceAttempted || (!scopeChangedBeforeEmission && !shouldRetryWithScopedSessionContext(error))) throw error;
+        if (beforeEmission) expectedScope ??= activeContext.accountScope;
+        if (scopeChangedBeforeEmission) {
+          log.log('[serverScopedSessionRpc] Active scope changed before dispatch. Retrying through scoped session RPC.');
+        }
+      }
     }
+    context = await resolveServerScopedSessionContext({ ...resolution, preferScoped: true });
+    if (context.scope !== 'scoped') throw new Error('Requested session scope did not resolve to scoped credentials');
   }
+
+  const accountScope = createServerAccountScope(context.targetServerId, context.targetAccountId);
+  if (bindAccount || expectedScope) assertSessionRpcAccountScope(accountScope, expectedScope);
   return await callScopedSessionRpc({
     sessionId,
     method: params.method,
     payload: params.payload,
     context,
     operationTimeoutMs,
-    onIssued,
+    onIssued: params.onIssued ? () => onIssued(accountScope) : undefined,
   });
 }
 
@@ -203,9 +224,7 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
     throw new Error('Requested session scope did not resolve to scoped credentials');
   }
   const resolvedScope = createServerAccountScope(context.targetServerId, context.targetAccountId);
-  if (!areServerAccountScopesEqual(resolvedScope, params.scope)) {
-    throw new Error('Authenticated account does not match the requested session scope');
-  }
+  assertSessionRpcAccountScope(resolvedScope, params.scope);
   return await callScopedSessionRpc({
     sessionId: normalizeId(params.sessionId),
     method: params.method,

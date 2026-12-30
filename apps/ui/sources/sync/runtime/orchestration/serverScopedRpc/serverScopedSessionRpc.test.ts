@@ -4,6 +4,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import { resetScopedSessionDataKeyCacheForTests } from './resolveScopedSessionDataKey';
 import { createServerFetchWithReachabilityProbe } from '@/dev/testkit';
+import { storage } from '@/sync/domains/state/storage';
 
 const sessionListByIdFixture = {
   id: 'session-1',
@@ -80,6 +81,7 @@ describe('sessionRpcWithServerScope', () => {
     createEncryptionSpy.mockReset();
     listServerProfilesSpy.mockReset();
     getActiveServerSnapshotSpy.mockReset();
+    storage.setState({ profileScope: null });
     vi.unstubAllGlobals();
     vi.useRealTimers();
     resetScopedSessionDataKeyCacheForTests();
@@ -218,6 +220,66 @@ describe('sessionRpcWithServerScope', () => {
     expect(receivedOptions?.onIssued).toEqual(expect.any(Function));
     expect(onIssued).not.toHaveBeenCalled();
     expect(createEphemeralSocketSpy).not.toHaveBeenCalled();
+  });
+
+  it('dispatches through the original Home once if the active Home changes during exact RPC preparation', async () => {
+    const scope = { serverId: 'server-a', accountId: 'account-a' };
+    const originalHome = { serverId: 'server-a', serverUrl: 'https://server-a.example.test', generation: 1 };
+    getActiveServerSnapshotSpy.mockReturnValue(originalHome);
+    storage.setState({ profileScope: scope });
+    listServerProfilesSpy.mockReturnValue([{ id: originalHome.serverId, serverUrl: originalHome.serverUrl, name: 'Server A' }]);
+    const activeEmission = vi.fn();
+    sessionRpcSpy.mockImplementationOnce(async (_sessionId, _method, _payload, options: { onIssued: () => void }) => {
+      getActiveServerSnapshotSpy.mockReturnValue({ serverId: 'server-b', serverUrl: 'https://server-b.example.test', generation: 2 });
+      options.onIssued();
+      return activeEmission();
+    });
+    const token = tokenForSub(scope.accountId);
+    getCredentialsSpy.mockResolvedValue({ token, secret: 'secret-a' });
+    createEncryptionSpy.mockResolvedValue({ decryptEncryptionKey: vi.fn(async () => null) });
+    vi.stubGlobal('fetch', vi.fn(createServerFetchWithReachabilityProbe(async () => ({
+      ok: true,
+      json: async () => ({ session: { ...sessionListByIdFixture, encryptionMode: 'plain', dataEncryptionKey: null } }),
+    }))));
+    const emitWithAck = vi.fn(async () => ({ ok: true, result: { success: true } }));
+    createEphemeralSocketSpy.mockResolvedValue({ timeout: () => ({ emitWithAck }), disconnect: vi.fn() });
+    const onIssued = vi.fn();
+
+    const { sessionRpcWithServerScope } = await import('./serverScopedSessionRpc');
+    await expect(sessionRpcWithServerScope({
+      sessionId: 'session-1',
+      serverId: scope.serverId,
+      method: 'method-test',
+      payload: {},
+      expectedAccountScope: scope,
+      onIssued,
+    })).resolves.toEqual({ success: true });
+
+    expect(activeEmission).not.toHaveBeenCalled();
+    expect(createEphemeralSocketSpy).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: originalHome.serverUrl, token }));
+    expect(emitWithAck).toHaveBeenCalledTimes(1);
+    expect(onIssued).toHaveBeenCalledExactlyOnceWith(scope);
+  });
+
+  it('refuses an exact Session continuation after credentials change on the same Home', async () => {
+    const scope = { serverId: 'server-a', accountId: 'account-a' };
+    getActiveServerSnapshotSpy.mockReturnValue({ ...scope, serverUrl: 'https://server-a.example.test', generation: 2 });
+    storage.setState({ profileScope: { ...scope, accountId: 'account-b' } });
+    const onIssued = vi.fn();
+
+    const { sessionRpcWithServerScope } = await import('./serverScopedSessionRpc');
+    await expect(sessionRpcWithServerScope({
+      sessionId: 'session-1',
+      serverId: scope.serverId,
+      method: 'method-test',
+      payload: {},
+      expectedAccountScope: scope,
+      onIssued,
+    })).rejects.toThrow('Authenticated account does not match the requested session scope');
+
+    expect(sessionRpcSpy).not.toHaveBeenCalled();
+    expect(createEphemeralSocketSpy).not.toHaveBeenCalled();
+    expect(onIssued).not.toHaveBeenCalled();
   });
 
   it('does not fall back to scoped transport after an exact active session RPC was emitted', async () => {

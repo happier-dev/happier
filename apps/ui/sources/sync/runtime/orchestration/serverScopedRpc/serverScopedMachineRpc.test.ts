@@ -78,7 +78,8 @@ function installScopedFallback(): Readonly<{
     machineEncryption: { encodeRpcPayload: ReturnType<typeof vi.fn>; decodeRpcResult: ReturnType<typeof vi.fn> };
     emitWithAck: ReturnType<typeof vi.fn>;
 }> {
-    getCredentialsSpy.mockResolvedValue({ token: 'token-a', secret: 'secret-a' });
+    const token = `e30.${btoa(JSON.stringify({ sub: 'account-a' }))}.signature`;
+    getCredentialsSpy.mockResolvedValue({ token, secret: 'secret-a' });
     const machineEncryption = {
         encodeRpcPayload: vi.fn(async () => 'scoped-encrypted-payload'),
         decodeRpcResult: vi.fn(async () => ({ decoded: 'scoped' })),
@@ -560,7 +561,8 @@ describe('machineRpcWithServerScope', () => {
         listServerProfilesSpy.mockReturnValue([
             { id: 'server-b', serverUrl: 'https://server-b.example.test', name: 'Server B' },
         ]);
-        getCredentialsSpy.mockResolvedValue({ token: 'token-b', secret: 'secret-b' });
+        const token = `e30.${btoa(JSON.stringify({ sub: 'account-b' }))}.signature`;
+        getCredentialsSpy.mockResolvedValue({ token, secret: 'secret-b' });
 
         const machineEncryption = {
             encodeRpcPayload: vi.fn(async () => 'encrypted-payload'),
@@ -606,7 +608,7 @@ describe('machineRpcWithServerScope', () => {
         expect(machineRpcSpy).not.toHaveBeenCalled();
         expect(createEphemeralSocketSpy).toHaveBeenCalledWith(expect.objectContaining({
             serverUrl: 'https://server-b.example.test',
-            token: 'token-b',
+            token,
             timeoutMs: 5000,
         }));
         expect(machineEncryption.encodeRpcPayload).toHaveBeenCalledWith({ value: 2 });
@@ -627,7 +629,7 @@ describe('machineRpcWithServerScope', () => {
             status: 'viable',
         }));
         expect(fakeSocket.disconnect).toHaveBeenCalledTimes(1);
-        expect(onIssued).toHaveBeenCalledTimes(1);
+        expect(onIssued).toHaveBeenCalledExactlyOnceWith({ serverId: 'server-b', accountId: 'account-b' });
     });
 
     it('preserves authorization on scoped machine RPC socket calls', async () => {
