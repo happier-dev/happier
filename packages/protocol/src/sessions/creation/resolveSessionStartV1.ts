@@ -46,15 +46,15 @@ type Setup = Readonly<Omit<SessionSetupBodyV1, 'defaultPermissionModeByTargetKey
   & Partial<Pick<SessionSetupBodyV1, 'defaultPermissionModeByTargetKey' | 'defaultPersistenceModeByTargetKey'>>>;
 
 /** What a Crew row's Setup brings: a Custom agent's choices, or all the launch choices its Preset holds. */
-export type SessionStartRowV1 = Setup & Readonly<{
+export type SessionStartRowV1 = Setup
+  & Partial<Pick<AiLaunchProfile, 'id' | 'updatedAt' | 'profileRecordRevision' | 'revision'>> & Readonly<{
   automations?: readonly SessionInitialTriggerV1[];
   codingPromptBehaviorOverrides?: CodingPromptBehaviorOverridesV1;
   toolCalls?: TranscriptToolCalls;
   checkout?: LaunchProfileCheckoutPreferenceV1;
 }>;
 
-type SessionStartPresetV1 = SessionStartRowV1 & ProfileCompatibilitySummary
-  & Partial<Pick<AiLaunchProfile, 'updatedAt' | 'profileRecordRevision' | 'revision'>> & Readonly<{
+type SessionStartPresetV1 = SessionStartRowV1 & ProfileCompatibilitySummary & Readonly<{
   id: string;
   legacyPermissionMode?: AgentPermissionIntentV1;
   retainedAttachmentsPending?: true;
@@ -257,6 +257,12 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
   const resolveCapabilities = (sameParentTarget: boolean) => mergeSessionCapabilitySelectionsV1(composer.capabilitySelection,
     mergeSessionCapabilitySelectionsV1(preset?.capabilitySelection, mergeSessionCapabilitySelectionsV1(row?.capabilitySelection,
       mergeSessionCapabilitySelectionsV1(sameParentTarget ? parent?.capabilitySelection : undefined, account.capabilitySelection))));
+  const provenancePreset = preset ?? row;
+  const presetProvenance = provenancePreset?.id ? {
+    profileId: provenancePreset.id,
+    ...(provenancePreset.updatedAt !== undefined
+      ? { profileRevision: readLaunchProfileRevisionV1({ ...provenancePreset, updatedAt: provenancePreset.updatedAt }) } : {}),
+  } : undefined;
   const complete = (facts: Readonly<{
     accountTarget?: SessionStartRoutingV1;
     selectedTarget?: SessionStartRoutingV1;
@@ -356,11 +362,8 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
         : source === 'preset' ? input.presetSource ?? source : source;
     const submittedSource = (field: keyof SessionStartComposerSourcesV1, source: SessionStartProvenanceV1['target']) =>
       source === 'composer' ? input.composerSources?.[field] ?? source : source;
-    const profileRevision = preset?.id && preset.updatedAt !== undefined
-      ? readLaunchProfileRevisionV1({ ...preset, updatedAt: preset.updatedAt }) : undefined;
     const provenance: SessionStartProvenanceV1 = {
-      ...(preset?.id ? { profileId: preset.id } : {}),
-      ...(profileRevision ? { profileRevision } : {}),
+      ...presetProvenance,
       target: submittedSource('target', (active.agentTarget.value ? startSource(active.agentTarget.source) : undefined) ?? 'account'),
       model: submittedSource('model', active.model.value === undefined && account.modelSelection !== undefined
         ? 'account' : startSource(active.model.source)),
@@ -403,7 +406,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     } };
   };
   return { ok: true as const, agentTarget: managed.agentTarget.value ?? account.target?.target, placement,
-    readCapabilitySelectionWithoutParent: () => resolveCapabilities(false), workspaceWrites, complete };
+    readCapabilitySelectionWithoutParent: () => resolveCapabilities(false), workspaceWrites, presetProvenance, complete };
 }
 
 export function mergeSessionStartAutomationsV1(authored: readonly SessionInitialTriggerV1[] | undefined,

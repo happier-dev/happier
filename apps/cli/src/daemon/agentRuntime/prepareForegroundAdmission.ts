@@ -256,7 +256,7 @@ function readExactForegroundProfileSnapshot(
 }
 
 export type ForegroundSessionBirthFacts = Pick<PreparedForegroundAgentRuntimeAdmission,
-  'startRecipe' | 'initialSessionRolesV1' | 'initialTriggerDrafts' | 'workspaceWrites' | 'teamCredentialBindings'
+  'startRecipe' | 'startProvenance' | 'initialSessionRolesV1' | 'initialTriggerDrafts' | 'workspaceWrites' | 'teamCredentialBindings'
   | 'permissionMode' | 'permissionModeUpdatedAt' | 'modelSelection'>;
 
 export type PrepareForegroundAgentRuntimeAdmissionDependencies = Readonly<{
@@ -1247,7 +1247,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
         configuration: start.fields.configuration ?? null, initialToolCalls: start.fields.initialToolCalls,
         codingPromptBehaviorOverrides: start.fields.codingPromptBehaviorOverrides ?? {},
         ...(admittedPreset ? { admittedPresetSecretBindingsV1: admittedPreset } : {}),
-      }, initialTriggerDrafts: start.fields.initialTriggers,
+      }, startProvenance: start.provenance, initialTriggerDrafts: start.fields.initialTriggers,
         ...(start.role ? projectSessionBirthRole(start.role) : {}) }
         // The Session client and first queued prompt read the admitted Agent before the runner publishes metadata.
         : request.sessionBirth && !retainedRecipe && routing ? {

@@ -6623,6 +6623,96 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('keeps the opened Preset version when New Session starts from an Account provider pool', async () => {
+        const { NewSessionScreen } = await import('../NewSessionScreen');
+        const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { SESSION_DRAFT_V2_ROUTE_LIST, SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_READ,
+            SessionDraftMutateRequestV2Schema, SessionDraftReadRequestV2Schema } = await import('@happier-dev/protocol/drafts/sessionDraftsV2');
+        const { MultiProviderPoolV1Schema } = await import('@happier-dev/protocol/connect/multiProviderPoolV1');
+        const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+        const { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowsListResponseV1Schema } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { refreshProfileCatalog } = await import('@/sync/engine/settings/profileCatalogEngine');
+        const { createProfileCatalogHttpResponse } = await import('./newSessionScreenModelTestHelpers');
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'my-pool-preset',
+            name: 'Pooled review', createdAt: 1, updatedAt: 23 });
+        const pool = MultiProviderPoolV1Schema.parse({
+            id: 'work', label: 'Work', models: [],
+            legs: [
+                { group: { service: { pluginId: 'happier.provider.openai', localId: 'openai' }, groupId: 'one' },
+                    fallback: { agentTarget, modelId: 'gpt-5.2-codex' } },
+                { group: { service: { pluginId: 'happier.provider.openai', localId: 'openai' }, groupId: 'two' } },
+            ],
+        });
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { drafts: { enabled: true } } } });
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const rows = (path: string) => createProfileCatalogHttpResponse(path, { profiles: [preset], profileEnabledById: {} });
+        const draftId = crypto.randomUUID();
+        const address = { kind: 'newSession' as const, draftId };
+        let savedDraft: import('@happier-dev/protocol/drafts/sessionDraftsV2').SessionDraftRecordV2 | undefined;
+        sessionHttpBoundary = async (url, init) => {
+            const { pathname } = new URL(url);
+            if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return Response.json({ ...features,
+                capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: profiles.getActiveServerSnapshot().serverId } } });
+            if (pathname === SESSION_DRAFT_V2_ROUTE_LIST) return Response.json({ items: savedDraft?.content ? [savedDraft] : [] });
+            if (pathname === SESSION_DRAFT_V2_ROUTE_READ) {
+                const { address: readAddress } = SessionDraftReadRequestV2Schema.parse(JSON.parse(String(init?.body)));
+                const record = readAddress.kind === 'newSession' && readAddress.draftId === draftId ? savedDraft : undefined;
+                return Response.json(record ? { status: record.content ? 'present' : 'deleted', record } : { status: 'absent' });
+            }
+            if (pathname === SESSION_DRAFT_V2_ROUTE_MUTATE) {
+                const mutation = SessionDraftMutateRequestV2Schema.parse(JSON.parse(String(init?.body)));
+                expect(mutation.address).toEqual(address);
+                if (mutation.expectedRevision !== (savedDraft?.revision ?? 'absent')) {
+                    return Response.json({ status: 'conflict', current: savedDraft ?? { status: 'absent' } });
+                }
+                savedDraft = { address, content: mutation.content, revision: (savedDraft?.revision ?? 0) + 1,
+                    createdAt: 1, updatedAt: Date.now() };
+                return Response.json({ status: 'updated', record: savedDraft });
+            }
+            if (pathname !== PROFILE_RECORD_READ_ROUTE_V1) return rows(pathname) ?? coreHttp(pathname);
+            const listed = ProfileRowsListResponseV1Schema.parse(await rows(PROFILE_ROWS_ROUTE_V1)!.json());
+            return Response.json({ row: { status: 'present', revision: 17, content: listed.rows[0]!.content }, transferControl: listed.transferControl });
+        };
+        accountHttpSettings = { useEnhancedSessionWizard: false, multiProviderPoolsV1: [pool] };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('versioned-pool-preset', { applyConnectionManager: true }));
+        await arrangeProductionCreateBoundary({
+            activeServerId: homeAScopeId, targetServerId: homeAScopeId,
+            operationProtocolCapabilities: { sessionStartProvenance: { protocolVersions: [1, 2] } },
+        });
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        routeBoundary.params = { draftId, machineId: 'machine-b', directory: '/workspace/project', spawnServerId: scope.serverId,
+            draftServerId: scope.serverId, draftAccountId: scope.accountId };
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'userEdit', draft: {
+            input: 'Start a pooled review', selectedMachineId: 'machine-b', selectedPath: '/workspace/project',
+            targetServerId: scope.serverId, selectedProfileId: preset.id, multiProviderPoolId: pool.id,
+            selectedSecretId: null, agentType: 'codex', permissionMode: 'default', acpSessionModeId: null,
+            updatedAt: 1, entryIntent: 'session',
+        } });
+        await saveForegroundDraft(scope, address);
+        await act(async () => refreshProfileCatalog(scope));
+        socketBoundary.result = {
+            type: 'success', disposition: 'created', sessionId: 'pool-preset-session',
+            executionTarget: { serverId: scope.serverId, machineId: 'machine-b' },
+            organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+        };
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}>
+            <NewSessionScreen presentation="screen" />
+        </InjectedAuthProvider>);
+        try {
+            const send = 'new-session-composer-send';
+            await vi.waitFor(() => expect(screen.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false));
+            await screen.pressByTestIdAsync(send);
+            await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(1));
+            const receiver = sessionCreationHttpBoundaries.get(new URL(homeA.serverUrl).origin);
+            expect(receiver?.requests[0]?.remote.invocation?.sessionCreationDefaults).toMatchObject({
+                multiProviderPool: pool,
+                startProvenance: { profileId: preset.id, profileRevision: { record: 17 }, target: 'account' },
+            });
+        } finally { await screen.unmount(); }
+    });
+
     it('shows the missing program from your Preset at the failed Send and opens that Preset', async () => {
         const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
         const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');

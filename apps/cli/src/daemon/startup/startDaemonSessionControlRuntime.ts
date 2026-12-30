@@ -8070,6 +8070,7 @@ export async function startDaemonSessionControlRuntime(
                 permissionMode: facts.permissionMode ?? request.permissionMode,
                 permissionModeUpdatedAt: facts.permissionModeUpdatedAt ?? request.permissionModeUpdatedAt,
                 profileId: request.profileId,
+                startProvenance: facts.startProvenance,
                 modelSelection,
                 approvalProfileId: admittedRecipe?.approvalProfileId,
                 initialSessionRolesV1: facts.initialSessionRolesV1,

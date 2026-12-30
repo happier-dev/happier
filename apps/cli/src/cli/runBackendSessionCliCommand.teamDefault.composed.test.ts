@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import { Server as SocketIoServer } from 'socket.io';
 import { expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { serializeSessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -49,7 +52,7 @@ const model = {
 const bornId = 'cforegroundteamdefault001';
 const resourceRevision = 7;
 
-it.each(['direct Team default', 'exact Team model', 'no default', 'personal default', 'withdrawn offer'] as const)(
+it.each(['direct Team default', 'exact Team model', 'no default', 'saved Preset', 'personal default', 'withdrawn offer'] as const)(
   'starts ordinary foreground Codex with %s',
   async scenario => withTempDir('happier-terminal-team-default-', async root => {
     const home = join(root, 'home');
@@ -60,6 +63,11 @@ it.each(['direct Team default', 'exact Team model', 'no default', 'personal defa
     const selectedModel = scenario === 'exact Team model';
     const teamDefault = selectedModel || scenario === 'direct Team default' || scenario === 'withdrawn offer';
     const personalDefault = scenario === 'personal default';
+    const preset = { v: SESSION_PRESET_BODY_VERSION, id: 'foreground-preset', name: 'Foreground Preset',
+      preferredAgentTargetKey: 'agent:happier.agent.codex/codex', createdAt: 1, updatedAt: 2 };
+    const presetRevision = 17;
+    const transferControl = { status: 'present', revision: 1, content: { t: 'plain', v: {
+      v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] } } };
     const connectedAccounts = createForegroundPurposeOwnerFixture({
       consumer: agent, service, accountId: 'personal-login',
       resolveCredentialRevision: async () => 'csr_0123456789ABCDEFGHJKMNPQRS',
@@ -108,6 +116,16 @@ it.each(['direct Team default', 'exact Team model', 'no default', 'personal defa
         if (path === '/v1/account/encryption/currentness') return send(200, createAccountEncryptionCurrentnessFixture());
         if (path === '/v1/account/profile') return send(200, { id: accountId });
         if (path === '/v2/account/settings') return send(200, { version: 1, content: { t: 'plain', v: {} } });
+        if (path === '/v1/artifacts') return send(200, artifactListResponse(url.href, []));
+        if (path === '/v1/account/authoring-memory/lastUsedProfile') return send(200, { status: 'present', revision: 1, content: { t: 'plain', v: null } });
+        if (path === '/v1/account/entity-rows/profiles') return send(200, {
+          status: 'listed', complete: true, nextCursor: null, diagnostics: [], referenceGuardRevision: 1, transferControl,
+          rows: [{ id: preset.id, revision: presetRevision, content: { t: 'plain', v: {
+            v: 1, id: preset.id, enabled: true, promptStack: [], secretBindings: {}, definition: { kind: 'inline', profile: preset },
+          } } }],
+        });
+        if (path === '/v1/account/entity-rows/profiles/reference-guard') return send(200, { status: 'ready', revision: 1 });
+        if (path === '/v1/account/entity-rows/profiles/transfer') return send(200, transferControl);
         if (path === '/v1/account/entity-rows/connected-accounts/purposes') return send(200, {
           status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: {
             v: 1, bindings: personalDefault ? [connectedAccounts.binding] : [],
@@ -200,7 +218,10 @@ it.each(['direct Team default', 'exact Team model', 'no default', 'personal defa
         }) });
       let failure: unknown;
       try {
-        await dispatchCli({ args: ['codex', ...(selectedModel ? ['--model-selection-v1', serializeSessionModelSelection(model)] : [])],
+        await dispatchCli({ args: ['codex',
+          ...(selectedModel ? ['--model-selection-v1', serializeSessionModelSelection(model)] : []),
+          ...(scenario === 'saved Preset' ? ['--profile', preset.id] : []),
+        ],
           rawArgv: [], terminalRuntime: null });
       } catch (error) { failure = error; }
 
@@ -216,8 +237,17 @@ it.each(['direct Team default', 'exact Team model', 'no default', 'personal defa
         expect(JSON.stringify(birthRequest)).toContain(model.ref.resourceId);
       } else if (personalDefault) {
         expect(events, diagnostic).toEqual([['personal', 'personal-login'], ['birth', []]]);
-      } else if (scenario === 'no default') {
+      } else if (scenario === 'no default' || scenario === 'saved Preset') {
         expect(events, diagnostic).toEqual([['birth', []]]);
+        const owner = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'plain', envelope: session?.ownerMetadata });
+        if (!owner.ok) throw new Error(`Session birth did not store owner metadata: ${owner.reason}`);
+        const provenance = owner.ownerMetadata.work?.sessionStartProvenanceV1;
+        if (scenario === 'saved Preset') {
+          expect(provenance).toMatchObject({ profileId: preset.id, profileRevision: { record: presetRevision } });
+        } else {
+          expect(provenance?.profileId).toBeUndefined();
+          expect(provenance?.profileRevision).toBeUndefined();
+        }
       } else {
         expect(events, diagnostic).toEqual([['catalog', teamId]]);
         expect(diagnostic).toContain('resource_unavailable');

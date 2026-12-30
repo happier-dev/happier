@@ -49,6 +49,7 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
   authorization: ForegroundAgentRuntimeBootstrapAuthorization;
   startRecipe?: Omit<import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1').SessionCreationRecipeInputV1,
     'execution' | 'organization'>;
+  startProvenance?: SpawnSessionOptions['startProvenance'];
   initialSessionRolesV1?: import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot').SessionRolesV1;
   initialTriggerDrafts?: readonly SessionInitialTriggerV1[];
   workspaceWrites?: 'deny';

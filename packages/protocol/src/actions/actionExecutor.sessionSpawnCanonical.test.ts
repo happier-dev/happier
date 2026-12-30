@@ -289,8 +289,8 @@ describe('session.spawn_new canonical execution', () => {
       setup: { kind: 'crew', crewId: 'branch-crew', crewName: 'Branch Crew' },
     } as const;
 
-    function startFixture() {
-      const crew: CrewArtifactV1 = { name: 'Release Crew', lead, members: [plain, withPreset, nested] };
+    function startFixture(crewLead: NonNullable<CrewArtifactV1['lead']> = lead) {
+      const crew: CrewArtifactV1 = { name: 'Release Crew', lead: crewLead, members: [plain, withPreset, nested] };
       const record = ProfileRecordV1Schema.parse({
         v: 1, id: presetId, enabled: true, secretBindings: {},
         definition: { kind: 'inline', profile: {
@@ -303,9 +303,12 @@ describe('session.spawn_new canonical execution', () => {
           connectedAccounts: [{ purpose, choice: { account: 'personal', target: account('release-account') } }],
         } },
       });
+      const readCatalog = vi.fn(() => ({
+        status: 'ready' as const, source: 'destination' as const, authority: 'active' as const, control: null,
+        controlRevision: 'absent' as const, referenceGuardRevision: 1, diagnostics: [], records: [{ record, revision: 19 }],
+      }));
       const profileActionExecute = createProfileActionExecuteV1({ operations: createProfileOperations({
-        readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'active', control: null, controlRevision: 'absent',
-          referenceGuardRevision: 1, diagnostics: [], records: [{ record, revision: 1 }] }),
+        readCatalog,
         writeRecord: async () => { throw new Error('Unexpected Profile write'); },
         deleteRecord: async () => { throw new Error('Unexpected Profile deletion'); },
       }) });
@@ -334,18 +337,53 @@ describe('session.spawn_new canonical execution', () => {
           });
           if (!projected.ok) throw new Error(projected.refusal.code);
           provenance.push(projected.provenance);
-          return { input: projected.input, defaults: { context: managed, authoredChoices: {} } };
+          return { input: projected.input, defaults: { context: managed, authoredChoices: {}, startProvenance: projected.provenance } };
         },
         sessionSpawnNew: async input => {
           births.push(input);
           return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
         },
       });
-      return { births, provenance, start: (crewRowId: string, place?: Pick<typeof canonicalInput, 'executionTarget' | 'directory'>) =>
-        executor.execute('session.spawn_new', { creationKey: `start-${crewRowId}`, crewId, crewRowId, ...place }, {
+      return { births, provenance, readCatalog, start: (crewRowId?: string, place?: Pick<typeof canonicalInput, 'executionTarget' | 'directory'>) =>
+        executor.execute('session.spawn_new', { creationKey: `start-${crewRowId ?? 'crew'}`, crewId, crewRowId, ...place }, {
           surface: 'cli', authority: 'present_user', serverId: 'server-1', runtimeAccountId: 'account', actionCaller: { kind: 'host' },
         }) };
     }
+
+    it('keeps the lead’s own Preset version when starting the Crew directly', async () => {
+      const { start, births, readCatalog } = startFixture({ ...lead, roleId, setup: withPreset.setup });
+      const result = await start();
+
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'pending' } });
+      expect(readCatalog).toHaveBeenCalledTimes(1);
+      expect(births).toMatchObject([{
+        agentTarget: presetTarget,
+        initialSessionRolesV1: {
+          crew: { source: { crewId }, rows: expect.any(Array) },
+          startedCrewRow: { rowId: lead.rowId },
+        },
+        context: { sessionCreationDefaults: { startProvenance: {
+          profileId: presetId, profileRevision: { record: 19 },
+          target: 'row', model: 'row', placement: 'row', directory: 'row',
+        } } },
+      }]);
+    });
+
+    it('starts a Crew with custom lead Setup without recording a Preset', async () => {
+      const { start, births, readCatalog } = startFixture({
+        ...lead,
+        setup: { kind: 'custom', setup: SessionSetupBodyV1Schema.parse({ preferredAgentTargetKey: personTargetKey }) },
+      });
+      const result = await start(undefined, { executionTarget: fixedTarget, directory: canonicalInput.directory });
+
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'pending' } });
+      expect(readCatalog).not.toHaveBeenCalled();
+      expect(births).toHaveLength(1);
+      const provenance = births[0]?.context?.sessionCreationDefaults?.startProvenance;
+      expect(provenance).toMatchObject({ target: 'row' });
+      expect(provenance).not.toHaveProperty('profileId');
+      expect(provenance).not.toHaveProperty('profileRevision');
+    });
 
     it('uses the selected member’s Role and Preset in its standalone Session', async () => {
       const { start, births, provenance } = startFixture();

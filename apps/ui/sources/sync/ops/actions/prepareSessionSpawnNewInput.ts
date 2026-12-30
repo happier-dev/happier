@@ -130,7 +130,8 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
         if (multiProviderPool) {
             const capabilitySelection = (documents?.crewId || input.crewRowId) && documents?.row?.capabilitySelection !== undefined
                 ? selected.readCapabilitySelectionWithoutParent() ?? undefined : prepared.capabilitySelection;
-            return { input: { ...prepared, capabilitySelection }, defaults };
+            const startProvenance = selected.presetProvenance && { ...selected.presetProvenance, target: 'account' as const };
+            return { input: { ...prepared, capabilitySelection }, defaults: { ...defaults, startProvenance } };
         }
 
         const agentTarget = selected.agentTarget
