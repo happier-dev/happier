@@ -4,7 +4,7 @@ import {
   Icon, Item, type CollectionAnatomy, type CollectionRowActions, type HappierCollectionGrouping,
 } from '@happier-dev/plugin-ui';
 import { PIECE_GROUP_ORDER, PiecePictureMini, type PieceGroup } from '@happier-dev/plugin-ui/components';
-import type { TriageJobModel, TriageJobPhase, TriageJobPiece, TriageJobTask } from './jobModel.js';
+import { isShortTriageJob, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import type { TriageJobEditing } from './JobEditing.js';
 import { TriageJobFlow } from './JobFlow.js';
 import { TRIAGE_JOB_GROUP_STATUS, triageJobPhaseMarks, triageJobPhaseTally, type TriageJobWords } from './jobWords.js';
@@ -48,6 +48,7 @@ export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactEle
       default: return true;
     }
   }, [filter, query, viewerAccountId]);
+  const short = isShortTriageJob(model);
   const pieces = React.useMemo(() => model.pieces.filter(visible), [model, visible]);
   const byPhase = model.phases.length > 1 || model.phases[0]?.task != null;
   const phasesShown = view === 'list' && byPhase && query === '' && filter === 'all';
@@ -59,10 +60,10 @@ export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactEle
   ];
   return (
     <Stack gap="small" testID={TRIAGE_JOB_SUB_TASKS_TEST_ID_V1}>
-      <Row gap="small" align="center" justify="space-between" wrap>
-        <Select label={text('plugins.triage.tasks.job.show', 'Show')} presentation="segmented" value={filter}
+      <Row gap="small" align="center" justify={short ? 'flex-end' : 'space-between'} wrap>
+        {short ? null : <Select label={text('plugins.triage.tasks.job.show', 'Show')} presentation="segmented" value={filter}
           options={filters.map(([value, label]) => ({ value, label }))}
-          onChange={value => props.onFilterChange(filters.find(([id]) => id === value)?.[0] ?? 'all')} />
+          onChange={value => props.onFilterChange(filters.find(([id]) => id === value)?.[0] ?? 'all')} />}
         <Select label={text('plugins.triage.tasks.job.view', 'View')} presentation="segmented" value={view}
           options={[
             { value: 'list', label: text('plugins.triage.tasks.job.viewList', 'List') },
@@ -75,15 +76,15 @@ export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactEle
         : phasesShown ? <JobPhases {...props} />
           : pieces.length === 0 && model.pieces.length > 0
             ? <Text tone="secondary" value={text('plugins.triage.tasks.job.noneFound', 'No Task fits this.')} />
-            : <JobPieces {...props} pieces={pieces} search={{ value: find, onValueChange: setFind,
+            : <JobPieces {...props} pieces={pieces} search={short ? undefined : { value: find, onValueChange: setFind,
               label: text('plugins.triage.tasks.job.find', 'Find a Task') }} />}
       {props.editing === null ? null : props.editing.foot ?? (
-        <Row gap="small">
+        <Stack gap="none">
           {props.editing.addPhase === null || props.isPhase ? null
             : <AddRow title={text('plugins.triage.tasks.job.addPhase', 'Add a phase')} onPress={props.editing.addPhase} />}
           {props.editing.addTask === null || (byPhase && phasesShown) ? null
             : <AddRow title={text('plugins.triage.tasks.job.addTask', 'Add a Task')} onPress={() => props.editing!.addTask!(model.root)} />}
-        </Row>
+        </Stack>
       )}
     </Stack>
   );
@@ -139,7 +140,7 @@ const PhaseMini = React.memo(function PhaseMini({ phase }: Readonly<{ phase: Tri
 
 function JobPieces(props: TriageJobSubTasksProps & Readonly<{
   pieces: readonly TriageJobPiece[];
-  search: Readonly<{ value: string; onValueChange: (value: string) => void; label: string }>;
+  search?: Readonly<{ value: string; onValueChange: (value: string) => void; label: string }>;
 }>): React.ReactElement {
   const { model, words, onOpen, pieces, view, renderWho } = props;
   const { text } = words;
@@ -186,7 +187,7 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
   }, [editing, model, text]);
   return <Collection model={collection} anatomy={anatomy} useRowActions={useRowActions} accessibilityLabel={text('plugins.triage.tasks.relations.subTasks', 'Sub-tasks')}
     presentation={view === 'board' ? 'board' : 'list'} scroll="page" detail="none"
-    search={{ ...props.search, placeholder: props.search.label }}
+    {...(props.search === undefined ? {} : { search: { ...props.search, placeholder: props.search.label } })}
     minListWidth={280} minDetailWidth={320} preferredListRatio={1}
     empty={<EmptyState titleKey="plugins.triage.tasks.job.phaseEmpty" title="Nothing in it yet" />} />;
 }

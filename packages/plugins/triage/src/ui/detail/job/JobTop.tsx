@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Item, ItemGroup, Row, Stack, TaskStatusGlyph, Text } from '@happier-dev/plugin-ui';
-import type { TriageJobModel, TriageJobPiece, TriageJobTask } from './jobModel.js';
+import { isShortTriageJob, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import { TriageJobPicture } from './JobPicture.js';
 import { TriageJobStartButton, TriageJobStartResults } from './JobStart.js';
 import type { useTriageJobStart } from './useTriageJobStart.js';
@@ -80,7 +80,7 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
       {props.start === null ? null : <TriageJobStartResults start={props.start} model={model} words={words} onOpen={props.onOpen} />}
       <TriageJobPicture model={around ?? model} words={words} accessibilityLabel={head}
         {...(around == null ? {} : { openPhaseKey: model.root.key })} onOpen={props.onOpen} />
-      {asks.length + free.length === 0 ? null : (
+      {asks.length + free.length === 0 || isShortTriageJob(model) ? null : (
         <Row gap="large" align="stretch" wrap>
           {asks.length === 0 ? null : <Rows title={words.group.needs_you} total={asks.length} pieces={asks.slice(0, SHOWN)}
             model={model} words={words} onOpen={props.onOpen} renderWho={props.renderWho} />}

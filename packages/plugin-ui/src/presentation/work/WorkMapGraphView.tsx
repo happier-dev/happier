@@ -259,7 +259,7 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
     canvasSize: layout,
     precisePointer: precisePointer && !narrow,
     testIDPrefix,
-    connectorColor: theme.colors.secondaryText,
+    connectorColor: theme.colors.secondaryText, Text,
     theme,
     labelForNode,
     ...(web && !narrow && view.onConnect !== undefined ? { onConnect: view.onConnect } : {}),

@@ -76,12 +76,13 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     surface: context => React.cloneElement(surface({ ...context, activity: { active: true } }) as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
       { dataClient: dataClient as PluginUiDataClient }),
     surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
-    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
     handlers: { openSurface: ({ view }: { view: unknown }) => { opens.push(view); }, async executeAction({ action, input }) {
       if (action === 'tasks.internal.list') {
         lists += 1;
         return list();
       }
+      if (action === 'tasks.internal.delete') return { kind: 'approval_request_created', artifactId: 'review', actionId: action };
       if (action === 'tasks.internal.create') {
         const request = input as { fields: { title: string; parentId: { entryId: string } } };
         creates.push(request);
@@ -152,9 +153,23 @@ it('opens a job’s picture and phases, while an ordinary Task keeps its source 
 it('keeps a phase open while its only child is ready for review', async () => {
   const ui = await openStory(build, [job, build, review]);
   try {
-    expect(section('triage-job-path').textContent).toContain(job.title);
+    expect(section('triage-job-path').textContent).toMatch(new RegExp(`${job.title}.*${build.title}`));
     expect(section('triage-job-sub-tasks').textContent).toMatch(/ready for review/i);
     expect(section('triage-job-top').textContent).toMatch(/0 of 1 done/i);
+  } finally { await ui.dispose(); }
+});
+
+it('says each Task of a short job once, without a filter or a search', async () => {
+  const short = task('short', 'Easter window');
+  const paint = task('paint', 'Paint the back wall', { parentId: short.id });
+  const signs = task('signs', 'Write the small signs', { parentId: short.id, blockedBy: [paint.id] });
+  const ui = await openStory(short, [short, paint, signs]);
+  try {
+    expect(section('triage-job-top').textContent).toMatch(/0 of 2 done/i);
+    expect(section('triage-job-top').textContent).not.toContain(paint.title);
+    expect(section('triage-job-sub-tasks').textContent).toContain(paint.title);
+    expect(document.querySelector('input[placeholder="Find a Task"]')).toBeNull();
+    expect(section('triage-job-sub-tasks').textContent).not.toContain('Mine');
   } finally { await ui.dispose(); }
 });
 
@@ -206,6 +221,17 @@ it('describes the visible work without claiming the shared phase is done or show
     const phase = picture.querySelector(`[aria-label^="${build.title}"]`);
     expect(phase).not.toBeNull();
     expect(phase?.getAttribute('aria-label')).not.toMatch(/\bDone\b|\d+ of \d+|\bEmpty\b/);
+  } finally { await ui.dispose(); }
+});
+
+it('leaves a deletion to its review instead of calling it a failed save', async () => {
+  const ui = await openStory(build, [job, build, review]);
+  try {
+    await pressLabel(`More for ${review.title}`);
+    const remove = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(node => /Delete the Task/.test(node.textContent ?? ''))!;
+    await act(async () => { remove.click(); });
+    expect(section('triage-job-sub-tasks').textContent).toContain(review.title);
+    expect(section('triage-job-sub-tasks').textContent).not.toMatch(/could not save|couldn’t be saved/i);
   } finally { await ui.dispose(); }
 });
 

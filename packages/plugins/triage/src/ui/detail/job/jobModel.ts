@@ -59,6 +59,11 @@ export type TriageJobContext = Readonly<{
   path: readonly TriageJobTask[];
 }>;
 
+/** So few Tasks, and no phase between them, that the list below already says everything at a glance. */
+export function isShortTriageJob(model: TriageJobModel): boolean {
+  return model.pieces.length <= 8 && model.phases.every(phase => phase.task === null);
+}
+
 function keysEqual(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((key, index) => key === right[index]);
 }

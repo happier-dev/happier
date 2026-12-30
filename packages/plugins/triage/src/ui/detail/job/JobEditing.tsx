@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { Banner, Button, Form, IconButton, Icon, Row, Stack } from '@happier-dev/plugin-ui';
 import type { TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
 import { taskWriteMessage } from '../../taskWriteMessage.js';
@@ -60,6 +61,8 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords): Triage
 /** `null` when the write landed or the person declined its confirmation; otherwise what stopped it, in words. */
 function readJobWriteFailure(result: unknown, words: TriageJobWords): string | null {
   if (result === null || typeof result !== 'object') return null;
+  // Its review waits for the person; nothing has been refused.
+  if (isPluginActionApprovalRequestCreated(result)) return null;
   if ('kind' in result) {
     const settled = result as TriageTaskWriteResultV1;
     return settled.kind === 'applied' ? null : taskWriteMessage(words.text, settled);

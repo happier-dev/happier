@@ -93,6 +93,7 @@ function JobStory(props: StoryProps & Readonly<{
   const seeCanStart = React.useCallback(() => { setView('list'); setFilter('can_start'); }, []);
 
   const whole = around ?? shown;
+  const here = model?.root ?? shown.pieces.find(piece => piece.key === entryKey);
   const followers = React.useMemo(() => {
     const at = whole.pieces.find(piece => piece.key === entryKey) ?? whole.phases.find(phase => phase.key === entryKey);
     return (at?.before ?? []).flatMap(key => {
@@ -106,7 +107,9 @@ function JobStory(props: StoryProps & Readonly<{
     working: model?.counts.working ?? 0,
     path: path.length === 0 ? null : (
       <HappierBreadcrumb testID={TRIAGE_JOB_PATH_TEST_ID_V1} accessibilityLabel={text('plugins.triage.tasks.job.path', 'Stands inside')}
-        items={path.map(task => ({ key: task.key, label: task.title, onPress: () => open(task) }))}
+        items={[...path.map(task => ({ key: task.key, label: task.title, onPress: () => open(task) })),
+          ...(here === undefined ? [] : [{ key: here.key, label: here.title }])]}
+        separator={<Text variant="meta" tone="secondary" value="›" />}
         renderLabel={item => <Text variant="meta" tone="secondary" value={item.label} numberOfLines={1} />} />
     ),
     top: model === null ? null

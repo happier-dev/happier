@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type RefObject } from 'react';
 
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '../../environment/interactiveTarget.js';
-import { HAPPIER_WORK_TEXT, type HappierWorkTheme } from './workTheme.js';
+import type { HappierWorkHost, HappierWorkTheme } from './workTheme.js';
 import { workMapGraphCurve, type HappierWorkMapGraphEdge, type WorkMapGraphCard, type WorkMapGraphLine } from './workMapGraphLayout.js';
 
 type Point = Readonly<{ x: number; y: number }>;
@@ -26,6 +26,7 @@ type EditingOptions = Readonly<{
   testIDPrefix: string;
   connectorColor: string;
   theme: HappierWorkTheme;
+  Text: HappierWorkHost['Text'];
   focusCard: (nodeId: string) => void;
   labelForNode?: (nodeId: string) => string | undefined;
   onConnect?: (from: string, to: string) => void;
@@ -73,7 +74,7 @@ function nextCard(cards: readonly WorkMapGraphCard[], origin: WorkMapGraphCard, 
 }
 
 export function useWorkMapGraphEditing({
-  cards, allCards = cards, lines, canvasRef, canvasSize, precisePointer, testIDPrefix, connectorColor, theme,
+  cards, allCards = cards, lines, canvasRef, canvasSize, precisePointer, testIDPrefix, connectorColor, theme, Text,
   focusCard, labelForNode, onConnect, onDisconnect, refuse, removeLabel, tabStop,
 }: EditingOptions) {
   const cardsById = useMemo(() => new Map(cards.map((card) => [card.nodeId, card])), [cards]);
@@ -292,7 +293,6 @@ export function useWorkMapGraphEditing({
   const overlayStyle: CSSProperties = {
     position: 'absolute', zIndex: 2, borderRadius: theme.radii.control,
     background: theme.colors.surface, padding: `${theme.spacing.xsmall}px ${theme.spacing.small}px`,
-    fontSize: HAPPIER_WORK_TEXT.mapDetail.fontSize, lineHeight: `${HAPPIER_WORK_TEXT.mapDetail.lineHeight}px`,
     border: `1px solid ${theme.colors.border}`,
   };
 
@@ -303,7 +303,7 @@ export function useWorkMapGraphEditing({
           type="button"
           data-testid={`${testIDPrefix}-remove-edge`}
           style={{ ...overlayStyle, left: selectedLine.middle.x, top: selectedLine.middle.y,
-            transform: 'translate(-50%, -50%)', color: theme.colors.text, cursor: 'pointer', whiteSpace: 'nowrap' }}
+            transform: 'translate(-50%, -50%)', cursor: 'pointer', whiteSpace: 'nowrap' }}
           onClick={(event) => { event.stopPropagation(); remove(selectedLine); }}
           onKeyDown={(event) => {
             if (event.key !== 'Escape') return;
@@ -311,15 +311,16 @@ export function useWorkMapGraphEditing({
             update(null);
             focusCard(selectedLine.from);
           }}
-        >{removeLabel}</button>
+        ><Text role="mapDetail" style={{ color: theme.colors.text }}>{removeLabel}</Text></button>
       ) : null}
       {onConnect ? (
         <span
           role="status"
-          style={refusedCard ? { ...overlayStyle, left: refusedCard.x, top: refusedCard.y + refusedCard.height,
-            color: theme.colors.danger.textForeground ?? theme.colors.danger.foreground, pointerEvents: 'none' }
+          style={refusedCard ? { ...overlayStyle, left: refusedCard.x, top: refusedCard.y + refusedCard.height, pointerEvents: 'none' }
             : { position: 'absolute', width: 0, height: 0 }}
-        >{refusedCard ? target?.reason : null}</span>
+        >{refusedCard && target?.reason ? (
+          <Text role="mapDetail" style={{ color: theme.colors.danger.textForeground ?? theme.colors.danger.foreground }}>{target.reason}</Text>
+        ) : null}</span>
       ) : null}
     </>
   );

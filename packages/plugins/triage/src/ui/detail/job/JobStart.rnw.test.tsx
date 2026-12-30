@@ -94,7 +94,7 @@ it('shows the job to a viewer without offering to start its Tasks', async () => 
     return <TriageJobTop model={model} words={words} start={start} onOpen={() => undefined}
       onSeeCanStart={() => undefined} renderWho={() => null} />;
   });
-  expect(document.body.textContent).toContain('Build the cart');
+  expect(document.body.textContent).toContain('0 of 2 done');
   expect(await fixture.queryByRole('button', { name: 'Action: Ask' })).toBeUndefined();
   expect(await fixture.queryByRole('button', { name: 'Start 2 Tasks' })).toBeUndefined();
   expect(resolveForExecution).not.toHaveBeenCalled();
