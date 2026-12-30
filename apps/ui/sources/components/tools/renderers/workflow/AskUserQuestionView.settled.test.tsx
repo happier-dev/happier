@@ -35,6 +35,7 @@ await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { Text } = await import('@/components/ui/text/Text');
+const { t } = await import('@/text');
 const { AskUserQuestionView, projectAskUserQuestionDisplayText } = await import('./AskUserQuestionView');
 const { ToolTimelineRow } = await import('../../shell/views/ToolTimelineRow');
 const { ToolView } = await import('../../shell/views/ToolView');
@@ -165,6 +166,19 @@ it.each(questionRows)('shows both pending prompts once to a read-only viewer wit
         expect(screen.getTextContent().split(promptText)).toHaveLength(2);
     }
     expect(screen.findByTestId('ask-user-question.submit')).toBeNull();
+});
+
+it.each(questionRows)('keeps what was asked and says once that it ended without an answer in a %s row', async (_chrome, Row) => {
+    const tool = makeToolCall({ id, name: 'AskUserQuestion', state: 'error', createdAt: 12, completedAt: 40, result: null,
+        input: { questions: [{ ...question, header: undefined }] },
+        permission: { id, turnId, status: 'canceled', kind: 'user_action' } });
+    const screen = await renderWithSessionTranscriptSource(
+        <AppPaneProvider><Row tool={tool} sessionId="worker" serverId={serverId} messageId="ended-question" metadata={null} /></AppPaneProvider>,
+        createTestSessionTranscriptSource({ sessionId: 'worker', serverId }),
+    );
+    expect(screen.getTextContent().split(prompt)).toHaveLength(2);
+    expect(screen.getTextContent().split(t('tools.askUserQuestion.withdrawn'))).toHaveLength(2);
+    expect(screen.getTextContent()).not.toContain(t('approvals.status.canceled'));
 });
 
 it('opens one editable note and sends exactly one confirmation to the lead on this Home', async () => {

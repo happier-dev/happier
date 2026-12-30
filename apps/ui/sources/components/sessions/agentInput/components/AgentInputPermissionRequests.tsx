@@ -293,7 +293,11 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
         const height = Math.ceil(event.nativeEvent.layout.height);
         setQuestionSendPx((previous) => previous === height ? previous : height);
     }, []);
-    const revealQuestionResults = React.useCallback(() => trayScrollRef.current?.scrollToEnd({ animated: false }), []);
+    // Sent answers stand in the conversation, so the tray shows the next question from its start; anything else is said at its end.
+    const revealQuestionResults = React.useCallback((allSent: boolean) => {
+        if (allSent) trayScrollRef.current?.scrollTo({ y: 0, animated: false });
+        else trayScrollRef.current?.scrollToEnd({ animated: false });
+    }, []);
     const fixedRowsPx = foldRowPx + (questionSendGroup ? questionSendPx : 0);
     // The requests share the tray: each card reports the height it wants, and the room is divided so every
     // card's decision is in view at once (the shortest keep their height; the rest split what is left).

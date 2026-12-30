@@ -262,7 +262,7 @@ export function InlineQuestionSet(props: React.PropsWithChildren<Readonly<{
     group: ReadyQuestionGroup;
     single: boolean;
     /** The outcomes land at the end of the set, which the host may have scrolled away from its foot's Send. */
-    onResults: () => void;
+    onResults: (allSent: boolean) => void;
 }>>) {
     const { group, single } = props;
     const value = React.useMemo(() => ({ group, single }), [group, single]);
@@ -327,10 +327,10 @@ export function QuestionSendBar({ group, chrome, questionCount = 0, single = fal
 }
 
 /** What one Send did: a heading that says how many landed, then each answer's outcome (lab W3 sent/stale). */
-function QuestionSendResults({ group, chrome, onResults }: Readonly<{ group: ReadyQuestionGroup; chrome: QuestionSendGroupChrome; onResults?: () => void }>) {
+function QuestionSendResults({ group, chrome, onResults }: Readonly<{ group: ReadyQuestionGroup; chrome: QuestionSendGroupChrome; onResults?: (allSent: boolean) => void }>) {
     const { theme } = useUnistyles();
     const { results } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
-    React.useLayoutEffect(() => { if (results.length > 0) onResults?.(); }, [onResults, results]);
+    React.useLayoutEffect(() => { if (results.length > 0) onResults?.(results.every(({ result }) => result === 'sent')); }, [onResults, results]);
     if (results.length === 0) return null;
     const sent = results.filter(({ result }) => result === 'sent').length;
     return (

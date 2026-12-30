@@ -202,6 +202,13 @@ export function isDismissedQuestion(
         || (result?.status === 'declined');
 }
 
+/** Whether the question's own body says that it ended without an answer, beside what was asked. */
+export function questionBodySaysItEnded(tool: ToolViewProps['tool'], normalizedToolName: string): boolean {
+    return normalizedToolName === 'AskUserQuestion'
+        && (tool.permission?.status === 'canceled' || tool.permission?.status === 'denied')
+        && Boolean(normalizeAskUserQuestionInput(tool.input)?.questions.length);
+}
+
 /** What a kept answer chose, in the choices' own words, by question. */
 export function describeRecordedAnswers(
     questions: readonly Question[],

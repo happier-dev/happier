@@ -385,6 +385,21 @@ describe('two waiting questions in the composer tray, as a browser lays them out
         expect(top).toBeLessThan(questions.bottom - 40);
     });
 
+    it('shows the start of the question that still waits once the other one is answered', async () => {
+        const container = await renderQuestionTray(390, 300, false);
+        const viewport = { width: 390, height: 844 };
+        const scroller = container.querySelector<HTMLElement>('[data-testid="agentInput.permissionRequests.scroll"]')!;
+        // The second question's one choice, then Send: only it is ready.
+        const choices = container.querySelectorAll<HTMLElement>('[data-testid="ask-user-question.option:0:0"]');
+        await act(async () => { choices[choices.length - 1]!.click(); });
+        await measureWebLayout(container, { viewport, settle: (replay) => act(replay) });
+        scroller.scrollTop = 200;
+        await act(async () => { container.querySelector<HTMLElement>('[data-testid="question-group-send"]')!.click(); });
+        await measureWebLayout(container, { viewport, settle: (replay) => act(replay) });
+        expect(container.querySelector('[data-testid="question-group-summary"]')).not.toBeNull();
+        expect(scroller.scrollTop).toBe(0);
+    });
+
     it('brings a failed send\'s outcome into view while its question stays waiting', async () => {
         // A sent answer leaves the tray and takes the set with it; an answer that fails keeps its question waiting,
         // so the outcome lands at the end of the set, out of view of the Send that sent it.
