@@ -11,11 +11,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { createBrowserProfileStore } from '../profiles/store';
 import { createBrowserStoragePartitionOwner } from '../storage/partitions';
 import { createProductBrowserSidecarControlAdapterFactory } from './productSource';
-import { hasPreparedRequestsChromium, managedBrowserRuntimeHome, resolvePreparedRequestsChromium } from './preparedRequestsChromium.testkit';
+import { hasPreparedRequestsChromium, managedBrowserToolsRoot, resolvePreparedRequestsChromium } from './preparedRequestsChromium.testkit';
 
 describe.skipIf(!hasPreparedRequestsChromium)('prepared answers with real saved Chromium state', () => {
     it('refuses a saved sign-in with an enabled extension before the first page opens', async () => {
-        if (managedBrowserRuntimeHome) vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedBrowserRuntimeHome);
+        if (managedBrowserToolsRoot) vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedBrowserToolsRoot);
         const root = await mkdtemp(join(tmpdir(), 'happier-prepared-extension-'));
         const arrivals: string[] = [];
         const server = createServer((request, response) => {
@@ -76,7 +76,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared answers with real saved 
     });
 
     it('keeps the rotated sign-in across prepared and ordinary opens without caching prepared answers', async () => {
-        if (managedBrowserRuntimeHome) vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedBrowserRuntimeHome);
+        if (managedBrowserToolsRoot) vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedBrowserToolsRoot);
         const root = await mkdtemp(join(tmpdir(), 'happier-prepared-profile-'));
         const arrivals: string[] = [];
         const oldTabs: string[] = [];

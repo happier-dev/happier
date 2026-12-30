@@ -15,12 +15,12 @@ import { createBrowserDaemonControlRoutes } from '../control/routes';
 import { createBrowserProfileStore } from '../profiles/store';
 import { createBrowserStoragePartitionOwner } from '../storage/partitions';
 import { createProductBrowserSidecarControlAdapterFactory } from './productSource';
-import { hasPreparedRequestsChromium, managedBrowserRuntimeHome, resolvePreparedRequestsChromium } from './preparedRequestsChromium.testkit';
+import { hasPreparedRequestsChromium, managedBrowserToolsRoot, resolvePreparedRequestsChromium } from './preparedRequestsChromium.testkit';
 
 describe.skipIf(!hasPreparedRequestsChromium)('prepared answers with real requests in managed Chromium', () => {
     it.each(['pass alone', 'alongside a sealed service'])('answers prepared paths %s', async mode => {
         const root = await mkdtemp(join(tmpdir(), 'happier-browser-pass-'));
-        if (managedBrowserRuntimeHome) vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedBrowserRuntimeHome);
+        if (managedBrowserToolsRoot) vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedBrowserToolsRoot);
         const arrived: string[] = [];
         const app = createServer((request, response) => {
             arrived.push(request.method + ' ' + request.url);

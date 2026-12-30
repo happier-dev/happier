@@ -43,7 +43,7 @@ import { createBrowserProfileStore } from '../profiles/store';
 import { createBrowserStoragePartitionOwner } from '../storage/partitions';
 import { createBrowserSidecarLaunchOwnerControlAdapterFactory } from './launchOwner';
 import { createProductBrowserSidecarControlAdapterFactory } from './productSource';
-import { hasPreparedRequestsChromium, managedBrowserRuntimeHome, resolvePreparedRequestsChromium } from './preparedRequestsChromium.testkit';
+import { hasPreparedRequestsChromium, managedBrowserToolsRoot, resolvePreparedRequestsChromium } from './preparedRequestsChromium.testkit';
 
 
 function actionContext(surface: 'agent' | 'cli', browserRequestRulesRun?: RuntimeActionExecuteArgs['context']['browserRequestRulesRun']) {
@@ -55,7 +55,7 @@ type Recording = Parameters<NonNullable<Parameters<typeof createWorkflowCoordina
 describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across Workflow dispatches', () => {
   async function setup(approvalDeps?: Partial<ActionExecutorDeps>, machineAdmission?: RuntimeActionExecuteArgs['context']['machineAdmission']) {
     const root = await mkdtemp(join(tmpdir(), 'happier-probe-'));
-    if (managedBrowserRuntimeHome) vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedBrowserRuntimeHome);
+    if (managedBrowserToolsRoot) vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedBrowserToolsRoot);
     const leaked: string[] = [];
     const profileVisits: string[] = [];
     const sealed = createServer((q, r) => {

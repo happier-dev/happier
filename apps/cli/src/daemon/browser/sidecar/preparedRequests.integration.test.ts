@@ -34,13 +34,13 @@ import { createBrowserProfileStore } from '../profiles/store';
 import { createBrowserStoragePartitionOwner } from '../storage/partitions';
 import { createBrowserSidecarLaunchOwnerControlAdapterFactory } from './launchOwner';
 import { createProductBrowserSidecarControlAdapterFactory } from './productSource';
-import { hasPreparedRequestsChromium, managedBrowserRuntimeHome, resolvePreparedRequestsChromium } from './preparedRequestsChromium.testkit';
+import { hasPreparedRequestsChromium, managedBrowserToolsRoot, resolvePreparedRequestsChromium } from './preparedRequestsChromium.testkit';
 
 describe.skipIf(!hasPreparedRequestsChromium)('prepared requests in managed Chromium', () => {
     it.each(['first navigation and workers', 'pause and resume', 'pause and restart', 'stop and reuse', 'cleanup error', 'mixed suite', 'mixed suite reversed'] as const)(
         'settles prepared requests through %s', async scenario => {
         const root = await mkdtemp(join(tmpdir(), 'happier-browser-answers-'));
-        if (managedBrowserRuntimeHome) vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedBrowserRuntimeHome);
+        if (managedBrowserToolsRoot) vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedBrowserToolsRoot);
         const leaked: string[] = [];
         const sealed = createServer((request, response) => {
             leaked.push(request.url ?? '');

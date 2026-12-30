@@ -1,8 +1,12 @@
+import { join } from 'node:path';
+
 import type { SidecarBrowserBinaryCandidate } from './binary';
 
 const executable = process.env.HAPPIER_TEST_CHROMIUM_EXECUTABLE;
-export const managedBrowserRuntimeHome = process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME;
-export const hasPreparedRequestsChromium = Boolean(executable || managedBrowserRuntimeHome);
+const runtimeHome = process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME;
+// The installer puts the browser into this home's tools folder.
+export const managedBrowserToolsRoot = runtimeHome ? join(runtimeHome, 'tools') : undefined;
+export const hasPreparedRequestsChromium = Boolean(executable || managedBrowserToolsRoot);
 
 // Test runs with a supplied binary replace only filesystem discovery of the managed install.
 export const resolvePreparedRequestsChromium = executable ? async (): Promise<SidecarBrowserBinaryCandidate> => ({
