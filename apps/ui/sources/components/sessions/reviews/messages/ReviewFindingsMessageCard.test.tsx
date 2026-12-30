@@ -695,12 +695,11 @@ describe('ReviewFindingsMessageCard', () => {
         await act(async () => {
             await screen.pressByTestIdAsync('review-findings-walk-me-through');
         });
-        await flush();
+        await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith(expect.stringContaining('view=walkthrough')));
         // The host decides continue-or-narrate; the card only names the review and its captured comparison.
         expect(sessionExecutionRunActionSpy).toHaveBeenCalledWith('sess_1', expect.objectContaining({
             runId: 'run_1', actionId: 'review.walkthrough', input: { reviewRunIds: ['run_1'], comparisonId: 'cmp_1' },
         }), expect.anything());
-        expect(navigate).toHaveBeenCalledWith(expect.stringContaining('view=walkthrough'));
         expect(navigate).toHaveBeenCalledWith(expect.stringContaining('comparison=turnCheckpoint'));
         expect(navigate).toHaveBeenCalledWith(expect.stringContaining(capturedBy === 'turn' ? 'turnId=turn-4' : 'checkpointReceiptId=receipt-4'));
         expect(navigate).toHaveBeenCalledWith(expect.stringContaining('comparisonId=cmp_1'));

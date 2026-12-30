@@ -23,9 +23,9 @@ describe('what a built-in Action step was given and what came of it', () => {
     const reading = readCheck({ kind: 'text', match: 'equals', value: 'Paid' }, { met: false, expected: 'text equals Paid', observed: 'Pending' }, '#total');
     expect(reading).toMatchObject({ check: { met: false, observed: 'Pending', expected: t('workflowSuites.check.textIs', { value: 'Paid' }) },
       result: undefined, inputRows: [] });
-    const technical = new Map(reading?.technicalLines.map(line => [line.label, line.value]));
-    expect(technical.get('Duration ms')).toBe('12');
-    expect(technical.get('Browser session id')).toBe('session-1');
+    const technical = new Map(reading?.technicalLines.map(line => [line.key, line.value]));
+    expect(technical.get('result:durationMs')).toBe('12');
+    expect(technical.get('input:browserSessionId')).toBe('session-1');
   });
 
   it.each([
