@@ -1247,6 +1247,56 @@ it('asks the guest before archiving and runs once after their answer', async () 
   expect((await readRow(ownId)).archivedAt).toBeNull();
 }, 180_000);
 
+it("returns the guest's answer to the Agent that asked before archiving", async () => {
+  const journey = await openGuestJourney('plain', { 'session.archive': { approvalRequiredSurfaces: ['agent'] } });
+  const { fixture, guest, sessionId, ownId, unsharedId, createExecutor, socket, bootstrap } = journey;
+  const { home, serverId, features } = fixture;
+  // The asking computer is reachable, and the guest answers from a separate CLI.
+  const daemon = await createS0DeploymentDaemonIngress({ home, isSessionCallerCurrent: async () => true,
+    createExternalActionExecutor: ({ credentials, requester }) =>
+      createExecutor(credentials, undefined, undefined, undefined, undefined, undefined, requester) });
+  fixture.cleanups.push(() => daemon.close());
+  const guestCli = createCliActionExecutorFromCredentials({ credentials: guest.credentials, serverId,
+    serverApiUrl: home.baseUrl, serverIdentityId: home.serverId, readCredentials: async () => guest.credentials,
+    resolveServerFeaturesSnapshot: () => features });
+  const agent = await runAgent(fixture, journey, guest.accountId, daemon.machineSocket);
+  await agent.ask();
+  await agent.begin('the Agent goes on by itself');
+  expect(await agent.act('session.status.get', { sessionId: unsharedId })).toMatchObject({ ok: false });
+  const asked = await agent.act('session.archive', { sessionId: ownId });
+  expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+  const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : null);
+  const readRequest = () => runWithServerHttpBaseUrl(home.baseUrl, () => createCliApprovalsArtifactStore({
+    credentials: guest.credentials, serverId, serverIdentityId: home.serverId, serverHttpBaseUrl: home.baseUrl,
+  }).approvalsGet({ artifactId, serverId }));
+  const request = StoredApprovalRequestSchema.parse(await readRequest());
+  expect(request).toMatchObject({ status: 'open', approval: { flow: 'deferred' },
+    executionOriginV1: { accountId: guest.accountId, caller: { kind: 'session', sessionId },
+      requesterSessionMachineId: home.machineId } });
+  expect(request.executionOriginV1.externalActionExecutionAuthorization).toBeUndefined();
+  expect(await agent.act('approval.request.decide', { artifactId, decision: 'approve' })).toMatchObject({ ok: false });
+  expect(await readRequest()).toMatchObject({ status: 'open' });
+  expect((await readRow(ownId)).archivedAt).toBeNull();
+
+  const decide = () => runWithServerHttpBaseUrl(home.baseUrl, () => guestCli.execute('approval.request.decide', { artifactId, decision: 'reject' }, { surface: 'cli', authority: 'present_user', serverId,
+    runtimeAccountId: guest.accountId, actionCaller: { kind: 'host' } }));
+  const decided = await decide();
+  const localId = `approval-result:${artifactId}`;
+  expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'rejected',
+    delivery: { status: 'accepted', localId } } });
+  expect(await readRequest()).toMatchObject({ status: 'rejected', delivery: { status: 'accepted', localId } });
+  await decide();
+  expect(await db.sessionPendingMessage.count({ where: { localId } })).toBe(1);
+  const answer = await runWithServerHttpBaseUrl(home.baseUrl, () => materializeNextPendingQueueV2Message({
+    socket, sessionId, token: bootstrap?.credentials.token ?? guest.credentials.token,
+    deliveryStateOptIn: true, deliveryTiming: 'after_foreground_ready', foregroundState: 'ready',
+  }));
+  expect(answer).toMatchObject({ didMaterialize: true, localId, message: { content: { t: 'plain' } } });
+  expect(JSON.stringify(answer.message?.content)).toContain(artifactId);
+  expect(JSON.stringify(answer.message?.content)).toContain('rejected');
+  expect((await readRow(ownId)).archivedAt).toBeNull();
+}, 180_000);
+
 it("changes nothing for an encrypted guest whose choices and keys the owner's computer doesn't hold", async () => {
   const { fixture, guest, ownId, run } = await openGuestJourney('e2ee');
   const { home, serverId, features } = fixture;
