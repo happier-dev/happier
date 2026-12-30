@@ -83,6 +83,24 @@ describe('managed page preview', () => {
         expect(expression).not.toMatch(/Private draft label|private draft script|private-session-id|private-agent-id|private-turn-id|private=value/);
     });
 
+    it('does not take a version picture when installed rules have no confirmed render in this document', async () => {
+        const execute = async (_id: string, raw: unknown) => completed(raw as BrowserDiagnosticsEvalRequestV1, JSON.stringify([
+            ['https://home.test/v1/deployments/environments/production/versions/answer', 'https://home.test/visitors.js'],
+        ]));
+        const setLiveRequestRules = vi.fn(async () => ({ ok: true, changed: false }));
+        const preview = createPageEditorPreview({
+            view, execute, loaderSource: 'unused', capture: async () => 'original-picture',
+            delivery: { environmentId: 'production', pageAddress: view.currentUrl, setLiveRequestRules },
+        });
+
+        await preview.apply([text, script], 'computers');
+
+        expect(setLiveRequestRules).toHaveBeenCalledWith(expect.objectContaining({
+            services: [expect.objectContaining({ answers: expect.arrayContaining([expect.objectContaining({ method: 'POST' })]) })],
+        }));
+        expect(await preview.picture()).toBeNull();
+    });
+
     it('keeps the previous preview result out when the managed Action refuses a new edit', async () => {
         const execute = vi.fn(async (_id: string, raw: unknown) => completed(raw as BrowserDiagnosticsEvalRequestV1, '{"kind":"applied"}'));
         const preview = createPageEditorPreview({ view, execute, loaderSource: 'const createPreview = () => ({})' });

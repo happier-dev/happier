@@ -139,7 +139,7 @@ export function createPageEditorPreview({
     let applyTail: Promise<PageEditorPreviewOperation> = Promise.resolve(ok);
     let revision: string | null = null;
     let latestEvent: string | null = null;
-    let displayed = false;
+    let displayed: false | 'confirmed' | 'intercepted' = false;
     let issued = false;
     let disposed = false;
     let selectionId: string | null = null;
@@ -396,13 +396,14 @@ export function createPageEditorPreview({
                     if (blocked || result.kind !== 'unavailable') return result;
                 }
                 if (rules) {
-                    displayed = true;
+                    // Installing rules can finish before the visitor script applies the edits.
+                    displayed = 'intercepted';
                     return ok;
                 }
                 if (blocked) update({ preview: {}, blocked });
             }
             if (!issued && !publishedPage && edits.length === 0) {
-                displayed = true;
+                displayed = 'confirmed';
                 return ok;
             }
             const result = await evaluate({ kind: 'apply', owner, revisionId: nextId, edits,
@@ -414,7 +415,7 @@ export function createPageEditorPreview({
                 && reply.kind !== 'unsupportedEdit' && reply.kind !== 'partNotFound') return unavailable;
             let preview: PageEditorPreviewSnapshot['preview'] = {};
             if (reply.kind === 'applied' || reply.kind === 'removed') {
-                displayed = reply.kind === 'applied';
+                displayed = reply.kind === 'applied' ? 'confirmed' : false;
                 preview = Object.fromEntries(edits.map(({ id }) => [id, { kind: reply.kind }]));
             } else {
                 const edit = edits.find(entry => entry.id === reply.editId);
@@ -458,7 +459,7 @@ export function createPageEditorPreview({
         async picture() {
             const current = revision;
             await applyTail;
-            if (disposed || current !== revision || !displayed || snapshot.blocked || !capture) return null;
+            if (disposed || current !== revision || displayed !== 'confirmed' || snapshot.blocked || !capture) return null;
             const uri = await capture();
             return !disposed && current === revision ? uri : null;
         },

@@ -10,8 +10,12 @@ import { PAGE_EDITOR_PREVIEW_BUNDLE } from '@/sync/domains/browser/pageEdits/pre
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
 import { isManagedBrowserView } from '@/sync/domains/browser/control/commands';
 import { browserPickerPointInCss, browserPickerRectInImage } from '@/sync/domains/browser/context/elementPickerAnnotationBridge';
+import { createManagedChromiumBrowserAnnotationCaptureProvider } from '@/sync/domains/browser/context/managedChromiumAnnotationProvider';
 import type { PageEditorPartKind, PageEditorPartReference, PageEditorPick } from '@/sync/domains/browser/pageEdits/types';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { storage } from '@/sync/domains/state/storage';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 import type { PageEditorHostInput } from './usePageEditorHost';
@@ -70,10 +74,14 @@ export function usePageEditorRuntime({ view, lifetime, browserDiagnostics, brows
     const managed = isManagedBrowserView(view);
     const { browserSessionId, viewId, navigationGeneration, currentUrl } = view ?? {};
     const executeForDocument = browserDiagnostics?.executeForManagedDocument;
+    const captureMachineId = browserDiagnostics?.daemonSnapshot?.machineId;
+    const captureServerId = browserDiagnostics?.daemonSnapshot?.serverId;
+    const captureProvider = browserContext?.managedAnnotationCaptureProvider ? browserContext.annotationCaptureProvider : null;
     const contextScope = browserContext?.accountScope;
     const contextEnabled = browserContext?.enabled !== false && !!browserContext;
     const contextCapabilities = browserContext?.contextCapabilities;
     const contextAllowed = contextEnabled && (!contextScope || !!lifetime && areServerAccountScopesEqual(lifetime.scope, contextScope));
+    const captureAllowed = !browserContext || contextAllowed;
     const scale = viewport?.deviceScaleFactor;
     const readView = useEventCallback(() => view);
 
@@ -87,8 +95,37 @@ export function usePageEditorRuntime({ view, lifetime, browserDiagnostics, brows
             const { accountId, serverId } = lifetime.scope;
             return executeForDocument({ document, accountId, serverId }, ...args);
         };
+        const readDocument = () => {
+            const current = readView();
+            return lifetime.isCurrent() && current?.browserSessionId === browserSessionId
+                && current.viewId === viewId && current.navigationGeneration === navigationGeneration
+                && current.currentUrl === currentUrl ? current : null;
+        };
         const diagnostics: NonNullable<PageEditorRuntime['diagnostics']> = {
-            preview: { execute, loaderSource: PAGE_EDITOR_PREVIEW_BUNDLE, imageScale: scale ?? null, keepSelectionVisibleOnResize: compact },
+            preview: { execute, loaderSource: PAGE_EDITOR_PREVIEW_BUNDLE, imageScale: scale ?? null, keepSelectionVisibleOnResize: compact,
+                async capture() {
+                    const current = readDocument();
+                    if (!current || !captureAllowed) return null;
+                    const retired = new AbortController();
+                    const retirement = lifetime.onRetire(() => retired.abort());
+                    try {
+                        const { serverId } = lifetime.scope;
+                        let provider = captureProvider;
+                        if (!provider && captureMachineId && captureServerId && areServerProfileIdentifiersEquivalent(captureServerId, serverId)) {
+                            provider = createManagedChromiumBrowserAnnotationCaptureProvider({
+                                machineId: captureMachineId, serverId, signal: retired.signal,
+                                machineHappyHomeDir: resolveServerScopedMachine(storage.getState(), serverId, captureMachineId)?.metadata?.happyHomeDir,
+                            });
+                        }
+                        if (!provider?.available) return null;
+                        const result = await provider.captureViewport({ ...requestScope, adapterKind: current.adapterKind,
+                            browserTarget: current.target, currentUrl, capturedAtMs: Date.now() });
+                        return readDocument() && result.status === 'captured' ? result.source.uri : null;
+                    } finally {
+                        retirement.dispose();
+                    }
+                },
+            },
             picker: async point => {
                 if (!scale || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return unavailable;
                 const pickerRequestId = randomUUID();
@@ -117,10 +154,8 @@ export function usePageEditorRuntime({ view, lifetime, browserDiagnostics, brows
             },
             ...(contextAllowed && contextCapabilities ? {
                 readBrowserContext: () => {
-                    const current = readView();
-                    if (!lifetime.isCurrent() || current?.browserSessionId !== browserSessionId
-                        || current.viewId !== viewId || current.navigationGeneration !== navigationGeneration
-                        || current.currentUrl !== currentUrl) return null;
+                    const current = readDocument();
+                    if (!current) return null;
                     return { view: current, browserContextEnabled: true, contextCapabilities,
                         capturePage: (signal: AbortSignal) => execute('browser.context.capturePage', requestScope, { signal }) };
                 },
@@ -128,5 +163,5 @@ export function usePageEditorRuntime({ view, lifetime, browserDiagnostics, brows
         };
         return { deviceShown: 'computers', diagnostics };
     }, [compact, managed, browserSessionId, viewId, navigationGeneration, currentUrl, lifetime, executeForDocument,
-        scale, contextAllowed, contextCapabilities, readView]);
+        scale, contextAllowed, contextCapabilities, captureAllowed, captureProvider, captureMachineId, captureServerId, readView]);
 }
