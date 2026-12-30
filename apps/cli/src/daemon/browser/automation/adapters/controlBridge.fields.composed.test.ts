@@ -80,6 +80,52 @@ it.each(['id', 'data-testid'])('uses the returned row reference across a sort wi
   }
 });
 
+it('names a row by its further cells when rows start alike and refuses once they no longer tell it apart', async () => {
+  const render = (rows: readonly string[]) => {
+    document.body.innerHTML = `<table><tbody>${rows.map((name, slot) =>
+      `<tr id="row-${slot}"><td>Healthy</td><td>${name}</td><td><label>Replicas<input id="slot-${slot}" value="1"></label></td></tr>`).join('')}</tbody></table>`;
+  };
+  const { managed, linked } = await openPage('');
+  const edited: Array<string | undefined> = [];
+  const record = (event: Event) => edited.push((event.target as Element).closest('tr')?.children[1]?.textContent ?? undefined);
+  document.addEventListener('input', record);
+  disposals.push(() => document.removeEventListener('input', record));
+  const replicas = async () => {
+    const observation = await managed('semanticSnapshot');
+    return (observation.resultSummary.elements as Array<{ name: string; context?: string; selector: string }>).filter(entry => entry.name === 'Replicas');
+  };
+  for (const carrier of ['managed', 'linked'] as const) {
+    render(['Staging', 'Production']);
+    const [staging] = await replicas();
+    expect.soft(staging?.context).toBe('Healthy Staging');
+    const set = async () => carrier === 'managed'
+      ? await managed('setValue', { locator: staging!.selector, value: '7' }) : linked('setValue', { locator: staging!.selector, value: '7' });
+    edited.length = 0;
+    render(['Production', 'Staging']);
+    expect.soft(await set()).toMatchObject(carrier === 'managed' ? { status: 'succeeded' } : { ok: true });
+    expect.soft(edited).toEqual(['Staging']);
+    render(['Production', 'Preview']);
+    expect.soft(await set()).toMatchObject({ errorCode: 'selector_not_found' });
+    expect.soft(edited).toEqual(['Staging']);
+    render(['Same', 'Same']);
+    expect.soft((await replicas()).map(entry => entry.selector)).toEqual([
+      expect.stringMatching(/^read-only=/u), expect.stringMatching(/^read-only=/u),
+    ]);
+  }
+});
+
+it('keeps a number when the installed browser is asked to type text it cannot hold', async () => {
+  const { linked } = await openPage('<input id="qty" type="number" value="3"><input id="note" value="a">');
+  const quantity = document.querySelector<HTMLInputElement>('#qty')!;
+  const events: string[] = [];
+  for (const type of ['focus', 'input', 'change']) quantity.addEventListener(type, () => events.push(type));
+  expect(linked('type', { locator: '#qty', text: 'x', append: true })).toMatchObject({ ok: false, errorCode: 'field_value_rejected' });
+  expect([quantity.value, events]).toEqual(['3', []]);
+  expect(linked('type', { locator: '#qty', text: '2', append: true })).toMatchObject({ ok: true });
+  expect(linked('type', { locator: '#note', text: 'b', append: true })).toMatchObject({ ok: true });
+  expect([quantity.value, document.querySelector<HTMLInputElement>('#note')!.value]).toEqual(['32', 'ab']);
+});
+
 it('refuses an installed setValue on a select before it can clear the existing selection', async () => {
   const { linked } = await openPage(`<select><option value="old">Old</option></select>`);
   const field = document.querySelector('select')!;

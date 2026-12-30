@@ -105,13 +105,20 @@ export function readBrowserElementContext(element: BrowserLocatorScopeElement): 
     const heading = ':scope > h1,:scope > h2,:scope > h3,:scope > h4,:scope > h5,:scope > h6';
     const directLabel = row ? ':scope > th[scope="row"],:scope > [role="rowheader"]'
       : listOrArticle ? 'h1,h2,h3,h4,h5,h6,[role="heading"]' : heading + ',:scope > legend';
-    const label = referenced.trim() || scope.getAttribute('aria-label')?.trim()
-      || scope.querySelector(directLabel)?.textContent?.trim()
-      || (row ? Array.from(scope.children)
-        .find(cell => cell.matches(cellSelector) && !cell.contains(element))?.textContent?.trim() : undefined);
+    const own = scope.querySelector(directLabel);
+    const label = referenced.trim() || scope.getAttribute('aria-label')?.trim() || own?.textContent?.trim();
     const normalized = label?.replace(/\s+/gu, ' ');
+    if (row) {
+      // Rows can share their first cell. Each further label adds the next cell, so the shortest one that is unique names the row.
+      const texts = Array.from(scope.children)
+        .filter(cell => cell !== own && cell.matches(cellSelector) && !cell.contains(element))
+        .map(cell => cell.textContent?.replace(/\s+/gu, ' ').trim());
+      const parts = [normalized, ...texts].filter(Boolean);
+      if (parts.length === 0) continue;
+      return { labels: parts.map((_, index) => parts.slice(0, index + 1).join(' ')), inRow: true };
+    }
     if (!normalized) continue;
-    if (row || listOrArticle) return { labels: [normalized], inRow: true };
+    if (listOrArticle) return { labels: [normalized], inRow: true };
     labels.add(normalized);
   }
   return { labels: [...labels], inRow: false };
@@ -358,6 +365,8 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
           entry.repeated = group.length > 1;
           const { labels, inRow } = readContext(entry.el);
           entry.labels = entry.repeated || inRow ? labels : [];
+          // An ID inside a row or item that nothing tells apart may only number its place.
+          entry.placeOnly = entry.repeated && inRow;
           for (const label of entry.labels) {
             const prior = byLabel.get(label);
             byLabel.set(label, prior === undefined ? entry : null);
@@ -372,11 +381,11 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
         const { el, role, name, repeated } = entry;
         const context = distinguished.get(entry);
         // A unique anchor can name a row's position. Prefer its distinguishing label for generated references.
-        const own = context ? null : stableAnchor(el);
+        const own = context || entry.placeOnly ? null : stableAnchor(el);
         const semantic = !own && el.matches(projectedSelector) && /^[a-z][\\w-]*$/u.test(role) && (repeated === false || context)
           ? 'role=' + role + '[name=' + JSON.stringify(name) + '][context=' + JSON.stringify(context || '') + ']'
           : '';
-        const anchor = own || (!semantic && !context && interactiveRole.test(role) ? stableScopeIdentity(el, scopeSelector) : null);
+        const anchor = own || (!semantic && !context && !entry.placeOnly && interactiveRole.test(role) ? stableScopeIdentity(el, scopeSelector) : null);
         const selector = semantic || anchor?.selector;
         const position = selectorPathFor(el, { uniquelyNames });
         return { el, role, name, context, selector, position, anchorValue: anchor?.value, repeated };

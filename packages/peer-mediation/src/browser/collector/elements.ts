@@ -465,16 +465,16 @@ export const INJECTED_ELEMENTS_RUNTIME = `
         return;
       }
       var prepared = null;
-      if (directEdit) {
+      if (isNativeTextField(node)) {
         var prototype = node instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-        prepared = prepareBrowserFieldValue(node, text, prototype);
+        prepared = prepareBrowserFieldValue(node, (append ? node.value : '') + text, prototype);
         if (!prepared) {
           postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
           return;
         }
       }
       var errorCode = null;
-      if (!prepared || node.value !== prepared.value) {
+      if (!directEdit || node.value !== prepared.value) {
         if (typeof node.focus === 'function') node.focus();
         errorCode = setAutomationValue(node, text, append, prepared, function () {
           return automationEditTarget(payload, directEdit).element;
