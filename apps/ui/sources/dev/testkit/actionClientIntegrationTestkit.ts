@@ -1,3 +1,4 @@
+import type { Message } from '@happier-dev/session-core/messages';
 import { WorkflowStepExecutionSelectionSchema, type WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { expect, vi } from 'vitest';
@@ -585,6 +586,24 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                         const { state, actionRequiredReason } = getSessionStatus(session);
                         const { active, presence, latestTurnStatus } = session;
                         return { state, stop: shouldShowAbortButtonForSessionState(state, actionRequiredReason), active, presence, latestTurnStatus, followEnded };
+                    },
+                    /** The chosen answer shown on the exact question's settled transcript card. */
+                    settledQuestion: async (request: Readonly<{ id: string; createdAt: number }>) => {
+                        const { resolveRecordedAskUserQuestionSubtitle } = await import('@/components/tools/renderers/workflow/askUserQuestionContent');
+                        const readChoice = (messages: readonly Message[]): string | null => {
+                            for (const message of messages) {
+                                if (message.kind !== 'tool-call') continue;
+                                const permission = message.tool.permission;
+                                if (permission?.id === request.id && permission.requestCreatedAt === request.createdAt) {
+                                    const choice = resolveRecordedAskUserQuestionSubtitle(message.tool);
+                                    if (choice !== null) return choice;
+                                }
+                                const nestedChoice = readChoice(message.children);
+                                if (nestedChoice !== null) return nestedChoice;
+                            }
+                            return null;
+                        };
+                        return readChoice(Object.values(storage.getState().sessionMessages[sessionId]?.messagesMap ?? {}));
                     },
                     /** The Agent's questions that the page waits on. */
                     questions: async () => {

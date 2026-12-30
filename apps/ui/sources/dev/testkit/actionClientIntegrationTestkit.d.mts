@@ -300,6 +300,7 @@ export function connectUiActionClient(params: Readonly<{
         Promise<Readonly<{ type: string; localId?: string; errorCode?: string; errorMessage?: string }>>;
     openSession(sessionId: string): Promise<Readonly<{ text(): string; close(): void; issue(): unknown; readAgain(): Promise<void>; readOlder(): Promise<void>;
         status(): Promise<Readonly<{ state: string; stop: boolean; active: boolean; presence: unknown; latestTurnStatus: unknown; followEnded: string | null }>>;
+        settledQuestion(request: Readonly<{ id: string; createdAt: number }>): Promise<string | null>;
         questions(): Promise<import('@happier-dev/session-core/pending').SessionPendingRequest[]>;
         openFile(name: string): Promise<string | null>;
         ask(method: string, input: Readonly<Record<string, unknown>>): Promise<unknown> }>>;

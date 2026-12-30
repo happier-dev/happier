@@ -1011,6 +1011,54 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
+    if (scenario === 'work-loop-question' && sessionActionIndex < 0 && submittedPrompt.includes('Work Loop delegate: Ask two questions.')) {
+      await waitForRuntimeContinuityReleaseFile();
+      const questions = ['Which route should the worker take?', 'Which route should the worker use for the return?'];
+      const makePrompt = (question, toolUseId) => {
+        const input = { questions: [{
+          question, header: 'Route', multiSelect: false,
+          options: [{ label: 'Direct', description: 'Use the direct route' }, { label: 'Scenic', description: 'Use the scenic route' }],
+        }] };
+        const request = createCanUseToolControlRequest('AskUserQuestion', input);
+        request.request.tool_use_id = toolUseId;
+        return { question, toolUseId, input, request };
+      };
+      const prompts = questions.map((question, index) => makePrompt(question, `tool_work_loop_question_${turn}_${index}`));
+      const observeChoice = async (prompt, type) => {
+        const { question, request, toolUseId } = prompt;
+        const response = await stdinReader.awaitControlResponse(request.request_id);
+        const behavior = response?.response?.behavior;
+        const answer = response?.response?.updatedInput?.answers?.[question];
+        safeAppendJsonl(logPath, { type, invocationId, question, behavior, answer });
+        emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolUseId,
+          content: behavior === 'allow' && answer ? `Selected route: ${answer}` : 'Question declined',
+          is_error: behavior !== 'allow' }]));
+        return prompt;
+      };
+      const choices = prompts.map(prompt => observeChoice(prompt, 'work_loop_delegate_choice'));
+      const firstChoice = Promise.race(choices);
+      const toolUse = ({ toolUseId, input }) => ({ type: 'tool_use', id: toolUseId, name: 'AskUserQuestion', input });
+      emitSdk(createRuntimeDescriptorMessage());
+      emitSdk(createRuntimeCapabilitiesMessage());
+      emitSdk(createAssistantMessage(prompts.map(toolUse)));
+      for (const { request } of prompts) emitSdk(request);
+      await Promise.all(choices);
+      if (submittedPrompt.includes('Re-ask after the two replies.')) {
+        const answered = await firstChoice;
+        const repeated = makePrompt(answered.question, answered.toolUseId);
+        const repeatedChoice = observeChoice(repeated, 'work_loop_delegate_reasked_choice');
+        emitSdk(createAssistantMessage([toolUse(repeated)]));
+        emitSdk(repeated.request);
+        await repeatedChoice;
+      }
+      emitSdk(createAssistantMessage([{ type: 'text', text: JSON.stringify({
+        summary: 'WALK_WORKER_RETURN',
+        deliverables: [{ id: 'route', title: 'Route selected' }],
+      }) }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
     const reportDelegateEvidence = scenario === 'delegate-evidence-json'
       && sessionActionIndex < 0 && submittedPrompt.includes('Work Loop delegate:');
     const reviewQuestion = scenario === 'review-json' && submittedPrompt.includes('Review fixture question:');
