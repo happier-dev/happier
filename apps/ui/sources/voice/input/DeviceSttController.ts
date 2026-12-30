@@ -99,7 +99,7 @@ function safelyNotifyObserver(notify: () => void): void {
  * host-acquired input, so its audio-capture failure still names a missing microphone.
  */
 function resolveRecognizerErrorKind(reason: string, inputAcquired: boolean): 'mic_permission_denied' | 'mic_unavailable' | 'speech_recognition_unavailable' | 'provider_error' {
-  if (reason === 'not-allowed') return 'mic_permission_denied';
+  if (reason === 'not-allowed') return inputAcquired ? 'speech_recognition_unavailable' : 'mic_permission_denied';
   if (reason === 'service-not-allowed') return 'speech_recognition_unavailable';
   if (reason === 'audio-capture') return inputAcquired ? 'speech_recognition_unavailable' : 'mic_unavailable';
   return 'provider_error';
@@ -556,14 +556,13 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
       return nextHandle.acceptsRecognizerEvents && handle === nextHandle;
     };
 
-    const finalizeTranscriptEndpoint = (transcript: string) => {
-      safelyNotifyObserver(() => sink.onFinal(transcript));
-      safelyNotifyObserver(() => sink.onEndpoint('silence'));
+    const scheduleTranscriptEndpoint = (transcript: string, preservePendingDeadline = false) => {
       // A loaded acoustic detector can miss a short utterance that the recognizer finalized.
       safelyNotifyObserver(() => endpointController.signalHeuristicTranscriptFinalized({
         sessionId: sessionKey,
         transcript,
         policy: handsFreeTurnEndpointPolicy,
+        preservePendingDeadline,
       }));
     };
 
@@ -612,7 +611,10 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
         if (event?.isFinal) {
           nextHandle.finalSegments.push(transcript);
           nextHandle.latestInterimText = '';
-          finalizeTranscriptEndpoint(committedTranscript());
+          const finalText = committedTranscript();
+          safelyNotifyObserver(() => sink.onFinal(finalText));
+          safelyNotifyObserver(() => sink.onEndpoint('silence'));
+          scheduleTranscriptEndpoint(finalText);
         } else {
           nextHandle.latestInterimText = transcript;
           safelyNotifyObserver(() => sink.onPartial(transcript));
@@ -635,13 +637,17 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
           return;
         }
         // Keep the same turn and endpoint window across single-utterance recognizers.
-        if (rearmAfterFinal && !nextHandle.recognizerStopRequested && !nextHandle.desiredMuted
-          && nextHandle.finalSegments.length > segmentCountAtRecognizerStart) {
-          try {
-            startCapture();
-            return;
-          } catch {
-            // The committed words can still reach the existing endpoint.
+        if (rearmAfterFinal && !nextHandle.recognizerStopRequested && !nextHandle.desiredMuted) {
+          if (nextHandle.finalSegments.length > segmentCountAtRecognizerStart) {
+            try {
+              startCapture();
+              return;
+            } catch {
+              // The committed words can still reach the existing endpoint.
+            }
+          } else if (segmentCountAtRecognizerStart > 0) {
+            // A continuation that ended without new final words may have cancelled the endpoint.
+            scheduleTranscriptEndpoint(committedTranscript(), true);
           }
         }
         nextHandle.acceptsRecognizerEvents = false;

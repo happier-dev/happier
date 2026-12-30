@@ -11,6 +11,7 @@ import {
   parseLocalVoiceSttSettings,
   resolveLocalVoiceAdapterSettings,
   resolveLocalVoiceRecognitionLanguage,
+  resolveLocalVoiceSttRequestedPackId,
 } from '@/voice/local/localVoiceSettings';
 import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 import type { FeatureLocalPolicySettings } from '@/sync/domains/features/featureLocalPolicy';
@@ -94,7 +95,7 @@ async function transcribeWithLocalNeuralRecordedAudio(params: RecordedAudioTrans
     return null;
   }
 
-  const packId = typeof localNeural?.assetId === 'string' && localNeural.assetId.trim() ? localNeural.assetId.trim() : null;
+  const packId = resolveLocalVoiceSttRequestedPackId(localNeural.assetId);
   const language = resolveLocalVoiceRecognitionLanguage(params.settings, params.capturePurpose);
   const preparedSource = await prepareDaemonVoiceInferenceSttSource({
     uri: params.uri,

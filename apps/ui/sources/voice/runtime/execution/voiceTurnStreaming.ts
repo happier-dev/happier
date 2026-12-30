@@ -215,7 +215,6 @@ export function createVoiceTurnStreaming(args: Readonly<{
             let response: Awaited<ReturnType<typeof send>>;
             try {
                 response = await send();
-                picture?.source.didSendImage?.();
             } finally {
                 if (handle.toolTurnContext?.current === toolTurn) delete handle.toolTurnContext.current;
             }

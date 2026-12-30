@@ -978,11 +978,15 @@ export function createVoiceToolHandlers(
         res = await visual.feature.waitingRequests.follow({ actionId, input: actionInput, target: actionSessionAddress,
           signal: ctx?.signal, stopSignal: ctx?.stopSignal,
           subject: share.signal, cardKey: JSON.stringify([actionId, actionSessionAddress, heldItem.data]),
-          run: async ({ signal, ask, isWanted, onSending }) => {
+          onSessionReplyAwaited: ctx?.onSessionReplyAwaited,
+          run: async ({ signal, ask, isWanted, onSending, onSessionReplyAwaited }) => {
             const { prepareHeldItemSend } = await import('@/voice/visual/heldItemSend');
             const held = await prepareHeldItemSend({ share, item: heldItem.data, message: String(message.message ?? ''), sessionId, signal, isWanted, onSending });
             return held.ok ? await invoke(createFrontDoorActionExecute(undefined, { ...actionExecuteOptions,
-              ...(onSessionReplyAwaited ? { onSessionReplyAwaited } : {}), ...held.options,
+              onSessionReplyAwaited: (target, signal) => {
+                onSessionReplyAwaited(target);
+                announceReplyAwaited?.(target, signal);
+              }, ...held.options,
               onBlockingApprovalPending: ({ artifactId, scope }) => { ask(artifactId, scope); } }), signal) : held;
           } });
       }

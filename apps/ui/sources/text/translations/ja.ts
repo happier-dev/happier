@@ -9356,6 +9356,7 @@ localTailscale: {
       reviewedFormChanged: '確認の後にフォームが変わったため、何も送信されませんでした。エージェントがもう一度確認する必要があります。',
       browserSelectorAmbiguous: '一致する表示中の要素が複数あります。どの要素ですか？',
       browserFieldValueRejected: 'ページは、そのフィールドへの入力を受け付けませんでした。',
+      browserPageBusy: 'ページはまだ別の操作を処理しています。少し待ってからもう一度お試しください。',
       personHadControl: '人が操作していたため、エージェントは停止しました。操作を戻してから、もう一度試すよう依頼してください。',
       agentMustLookAgain: 'エージェントは、操作の前にページをもう一度確認する必要があります。もう一度試すよう依頼してください。',
       agentIsolationUnavailable:

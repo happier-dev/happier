@@ -145,6 +145,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
   const protocol = createOpenAiRealtimeProtocolAdapter({
     onInputCommitted: () => { answeringTypedTurn = false; },
     usesPcm: () => activePcmAttemptId !== null,
+    observeHostTextPlayback: (event) => hostedHostText?.observe(event)?.status === 'unavailable',
     async preflight({ providerConfig, signal }) {
       if (!parseSettings(providerConfig)) {
         return { kind: 'declined', code: 'voice_provider_settings_invalid' };
@@ -405,7 +406,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           captureOutputPlayback: () => output?.captureOutputPlayback?.() ?? null,
         });
         // Only a Hosted bridge that says so speaks exact words. A reply in text has nothing to play.
-        const hostText = createOpenAiHostTextPlayback({ send: driver.sendControl,
+        const hostText = createOpenAiHostTextPlayback({ send: driver.sendControl, bindResponseToOutputItem: true,
           ...(onSyntheticResponseRequested ? { onSyntheticResponseRequested } : {}),
           capture: () => output?.captureOutputPlayback?.() ?? null });
         hostedHostText?.cancel();
@@ -430,7 +431,6 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
                     if (declaration?.happier_exact_speech === true
                       && (pcm.sessionSettings.output_modalities?.includes('audio') ?? true)) hostedHostText = hostText;
                   }
-                  hostText.observe(event);
                   handlers.onControl(event);
                 },
                 onTransport(event) {

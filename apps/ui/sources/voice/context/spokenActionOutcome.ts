@@ -295,7 +295,9 @@ export function resolveSpokenActionOutcome(
     if (owner === SESSION_SPAWN_NEW_ACTION_ID_V1 && typeof envelope?.errorMessage === 'string'
       && envelope.errorMessage.trim()) return envelope.errorMessage.trim();
     if (owner === approvalRequestDecideActionId && record(envelope?.details)?.status === 'not_sent') {
-      return t('voicePresence.browserWork.notSent');
+      const notSent = t('voicePresence.browserWork.notSent');
+      const reason = resolveActionExecutionFailureMessage(entry.result, '');
+      return reason ? `${notSent}. ${reason}` : notSent;
     }
     if (owner === approvalRequestDecideActionId && unconfirmed && record(envelope?.details)?.clicked === true) {
       if (record(envelope?.details)?.formEmptied === true) return t('voicePresence.browserWork.formEmptiedUnconfirmed');

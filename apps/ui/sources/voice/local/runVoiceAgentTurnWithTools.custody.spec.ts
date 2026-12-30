@@ -226,6 +226,8 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     queueFinal();
     const created = await run('create a Session', { currentToolSessionAddress: null, currentToolSessionId: null });
     expect(created.toolResultBatches[0]?.[0]?.result).toMatchObject({ ok: true, type: 'success', sessionId: target.sessionId });
+    // The new Session opens beside the answer; the reload comes after that.
+    await vi.waitFor(() => expect(useVoiceTargetStore.getState().primaryActionSessionAddress).toEqual(target));
     await voiceAgentSessions.stop(VOICE_AGENT_GLOBAL_SESSION_ID);
     clearRetainedLocalVoiceEffectOutcomes(VOICE_AGENT_GLOBAL_SESSION_ID);
 

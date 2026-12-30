@@ -198,6 +198,8 @@ describe('OpenAI Realtime runtime contribution', () => {
           expect(forced).toMatchObject({ type: 'force_message', content: [{ type: 'output_text', text: 'Shall I send it?' }] });
           for (const event of [
             { type: 'response.created', event_id: 'exact-1', response: { id: 'exact' } },
+            { type: 'response.output_item.added', event_id: 'exact-item', response_id: 'exact', output_index: 0,
+              item: { type: 'message', id: forced.id, role: 'assistant' } },
             { type: 'response.output_audio.delta', event_id: 'exact-2', response_id: 'exact', item_id: forced.id, delta: 'AQI=' },
             { type: 'response.output_audio_transcript.done', event_id: 'exact-3', response_id: 'exact', item_id: forced.id, transcript: 'Shall I send it?' },
             { type: 'response.done', event_id: 'exact-4', response: { id: 'exact', status: 'completed', output: [] } },

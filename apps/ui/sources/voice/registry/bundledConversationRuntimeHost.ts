@@ -4,7 +4,6 @@ import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage'
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import { randomUUID } from '@/platform/randomUUID';
 import { resolveSessionActionDefaultBackend } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readDeliveredAnswerSessionAddress } from '@/voice/context/spokenActionOutcome';
 import type {
   BundledAdmittedCanonicalTranscriptPersistenceEvent,
@@ -896,11 +895,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         beginSessionReply: deps.queueSessionReply && (address => {
           const settle = voiceHooks.onSessionReplyAwaited(address);
           if (!settle) return;
-          return result => {
-            const delivered = result.status === 'success' ? readDeliveredAnswerSessionAddress(result.output) : undefined;
-            settle(delivered?.sessionId === address.sessionId
-              && areServerProfileIdentifiersEquivalent(delivered.serverId, address.serverId));
-          };
+          return result => settle(result.status === 'success' ? result.output : undefined);
         }),
         resolveCurrentSessionAddress: async () => {
           const liveBinding = readBinding();

@@ -40,8 +40,12 @@ export function resolveLocalVoiceAdapterSettingsFromVoice(voice: VoiceSettings) 
   };
 }
 
+export function resolveLocalVoiceSttRequestedPackId(assetId: string | null): string | null {
+  return normalizeNonEmptyString(assetId) ?? getDefaultModelPackId('stt_sherpa');
+}
+
 export function resolveLocalVoiceDaemonSttPackId(assetId: string | null, language: string | null): string | null {
-  return resolveSttModelPackId(normalizeNonEmptyString(assetId) ?? getDefaultModelPackId('stt_sherpa'), language, false);
+  return resolveSttModelPackId(resolveLocalVoiceSttRequestedPackId(assetId), language, false);
 }
 
 export function resolveLocalVoiceDaemonSpeechModels(

@@ -62,6 +62,7 @@ export type TurnEndpointController = Readonly<{
     }>) => void;
     signalHeuristicTranscriptFinalized: (args: Readonly<{
         policy: TurnEndpointPolicy;
+        preservePendingDeadline?: boolean;
         sessionId: string;
         transcript?: string | null;
     }>) => void;
@@ -157,11 +158,12 @@ export function createTurnEndpointController(deps: TurnEndpointControllerDeps): 
             if (!activeSession || !normalizedSessionId || activeSession.sessionId !== normalizedSessionId) return;
             replaceActiveSession({ ...activeSession, token: nextToken++, timer: null });
         },
-        signalHeuristicTranscriptFinalized: ({ sessionId, transcript, policy }) => {
+        signalHeuristicTranscriptFinalized: ({ sessionId, transcript, policy, preservePendingDeadline }) => {
             const normalizedSessionId = normalizeSessionId(sessionId);
             if (!activeSession || !normalizedSessionId || activeSession.sessionId !== normalizedSessionId) {
                 return;
             }
+            if (preservePendingDeadline && activeSession.timer) return;
 
             const expectedToken = activeSession.token;
             const speechElapsedMs = now() - activeSession.startedAt;

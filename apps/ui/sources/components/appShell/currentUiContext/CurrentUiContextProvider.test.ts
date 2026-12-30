@@ -1337,6 +1337,56 @@ describe('CurrentUiContextProvider', () => {
         expect(reader!.resolveCurrentUiCommand(newCommandId, secondPin)).toBeNull();
     });
 
+    it('does not navigate from a Side Chat after its pinned page is replaced during settings reveal', async () => {
+        const [{ executeCurrentUiContextAction }, { CURRENT_UI_CONTEXT_REVEAL_ACTION_ID }, { VOICE_CONVERSATIONS_SETTINGS },
+            { apiSocket }, { router }] = await Promise.all([
+            import('./currentUiContextActionRuntime'), import('@happier-dev/protocol/actions/actionIds'),
+            import('@/voice/settings/voiceSettingsDeclarations'), import('@/sync/api/session/apiSocket'), import('expo-router'),
+        ]);
+        const rendererId = 'side-chat-window';
+        const socket = vi.spyOn(apiSocket, 'getSocketId').mockReturnValue(rendererId);
+        onTestFinished(() => { socket.mockRestore(); });
+        const push = vi.mocked(router.push);
+        push.mockClear();
+        const hook = await renderHook(() => ({
+            publisher: useCurrentUiContextMountPublisher(), reader: useOptionalCurrentUiContextReader(),
+        }), { wrapper: CurrentUiContextTestProvider });
+        const { publisher, reader } = hook.getCurrent();
+        if (!publisher || !reader) throw new Error('Current UI context is not mounted');
+        const { id: serverId } = currentUiHome!.homes.context!;
+        const recordScope = { serverId, accountId: 'context-account' };
+        const mount = publisher.createMount();
+        const publish = (id: string) => mount.publish({
+            recordRef: { kind: 'workflow', id }, recordScope, entity: { kind: 'workflow', label: id },
+        });
+        const port = createCurrentUiContextVoiceToolPort({ reader, invocationSurface: 'agent',
+            readProjection: () => null, readNavigationBinding: () => null });
+        const { anchor } = VOICE_CONVERSATIONS_SETTINGS.settings.spokenReplies;
+        const revealFromCurrentPage = () => {
+            const recordPin = reader.readCurrentRecordRef?.(recordScope);
+            if (!recordPin) throw new Error('Side Chat page is not mounted');
+            return executeCurrentUiContextAction({
+                actionId: CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, input: { settingAnchor: anchor },
+                context: { surface: 'agent', serverId, expectedAccountId: recordScope.accountId,
+                    sideChatUiRouteV1: { rendererId, recordPin } },
+            }, undefined, port);
+        };
+
+        await act(async () => { expect(publish('first-workflow')).toBe(true); });
+        await act(async () => {
+            const pendingReveal = revealFromCurrentPage();
+            mount.clear();
+            expect(publish('second-workflow')).toBe(true);
+            expect(reader.readCurrentRecordRef?.(recordScope)?.id).toBe('second-workflow');
+            const outcome = await pendingReveal;
+            expect(push).not.toHaveBeenCalled();
+            expect(outcome).toMatchObject({ ok: false, errorCode: 'client_not_available' });
+        });
+
+        await expect(revealFromCurrentPage()).resolves.toEqual({ ok: true, result: { opening: true } });
+        expect(push).toHaveBeenCalledExactlyOnceWith(`/settings/voice/conversations?setting=${encodeURIComponent(anchor)}`);
+    });
+
     it('refuses Home A Side Chat reads, commands, and record history pins for a Workflow mounted under Home B scope', async () => {
         const { executeCurrentUiContextAction } = await import('./currentUiContextActionRuntime');
         const { createCurrentUiContextVoiceToolPort } = await import('./currentUiContextVoiceToolPort');

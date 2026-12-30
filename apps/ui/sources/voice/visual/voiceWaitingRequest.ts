@@ -54,7 +54,10 @@ type VoiceRequest = Readonly<{
     onEnd?(end: VoiceRequestEnd): void;
     /** The same Action with the same input and target reuses its pending request. */
     once?: boolean;
-    run(asking: Readonly<{ signal: AbortSignal; ask: AskVoiceApproval; isWanted(): boolean; onSending(): void }>): Promise<ActionExecuteResult>;
+    onSessionReplyAwaited?(address: SessionAddress): void;
+    run(asking: Readonly<{ signal: AbortSignal; ask: AskVoiceApproval; isWanted(): boolean; onSending(): void;
+        onSessionReplyAwaited(address: SessionAddress): void;
+    }>): Promise<ActionExecuteResult>;
 }>;
 
 export type VoiceWaitingRequests = Readonly<{
@@ -84,6 +87,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
     /** Bring the Voice card in front of the person. False when they can't see it. */
     present(): boolean;
     tell(end: VoiceRequestEnd): void;
+    beginSessionReply(address: SessionAddress): ((result: unknown) => void) | undefined;
 }>): VoiceWaitingRequests {
     const listeners = new Set<() => void>();
     const waiting = new Map<string, Readonly<{
@@ -114,7 +118,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
             for (const { withdraw } of [...waiting.values()]) void withdraw();
             return null;
         },
-        follow({ actionId, input, target, signal, stopSignal, subject, cardKey, onEnd, once, run }) {
+        follow({ actionId, input, target, signal, stopSignal, subject, cardKey, onEnd, once, onSessionReplyAwaited, run }) {
             const open = once && [...waiting].find(([, request]) => request.once && request.actionId === actionId
                 && ((!target && !request.target) || areSessionAddressesEqual(target, request.target))
                 && sameStrictJsonValue(request.input, input));
@@ -125,6 +129,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
             else signal?.addEventListener('abort', endCall, { once: true });
             const stopsBefore = stops;
             let answered = false;
+            let settleReply: ReturnType<typeof host.beginSessionReply>;
             let withdrawn: Promise<ActionExecuteResult> | undefined;
             let decided: Promise<boolean> | undefined;
             /** Ends the request here: off the card, and nothing left that would take it back. */
@@ -204,6 +209,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     return call.signal;
                 };
                 const settle = async (result: ActionExecuteResult) => {
+                    settleReply?.(result);
                     if (!answered) return resolve(result);
                     if (host.signal.aborted || (!result.ok && TAKEN_BACK.has(result.errorCode))) return;
                     const outcome = result.ok ? readVoiceActionNestedFailure(actionId, result.result) ?? result : result;
@@ -212,6 +218,11 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     else if (!await decided) host.tell(end);
                 };
                 run({ signal: call.signal, ask, isWanted: () => !withdrawn && !call.signal.aborted,
+                    onSessionReplyAwaited: address => {
+                        // Once the tool has returned the card, only this Action can settle its wait.
+                        if (!answered) onSessionReplyAwaited?.(address);
+                        else if (!host.signal.aborted) settleReply ??= host.beginSessionReply(address);
+                    },
                     onSending: () => { draw(cards.map(card => card.cardKey === cardKey ? { ...card, sending: true } : card)); } }).finally(() => {
                     signal?.removeEventListener('abort', endCall);
                     stopRetrying();

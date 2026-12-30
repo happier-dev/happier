@@ -9400,6 +9400,7 @@ const enErrors = {
   reviewedFormChanged: 'Nothing was sent, because the form changed after you were asked. The Agent has to ask again.',
   browserSelectorAmbiguous: 'More than one visible element matches. Which one did you mean?',
   browserFieldValueRejected: 'The page didn’t accept what was entered in that field.',
+  browserPageBusy: 'The page is still busy with something else. Try again in a moment.',
   personHadControl: 'A person had control, so the Agent stopped. Hand control back, then ask it to try again.',
   agentMustLookAgain: 'The Agent has to look at the page again before it can act there. Ask it to try again.',
   agentIsolationUnavailable:

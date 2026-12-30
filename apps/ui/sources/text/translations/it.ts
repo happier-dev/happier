@@ -9271,6 +9271,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       reviewedFormChanged: 'Non è stato inviato nulla, perché il modulo è cambiato dopo la domanda. L’agente deve chiedere di nuovo.',
       browserSelectorAmbiguous: 'Corrisponde più di un elemento visibile. Quale intendevi?',
       browserFieldValueRejected: 'La pagina non ha accettato ciò che è stato inserito in quel campo.',
+      browserPageBusy: 'La pagina è ancora impegnata in altro. Riprova tra un attimo.',
       personHadControl: 'Una persona aveva il controllo, quindi l’agente si è fermato. Restituisci il controllo e chiedigli di riprovare.',
       agentMustLookAgain: 'L’agente deve guardare di nuovo la pagina prima di agire. Chiedigli di riprovare.',
       agentIsolationUnavailable:

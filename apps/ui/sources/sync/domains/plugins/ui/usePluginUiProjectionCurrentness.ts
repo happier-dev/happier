@@ -111,6 +111,7 @@ type LoadedProjectionState = Readonly<{
      */
     phase: Exclude<PluginUiProjectionPhase, 'retainedOffline'>;
     pluginUiProjection: PluginUiProjectionModel;
+    voiceProviderProjection?: PluginUiProjectionModel;
     pluginBrowserProjection: PluginBrowserProjectionModel;
     connectedAccountProjection: ConnectedAccountDescriptorMachineProjection | null;
     connectedAccountPurposeProjection?: PluginProjectionV2;
@@ -125,7 +126,6 @@ type LoadedProjectionState = Readonly<{
         currentPresentationSections?: readonly AppShellPresentationSection[];
         /** This answer read the registry source section: `projection`'s registry sources are current. */
         registrySourcesRead?: boolean;
-        voiceProvidersRead?: boolean;
         skillsRead?: boolean;
         /** The addressed theme family can publish independently of the rest of presentation. */
         themesRead?: boolean;
@@ -168,8 +168,8 @@ export type PluginUiProjectionCurrentness = Readonly<{
      * read, so they publish without waiting on this Machine's other presentation sections.
      */
     registrySourcesCurrent?: boolean;
-    /** Independently answered Voice declarations while the rest of this projection is still establishing. */
-    partialVoiceProviderProjection?: PluginUiProjectionModel;
+    /** Answered Voice declarations, independent of presentation and device custody. */
+    voiceProviderProjection?: PluginUiProjectionModel;
     /** The Skill family in `installedPackagesProjection` has a current answer. */
     skillsCurrent?: boolean;
     /** The theme family in `installedPackagesProjection` has a current answer. */
@@ -594,7 +594,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
                 if (previous.targetKey !== targetKey || previous.accountLifetime !== accountLifetime || previous.phase === 'current'
                     || (previous.phase !== 'establishing' && previous.connectedAccountProjection !== CONNECTED_ACCOUNT_PROJECTION_TRANSPORT_ERROR)) return previous;
                 const restored = createRestoredLoadedProjectionState({ targetKey, machineId, accountLifetime, platform });
-                return restored.phase === 'current' ? restored : previous;
+                return restored.phase === 'current' ? { ...restored, voiceProviderProjection: previous.voiceProviderProjection } : previous;
             });
         });
         return () => { cancelled = true; };
@@ -631,7 +631,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
             // answer — neither may be replaced by device custody.
             if (authorityKey || previous.phase !== 'establishing') return previous;
             const restored = restoreRetained();
-            return restored.phase === 'current' ? restored : previous;
+            return restored.phase === 'current' ? { ...restored, voiceProviderProjection: previous.voiceProviderProjection } : previous;
         });
 
         if (!authorityKey) {
@@ -739,6 +739,8 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
             const themesRead = daemonProjectionHasSections(entry, THEME_PROJECTION_SECTIONS);
             const listExtensionsRead = daemonProjectionHasSections(entry, LIST_EXTENSION_PROJECTION_SECTIONS);
             publishForCurrentRequest((previous) => {
+                // A presentation-only answer does not replace an already answered Voice catalog.
+                const voiceProviderProjection = voiceProvidersRead ? entry.inputs.pluginUiProjection : previous.voiceProviderProjection;
                 const connectedAccountProjection = connectedAccountsReady
                     ? entry.inputs.connectedAccountProjection
                     : previous.connectedAccountProjection === CONNECTED_ACCOUNT_PROJECTION_TRANSPORT_ERROR
@@ -771,24 +773,25 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
                         && held.mountedPresentationPluginIds === mountedPresentationPluginIds
                         && held.currentPresentationSections === currentPresentationSections
                         && (held.registrySourcesRead ?? false) === registrySourcesRead
-                        && (held.voiceProvidersRead ?? false) === voiceProvidersRead
                         && (held.skillsRead ?? false) === skillsRead
                         && (held.themesRead ?? false) === themesRead
                         && (held.listExtensionsRead ?? false) === listExtensionsRead
                         ? held : { authorityKey, projection: entry.inputs.pluginUiProjection, presentedPluginIds, mountedPresentationPluginIds,
-                            currentPresentationSections, registrySourcesRead, voiceProvidersRead, skillsRead, themesRead, listExtensionsRead };
+                            currentPresentationSections, registrySourcesRead, skillsRead, themesRead, listExtensionsRead };
                     // A valid slice settles the failed read even while the rest of the catalog is pending.
                     const phase = previous.phase === 'unavailable' ? 'establishing' : previous.phase;
                     return previous.phase === phase && previous.failureReason === undefined
                         && previous.connectedAccountProjection === connectedAccountProjection
+                        && previous.voiceProviderProjection === voiceProviderProjection
                         && previous.installedPackages === installedPackages
-                        ? previous : { ...previous, phase, failureReason: undefined, connectedAccountProjection, installedPackages };
+                        ? previous : { ...previous, phase, failureReason: undefined, connectedAccountProjection, installedPackages, voiceProviderProjection };
                 }
                 const connectedAccountPurposeProjection = selection ? projection : undefined;
                 // A completed request and the shared subscription can deliver
                 // the same answer. Admit that model and authority only once.
                 if (previous.authorityKey === authorityKey && previous.phase === 'current'
                     && previous.pluginUiProjection === entry.inputs.pluginUiProjection
+                    && previous.voiceProviderProjection === voiceProviderProjection
                     && previous.connectedAccountProjection === connectedAccountProjection
                     && previous.connectedAccountPurposeProjection === connectedAccountPurposeProjection) return previous;
                 return {
@@ -796,6 +799,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
                     connectedAccountProjection,
                     connectedAccountPurposeProjection,
                     pluginUiProjection: entry.inputs.pluginUiProjection,
+                    voiceProviderProjection,
                     pluginBrowserProjection: resolvePluginBrowserProjectionState(previous.pluginBrowserProjection, projection),
                 };
             });
@@ -885,8 +889,8 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
     const mountedPresentationPluginIds = installedPackagesProjection ? loadedProjection.installedPackages?.mountedPresentationPluginIds ?? null : null;
     const currentPresentationSections = installedPackagesProjection ? loadedProjection.installedPackages?.currentPresentationSections : undefined;
     const registrySourcesCurrent = installedPackagesProjection !== null && loadedProjection.installedPackages?.registrySourcesRead === true;
-    const partialVoiceProviderProjection = loadedProjection.installedPackages?.voiceProvidersRead
-        ? installedPackagesProjection ?? undefined : undefined;
+    const voiceProviderProjection = hasLoadedCurrentScope && phase !== 'unavailable'
+        ? loadedProjection.voiceProviderProjection : undefined;
     const skillsCurrent = installedPackagesProjection !== null && loadedProjection.installedPackages?.skillsRead === true;
     const themesCurrent = installedPackagesProjection !== null && loadedProjection.installedPackages?.themesRead === true;
     const listExtensionsCurrent = installedPackagesProjection !== null && loadedProjection.installedPackages?.listExtensionsRead === true;
@@ -939,13 +943,13 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
         mountedPresentationPluginIds,
         currentPresentationSections,
         registrySourcesCurrent,
-        partialVoiceProviderProjection,
+        voiceProviderProjection,
         skillsCurrent,
         themesCurrent,
         listExtensionsCurrent,
     }), [
         installedPackagesProjection,
-        partialVoiceProviderProjection,
+        voiceProviderProjection,
         presentedPluginIds,
         mountedPresentationPluginIds,
         currentPresentationSections,

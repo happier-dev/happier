@@ -23,7 +23,7 @@ import { readAccountDeliveryMutedScopes } from '@/activity/source/accountDeliver
 import { captureServerCredentialAccountScopeLifetime, readCurrentServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionInputResultForAction } from '@/sync/api/session/sessionInputResultActions';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 import { readExecutionRunIdFromToolPayload } from '@/sync/domains/session/participants/deriveExecutionRunPollingRefreshKey';
 import { isAgentThreadTextConversationTurnMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
@@ -52,6 +52,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
 import { t } from '@/text';
 import { registerVoiceAgentRequestHook } from './voiceHooksRegistry';
+import { readDeliveredAnswerSessionAddress } from './spokenActionOutcome';
 
 /**
  * Centralized voice assistant hooks for multi-session context updates.
@@ -555,15 +556,18 @@ export const voiceHooks = {
     };
   },
 
-  onSessionReplyAwaited(address: SessionAddress): ((hasAnswer: boolean) => void) | undefined {
+  onSessionReplyAwaited(address: SessionAddress): ((result: unknown) => void) | undefined {
     const key = voiceSessionWatchKey(address);
     const previous = voiceAttemptSessionWatches.get(key);
     if (previous && previous !== 'answered' && !(typeof previous === 'object' && 'localId' in previous)) return;
     const awaiting: AwaitingSessionAnswer = { ready: false };
     if (typeof previous === 'object') awaiting.owed = previous;
     voiceAttemptSessionWatches.set(key, awaiting);
-    return hasAnswer => {
+    return result => {
       if (voiceAttemptSessionWatches.get(key) !== awaiting) return;
+      const delivered = readDeliveredAnswerSessionAddress(result);
+      const hasAnswer = delivered?.sessionId === address.sessionId
+        && areServerProfileIdentifiersEquivalent(delivered.serverId, address.serverId);
       if (hasAnswer && !awaiting.ready) voiceAttemptSessionWatches.set(key, 'answered');
       else if (!hasAnswer && awaiting.owed) voiceAttemptSessionWatches.set(key, awaiting.owed);
       else voiceAttemptSessionWatches.delete(key);

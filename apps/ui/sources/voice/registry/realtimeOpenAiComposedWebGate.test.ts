@@ -1846,6 +1846,30 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
+  it.each(['awaiting', 'created', 'stopped'] as const)('reconnects Hosted Voice with a %s answer', async disposition => {
+    const { openHostedVoiceCall, settleHostedVoiceEvents } = await import('@/voice/visual/hostedVoiceCall.testkit');
+    serveHostedVoiceCalls();
+    const call = await openHostedVoiceCall(environment);
+    try {
+      const question = 'Which branch contains the fixtures?';
+      const beforeQuestion = call.replyRequests();
+      call.personSays(question);
+      await vi.waitFor(() => expect(call.replyRequests()).toBe(beforeQuestion + 1));
+      if (disposition === 'created') call.beginReply('reply_lost_before_words');
+      if (disposition === 'stopped') {
+        const lifecycle = getVoiceSessionLifecycleController()!;
+        await lifecycle.interrupt(lifecycle.getSnapshot().sessionId!);
+      }
+      await settleHostedVoiceEvents();
+      await call.reconnect();
+      await settleHostedVoiceEvents();
+      expect(call.spokenTexts().filter(text => text === question)).toEqual([question]);
+      expect(call.replyRequests()).toBe(beforeQuestion + (disposition === 'stopped' ? 1 : 2));
+    } finally {
+      await call.close();
+    }
+  });
+
   it('names the Hosted picture recipient when Computer Share is pressed during reconnect', async () => {
     const browser = installVoiceWebRtcBrowserBoundary({
       createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
@@ -3305,7 +3329,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
   });
 
   it.each([
-    'after readout', 'while waiting', 'beside an independent question', 'after a lost Session receipt',
+    'after readout', 'after an overtaken readout is spoken', 'after an overtaken readout fails',
+    'while waiting', 'beside an independent question', 'after a lost Session receipt',
     'after a lost Session receipt without a committed reply', 'with a reply during lost receipt recovery',
     'with a reply after uncertainty was spoken', 'with a Local reply during lost receipt recovery',
     'while waiting on two Sessions with one uncertain', 'then a new question',
@@ -3327,7 +3352,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const local = order === 'with a Local reply during lost receipt recovery';
     const splitReceipt = order === 'while waiting on two Sessions with one uncertain';
     const wait = order === 'while waiting' || splitReceipt;
-    const mixed = order !== 'after readout' && !wait;
+    const overtakenReadout = order === 'after an overtaken readout is spoken' || order === 'after an overtaken readout fails';
+    const mixed = order !== 'after readout' && !wait && !overtakenReadout;
     const lateReply = order === 'with a reply during lost receipt recovery' || local;
     const replyAfterUncertainty = order === 'with a reply after uncertainty was spoken';
     const losesReceipt = order === 'after a lost Session receipt' || order === 'after a lost Session receipt without a committed reply'
@@ -3358,6 +3384,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         inputsByReplyPath.set(`/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(localId)}/reply`, inputReply);
         if (order === 'after readout') return { status: 'accepted', localId };
         await heldReply.promise;
+        if (overtakenReadout) return { status: 'accepted', localId };
         machineAnswered.resolve();
         if (hasCommittedReply || (splitReceipt && sessionId === 'willow-plan')) committedReply = inputReply;
         return { status: 'replied', localId, outcome: { kind: 'answer',
@@ -3478,7 +3505,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const words = wait
         ? 'Ask Willow Plan for the build status and Cedar Plan for the test status.'
         : mixed ? 'Tell Cedar Plan to check ticket number 962, and tell me what is the capital of France.'
-          : 'Tell Cedar Plan to check the build and Willow Plan to check the tests.';
+          : overtakenReadout ? 'Tell Cedar Plan to check the build.'
+            : 'Tell Cedar Plan to check the build and Willow Plan to check the tests.';
       call.emit({ type: 'input_audio_buffer.speech_started', item_id: 'person_audio' });
       call.emit({ type: 'input_audio_buffer.committed', item_id: 'person_audio' });
       call.emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'person_audio', transcript: words });
@@ -3644,6 +3672,41 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         return;
       }
       const cedarQueued = t('voiceSurface.sessionSendQueued', { title: 'Cedar Plan' });
+      if (overtakenReadout) {
+        await vi.waitFor(() => expect(requests).toEqual([
+          expect.objectContaining({ sessionId: 'cedar-plan', message: first.message }),
+        ]));
+        call.personSays('What is the weather like?');
+        await vi.waitFor(() => expect(call.replyRequests()).toBe(replyRequests + 2));
+        heldReply.resolve();
+        await vi.waitFor(() => expect(result('first')).toMatchObject({ ok: true, status: 'accepted', title: 'Cedar Plan' }));
+        const weather = { type: 'message', id: 'weather_item', role: 'assistant' };
+        const firstWeatherSource = call.speaker.sources.length;
+        call.beginReply('weather', weather.id);
+        call.playReply('weather');
+        call.emit({ type: 'response.output_audio_transcript.done', response_id: 'weather', item_id: weather.id,
+          transcript: 'It is sunny.' });
+        call.endReply('weather', [weather]);
+        await vi.waitFor(() => expect(call.speaker.sources[firstWeatherSource]?.start).toHaveBeenCalled());
+        call.speaker.sources[firstWeatherSource]!.onended?.();
+        await vi.waitFor(() => expect(call.forcedWords()).toEqual([cedarQueued]));
+        const fails = order === 'after an overtaken readout fails';
+        if (fails) {
+          const itemId = call.sent().find(event => event.item?.type === 'force_message')!.item.id;
+          call.beginReply('readout', itemId);
+          call.emit({ type: 'response.done', response: { id: 'readout', status: 'failed', output: [],
+            status_details: { error: { code: 'voice_upstream_failed' } } } });
+          await vi.waitFor(() => expect(call.replyRequests()).toBe(replyRequests + 3));
+        } else {
+          await call.playForcedWords();
+        }
+        await settleHostedVoiceEvents();
+        expect(call.forcedWords()).toEqual([cedarQueued]);
+        expect(call.spokenTexts().filter(text => text.includes('Finish that request now'))).toHaveLength(fails ? 1 : 0);
+        expect(call.replyRequests()).toBe(replyRequests + (fails ? 3 : 2));
+        expect(requests).toHaveLength(1);
+        return;
+      }
       await vi.waitFor(() => expect(call.forcedWords()).toEqual([cedarQueued]));
       // Sync reports the first Agent's answer before the app finishes speaking its receipt.
       const address = { serverId, sessionId: 'cedar-plan' };
@@ -4868,6 +4931,20 @@ describe('realtime_openai source-composed WebRTC gate', () => {
 
           expect(requestBindings).toEqual(['account-a']);
           expect(callAuthorizations).toEqual(['Bearer ek_account-a']);
+          const question = 'Which branch contains the fixtures?';
+          const item_id = 'unanswered-audio';
+          const openAiEvents = (peer: TestVoiceWebRtcPeer) => peer.channel.sent.map(frame => JSON.parse(frame));
+          const replyCount = (peer: TestVoiceWebRtcPeer) => openAiEvents(peer).filter(event => event.type === 'response.create').length;
+          const beforeQuestion = replyCount(firstPeer);
+          for (const [sequence, type] of [
+            'input_audio_buffer.speech_started',
+            'input_audio_buffer.speech_stopped',
+            'input_audio_buffer.committed',
+            'conversation.item.input_audio_transcription.completed',
+          ].entries()) {
+            firstPeer.channel.message(JSON.stringify({ type, item_id, event_id: `unanswered-${sequence}`, transcript: question }));
+          }
+          await vi.waitFor(() => expect(replyCount(firstPeer)).toBe(beforeQuestion + 1));
           binding = nextBinding;
           await environment.selectConnectedAccount(binding);
           const reconnect = composed.requestReconnect();
@@ -4890,6 +4967,12 @@ describe('realtime_openai source-composed WebRTC gate', () => {
           await waitForTestEvent(composed.runtime.adapter.subscribe!, () => expect(
             composed.runtime.adapter.getSnapshot().status,
           ).toBe('connected'));
+          expect(openAiEvents(reconnectPeer).filter(event =>
+            event.type === 'response.create' || event.item?.content?.some((part: { text?: string }) => part.text === question),
+          )).toMatchObject([
+            { type: 'conversation.item.create', item: { role: 'user' } },
+            { type: 'response.create' },
+          ]);
 
           await composed.runtime.adapter.stop({
             sessionId: composed.controlSessionId,

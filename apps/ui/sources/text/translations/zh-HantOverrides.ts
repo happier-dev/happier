@@ -7887,6 +7887,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         reviewedFormChanged: '未傳送任何內容，因為詢問之後表單發生了變化。代理需要重新詢問。',
         browserSelectorAmbiguous: '有多個可見元素符合條件。你指的是哪一個？',
         browserFieldValueRejected: '頁面未接受在該欄位中輸入的內容。',
+        browserPageBusy: '頁面仍在處理其他操作。請稍後再試。',
         personHadControl: '當時由人控制，因此代理已停止。請交還控制權，然後讓它重試。',
         agentMustLookAgain: '代理需要先重新查看頁面，才能繼續操作。請讓它重試。',
         agentIsolationUnavailable:

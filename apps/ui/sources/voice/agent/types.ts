@@ -38,7 +38,7 @@ export type VoiceAgentSpokenPicture = Readonly<{
   images: readonly (import('@happier-dev/protocol/voice/voiceVisualFeatureContract').VoiceMediaImagePart & Readonly<{
     annotation?: NonNullable<import('@happier-dev/protocol/execution/runs/streaming').ExecutionRunVoiceTurnImage['annotation']>;
   }>)[];
-  source: Readonly<{ signal: AbortSignal; isCurrent?(): boolean }>;
+  source: Readonly<{ signal: AbortSignal; isCurrent?(): boolean; didSendImage?(): void }>;
 }>;
 
 export type VoiceAgentSendTurnOptions = Readonly<{

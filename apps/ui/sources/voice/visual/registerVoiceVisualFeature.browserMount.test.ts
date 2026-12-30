@@ -1,11 +1,13 @@
 import { existsSync } from 'node:fs';
 import { createElement } from 'react';
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, renderScreen } from '@/dev/testkit';
+import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
 import { usePrivateEntry } from '@/components/ui/forms/privateEntry';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BrowserContextItemV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { decodeVoiceActionRequest } from '@happier-dev/protocol/voice/actions';
+import type { VoiceAgentClient } from '@/voice/agent/types';
 import { registerVoiceVisualFeature } from './registerVoiceVisualFeature';
 
 const { machineRpc, download } = vi.hoisted(() => ({ machineRpc: vi.fn(), download: vi.fn() }));
@@ -492,36 +494,65 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         }
     });
 
-    it.each(['auto', 'live_watch'] as const)('keeps the person’s mark and lets Local Voice move its own arrow in %s', async (observationMode) => {
+    it.each(['auto', 'live_watch'] as const)('sends only current, new Browser drawings through Local Voice in %s', async (observationMode) => {
         const { feature, selection, attempt } = await mountedBrowser('see');
         const { stopControl, readView } = await mountBrowserControl(selection);
-        const source = { uri: 'data:image/png;base64,CQ==', width: 1000, height: 1000, scale: 1 };
+        const { VOICE_REALTIME_CONTROL_LIMITS } = await import('@/voice/runtime/connection/VoiceRealtimeConnection');
+        const oversizedImage = Buffer.alloc(VOICE_REALTIME_CONTROL_LIMITS.outboundControlBytes);
+        const source = { uri: `data:image/png;base64,${oversizedImage.toString('base64')}`, width: 1000, height: 1000, scale: 1 };
         const { adapter, stopAnnotation } = await mountBrowserDraft(selection, readView, source);
         const { getStorage } = await import('@/sync/domains/state/storage');
+        const { streamVoiceAgentTurn } = await import('@/voice/agent/streamVoiceAgentTurn');
         const storage = getStorage();
         const previous = storage.getState();
+        const machine = createMachineFixture({ id: selection.machineId });
         const personMark = { id: 'my-mark', kind: 'rectangle', rect: { x: 10, y: 10, width: 40, height: 40 },
             color: 'blue', size: 'm' } as const;
         const arrow = { id: 'voice-arrow', kind: 'arrow', from: { x: 0, y: 0 }, to: { x: 100, y: 100 },
             color: 'red', size: 'm' } as const;
+        const startTurnStream = vi.fn<VoiceAgentClient['startTurnStream']>(async () => ({ streamId: 'answer' }));
+        const unexpected = async () => { throw new Error('Unexpected Voice daemon request'); };
+        const client: VoiceAgentClient = {
+            startTurnStream,
+            readTurnStream: async () => ({ streamId: 'answer', events: [], nextCursor: 0, done: true }),
+            start: unexpected, sendTurn: unexpected, welcome: unexpected, cancelTurnStream: unexpected,
+            commit: unexpected, stop: unexpected,
+        };
+        const ask = async (text: string) => {
+            const prepared = await feature.prepareSharedSpokenTurn(text, 'Local conversation', attempt.signal, true);
+            await streamVoiceAgentTurn({ sessionId: 'voice',
+                handle: { client, voiceAgentId: 'run', rpcSessionId: 'voice' }, userText: text, displayUserText: text,
+                picture: prepared?.status === 'sent' ? prepared.result : undefined });
+            return startTurnStream.mock.lastCall?.[0].images ?? [];
+        };
+        const bitmap = { width: 1, height: 1, close() {} };
+        const decode = vi.fn(async () => bitmap);
+        const startedDecode = createDeferred<void>();
+        const finishDecode = createDeferred<typeof bitmap>();
+        vi.stubGlobal('createImageBitmap', decode);
+        vi.stubGlobal('OffscreenCanvas', class {
+            getContext() { return { drawImage() {} }; }
+            async convertToBlob(options: ImageEncodeOptions) { return new Blob([Uint8Array.of(9)], { type: options.type }); }
+        });
         try {
             storage.setState({ settingsScope: scope, settings: { ...previous.settings, voice: { ...previous.settings.voice,
-                visual: { ...previous.settings.voice.visual, observationMode } } } });
+                visual: { ...previous.settings.voice.visual, observationMode } } },
+                machineRecordsByServerId: { ...previous.machineRecordsByServerId,
+                    [scope.serverId]: { [machine.id]: { ...machine, metadata: { ...machine.metadata!, happyHomeDir: '/machine-home' } } },
+                } });
             await adapter.applyOperations?.({ operations: [{ kind: 'mark.add', mark: personMark }] });
-            const first = await feature.prepareSharedSpokenTurn('add-arrow', 'Local conversation', attempt.signal, true);
-            if (first?.status !== 'sent') throw new Error('Expected the held Browser picture');
-            const original = first.result.images[0]?.annotation;
+            const [first] = await ask('Where is Save?');
+            const original = first?.annotation;
             if (!original) throw new Error('Expected an addressable Browser picture');
             expect(original.marks?.marks).toEqual([personMark]);
             expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: {
                 scope, target: { kind: 'capture', captureRef: original.captureId }, operations: [{ kind: 'mark.add', mark: arrow }],
             } })).toEqual({ status: 'replaced' });
 
-            const second = await feature.prepareSharedSpokenTurn('move-arrow', 'Local conversation', attempt.signal, true);
-            if (second?.status !== 'sent') throw new Error('Expected the held Browser picture on the next question');
-            expect(second.result.images).toHaveLength(1);
-            expect(second.result.images[0]?.bytes).toEqual(first.result.images[0]?.bytes);
-            const next = second.result.images[0]?.annotation;
+            const second = await ask('Can you move the arrow?');
+            expect(second).toHaveLength(1);
+            expect(second[0]?.base64).toBe(first.base64);
+            const next = second[0]?.annotation;
             if (!next) throw new Error('Expected an addressable Browser picture');
             expect(next.marks?.marks).toEqual([personMark]);
             expect(next.voiceMarks?.marks).toEqual([arrow]);
@@ -531,16 +562,58 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
             } })).toEqual({ status: 'replaced' });
             expect(feature.readBrowserPictures(scope, selection.target)?.readGuidance(adapter.readFrozenDraft?.() ?? null)?.voice.marks)
                 .toEqual([moved]);
+            decode.mockImplementationOnce(async () => {
+                startedDecode.resolve();
+                return finishDecode.promise;
+            });
+            const preparing = ask('What are you pointing at?');
+            await startedDecode.promise;
+            feature.readBrowserPictures(scope, selection.target)?.dismiss();
+            finishDecode.resolve(bitmap);
+            expect.soft(await preparing).toEqual([]);
             expect(adapter.readFrozenDraft?.()?.document.marks).toEqual([personMark]);
 
+            const freshMark = { ...personMark, id: 'fresh-mark', rect: { ...personMark.rect, x: 50 } };
+            await adapter.applyOperations?.({ operations: [{ kind: 'mark.add', mark: freshMark }] });
+            const [edited] = await ask('What did I circle?');
+            expect(edited?.annotation?.marks?.marks).toEqual([personMark, freshMark]);
+            expect(edited?.annotation?.voiceMarks).toBeUndefined();
+
+            const freshBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
+            if (observationMode === 'auto') {
+                const { browserSessionId, viewId, navigationGeneration } = selection.target;
+                machineRpc.mockResolvedValueOnce({ protocolVersion: 1, result: BrowserContextItemV1Schema.parse({
+                    v: 1, kind: 'browserScreenshot', contextId: 'fresh', sourceViewId: viewId, sourceAdapterKind: 'chromiumSidecar',
+                    navigationGeneration, fidelity: 'cdp', lifecycleState: 'available', redactionLevel: 'none',
+                    capturedAtMs: 5, viewport: { width: 1, height: 1 },
+                    media: { mediaId: 'fresh', mediaKind: 'image', width: 1, height: 1, sizeBytes: freshBytes.length,
+                        file: { sessionId: browserSessionId, storage: 'daemon', path: '/captures/fresh.png', mimeType: 'image/png', sha256: 'a'.repeat(64) } },
+                }) });
+                download.mockImplementationOnce(async ({ destination }) => {
+                    await destination.writeBytes(freshBytes);
+                    await destination.close();
+                    return { ok: true };
+                });
+            }
+            const unchanged = await ask('And what else?');
+            expect.soft(unchanged.map(image => image.base64)).toEqual(observationMode === 'auto' ? [freshBytes.toString('base64')] : []);
+            expect(unchanged[0]?.annotation?.marks).toBeUndefined();
+
+            const canvas = installImageAnnotationCanvasBoundary();
+            const attachment = feature.readSharedObservation('Attach drawing to Session', 'session_attachment');
+            expect(await attachment?.readImage(attempt.signal)).toEqual({ kind: 'image', mimeType: 'image/png', bytes: Uint8Array.of(9, 8, 7) });
+            expect(canvas.draws).toHaveLength(2);
             feature.stopSharing(selection);
-            expect(second.result.source.isCurrent?.()).toBe(false);
             expect(await feature.prepareSharedSpokenTurn('after-stop', 'Local conversation', attempt.signal, true)).toBeNull();
         } finally {
-            storage.setState({ settingsScope: previous.settingsScope, settings: previous.settings });
+            storage.setState({ settingsScope: previous.settingsScope, settings: previous.settings,
+                machineRecordsByServerId: previous.machineRecordsByServerId });
+            machineRpc.mockReset();
+            download.mockReset();
             stopAnnotation();
             stopControl();
             attempt.abort();
+            vi.unstubAllGlobals();
         }
     });
 

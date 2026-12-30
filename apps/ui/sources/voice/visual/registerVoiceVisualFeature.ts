@@ -259,10 +259,9 @@ function readSharedBrowserObservation(
                 const { source, document } = drawing;
                 const { uri, width, height, scale } = source;
                 if (localVoice && !concealment && uri.startsWith(prefix)) {
-                    const voiceMarks = held?.readGuidance(marked)?.voice;
                     return preparePicture({
                         kind: 'image', mimeType: 'image/png', bytes: decodeBase64(uri.slice(prefix.length)), marks: document,
-                        ...(voiceMarks ? { voiceMarks } : {}),
+                        ...(guidance ? { voiceMarks: guidance.voice } : {}),
                     }, { width, height, scale }, target.navigationGeneration, signal);
                 }
                 const [{ flattenAnnotatedImage }, { omitCoveredWords }] = await Promise.all([
@@ -409,6 +408,7 @@ export async function registerVoiceVisualFeature(
     const waitingRequests = createVoiceWaitingRequests({
         signal: attempt.signal,
         present: presentVoiceCard,
+        beginSessionReply: voiceHooks.onSessionReplyAwaited,
         tell(end) {
             voiceHooks.onWatchReport(() => {
                 const continues = end.continues();
@@ -1061,7 +1061,7 @@ export async function registerVoiceVisualFeature(
             const { observationMode } = readVoiceVisualPreferences(scope);
             const snapshot = observationMode === 'auto';
             if (!computer) return browser ? readSharedBrowserObservation(
-                browser, label, snapshot, feature.readComputerPictureConcealment, delivery ? undefined : sentDrawings,
+                browser, label, snapshot, feature.readComputerPictureConcealment, sessionAttachment ? undefined : sentDrawings,
                 delivery, sessionAttachment ? null : registered.readBrowserPictures(browser.accountScope, browser.target),
             ) : null;
             return mounted.readHeldComputerObservation(label, snapshot ? async (selection, signal) => {

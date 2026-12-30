@@ -379,15 +379,15 @@ describe('a watch started by speaking', () => {
         const failure = t('settingsVoice.local.machineErrors.voice_response_incomplete');
         await withCall(async call => {
             const said = () => call.sent().filter(event => event.item?.type === 'force_message' && event.item.content[0].text === failure);
-            const failReply = (id: string) => {
-                call.beginReply(id);
+            const failReply = (id: string, itemId?: string) => {
+                call.beginReply(id, itemId);
                 call.emit({ type: 'response.done', response: { id, status: 'failed', output: [] } });
             };
             expect(await call.askFor('Tell me when this changes', 'startVoiceWatch', { target: { kind: 'marked_region' } })).toMatchObject({ ok: false });
             failReply('after_the_tool');
             await vi.waitFor(() => expect(said()).toHaveLength(1));
             // The voice service refuses that sentence too: nothing goes round, and the call goes on.
-            failReply('the_sentence');
+            failReply('the_sentence', said()[0]!.item.id);
             await settled();
             expect(said()).toHaveLength(1);
             expect(getVoiceSessionSnapshot().status).toBe('connected');
@@ -413,7 +413,7 @@ describe('a watch started by speaking', () => {
             };
             await ask('empty', false);
             await vi.waitFor(() => expect(said()).toHaveLength(1));
-            call.beginReply('the_sentence');
+            call.beginReply('the_sentence', said()[0]!.item.id);
             call.emit({ type: 'response.done', response: { id: 'the_sentence', status: 'failed', output: [] } });
             await settled();
             expect(said()).toHaveLength(1);
@@ -730,7 +730,7 @@ describe('a Session watched by speaking', () => {
             await vi.waitFor(() => expect(call.forcedWords()).toEqual([confirmation]));
             const playback = call.sent().find(event => event.item?.type === 'force_message')!.item;
             const sourceCount = call.speaker.sources.length;
-            call.beginReply('watch-confirmation');
+            call.beginReply('watch-confirmation', playback.id);
             call.emit({ type: 'response.output_audio.delta', response_id: 'watch-confirmation', item_id: playback.id,
                 delta: Buffer.from(new Int16Array(24_000).fill(8_000).buffer).toString('base64') });
             await vi.waitFor(() => expect(call.speaker.sources.length).toBeGreaterThan(sourceCount));

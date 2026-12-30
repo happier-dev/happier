@@ -21,6 +21,7 @@ import {
 } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
 import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
+import { useHostActivelyFocused } from '@/utils/runtime/useHostActivelyViewed';
 import {
   getSessionName,
   getSessionStatus,
@@ -207,6 +208,7 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
   const voice = model.attemptControl;
   const sheet = props.presentation === 'sheet';
   const holdEnabled = useLocalSetting('voiceHoldToTalkEnabled');
+  const isActivelyFocused = useHostActivelyFocused();
   const turn = React.useMemo(() => ({
     canBargeIn: model.canBargeIn,
     onBargeIn: model.onBargeIn,
@@ -254,6 +256,7 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
             accessibilityHint={voice.surfaceState === 'connecting' ? undefined : t('voicePresence.holdToTalkHint')}
             onPress={voice.onToggle}
             beginHoldToTalk={voice.beginHoldToTalk}
+            isActivelyFocused={isActivelyFocused}
           />
         ) : <VoiceMark voice={voice} size={sheet ? 64 : 44} />}
         <View style={styles.heroText}>

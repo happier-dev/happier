@@ -9033,6 +9033,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         reviewedFormChanged: 'Es wurde nichts gesendet, weil sich das Formular nach der Frage geändert hat. Der Agent muss erneut fragen.',
         browserSelectorAmbiguous: 'Es passen mehrere sichtbare Elemente. Welches meinst du?',
         browserFieldValueRejected: 'Die Seite hat die Eingabe in diesem Feld nicht angenommen.',
+        browserPageBusy: 'Die Seite ist noch mit etwas anderem beschäftigt. Versuch es gleich noch einmal.',
         personHadControl: 'Eine Person hatte die Steuerung, deshalb hat der Agent aufgehört. Gib die Steuerung zurück und bitte ihn, es erneut zu versuchen.',
         agentMustLookAgain: 'Der Agent muss sich die Seite noch einmal ansehen, bevor er dort etwas tun kann. Bitte ihn, es erneut zu versuchen.',
         agentIsolationUnavailable:

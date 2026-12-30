@@ -8859,6 +8859,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       reviewedFormChanged: 'Rien n’a été envoyé, car le formulaire a changé après la question. L’agent doit redemander.',
       browserSelectorAmbiguous: 'Plusieurs éléments visibles correspondent. Lequel voulais-tu dire ?',
       browserFieldValueRejected: 'La page n’a pas accepté ce qui a été saisi dans ce champ.',
+      browserPageBusy: 'La page est encore occupée par autre chose. Réessaie dans un instant.',
       personHadControl: 'Une personne avait le contrôle, l’agent s’est donc arrêté. Rendez le contrôle, puis demandez-lui de réessayer.',
       agentMustLookAgain: 'L’agent doit regarder à nouveau la page avant d’y agir. Demandez-lui de réessayer.',
       agentIsolationUnavailable:

@@ -12,7 +12,7 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { resolveVoiceExecutionMachinePresentationFromState } from '@/voice/credentials/useExecutionMachinePresentation';
 import { t, tLoose } from '@/text';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings } from '@/voice/local/localVoiceSettings';
+import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings, resolveLocalVoiceDaemonSttPackId } from '@/voice/local/localVoiceSettings';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 import { DaemonVoiceInferenceClient } from '@/voice/runtime/daemonInference/DaemonVoiceInferenceClient';
 import { DAEMON_VOICE_INFERENCE_CLIENT_ERROR_CODES, type DaemonVoiceInferenceClientErrorCode } from '@/voice/runtime/daemonInference/daemonVoiceInferenceErrors';
@@ -240,10 +240,13 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
         const isRoleModel = operation.startsWith('stt_') || operation.startsWith('tts_');
         if (isRoleModel && purpose === 'conversation' && voice.providerId !== 'local_conversation') return unavailable('local_voice_service_not_selected');
         if (isRoleModel && (dictation?.source === 'hosted' || selected.provider !== 'local_neural')) return unavailable('local_neural_engine_not_selected');
-        const packId = input?.kind === 'model_pack' ? resolveCanonicalModelPackId(input.packId)
-            : resolveCanonicalModelPackId(selected.localNeural.assetId ?? getDefaultModelPackId(role) ?? '');
-        if (isRoleModel && input?.kind === 'model_pack' && packId !== resolveCanonicalModelPackId(selected.localNeural.assetId ?? getDefaultModelPackId(role) ?? '')) return unavailable('selected_model_pack_changed');
         const execution = isRoleModel ? resolveLocalNeuralExecutionPolicy({ requestedExecution: selected.localNeural.execution }).preferredExecution : 'daemon';
+        const selectedPackId = isRoleModel && role === 'stt_sherpa' && execution === 'daemon'
+            ? resolveLocalVoiceDaemonSttPackId(stt.localNeural.assetId, dictation ? voice.dictation.language : stt.localNeural.language)
+            : selected.localNeural.assetId ?? getDefaultModelPackId(role);
+        const canonicalSelectedPackId = resolveCanonicalModelPackId(selectedPackId ?? '');
+        const packId = input?.kind === 'model_pack' ? resolveCanonicalModelPackId(input.packId) : canonicalSelectedPackId;
+        if (isRoleModel && input?.kind === 'model_pack' && packId !== canonicalSelectedPackId) return unavailable('selected_model_pack_changed');
         if (cancelsModel) {
             if (!cancellation || cancellation.target.execution !== execution
                 || execution === 'daemon' && cancellation.target.machineId !== machineId) return unavailable('model_operation_changed');

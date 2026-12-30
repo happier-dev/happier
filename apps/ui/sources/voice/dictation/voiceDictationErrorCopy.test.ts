@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { VoiceCaptureBusyError } from '@/voice/runtime/input/VoiceCaptureAdmissionController';
+import { VOICE_MACHINE_ERROR_TRANSLATION_KEYS } from '@/voice/runtime/machine/voiceMachineErrorCopy';
 
 import type { VoiceDictationFailureReason } from './VoiceDictationController';
 import {
@@ -12,6 +13,7 @@ import {
 const EXPECTED_FAILURE_KEYS = {
     server_unreachable: 'settingsPlugins.targetSelection.unreachableThisHome',
     capture_failed: 'voiceAssistant.dictationErrors.captureFailed',
+    speech_recognition_unavailable: VOICE_MACHINE_ERROR_TRANSLATION_KEYS.speech_recognition_unavailable,
     mic_ended: 'settingsVoice.local.machineErrors.mic_ended',
     mic_permission_revoked: 'settingsVoice.local.machineErrors.mic_permission_denied',
     provider_unavailable: 'voiceAssistant.dictationErrors.providerUnavailable',

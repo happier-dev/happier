@@ -107,6 +107,7 @@ export async function streamVoiceAgentTurn(params: Readonly<{
             ...(params.resume === true ? { resume: true } : {}),
             ...(params.options?.userTranscript ? { userTranscript: params.options.userTranscript } : {}),
         });
+        if (images?.length) picture?.source.didSendImage?.();
         if (daemonSpeechStreamDiagnostics.isLatencyObserved()) {
             daemonSpeechStreamDiagnostics.recordLatency({ phase: 'agent_stream_join', sessionId: params.sessionId, streamId: started.streamId });
         }

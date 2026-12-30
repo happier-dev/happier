@@ -9039,6 +9039,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       reviewedFormChanged: 'No se envió nada porque el formulario cambió después de la pregunta. El agente tiene que volver a preguntar.',
       browserSelectorAmbiguous: 'Coincide más de un elemento visible. ¿A cuál te referías?',
       browserFieldValueRejected: 'La página no aceptó lo que se introdujo en ese campo.',
+      browserPageBusy: 'La página sigue ocupada con otra cosa. Inténtalo de nuevo en un momento.',
       personHadControl: 'Una persona tenía el control, así que el agente se detuvo. Devuelve el control y pídele que lo intente de nuevo.',
       agentMustLookAgain: 'El agente tiene que volver a mirar la página antes de actuar en ella. Pídele que lo intente de nuevo.',
       agentIsolationUnavailable:

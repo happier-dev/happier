@@ -8534,6 +8534,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         reviewedFormChanged: 'No s’ha enviat res, perquè el formulari ha canviat després de la pregunta. L’agent ho ha de tornar a preguntar.',
         browserSelectorAmbiguous: 'Hi ha més d’un element visible que coincideix. A quin et referies?',
         browserFieldValueRejected: 'La pàgina no ha acceptat el que s’ha introduït en aquest camp.',
+        browserPageBusy: 'La pàgina encara està ocupada amb una altra cosa. Torna-ho a provar d’aquí a un moment.',
         personHadControl: 'Una persona tenia el control, així que l’agent s’ha aturat. Torna-li el control i demana-li que ho torni a provar.',
         agentMustLookAgain: 'L’agent ha de tornar a mirar la pàgina abans d’actuar-hi. Demana-li que ho torni a provar.',
         agentIsolationUnavailable:

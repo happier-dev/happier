@@ -1,4 +1,5 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import {
     BrowserAutomationActionResultV1Schema, serializeBrowserReviewedFormV1,
     type BrowserAutomationControllerStateV1, type BrowserReviewedFormV1,
@@ -392,7 +393,7 @@ export function createVoiceBrowserWork(host: Readonly<{
         }
         if (!result.ok && NOT_CLICKED.has(result.errorCode)) {
             patch({ phase: 'refused', review: null, messages: describeFailure(result) });
-            return result;
+            return { ...result, details: { ...readRecord(result.details), status: 'not_sent' } };
         }
         const clicked = interaction?.kind === 'submission';
         const pageMessages = clicked ? interaction.messages : [];

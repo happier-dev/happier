@@ -115,7 +115,7 @@ import { isBundledAgentSessionRealtimeProvider } from '@/voice/registry/internal
 import { useVoiceProviderRuntimeDemand } from '@/voice/session/useVoiceProviderRuntimeDemand';
 import { getExternalVoiceProviderRegistration } from '@/voice/registry/externalVoiceProviderRegistrations';
 import { bindVoiceProviderRuntimeDemandActivation, rejectVoiceProviderRuntimeDemands } from '@/voice/session/voiceProviderRuntimeDemand';
-import { resolveStoredVoiceProviderId } from '@/voice/settings/resolveVoiceProviderId';
+import { hasSelectedContributedVoiceProvider } from '@/voice/settings/resolveVoiceProviderId';
 
 import { PluginPageLaunchInputScope } from '@/components/plugins/pages/pluginPageNavigation';
 import {
@@ -669,7 +669,7 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         [...voiceRuntimeDemand].filter(id => !isBundledAgentSessionRealtimeProvider(id)),
     ), [voiceRuntimeDemand]);
     const consumerDemand = usePluginUiExecutableConsumerDemand(accountLifetime?.scope ?? null);
-    const selectedVoiceProviderId = useSettingsSelector(settings => resolveStoredVoiceProviderId(settings.voiceSettingsV1.providerId), ['voiceSettingsV1']);
+    const selectedContributedVoice = useSettingsSelector(settings => hasSelectedContributedVoiceProvider(settings.voice), ['voice']);
     // A selected Voice provider needs its catalog at startup. Only an active
     // adapter needs the owning plugin's renderer and bundle declarations.
     const voiceSections = React.useMemo(() => {
@@ -682,8 +682,7 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
             ...[...pluginIds].sort().map(pluginId => daemonProjectionPluginSectionId('familiesById.pluginUi', pluginId)),
         ]);
     }, [voiceProviderIds]);
-    const voiceProjectionDemand = (selectedVoiceProviderId !== null && parseQualifiedPluginContributionKey(selectedVoiceProviderId) !== null)
-        || voiceSections !== VOICE_PROVIDER_PROJECTION_SECTIONS;
+    const voiceProjectionDemand = selectedContributedVoice || voiceSections !== VOICE_PROVIDER_PROJECTION_SECTIONS;
     usePluginAccountAvailabilityDemand(accountLifetime?.scope ?? null, voiceProjectionDemand);
     // Settings can also acquire the same catalog. Keep the Shell's wider
     // presentation observer passive and share Machine currentness and bytes.
@@ -693,7 +692,8 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         enabled: declarationReady && voiceProjectionDemand,
         sections: voiceSections,
     });
-    const voiceProjectionCurrentness = voiceCurrentness && (!voiceProjectionDemand || voiceCurrentness.phase === 'current')
+    const voiceProjectionCurrentness = voiceCurrentness
+        && (!voiceProjectionDemand || (voiceCurrentness.phase === 'current' && voiceCurrentness.voiceProviderProjection))
         ? voiceCurrentness : scopedVoiceCurrentness;
     const voiceProjectionAcquiring = voiceProjectionDemand && Boolean(voiceExecutionMachineId) && (
         !declarationReady
@@ -702,12 +702,9 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
     const {
         interactionEnabled: voiceInteractionEnabled,
         machineId: voiceMachineId,
-        pluginUiProjection: voicePresentation,
-        partialVoiceProviderProjection,
+        voiceProviderProjection: voicePluginUiProjection = null,
         serverId: voiceServerId,
     } = voiceProjectionCurrentness;
-    // A Settings read settles Voice declarations without loading the rest of the Machine's UI.
-    const voicePluginUiProjection = partialVoiceProviderProjection ?? voicePresentation;
     const connectedAccountScopeKey = activeServer.serverId?.trim() || 'default';
     const voiceRuntimeGenerationRevision = React.useSyncExternalStore(
         subscribeBundledConversationRuntimeGeneration,

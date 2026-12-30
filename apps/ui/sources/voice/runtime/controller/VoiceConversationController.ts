@@ -363,6 +363,11 @@ function isStopped(attempt: Attempt, responseId: string): boolean {
   return attempt.responseStops.get(responseId)?.signal.aborted === true;
 }
 
+function isUnansweredResponse(attempt: Attempt, id: string, input: ResponseInput): boolean {
+  return input.personTurnSeq !== undefined && input.followUp?.isUntold() !== false
+    && !input.hasToolCalls && id !== attempt.outputResponseId && !isStopped(attempt, id);
+}
+
 function clearInputOrigins(attempt: Attempt): void {
   attempt.pendingResponseInput = null;
   attempt.currentTurnInput = null;
@@ -683,6 +688,15 @@ export function createVoiceConversationController(
     invalidatePendingReadout(attempt);
     void attempt.heldInput?.cancel().catch(() => undefined);
     const previousConnection = attempt.connection;
+    const turn = attempt.currentTurnInput;
+    // The OpenAI transports replay the transcript on reconnect. Keep only a spoken turn that
+    // has not begun an answer or admitted any work. The old response ID belongs to the old carrier.
+    const replyControls = reason === 'reconnect' ? deps.adapter.encodePostInputCommitControls?.() : undefined;
+    const unanswered = replyControls?.length && turn?.origin === 'person' && turn.audioItemId !== undefined && !turn.stopped
+      && !turn.hasToolCalls && ((turn === attempt.pendingResponseInput && attempt.replyAwaited)
+        || [...attempt.responseInputs].some(([id, input]) => turn === input && isUnansweredResponse(attempt, id, input)))
+      ? turn
+      : null;
     try {
       if (reason === 'auth_refresh') {
         let refreshed = false;
@@ -716,6 +730,11 @@ export function createVoiceConversationController(
         try {
           if (reconnectAttempt === 1 && previousConnection) {
             clearInputOrigins(attempt);
+            if (unanswered) {
+              // Keep the pending turn reachable by Stop while the replacement opens.
+              attempt.pendingResponseInput = attempt.currentTurnInput = unanswered;
+              attempt.responseRequested = true;
+            }
             if (attempt.connection === previousConnection) attempt.connection = null;
             await previousConnection.close({ code: 'remote_close' }).catch(() => {});
             await endProviderSession(attempt, 'reconnect');
@@ -810,6 +829,13 @@ export function createVoiceConversationController(
             connection: nextConnection,
             signal: attempt.abortController.signal,
           })));
+          if (unanswered && !unanswered.stopped) {
+            for (const event of replyControls ?? []) {
+              if (!owns(attempt) || !deps.isSelectionCurrent() || unanswered.stopped) break;
+              await nextConnection.sendControl(event);
+              attempt.replyAwaited = !unanswered.stopped;
+            }
+          }
         } catch (error) {
           await nextConnection.close({ code: 'error' }).catch(() => {});
           if (!owns(attempt)) return;
@@ -1640,8 +1666,7 @@ export function createVoiceConversationController(
   const isAnswerOwed = (): boolean => {
     const attempt = current;
     return !!attempt && (attempt.untoldResults.size > 0 || [...attempt.responseInputs].some(([id, input]) =>
-      input.personTurnSeq !== undefined && input.followUp?.isUntold() !== false
-      && !input.hasToolCalls && id !== attempt.outputResponseId && !isStopped(attempt, id)));
+      isUnansweredResponse(attempt, id, input)));
   };
 
   const takeBackOpenReply = (): boolean => {

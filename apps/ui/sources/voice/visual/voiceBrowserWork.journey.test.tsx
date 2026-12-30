@@ -1762,7 +1762,8 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             expect(await deciding).toMatchObject(confirmed
                 ? { status: 'success', output: { status: 'page_answered' }, summary: 'The page answered: Message sent' }
                 : { status: 'error', errorCode: clicked ? 'outcome_unknown' : 'human_interrupted',
-                    summary: clicked ? `${t('browserTool.clickedPage')}. ${t('voicePresence.browserWork.unconfirmed')}` : t('voicePresence.browserWork.notSent') });
+                    summary: clicked ? `${t('browserTool.clickedPage')}. ${t('voicePresence.browserWork.unconfirmed')}`
+                        : `${t('voicePresence.browserWork.notSent')}. ${t('errors.personHadControl')}` });
             const outcome = t(confirmed ? 'voicePresence.browserWork.pageAnswered'
                 : clicked ? 'voicePresence.browserWork.unconfirmed' : 'voicePresence.browserWork.notSent');
             await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-hand-back')).not.toBeNull());
@@ -2756,7 +2757,10 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await reached.promise;
         try {
             const result = await draft.tool('approval_request_decide', { artifactId: asked.artifactId, decision: 'approve' });
-            expect(result).toMatchObject({ status: 'error', errorCode: 'automation_busy' });
+            expect(result).toMatchObject({
+                status: 'error', errorCode: 'automation_busy',
+                summary: `${t('voicePresence.browserWork.notSent')}. ${t('errors.browserPageBusy')}`,
+            });
             expect(work.read()).toMatchObject({ phase: 'refused', review: null });
             expect(sent).toEqual([]);
         } finally {

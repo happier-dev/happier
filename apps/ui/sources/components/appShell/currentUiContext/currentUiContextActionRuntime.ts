@@ -178,11 +178,11 @@ export async function executeCurrentUiContextAction(
     if (request.actionId === CURRENT_UI_CONTEXT_REVEAL_ACTION_ID) {
         const { targetId, settingAnchor } = request.input as CurrentUiContextRevealInput;
         if (settingAnchor !== undefined) {
-            if (port.readCurrentUiContext(undefined, requesterScope) === null) return rendererUnavailable();
+            if (port.readCurrentUiContext(route?.recordPin, requesterScope) === null) return rendererUnavailable();
             const { resolveSettingAnchorHref } = await import('@/components/settings/catalog/settingAnchorHref');
             const [href, { router }] = await Promise.all([resolveSettingAnchorHref(settingAnchor), import('expo-router')]);
             if (href === null) return { ok: false, errorCode: 'unsupported_action', error: 'current_ui_target_unavailable' };
-            const foreground = port.readCurrentUiContext(undefined, requesterScope);
+            const foreground = port.readCurrentUiContext(route?.recordPin, requesterScope);
             if (request.context.signal?.aborted || foreground === null) return rendererUnavailable();
             if (!canActivateCurrentUiContextMount(foreground)) return { ok: false, errorCode: 'unsupported_action', error: 'current_ui_target_unavailable' };
             // The row marks itself on arrival, exactly as it does for a person who opened it from search.

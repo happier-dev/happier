@@ -92,7 +92,7 @@ export function createLocalVoiceAdapter(
     await Promise.all([
       // First, because ending the reply is the quiet moment a finished request waits for to be told.
       stopVoiceSessionSharedWork(),
-      localVoiceRuntimeController.abortTurn(opts.sessionId),
+      localVoiceRuntimeController.abortTurn(opts.sessionId, true),
     ]);
   };
 

@@ -13,7 +13,10 @@ export function createOpenAiHostTextPlayback(input: Readonly<{
   send(event: VoiceRealtimeJsonValue): Promise<void>;
   capture(): VoiceOutputPlayback | null;
   onSyntheticResponseRequested?: () => void;
+  /** The service always echoes the forced item ID in response.output_item.added, including before synthesis failure. */
+  bindResponseToOutputItem?: true;
 }>) {
+  const bindingEvent = input.bindResponseToOutputItem ? 'response.output_item.added' : 'response.created';
   let utteranceSequence = 0;
   let pending: {
     text: string;
@@ -52,7 +55,8 @@ export function createOpenAiHostTextPlayback(input: Readonly<{
       } }).catch(() => current.finish(unavailable()));
     });
   };
-  const observe = (raw: unknown): void => {
+  // Only a failed response that belongs to this utterance claims the provider's error.
+  const observe = (raw: unknown): PlaybackResult | undefined => {
     const current = pending;
     if (!current) return;
     const event = record(raw);
@@ -60,8 +64,10 @@ export function createOpenAiHostTextPlayback(input: Readonly<{
     const type = normalizeOpenAiRealtimeEventType(event.type);
     if (type === 'error') { current.finish(unavailable()); return; }
     if (type === 'input_audio_buffer.speech_started') { cancel(); return; }
-    if (type === 'response.created') {
-      const id = record(event.response)?.id;
+    if (type === bindingEvent) {
+      // Hosted may send an earlier model reply while the forced utterance waits its turn.
+      if (type === 'response.output_item.added' && record(event.item)?.id !== current.itemId) return;
+      const id = type === 'response.output_item.added' ? event.response_id : record(event.response)?.id;
       if (current.responseId || typeof id !== 'string') { current.finish(unavailable()); return; }
       current.responseId = id;
       return;
@@ -83,7 +89,9 @@ export function createOpenAiHostTextPlayback(input: Readonly<{
     if (type !== 'response.done' || current.draining) return;
     if (record(event.response)?.status === 'cancelled') { cancel(); return; }
     if (record(event.response)?.status !== 'completed' || !current.hasAudio || current.heardText !== current.text) {
-      current.finish(unavailable()); return;
+      const result = unavailable();
+      current.finish(result);
+      return result;
     }
     current.draining = true;
     void current.playback.waitForDrain(current.signal).then(result => {

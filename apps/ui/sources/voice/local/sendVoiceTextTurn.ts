@@ -226,6 +226,7 @@ async function dispatchVoiceTextTurn(
   }
 
   const transitionVoiceRuntimeToIdleIfCurrent = (idleParams: Parameters<typeof transitionVoiceRuntimeToIdle>[0]) => {
+    if (params.signal?.aborted && !params.playbackController.isEpochCurrent(playbackEpoch)) return;
     const snapshot = voiceConversationRuntimeMachine.getSnapshot();
     if (snapshot.controlSessionId !== sessionId) {
       return;
@@ -291,6 +292,7 @@ async function dispatchVoiceTextTurn(
     params.onTtsStarted?.(spokenReplyText, currentAssistantEntryId, startsReply);
   };
   const clearReplyTtsGuard = () => {
+    if (params.signal?.aborted && !params.playbackController.isEpochCurrent(playbackEpoch)) return;
     noteAssistantFinal(null);
     if (!spokenReplyText) return;
     spokenReplyText = '';

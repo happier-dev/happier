@@ -8887,6 +8887,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       reviewedFormChanged: 'Nic nie wysłano, bo formularz zmienił się po zadaniu pytania. Agent musi zapytać ponownie.',
       browserSelectorAmbiguous: 'Pasuje więcej niż jeden widoczny element. O który Ci chodziło?',
       browserFieldValueRejected: 'Strona nie przyjęła tego, co wpisano w tym polu.',
+      browserPageBusy: 'Strona jest jeszcze zajęta czymś innym. Spróbuj ponownie za chwilę.',
       personHadControl: 'Sterowanie miała osoba, więc agent przerwał. Oddaj sterowanie i poproś go o ponowną próbę.',
       agentMustLookAgain: 'Agent musi ponownie obejrzeć stronę, zanim coś na niej zrobi. Poproś go o ponowną próbę.',
       agentIsolationUnavailable:

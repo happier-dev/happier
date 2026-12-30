@@ -1276,12 +1276,96 @@ function pluginUiProjectionWithClientAction(input: Readonly<{
 }
 
 describe('AppShellPluginUiProjectionProvider', () => {
+    it.each([
+        { name: 'OpenAI-compatible Hear', pluginId: 'happier.voice.openai-compat', hear: 'happier.voice.openai-compat/stt', speak: 'device', dictation: 'device' },
+        { name: 'Google Speak and Read aloud', pluginId: 'happier.voice.google', hear: 'device', speak: 'happier.voice.google/google-cloud-tts', dictation: 'device' },
+        { name: 'Google Dictation', pluginId: 'happier.voice.google', hear: 'device', speak: 'device', dictation: 'happier.voice.google/gemini-stt' },
+        { name: 'Google Speak and Dictation together', pluginId: 'happier.voice.google', hear: 'device', speak: 'happier.voice.google/google-cloud-tts', dictation: 'happier.voice.google/gemini-stt' },
+        { name: 'built-in speech', pluginId: 'happier.voice.openai-compat', hear: 'device', speak: 'device', dictation: 'device' },
+    ])('settles the bundled Voice catalog on page load with $name', async ({ pluginId, hear, speak, dictation }) => {
+        const machineId = 'machine-voice-boot';
+        const { serverId } = storageState.activeServer;
+        const scope = { serverId, accountId: APP_SCOPE_FIXTURE.accountId };
+        storageState.machines = [createLiveMachine(machineId)];
+        const { voiceSettingsParse, readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+        const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+        const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+        const { getBundledVoiceProviderEntry } = await import('@/voice/registry/internalContributions');
+        const { getExternalVoiceProviderRegistration } = await import('@/voice/registry/externalVoiceProviderRegistrations');
+        const { resolveVoiceRoleReadiness } = await import('@/voice/registry/readiness');
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const voice = voiceSettingsParse({ providerId: 'local_conversation', executionMachine: { mode: 'fixed', machineId } });
+        const local = readLocalConversationVoiceSettings(voice);
+        persistentStorage.setState(state => ({ settings: { ...state.settings, ...normalizeVoiceSettingsLocalDelta({
+            voice: writeLocalConversationVoiceSettings({ ...voice, dictation: { ...voice.dictation, sttBinding: 'explicit',
+                stt: { ...voice.dictation.stt, provider: dictation } } },
+            { ...local, stt: { ...local.stt, provider: hear }, tts: { ...local.tts, provider: speak } }),
+        }, state.settings) } }));
+
+        const selectedProviders = [hear, speak, dictation].filter(id => id !== 'device');
+        const providerId = selectedProviders[0] ?? `${pluginId}/stt`;
+        const role = hear !== 'device' ? 'conversation_stt' : speak !== 'device' ? 'conversation_tts'
+            : dictation !== 'device' ? 'dictation_stt' : 'conversation_stt';
+        const occurrenceId = `${pluginId}:bundled-voice`;
+        const entries = (generation: number) => Object.fromEntries((selectedProviders.length ? selectedProviders : [providerId]).map(id => {
+            const declaration = getBundledVoiceProviderEntry(id)?.declaration;
+            if (declaration?.kind !== 'speech') throw new Error(`Missing bundled speech fixture ${id}`);
+            return [id, { id, pluginId, occurrenceId, generation, contributionKey: id, definition: declaration }];
+        }));
+        const makeSnapshot = (enabled: boolean, generation: number) => buildDeferredDaemonProjectionSections({
+            protocolVersion: 1, projectionDigest: String(generation).repeat(64), projection: PluginProjectionV2Schema.parse({
+                ...projection({}), generation,
+                installedPackagesById: { [pluginId]: { id: pluginId, displayName: pluginId, version: '1.0.0', enabled,
+                    source: { kind: 'bundledFirstParty', locator: pluginId }, occurrenceId } },
+                familiesById: { voiceProviders: { family: 'voiceProviders', entriesById: enabled ? entries(generation) : {} } },
+            }),
+        });
+        const manifestGate = createDeferred<void>();
+        let snapshot = makeSnapshot(true, 5);
+        deferredProjectionDescribe.mockImplementation(async params => {
+            expect(params.machineId).toBe(machineId);
+            const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(params.payload);
+            await manifestGate.promise;
+            if (!('sectionRead' in request) || !request.sectionRead) return snapshot.manifest;
+            const { digest, offset, includeDigests } = request.sectionRead;
+            return snapshot.read(digest, offset, includeDigests);
+        });
+        await prepareWarmCacheEncryptionKey();
+        onTestFinished(() => forgetPluginUiProjectionAdmissionSnapshots(scope));
+        savePluginUiProjectionAdmissionSnapshot({ scope, machineId,
+            targetKey: pluginUiProjectionAdmissionTargetKey({ serverId, machineId }),
+            projection: pluginUiProjectionWithAppTab({ pluginId, generation: 4 }) });
+        expect(readPluginUiProjectionAdmissionSnapshot({ scope, machineId, platform: 'web',
+            targetKey: pluginUiProjectionAdmissionTargetKey({ serverId, machineId }) })?.generation).toBe(4);
+
+        const registry = createDefaultVoiceProviderRegistry();
+        const readiness = () => resolveVoiceRoleReadiness({ registry, providerId, role, platform: 'web',
+            facts: { settings: 'ready', executionMachine: 'ready', credential: 'ready', endpoint: 'ready', runtime: 'ready', model: 'ready' } });
+        expect(readiness().code).toBe('ready');
+        await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        await flushHookEffects({ cycles: 5 });
+        expect.soft(readiness().code, 'The remembered UI has no Voice section').toBe('ready');
+        const needsCatalog = selectedProviders.length > 0;
+        expect(deferredProjectionDescribe, 'Boot manifest requests before releasing the Machine answer').toHaveBeenCalledTimes(needsCatalog ? 1 : 0);
+        await act(async () => manifestGate.resolve());
+        if (!needsCatalog) return;
+        await vi.waitFor(() => expect(selectedProviders.map(id => getExternalVoiceProviderRegistration(id)?.occurrenceId))
+            .toEqual(selectedProviders.map(() => occurrenceId)));
+        expect(readiness().code).toBe('ready');
+        // One manifest, one index frame, and one body read for the selected package's catalog.
+        expect(deferredProjectionDescribe).toHaveBeenCalledTimes(3);
+
+        snapshot = makeSnapshot(false, 6);
+        await act(async () => projectionRefreshState.publish());
+        await vi.waitFor(() => expect(readiness().code).toBe('contribution_unavailable'));
+    });
+
     it('publishes the Voice services requested by Settings before any provider is selected', async () => {
         const machineId = 'machine-voice';
         storageState.machines = [createLiveMachine(machineId)];
         storageState.voiceExecutionMachine = { mode: 'fixed', machineId };
         persistentStorage.setState(state => ({ settings: { ...state.settings,
-            voiceSettingsV1: { ...state.settings.voiceSettingsV1, providerId: null },
+            voice: { ...state.settings.voice, providerId: null },
         } }));
 
         const pluginId = 'test.voice';
@@ -1336,7 +1420,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         storageState.machines = [createLiveMachine(machineId)];
         storageState.voiceExecutionMachine = { mode: 'fixed', machineId };
         persistentStorage.setState(state => ({ settings: { ...state.settings,
-            voiceSettingsV1: { ...state.settings.voiceSettingsV1, providerId: 'acme.voice/conversation' },
+            voice: { ...state.settings.voice, providerId: 'acme.voice/conversation' },
         } }));
         const raw = projection({});
         const snapshot = buildDeferredDaemonProjectionSections({

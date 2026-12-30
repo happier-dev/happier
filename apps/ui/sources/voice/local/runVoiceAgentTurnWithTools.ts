@@ -501,10 +501,13 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     if (retainUnsubmitted || isAbortRequested(params.signal)) {
       const completed = unsubmittedToolResults.filter(hasCompletedToolOutcome);
       if (completed.length > 0) {
-        // Include typed cancellations when the original Run can correlate the batch.
-        const delivery = interruptedTurn ? unsubmittedToolResults : completed;
+        // The original model call can correlate the batch only until the next
+        // person turn takes its place. A later receipt is model context instead.
+        const correlation = personTurnSeq === undefined || personTurnSeq === decisionLedger.currentPersonTurnSeq()
+          ? interruptedTurn : undefined;
+        const delivery = correlation ? unsubmittedToolResults : completed;
         params.voiceAgentSessions.appendAttemptContextUpdate?.(params.sessionId, formatVoiceToolResultsFollowUp({
-          ...interruptedTurn,
+          ...correlation,
           toolResults: projectVoiceToolResultsForDelivery(delivery, resolveVoiceToolResultPrivacyPrefs()),
         }));
       }

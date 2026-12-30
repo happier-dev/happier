@@ -9,6 +9,7 @@ const FAILURE_TRANSLATION_KEYS = {
     ...HOSTED_VOICE_STOP_COPY,
     [SERVER_UNREACHABLE_ERROR_CODE]: VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[SERVER_UNREACHABLE_ERROR_CODE],
     capture_failed: 'voiceAssistant.dictationErrors.captureFailed',
+    speech_recognition_unavailable: VOICE_MACHINE_ERROR_TRANSLATION_KEYS.speech_recognition_unavailable,
     mic_ended: VOICE_MACHINE_ERROR_TRANSLATION_KEYS.mic_ended,
     mic_permission_revoked: VOICE_MACHINE_ERROR_TRANSLATION_KEYS.mic_permission_denied,
     provider_unavailable: 'voiceAssistant.dictationErrors.providerUnavailable',

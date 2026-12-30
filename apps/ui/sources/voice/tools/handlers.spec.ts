@@ -4071,7 +4071,18 @@ describe('voice tool handlers', () => {
     expect(first).toMatchObject({ ok: true, result: { status: 'question', privateCount: 1 } });
     expect(JSON.stringify(first)).not.toContain('Other Home private text?');
     expect(JSON.stringify(first)).toContain('First question?');
+    ledger.markReadoutBegun();
+    const earlyTurn = ledger.beginPersonTurn();
+    const firstAnswer = { operation: 'propose', answers: [{ question: 'First question?', values: ['Blue'] }] };
+    const interrupted = await review(firstAnswer, earlyTurn);
+    expect(interrupted).toMatchObject({
+      ok: false, errorCode: 'spoken_decision_required', details: { nextStep: first.result.question },
+    });
+    const { resolveSpokenActionOutcome } = await import('@/voice/context/spokenActionOutcome');
+    expect(resolveSpokenActionOutcome({ t: 'reviewMyQuestions', result: interrupted })).toBeNull();
     ledger.markReadoutFinished();
+    await expect(review(firstAnswer, earlyTurn)).resolves.toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
+    expect(daemonRpc).not.toHaveBeenCalled();
     const aroundReview = await createVoiceToolHandlers({ resolveSessionId: () => 's1', currentServerId: homeA, decisionLedger: ledger })
       .answerUserActionRequest!({ requestId: 'first',
       answers: [{ question: 'First question?', values: ['Blue'] }] },
@@ -4081,6 +4092,14 @@ describe('voice tool handlers', () => {
     expect(daemonRpc).not.toHaveBeenCalled();
     await expect(review({ operation: 'propose', answers: [{ question: 'First question?', values: ['Blue'] }] }))
       .resolves.toMatchObject({ ok: true, result: { status: 'confirmation' } });
+    expect(daemonRpc).not.toHaveBeenCalled();
+    ledger.markReadoutFinished();
+    const restartedTurn = ledger.beginPersonTurn();
+    await expect(review({ operation: 'start' }, restartedTurn))
+      .resolves.toMatchObject({ ok: true, result: { status: 'confirmation' } });
+    expect(ledger.snapshotPendingReadout().size).toBe(1);
+    await expect(review({ operation: 'confirm' }, restartedTurn))
+      .resolves.toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
     expect(daemonRpc).not.toHaveBeenCalled();
     ledger.markReadoutFinished();
     const confirmationTurn = ledger.beginPersonTurn();
@@ -4102,7 +4121,7 @@ describe('voice tool handlers', () => {
     await expect(review({ operation: 'skip' }))
       .resolves.toMatchObject({ ok: true, result: { status: 'finished', sent: 1, waiting: 0, open: 3, privateCount: 1 } });
     await expect(review({ operation: 'check' })).resolves.toMatchObject({ ok: true, result: { status: 'check' } });
-    expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: { view: 'check' } }));
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ view: 'check' }) }));
     const replaceSecond = (text: string, createdAt: number) => {
       const session = sessions[0];
       sessions[0] = createSessionFixture({ ...session, agentState: { requests: { second: ask(text, createdAt) } } });

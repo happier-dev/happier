@@ -9141,6 +9141,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       reviewedFormChanged: 'Nada foi enviado, porque o formulário mudou depois da pergunta. O agente precisa perguntar de novo.',
       browserSelectorAmbiguous: 'Mais de um elemento visível corresponde. A qual você se referia?',
       browserFieldValueRejected: 'A página não aceitou o que foi inserido nesse campo.',
+      browserPageBusy: 'A página ainda está ocupada com outra coisa. Tente de novo daqui a pouco.',
       personHadControl: 'Uma pessoa estava no controle, então o agente parou. Devolva o controle e peça para ele tentar de novo.',
       agentMustLookAgain: 'O agente precisa olhar a página de novo antes de agir nela. Peça para ele tentar de novo.',
       agentIsolationUnavailable:
