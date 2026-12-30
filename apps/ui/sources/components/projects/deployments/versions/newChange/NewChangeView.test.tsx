@@ -61,6 +61,16 @@ describe('starting a test or a flag', () => {
         expect(inView.at(-1)).toEqual([]);
     });
 
+    it('shows every picture of a finished design, and lets an agent build it', async () => {
+        const built: string[] = [];
+        const uris = ['data:image/svg+xml,a', 'data:image/svg+xml,b', 'data:image/svg+xml,c'];
+        const { screen } = await show('test', { initialStep: 'have', onBuildDesign: (id) => built.push(id), designs: [{ id: 'spring', title: 'Sign-up page', pictureUris: uris, updatedAt: 1 }] });
+        const shown = screen.findByTestId('new-change.design.spring')!.findAll((node) => typeof node.props.source?.uri === 'string').map((node) => node.props.source.uri as string);
+        expect([...new Set(shown)]).toEqual(uris);
+        await screen.pressByTestIdAsync('new-change.design.spring');
+        expect(built).toEqual(['spring']);
+    });
+
     it('draws as many versions as the composer says, and with whom', async () => {
         const { screen, asked, around } = await show('test', { initialStep: 'say', initialPath: '/newsletter' });
         await act(async () => { around.at(-1)?.versionsChoice?.onVersions(2); around.at(-1)?.versionsChoice?.onDrawWith({ agentId: 'codex', name: 'Codex' }); });

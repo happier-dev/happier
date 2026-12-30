@@ -13,6 +13,7 @@ import type { DeploymentChangeView, DeploymentVersionView } from '../deploymentV
 import { VersionBadge } from '../VersionBadge';
 import { VersionPicture } from '../VersionPicture';
 import { changeTitle, versionValueWords } from '../versionWords';
+import type { FinishedDesign } from './useFinishedDesigns';
 
 export type ReadyChange = Readonly<{ change: DeploymentChangeView; version: DeploymentVersionView }>;
 
@@ -50,7 +51,7 @@ function useMeasuredWidth() {
 export const ReadyTests = React.memo(function ReadyTests({ ready, designs, onStart, onBuild }: Readonly<{
     ready: readonly ReadyChange[];
     /** Finished designs. An agent still has to build one before visitors can get it. */
-    designs: readonly Readonly<{ id: string; title: string; pictureUri: string | null; updatedAt: number }>[];
+    designs: readonly FinishedDesign[];
     onStart: (entry: ReadyChange) => void;
     onBuild: (designId: string) => void;
 }>) {
@@ -76,8 +77,10 @@ export const ReadyTests = React.memo(function ReadyTests({ ready, designs, onSta
             {designs.length > 0 ? (
                 <Section title={t('pageChanges.builtFirst')}>{designs.map((design) => (
                     <Row key={design.id} testID={`new-change.design.${design.id}`} wide={wide} title={design.title} sentence={t('pageChanges.designFrom', { when: formatRelativeTime(design.updatedAt) })} onPress={() => onBuild(design.id)}
-                        icon={design.pictureUri ? undefined : 'pencil-simple'}>
-                        {design.pictureUri ? <View style={styles.picture}><VersionPicture version={{ value: { kind: 'text', text: design.title }, picture: { uri: design.pictureUri } }} heightPx={120} /></View> : null}
+                        icon={design.pictureUris.length > 0 ? undefined : 'pencil-simple'}>
+                        {design.pictureUris.map((uri, index) => (
+                            <View key={index} style={styles.picture}><VersionPicture version={{ value: { kind: 'text', text: design.title }, picture: { uri } }} heightPx={design.pictureUris.length > 2 ? 78 : 120} /></View>
+                        ))}
                     </Row>
                 ))}</Section>
             ) : null}

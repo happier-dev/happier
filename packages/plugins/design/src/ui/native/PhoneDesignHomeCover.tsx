@@ -3,32 +3,12 @@ import { Stack, usePluginTheme, useSurfaceContext } from '@happier-dev/plugin-ui
 import {
   CollectionRowVisibility,
   useOptionalArtifactCoverPresenter,
-  type ArtifactCoverFrame,
 } from '@happier-dev/plugin-ui/advanced';
 import { usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui/data';
 
-import { compileDesignRenderSvg } from '../../render/compileDesignRenderDocument.js';
-import { resolveDesignRenderScene } from '../../render/resolveDesignRenderScene.js';
-import { readDesignWorkDocument } from '../designArtifactReads.js';
-import { designWorkCover, type DesignCatalogRow } from './designCatalog.js';
+import { compilePhoneDesignCover } from './compileDesignWorkCover.js';
+import type { DesignCatalogRow } from './designCatalog.js';
 import { DesignWorkCoverView, type DesignCover, type DesignCovers } from './DesignSpecimenCards.js';
-
-export function compilePhoneDesignCover(
-  cover: ReturnType<typeof designWorkCover>,
-  theme: 'light' | 'dark',
-  media: Awaited<ReturnType<typeof readDesignWorkDocument>>['media'],
-): readonly ArtifactCoverFrame[] {
-  const { work, frames } = cover;
-  if (!work) return [];
-  const modeId = work.themeModes.find(mode => mode.kind === theme)?.id;
-  return frames.flatMap(({ id }) => {
-    const frame = work.frames[id];
-    if (!frame) return [];
-    const scene = resolveDesignRenderScene(work, { frameId: id, frameRevision: frame.frameRevision, modeId });
-    if (!scene.ok) return [];
-    return [{ ...scene.viewport, svg: compileDesignRenderSvg({ ...scene, tokens: scene.tokens ?? {}, ...media }) }];
-  });
-}
 
 export function PhoneDesignHomeCover({ row, covers, aspect }: Readonly<{
   row: DesignCatalogRow & { cover?: DesignCover };

@@ -9,6 +9,7 @@ import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { Text } from '@/components/ui/text/Text';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -18,6 +19,7 @@ import { searchPages } from './pageAddress';
 import { PageChoice, type PagePictures } from './PageChoice';
 import type { VersionDrawer, VisitorChangeDraftInput } from './useVisitorChangeDraft';
 import { ReadyTests, ValueChoice, type ReadyChange } from './ReadyChoices';
+import { useFinishedDesigns, type FinishedDesign } from './useFinishedDesigns';
 import { SayWhat } from './SayWhat';
 import { BALANCED, StartQuestion, type StartWay } from './StartQuestion';
 import type { VersionsChoice } from './VersionsChip';
@@ -38,13 +40,14 @@ const PICTURED_PAGES = 6;
 const COLUMN_PX = { ask: 1016, pageForVersions: 820, have: 820, value: 820, say: 700 } as const;
 
 /** One question after the other, until it is clear what to change and how. Nothing is saved on the way. */
-export const NewChangeView = React.memo(function NewChangeView({ kind, pages, outOfReach, ready, values, designs, pictures = NO_PICTURES, onPagesInView, places, placeId, onPlace, onBack, onStartReady, onOpenValue, onBuildDesign, onTurnOnInsights, renderComposer, first = false, initialStep = 'ask', initialPath = null }: Readonly<{
+export const NewChangeView = React.memo(function NewChangeView({ kind, pages, outOfReach, ready, values, designs: designInput, pictures = NO_PICTURES, onPagesInView, places, placeId, onPlace, onBack, onStartReady, onOpenValue, onBuildDesign, onTurnOnInsights, renderComposer, first = false, initialStep = 'ask', initialPath = null }: Readonly<{
     kind: 'test' | 'flag';
     pages: DeploymentPages;
     outOfReach: PageOutOfReach;
     ready: readonly ReadyChange[];
     values: readonly ReadyChange[];
-    designs: readonly Readonly<{ id: string; title: string; pictureUri: string | null; updatedAt: number }>[];
+    /** Read here, as their pictures are wanted only while they are chosen from. */
+    designs: readonly FinishedDesign[] | Readonly<{ lifetime: ServerAccountScopeLifetime; projectSourceId: string }>;
     /** Pages whose picture is known, by path. */
     pictures?: PagePictures;
     /** The pages somebody looks at now, by path: only these need a picture. */
@@ -66,6 +69,9 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
 }>) {
     const flag = kind === 'flag';
     const [step, setStep] = React.useState<NewChangeStep>(initialStep);
+    const source = 'lifetime' in designInput ? designInput : null;
+    const listed = useFinishedDesigns(flag ? null : source?.lifetime ?? null, source?.projectSourceId ?? null, !flag && step === 'have');
+    const designs = 'lifetime' in designInput ? listed : designInput;
     const [path, setPath] = React.useState<string | null>(initialPath);
     const [versions, setVersions] = React.useState(DEFAULT_VERSIONS);
     const [drawWith, setDrawWith] = React.useState<VersionDrawer | null>(null);

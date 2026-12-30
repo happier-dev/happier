@@ -7,3 +7,4 @@ export { designStudioSystemCommentPath, designStudioSystemsPath, resolveDesignSt
 export { runDesignRenderAction, type DesignRenderEffects } from './actions/designRenderActions.js';
 export { prepareDesignVisitorTestHandoff, prepareSavedDesignVisitorTest, visitorTestImplementMessage } from './actions/designVisitorTest.js';
 export { readDesignHandoff } from './ui/designMessages.js';
+export { compileSavedDesignCover } from './ui/native/compileDesignWorkCover.js';

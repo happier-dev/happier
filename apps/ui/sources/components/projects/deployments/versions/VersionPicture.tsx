@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { Image, View, type LayoutChangeEvent } from 'react-native';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
@@ -49,7 +50,8 @@ export const VersionPicture = React.memo(function VersionPicture({ version, heig
     if (picture) {
         return (
             <View testID={testID} style={[styles.frame, height]}>
-                <Image source={{ uri: picture.uri }} style={styles.image} resizeMode="cover" accessibilityIgnoresInvertColors />
+                {/* A page is known by its top, however long it is. */}
+                <SafeExpoImage source={{ uri: picture.uri }} style={styles.image} contentFit="cover" contentPosition="top" />
                 <View style={styles.edge} pointerEvents="none" />
             </View>
         );

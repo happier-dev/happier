@@ -17,6 +17,8 @@ export type SafeExpoImageProps = Readonly<
     Omit<ReactNativeImageProps, 'resizeMode' | 'source'> & {
         source?: ReactNativeImageProps['source'] | SafeExpoImageUriSource | SafeExpoImageUriSource[];
         contentFit?: SafeExpoImageContentFit;
+        /** Which edge stays in sight when `cover` cuts the picture. */
+        contentPosition?: 'center' | 'top';
         resizeMode?: ReactNativeImageProps['resizeMode'];
         placeholder?: Readonly<{ thumbhash: string }> | null;
         tintColor?: string;
@@ -109,6 +111,7 @@ function PlatformImage(props: SafeExpoImageProps) {
     const {
         source,
         contentFit,
+        contentPosition: _contentPosition,
         resizeMode,
         placeholder: _placeholder,
         tintColor,

@@ -21,7 +21,7 @@ import type { PagePictures } from './newChange/PageChoice';
 import { NewChangeView, type NewChangeAround, type NewChangeSay } from './newChange/NewChangeView';
 import { pageCanChange } from './newChange/pageCanChange';
 import { askedValues, readyChanges, type ReadyChange } from './newChange/ReadyChoices';
-import { buildFinishedDesign, useFinishedDesigns } from './newChange/useFinishedDesigns';
+import { buildFinishedDesign } from './newChange/useFinishedDesigns';
 import { VisitorChangeComposer } from './newChange/VisitorChangeComposer';
 import { useVisitorChangeDrafts } from './newChange/useVisitorChangeDraft';
 import { openTestStart } from './openTestStart';
@@ -76,7 +76,7 @@ export function DeploymentNewChangePage({ lifetime, projectSourceId, environment
         ? targets.targets.find((candidate) => candidate.pluginId === platform.pluginId && candidate.targetId === platform.localId && candidate.targetKind === link?.targetKind) : undefined;
     // Until the address has been read, nothing is said about it.
     const reach = pages.address === null && pages.status === 'loading' ? 'yes' : pageCanChange({ address: pages.address, runtimeTarget: target ?? null });
-    const designs = useFinishedDesigns(lifetime, projectSourceId);
+    const designs = React.useMemo(() => ({ lifetime, projectSourceId }), [lifetime, projectSourceId]);
     const navigateToSession = useNavigateToSession();
     const ready = React.useMemo(() => readyChanges(items, environmentId), [environmentId, items]);
     const values = React.useMemo(() => askedValues(items, environmentId), [environmentId, items]);
