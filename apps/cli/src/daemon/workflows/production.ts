@@ -169,8 +169,9 @@ import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { StoredCredentials } from '@/persistence';
 import type { AgentState } from '@/api/types';
 import { createProductionWorkflowSessionContextReader } from './workflowSessionContext';
-import { createWorkflowGoalCheckSettlement } from './workflowGoalChecks';
+import { createWorkflowGoalCheckSettlement, readWorkflowGoalCheckBatchForTrigger } from './workflowGoalChecks';
 import { readWorkflowOriginRequester } from './workflowOriginRequester';
+import { getAutomationDefinition } from '@/api/automations';
 import { publishWorkflowGoalCheck } from '@/session/goalControls/publishWorkflowGoalCheck';
 import { createProductionWorkflowDiscussionContextReader, resolveWorkflowDiscussionOrigin } from './workflowDiscussion';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
@@ -4607,12 +4608,21 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...(publishDiscussionResult ? { onInvocationSettled: publishDiscussionResult } : {}),
       settleStepResult: createWorkflowGoalCheckSettlement(async input => {
         if (input.originSessionId !== accepted.origin?.originSessionId || params.execution.credentials.token !== params.token) {
-          return false;
+          return 'unavailable';
         }
         const requester = readWorkflowOriginRequester(accepted.origin)?.requester;
-        if (requester && requester.accountId !== params.accountId) return false;
+        if (requester && requester.accountId !== params.accountId) return 'unavailable';
+        const cause = automationOrigin?.cause;
+        const scopeSessionId = initial.run.automationScopeSessionId;
+        const batch = automationOrigin && cause?.kind === 'trigger' && scopeSessionId === input.originSessionId
+          ? await readWorkflowGoalCheckBatchForTrigger(input.batch, {
+              automationId: automationOrigin.automationId, sessionId: scopeSessionId,
+              triggerId: cause.triggerId, expectedRevision: cause.triggerRevision,
+            }, automationId => getAutomationDefinition({ token: params.execution.credentials.token,
+              automationId, hostedWorkflowSite: true, ...(input.signal ? { signal: input.signal } : {}) }))
+          : input.batch;
         return await publishWorkflowGoalCheck({
-          ...input, credentials: params.execution.credentials, machineId: params.machineId,
+          ...input, batch, credentials: params.execution.credentials, machineId: params.machineId,
         });
       }, durableStore),
       sessionContext: { ...createProductionWorkflowSessionContextReader({

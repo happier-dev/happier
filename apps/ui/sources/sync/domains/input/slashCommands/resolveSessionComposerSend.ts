@@ -99,7 +99,7 @@ export function resolveSessionComposerSend(args: {
 
     const goalCommand = resolveGoalCommand(args.input);
     if (goalCommand) {
-        return args.goalControlsAvailable === true
+        return args.goalControlsAvailable === true || (goalCommand.command === 'set' && Boolean(args.sessionId))
             ? goalCommand
             : { kind: 'send', text: args.input };
     }

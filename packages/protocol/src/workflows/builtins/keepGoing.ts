@@ -22,6 +22,9 @@ const KEEP_GOING_ROUND_BLOCK_ID = 'turns';
 export const KEEP_GOING_GOAL_SOURCES_BLOCK_ID = 'goal-sources';
 export const KEEP_GOING_CHECK_STEP_ID = 'check';
 export const KEEP_GOING_OPINION_STEP_ID = 'second-opinion';
+// The host supplies this field after checking where the evidence was published.
+export const KEEP_GOING_SCOPE_CHANGED_FIELD = 'goalScopeChanged';
+export const KEEP_GOING_SCOPE_CHANGED_ARM = 3;
 export const KEEP_GOING_OPINION_PENDING = 'independent_opinion_pending';
 export const KEEP_GOING_CHECK_PROMPT =
   'Check the supplied goal and most recent turn. Return progress, no_progress, or done with an evidence-based reason. Mark done only when the goal is met. '
@@ -108,6 +111,10 @@ const pendingOpinion = (scope: Parameters<typeof result>[2]) => ({
   left: result(KEEP_GOING_CHECK_STEP_ID, ['verdict'], scope), right: literal(KEEP_GOING_OPINION_PENDING),
 });
 
+const opinionScopeCurrent = { kind: 'not', condition: { kind: 'exists',
+  value: result(KEEP_GOING_OPINION_STEP_ID, [KEEP_GOING_SCOPE_CHANGED_FIELD], { kind: 'outer', levels: 1 }),
+} } as const;
+
 export const KEEP_GOING_WORKFLOW_V1: WorkflowDefinitionV1 = {
   version: 1, defaults: {},
   inputs: [
@@ -138,6 +145,10 @@ export const KEEP_GOING_WORKFLOW_V1: WorkflowDefinitionV1 = {
           ] },
           { kind: 'compare', operator: 'gte', left: { kind: 'loop_trailing_count', producer: result('check').producer,
             path: ['verdict'], equals: 'no_progress' }, right: input('strikes') },
+          { kind: 'any', conditions: [
+            { kind: 'exists', value: result(KEEP_GOING_CHECK_STEP_ID, [KEEP_GOING_SCOPE_CHANGED_FIELD]) },
+            { kind: 'exists', value: result('goal-met', [KEEP_GOING_OPINION_STEP_ID, KEEP_GOING_SCOPE_CHANGED_FIELD]) },
+          ] },
         ] } },
       body: [
         { kind: 'step', id: 'continue', name: 'Keep going toward your goal', document: { text: 'Keep going toward your goal.', references: [], attachments: [] },
@@ -178,12 +189,13 @@ export const KEEP_GOING_WORKFLOW_V1: WorkflowDefinitionV1 = {
                 { kind: 'exists', value: result('second-opinion') },
                 { kind: 'compare', operator: 'neq', left: result('second-opinion', ['verdict']), right: literal('agree') },
               ] },
-              then: [{ kind: 'action', id: 'notify', name: 'Tell me about it', actionId: 'notifications.notify_me', input: {
-                title: literal('Second opinion disagreed'), message: literal('The goal is still open. Open the run to see why.'),
-              } }],
+              then: [{ kind: 'action', id: 'notify', name: 'Tell me about it', actionId: 'notifications.notify_me',
+                onlyWhen: opinionScopeCurrent, input: {
+                  title: literal('Second opinion disagreed'), message: literal('The goal is still open. Open the run to see why.'),
+                } }],
               otherwise: [
                 { kind: 'action', id: 'complete-goal', name: 'Mark the goal complete', actionId: SESSION_GOAL_ACTION_IDS_V1.set,
-                  onFailure: { then: 'continue' },
+                  onFailure: { then: 'continue' }, onlyWhen: opinionScopeCurrent,
                   input: {
                     sessionId: { kind: 'origin_session_id' }, status: literal('complete'),
                     expectedRevision: { kind: 'session_context_field', field: 'goal.revision',

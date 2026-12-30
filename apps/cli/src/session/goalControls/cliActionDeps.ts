@@ -6,7 +6,7 @@ import type { ActionExecutorDeps, ActionExecutorContext, SessionGoalSetRequestV1
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import type { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
-import { hasSessionGoalConditionMutationV1, SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { hasSessionGoalConditionMutationV1, requestsSessionGoalStartV1, SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { routeSessionGoalControl } from '@/session/goalControls/sessionGoalControlRouter';
@@ -157,8 +157,9 @@ export function createCliGoalActionDeps(
       ...(authority ? { executionAuthority: authority } : {}),
       ...(admittedTransport && options?.context?.actingAccountId ? { conditionAnswerAccountId: options.context.actingAccountId } : {}),
       ...(actionRequestId ? { actionRequestId } : {}),
-      resumeInactiveWithInitialGoal: operation === 'set' && typeof request.objective === 'string'
-        && options?.resumeInactiveWithInitialGoal !== false,
+      resumeInactiveWithInitialGoal: operation === 'set' && requestsSessionGoalStartV1({
+        objective: request.objective, resumeInactiveWithInitialGoal: options?.resumeInactiveWithInitialGoal,
+      }),
       stageWorkStateMutation: params.stageWorkStateMutation,
       ...(operation === 'set' ? { request } : {}),
       // Goal preparation, native confirmation and inactive resume share the

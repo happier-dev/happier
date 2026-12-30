@@ -1,6 +1,8 @@
+import { assertFiringWorkflowTriggerCurrent, type FiringWorkflowTriggerForSession } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
+import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import {
   KEEP_GOING_CHECK_PROMPT, KEEP_GOING_CHECK_STEP_ID, KEEP_GOING_OPINION_PENDING,
-  KEEP_GOING_OPINION_PROMPT, KEEP_GOING_OPINION_STEP_ID, KEEP_GOING_GOAL_SOURCES_BLOCK_ID,
+  KEEP_GOING_SCOPE_CHANGED_FIELD, KEEP_GOING_OPINION_PROMPT, KEEP_GOING_OPINION_STEP_ID, KEEP_GOING_GOAL_SOURCES_BLOCK_ID,
   KeepGoingGoalSourceSnapshotV1Schema,
 } from '@happier-dev/protocol/workflows/builtins/keepGoing';
 import { WorkflowGoalCheckConditionAnswerV1Schema } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
@@ -8,6 +10,7 @@ import { evaluateWorkflowGoalV1, type WorkflowGoalEvaluationInputV1 } from '@hap
 import { withCheckedCondition, type SessionGoalCheckBatchV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { isKeepGoingTriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
+import type { WorkflowGoalCheckPublication } from '@/session/goalControls/publishWorkflowGoalCheck';
 import { logger } from '@/ui/logger';
 import { resolveWorkflowReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowCoordinatorDependencies, WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
@@ -17,7 +20,24 @@ export type PublishWorkflowGoalCheck = (input: Readonly<{
   originSessionId: string;
   batch: SessionGoalCheckBatchV1;
   signal?: AbortSignal;
-}>) => Promise<boolean>;
+}>) => Promise<WorkflowGoalCheckPublication>;
+
+export async function readWorkflowGoalCheckBatchForTrigger(
+  batch: SessionGoalCheckBatchV1,
+  firing: FiringWorkflowTriggerForSession,
+  read: (id: string) => Promise<AutomationDefinitionDetail | null>,
+): Promise<SessionGoalCheckBatchV1> {
+  const row = await read(firing.automationId);
+  try {
+    assertFiringWorkflowTriggerCurrent(row, firing);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'currentness_conflict') {
+      return { ...batch, triggerChanged: true };
+    }
+    throw error;
+  }
+  return batch;
+}
 
 function asObject(value: WorkflowJsonValue | undefined) {
   return isWorkflowJsonObject(value) ? value : undefined;
@@ -180,16 +200,20 @@ export function createWorkflowGoalCheckSettlement(
         ...(verdict.evidence ? { evidence: verdict.evidence } : {}),
       }, condition);
     });
-    let current = false;
+    let publication: WorkflowGoalCheckPublication = 'unavailable';
     try {
-      current = await publish({ originSessionId, signal: execution.signal, batch: {
+      publication = await publish({ originSessionId, signal: execution.signal, batch: {
         goalId: goal.id, revision: goal.revision, answers: receipts,
       } });
     } catch (error) {
       if (execution.signal?.aborted) throw error;
       logger.warnLocalFile('[WORKFLOW] Goal check evidence publication failed', { invocation: checkAddress }, error);
     }
-    const met = current && judged.status === 'met';
+    if (publication === 'changed') {
+      return { ...output, [KEEP_GOING_SCOPE_CHANGED_FIELD]: true,
+        ...(checker ? { verdict: 'progress' } : {}) };
+    }
+    const met = publication === 'current' && judged.status === 'met';
     if (second) return output.verdict === 'agree' && !met ? { ...output, verdict: 'uncertain' } : result;
     return output.verdict === 'done' && !met ? { ...output, verdict: 'progress' } : result;
   };

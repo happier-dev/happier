@@ -460,6 +460,7 @@ export type SessionGoalCheckBatchV1 = Readonly<{
   goalId: string;
   revision: string;
   answers: readonly SessionGoalCheckAnswerV1[];
+  triggerChanged?: true;
 }>;
 
 /** Publishes one admitted check. A late check can only append its retained scope to history. */
@@ -471,14 +472,14 @@ export function writeSessionGoalCheckAnswersV1(
   if (!workState || !goal || goal.id !== batch.goalId) {
     return { ok: false as const, errorCode: SESSION_GOAL_REVISION_CONFLICT };
   }
-  return publishGoalConditionAnswers(metadata, workState, goal, batch.revision, batch.answers, now);
+  return publishGoalConditionAnswers(metadata, workState, goal, batch.revision, batch.answers, now, batch.triggerChanged);
 }
 
 function publishGoalConditionAnswers(
   metadata: Record<string, unknown>, workState: SessionWorkStateV1, goal: SessionWorkStateItemV1,
-  revision: string, answers: readonly SessionGoalConditionAnswerV1[], now: number,
+  revision: string, answers: readonly SessionGoalConditionAnswerV1[], now: number, triggerChanged = false,
 ) {
-  const current = goal.revision === revision;
+  const current = !triggerChanged && goal.revision === revision;
   const previous = goal.conditionAnswers ?? [];
   const history = goal.conditionHistory ?? [];
   const fresh = takeNewGoalConditionAnswers(answers, previous, history);
@@ -493,7 +494,9 @@ function publishGoalConditionAnswers(
     ...goal,
     updatedAt: now,
     ...(current ? { conditionAnswers: [...previous.filter(answer => !published.has(receiptSlot(answer))), ...fresh] } : {}),
-    ...(archived.length ? { conditionHistory: [...history, ...archived.map(answer => ({ answer, changedAt: now }))] } : {}),
+    ...(archived.length ? { conditionHistory: [...history, ...archived.map(answer => ({
+      answer, changedAt: now, ...(triggerChanged ? { reason: 'The trigger changed before the check finished.' } : {}),
+    }))] } : {}),
   };
   const settled = current ? mergeGoalStanding(nextGoal, goal) : nextGoal;
   return { ok: true as const, current, ...replaceGoalInSnapshot(metadata, goal, settled) };

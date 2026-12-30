@@ -2,12 +2,25 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowInvocationDetailV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { deriveActionRequestPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installSessionActionFixture } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import type { SessionWorkStateItem } from '@/sync/domains/session/workState/sessionWorkStateTypes';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { sessionWorkflowRunListFilterId, workflowRunListWindowStoreKey } from '@/sync/store/domains/workflowRuns';
@@ -222,6 +235,7 @@ describe('the open saved Goal standing', () => {
         [{ kind: 'exhausted', rounds: 4 }, { code: 'rounds', rounds: 4 }],
         [{ kind: 'stop_condition', arm: 1 }, { code: 'budget' }],
         [{ kind: 'stop_condition', arm: 2 }, { code: 'noProgress', checks: 5 }],
+        [{ kind: 'stop_condition', arm: 3 }, { code: 'goalChanged' }],
     ] as const)('shows the signed-in Run’s recorded %j result', async (result, reason) => {
         publishKeepGoing(result);
         const hook = await readStanding(finishedTurn);
@@ -254,6 +268,79 @@ describe('the open saved Goal standing', () => {
         publishKeepGoing({ kind: 'stop_condition', arm: 0 }, 'goal_conditions_open');
         const hook = await readStanding(finishedTurn);
         expect(hook.getCurrent().standing).toEqual({ kind: 'stopped', reason: { code: 'agentFinished', runId } });
+    });
+
+    it('rejoins a lost Start after reopening the saved Goal and admits a different saved Goal separately', async () => {
+        const serverUrl = 'https://goal-start.test';
+        const serverIdentityId = 'srv_goal_start';
+        const accountId = 'goal-start-account';
+        const token = createAccountTokenForTests(accountId, { currentAccount: true });
+        const serverId = await home.addHome({ name: 'Goal Start', serverUrl, accountId, credentials: { token }, active: true });
+        const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+        features.capabilities.session.pendingInput = { protocolVersion: 1 };
+        home.answer(serverId, 'GET /v1/features', { body: features });
+        home.answer(serverId, 'GET /v1/features/authenticated', { body: features });
+        home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        const socket = installDisconnectedServerSocketBoundary();
+        try {
+            const connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials: { token },
+                request: createSessionReadBatchFetchBoundary(home.request) });
+            try {
+                const machineId = 'goal-computer';
+                installSessionActionFixture({ homes: home, storage: getStorage(), serverId: connection.serverId,
+                    session: { id: sessionId, ownerAccountId: accountId, encryptionMode: 'plain',
+                        metadata: { path: '/repo', host: 'tester.local', homeDir: '/home/goal', machineId, flavor: 'claude' } } });
+                await publishMachineInventoryForTest({ serverId: connection.serverId, accountId },
+                    [createMachineFixture({ id: machineId, active: true, activeAt: Date.now(), presenceProtocolVersion: 1 })]);
+                const { sync } = await import('@/sync/sync');
+                await sync.awaitBootstrapForegroundAcquisition();
+                const { machine } = await answerExternalActionAccountForHome(home, serverId, {
+                    machineId, actionId: 'action.spec.get', tokenEpoch: 0,
+                    execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1), {
+                        surface: 'ui', includeOutputSchema: false,
+                    }) }),
+                });
+                home.answer(serverId, 'GET /v1/machines', { body: [machine] });
+                home.answer(serverId, 'GET /v1/machines?includeRevoked=true', { body: [machine] });
+                const admitted = new Set<string>();
+                let loseReply = true;
+                await answerExternalActionAccountForHome(home, serverId, {
+                    machineId, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, tokenEpoch: 0,
+                    execute(input, { requestId }) {
+                        const localId = input && typeof input === 'object' && 'localId' in input && typeof input.localId === 'string'
+                            ? input.localId : deriveActionRequestPendingLocalId(requestId ?? '');
+                        const status = admitted.has(localId) ? 'alreadyAccepted' : 'accepted';
+                        admitted.add(localId);
+                        if (loseReply) throw new TypeError('Failed to fetch');
+                        return { status, localId };
+                    },
+                });
+                const open = (saved: SessionWorkStateItem) => renderHook(
+                    () => useSessionGoalStanding({ sessionId, goal: saved, enabled: true }));
+                const first = await open(goal);
+                expect(first.getCurrent().standing).toEqual({ kind: 'notStarted' });
+                const message = 'Start the saved Goal';
+                expect(await first.getCurrent().start(message)).toMatchObject({ ok: false });
+                expect(admitted.size).toBe(1);
+                await first.unmount();
+
+                loseReply = false;
+                const reopened = await open({ ...goal, updatedAt: 55 });
+                expect(await reopened.getCurrent().start(message)).toMatchObject({ ok: true, result: { status: 'alreadyAccepted' } });
+                expect(admitted.size).toBe(1);
+                await reopened.unmount();
+
+                const revised = await open({ ...goal, title: 'Verify the replacement Goal', createdAt: 56, updatedAt: 56 });
+                expect(await revised.getCurrent().start(message)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+                expect(admitted.size).toBe(2);
+                await revised.unmount();
+            } finally {
+                await connection.dispose();
+            }
+        } finally {
+            socket.dispose();
+            await home.reset();
+        }
     });
 
     it('joins a second Start to the first pending Action', async () => {

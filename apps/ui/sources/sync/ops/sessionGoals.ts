@@ -1,4 +1,4 @@
-import { hasSessionGoalConditionMutationV1, sessionGoalMutationHasNativeField, SessionWorkStateGetResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { hasSessionGoalConditionMutationV1, requestsSessionGoalStartV1, sessionGoalMutationHasNativeField, SessionWorkStateGetResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import type { SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -77,7 +77,7 @@ export async function sessionGoalSet(sessionId: string, request: SessionGoalMuta
     const availability = readGoalExecutionAvailability(sessionId);
     if (!availability.machineAvailable) return goalError('session_goal_control_machine_unavailable');
     if (sessionGoalMutationHasNativeField(request) && !availability.canSet) return goalError('session_goal_control_unsupported');
-    const wake = typeof request.objective === 'string' && request.objective.trim().length > 0 && request.resumeInactiveWithInitialGoal !== false;
+    const wake = requestsSessionGoalStartV1(request);
     const payload = {
         ...(typeof request.objective === 'string' ? { objective: request.objective } : {}),
         ...(request.status ? { status: request.status } : {}),

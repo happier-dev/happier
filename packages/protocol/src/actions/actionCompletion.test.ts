@@ -410,7 +410,10 @@ describe('Action completion contract', () => {
     expect(await executor.execute('session.goal.set', { sessionId: 'goal-session', objective: 'Save for later',
       resumeInactiveWithInitialGoal: false }, { surface: 'agent', defaultSessionId: 'goal-session', authority: 'account_automation', callerPermissionMode: 'default' }))
       .toMatchObject({ ok: true });
-    expect(effects).toBe(1);
+    expect(await executor.execute('session.goal.set', { sessionId: 'goal-session', objective: 'Save until I start' },
+      { surface: 'agent', defaultSessionId: 'goal-session', authority: 'account_automation', callerPermissionMode: 'default' }))
+      .toMatchObject({ ok: true });
+    expect(effects).toBe(2);
   });
 
   it('refuses contradictory detached and explicit session targets before starting a run', async () => {

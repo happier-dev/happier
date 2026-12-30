@@ -13,6 +13,7 @@ import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/se
 import { createAccountScopedCryptoMaterialSnapshotV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1, SessionMetadataTuplePatchV1Schema, TranscriptRawRecordV1Schema } from '@happier-dev/protocol';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { buildDeterministicSessionWorkStateItemId } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateItemIds';
 import { readSessionWorkStateV1FromMetadata, type SessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { routeSessionGoalControl } from '@/session/goalControls/sessionGoalControlRouter';
@@ -311,7 +312,8 @@ describe('daemon session client durable mutation outbox', () => {
                 seq: originals.length, createdAt: 1, updatedAt: 1, content } } };
         });
         const custody = createDaemonSessionMutationCustody({ credentials });
-        const goal: SessionWorkStateV1 = { v: 1, backendId: 'codex', updatedAt: 100, items: [{ id: 'goal', kind: 'goal',
+        const goalId = buildDeterministicSessionWorkStateItemId({ kind: 'goal', sourceFamily: 'happier', stableParts: ['session-goal'] });
+        const goal: SessionWorkStateV1 = { v: 1, backendId: 'codex', updatedAt: 100, items: [{ id: goalId, kind: 'goal',
             origin: 'happier', status: 'active', title: 'Private daemon objective', updatedAt: 100 }] };
         const stage = (value: SessionWorkStateV1 | null, signal?: AbortSignal) => custody.stageWorkState({ rawSession: { ...row }, signal,
             mutation: createRegisteredSessionStateFieldMutation({ sessionId: row.id, fieldId: 'runtime.workState', source: 'daemon',
@@ -342,10 +344,15 @@ describe('daemon session client durable mutation outbox', () => {
             });
             const request = { conditions: [{ id: 'check', name: 'Private condition', kind: 'qualitative',
                 words: 'The service returns a successful response.', mustStay: false, proof: 'person' }] } satisfies SessionGoalSetRequestV1;
+            const save = { ...request, objective: goal.items[0]!.title };
+            const loseSaveResponse = async (committed: Promise<unknown>) => {
+                await expect(committed).resolves.toMatchObject({ ok: true });
+                throw new TypeError('The Computer response was lost');
+            };
             const readGoal = async () => SessionGoalGetResponseV1Schema.parse(await route('get')).workState?.items[0];
-            await expect(route('set', request)).resolves.toMatchObject({ ok: true });
+            await expect(loseSaveResponse(route('set', save))).rejects.toThrow('The Computer response was lost');
             const saved = await readGoal();
-            expect(saved).toMatchObject({ conditions: request.conditions, revision: expect.any(String) });
+            expect(saved).toMatchObject({ title: save.objective, conditions: save.conditions, revision: expect.any(String) });
             const savedVersion = row.metadataVersion;
             await expect(route('set', request)).resolves.toMatchObject({ ok: true });
             expect(row.metadataVersion).toBe(savedVersion);
@@ -424,11 +431,10 @@ describe('daemon session client durable mutation outbox', () => {
                     mutation, rawSession: { ...row }, signal: options?.signal,
                 }),
             });
-            const first = 'Private deferred native objective';
             const latest = 'Private revised native objective';
-            await expect(routeNative('set', { objective: first })).resolves.toMatchObject({ ok: true, status: 'pending' });
+            await expect(loseSaveResponse(routeNative('set', save))).rejects.toThrow('The Computer response was lost');
             const originalPending = SessionGoalGetResponseV1Schema.parse(await routeNative('get')).workState?.items[0];
-            expect(originalPending).toMatchObject({ title: first, goalApplication: { status: 'pending' } });
+            expect(originalPending).toMatchObject({ title: save.objective, conditions: save.conditions, goalApplication: { status: 'pending' } });
             await expect(routeNative('set', { objective: latest })).resolves.toMatchObject({ ok: true, status: 'pending' });
             expect(SessionGoalGetResponseV1Schema.parse(await routeNative('get')).workState?.items).toMatchObject([
                 { title: latest, goalApplication: { status: 'pending' } },

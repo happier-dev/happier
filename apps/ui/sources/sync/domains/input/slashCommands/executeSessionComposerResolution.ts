@@ -167,7 +167,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
       }
       args.setMessage('');
       args.clearDraft();
-      const result = await args.setSessionGoal(args.sessionId, { objective: args.resolved.objective });
+      const result = await args.setSessionGoal(args.sessionId, { objective: args.resolved.objective, resumeInactiveWithInitialGoal: false });
       if (!result.ok) {
         restorePreviousComposerSnapshot(args);
         showGoalOperationFailure(result, args.modalAlert);

@@ -3,9 +3,11 @@ import { shallow } from 'zustand/shallow';
 
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { hasProjectedActiveTurnV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { buildExistingSessionMessageActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
+import { KEEP_GOING_SCOPE_CHANGED_ARM } from '@happier-dev/protocol/workflows/builtins/keepGoing';
 import type { WorkflowProgressEnvelopeV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
@@ -79,6 +81,7 @@ function readRunStanding(run: WorkflowRunSummaryV1, detail: WorkflowRunGetResult
     if (run.state !== 'succeeded') return stopped({ code: 'failed', cause: run.errorCode ?? run.state, runId });
     if (outcome?.kind === 'exhausted') return stopped({ code: 'rounds', rounds: outcome.rounds, runId });
     if (outcome?.kind !== 'stop_condition') return UNKNOWN;
+    if (outcome.arm === KEEP_GOING_SCOPE_CHANGED_ARM) return stopped({ code: 'goalChanged', runId });
     if (outcome.arm === 1) return stopped({ code: 'budget', runId });
     if (outcome.arm === 2) {
         const strikes = detail.acceptedContext.inputs.strikes;
@@ -228,33 +231,6 @@ export function useSessionGoalStanding(params: Readonly<{
         return () => controller.abort();
     }, [invocationToRead, lifetime, runId]);
 
-    const localPendingStart = React.useRef<Promise<ActionExecuteResult> | null>(null);
-    const start = React.useCallback((message: string): Promise<ActionExecuteResult | null> => {
-        if (!enabled || goal === null) return Promise.resolve(null);
-        // The empty transcript and the Goal overlay share one Start for the same Session.
-        let pendingStarts: Map<string, Promise<ActionExecuteResult>> | undefined;
-        if (scope && lifetime) {
-            pendingStarts = pendingStartsByLifetime.get(lifetime);
-            if (!pendingStarts) {
-                pendingStarts = new Map();
-                pendingStartsByLifetime.set(lifetime, pendingStarts);
-            }
-        }
-        const pending = pendingStarts ? pendingStarts.get(sessionId) : localPendingStart.current;
-        if (pending) return pending;
-        const request = execute(SESSION_MESSAGE_SEND_ACTION_ID_V1,
-            buildExistingSessionMessageActionInput({ sessionId, message }),
-            { surface: 'ui', defaultSessionId: sessionId, ...(serverId ? { serverId } : {}),
-                ...(scope ? { expectedAccountId: scope.accountId } : {}) },
-        ).finally(() => {
-            if (pendingStarts) pendingStarts.delete(sessionId);
-            else localPendingStart.current = null;
-        });
-        if (pendingStarts) pendingStarts.set(sessionId, request);
-        else localPendingStart.current = request;
-        return request;
-    }, [enabled, goal, lifetime, scope, serverId, sessionId]);
-
     let standing = UNKNOWN;
     if (reading && facts && goal !== null) {
         const completionFailure = completion?.reason;
@@ -293,5 +269,37 @@ export function useSessionGoalStanding(params: Readonly<{
         else if (!turnEndedSinceGoal) standing = turnUntied ? UNKNOWN : { kind: 'notStarted' };
         else if (unreadRunId === undefined && window?.loaded === true) standing = stopped({ code: 'agentFinished' });
     }
+    const startBasis = standing.kind !== 'notStarted' || !goal ? undefined
+        : goal.createdAt === undefined ? goal.revision : String(goal.createdAt);
+    const localPendingStart = React.useRef<Promise<ActionExecuteResult> | null>(null);
+    const start = React.useCallback((message: string): Promise<ActionExecuteResult | null> => {
+        if (!enabled || goal === null) return Promise.resolve(null);
+        // The empty transcript and the Goal overlay share one Start for the same Session.
+        let pendingStarts: Map<string, Promise<ActionExecuteResult>> | undefined;
+        if (scope && lifetime) {
+            pendingStarts = pendingStartsByLifetime.get(lifetime);
+            if (!pendingStarts) {
+                pendingStarts = new Map();
+                pendingStartsByLifetime.set(lifetime, pendingStarts);
+            }
+        }
+        const pending = pendingStarts ? pendingStarts.get(sessionId) : localPendingStart.current;
+        if (pending) return pending;
+        // Reopening the same saved Goal rejoins its original Session input admission.
+        const actionRequestId = startBasis === undefined ? undefined
+            : `goal-start:${computeCanonicalDomainSeparatedDigest('happier:session-goal-start:v1', [sessionId, goal.id, startBasis])}`;
+        const request = execute(SESSION_MESSAGE_SEND_ACTION_ID_V1,
+            buildExistingSessionMessageActionInput({ sessionId, message }),
+            { surface: 'ui', defaultSessionId: sessionId, ...(serverId ? { serverId } : {}),
+                ...(scope ? { expectedAccountId: scope.accountId } : {}), ...(actionRequestId ? { actionRequestId } : {}) },
+        ).finally(() => {
+            if (pendingStarts) pendingStarts.delete(sessionId);
+            else localPendingStart.current = null;
+        });
+        if (pendingStarts) pendingStarts.set(sessionId, request);
+        else localPendingStart.current = request;
+        return request;
+    }, [enabled, goal, lifetime, scope, serverId, sessionId, startBasis]);
+
     return { standing, othersHere, start };
 }

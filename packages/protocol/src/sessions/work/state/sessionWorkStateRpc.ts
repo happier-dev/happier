@@ -121,6 +121,11 @@ export const SessionGoalSetRequestV1Schema = lazyZodSchema(() => SessionGoalMuta
 ));
 export type SessionGoalSetRequestV1 = z.infer<typeof SessionGoalSetRequestV1Schema>;
 
+/** An objective saves by default. Only an explicit request can start an idle Session. */
+export function requestsSessionGoalStartV1(input: Readonly<{ objective?: unknown; resumeInactiveWithInitialGoal?: unknown }>): boolean {
+  return input.resumeInactiveWithInitialGoal === true && typeof input.objective === 'string' && input.objective.trim().length > 0;
+}
+
 export const SessionInitialGoalRequestV1Schema = lazyZodSchema(() => SessionGoalSetRequestV1Schema.check(z.refine((value) => typeof value.objective === 'string' && value.objective.trim().length > 0, { message: 'Initial goal requires an objective' })));
 export type SessionInitialGoalRequestV1 = z.infer<typeof SessionInitialGoalRequestV1Schema>;
 

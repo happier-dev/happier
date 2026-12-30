@@ -4,6 +4,8 @@ import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSession
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 
+export type WorkflowGoalCheckPublication = 'current' | 'changed' | 'unavailable';
+
 /** The Workflow host supplies only receipts evaluated from the admitted Session and Step. */
 export async function publishWorkflowGoalCheck(params: Readonly<{
   originSessionId: string;
@@ -11,29 +13,29 @@ export async function publishWorkflowGoalCheck(params: Readonly<{
   signal?: AbortSignal;
   credentials: StoredCredentials;
   machineId: string;
-}>): Promise<boolean> {
+}>): Promise<WorkflowGoalCheckPublication> {
   const { credentials, originSessionId, signal } = params;
   const target = await resolveSessionTransportContext({
     reason: 'session-content', credentials, idOrPrefix: originSessionId, exact: true, signal,
   });
-  if (!target.ok || target.sessionId !== originSessionId) return false;
+  if (!target.ok || target.sessionId !== originSessionId) return 'unavailable';
   const opened = tryDecryptSessionOwnerMetadataView({ credentials, rawSession: target.rawSession,
     accountEncryptionMode: target.accountEncryptionCurrentness.mode });
-  if (opened?.machineId !== params.machineId) return false;
+  if (opened?.machineId !== params.machineId) return 'unavailable';
   const now = Date.now();
-  let current = false;
+  let publication: WorkflowGoalCheckPublication = 'unavailable';
   await updateSessionMetadataWithRetry({
     token: credentials.token, credentials, sessionId: originSessionId, rawSession: target.rawSession,
     accountEncryptionCurrentness: target.accountEncryptionCurrentness, currentness: { signal },
     updater: metadata => {
       if (metadata.machineId !== params.machineId) {
-        current = false;
+        publication = 'unavailable';
         return metadata;
       }
       const result = writeSessionGoalCheckAnswersV1(metadata, params.batch, now);
-      current = result.ok && result.current;
+      publication = result.ok && result.current ? 'current' : 'changed';
       return result.ok ? result.metadata : metadata;
     },
   });
-  return current;
+  return publication;
 }

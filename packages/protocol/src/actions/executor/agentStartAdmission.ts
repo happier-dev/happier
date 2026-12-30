@@ -63,6 +63,7 @@ import { prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRo
 import { readSessionStartConnectedAccountLayersV1 } from '../../sessions/creation/sessionStartConnectedServicesV1.js';
 import { readNonEmptyString } from '../../inputs/inputRecords.js';
 import { SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
+import { requestsSessionGoalStartV1 } from '../../sessions/work/state/sessionWorkStateRpc.js';
 import { resolveManagedSessionDefaults } from '../../teams/managedDefaults.js';
 
 /**
@@ -674,7 +675,7 @@ export function isAgentStartActionInvocationV1(actionId: string, input: Readonly
             || review.steps?.some(step => step.reviewers.some(reviewer => reviewer.kind !== 'person')) === true;
     }
     return isAgentStartActionV1(actionId)
-        || (actionId === 'session.goal.set' && typeof input.objective === 'string' && input.resumeInactiveWithInitialGoal !== false)
+        || (actionId === 'session.goal.set' && requestsSessionGoalStartV1(input))
         || (actionId === 'machines.managed.acquire' && input.agentStart !== undefined && !('workflowRun' in (input.agentStart as object)));
 }
 /** Action policies that may admit new Agent work, unlike observation and own-Session controls. */

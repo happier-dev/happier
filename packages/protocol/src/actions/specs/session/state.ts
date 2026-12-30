@@ -757,7 +757,7 @@ function createSessionStateActionSpecs() {
     sideEffectClass: 'write', changesAccount: false,
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Set Session goal',
-    description: 'Set or update the native session goal.',
+    description: 'Save or update a session goal. Saving leaves an idle session idle. Set resumeInactiveWithInitialGoal to true only when explicitly asked to start.',
     safety: 'safe',
         placements: [],
     bindings: { mcpToolName: 'session_goal_set', rpcMethod: SESSION_RPC_METHODS.SESSION_GOAL_SET },

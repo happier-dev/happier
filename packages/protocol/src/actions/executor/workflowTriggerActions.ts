@@ -520,11 +520,29 @@ function refuse(code: string, details?: unknown): never {
   throw Object.assign(new Error(code), { code, ...(details === undefined ? {} : { details }) });
 }
 
-function selectTriggerForRemoval(row: Pick<AutomationDefinitionDetail, 'triggers'> | null, input: WorkflowTriggerRemoveRequestV1) {
-  const trigger = row?.triggers.find(item => item.id === input.triggerId);
-  if (input.expectedRevision !== undefined && trigger?.revision !== input.expectedRevision) refuse('currentness_conflict');
+function selectTriggerForRemoval(
+  row: Pick<AutomationDefinitionDetail, 'triggers'> | null, triggerId: string | undefined, expectedRevision: number | undefined,
+) {
+  const trigger = row?.triggers.find(item => item.id === triggerId);
+  if (expectedRevision !== undefined && trigger?.revision !== expectedRevision) refuse('currentness_conflict');
   return trigger;
 }
+export type FiringWorkflowTriggerForSession = Readonly<{
+  automationId: string;
+  sessionId: string;
+  triggerId: string;
+  expectedRevision: number;
+}>;
+
+/** Compare the occurrence with the current trigger at the Session-lifetime owner. */
+export function assertFiringWorkflowTriggerCurrent(
+  row: Pick<AutomationDefinitionDetail, 'id' | 'scopeSessionId' | 'triggers'> | null,
+  firing: FiringWorkflowTriggerForSession,
+): void {
+  if (row && (row.id !== firing.automationId || row.scopeSessionId !== firing.sessionId)) refuse('run_access_denied');
+  selectTriggerForRemoval(row, firing.triggerId, firing.expectedRevision);
+}
+
 type TriggerWorkflowSource = Awaited<ReturnType<WorkflowTriggerActionsDependencies['resolveWorkflow']>>;
 
 /** A computer that opens no Library runs the Workflow, and those inside it, exactly as this save read them. */
@@ -1971,8 +1989,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         if (input.expectedRevision === undefined || !firing || firing.automationId !== input.automationId
           || firing.triggerId !== input.triggerId || firing.sessionId !== args.checkFiringTriggerForSessionId) refuse('run_access_denied');
         const row = await findRetained(input.automationId, args.context);
-        if (row && row.scopeSessionId !== firing.sessionId) refuse('run_access_denied');
-        selectTriggerForRemoval(row, input);
+        assertFiringWorkflowTriggerCurrent(row, { ...firing, expectedRevision: input.expectedRevision });
         return {};
       }
       const update = args.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID
@@ -1983,7 +2000,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ? await readRemovalSet(input.automationId, args.context) : await readRetained(input.automationId, args.context);
       const selectedForRemoval = args.actionId === WORKFLOW_TRIGGER_REMOVE_ACTION_ID
         && args.context.mountedHostedUiEffect && !row.scopeSessionId && input.triggerId !== undefined
-        ? selectTriggerForRemoval(row, input) : undefined;
+        ? selectTriggerForRemoval(row, input.triggerId, input.expectedRevision) : undefined;
       const preparedScheduleRemoval = selectedForRemoval?.kind === 'schedule'
         ? { trigger: selectedForRemoval, openedForBroker: await openedForBroker(row, args.context, { includeSearchConsole: true }) }
         : undefined;
@@ -3091,7 +3108,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const admission = caller?.workflowTriggerMutationAdmission;
       const preparedRemoval = admission?.actionId === WORKFLOW_TRIGGER_REMOVE_ACTION_ID && admission.row.id === row.id
         && admission.preparedScheduleRemoval?.trigger.id === input.triggerId ? admission.preparedScheduleRemoval : undefined;
-      const trigger = preparedRemoval?.trigger ?? selectTriggerForRemoval(row, input);
+      const trigger = preparedRemoval?.trigger ?? selectTriggerForRemoval(row, input.triggerId, input.expectedRevision);
       if (!trigger) return writeResult(row, input.triggerId);
       const current = preparedRemoval ? preparedRemoval.openedForBroker : await openedForBroker(row, caller, { includeSearchConsole: true });
       if (current) {

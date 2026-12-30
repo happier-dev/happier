@@ -60,8 +60,8 @@ describe('session goal controls', () => {
         await expect(sessionGoalGet('session-1', options)).resolves.toEqual({ workState: null });
         await expect(sessionGoalClear('session-1', options)).resolves.toEqual({ ok: true });
         expect(boundary.machine.mock.calls.map(call => call[0])).toEqual([
-            { machineId: 'goal-machine', ...options, operationTimeoutMs: null, method: RPC_METHODS.DAEMON_SESSION_GOAL_SET_V2,
-                payload: { sessionId: 'session-1', objective: 'Finish the task', resumeInactiveWithInitialGoal: true } },
+            { machineId: 'goal-machine', ...options, operationTimeoutMs: null, method: RPC_METHODS.DAEMON_SESSION_GOAL_SET,
+                payload: { sessionId: 'session-1', objective: 'Finish the task' } },
             { machineId: 'goal-machine', ...options, operationTimeoutMs: null, method: RPC_METHODS.DAEMON_SESSION_GOAL_GET, payload: { sessionId: 'session-1' } },
             { machineId: 'goal-machine', ...options, operationTimeoutMs: null, method: RPC_METHODS.DAEMON_SESSION_GOAL_CLEAR, payload: { sessionId: 'session-1' } },
         ]);
@@ -82,7 +82,7 @@ describe('session goal controls', () => {
 
     it('sends inactive wake intent and budget to the exact daemon instead of starting another UI resume path', async () => {
         boundary.machine.mockResolvedValue({ workState: null });
-        await expect(sessionGoalSet('session-1', { objective: 'Finish the task', tokenBudget: null }, { serverId: 'goal-home' }))
+        await expect(sessionGoalSet('session-1', { objective: 'Finish the task', tokenBudget: null, resumeInactiveWithInitialGoal: true }, { serverId: 'goal-home' }))
             .resolves.toEqual({ ok: true });
         expect(boundary.machine).toHaveBeenCalledWith({ machineId: 'goal-machine', serverId: 'goal-home', operationTimeoutMs: null,
             method: 'daemon.sessionGoal.set.v2', payload: { sessionId: 'session-1', objective: 'Finish the task',
@@ -107,7 +107,7 @@ describe('session goal controls', () => {
 
     it('refuses an older daemon wake operation without falling back to a no-wake success', async () => {
         boundary.machine.mockRejectedValue(Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' }));
-        await expect(sessionGoalSet('session-1', { objective: 'Finish the task' })).resolves.toMatchObject({ ok: false });
+        await expect(sessionGoalSet('session-1', { objective: 'Finish the task', resumeInactiveWithInitialGoal: true })).resolves.toMatchObject({ ok: false });
         expect(boundary.machine).toHaveBeenCalledTimes(1);
         expect(boundary.session).not.toHaveBeenCalled();
     });
