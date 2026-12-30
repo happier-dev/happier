@@ -316,7 +316,7 @@ test('an error that another package\'s check reports is left out, until the own 
   assert.match(render({ types: own }, { restart: 'R' }), /\| packages\/a \| 1 \| 0 \|/u);
 });
 
-test('reads the large packages before other runs, and all of them whenever they change', async t => {
+test('reads each large package in a run of its own, before no other run, and all of them whenever they change', async t => {
   const { repo, write, commit, start, types, entry } = repository(t);
   for (const folder of ['apps/ui', 'apps/cli', 'packages/a', 'packages/tests']) {
     write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
@@ -330,7 +330,7 @@ test('reads the large packages before other runs, and all of them whenever they 
   assert.match(lastChecked(first), new RegExp(`^# apps/ui: last checked \\d{4}[^\n]* UTC at ${first.sha.slice(0, 11)}$`, 'mu'));
   assert.deepEqual([first.checked, Object.keys(first.failures).length, first.events], [['apps/ui', 'apps/cli', 'packages/tests', 'packages/a'], 1, []], 'a first reading is where counting starts, not news');
   const asked = readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n');
-  assert.deepEqual(asked.map(line => line.includes('--queue-first ')), [true, true, true, false], 'the types with a large place each go in the order they asked');
+  assert.ok(!asked.some(line => line.includes('--queue-first ')), 'no reading of the types goes before the runs that others wait for');
   assert.deepEqual(Object.keys(first.notes), ['apps/ui'], 'what did not get to its end has no counts');
   assert.match(first.notes['apps/ui'], new RegExp(`^1 different errors in product code, 0 in tests at ${first.sha.slice(0, 11)}.*LANDED-types\\.txt.*apps/ui/`, 'u'));
   for (const folder of ['apps/ui', 'apps/cli', 'packages/a']) write(`${folder}/src/own.ts`, "import 'node:fs';\nexport const own = 2;\n");

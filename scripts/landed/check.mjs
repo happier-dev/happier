@@ -41,8 +41,8 @@ const NEWEST = 'refs/remotes/origin/v0.3';
 const CURRENT = 'refs/p03/generated-current'; // the newest source with the generated files made from it: repo-dev runs it
 const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
 // The launcher gives these types a large place each, all others share a small one. Each has a loop of its own: Server's five
-// minutes don't wait for the App's half hour. All of them come before the runs of others (--queue-first): everybody needs
-// their lists, and reads them here instead of making them again.
+// minutes don't wait for the App's half hour. They wait for their place in the order they came: with an hour's advance they
+// stood before tests that others had waited for since long before.
 const APPS = ['apps/server', 'apps/ui', 'apps/cli'];
 export const LARGE = [...APPS, 'packages/tests'];
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
@@ -357,7 +357,7 @@ export async function types({ entry, sha, tell, large }) {
   const started = Date.now();
   if (large) {
     tell({ now: due });
-    return finish(large, started, await launch(sha, large, 'pnpm --silent run typecheck', { minutes: 0, options: `--queue-first ${MEASURED}` }));
+    return finish(large, started, await launch(sha, large, 'pnpm --silent run typecheck', { minutes: 0, options: MEASURED }));
   }
   const starts = [];
   const { begun, peak, worker, reason } = await launchAll(sha, `--types ${due.join(' ')}`, { options: MEASURED,
@@ -391,7 +391,7 @@ export async function builds({ entry, sha, tell }) {
   readers.sort(([, a], [, b]) => (entry.builds[a].at ?? 0) - (entry.builds[b].at ?? 0));
   const now = [...own, ...readers.slice(0, READERS)];
   const run = await launch(sha, '.', `node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --skip-plugin-publication ${now.map(([name]) => name).join(' ')}`,
-    { minutes: LONGEST, options: '--large --queue-first --env=CI=true --env=HAPPIER_WORKSPACE_BUILD_MODE=source-dev' });
+    { minutes: LONGEST, options: '--large --env=CI=true --env=HAPPIER_WORKSPACE_BUILD_MODE=source-dev' });
   const said = run.output.split('\n');
   const ends = said.flatMap((line, at) => {
     const [, name, how] = /^\[workspace-build\] (\S+): (\S+);/u.exec(line) ?? [];
