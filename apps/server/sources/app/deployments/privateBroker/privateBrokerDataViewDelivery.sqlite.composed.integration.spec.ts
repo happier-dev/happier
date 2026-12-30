@@ -599,9 +599,11 @@ it.each([
             const crossingPush = encryptionMode === 'plain'
                 ? { to: pushToken, title: crossingTitle, body: crossingBody }
                 : { to: pushToken, title: 'Happier', body: 'Your alert was reached.' };
-            expect(opened.header).toMatchObject({ source, title: encryptionMode === 'plain' ? crossingTitle : 'Your alert was reached' });
+            expect(opened.header).toMatchObject({
+                source, type: 'blocked', title: encryptionMode === 'plain' ? crossingTitle : 'Your alert was reached',
+            });
             expect(readNoticeBody(opened.body)).toMatchObject({
-                source, ...(encryptionMode === 'plain' ? { body: crossingBody } : {}),
+                source, type: 'blocked', ...(encryptionMode === 'plain' ? { body: crossingBody } : {}),
             });
             if (inboxOnly) {
                 expect(fall).toMatchObject({
@@ -621,17 +623,19 @@ it.each([
                 expect(recoveredNotices).toHaveLength(1);
                 const recoveredNotice = await openNotice(recoveredNotices[0]!);
                 expect(recoveredNotice.header).toMatchObject({
-                    source, title: encryptionMode === 'plain' ? recoveryTitle : 'Your alert is back to normal',
+                    source, type: 'update', title: encryptionMode === 'plain' ? recoveryTitle : 'Your alert is back to normal',
                 });
+                const recoveryBody = readNoticeBody(recoveredNotice.body);
+                expect(recoveryBody).toMatchObject({ source, type: 'update' });
                 if (encryptionMode === 'plain') {
-                    const curve = readNoticeBody(recoveredNotice.body).metricCurve;
+                    const curve = recoveryBody.metricCurve;
                     expect(curve?.limit).toEqual({ value: limit, side: 'below' });
                     expect(curve?.points[curve.pointIndex]).toEqual({
                         value: limit + 1, periodStart: fellAt, periodEnd: recoveredAt,
                     });
                 } else {
                     expect(recoveryResult).not.toHaveProperty('result.metricCurve');
-                    expect(readNoticeBody(recoveredNotice.body)).not.toHaveProperty('metricCurve');
+                    expect(recoveryBody).not.toHaveProperty('metricCurve');
                 }
                 expect(phoneAlerts()).toEqual([
                     expect.objectContaining(crossingPush),

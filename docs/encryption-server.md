@@ -306,8 +306,11 @@ In 0.3 development, the Inbox body also stores up to twelve readings from the
 check, with the reported point and any fixed limit. Opening the stored notice
 uses those readings without contacting the source. A check on your computer
 keeps the curve in the same sealed notice body for an encrypted Account. The
-curve is held only in the Inbox body. An older Inbox reader ignores that field
-and still shows the entry.
+curve is held only in the Inbox body. New crossing notices appear in **Needs you**
+until read or dismissed. A read moves the notice to **Updates**, where a recovery
+and an ordinary Notify me notice start. Use matching 0.3 development builds:
+older clients accept the retained update notices and skip newly blocked Notify me
+notices.
 For an encrypted Account, the Home's Inbox and phone messages are neutral and
 the Home's notice has no curve. The Broker
 sends the measured value only to the chosen chat. With current

@@ -29,7 +29,7 @@ import {
     type SessionBulkActionTarget,
 } from '@/components/sessions/actions/sessionBulkActionTypes';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { USAGE_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { USAGE_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema, canAcknowledgeAccountNoticeV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import {
@@ -558,7 +558,7 @@ function useCreateInboxModel(
         // The retained usage schema has no read acknowledgement. Its stored-read
         // presentation adapter must never become a kind/content migration writer.
         if (current.header.kind === USAGE_NOTICE_ARTIFACT_KIND_V1 || !isOpenAccountNotice(notice)
-            || notice.readAt !== undefined || ['decision', 'approval', 'blocked'].includes(notice.type)) return;
+            || notice.readAt !== undefined || !canAcknowledgeAccountNoticeV1(notice)) return;
         const settleRecovery = notice.healthPhase === 'recovered';
         const result = await executeInboxAction('artifact.update', {
             artifactId: current.artifactId, expectedRevision: current.revision,
@@ -591,11 +591,13 @@ function useCreateInboxModel(
     }, [profileScope]);
     const noticeInvestigation = useAccountNoticeInvestigation();
     const markItemOpened = React.useCallback(async (item: InboxItem, intent?: 'mark_all' | 'mark_read') => {
-        if (item.read || (item.view === 'needs_you' && !(intent && item.discussion?.askedRequest))) return;
+        if (item.read) return;
         try {
             if (item.producer === 'notice') {
                 const entry = accountNotices.find(entry => entry.artifact.id === item.source.id);
-                if (entry) await updateNotice(entry, 'read');
+                if (entry && canAcknowledgeAccountNoticeV1(entry.header)) await updateNotice(entry, 'read');
+            } else if (item.view === 'needs_you' && !(intent && item.discussion?.askedRequest)) {
+                return;
             } else if (item.source.kind === 'approval_receipt') {
                 // Its Session keeps the failed card until that is dismissed: opening the Session must not take it away.
                 if (intent === 'mark_all' || !item.source.session) dismissFailedReceipt(item.source.id);

@@ -28,23 +28,26 @@ import type { resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol
 import type { WorkflowCanvasDiscussionCreationV1 } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
 
 const workflowStepAdmissionWitness = Symbol('workflowStepAdmissionWitness');
-const workflowMetricNoticeCurve = Symbol('workflowMetricNoticeCurve');
+const workflowMetricNotice = Symbol('workflowMetricNotice');
+export type WorkflowMetricNotice = Readonly<{
+  kind: 'crossing' | 'recovery';
+  curve?: WorkflowMetricNoticeCurveV1;
+}>;
 type WorkflowMetricNoticeContext = Readonly<{
-  [workflowMetricNoticeCurve]?: Readonly<{ actionRequestId: string; curve: WorkflowMetricNoticeCurveV1 }>;
+  [workflowMetricNotice]?: Readonly<{ actionRequestId: string; notice: WorkflowMetricNotice }>;
 }>;
 
-export function withWorkflowMetricNoticeCurve<T extends ActionExecutorContext>(
+export function withWorkflowMetricNotice<T extends ActionExecutorContext>(
   context: T,
   actionRequestId: string,
-  curve: WorkflowMetricNoticeCurveV1,
+  notice: WorkflowMetricNotice,
 ): T & WorkflowMetricNoticeContext {
-  return { ...context, [workflowMetricNoticeCurve]: { actionRequestId, curve } };
+  return { ...context, [workflowMetricNotice]: { actionRequestId, notice } };
 }
 
-export function readWorkflowMetricNoticeCurve(context: ActionExecutorContext): WorkflowMetricNoticeCurveV1 | undefined {
-  const snapshot = (context as ActionExecutorContext & WorkflowMetricNoticeContext)[workflowMetricNoticeCurve];
-  if (snapshot?.actionRequestId === context.actionRequestId) return snapshot?.curve;
-  return undefined;
+export function readWorkflowMetricNotice(context: ActionExecutorContext): WorkflowMetricNotice | undefined {
+  const snapshot = (context as ActionExecutorContext & WorkflowMetricNoticeContext)[workflowMetricNotice];
+  return snapshot?.actionRequestId === context.actionRequestId ? snapshot?.notice : undefined;
 }
 
 export type WorkflowCanvasDiscussionAdmission = Readonly<{

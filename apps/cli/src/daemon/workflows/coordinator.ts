@@ -47,8 +47,7 @@ import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-de
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
 import { buildWorkflowMetricNoticeCurveV1, decideWorkflowMetricAlertObservation, evaluateWorkflowMetricSeries,
-  foldWorkflowMetricAlertObservations, formatWorkflowMetricNotice, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert,
-  type WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+  foldWorkflowMetricAlertObservations, formatWorkflowMetricNotice, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { findWorkflowResultPathProducer, resolveWorkflowResultPathTarget } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { isWorkflowSeriesCondition, selectWorkflowLoopTrailingScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { readWorkflowJudgedGoalRevisionV1 } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
@@ -65,7 +64,8 @@ import { readActionSecretInputPaths } from '@happier-dev/protocol/actions/action
 import { answersTriggeringAttentionRequest, isSessionAttentionResponseActionId } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
-import { withWorkflowMetricNoticeCurve, withWorkflowStepAdmissionWitness, type WorkflowStepAdmissionWitness } from './workflowActionAdmission';
+import { withWorkflowMetricNotice, withWorkflowStepAdmissionWitness,
+  type WorkflowMetricNotice, type WorkflowStepAdmissionWitness } from './workflowActionAdmission';
 import { readStepWorkSessionId } from './workflowActionContext';
 import { renderWorkflowRoleInstructions, renderWorkflowRunStartInstructions } from './workflowStepInstructions';
 import { readAuthoredActionLeaf, readWorkflowStepComputerFact, readWorkflowStepSecretsFact } from './workflowStepSecrets';
@@ -2939,7 +2939,7 @@ async function executeBlock(
 
 type WorkflowAlertNotice = Readonly<{
   copy?: Omit<Parameters<typeof formatWorkflowMetricNotice>[0], 'saved'>;
-  curve?: WorkflowMetricNoticeCurveV1;
+  notice: WorkflowMetricNotice;
 }>;
 
 type WorkflowAlertRecovery = Readonly<{
@@ -3057,9 +3057,10 @@ async function executeBlockBody(
         }
       }
       const pointPeriodEnd = noticeCopy?.latest.periodEnd ?? latest?.period.to;
-      if (matched && pointPeriodEnd !== undefined) {
+      if (matched) {
         const limit = condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined;
-        alertNotice = { copy: noticeCopy, curve: buildWorkflowMetricNoticeCurveV1(series.periods, pointPeriodEnd, limit) };
+        const curve = pointPeriodEnd === undefined ? undefined : buildWorkflowMetricNoticeCurveV1(series.periods, pointPeriodEnd, limit);
+        alertNotice = { copy: noticeCopy, notice: { kind: recovery ? 'recovery' : 'crossing', curve } };
       }
     } else matched = await evaluateWorkflowCondition(block.onlyWhen, runtime);
     if (block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID) {
@@ -4632,9 +4633,8 @@ async function executeActionBlock(
       },
     };
     let admittedCanvasDiscussion = false;
-    const metricCurve = alertNotice?.curve;
-    const noticeActionContext = metricCurve
-      ? withWorkflowMetricNoticeCurve(approvalAwareContext, actionRequestId, metricCurve)
+    const noticeActionContext = alertNotice
+      ? withWorkflowMetricNotice(approvalAwareContext, actionRequestId, alertNotice.notice)
       : approvalAwareContext;
     const actionContext: WorkflowActionApprovalContext = withWorkflowStepAdmissionWitness(noticeActionContext,
       context.hasApprovedOperation === false && !context.deps.resolveActionStepWitness

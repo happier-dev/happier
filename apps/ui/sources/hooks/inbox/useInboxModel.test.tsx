@@ -3062,6 +3062,53 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         } finally { show.mockRestore(); await screen.unmount(); }
     });
 
+    it('needs a person for a number crossing until read or dismissed and files other Notify me notices under Updates', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const fixture = createAccountNoticeArtifactFixture();
+        const notice = (id: string, type: 'blocked' | 'update', title: string) => {
+            const content = { v: 1, source: { kind: 'host', topic: 'notify_me', actionRequestId: id }, type, resolved: false };
+            const header = { ...content, kind: 'account_notice.v1', title, status: 'open' } as const;
+            return { ...fixture, id, header, rawHeader: header, title, body: JSON.stringify(content) };
+        };
+        const crossing = notice('crossing', 'blocked', 'Orders crossed your limit');
+        const otherCrossing = notice('other-crossing', 'blocked', 'Visits crossed your limit');
+        const recovery = notice('recovery', 'update', 'Orders are back to normal');
+        const ordinary = notice('ordinary', 'update', 'Build finished');
+        seedArtifacts({ crossing, 'other-crossing': otherCrossing, recovery, ordinary });
+        let selectCrossing!: (focus: InboxItemFocus) => void;
+        function NoticeSelection() {
+            const inbox = useInboxModel();
+            const [focus, select] = React.useState<InboxItemFocus | null>(null);
+            selectCrossing = select;
+            useInboxItemNavigation({ items: inbox.items, view: 'needs_you', focus, enabled: true, select,
+                close() {}, open() {}, markOpened: inbox.markItemOpened });
+            return null;
+        }
+        const screen = await renderModel(<KeyboardShortcutProvider handlers={{}}><NoticeSelection /></KeyboardShortcutProvider>);
+        try {
+            const row = (id: string) => model!.items.find(item => item.source.id === id);
+            expect(row(crossing.id)).toMatchObject({ read: false, view: 'needs_you' });
+            expect(row(otherCrossing.id)).toMatchObject({ read: false, view: 'needs_you' });
+            expect(row(recovery.id)).toMatchObject({ read: false, view: 'updates' });
+            expect(row(ordinary.id)).toMatchObject({ read: false, view: 'updates' });
+
+            expect(countInboxNeedsYou(model!)).toBe(2);
+
+            await act(async () => { selectCrossing(row(crossing.id)!.focus); });
+            await vi.waitFor(() => expect(row(crossing.id)).toMatchObject({ read: true, view: 'updates' }));
+            expect(countInboxNeedsYou(model!)).toBe(1);
+            expect(decodePlainArtifactStoredContent(artifactStore.read(crossing.id)!.header))
+                .toMatchObject({ type: 'blocked', status: 'open', readAt: expect.any(Number) });
+
+            const entry = model!.accountNotices.find(item => item.artifact.id === otherCrossing.id)!;
+            await act(async () => { await model!.dismissAccountNotice(entry); });
+            expect(row(otherCrossing.id)).toBeUndefined();
+            expect(countInboxNeedsYou(model!)).toBe(0);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each([['read', 'host'], ['dismiss', 'host'], ['read', 'plugin'], ['dismiss', 'plugin']] as const)(
         'settles recovered health on %s for %s in both stored header and body', async (intent, source) => {
         listRuns.mockResolvedValue(page([]));

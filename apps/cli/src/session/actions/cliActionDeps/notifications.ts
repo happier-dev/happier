@@ -8,7 +8,7 @@ import type { NotificationsNotifyMeResultV1 } from '@happier-dev/protocol/accoun
 import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
 import { resolvePluginInvocationSecretCustody, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readWorkflowMetricNoticeCurve } from '@/daemon/workflows/workflowActionAdmission';
+import { readWorkflowMetricNotice } from '@/daemon/workflows/workflowActionAdmission';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { createActionExecuteFailureError, isActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -293,13 +293,14 @@ function createCliNotificationActionDepsForHost(
         const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
         const store = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: context.serverIdentityId });
         const home = params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-        const metricCurve = readWorkflowMetricNoticeCurve(context);
+        const notice = readWorkflowMetricNotice(context);
+        const metricCurve = notice?.curve;
         return runWithServerHttpBaseUrl(home, () => store.writeNotice({
           accountId,
           source: { kind: 'host', topic: 'notify_me', actionRequestId: context.actionRequestId ?? randomUUID(),
             ...(input.open ? { open: input.open } : {}) },
           title: input.title || 'Workflow update',
-          type: 'update',
+          type: notice?.kind === 'crossing' ? 'blocked' : 'update',
           body: input.message,
           ...(metricCurve === undefined ? {} : { metricCurve }),
           resolved: false,

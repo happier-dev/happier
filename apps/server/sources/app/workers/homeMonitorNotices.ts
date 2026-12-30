@@ -64,7 +64,7 @@ export async function publishHomeDataViewCrossing({
     const plainPresentation = facts ? formatHostedDataViewAlertNotice(facts, plainName) : undefined;
     const notice = await writeAccountNoticeOnce({ accountId, title, logModule: 'home-monitor', plainPresentation,
         plainMetricCurve: metricCurve,
-        body: { v: 1, type: 'update', resolved: false,
+        body: { v: 1, type: recovered ? 'update' : 'blocked', resolved: false,
             source: { kind: 'host', topic: 'notify_me', actionRequestId: noticeId, open: { kind: 'data_view', ...dataView } },
         },
     }, noticeId).catch(error => {

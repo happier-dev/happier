@@ -212,7 +212,8 @@ function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema
       && (value.healthPhase !== 'recovered' || value.type === 'update')
       && (!value.resolved || value.healthPhase === 'recovered'));
   if (value.source.topic === 'notify_me' || value.source.topic === 'account_sign_in' || value.source.topic === 'backup_vault' || value.source.topic === 'community_index_report'
-    || value.source.topic === 'team_usage_budget' || value.source.topic === 'managed_computer') return value.type === 'update' && !value.page && !value.notice
+    || value.source.topic === 'team_usage_budget' || value.source.topic === 'managed_computer') return (value.type === 'update'
+      || value.source.topic === 'notify_me' && value.type === 'blocked') && !value.page && !value.notice
     && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
   if (value.source.topic === 'home_check') return !value.page && !value.notice && !value.investigation
     && !value.recoveryChoices && !value.reviewAttention
@@ -361,6 +362,11 @@ export function inboxNoticeFocusKeyV1(serverId: string, artifactId: string): str
   return `notice:${encodeURIComponent(serverId)}:${encodeURIComponent(artifactId)}`;
 }
 
+/** A Notify me crossing asks to be read. Other Needs you notices require resolution. */
+export function canAcknowledgeAccountNoticeV1(header: Pick<AccountNoticeArtifactHeaderV1, 'source' | 'type'>): boolean {
+  return inboxItemViewV1(header.type) !== 'needs_you' || isNotifyMeNotice(header);
+}
+
 /** Shared transient notice row; source admission and page routing stay with their owners. */
 export function projectAccountNoticeInboxItemV1(input: Readonly<{
   artifactId: string; serverId: string; createdAt: number; header: AccountNoticeArtifactHeaderV1;
@@ -370,8 +376,10 @@ export function projectAccountNoticeInboxItemV1(input: Readonly<{
   if (header.status !== 'open' || header.resolved) return null;
   const reminder = readAccountNoticeReminderV1(header, input.nowMs ?? Date.now());
   const scheduled = reminder?.state === 'scheduled';
+  const view = inboxItemViewV1(header.type);
+  const acknowledged = view === 'needs_you' && header.readAt !== undefined && canAcknowledgeAccountNoticeV1(header);
   return { key: `notice:${serverId}:${artifactId}`, producer: 'notice' as const, type: header.type,
-    view: scheduled ? 'updates' as const : inboxItemViewV1(header.type), title: header.title, context: header.body ?? null,
+    view: scheduled || acknowledged ? 'updates' as const : view, title: header.title, context: header.body ?? null,
     ...(scheduled ? { remindAt: reminder.remindAt } : {}),
     ...(header.investigation?.kind === 'alertEntry' && header.noticeActivity?.kind === 'triage'
       ? { sourceLabel: header.noticeActivity.sourceLabel } : {}),

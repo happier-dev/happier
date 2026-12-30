@@ -310,7 +310,7 @@ import { isPlanClientActionId, type PlanClientActionId, type SessionExportInput 
 import { ActionOperationActionIdV1Schema, ActionOperationActionInputSchemasV1 } from './specs/actionOperations.js';
 import { readActionFailureEnvelope, readFailureEnvelopeDetails } from './executor/actionFailureEnvelope.js';
 import { SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretMutationOutputV1Schema } from '../account/settings/savedSecretResourceActionsV1.js';
-import { AccountNoticeArtifactBodyV1Schema, readAccountNoticeArtifactV1, readOwnedNoticeArtifactV1, ACCOUNT_NOTICE_ARTIFACT_KIND_V1, USAGE_NOTICE_ARTIFACT_KIND_V1 } from '../activity/usageNoticeArtifactV1.js';
+import { AccountNoticeArtifactBodyV1Schema, canAcknowledgeAccountNoticeV1, readAccountNoticeArtifactV1, readOwnedNoticeArtifactV1, ACCOUNT_NOTICE_ARTIFACT_KIND_V1, USAGE_NOTICE_ARTIFACT_KIND_V1 } from '../activity/usageNoticeArtifactV1.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, ProjectSharedSetupV1Schema } from '../projects/projectSetupV1.js';
 import { PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 } from './projectActionIdsV1.js';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from './specs/projectStartersActionIdsV1.js';
@@ -7806,7 +7806,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             const resolved = settleRecovery ? { resolved: true } : {};
             const dismiss = sameStrictJsonValue(artifactInput.header, { ...current.header, ...resolved, status: 'dismissed' });
             const markRead = notice.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 && !notice.resolved
-              && (notice.type === 'update' || notice.type === 'mention') && notice.readAt === undefined
+              && canAcknowledgeAccountNoticeV1(notice) && notice.readAt === undefined
               && updated?.readAt !== undefined
               && sameStrictJsonValue(artifactInput.header, { ...current.header, ...resolved, readAt: updated.readAt });
             if (!dismiss && !markRead) return internalKindRefusal;

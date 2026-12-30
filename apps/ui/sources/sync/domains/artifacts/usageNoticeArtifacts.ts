@@ -1,4 +1,5 @@
 import {
+    canAcknowledgeAccountNoticeV1,
     readOwnedNoticeArtifactAdmissionV1,
     readOwnedAccountNoticeHeaderV1,
     readOwnedNoticeMetricCurveV1,
@@ -49,8 +50,7 @@ export function isOpenAccountNotice(header: AccountNoticeArtifactHeaderV1): bool
 }
 
 export function isUnreadAccountNotice(header: AccountNoticeArtifactHeaderV1): boolean {
-    return isOpenAccountNotice(header) && (header.type === 'decision' || header.type === 'approval'
-        || header.type === 'blocked' || header.readAt === undefined);
+    return isOpenAccountNotice(header) && (header.readAt === undefined || !canAcknowledgeAccountNoticeV1(header));
 }
 
 /** Header content never establishes Account ownership or the authenticated audience. */

@@ -32,13 +32,13 @@ export function useInboxItemNavigation(options: Readonly<{
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the selection is identified by its key, not its object.
         [options.items, focusKey]);
     const openedSelection = React.useRef<string | null>(null);
-    // Selection is a real read intent only in the two informational views. Answering remains at the request owner.
+    // Selecting an unread item delegates acknowledgement to the item's owner.
     React.useEffect(() => {
         const intent = focusKey ? JSON.stringify([options.view, focusKey]) : null;
         if (intent === null) openedSelection.current = null;
         if (!options.enabled || !selected || selected.view !== options.view || openedSelection.current === intent) return;
         openedSelection.current = intent;
-        if (selected.view !== 'needs_you' && !selected.read) void options.markOpened(selected);
+        if (!selected.read && (selected.view !== 'needs_you' || selected.producer === 'notice')) void options.markOpened(selected);
     }, [focusKey, options.enabled, options.markOpened, options.view, selected]);
 
     const navigate = React.useCallback((direction: -1 | 1): KeyboardShortcutDisposition => {

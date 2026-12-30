@@ -360,6 +360,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           if (!item) throw new Error(`Missing Inbox notice at look ${index + 1}`);
           expect(item.header).not.toHaveProperty('metricCurve');
           const body = await home.openNotice(item.artifactId);
+          expect(body).toMatchObject({ type: item.header.type });
           const points = Array.from({ length: 12 }, (_, index) => {
             const offsetForPoint = offset - 12 + index;
             return {
@@ -435,10 +436,12 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     const inbox = await home.readInbox();
     const crossings = inbox.items.filter(item => item.header.title === 'Orders alert');
     expect(crossings).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({
-      header: expect.objectContaining({ title: 'Orders alert', body: 'Daily orders changed',
+      header: expect.objectContaining({ title: 'Orders alert', type: 'blocked', body: 'Daily orders changed',
         source: expect.objectContaining({ kind: 'host', topic: 'notify_me' }) }),
     })));
-    expect(inbox.items.filter(item => item.header.title === 'Back to normal: Orders alert')).toHaveLength(1);
+    expect(inbox.items.filter(item => item.header.title === 'Back to normal: Orders alert')).toEqual([
+      expect.objectContaining({ header: expect.objectContaining({ type: 'update' }) }),
+    ]);
     expect(email.sent).toEqual([]);
     if (mode === 'e2ee') {
       const retainedRows = JSON.stringify([...home.rows.values()]);
@@ -458,7 +461,10 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     expect(ordinary.ok).toBe(true);
     const ordinaryNotice = (await home.readInbox()).items.find(item => item.header.title === 'Coffee ready');
     if (!ordinaryNotice) throw new Error('Missing ordinary Inbox notice');
-    expect(await home.openNotice(ordinaryNotice.artifactId)).not.toHaveProperty('metricCurve');
+    expect(ordinaryNotice.header.type).toBe('update');
+    const ordinaryBody = await home.openNotice(ordinaryNotice.artifactId);
+    expect(ordinaryBody).toMatchObject({ type: 'update' });
+    expect(ordinaryBody).not.toHaveProperty('metricCurve');
   } finally {
     await runtime.dispose();
     await views.dispose();
