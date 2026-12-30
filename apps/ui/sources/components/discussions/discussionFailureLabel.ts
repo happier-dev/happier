@@ -47,6 +47,9 @@ export function discussionFailureLabel(errorCode: string | undefined, inSession 
         case 'attachment_source_unavailable':
         case 'attachment_source_changed':
         case 'discussion_content_unavailable': return t('common.unavailable');
+        case 'endpoint_offline':
+        case 'server_unreachable':
+        case 'transport_unavailable':
         case 'offline': return t('session.collaboration.discussion.offline');
         case 'locked': return t('session.access.preparing');
         case 'discussion_post_denied': return inSession ? t('session.collaboration.discussion.postDenied') : t('errors.permissionDenied');

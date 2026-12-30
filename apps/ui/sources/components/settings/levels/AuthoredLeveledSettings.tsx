@@ -17,7 +17,7 @@ import { OFFERED_LEVELED_SETTING_IDS, OFFERED_LEVELED_SETTINGS, type OfferedLeve
 
 /** A Bot's settings count at once, wherever it works, so each row says whose value counts and stores its own change. */
 export type LeveledSettingsOfBot = Readonly<
-    Pick<Parameters<typeof authoredLeveledSettingState>[0], 'context' | 'names'> & { write: AuthoredLeveledSettingWrite; mark?: React.ReactNode }>;
+    Pick<Parameters<typeof authoredLeveledSettingState>[0], 'context' | 'names' | 'scope' | 'groupNames'> & { write: AuthoredLeveledSettingWrite; mark?: React.ReactNode }>;
 
 type Change = (settings: LeveledSettingChoicesV1, id: OfferedLeveledSettingId) => void;
 
@@ -33,7 +33,7 @@ function AuthoredRow<Id extends OfferedLeveledSettingId>(props: Readonly<{
         title={t(setting.title)} subtitle={bot ? undefined : t(setting.description)} options={setting.options} words={setting.words}
         state={authoredLeveledSettingState({
             id, source: bot ? 'bot' : 'preset', settings: props.settings, onChange: next => onChange(next, id),
-            ...(bot ? { context: bot.context, names: bot.names, write: bot.write } : {}),
+            ...(bot ? { context: bot.context, names: bot.names, scope: bot.scope, groupNames: bot.groupNames, write: bot.write } : {}),
         })}
         botMark={bot?.mark} popoverBoundaryRef={props.popoverBoundaryRef} />;
 }

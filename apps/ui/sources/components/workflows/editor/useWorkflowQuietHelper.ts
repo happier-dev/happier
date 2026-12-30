@@ -6,11 +6,15 @@ import type { WorkflowStep, WorkflowStepExecutionSelection } from '@happier-dev/
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { decideWorkQuietHelper, type WorkQuietHelperDecision, type WorkSettingsReading } from '@/components/settings/levels/WorkLeveledSettings';
 import { useFolderProjectSelection } from '@/hooks/projects/useWorkProjectTeam';
+import { leveledSettingCandidates } from '@/hooks/settings/useLeveledSetting';
+import { useLeveledSettingGroupNames } from '@/hooks/settings/useLeveledSettingGroupNames';
 import { useManagedSessionDefaults } from '@/hooks/teams/useManagedSessionDefaults';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 
 import { WorkflowStepPlaceContext } from './WorkflowProjectTargetControl';
+
+const QUIET: readonly ['coordinationHelperQuietReport'] = ['coordinationHelperQuietReport'];
 
 /**
  * What the places behind a workflow say for work in its folder, read once for the whole editor. Null while that isn't
@@ -29,9 +33,11 @@ export function useWorkflowWorkSettings(target: WorkflowAuthoringTarget | null |
     const context = selection !== null && read.status === 'ready' ? read.context : null;
     const projectName = projectRead.data?.source?.name;
     const teamName = projectRead.data?.teamName;
+    const groupNames = useLeveledSettingGroupNames(scope, context, QUIET);
     return React.useMemo(() => context && {
-        context, names: { projectName, teamName, organization: context.policyDefaults?.organization },
-    }, [context, projectName, teamName]);
+        context, names: { projectName, teamName, organization: context.policyDefaults?.organization,
+            groupName: leveledSettingCandidates(context, QUIET[0], {}, [], groupNames).find(({ source }) => source === 'group')?.names.groupName },
+    }, [context, groupNames, projectName, teamName]);
 }
 
 /** A chosen preset's own choice, and whether the catalog here holds that preset. */

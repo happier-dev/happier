@@ -19,8 +19,8 @@ export function useSessionManagedDefaults(input: Readonly<{ session: Session | n
         workspaceRefsScope: census.scope, workspaceRefs: census.refs,
         sessionAuthority: { ownerAccountId: session?.ownerAccountId, access: session?.access, accessLevel: session?.accessLevel },
     }), [serverId, ownerMetadata, session?.projectKey, session?.ownerAccountId, session?.access, session?.accessLevel, census]);
-    const { read, projectRead } = useManagedSessionDefaults({
+    const { read, projectRead, binding } = useManagedSessionDefaults({
         enabled, serverId, teamId: session?.access?.primaryTeamId ?? null, agentTargetKey: '', projectContext: projectSelection.projectContext,
     });
-    return { ownerMetadata, read, projectRead, projectSelection };
+    return { ownerMetadata, read, projectRead, scope: binding.kind === 'bound' ? binding.scope : null, projectSelection };
 }

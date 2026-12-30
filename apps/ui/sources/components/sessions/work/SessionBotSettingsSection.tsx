@@ -6,8 +6,11 @@ import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/levele
 import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import { AuthoredLeveledSettings, type LeveledSettingsOfBot } from '@/components/settings/levels/AuthoredLeveledSettings';
-import type { OfferedLeveledSettingId } from '@/components/settings/levels/offeredLeveledSettings';
+import { LeveledSettingPlacesContext } from '@/components/settings/levels/leveledSettingPlaces';
+import { OFFERED_LEVELED_SETTING_IDS, type OfferedLeveledSettingId } from '@/components/settings/levels/offeredLeveledSettings';
+import { useOpenTeamDefaults } from '@/components/settings/teams/defaults/useOpenTeamDefaults';
 import { useSessionManagedDefaults } from '@/hooks/session/useSessionManagedDefaults';
+import { useLeveledSettingGroupNames } from '@/hooks/settings/useLeveledSettingGroupNames';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
@@ -43,11 +46,14 @@ export const SessionBotSettingsSection = React.memo(function SessionBotSettingsS
         setFailed({ edit: next, failure: result });
     }, [serverId, session.id]);
 
-    const { ownerMetadata, read, projectRead } = useSessionManagedDefaults({ session, serverId, enabled: Object.keys(settings ?? {}).length > 0 || failed !== null });
+    const { ownerMetadata, read, projectRead, scope } = useSessionManagedDefaults({ session, serverId, enabled: Object.keys(settings ?? {}).length > 0 || failed !== null });
+    const groupNames = useLeveledSettingGroupNames(scope, read.context, OFFERED_LEVELED_SETTING_IDS);
+    const openTeam = useOpenTeamDefaults(serverId, read.context.primaryTeamId);
+    const places = React.useMemo(() => ({ openTeam }), [openTeam]);
     const [botName] = useSessionDisplayTitles([{ sessionId: session.id, serverId }]);
     const face = readSessionBotFaceFacts(session, serverId);
     const bot: LeveledSettingsOfBot = {
-        context: read.context,
+        context: read.context, scope, groupNames,
         names: {
             projectName: projectRead.data?.source?.name ?? (ownerMetadata?.path ? inferProjectTitleFromPath(ownerMetadata.path) : undefined), teamName: projectRead.data?.teamName ?? read.context.teamName,
             organization: read.context.policyDefaults?.organization, botName: botName ?? undefined,
@@ -55,6 +61,6 @@ export const SessionBotSettingsSection = React.memo(function SessionBotSettingsS
         write: { saving, failure: failed?.failure ?? null, retry: async () => { if (failed) await save(failed.edit); } },
         mark: face ? <SessionBotFace facts={face} size={FACE_PX} motion={false} /> : undefined,
     };
-    return <AuthoredLeveledSettings testID="session-bot-settings" title={t('leveledSettings.bot.title')} settings={settings} bot={bot}
-        onChange={(next, id) => { if (!saving) void save({ settings: next, id }); }} />;
+    return <LeveledSettingPlacesContext.Provider value={places}><AuthoredLeveledSettings testID="session-bot-settings" title={t('leveledSettings.bot.title')} settings={settings} bot={bot}
+        onChange={(next, id) => { if (!saving) void save({ settings: next, id }); }} /></LeveledSettingPlacesContext.Provider>;
 });

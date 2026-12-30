@@ -3,6 +3,7 @@ import {
 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { resolveLeveledSettingV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 import { leveledSettingCandidates, type LeveledSettingState } from './useLeveledSetting';
 
@@ -22,6 +23,9 @@ export function authoredLeveledSettingState<Id extends LeveledSettingIdV1>(input
     /** What else goes before the settings pages, such as the Preset a start begins with. */
     others?: readonly LeveledSettingNearerLayerV1[];
     names?: LeveledSettingState<Id>['names'];
+    /** The Account it belongs to, for asking about what its Team fixed. */
+    scope?: ServerAccountScope | null;
+    groupNames?: ReadonlyMap<string, string | null>;
     write?: AuthoredLeveledSettingWrite;
 }>): LeveledSettingState<Id> {
     const { id, source, settings = {}, context, others = [], names = {}, write } = input;
@@ -33,7 +37,8 @@ export function authoredLeveledSettingState<Id extends LeveledSettingIdV1>(input
         status: 'ready',
         own: choice?.ok ? { state: 'chosen', value: choice.value } : { state: choice ? 'unreadable' : 'unset' },
         counts, next: resolveLeveledSettingV1({ ...context, id, nearer: others }),
-        candidates: leveledSettingCandidates(context ?? NOTHING, id, names, nearer),
+        candidates: leveledSettingCandidates(context ?? NOTHING, id, names, nearer, input.groupNames),
+        team: input.scope && context?.primaryTeamId ? { scope: input.scope, teamId: context.primaryTeamId, settingId: id } : null,
         names, lock: counts.lock, canEdit: counts.lock === null, binding: null,
         saving: write?.saving ?? false, failure: write?.failure ?? null,
         choose: async (value: LeveledSettingValueV1<Id>) => input.onChange({ ...settings, [id]: value }),

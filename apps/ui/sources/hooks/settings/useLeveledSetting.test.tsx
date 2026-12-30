@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from 'vitest';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowMutationRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import { act, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, renderHook, standardCleanup, teamGroupFixture, teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -91,4 +91,68 @@ it('keeps Me and the Project distinct and preserves the choice when a reset is r
     } finally {
         await connection.dispose();
     }
+});
+it('names only the effective Groups of the selected Team using the existing Group read', async () => {
+    const accountId = 'account-settings';
+    const serverId = await homes.addHome({ name: 'Work Home', serverUrl: 'https://leveled-group-settings.test',
+        accountId, currentAccount: true, accountEncryptionMode: 'plain', teamsEnabled: true });
+    const teamId = 'team-1';
+    const scope = { serverId, accountId };
+    const address = { serverId, teamId };
+    const path = '/v1/teams/groups/list';
+    homes.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({
+        id: teamId, managedDefaultsGroupIds: ['shop', 'dispatch'],
+        policy: teamPolicyFixture({ managedDefaults: { team: {}, groups: {
+            shop: { settings: { [id]: { afterMinutes: 5 } } },
+            dispatch: { settings: { [id]: { afterMinutes: 8 } } },
+            other: { settings: { [id]: { afterMinutes: 13 } } },
+        } } }),
+    }) });
+    homes.answer(serverId, path, { body: { items: [
+        teamGroupFixture({ id: 'shop', teamId, name: 'Online shop' }),
+        teamGroupFixture({ id: 'dispatch', teamId, name: 'Dispatch' }),
+        teamGroupFixture({ id: 'other', teamId, name: 'Other Group' }),
+    ], nextCursor: null } });
+    const { useTeamGroups } = await import('@/hooks/teams/useTeamGroups');
+    const setting = await renderHook(() => useLeveledSetting(id, { kind: 'team', ...address }));
+    const groupCandidates = () => setting.getCurrent().candidates.filter(candidate => candidate.source === 'group');
+    try {
+        await waitForHomeGovernance(() => expect(setting.getCurrent().status).toBe('ready'));
+        expect(groupCandidates()).toHaveLength(2);
+        expect(groupCandidates().map(candidate => candidate.names)).toEqual([
+            expect.not.objectContaining({ groupName: expect.anything() }),
+            expect.not.objectContaining({ groupName: expect.anything() }),
+        ]);
+        expect(homes.requestsFor(path)).toHaveLength(0);
+
+        const roster = await renderHook(() => useTeamGroups({ scope, address, archived: 'active', enabled: true }));
+        try {
+            await waitForHomeGovernance(() => expect(roster.getCurrent().rows).toHaveLength(3));
+            await waitForHomeGovernance(() => expect(groupCandidates()).toMatchObject([
+                { value: { afterMinutes: 5 }, names: { groupName: 'Online shop' } },
+                { value: { afterMinutes: 8 }, names: { groupName: 'Dispatch' } },
+            ]));
+            expect(homes.requestsFor(path)).toHaveLength(1);
+        } finally { await roster.unmount(); }
+    } finally { await setting.unmount(); }
+});
+it('knows the name of a Group that chose the setting without the Team’s list, and reads no other Group', async () => {
+    const accountId = 'account-settings';
+    const serverId = await homes.addHome({ name: 'Work Home', serverUrl: 'https://leveled-group-name.test',
+        accountId, currentAccount: true, accountEncryptionMode: 'plain', teamsEnabled: true });
+    const teamId = 'team-1';
+    const path = '/v1/teams/groups/get';
+    homes.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({
+        id: teamId, managedDefaultsGroupIds: ['shop', 'dispatch'],
+        policy: teamPolicyFixture({ managedDefaults: { team: {}, groups: { shop: { settings: { [id]: { afterMinutes: 5 } } }, dispatch: {} } } }),
+    }) });
+    homes.answer(serverId, path, { body: teamGroupFixture({ id: 'shop', teamId, name: 'Online shop' }) });
+    const setting = await renderHook(() => useLeveledSetting(id, { kind: 'team', serverId, teamId }));
+    try {
+        await waitForHomeGovernance(() => expect(setting.getCurrent().candidates.find(({ source }) => source === 'group')).toMatchObject({
+            value: { afterMinutes: 5 }, names: { groupName: 'Online shop' },
+        }));
+        expect(homes.requestsFor(path).map(({ input }) => input)).toEqual([expect.objectContaining({ teamId, groupId: 'shop' })]);
+        expect(homes.requestsFor('/v1/teams/groups/list')).toHaveLength(0);
+    } finally { await setting.unmount(); }
 });

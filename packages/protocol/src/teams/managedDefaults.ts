@@ -206,6 +206,7 @@ export type ResolvedInheritedManagedSessionDefaults = Readonly<{
 
 export type ManagedSessionDefaultsLayerV1<Placement extends ManagedSessionRequestPlacementV1 = ManagedSessionPlacementV1> = Readonly<{
   source: Exclude<ManagedDefaultDecision<unknown>['source'], 'machine' | 'none'>;
+  groupId?: string;
   readFailure?: ActionExecuteFailure;
   defaults: (ManagedSessionExplicitChoicesV1<ManagedSessionPlacementV1 | Placement>
     & Pick<ProjectSessionDefaultsV1, 'startAsPresetId'> & { defaultAgentTargetKey?: string }) | null;
@@ -227,7 +228,10 @@ export function projectManagedSessionDefaultsLayers<Placement extends ManagedSes
     inheritBelowProjectScope?: 'personal-project' | 'project';
   }>,
 ): ManagedSessionDefaultsLayerProjectionV1<Placement> {
-  const groups = (input.groupIds ?? []).flatMap(id => input.teamDefaults?.groups[id] ? [input.teamDefaults.groups[id]] : []);
+  const groups = (input.groupIds ?? []).flatMap(groupId => {
+    const defaults = input.teamDefaults?.groups[groupId];
+    return defaults ? [{ source: 'group' as const, groupId, defaults }] : [];
+  });
   const layers: ManagedSessionDefaultsLayerV1<Placement>[] = [
     { source: 'explicit', defaults: input.explicitChoices ?? null },
     ...nearerSourcesV1.flatMap(source => {
@@ -243,7 +247,7 @@ export function projectManagedSessionDefaultsLayers<Placement extends ManagedSes
       : []),
     { source: 'member', defaults: input.memberDefaults ?? null, readFailure: input.readFailures?.member },
     ...(input.readFailures?.group ? [{ source: 'group' as const, defaults: null, readFailure: input.readFailures.group }] : []),
-    ...groups.map(defaults => ({ source: 'group' as const, defaults })),
+    ...groups,
     { source: 'team', defaults: input.teamDefaults?.team ?? null, readFailure: input.readFailures?.team },
     { source: 'home', defaults: input.homeDefaults ?? null, readFailure: input.readFailures?.home },
     { source: 'policy', defaults: input.policyDefaults?.values ?? null },

@@ -9,6 +9,7 @@ import { Text } from '@/components/ui/text/Text';
 import type { LeveledSettingState } from '@/hooks/settings/useLeveledSetting';
 import { t } from '@/text';
 
+import { LeveledSettingAskAction, type LeveledSettingAsk } from './LeveledSettingAsk';
 import { LeveledSettingPlacesContext } from './leveledSettingPlaces';
 import { LeveledSettingFan, LeveledSettingSheets, type LeveledSettingSheet } from './LeveledSettingSheets';
 import {
@@ -38,7 +39,7 @@ export function readLeveledSettingAnswer<Id extends LeveledSettingIdV1>(input: R
     names: LeveledSettingNames;
     started?: boolean;
 }>): Answer<Id> {
-    const { names, state, words } = input;
+    const { state, words } = input;
     const { counts, next } = state;
     type Candidate = LeveledSettingState<Id>['candidates'][number];
     const shown = counts.status === 'available' ? counts.value : undefined;
@@ -50,16 +51,19 @@ export function readLeveledSettingAnswer<Id extends LeveledSettingIdV1>(input: R
     const ownTwice = !!inProject && !!everywhere && said(inProject) !== null && said(inProject) === said(everywhere);
     const groups = state.candidates.filter(candidate => candidate.source === 'group');
     const apart = counts.groupConflict ? groups : [];
+    // Groups that agree speak with the first one's name; ones that disagree keep each their own.
+    const names = { ...input.names, groupName: groups[0]?.names.groupName ?? input.names.groupName };
     const beaten = state.candidates.filter(candidate => candidate.source !== counts.source
         && !(candidate.source === 'group' && (counts.groupConflict || candidate !== groups[0]))
         && !(candidate.source === 'member' && ownTwice)
         && !(candidate.source === 'default' && shown !== undefined && said(candidate) === words.short(shown)));
-    const sheet = (source: Candidate['source'], value: LeveledSettingValueV1<Id> | undefined, key: string): LeveledSettingSheet => ({
+    const sheet = (source: Candidate['source'], value: LeveledSettingValueV1<Id> | undefined, key: string, called = names): LeveledSettingSheet => ({
         // Your own choice is the same sheet wherever you made it, unless there are two.
-        key: source === 'personal-project' && (!everywhere || ownTwice) ? 'member' : key, source, place: describeLeveledSettingPlace(source, names),
+        key: source === 'personal-project' && (!everywhere || ownTwice) ? 'member' : key, source, place: describeLeveledSettingPlace(source, called),
         value: value === undefined ? null : words.short(value), figure: value === undefined ? null : words.figure?.(value) ?? null,
     });
-    const lying = (candidate: Candidate, key: string = candidate.source) => sheet(candidate.source, 'value' in candidate ? candidate.value : undefined, key);
+    const lying = (candidate: Candidate, key: string = candidate.source) => sheet(candidate.source,
+        'value' in candidate ? candidate.value : undefined, key, candidate.source === 'group' ? { ...names, groupName: candidate.names.groupName } : names);
     const mine = beaten.find(candidate => isOwnLeveledSettingSource(candidate.source));
     // What would count without your choice. Before a start your choice stands elsewhere, so taking it out here changes nothing.
     const without = next.source !== counts.source ? next.status === 'available' ? next : undefined : beaten[0];
@@ -97,6 +101,8 @@ export function LeveledSettingAnswer<Id extends LeveledSettingIdV1>(props: Reado
     compact?: boolean;
     /** The Bot's own face on its sheet. */
     botMark?: React.ReactNode;
+    /** Asking whoever can change a fixed value. */
+    ask?: LeveledSettingAsk;
 }>) {
     const { answer, names, state, testID, words } = props;
     const { counts, own } = state;
@@ -124,6 +130,8 @@ export function LeveledSettingAnswer<Id extends LeveledSettingIdV1>(props: Reado
                 {openPreset ? <RoundButton testID={`${testID}.openPreset`} size="small" display="ghost"
                     title={t('leveledSettings.start.changeIn', { name: answer.front.place })} onPress={openPreset} /> : null}
                 {openTeam ? <RoundButton testID={`${testID}.openTeam`} size="small" display="secondary" title={t('leveledSettings.changeForTeam')} onPress={openTeam} /> : null}
+            </View></HappierMaterialPlaneTransfer> : counts.lock && props.ask ? <HappierMaterialPlaneTransfer plane={null}><View style={styles.actions}>
+                <LeveledSettingAskAction testID={testID} ask={props.ask} organization={counts.lock.organization} />
             </View></HappierMaterialPlaneTransfer> : null}
         </View>
     </LeveledSettingFan>;

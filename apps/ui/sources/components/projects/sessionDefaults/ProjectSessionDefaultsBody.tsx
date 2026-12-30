@@ -2,11 +2,9 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { LeveledSettingPlacesContext, type LeveledSettingPlaces } from '@/components/settings/levels/leveledSettingPlaces';
-import { memberDefaultsAccess } from '@/components/settings/teams/defaults/memberDefaults';
 import { ProjectSessionDefaultsLoadingSection, TeamMemberDefaultsSection } from '@/components/settings/teams/defaults/TeamMemberDefaultsSection';
-import { teamNewMembersPath } from '@/components/settings/teams/teamsRoutes';
+import { useOpenTeamDefaults } from '@/components/settings/teams/defaults/useOpenTeamDefaults';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -20,7 +18,6 @@ import {
   useProjectSessionDefaultsSelection,
 } from '@/hooks/projects/useProjectSessionDefaults';
 import type { LeveledSettingPlace } from '@/hooks/settings/useLeveledSetting';
-import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { t } from '@/text';
 
@@ -60,18 +57,11 @@ export const ProjectSessionDefaultsBody = React.memo(
       kind: 'project', scope: scope === 'me' ? 'personal' : 'shared', serverId: projectRef.serverId, projectRef,
       ...(sourceRef ? { sourceRef } : {}),
     } : undefined, [projectRef, scope, sourceRef]);
-    const router = useRouter();
-    const teams = useTeamsDirectory().rows;
-    const teamId = read.data?.context.primaryTeamId ?? null;
+    const openTeam = useOpenTeamDefaults(projectRef?.serverId, read.data?.context.primaryTeamId);
     const canManageSource = sourceRef !== undefined && read.data?.canManageSource === true;
-    const places = React.useMemo<LeveledSettingPlaces>(() => {
-      const row = teams.find(({ address }) => address.teamId === teamId && address.serverId === projectRef?.serverId);
-      return {
-        ...(canManageSource ? { openShared: () => setScope('project') } : {}),
-        ...(row && memberDefaultsAccess({ kind: 'team' }, row.team.capabilities).editable
-          ? { openTeam: () => router.navigate(teamNewMembersPath(row.address)) } : {}),
-      };
-    }, [canManageSource, projectRef?.serverId, router, teamId, teams]);
+    const places = React.useMemo<LeveledSettingPlaces>(() => ({
+      ...(canManageSource ? { openShared: () => setScope('project') } : {}), openTeam,
+    }), [canManageSource, openTeam]);
     return (
       <LeveledSettingPlacesContext.Provider value={places}>
       <ProjectSessionDefaultsView

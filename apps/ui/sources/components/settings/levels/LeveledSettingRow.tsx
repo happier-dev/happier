@@ -19,6 +19,7 @@ import { t } from '@/text';
 import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 
 import { LeveledSettingAnswer, QUIET_ICON_PX, readLeveledSettingAnswer } from './LeveledSettingAnswer';
+import { LeveledSettingAskBox, useLeveledSettingAsk } from './LeveledSettingAsk';
 import { LeveledSettingField } from './LeveledSettingField';
 import type { LeveledSettingWords } from './leveledSettingWords';
 
@@ -55,12 +56,14 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
     const [whyOpen, setWhyOpen] = React.useState(false);
     const [bindingOpen, setBindingOpen] = React.useState(false);
     const { state, takeOut, words, testID, shared = false } = props;
+    const names = { ...state.names, projectName: props.projectName ?? state.names.projectName };
+    const answer = readLeveledSettingAnswer({ state, words, names, started: props.started });
+    const source = shared ? null : answer.source;
+    const ask = useLeveledSettingAsk({ state, title: props.title, words, mine: answer.mine, open: whyOpen && source !== null && !props.started });
     if (state.status !== 'ready') return <Item testID={testID} title={props.title} subtitle={props.subtitle} subtitleLines={0}
         detail={state.status === 'loading' ? t('common.loading') : t('common.unavailable')} mode="info" showChevron={false} />;
 
     const { counts, own } = state;
-    const names = { ...state.names, projectName: props.projectName ?? state.names.projectName };
-    const answer = readLeveledSettingAnswer({ state, words, names, started: props.started });
     const shown = shared ? own.state === 'chosen' ? own.value : undefined : answer.shown;
     const unreadable = shared ? own.state === 'unreadable' : answer.unreadable;
     const detail = shown !== undefined ? words.field(shown) : unreadable ? t('leveledSettings.source.unreadable') : t('leveledSettings.notSet');
@@ -72,7 +75,6 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
     const options = [...props.options, ...extra];
     const editable = state.canEdit;
     const { binding } = state;
-    const source = shared ? null : answer.source;
     const select = (id: string) => {
         const option = options.find(candidate => candidate.id === id);
         if (option) state.choose(option.value);
@@ -94,9 +96,10 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
             onPress={() => setWhyOpen(open => !open)} mark={counts.lock ? 'lock' : unreadable ? 'key' : answer.behind.length + answer.apart.length} text={source} /> : null}
     </>;
     const fan = source && whyOpen ? <LeveledSettingAnswer testID={testID} state={state} answer={answer} words={words} names={names}
-        onChooseMine={() => setMenuOpen(true)} botMark={props.botMark} /> : null;
+        onChooseMine={() => setMenuOpen(true)} botMark={props.botMark} ask={ask} /> : null;
     const below = !fan && !state.failure ? undefined : <>
         {fan}
+        {fan && ask.box ? <LeveledSettingAskBox testID={testID} box={ask.box} /> : null}
         {state.failure ? <SurfaceStateCard testID={`${testID}.failure`} kind="error" size="line"
             title={resolveActionExecutionErrorMessage(state.failure, t('common.saveError'), { closedCodesOnly: true })}
             action={{ label: t('common.retry'), onPress: state.retry }} /> : null}

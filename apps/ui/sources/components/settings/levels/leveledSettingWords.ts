@@ -6,7 +6,7 @@ type Source = LeveledSettingDecisionV1<unknown>['source'];
 
 /** Names of the admitted read that decided the value. A missing one falls back to the kind of place. */
 export type LeveledSettingNames = Readonly<{
-    projectName?: string; teamName?: string; organization?: string; presetName?: string; crewName?: string; roleName?: string; botName?: string;
+    projectName?: string; teamName?: string; groupName?: string; organization?: string; presetName?: string; crewName?: string; roleName?: string; botName?: string;
 }>;
 
 /** A setting's own words. `figure` is the number a sheet sets large; without one the words stand alone. */
@@ -33,7 +33,7 @@ function ownerName(source: Source, names: LeveledSettingNames): string {
     if (source === 'bot') return names.botName ?? t('leveledSettings.place.bot');
     if (source === 'step' || source === 'workflow' || source === 'automation' || source === 'parent') return t(`leveledSettings.place.${source}`);
     if (source === 'team') return names.teamName ?? t('leveledSettings.place.team');
-    if (source === 'group') return t('leveledSettings.place.group');
+    if (source === 'group') return names.groupName ?? t('leveledSettings.place.group');
     if (source === 'home') return t('leveledSettings.place.home');
     return names.organization ?? t('leveledSettings.place.company');
 }

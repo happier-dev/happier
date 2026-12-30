@@ -25,8 +25,11 @@ import { readRetainedAccountSettingsRaw, subscribeRawAccountSettingsKeys, subscr
 import { setHomeSessionDefaults } from '@/sync/ops/home/homeGovernanceOperations';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { editTeamWorkSetting, setTeamPolicy } from '@/sync/ops/teams/teamOperations';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { HappyError } from '@/utils/errors/errors';
+
+import { useLeveledSettingGroupNames } from './useLeveledSettingGroupNames';
 
 export type LeveledSettingPlace =
     | Readonly<{ kind: 'me' }>
@@ -37,7 +40,7 @@ export type LeveledSettingPlace =
     | Readonly<{ kind: 'group'; serverId: string; teamId: string; groupId: string }>
     | Readonly<{ kind: 'home'; serverId: string }>;
 
-type Names = Readonly<{ projectName?: string; teamName?: string; organization?: string;
+type Names = Readonly<{ projectName?: string; teamName?: string; groupName?: string; organization?: string;
     /** What the person calls what a nearer choice was authored on. */
     presetName?: string; crewName?: string; roleName?: string; botName?: string }>;
 type Own<Value> = Readonly<{ state: 'unset' } | { state: 'unreadable' } | { state: 'chosen'; value: Value }>;
@@ -52,6 +55,8 @@ export type LeveledSettingState<Id extends LeveledSettingIdV1> = Readonly<{
     names: Names;
     canEdit: boolean;
     lock: LeveledSettingDecisionV1<LeveledSettingValueV1<Id>>['lock'];
+    /** The Team whose defaults count here, for asking somebody there about what it fixed. */
+    team?: Readonly<{ scope: ServerAccountScope; teamId: string; settingId: Id }> | null;
     /** Only where this place may bind its value: whether it does, and the way to change that. */
     binding: Readonly<{ fixed: boolean; setFixed: (fixed: boolean) => Promise<void> }> | null;
     saving: boolean;
@@ -64,6 +69,8 @@ export type LeveledSettingState<Id extends LeveledSettingIdV1> = Readonly<{
 const UNOBSERVED = Symbol('unobserved account settings');
 const UNSET = Symbol('unset account choice');
 const ME_TEAM = resolveManagedSessionDefaultsTeamId({});
+const NO_GROUP_IDS: readonly string[] = Object.freeze([]);
+const NO_GROUP_NAMES: ReadonlyMap<string, string | null> = new Map();
 function makeFailure(errorCode: string) {
     return { ok: false as const, errorCode, error: errorCode };
 }
@@ -91,14 +98,16 @@ function domainFailure(failure: HomeDomainFailure<string>): Error & ActionExecut
 
 /** Everything somebody chose where this counts, nearest first, with what ships last. */
 export function leveledSettingCandidates<Id extends LeveledSettingIdV1>(context: ManagedSessionDefaultsContext, id: Id, names: Names,
-    nearer: readonly LeveledSettingNearerLayerV1[] = []) {
+    nearer: readonly LeveledSettingNearerLayerV1[] = [], groupNames: ReadonlyMap<string, string | null> = NO_GROUP_NAMES) {
     type Value = LeveledSettingValueV1<Id>;
     const candidates = projectManagedSessionDefaultsLayers({ ...context, agentTargetKey: '',
         nearerChoices: Object.fromEntries(nearer.map(({ source, settings }) => [source, { settings }])) }).layers.flatMap<Candidate<Value>>(layer => {
         if (layer.source === 'explicit') return [];
+        const groupName = layer.groupId === undefined ? undefined : groupNames.get(layer.groupId);
+        const candidateNames = groupName == null ? names : { ...names, groupName };
         const choice = readLeveledSettingChoiceV1(layer.defaults?.settings, id);
-        if (layer.readFailure || choice?.ok === false) return [{ source: layer.source, names, unreadable: true }];
-        return choice?.ok ? [{ source: layer.source, names, value: choice.value }] : [];
+        if (layer.readFailure || choice?.ok === false) return [{ source: layer.source, names: candidateNames, unreadable: true }];
+        return choice?.ok ? [{ source: layer.source, names: candidateNames, value: choice.value }] : [];
     });
     const shipped = resolveLeveledSettingV1({ id });
     if (shipped.status === 'available') candidates.push({ source: shipped.source, value: shipped.value, names });
@@ -154,6 +163,12 @@ export function useLeveledSetting<Id extends LeveledSettingIdV1>(id: Id, place: 
     const context = homeFailure ? { ...capturedContext, readFailures: { ...capturedContext.readFailures,
         home: makeFailure('code' in homeFailure && typeof homeFailure.code === 'string' ? homeFailure.code : homeFailure.kind),
     } } : capturedContext;
+    const effectiveGroupIds = context.groupIds?.length ? context.groupIds : NO_GROUP_IDS;
+    // The Group editor can inspect a Group outside the viewer's effective memberships.
+    const namedGroupIds = React.useMemo(() => groupId === null ? effectiveGroupIds
+        : effectiveGroupIds.includes(groupId) ? [groupId] : NO_GROUP_IDS, [effectiveGroupIds, groupId]);
+    const groupNames = useLeveledSettingGroupNames(scope, context, [id], namedGroupIds);
+    const groupName = groupId === null ? null : groupNames.get(groupId);
     const names: Names = {
         projectName: projectRead.data?.source?.name,
         teamName: projectRead.data?.teamName ?? team?.team.name,
@@ -272,7 +287,9 @@ export function useLeveledSetting<Id extends LeveledSettingIdV1>(id: Id, place: 
         }
     };
     return {
-        status, own, counts, next, candidates: leveledSettingCandidates(admittedContext, id, names), names, lock: counts.lock,
+        status, own, counts, next, candidates: leveledSettingCandidates(admittedContext, id, names, [], groupNames),
+        names: groupName == null ? names : { ...names, groupName }, lock: counts.lock,
+        team: scope && admittedContext.primaryTeamId ? { scope, teamId: admittedContext.primaryTeamId, settingId: id } : null,
         canEdit: write !== null, saving: savingKey === intentKey, failure: refusal?.key === intentKey ? refusal.failure : null,
         binding: placeSource === 'team' && own.state === 'chosen' ? { fixed: teamFixed, setFixed: fixed => save({ fixed }) } : null,
         choose: value => save({ value }), reset: () => save({ value: undefined }), retry: async () => { if (refusal?.key === intentKey) await save(refusal.intent); },

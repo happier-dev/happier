@@ -6,6 +6,8 @@ import { resolveLeveledSettingV1, type LeveledSettingDecisionV1 } from '@happier
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import type { LeveledSettingState } from '@/hooks/settings/useLeveledSetting';
 
+import { t } from '@/text';
+
 import { HELPER_QUIET_REPORT_OPTIONS, helperQuietReportWords, type HelperQuietReportChoice } from './helperQuietReportWords';
 import { LeveledSettingPlacesContext, type LeveledSettingPlaces } from './leveledSettingPlaces';
 import { LeveledSettingRow } from './LeveledSettingRow';
@@ -128,4 +130,24 @@ it('gives a value nobody can change here no button to press', async () => {
     const screen = await renderRow([chose('team', 15)], { shared: true, canEdit: false, own: { state: 'chosen', value: after(15) } });
     expect(screen.findByTestId('row')?.props.onPress).toBeUndefined();
     expect(screen.findByTestId('row.binding')?.props.onPress).toBeUndefined();
+});
+
+describe('a Group on its sheet', () => {
+    const group = (groupName: string | undefined, afterMinutes: number) => ({ source: 'group' as const, names: { groupName }, value: after(afterMinutes) });
+    const place = (screen: Screen, key: string) => screen.findByTestId(`row.sheets.${key}`)?.props.accessibilityLabel;
+
+    it('carries its own name, on the line too', async () => {
+        const screen = await renderRow([group('Design', 5), chose('team', 15)]);
+        expect(screen.getTextContent()).toContain('Design');
+        await openWhy(screen);
+        expect(place(screen, 'group')).toContain('Design');
+    });
+
+    it('carries each its own while they disagree, and is a Group where the name isn’t known', async () => {
+        const screen = await renderRow([group('Design', 5), group(undefined, 30), chose('team', 15)], { counts: { status: 'available', source: 'team', value: after(15), groupConflict: true } });
+        await openWhy(screen);
+        expect(place(screen, 'group-0')).toContain('Design');
+        expect(place(screen, 'group-1')).toContain(t('leveledSettings.place.group'));
+        expect(place(screen, 'group-1')).not.toContain('Design');
+    });
 });
