@@ -57,6 +57,7 @@ export type SelectableRowProps = Readonly<{
 
     selected?: boolean;
     disabled?: boolean;
+    disabledReason?: string | undefined;
     /**
      * When `disabled`, the row will not be pressable. Set this to true when the row
      * contains nested interactive elements (e.g. menu buttons) that must remain
@@ -400,6 +401,7 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
         leftGap={props.leftGap}
         rightElementOutsidePressable={props.rightElementOutsidePressable}
         disabled={disabled}
+        disabledReason={props.disabledReason}
         onSelect={props.onPress}
         controlProps={semanticProps}
         textComponent={Text}

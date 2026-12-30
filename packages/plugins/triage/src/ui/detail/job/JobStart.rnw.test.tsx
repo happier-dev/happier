@@ -63,6 +63,22 @@ it('offers the counted Tasks, starts with the chosen action and shows progress w
   expect(stop).toHaveBeenCalledOnce();
 });
 
+it('keeps Start visible and explains a paused job with no currently free Tasks', async () => {
+  const resolveForExecution = vi.fn();
+  await mount(function Surface() {
+    const words = useTriageJobWords(model);
+    const start = useTriageJobStart({
+      model: { ...model, pieces: [] }, sourceInstanceId: '11111111-1111-4111-8111-111111111111',
+      canStart: true, disabledReason: 'New work is paused', configuredActions: { actions, resolveForExecution },
+    });
+    return start === null ? <></> : <TriageJobStartButton words={words} start={start} />;
+  });
+  const button = document.querySelector('[data-testid="triage-job-start"]');
+  expect(button?.getAttribute('aria-disabled')).toBe('true');
+  expect(document.getElementById(button!.getAttribute('aria-describedby')!)?.textContent).toBe('New work is paused');
+  expect(resolveForExecution).not.toHaveBeenCalled();
+});
+
 it('shows only the refused Task with its reason and offers the supplied retry', async () => {
   const retry = vi.fn();
   const [started, refused] = model.pieces;

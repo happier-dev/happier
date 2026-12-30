@@ -310,6 +310,48 @@ describe('the mounted configured entry action controls', () => {
     else await expect(fixture.findByRole('button', { name: 'Fix' })).resolves.toBeDefined();
   });
 
+  it('disables the start face and work-launch choices during a pause while Ask stays available', async () => {
+    const launch = vi.fn();
+    const reason = 'New work is paused';
+    let allowNewWork: () => void = () => {};
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'paused-start', mountNonce: 'paused-start' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => {
+        const [pauseReason, setPauseReason] = React.useState<string | undefined>(reason);
+        allowNewWork = () => setPauseReason(undefined);
+        return <TriageEntryActionControls
+          target={{ kind: 'entry', sectionId: 'open', entryRef: testkitEntryRef({ entryId: 'task', kindId: 'task' }),
+            sourceInstanceId: '11111111-1111-4111-8111-111111111111' }}
+          actions={PR_AGENT_ACTIONS.map(action => ({ ...action, appliesTo: ['task'] }))}
+          workflowSubject="task" viewerIsAuthor={false} reviewPreparation="ready" withoutRepository
+          startDisabledReason={pauseReason} onAction={launch}
+        />;
+      }),
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: {},
+    });
+    mounted.push(fixture);
+    const start = document.querySelector('[aria-label="Start"]');
+    expect(start?.getAttribute('aria-disabled')).toBe('true');
+    expect(document.getElementById(start!.getAttribute('aria-describedby')!)?.textContent).toBe(reason);
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Start options' })); });
+    const choices = [...document.querySelectorAll('[role="menuitem"]')];
+    for (const name of ['Start now', 'Add instructions…']) {
+      const row = choices.find(item => item.textContent?.includes(name));
+      expect(row?.getAttribute('aria-disabled')).toBe('true');
+      expect(document.getElementById(row!.getAttribute('aria-describedby')!)?.textContent).toBe(reason);
+    }
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Ask' })); });
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ action: expect.objectContaining({ actionId: 'ask' }) }));
+    await act(async () => { allowNewWork(); });
+    const allowedStart = document.querySelector('[aria-label="Start"]');
+    expect(allowedStart?.getAttribute('aria-disabled')).not.toBe('true');
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Start' })); });
+    expect(launch).toHaveBeenLastCalledWith(expect.objectContaining({ action: expect.objectContaining({ actionId: 'fix' }) }));
+  });
+
   it('names the settled agent on a row-opened pull request from first paint, while its workspace still reads (F10)', async () => {
     // Opening a row: the next pull request's placement data is still pending at first paint. The primary already
     // names the agent the last entry settled on, so "Fix with Claude Code" never draws as "Fix" and grows,

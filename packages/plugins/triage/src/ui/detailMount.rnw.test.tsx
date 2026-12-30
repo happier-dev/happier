@@ -5182,6 +5182,38 @@ async function pressGraphMenu(shell: PluginUiTestkit, label: string) {
     await pressGraphChoice(label);
 }
 
+it.each([false, true])('discloses a separately shared grandchild only while the pause form is open (%s)', async shared => {
+    const graph = await graphFixture({ taskGrants: id => shared && id === 'nested' ? [{
+        principal: { kind: 'team', teamId: 'team' }, accessLevel: 'edit',
+        createdByAccountId: 'account', createdAt: 1, display: { name: 'Another team' },
+    }] : [] });
+    const sentence = 'People you gave only one task can still start it.';
+    const grantReads = () => graph.requests.filter(request => request.endsWith('/grants'));
+    try {
+        graph.rows.set('todo.destination', { value: { ...graph.readStored('destination'), parentId: 'other' }, version: 1 });
+        if (shared) graph.rows.set('todo.nested', {
+            value: { ...graph.readStored('destination'), id: 'nested', title: 'Nested work', parentId: 'old' }, version: 1,
+        });
+        if (shared) graph.rows.set('todo.finished', {
+            value: { ...graph.readStored('destination'), id: 'finished', title: 'Finished work', parentId: 'old', state: 'completed', done: true },
+            version: 1,
+        });
+        const job = await openGraphPage(graph, 'other');
+        await job.findByRole('button', { name: 'More actions' });
+        expect(grantReads()).toEqual([]);
+        await pressGraphMenu(job, 'Pause new work');
+        await vi.waitFor(() => expect(grantReads().sort()).toEqual([
+            'GET /v1/tasks/account/destination/grants',
+            ...(shared ? ['GET /v1/tasks/account/nested/grants'] : []),
+            'GET /v1/tasks/account/old/grants',
+        ]));
+        if (shared) await vi.waitFor(() => expect(document.body.textContent).toContain(sentence));
+        else expect(document.body.textContent).not.toContain(sentence);
+        await pressGraphButton(job, 'Cancel');
+        expect(document.body.textContent).not.toContain(sentence);
+    } finally { await graph.kit.dispose(); }
+});
+
 it('pauses a job on the Tasks page, reopens its child, clears the pause and reviews deletion', async () => {
     const graph = await graphFixture();
     try {

@@ -62,10 +62,11 @@ export type TriageJobContext = Readonly<{
   job: TriageJobModel | null;
   path: readonly TriageJobTask[];
   descendantKeys: ReadonlySet<string>;
+  unfinishedDescendantIds: readonly string[];
 }>;
 
 export const EMPTY_TRIAGE_JOB_CONTEXT: TriageJobContext = {
-  key: null, model: null, parent: null, job: null, path: [], descendantKeys: new Set(),
+  key: null, model: null, parent: null, job: null, path: [], descendantKeys: new Set(), unfinishedDescendantIds: [],
 };
 
 /** So few Tasks, and no phase between them, that the list below already says everything at a glance. */
@@ -170,10 +171,12 @@ export function buildTriageJobContext(list: TaskList, opened: TriageEntryRefV1,
   if (root === undefined) return EMPTY_TRIAGE_JOB_CONTEXT;
   const descendantKeys = new Set<string>();
   const descendants = [...root.children];
+  const unfinishedDescendantIds: string[] = [];
   for (let cursor = 0; cursor < descendants.length; cursor += 1) {
     const child = descendants[cursor]!;
     if (child === root || descendantKeys.has(child.key)) continue;
     descendantKeys.add(child.key);
+    if (child.task.state !== 'completed' && child.task.state !== 'canceled') unfinishedDescendantIds.push(child.task.id);
     for (const nested of child.children) descendants.push(nested);
   }
   const path: TriageJobTask[] = [];
@@ -195,6 +198,7 @@ export function buildTriageJobContext(list: TaskList, opened: TriageEntryRefV1,
       : null,
     path: path.reverse(),
     descendantKeys,
+    unfinishedDescendantIds,
   };
 }
 

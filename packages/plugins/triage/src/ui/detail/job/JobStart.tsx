@@ -24,6 +24,10 @@ export function TriageJobStartButton(props: Readonly<{ start: Start; words: Tria
       </Row>
     );
   }
+  if (start.disabledReason !== undefined) {
+    return <Button testID={TRIAGE_JOB_START_TEST_ID_V1} variant="primary"
+      title={text('plugins.triage.surface.actions.start', 'Start')} disabled disabledReason={start.disabledReason} onPress={() => {}} />;
+  }
   if (action === undefined || start.count === 0) return null;
   return (
     <Row gap="small" align="center" wrap>

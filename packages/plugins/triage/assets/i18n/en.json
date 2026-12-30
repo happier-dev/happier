@@ -623,6 +623,7 @@
   "plugins.triage.tasks.released.hostLost": "The agent’s Machine went offline, so this task is free to take again. Nothing it already did is lost.",
   "plugins.triage.tasks.released.runEnded": "The agent’s Run ended before it finished, so this task is free to take again. Nothing it already did is lost.",
   "plugins.triage.tasks.hold.title": "New work paused",
+  "plugins.triage.tasks.hold.startDisabled": "New work is paused",
   "plugins.triage.tasks.hold.with": "Paused with {title}",
   "plugins.triage.tasks.hold.working.one": "{count} is still working",
   "plugins.triage.tasks.hold.working.other": "{count} are still working",

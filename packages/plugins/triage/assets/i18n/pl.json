@@ -624,6 +624,7 @@
   "plugins.triage.tasks.released.hostLost": "Machine agenta przeszła w tryb offline, więc to zadanie można przejąć ponownie. Nic z tego, co już zrobił, nie przepada.",
   "plugins.triage.tasks.released.runEnded": "Run agenta zakończył się przed ukończeniem, więc to zadanie można przejąć ponownie. Nic z tego, co już zrobił, nie przepada.",
   "plugins.triage.tasks.hold.title": "Nowa praca wstrzymana",
+  "plugins.triage.tasks.hold.startDisabled": "Nowa praca wstrzymana",
   "plugins.triage.tasks.hold.with": "Wstrzymane razem z {title}",
   "plugins.triage.tasks.hold.working.one": "{count} nadal pracuje",
   "plugins.triage.tasks.hold.working.other": "Nadal pracują: {count}",

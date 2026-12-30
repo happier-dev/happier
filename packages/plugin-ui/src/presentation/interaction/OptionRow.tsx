@@ -1,6 +1,7 @@
 import type { SurfaceAddress } from '../themeSurface.js';
 import { useThemeSurfaceBinding } from '../themeSurfaceBinding.js';
 import * as React from 'react';
+import { HappierPressable } from './Pressable.js';
 import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 import { HappierText } from '../text/Text.js';
 import type { HappierFocusable, HappierStyleProp, HappierTextHostProps } from '../portableTypes.js';
@@ -57,6 +58,7 @@ export type HappierOptionRowProps = Readonly<{
     leftGap?: number;
     rightElementOutsidePressable?: boolean;
     disabled?: boolean;
+    disabledReason?: string | undefined;
     onSelect?: () => void;
     controlProps?: HappierOptionRowControlProps;
     /** The incumbent adapter supplies exact themed styles; this anatomy does not choose another density. */
@@ -99,6 +101,21 @@ export const HappierOptionRow = React.forwardRef<HappierFocusable, HappierOption
     const platformRoleProps = Platform.OS === 'web'
         ? { role: role as React.ComponentProps<typeof Pressable>['role'] }
         : undefined;
+    if (props.disabled && props.disabledReason !== undefined) {
+        return <HappierPressable
+            themeSurface={props.themeSurface}
+            accessibilityRole={controlProps.accessibilityRole ?? 'menuitem'}
+            accessibilityLabel={controlProps.accessibilityLabel}
+            testID={controlProps.testID}
+            tabIndex={-1}
+            onKeyDown={(_key, event) => { controlProps.onKeyDown?.(event); return false; }}
+            onPress={() => {}}
+            hitReach={0}
+            disabled
+            disabledReason={props.disabledReason}
+            style={state => props.rowStyle(false, state.focused)}
+        >{content(true)}</HappierPressable>;
+    }
     const control = { ...controlProps, ...platformRoleProps, ref: bindRef, disabled: props.disabled, onPress: props.disabled ? undefined : props.onSelect };
     if (props.rightElementOutsidePressable && props.right) return <View {...{ dataSet: surfaceBinding.dataSet }} style={[props.rowStyle(false, false), surfaceBinding.style] as StyleProp<ViewStyle>}>
         <OptionRowPressable {...control} style={({ pressed }) => [styles.splitPressable, pressed && !props.disabled ? { opacity: props.splitPressOpacity } : null]}>{content(false)}</OptionRowPressable>

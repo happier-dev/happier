@@ -79,6 +79,7 @@ export type DropdownMenuItem = Readonly<{
     rightElement?: React.ReactNode;
     rowContainerStyle?: StyleProp<ViewStyle>;
     disabled?: boolean;
+    disabledReason?: string | undefined;
     /** The title is code (a statement, a path): the mono face, two lines at most. */
     identifier?: boolean;
     /** An irreversible operation (delete, clear): the row's title takes the danger tone. */
@@ -793,6 +794,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
             accessibilityLabel: item.accessibilityLabel,
             category: item.category,
             disabled: item.disabled,
+            disabledReason: item.disabledReason,
             checked: item.checked ?? (selectCheckedId === null ? undefined : item.id === selectCheckedId),
             multiSelect: item.multiSelect,
             swatch: item.swatch,

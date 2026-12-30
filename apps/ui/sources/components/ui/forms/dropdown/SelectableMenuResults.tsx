@@ -1007,6 +1007,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                                 presentation="menu"
                                 selected={isSelected}
                                 disabled={item.disabled}
+                                disabledReason={item.disabledReason}
                                 left={item.left ?? left}
                                 leftGap={item.leftGap}
                                 right={trailingOf(item)}

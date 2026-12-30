@@ -78,6 +78,8 @@ type ButtonCommonProps = Readonly<{
    */
   size?: ButtonSize;
   disabled?: boolean;
+  /** Accessible explanation and passive hover text for a disabled control. */
+  disabledReason?: string | undefined;
   /**
    * Declare the pending state for work this button did not start. An `onPress`
    * that returns a promise already drives it.
@@ -131,6 +133,7 @@ export function Button({
   variant = 'primary',
   size = 'normal',
   disabled,
+  disabledReason,
   busy,
   icon,
   joinedEdge,
@@ -160,6 +163,7 @@ export function Button({
       testID={testID}
       accessibilityLabel={accessibleName}
       disabled={disabled}
+      disabledReason={disabledReason}
       busy={busy}
       onPress={onPress}
       controlRef={focusBinding}

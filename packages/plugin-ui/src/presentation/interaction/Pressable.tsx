@@ -1,8 +1,9 @@
 import type { SurfaceAddress } from '../themeSurface.js';
 import { resolveThemeSurfaceAddress, useThemeSurfaceBinding } from '../themeSurfaceBinding.js';
-import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
   Platform,
+  Text,
   Pressable as ReactNativePressable,
   View,
   type StyleProp,
@@ -183,6 +184,7 @@ export type HappierPressableProps = Readonly<{
   /** Pointer-only chart marks retain inspection without a duplicate accessible control. */
   accessible?: boolean;
   accessibilityHint?: string;
+  disabledReason?: string | undefined;
   /** The control's current value, announced by native assistive technology and RNW ARIA. */
   accessibilityValue?: Readonly<{ min?: number; max?: number; now?: number; text?: string }>;
   /** Native assistive actions, supplied by the owning domain operation. */
@@ -314,6 +316,7 @@ export function HappierPressable({
   accessibilityLabel,
   accessible,
   accessibilityHint,
+  disabledReason,
   accessibilityValue,
   accessibilityActions,
   onAccessibilityAction,
@@ -332,7 +335,8 @@ export function HappierPressable({
   overlay,
   children,
 }: HappierPressableProps) {
-  const runPress = useOptionalPluginUiPresentationHost()?.runPress;
+  const host = useOptionalPluginUiPresentationHost();
+  const runPress = host?.runPress;
   const [pendingPress, setPendingPress] = useState(false);
   const [pressed, setPressed] = useState(false);
   const [hovered, setHovered] = useState(false);
@@ -366,10 +370,12 @@ export function HappierPressable({
   const isBusy = busy === true || pendingPress;
   const isDisabled = disabled === true || isBusy;
   // Read-only refuses everything a disabled control refuses, and also the tab stop and hover it keeps no reason for.
+  const reasonId = useId();
+  const reason = disabled === true ? disabledReason : undefined;
   const inert = isDisabled || readOnly === true;
   const readOnlyCursor = Platform.OS === 'web' && readOnly === true && !isDisabled ? HAPPIER_READ_ONLY_WEB_CURSOR_STYLE : null;
   // Disabled but explaining itself: reachable (focus, hover, press) while every action stays refused.
-  const explainsDisabled = disabled === true && !isBusy && onDisabledPress !== undefined;
+  const explainsDisabled = disabled === true && (reason !== undefined || (!isBusy && onDisabledPress !== undefined));
   // Admission may open a dialog asynchronously. Keep its opener focused so the modal owner
   // can capture it; the existing pending guard still refuses every repeated activation.
   const keepsDisabledReachable = explainsDisabled || (Platform.OS === 'web' && isBusy);
@@ -558,7 +564,7 @@ export function HappierPressable({
       accessibilityLabel={accessibilityLabel}
       accessible={accessible}
       aria-hidden={accessible === false ? true : undefined}
-      accessibilityHint={accessibilityHint}
+      accessibilityHint={reason ?? accessibilityHint}
       accessibilityValue={accessibilityValue}
       // RNW ignores the native value object; project its fields from the same caller-owned value.
       aria-valuemin={accessibilityValue?.min}
@@ -591,7 +597,7 @@ export function HappierPressable({
       aria-checked={semanticChecked}
       aria-invalid={invalid || undefined}
       aria-errormessage={invalid ? errorMessageId : undefined}
-      aria-describedby={describedById}
+      aria-describedby={reason === undefined ? describedById : [describedById, reasonId].filter(Boolean).join(' ')}
       aria-expanded={expanded}
       aria-haspopup={hasPopup}
       aria-controls={controls}
@@ -662,12 +668,19 @@ export function HappierPressable({
     </ReactNativePressable>
   );
 
-  if (!overlay) return pressable;
+  const explanation = reason === undefined || Platform.OS !== 'web' ? null : <>
+    <Text nativeID={reasonId} style={{ display: 'none' }}>{reason}</Text>
+    {hovered || focused ? host?.renderPassiveControlTooltip?.({
+      anchorRef: controlNodeRef, label: reason, activationKey: reason, hovered, focused,
+    }) : null}
+  </>;
+  if (!overlay) return <>{pressable}{explanation}</>;
 
   return (
     <View style={anchorStyle}>
       {pressable}
       {overlay(state)}
+      {explanation}
     </View>
   );
 }

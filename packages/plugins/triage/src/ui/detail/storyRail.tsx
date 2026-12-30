@@ -33,7 +33,7 @@ import { TriageLinkedSessions } from './linkedSessions.js';
 import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
 
 /** The entry's agent entry points, published by its action row (one start controller) for the story to offer. */
-export type TriageAgentEntryV1 = Readonly<{ start(): void; sendControl: PluginUiActionControlController }>;
+export type TriageAgentEntryV1 = Readonly<{ start(): void; disabledReason?: string | undefined; sendControl: PluginUiActionControlController }>;
 
 type TriageFindingV1 = ReturnType<typeof useReviewCommentProposalsForEntry>['proposals'][number];
 
@@ -120,10 +120,11 @@ export function TriageAgentStep(props: Readonly<{
             Action.Control at the plugin Button's default height, so Start takes that height too and the pair lines up. */}
         <Row gap="small" align="center" wrap>
           <Button title={text('plugins.triage.surface.detail.agent.start', 'Start a Session')} variant="secondary"
-            onPress={entry.start} />
-          <Action.Control action={TRIAGE_SESSION_HANDOFF_ACTION_REF_V1}
+            disabled={entry.disabledReason !== undefined} disabledReason={entry.disabledReason} onPress={entry.start} />
+          {entry.disabledReason === undefined ? <Action.Control action={TRIAGE_SESSION_HANDOFF_ACTION_REF_V1}
             title={text('plugins.triage.surface.actions.sendToSession', 'Send to a Session…')} variant="secondary"
-            controller={entry.sendControl} />
+            controller={entry.sendControl} /> : <Button variant="secondary" disabled disabledReason={entry.disabledReason}
+            title={text('plugins.triage.surface.actions.sendToSession', 'Send to a Session…')} onPress={() => {}} />}
         </Row>
       </Step>
     );

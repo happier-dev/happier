@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Action, Banner, Button, Form, Row, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { Action, Banner, Button, Form, Row, Stack, Text, usePluginHostApi, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
 
 import { useTriagePluralCount } from '../pluralCount.js';
@@ -45,6 +45,31 @@ export function TriageTaskPauseBanner(props: Readonly<{
           variant="secondary" title={text('plugins.triage.tasks.hold.allow', 'Allow new work')} />,
       })} />
   );
+}
+
+/** Read the owner's descendant grants during the lifetime of this open form. */
+export function TriageTaskPauseFormWithShareHint(props: Omit<React.ComponentProps<typeof TriageTaskPauseForm>, 'sharedInside'> & Readonly<{
+  ownsTask: boolean;
+  unfinishedDescendantIds: readonly string[] | undefined;
+}>): React.ReactElement {
+  const host = usePluginHostApi();
+  const [targets, setTargets] = React.useState(props.unfinishedDescendantIds);
+  if (targets === undefined && props.unfinishedDescendantIds !== undefined) setTargets(props.unfinishedDescendantIds);
+  const [sharedInside, setSharedInside] = React.useState(false);
+  React.useEffect(() => {
+    if (!props.ownsTask || targets === undefined || targets.length === 0) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    for (const taskId of targets) {
+      void host.executeAction('tasks.internal.grants', { taskId }, { signal }).then(result => {
+        if (signal.aborted || result.status !== 'access' || result.grants.length === 0) return;
+        setSharedInside(true);
+        controller.abort();
+      }).catch(() => { /* An unavailable grant does not delay the form. */ });
+    }
+    return () => controller.abort();
+  }, [host, props.ownsTask, targets]);
+  return <TriageTaskPauseForm pause={props.pause} onCancel={props.onCancel} sharedInside={props.ownsTask && sharedInside} />;
 }
 
 /** Pausing asks once, for a reason nobody has to give, and says whom the pause does not reach. */

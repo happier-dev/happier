@@ -46,6 +46,7 @@ export type SelectableMenuItem = Readonly<{
     /** Tree nesting in levels: the row's content steps in by the shared tree step while its fill keeps the full row. */
     treeDepth?: number;
     disabled?: boolean;
+    disabledReason?: string | undefined;
     /** Current choice state, independent of keyboard highlight. */
     checked?: boolean;
     /**

@@ -138,7 +138,7 @@ import { TRIAGE_DETAIL_ACTIONS_PANEL_V1, describeTriageSourceFailureV1, formatTr
 import { TriageEditTaskScope, type TriageEditTaskPlacementV1 } from './taskFields.js';
 import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { TriageTaskStory } from './taskStory.js';
-import { TriageTaskPauseBanner, TriageTaskPauseForm } from './taskPause.js';
+import { TriageTaskPauseBanner, TriageTaskPauseFormWithShareHint } from './taskPause.js';
 import { useTriageTaskPause } from './useTaskPause.js';
 import { useTriageTaskDeletion, TASK_ALLOW_ACTION, TASK_DELETE_ACTION, TASK_PAUSE_ACTION, taskLifecycleLabel } from './useTaskLifecycle.js';
 import { TaskWriteNotice } from './TaskWriteNotice.js';
@@ -414,6 +414,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   review?: TriageEntryActionControlsPropsV1['review'];
   agentAtWork: boolean;
   startsParts: boolean;
+  startDisabledReason?: string | undefined;
   comparisonRead?: Readonly<{
     operation: PluginUiTargetedContributionOperationV1;
     instance: TriageDetailSurfaceInputV1['instance'];
@@ -774,6 +775,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         {...(props.review === undefined ? {} : { review: props.review })}
         agentAtWork={props.agentAtWork}
         startsParts={props.startsParts}
+        startDisabledReason={props.startDisabledReason}
         {...(props.workflowSubject !== 'errorIssue' || props.target.kind !== 'entry' ? {} : {
           taskDraft: { title: props.presentation.label, originError: { entryRef: props.target.entryRef,
             display: { title: props.presentation.label, scopeLabel: props.display.scopeLabel } },
@@ -1393,6 +1395,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const pauseNames = useTriageAssigneeNames(pauseSelfName, pauseDirectory);
   const pauseByName = pausePersonId !== undefined ? pauseNames?.get(pausePersonId)
     : pause?.by.kind === 'session' ? linkedSessionStates.get(pause.by.sessionId)?.state?.agent?.displayName : undefined;
+  const startDisabledReason = snapshot?.taskReadiness?.ready === false && snapshot.taskReadiness.reason === 'on_hold'
+    ? text('plugins.triage.tasks.hold.startDisabled', 'New work is paused') : undefined;
   const [pauseFormKey, setPauseFormKey] = React.useState<string | null>(null);
   const ownsTask = taskReview !== null && (taskReview.access === 'owner'
     || isPersonalTaskReferenceV1(row.entryRef, context.accountScope?.accountId));
@@ -1423,8 +1427,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const pauseContent = taskReview === null ? undefined : (workingInside: number) => (
     <>
       {pause === undefined
-        ? (pauseFormKey === rowKey && canWriteTask && !terminalTask ? <TriageTaskPauseForm
-          sharedInside={(snapshot?.relations?.children?.total ?? 0) > 0}
+        ? (pauseFormKey === rowKey && canWriteTask && !terminalTask ? <TriageTaskPauseFormWithShareHint
+          ownsTask={taskReview.access === 'owner'}
+          unfinishedDescendantIds={taskInventory === undefined ? undefined : job.unfinishedDescendantIds}
           onCancel={() => setPauseFormKey(null)}
           pause={reason => pauseControl(reason === '' ? {} : { reason })} /> : null)
         : <TriageTaskPauseBanner at={pause.at} working={workingInside}
@@ -1620,6 +1625,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         jobRead={job}
         onApplied={completePostMutation}
         configuredActions={props.actions}
+        startDisabledReason={startDisabledReason}
         review={taskReview}
         {...(pauseContent === undefined ? {} : { pause: pauseContent })}
         agentAtWork={agentAtWork}
@@ -1974,6 +1980,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           {...(admittedReview === undefined ? {} : { review: { ...admittedReview,
             ...(snapshot?.reviewRevision?.headSha === undefined ? {} : { observedHead: snapshot.reviewRevision.headSha }) } })}
           agentAtWork={agentAtWork}
+          startDisabledReason={startDisabledReason}
           startsParts={isInternalTaskReferenceV1(row.entryRef) && task.relations.subTasks !== null}
           sourceChangesOpen={sourceChangesOpen}
           actionsNavigation={actionsNavigation}

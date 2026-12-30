@@ -35,6 +35,8 @@ type StoryProps = Readonly<{
   /** The Task's own page may be changed by this person. */
   canEdit: boolean;
   onApplied: TriageDetailRefresh;
+  /** Why no new work can start here now ("New work is paused"); starts stay visible and off with it. */
+  startDisabledReason?: string | undefined;
   /** The configured actions a start offers, as the list offers them. */
   configuredActions: Parameters<typeof useTriageJobStart>[0]['configuredActions'];
   children: (job: TriageJobStoryParts | null) => React.ReactNode;
@@ -89,7 +91,7 @@ function JobStory(props: StoryProps & Readonly<{
   }, [activity, self]);
   const questionSessionId = React.useCallback((piece: TriageJobPiece) => activity?.get(piece.key)?.sessionId, [activity]);
   const editing = useTriageJobEditing(useTriageJobEdits(model, sourceInstanceId, props.onApplied), words);
-  const start = useTriageJobStart({ model, sourceInstanceId, canStart: props.canEdit, configuredActions: props.configuredActions });
+  const start = useTriageJobStart({ model, sourceInstanceId, canStart: props.canEdit, disabledReason: props.startDisabledReason, configuredActions: props.configuredActions });
   const seeCanStart = React.useCallback(() => { setView('list'); setFilter('can_start'); }, []);
 
   const whole = around ?? shown;

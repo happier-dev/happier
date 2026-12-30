@@ -141,6 +141,8 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
   sourceWrite?: TriageDetailPrimaryWriteV1;
   /** The source's name as the reader knows it ("GitHub"), for the copy that says whose answer the write reports. */
   sourceLabel?: string;
+  /** Why no new work can start here now ("New work is paused"); starts stay visible and off with it. */
+  startDisabledReason?: string | undefined;
   /**
    * Receives the primary agent action's Start and Send to a Session while it can start (`null` otherwise), so the
    * story's agent chapter offers the same press through this one controller rather than a second start path.
@@ -275,6 +277,7 @@ function TriageEntryActionButton(props: Readonly<{
   entryRef: TriageEntryRefV1;
   sourceInstanceId: TriageSourceInstanceIdV1;
   blocked: boolean;
+  disabledReason?: string | undefined;
   primary: boolean;
   withoutRepository: boolean;
   /** The words naming who it starts with ("Fix with Claude"), once the default is known. */
@@ -302,7 +305,8 @@ function TriageEntryActionButton(props: Readonly<{
       size="small"
       {...(props.joinedEdge === undefined ? {} : { joinedEdge: props.joinedEdge })}
       {...(props.singleLine === true ? { singleLine: true } : {})}
-      disabled={props.blocked}
+      disabled={props.blocked || props.disabledReason !== undefined}
+      disabledReason={props.disabledReason}
       {...(props.busy === true ? { busy: true } : {})}
       onPress={() => {
         props.onPress({
@@ -341,14 +345,16 @@ export function TriageEntryActionControls(
   const startingActionId = props.starting === true ? pressedActionId : null;
   // Merge's alternatives join this row's one ⋯ rather than a second ⋯ beside Merge.
   const mergeChoices = useTriageMergeChoicesV1(props.sourceWrite, props.sourceLabel);
+  const startDisabledReason = props.startDisabledReason;
   const press = React.useCallback((request: TriageEntryActionRequestV1) => {
+    if (readLaunchDisabledReason(request.action, startDisabledReason) !== undefined) return;
     setRefusal(null);
     setPressedActionId(request.action.actionId);
     void (async () => {
       const outcome = await onAction(request);
       if (outcome !== undefined && outcome !== null) setRefusal(outcome);
     })();
-  }, [onAction]);
+  }, [onAction, startDisabledReason]);
 
   // The story's agent chapter borrows this row's primary agent press. The handle is stable (it reads the current
   // request and press at the moment it is used) and is republished only when the press becomes or stops being
@@ -367,7 +373,7 @@ export function TriageEntryActionControls(
   });
   const prepareSend = React.useCallback(async (request: TriageEntryActionRequestV1,
     options: Parameters<PluginUiActionControlController['prepare']>[0]) => {
-    if (sendControl === undefined) return null;
+    if (sendControl === undefined || readLaunchDisabledReason(request.action, startDisabledReason) !== undefined) return null;
     setRefusal(null);
     setPressedActionId(request.action.actionId);
     const outcome = await sendControl.prepare(request, options);
@@ -376,10 +382,12 @@ export function TriageEntryActionControls(
       return null;
     }
     return outcome;
-  }, [sendControl]);
+  }, [sendControl, startDisabledReason]);
   const latestAgent = React.useRef({ request: agentRequest, press, prepareSend, sendControl });
   latestAgent.current = { request: agentRequest, press, prepareSend, sendControl };
+  const agentDisabledReason = readLaunchDisabledReason(agentPrimary, startDisabledReason);
   const agentHandle = React.useMemo<TriageAgentEntryV1>(() => ({
+    disabledReason: agentDisabledReason,
     start: () => { const { request, press: run } = latestAgent.current; if (request !== null) run(request); },
     sendControl: {
       prepare(options) {
@@ -388,7 +396,7 @@ export function TriageEntryActionControls(
       },
       onSettled(execution) { latestAgent.current.sendControl?.onSettled(execution); },
     },
-  }), []);
+  }), [agentDisabledReason]);
   const takeCreatedTaskStart = props.takeCreatedTaskStart;
   React.useEffect(() => {
     const { request, press: start } = latestAgent.current;
@@ -507,6 +515,7 @@ export function TriageEntryActionControls(
       entryRef={entryRef}
       sourceInstanceId={sourceInstanceId}
       blocked={isTriageActionBlockedV1(action, reviewPreparation)}
+      disabledReason={readLaunchDisabledReason(action, startDisabledReason)}
       primary={action.actionId === primaryActionId && !decisionFirst}
       withoutRepository={props.withoutRepository === true}
       singleLine={compact && action === primary}
@@ -547,11 +556,13 @@ export function TriageEntryActionControls(
         return outcome.status === 'outcomeUnknown' || isPluginActionConfirmationDeclined(outcome) ? true : settled;
       },
     };
+  const primaryDisabledReason = readLaunchDisabledReason(primary, startDisabledReason);
   const startGroups = [...(sendControl === undefined && props.onLinkOnly === undefined ? [] : [{
     id: 'triage-start:send',
     accessibilityLabel: text('plugins.triage.surface.actions.sendToSessionGroup', 'Send to a Session'),
     items: [
       ...(sendControl === undefined ? [] : [{ id: EXISTING_SESSION_ITEM_ID, action: sendMenuAction,
+        ...disabledLaunchItem(primaryDisabledReason),
         label: text('plugins.triage.surface.actions.sendToSession', 'Send to a Session…') }]),
       ...(props.onLinkOnly === undefined ? [] : [{ id: LINK_ONLY_ITEM_ID,
         label: text('plugins.triage.surface.actions.linkOnly', 'Only link it…') }]),
@@ -582,6 +593,7 @@ export function TriageEntryActionControls(
       label: starts ? text('plugins.triage.surface.actions.start', 'Start')
         : titleKey === null ? action.label : text(titleKey, action.label),
       ...(blocked ? { disabled: true } : {}),
+      ...disabledLaunchItem(readLaunchDisabledReason(action, startDisabledReason)),
       ...(blocked && sourceCannotPrepare ? { subtitle: preparationReasonLabel } : {}),
     };
   };
@@ -654,6 +666,7 @@ export function TriageEntryActionControls(
           title={startWithLabel ?? primaryWords}
           actionName={primaryWords}
           launchMode={readTriageActionLaunchModeV1(primary)}
+          launchDisabledReason={primaryDisabledReason}
           {...(decisionFirst ? { emphasis: 'secondary' as const } : {})}
           {...(startUnavailable === undefined ? {} : { startUnavailableReason: startUnavailable })}
           compact={compact}
@@ -770,6 +783,14 @@ export function TriageEntryActionControls(
   );
 }
 
+
+function readLaunchDisabledReason(action: TriageActionV1 | null, reason: string | undefined): string | undefined {
+  return action?.target.kind === 'agent' && readTriageActionIntentV1(action) !== 'ask' ? reason : undefined;
+}
+
+function disabledLaunchItem(disabledReason: string | undefined) {
+  return disabledReason === undefined ? {} : { disabled: true, disabledReason };
+}
 
 const COMPACT_PRIMARY_STYLE_V1 = Object.freeze({ flexShrink: 1, minWidth: 0 });
 /**

@@ -23,6 +23,8 @@ export type AgentActionButtonProps = Readonly<{
   actionName?: string;
   /** Why "Start now" cannot run this action (it names no task); the row stays, disabled, with this reason. */
   startUnavailableReason?: string;
+  /** The caller's refusal to launch in either mode. */
+  launchDisabledReason?: string | undefined;
   /** The action's configured launch mode, used by the main press. */
   launchMode: AgentActionLaunchMode;
   /** One launch, in the mode the person chose: the main press passes `launchMode`, the chevron the other one. */
@@ -79,6 +81,7 @@ export function AgentActionButton(
     '{action} options',
     { action: props.actionName ?? props.title },
   );
+  const launchRefusal = props.launchDisabledReason === undefined ? {} : { disabled: true, disabledReason: props.launchDisabledReason };
   const items = [
     {
       id: START_ID,
@@ -86,9 +89,11 @@ export function AgentActionButton(
       ...(props.startUnavailableReason === undefined
         ? {}
         : { disabled: true, subtitle: props.startUnavailableReason }),
+      ...launchRefusal,
     },
     {
       id: REVIEW_ID,
+      ...launchRefusal,
       label: text(
         'happier.plugin-ui.agentAction.addInstructions',
         'Add instructions…',
@@ -120,7 +125,8 @@ export function AgentActionButton(
         size="small"
         joinedEdge="end"
         {...(props.compact === true ? { singleLine: true } : {})}
-        disabled={props.disabled === true}
+        disabled={props.disabled === true || props.launchDisabledReason !== undefined}
+        disabledReason={props.launchDisabledReason}
         busy={props.pending === true}
         onPress={() => {
           props.onLaunch(props.launchMode);
@@ -151,7 +157,7 @@ export function AgentActionButton(
         triggerContent={
           props.pending === true ? <HappierSpinner size={12} color={ink} /> : <HappierChevron direction="down" size={12} color={ink} />
         }
-        disabled={props.disabled === true || props.pending === true}
+        disabled={props.disabled === true || (props.pending === true && props.launchDisabledReason === undefined)}
         sheet={{ title: optionsLabel }}
         items={items}
         {...(props.groups === undefined || props.groups.length === 0

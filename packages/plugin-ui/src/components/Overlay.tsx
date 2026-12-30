@@ -565,6 +565,8 @@ export function Popover(props: PopoverProps): ReactElement {
 }
 
 type MenuItemBase = Readonly<{
+  /** Accessible explanation and passive hover text for a disabled choice. */
+  disabledReason?: string | undefined;
   /** Executed by the host menu on selection; no raw onSelect execution fallback. */
   action?: PluginUiActionBinding<string>;
   id: string;
@@ -862,6 +864,7 @@ function MenuRows({
         accessibilityLabel={item.action?.accessibilityLabel ?? [item.label, item.subtitle, item.price ?? item.meta].filter(Boolean).join(' · ')}
         checked={checked}
         highlighted={restingHighlight && index === selectedIndex}
+        disabledReason={item.disabledReason}
         disabled={item.disabled || (item.action !== undefined && controls.commitActionBinding === undefined)}
         tabIndex={!item.disabled && index === selectedIndex ? 0 : -1}
         onKeyDown={(key) => onItemKey(key, index)}

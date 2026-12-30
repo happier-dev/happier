@@ -1,6 +1,7 @@
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import type { TaskAccessGrantRowV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
 import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { parseTriageRouteSubPathV1 } from '../ui/navigation/location.js';
@@ -61,7 +62,7 @@ export async function fixture(resources?: TaskResourceClientOptionsV1, rows = ne
   return { rows, reads, execute, kit, scan, detail, executor, context, invoke };
 }
 
-export async function graphFixture(options: { childOnly?: boolean; conflictOnDelete?: boolean } = {}) {
+export async function graphFixture(options: { childOnly?: boolean; conflictOnDelete?: boolean; taskGrants?: (id: string) => readonly TaskAccessGrantRowV1[] } = {}) {
   const viewer = options.childOnly ? { ...scope, accountId: 'guest' } : scope;
   const ref = (id: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, options.childOnly ? scope.accountId : undefined) });
   const task = (id: string, title: string, parentId?: string) => createTodoItemV1({ id, title,
@@ -91,6 +92,9 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
       const key = `todo.${id}`;
       const current = rows.get(key);
       if (current === undefined || (options.childOnly && id !== 'old')) return { status: 404, body: { error: 'task_not_found' } };
+      if (path.endsWith('/grants')) return { status: 200, body: {
+        ownerAccountId: scope.accountId, taskId: id, access: 'owner', grants: options.taskGrants?.(id) ?? [],
+      } };
       if (method === 'DELETE') {
         rows.delete(key);
         return { status: 200, body: { deleted: true } };

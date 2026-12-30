@@ -34,16 +34,17 @@ export function useTriageJobStart(input: Readonly<{
   model: TriageJobModel | null;
   sourceInstanceId: string;
   canStart: boolean;
+  disabledReason?: string | undefined;
   configuredActions: Pick<TriageMountedActionsV1, 'actions' | 'resolveForExecution'>;
 }>) {
-  const { model, sourceInstanceId, canStart, configuredActions } = input;
+  const { model, sourceInstanceId, canStart, configuredActions, disabledReason } = input;
   const bulk = useTriageBulkEntrySessions();
   const text = usePluginTranslation();
   const counts = useTriageBulkCounts();
   const [press, setPress] = React.useState<JobStartPress | null>(null);
   const configuring = React.useRef<JobStartPress | null>(null);
   const entries = React.useMemo<TriageBulkSessionsRequestV1['entries']>(() => {
-    if (!canStart || model === null) return [];
+    if (!canStart || model === null || disabledReason !== undefined) return [];
     return model.pieces.flatMap(piece => {
       if (piece.group !== 'can_start' || piece.version === undefined || piece.access === 'view') return [];
       const { ref, title, version } = piece;
@@ -59,7 +60,7 @@ export function useTriageJobStart(input: Readonly<{
         take: { expectedVersion: version },
       }];
     });
-  }, [canStart, model, sourceInstanceId]);
+  }, [canStart, model, sourceInstanceId, disabledReason]);
   const actions = React.useMemo(() => entries.length === 0 ? []
     : planTriageBulkOfferedActionsV1(configuredActions.actions, readTriageBulkWorkflowSubjectsV1(entries))
       .filter(action => readTriageBulkDestinationUnavailableReasonV1({ action, destination: DESTINATION, entries }) === null),
@@ -115,6 +116,7 @@ export function useTriageJobStart(input: Readonly<{
 
   return {
     actions,
+    disabledReason,
     /** What this person can start now. */
     count: entries.length,
     start(action: TriageActionV1) {

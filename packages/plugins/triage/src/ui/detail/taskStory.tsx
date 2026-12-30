@@ -68,13 +68,14 @@ export function TriageTaskStory(
     pause?(workingInside: number): React.ReactNode;
     /** An agent holds this Task or works in a linked Session. */
     agentAtWork?: boolean;
+    startDisabledReason?: string | undefined;
   }>,
 ): React.ReactElement {
   const { entryRef, sourceInstanceId } = props;
   if (entryRef === undefined || sourceInstanceId === undefined || props.jobRead === undefined || !isInternalTaskReferenceV1(entryRef)) return <TaskStoryBody {...props} job={null} />;
   return (
     <TriageJobStory entryRef={entryRef} sourceInstanceId={sourceInstanceId} read={props.jobRead}
-      canEdit={props.task.edit !== null} onApplied={props.onApplied ?? NO_REFRESH} configuredActions={props.configuredActions ?? NO_ACTIONS}>
+      startDisabledReason={props.startDisabledReason} canEdit={props.task.edit !== null} onApplied={props.onApplied ?? NO_REFRESH} configuredActions={props.configuredActions ?? NO_ACTIONS}>
       {job => <TaskStoryBody {...props} job={job} />}
     </TriageJobStory>
   );

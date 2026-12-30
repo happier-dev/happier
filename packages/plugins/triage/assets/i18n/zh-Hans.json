@@ -622,6 +622,7 @@
   "plugins.triage.tasks.released.hostLost": "代理的 Machine 已离线，此任务可以重新领取。它已完成的内容不会丢失。",
   "plugins.triage.tasks.released.runEnded": "代理的 Run 在完成前已结束，此任务可以重新领取。它已完成的内容不会丢失。",
   "plugins.triage.tasks.hold.title": "新工作已暂停",
+  "plugins.triage.tasks.hold.startDisabled": "新工作已暂停",
   "plugins.triage.tasks.hold.with": "随 {title} 一起暂停",
   "plugins.triage.tasks.hold.working.one": "{count} 个仍在工作",
   "plugins.triage.tasks.hold.working.other": "{count} 个仍在工作",

@@ -624,6 +624,7 @@
   "plugins.triage.tasks.released.hostLost": "Machine агента отключилась, поэтому эту задачу можно взять снова. Ничего из уже сделанного не потеряно.",
   "plugins.triage.tasks.released.runEnded": "Запуск агента завершился раньше времени, поэтому эту задачу можно взять снова. Ничего из уже сделанного не потеряно.",
   "plugins.triage.tasks.hold.title": "Новая работа приостановлена",
+  "plugins.triage.tasks.hold.startDisabled": "Новая работа приостановлена",
   "plugins.triage.tasks.hold.with": "Приостановлено вместе с {title}",
   "plugins.triage.tasks.hold.working.one": "{count} ещё работает",
   "plugins.triage.tasks.hold.working.other": "Ещё работают: {count}",

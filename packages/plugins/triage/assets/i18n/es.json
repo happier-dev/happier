@@ -622,6 +622,7 @@
   "plugins.triage.tasks.released.hostLost": "La Machine del agente se desconectó, así que esta tarea se puede volver a tomar. No se pierde nada de lo que ya hizo.",
   "plugins.triage.tasks.released.runEnded": "El Run del agente terminó antes de acabar, así que esta tarea se puede volver a tomar. No se pierde nada de lo que ya hizo.",
   "plugins.triage.tasks.hold.title": "Trabajo nuevo en pausa",
+  "plugins.triage.tasks.hold.startDisabled": "Trabajo nuevo en pausa",
   "plugins.triage.tasks.hold.with": "En pausa con {title}",
   "plugins.triage.tasks.hold.working.one": "{count} sigue trabajando",
   "plugins.triage.tasks.hold.working.other": "{count} siguen trabajando",

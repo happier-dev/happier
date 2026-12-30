@@ -622,6 +622,7 @@
   "plugins.triage.tasks.released.hostLost": "La Machine dell’agente è andata offline, quindi questa attività può essere ripresa. Nulla di ciò che ha già fatto va perso.",
   "plugins.triage.tasks.released.runEnded": "Il Run dell’agente è terminato prima della fine, quindi questa attività può essere ripresa. Nulla di ciò che ha già fatto va perso.",
   "plugins.triage.tasks.hold.title": "Nuovo lavoro in pausa",
+  "plugins.triage.tasks.hold.startDisabled": "Nuovo lavoro in pausa",
   "plugins.triage.tasks.hold.with": "In pausa con {title}",
   "plugins.triage.tasks.hold.working.one": "{count} sta ancora lavorando",
   "plugins.triage.tasks.hold.working.other": "{count} stanno ancora lavorando",
