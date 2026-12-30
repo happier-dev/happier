@@ -29,14 +29,23 @@ import { TRIGGER_INTERVAL_UNIT_MS } from '../triggers/triggerSchedule';
 export type CheckSide = 'above' | 'below';
 /** What a reading is called: "2 days in a row". A length of its own has no name. */
 export type CheckUnit = 'hour' | 'day' | 'week' | 'reading';
-export function readCheckUnit(granularity: ViewCheckSource['granularity']): CheckUnit {
+export function readCheckUnit(granularity: CheckGranularity): CheckUnit {
     return granularity === 'hour' || granularity === 'day' || granularity === 'week' ? granularity : 'reading';
 }
 export type CheckSchedule = Extract<TriggerWhenValue, Readonly<{ kind: 'schedule' }>>;
+type SeriesGranularity = Extract<WorkflowAnomalyBacktestInputV1, Readonly<{ granularity: unknown }>>['granularity'];
+/** `reading`: one number each time it looks, of no fixed length. */
+export type CheckGranularity = SeriesGranularity | 'reading';
 export type ViewCheckSource = Readonly<{
     viewRef: AnalyticsViewSeriesInputV1['viewRef'];
-    granularity: Extract<WorkflowAnomalyBacktestInputV1, Readonly<{ granularity: unknown }>>['granularity'];
+    granularity: SeriesGranularity;
 }>;
+/** A number that isn't a saved View's: its own module writes the check, in the same window. */
+export type WrittenCheckSource = Readonly<{
+    granularity: CheckGranularity;
+    write: (value: ViewCheckValue, machineId: string | null, cooldownMs?: number) => ViewCheckWrite;
+}>;
+export type CheckSource = ViewCheckSource | WrittenCheckSource;
 /** How sure the check is before it tells: readings in a row, the least count behind a reading, and a further limit that tells right away. */
 export type CheckCare = Readonly<{ readings: number; atLeast: number | null; secondLimit: number | null }>;
 export const AT_ONCE: CheckCare = { readings: 1, atLeast: null, secondLimit: null };
@@ -105,10 +114,10 @@ export function renderCheckMessage(message: WorkflowActionTextBindingV1, value: 
     return rendered.ok && typeof rendered.value === 'string' ? rendered.value : '';
 }
 
-/** A finished day is read once a day, an hour every hour, a week every week. */
-export function defaultCheckSchedule(granularity: ViewCheckSource['granularity']): CheckSchedule {
+/** A finished day is read once a day, an hour every hour, a week every week, and a number of no fixed length every hour. */
+export function defaultCheckSchedule(granularity: CheckGranularity): CheckSchedule {
     const daily = createDefaultWhen('schedule') as CheckSchedule;
-    const hourly = granularity === 'hour' || (typeof granularity === 'number' && granularity < DAY_MS);
+    const hourly = granularity === 'hour' || granularity === 'reading' || (typeof granularity === 'number' && granularity < DAY_MS);
     return hourly ? { kind: 'schedule', schedule: null, expression: '', timezone: daily.timezone,
         everyMs: TRIGGER_INTERVAL_UNIT_MS.hours, intervalUnit: 'hours' } : daily;
 }
@@ -179,8 +188,7 @@ function buildDefinition(source: ViewCheckSource, value: ViewCheckValue, limit: 
     return parsed.kind === 'parsed' ? parsed.definition : null;
 }
 
-/** The one write behind Start checking and Save, or what it still needs. */
-export function buildViewCheckWrite(source: ViewCheckSource, value: ViewCheckValue, machineId: string | null, cooldownMs?: number) {
+function buildSeriesCheckWrite(source: ViewCheckSource, value: ViewCheckValue, machineId: string | null, cooldownMs?: number) {
     const missing = missingLimit(value);
     if (missing || value.limit === null) return { ready: false, missing: missing ?? 'limit' } as const;
     if (machineId === null) return { ready: false, missing: 'machine' } as const;
@@ -192,6 +200,13 @@ export function buildViewCheckWrite(source: ViewCheckSource, value: ViewCheckVal
         project: { machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 },
         trigger, executionTarget: { kind: 'session' as const }, inputs: {},
     } } as const;
+}
+
+export type ViewCheckWrite = ReturnType<typeof buildSeriesCheckWrite>;
+
+/** The one write behind Start checking and Save, or what it still needs. */
+export function buildViewCheckWrite(source: CheckSource, value: ViewCheckValue, machineId: string | null, cooldownMs?: number): ViewCheckWrite {
+    return 'write' in source ? source.write(value, machineId, cooldownMs) : buildSeriesCheckWrite(source, value, machineId, cooldownMs);
 }
 
 export const isCheckOn = (set: WorkflowTriggerSetV1) => set.enabled && set.triggers.some(trigger => trigger.enabled);

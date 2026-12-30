@@ -34,6 +34,9 @@ const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains
 const { ModalProvider } = await import('@/modal/ModalProvider');
 const { showExistingViewCheckSheet, showViewCheckSheet } = await import('./ViewCheckSheet');
 const { ViewCheckSpecimen } = await import('@/components/dev/viewCheck/ViewCheckSpecimen');
+const { showScriptCheckSheet } = await import('./ScriptCheckSheet');
+const { openMonitoringMetricCheck } = await import('./monitoringMetricChecks');
+const { checkSpecimen } = await import('@/components/dev/deployments/MetricChecksSpecimen');
 
 let close: (() => Promise<void>) | null = null;
 afterEach(async () => { await close?.(); close = null; automations.clear(); await account.reset(); });
@@ -321,4 +324,33 @@ it('says that a view without a number over time has nothing to check, and offers
     await act(async () => showViewCheckSheet({ artifactId: 'customers', name: 'Customers' }));
     await app.until(() => app.find('view-check.no-numbers'));
     expect(app.find('view-check.submit')).toBeNull();
+});
+
+it('sets a check from the one number a script reported, and opens that same check again', async () => {
+    const orders = await restoreOrders([]);
+    const app = await openApp();
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const reading = { kind: 'value' as const, measure: 'Kiln temperature', unit: '°C', subject: 'kiln', period: { from: 1, to: 2 }, value: 24, coverage: 'complete' as const };
+    const source = { workspace: { serverId: lifetime.scope.serverId, workspaceId: 'shop', machineId: MACHINE, rootPath: '/shop' }, name: 'kiln',
+        expectedReading: { measure: reading.measure, unit: reading.unit, subject: reading.subject } };
+    await act(async () => showScriptCheckSheet({ source, once: { reading, at: Date.now() }, lifetime }));
+    await app.until(() => app.find('view-check.script'));
+    expect(app.find('view-check.script')?.textContent).toMatch(/From kiln.*24 °C/);
+    await app.type('view-check.limit-field', '20');
+    expect(app.find('view-check.message')?.textContent).toContain('Kiln temperature (°C) is below 20');
+    await app.press('view-check.submit');
+    await app.until(() => automations.creates.length === 1 && !app.find('view-check.submit'));
+    // The notice carries the number of the script's own reading, which is where its later looks put it.
+    expect(JSON.stringify(automations.creates[0])).toContain('["reading","value"]');
+
+    const [id, saved] = [...automations.rows][0]!;
+    orders.answerSet(id);
+    await act(() => openMonitoringMetricCheck({ ...checkSpecimen('kiln', 'Kiln temperature', [], []).row, automationId: id,
+        triggerId: saved.triggers[0]!.id, destination: { kind: 'workflow_trigger' } }, lifetime));
+    await app.until(() => app.find('view-check.stop'));
+    expect((app.find('view-check.limit-field') as HTMLInputElement).value).toBe('20');
+    expect(app.find('view-check.script')?.textContent).toContain('From kiln');
+    await app.type('view-check.limit-field', '30');
+    await app.press('view-check.submit');
+    await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
 });

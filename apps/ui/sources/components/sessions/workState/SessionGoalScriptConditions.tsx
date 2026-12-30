@@ -1,6 +1,4 @@
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { FiniteCommandFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
-import { WorkflowRunnerReadingV1Schema } from '@happier-dev/protocol/workflows/commandOutputV1';
 import type { WorkflowReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -8,14 +6,12 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { openProjectScriptPicker } from '@/components/projects/projectSetup/ProjectScriptPicker';
 import { readProjectManifestInEffect } from '@/components/projects/projectSetup/projectEffectiveDefinition';
-import { projectScriptRowKey, useProjectScriptRun } from '@/components/projects/projectSetup/projectScriptRuns';
 import { useProjectDefinitionInspection } from '@/components/projects/projectSetup/useProjectDefinitionInspection';
-import { useProjectScriptsController } from '@/components/projects/projectSetup/useProjectScriptsController';
+import { readReportingScripts, useProjectScriptReading } from '@/components/projects/projectSetup/useProjectScriptReading';
 import { useSessionProjectCheckout } from '@/components/sessions/panes/scripts/SessionRightPanelScriptsView';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { useServerCredentialAccountScopeBindings, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useSession } from '@/sync/domains/state/storage';
 import { t } from '@/text';
@@ -34,9 +30,8 @@ export function SessionGoalScriptConditions({ sessionId, serverId, ...editor }: 
     const binding = useServerCredentialAccountScopeBindings(homes).get(serverId) ?? null;
     const { read } = useProjectDefinitionInspection(workspace, binding);
     const manifest = read && 'value' in read ? readProjectManifestInEffect(read.value) : null;
-    const scripts = React.useMemo(() => workspace === null ? [] : Object.entries(manifest?.scripts ?? {})
-        .filter(([, script]) => script.report?.kind === 'reading')
-        .map(([name]): SessionGoalScriptSource => ({
+    const scripts = React.useMemo(() => workspace === null ? [] : readReportingScripts(manifest)
+        .map((name): SessionGoalScriptSource => ({
             kind: 'project_script', input: { workspace, selection: { kind: 'named', name } }, report: { kind: 'reading' },
         })), [manifest, workspace]);
     return (
@@ -61,16 +56,11 @@ export function SessionGoalScriptConditions({ sessionId, serverId, ...editor }: 
     );
 }
 
-const noop = () => {};
-
-/** What the run reported, or why it reported nothing. Any run of the script counts, wherever it was started. */
-export function readScriptRunReading(run: ActionOperationProjection | null): WorkflowReadingV1 | null {
-    const { result, error } = run?.snapshot ?? {};
-    const report = result && typeof result === 'object' && 'report' in result
-        ? WorkflowRunnerReadingV1Schema.safeParse(result.report) : null;
-    if (report?.success) return report.data.reading;
-    const failure = FiniteCommandFailureDetailsV1Schema.safeParse(error && 'details' in error ? error.details : undefined);
-    return failure.success ? failure.data.report?.reading ?? null : null;
+/** Why a script's number couldn't be read, once nothing else stands in its way. */
+export function describeScriptReadingProblem({ refused, found, failed }: Pick<ReturnType<typeof useProjectScriptReading>, 'refused' | 'found' | 'failed'>): string | undefined {
+    return refused ? t('goalControl.conditions.readingFailed')
+        : found?.kind === 'unavailable' ? describeGoalReadingProblem(found.reason) ?? t('goalControl.conditions.readingFailed')
+        : failed ? t('goalControl.conditions.scriptFailed') : undefined;
 }
 
 function ScriptReading(props: Readonly<{
@@ -85,10 +75,8 @@ function ScriptReading(props: Readonly<{
     disabled: boolean;
 }>) {
     const { workspace, name, binding, unit, measures, chosen, onReading } = props;
-    const controller = useProjectScriptsController(workspace, noop, binding, { environmentBindingsEnabled: false, sessionId: props.sessionId });
-    const run = useProjectScriptRun(workspace, { kind: 'named', name }, controller.accountId, binding);
-    const key = projectScriptRowKey(workspace, name);
-    const found = readScriptRunReading(run);
+    const reading = useProjectScriptReading({ workspace, name, binding, sessionId: props.sessionId });
+    const { found, needsPerson, reads } = reading;
     const meaning = found && found.kind !== 'unavailable' ? found : null;
     // The unit belongs to the number the person wrote, so another unit is said and never taken over.
     const otherUnit = meaning !== null && unit !== '' && meaning.unit !== unit;
@@ -100,23 +88,18 @@ function ScriptReading(props: Readonly<{
         }
     });
     React.useEffect(() => learn(), [meaning?.measure, meaning?.subject, meaning?.unit, otherUnit, chosen]);
-    const state = run?.snapshot.state;
-    const needsPerson = controller.consent !== null || controller.choiceRequired?.key === key || controller.approvalPending;
-    const reads = !needsPerson && (controller.pendingKeys[key] === true || state === 'accepted' || state === 'running');
-    const refused = controller.failure?.key === key;
-    const problem = refused ? t('goalControl.conditions.readingFailed')
+    const problem = reading.refused ? describeScriptReadingProblem(reading)
         : otherUnit ? `${t('goalControl.conditions.reportsOther')} (${meaning.unit})`
         : otherMeasure ? `${t('goalControl.conditions.reportsOther')} (${meaning.measure}, ${meaning.subject})`
-        : found?.kind === 'unavailable' ? describeGoalReadingProblem(found.reason) ?? t('goalControl.conditions.readingFailed')
-        : state === 'failed' || state === 'cancelled' ? t('goalControl.conditions.scriptFailed') : undefined;
+        : describeScriptReadingProblem(reading);
     return (
         <SessionGoalScriptReadingLine
             state={needsPerson ? { kind: 'needsPerson' } : reads ? { kind: 'reading' }
                 : problem ? { kind: 'problem', reason: problem }
-                : found?.kind === 'value' ? { kind: 'read', value: `${found.value} ${found.unit}`, at: run?.snapshot.settledAt ?? Date.now() }
+                : found?.kind === 'value' ? { kind: 'read', value: `${found.value} ${found.unit}`, at: reading.settledAt ?? Date.now() }
                 : { kind: 'unread', again: meaning !== null }}
-            disabled={props.disabled || !controller.ready}
-            onRead={() => { void controller.run(key, { kind: 'named', name }); }}
+            disabled={props.disabled || !reading.ready}
+            onRead={reading.read}
             onOpenScripts={() => openProjectScriptPicker(workspace)}
         />
     );

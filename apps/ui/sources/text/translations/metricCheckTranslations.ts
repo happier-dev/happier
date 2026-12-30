@@ -10,6 +10,7 @@ type Words = Readonly<{
   openFailed: string; pauseFailed: string; readFailed: string; noMatch: string; byOthers: string; emptyNumber: string; unnamed: string;
   needsOne: string; needsMany: string; addNumber: string; addNumberHint: string; addAddress: string; addAddressHint: string; addJob: string; addJobHint: string; pickTitle: string;
   pickSearch: string; pickEmpty: string; pickFailed: string; change: string; openIt: string; askWhy: string; since: string;
+  pickScripts: string; pickScriptOn: string; pickScriptRead: string; scriptFrom: string; scriptRead: string; scriptRuns: string;
 }>;
 
 /** Numbers in Monitoring: the row of a check that reads a number, its menu, and the page's filter. */
@@ -32,6 +33,7 @@ const words = {
     addAddress: 'An address…', addAddressHint: 'Whether it answers', addJob: 'A nightly job…', addJobHint: 'Whether it was heard from', pickTitle: 'What should I look at?', pickSearch: 'Search your numbers',
     pickEmpty: 'You have no saved numbers yet. Save one from a chart first.', pickFailed: 'Your numbers couldn’t be read',
     change: 'Change…', openIt: 'Open the chart', askWhy: 'Ask why', since: 'Since {time}',
+    pickScripts: 'A script', pickScriptOn: '{project} on {computer}', pickScriptRead: 'Read {when}', scriptFrom: 'From {script}', scriptRead: 'Read once {when}: {value}. It runs on {computer}', scriptRuns: 'It runs on {computer}',
   },
   de: {
     group: 'Zahlen und Listen', addresses: 'Adressen und Jobs', kind: 'Art',
@@ -51,6 +53,7 @@ const words = {
     addAddress: 'Eine Adresse…', addAddressHint: 'Ob sie antwortet', addJob: 'Ein nächtlicher Job…', addJobHint: 'Ob er sich gemeldet hat', pickTitle: 'Was soll ich prüfen?', pickSearch: 'Deine Zahlen durchsuchen',
     pickEmpty: 'Du hast noch keine gespeicherten Zahlen. Speichere zuerst eine aus einem Diagramm.', pickFailed: 'Deine Zahlen konnten nicht gelesen werden',
     change: 'Ändern…', openIt: 'Diagramm öffnen', askWhy: 'Nach dem Grund fragen', since: 'Seit {time}',
+    pickScripts: 'Ein Skript', pickScriptOn: '{project} auf {computer}', pickScriptRead: 'Gelesen {when}', scriptFrom: 'Aus {script}', scriptRead: 'Einmal gelesen {when}: {value}. Es läuft auf {computer}', scriptRuns: 'Es läuft auf {computer}',
   },
   fr: {
     group: 'Nombres et listes', addresses: 'Adresses et tâches', kind: 'Type',
@@ -70,6 +73,7 @@ const words = {
     addAddress: 'Une adresse…', addAddressHint: 'Si elle répond', addJob: 'Une tâche de nuit…', addJobHint: 'Si elle a donné signe de vie', pickTitle: 'Que dois-je vérifier ?', pickSearch: 'Rechercher dans vos nombres',
     pickEmpty: 'Vous n’avez pas encore de nombre enregistré. Enregistrez-en un depuis un graphique.', pickFailed: 'Vos nombres n’ont pas pu être lus',
     change: 'Modifier…', openIt: 'Ouvrir le graphique', askWhy: 'Demander pourquoi', since: 'Depuis {time}',
+    pickScripts: 'Un script', pickScriptOn: '{project} sur {computer}', pickScriptRead: 'Lu {when}', scriptFrom: 'Depuis {script}', scriptRead: 'Lu une fois {when} : {value}. Il s’exécute sur {computer}', scriptRuns: 'Il s’exécute sur {computer}',
   },
   es: {
     group: 'Números y listas', addresses: 'Direcciones y tareas', kind: 'Tipo',
@@ -89,6 +93,7 @@ const words = {
     addAddress: 'Una dirección…', addAddressHint: 'Si responde', addJob: 'Una tarea nocturna…', addJobHint: 'Si ha dado señales', pickTitle: '¿Qué debo comprobar?', pickSearch: 'Buscar en tus números',
     pickEmpty: 'Aún no tienes números guardados. Guarda uno desde un gráfico primero.', pickFailed: 'No se han podido leer tus números',
     change: 'Cambiar…', openIt: 'Abrir el gráfico', askWhy: 'Preguntar por qué', since: 'Desde {time}',
+    pickScripts: 'Un script', pickScriptOn: '{project} en {computer}', pickScriptRead: 'Leído {when}', scriptFrom: 'De {script}', scriptRead: 'Leído una vez {when}: {value}. Se ejecuta en {computer}', scriptRuns: 'Se ejecuta en {computer}',
   },
   it: {
     group: 'Numeri ed elenchi', addresses: 'Indirizzi e attività', kind: 'Tipo',
@@ -108,6 +113,7 @@ const words = {
     addAddress: 'Un indirizzo…', addAddressHint: 'Se risponde', addJob: 'Un’attività notturna…', addJobHint: 'Se ha dato notizie', pickTitle: 'Che cosa devo controllare?', pickSearch: 'Cerca tra i tuoi numeri',
     pickEmpty: 'Non hai ancora numeri salvati. Salvane prima uno da un grafico.', pickFailed: 'Impossibile leggere i tuoi numeri',
     change: 'Modifica…', openIt: 'Apri il grafico', askWhy: 'Chiedi perché', since: 'Da {time}',
+    pickScripts: 'Uno script', pickScriptOn: '{project} su {computer}', pickScriptRead: 'Letto {when}', scriptFrom: 'Da {script}', scriptRead: 'Letto una volta {when}: {value}. Viene eseguito su {computer}', scriptRuns: 'Viene eseguito su {computer}',
   },
   pt: {
     group: 'Números e listas', addresses: 'Endereços e tarefas', kind: 'Tipo',
@@ -127,6 +133,7 @@ const words = {
     addAddress: 'Um endereço…', addAddressHint: 'Se responde', addJob: 'Uma tarefa noturna…', addJobHint: 'Se deu notícias', pickTitle: 'O que devo verificar?', pickSearch: 'Procurar nos teus números',
     pickEmpty: 'Ainda não tens números guardados. Guarda primeiro um a partir de um gráfico.', pickFailed: 'Não foi possível ler os teus números',
     change: 'Alterar…', openIt: 'Abrir o gráfico', askWhy: 'Perguntar porquê', since: 'Desde {time}',
+    pickScripts: 'Um script', pickScriptOn: '{project} em {computer}', pickScriptRead: 'Lido {when}', scriptFrom: 'De {script}', scriptRead: 'Lido uma vez {when}: {value}. É executado em {computer}', scriptRuns: 'É executado em {computer}',
   },
   ca: {
     group: 'Números i llistes', addresses: 'Adreces i tasques', kind: 'Tipus',
@@ -146,6 +153,7 @@ const words = {
     addAddress: 'Una adreça…', addAddressHint: 'Si respon', addJob: 'Una tasca nocturna…', addJobHint: 'Si ha donat senyals', pickTitle: 'Què he de comprovar?', pickSearch: 'Cerca en els teus nombres',
     pickEmpty: 'Encara no tens nombres desats. Desa’n un des d’un gràfic primer.', pickFailed: 'No s’han pogut llegir els teus nombres',
     change: 'Canvia…', openIt: 'Obre el gràfic', askWhy: 'Pregunta per què', since: 'Des de {time}',
+    pickScripts: 'Un script', pickScriptOn: '{project} a {computer}', pickScriptRead: 'Llegit {when}', scriptFrom: 'De {script}', scriptRead: 'Llegit una vegada {when}: {value}. S’executa a {computer}', scriptRuns: 'S’executa a {computer}',
   },
   pl: {
     group: 'Liczby i listy', addresses: 'Adresy i zadania', kind: 'Rodzaj',
@@ -165,6 +173,7 @@ const words = {
     addAddress: 'Adres…', addAddressHint: 'Czy odpowiada', addJob: 'Nocne zadanie…', addJobHint: 'Czy dało znak życia', pickTitle: 'Co mam sprawdzać?', pickSearch: 'Szukaj w swoich liczbach',
     pickEmpty: 'Nie masz jeszcze zapisanych liczb. Najpierw zapisz jedną z wykresu.', pickFailed: 'Nie udało się odczytać twoich liczb',
     change: 'Zmień…', openIt: 'Otwórz wykres', askWhy: 'Zapytaj dlaczego', since: 'Od {time}',
+    pickScripts: 'Skrypt', pickScriptOn: '{project} na {computer}', pickScriptRead: 'Odczytano {when}', scriptFrom: 'Ze skryptu {script}', scriptRead: 'Odczytano raz {when}: {value}. Działa na {computer}', scriptRuns: 'Działa na {computer}',
   },
   ru: {
     group: 'Числа и списки', addresses: 'Адреса и задания', kind: 'Тип',
@@ -184,6 +193,7 @@ const words = {
     addAddress: 'Адрес…', addAddressHint: 'Отвечает ли он', addJob: 'Ночная задача…', addJobHint: 'Дала ли она о себе знать', pickTitle: 'Что мне проверять?', pickSearch: 'Поиск по твоим числам',
     pickEmpty: 'У тебя пока нет сохранённых чисел. Сначала сохрани одно из графика.', pickFailed: 'Не удалось прочитать твои числа',
     change: 'Изменить…', openIt: 'Открыть график', askWhy: 'Узнать почему', since: 'С {time}',
+    pickScripts: 'Скрипт', pickScriptOn: '{project} на {computer}', pickScriptRead: 'Прочитано {when}', scriptFrom: 'Из {script}', scriptRead: 'Прочитано один раз {when}: {value}. Выполняется на {computer}', scriptRuns: 'Выполняется на {computer}',
   },
   ja: {
     group: '数値とリスト', addresses: 'アドレスとジョブ', kind: '種類',
@@ -203,6 +213,7 @@ const words = {
     addAddress: 'アドレス…', addAddressHint: '応答するかどうか', addJob: '夜間ジョブ…', addJobHint: '連絡があったかどうか', pickTitle: '何を確認しますか？', pickSearch: '数値を検索',
     pickEmpty: '保存した数値はまだありません。まずグラフから保存してください。', pickFailed: '数値を読み込めませんでした',
     change: '変更…', openIt: 'グラフを開く', askWhy: '理由を聞く', since: '{time} から',
+    pickScripts: 'スクリプト', pickScriptOn: '{computer} の {project}', pickScriptRead: '{when}に読み取り', scriptFrom: '{script} から', scriptRead: '{when}に一度読み取り: {value}。{computer} で実行されます', scriptRuns: '{computer} で実行されます',
   },
   'zh-Hans': {
     group: '数字和列表', addresses: '地址和任务', kind: '类型',
@@ -222,6 +233,7 @@ const words = {
     addAddress: '一个地址…', addAddressHint: '是否有响应', addJob: '一个夜间任务…', addJobHint: '是否收到它的消息', pickTitle: '我该检查什么？', pickSearch: '搜索你的数字',
     pickEmpty: '你还没有保存的数字。请先从图表中保存一个。', pickFailed: '无法读取你的数字',
     change: '更改…', openIt: '打开图表', askWhy: '询问原因', since: '自 {time} 起',
+    pickScripts: '脚本', pickScriptOn: '{computer} 上的 {project}', pickScriptRead: '{when}读取', scriptFrom: '来自 {script}', scriptRead: '{when}读取过一次：{value}。它在 {computer} 上运行', scriptRuns: '它在 {computer} 上运行',
   },
   'zh-Hant': {
     group: '數字和清單', addresses: '位址和工作', kind: '類型',
@@ -241,6 +253,7 @@ const words = {
     addAddress: '一個位址…', addAddressHint: '是否有回應', addJob: '一個夜間工作…', addJobHint: '是否收到它的消息', pickTitle: '我該檢查什麼？', pickSearch: '搜尋你的數字',
     pickEmpty: '你還沒有儲存的數字。請先從圖表儲存一個。', pickFailed: '無法讀取你的數字',
     change: '變更…', openIt: '開啟圖表', askWhy: '詢問原因', since: '自 {time} 起',
+    pickScripts: '指令碼', pickScriptOn: '{computer} 上的 {project}', pickScriptRead: '{when}讀取', scriptFrom: '來自 {script}', scriptRead: '{when}讀取過一次：{value}。它在 {computer} 上執行', scriptRuns: '它在 {computer} 上執行',
   },
 } satisfies Record<SupportedLanguage, Words>;
 
@@ -259,5 +272,10 @@ export function metricCheckTranslations(language: SupportedLanguage) {
     pausedUntil: fillTranslation<{ time: string }>(w.pausedUntil),
     history: fillTranslation<{ count: number }>(w.history),
     stoppedNotice: fillTranslation<{ name: string }>(w.stoppedNotice),
+    pickScriptOn: fillTranslation<{ project: string; computer: string }>(w.pickScriptOn),
+    pickScriptRead: fillTranslation<{ when: string }>(w.pickScriptRead),
+    scriptFrom: fillTranslation<{ script: string }>(w.scriptFrom),
+    scriptRead: fillTranslation<{ when: string; value: string; computer: string }>(w.scriptRead),
+    scriptRuns: fillTranslation<{ computer: string }>(w.scriptRuns),
   } };
 }

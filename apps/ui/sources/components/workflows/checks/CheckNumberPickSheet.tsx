@@ -16,12 +16,15 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
+import { CheckScriptRows } from './CheckScriptRows';
+
 const n = 'projects.deployments.monitoring.metric' as const;
 const TEST_ID = 'check-number';
 
 type CheckNumberPickSheetProps = Readonly<{
     lifetime: ServerAccountScopeLifetime;
     onPick: (view: HostedDataViewSelection) => void;
+    onPickScript: React.ComponentProps<typeof CheckScriptRows>['onPick'];
 }>;
 
 /** "What should I look at?": the person's saved numbers; picking one goes on to its check. */
@@ -32,11 +35,12 @@ export function showCheckNumberPickSheet(props: CheckNumberPickSheetProps): stri
 }
 
 export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomModalInjectedProps) {
-    const { lifetime, onClose, onPick, setChrome } = props;
+    const { lifetime, onClose, onPick, onPickScript, setChrome } = props;
     const { theme } = useUnistyles();
     const gutter = useFlowSheetGutterPx();
     const { views, nextCursor, failed, loading, loadPage } = useSavedDataViews({ accountLifetime: lifetime });
     const [query, setQuery] = React.useState('');
+    const [scripts, setScripts] = React.useState(0);
     // Searching needs all of them, so the pages follow each other by themselves.
     React.useEffect(() => {
         if (!loading && !failed && (views === null || nextCursor)) loadPage(nextCursor);
@@ -53,7 +57,7 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
     const shown = (views ?? []).filter(({ title }) => title.toLocaleLowerCase().includes(wanted));
     return (
         <View style={[styles.body, { paddingHorizontal: gutter }]}>
-            {views?.length === 0 && !nextCursor ? (
+            {views?.length === 0 && !nextCursor && !wanted && scripts === 0 ? (
                 <SurfaceStateCard testID={`${TEST_ID}.empty`} kind="empty" size="line" title={t(`${n}.pickEmpty`)} />
             ) : (
                 <>
@@ -66,7 +70,7 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
                                     onPress={() => { onClose(); onPick(view); }} />
                             ))}
                         </ItemGroup>
-                    ) : views !== null && !loading && !failed ? (
+                    ) : views !== null && !loading && !failed && scripts === 0 ? (
                         <SurfaceStateCard testID={`${TEST_ID}.no-match`} kind="empty" size="line" title={t('common.noMatches')} />
                     ) : null}
                 </>
@@ -74,6 +78,8 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
             {failed ? <SurfaceStateCard testID={`${TEST_ID}.failed`} kind="error" size="line" title={t(`${n}.pickFailed`)}
                 action={{ label: t('common.retry'), onPress: () => loadPage(nextCursor), testID: `${TEST_ID}.retry` }} />
                 : views === null || loading ? <SkeletonRows rows={3} testID={`${TEST_ID}.loading`} /> : null}
+            <CheckScriptRows lifetime={lifetime} wanted={wanted} onCount={setScripts}
+                onPick={(source, once) => { onClose(); onPickScript(source, once); }} />
         </View>
     );
 }

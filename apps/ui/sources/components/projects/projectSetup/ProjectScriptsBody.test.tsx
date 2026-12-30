@@ -770,6 +770,43 @@ describe('a Goal condition that reads its number from a project script', () => {
   });
 });
 
+describe('a check of a number that a project script reports', () => {
+  it('lists the reporting scripts without running any, and runs the chosen one once', async () => {
+    isolateManifestDrafts();
+    const { CheckNumberPickSheet } = await import('@/components/workflows/checks/CheckNumberPickSheet');
+    const { useActiveServerAccountScopeLifetime } = await import('@/sync/domains/state/storage');
+    shared.inspection = { definition: presentDefinition({ version: 1, scripts: { ...declared.scripts,
+      kiln: { source: nativeRef('kiln'), report: { kind: 'reading' } } } }), detection, importCandidates: [] };
+    const run = (operationId: string, value?: number): ActionOperationSnapshotV1 => ({
+      ...operation(value === undefined ? 'accepted' : 'succeeded', value === undefined ? 1 : 2), operationId,
+      ...(value === undefined ? {} : { result: { kind: 'success', report: { revision: 'abc', environment: 'linux', runner: 'm1',
+        reading: { kind: 'value', measure: 'temperature', subject: 'kiln', unit: '°C', period: { from: 1, to: 2 }, value, coverage: 'complete' } } } }),
+      domainRef: { kind: 'projectCommand', purpose: 'script', serverId: workspace.serverId, machineId: 'm1', workspaceRefId: 'w1', cwd: '/repo',
+        sourceWorkspace: workspace, script: { name: 'kiln', source: nativeRef('kiln') } } });
+    shared.responses['projects.script.run'] = { operation: run('read-now') };
+    shared.organizations = [{ key: { kind: 'project-organization', serverId: workspace.serverId, projectKey: 'w1' }, revision: 1, value: { label: 'Shop' } }];
+    const picked = vi.fn();
+    function Picker() {
+      const lifetime = useActiveServerAccountScopeLifetime();
+      return lifetime && <CheckNumberPickSheet lifetime={lifetime} onClose={() => {}} onPick={() => {}} onPickScript={picked} />;
+    }
+    const screen = await render('page', 'check-number.script.kiln', { surface: <Picker /> });
+    expect(screen.findByTestId('check-number.script.test')).toBeNull();
+    const runs = () => shared.calls.filter(call => call.actionId === 'projects.script.run').map(call => call.input.selection);
+    expect(runs()).toEqual([]);
+
+    await screen.pressByTestIdAsync('check-number.script.kiln');
+    await vi.waitFor(() => expect(runs()).toEqual([{ kind: 'named', name: 'kiln' }]));
+    expect(screen.getTextContent()).toContain('goalControl.conditions.readingNow');
+    expect(picked).not.toHaveBeenCalled();
+    await act(async () => actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [run('read-now', 24)] }));
+    await vi.waitFor(() => expect(picked).toHaveBeenCalledTimes(1));
+    expect(picked.mock.calls[0]).toMatchObject([{ name: 'kiln', workspace: { rootPath: '/repo', machineId: 'm1' },
+      expectedReading: { measure: 'temperature', unit: '°C', subject: 'kiln' } }, { reading: { value: 24 } }]);
+    expect(runs()).toHaveLength(1);
+  });
+});
+
 describe('ProjectScriptsBody setup affordance', () => {
   it('keeps the full picker available when this checkout has no previous Script run', async () => {
     isolateManifestDrafts();

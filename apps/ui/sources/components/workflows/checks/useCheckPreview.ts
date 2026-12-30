@@ -10,11 +10,11 @@ import { canHomeCheckDataView, readHostedDataViewBacktestInput } from '@/sync/do
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { buildViewCheckCondition, type CheckPreview, type ViewCheckSource } from './viewCheck';
+import { buildViewCheckCondition, type CheckPreview, type CheckSource, type ViewCheckSource } from './viewCheck';
 
 /** What the window knows of a View: where its numbers come from, and the numbers themselves once they are read. */
 export type CheckPreviewRead = Readonly<{
-    source: ViewCheckSource | null;
+    source: CheckSource | null;
     /** The computer that reads this View, and so the one that looks. */
     machineId: string | null;
     /** The Home can read this View by itself, with every computer off. */

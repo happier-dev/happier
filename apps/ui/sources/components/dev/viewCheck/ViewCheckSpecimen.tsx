@@ -16,6 +16,8 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 
+import { ScriptCheckSpecimen } from './ScriptCheckSpecimen';
+
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
 const ORDERS = [61, 59, 63, 60, 62, 48, null, 49, 61, 59, 47, 60, 62, 59, 61, 63, 60, 62, 61, 68, 71, 70, 69, 72, 70, 71, 74, 63];
@@ -81,6 +83,7 @@ function Specimen({ scene, name, ...modal }: Readonly<{ scene: string; name: str
 export function ViewCheckSpecimen(props: Readonly<{ scene: string; name: string }>) {
     if (props.scene === 'send-to') return <SendToSpecimen />;
     if (props.scene.startsWith('page')) return <NumberCheckSpecimen {...props} />;
+    if (props.scene.startsWith('script')) return <ScriptCheckSpecimen scene={props.scene} />;
     return <WindowSpecimen {...props} />;
 }
 

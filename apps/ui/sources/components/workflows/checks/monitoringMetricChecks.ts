@@ -326,6 +326,13 @@ export async function openMonitoringMetricCheck(row: MetricCheckRow, lifetime: S
     }
     const { set } = await readMonitoringTrigger(row, lifetime);
     if (!lifetime.isCurrent()) return;
+    const { readScriptCheck } = await import('./scriptCheck');
+    const check = readScriptCheck(set);
+    if (check) {
+        const { showScriptCheckSheet } = await import('./ScriptCheckSheet');
+        if (lifetime.isCurrent()) showScriptCheckSheet({ source: check.source, once: null, existing: { set, check }, lifetime });
+        return;
+    }
     router.push(resolveTriggerEditorHref({ automationId: row.automationId, triggerId: row.triggerId,
         serverId: lifetime.scope.serverId, scopeSessionId: set.scopeSessionId }));
 }
