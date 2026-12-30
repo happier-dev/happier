@@ -33,6 +33,7 @@ vi.mock("@/app/events/eventRouter", async () => {
         ...actual,
         eventRouter: {
             ...actual.eventRouter,
+            emitSessionBroadcast: actual.eventRouter.emitSessionBroadcast.bind(actual.eventRouter),
             emitUpdate,
             announceSessionInputReplyChange: vi.fn(),
         },
