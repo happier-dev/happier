@@ -72,6 +72,20 @@ export const WORKFLOW_STARTERS = [
   "waitsForYou": false
  },
  {
+  "key": "fix-assigned-issue",
+  "title": "Fix issues given to me",
+  "text": "When an issue is assigned to you, an agent takes it and begins.",
+  "session": false,
+  "trigger": {
+   "g": "tag",
+   "label": "A Task gets a label",
+   "note": "event"
+  },
+  "agentSteps": 0,
+  "actions": 1,
+  "waitsForYou": false
+ },
+ {
   "key": "morning-digest",
   "title": "Morning digest",
   "text": "Sum up what changed in your project and send it to you. Add a trigger to get it every morning.",

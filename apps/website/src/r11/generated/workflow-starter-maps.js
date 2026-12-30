@@ -118,6 +118,14 @@ export const WORKFLOW_STARTER_MAPS = {
    "label": "Draft a reply"
   }
  ],
+ "fix-assigned-issue": [
+  {
+   "nodeId": "fix",
+   "kind": "action",
+   "parentNodeId": null,
+   "label": "Fix the issue"
+  }
+ ],
  "morning-digest": [
   {
    "nodeId": "digest",
