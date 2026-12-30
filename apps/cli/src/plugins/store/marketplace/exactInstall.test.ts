@@ -20,6 +20,7 @@ import {createPluginInstallationReviewFixture} from '@happier-dev/protocol/testi
 import fastify, {type FastifyInstance} from 'fastify';
 import {installAxiosFastifyAdapter} from '@/testkit/http/axiosAdapter';
 import {runWithServerHttpBaseUrl} from '@/api/client/serverHttpBaseUrl';
+import {configuration} from '@/configuration';
 import {getActiveAccountSettingsSnapshot,setActiveAccountSettingsSnapshot} from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import {resolveAccountSettingsScopeKey} from '@/settings/accountSettings/accountSettingsScopeKey';
 import {emptyPromptLibraryRecordV1} from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -74,6 +75,7 @@ const committedChange=()=>vi.fn(async()=>({kind:'committed' as const,pluginId:SA
 async function home(){const value=await createTempDir('happier-exact-account-marketplace-');homes.push(value);return value;}
 async function marketplaceActionComposition(happyHomeDir:string){
   const origin=MARKETPLACE_HOME_ORIGIN;
+  const serverId=configuration.activeServerId;
   const credentials={token:`e30.${Buffer.from(JSON.stringify({sub:'selected-account'})).toString('base64url')}.fixture`,credentialProvenance:'stored_session' as const,encryption:null};
   const active=getActiveAccountSettingsSnapshot();
   if(!active||active.promptLibraryCatalog?.status!=='ready')throw new Error('Expected source fixture');
@@ -85,12 +87,12 @@ async function marketplaceActionComposition(happyHomeDir:string){
   app.get('/v1/account/encryption/currentness',async()=>AccountEncryptionCurrentnessResponseSchema.parse({mode:'plain',version:1,signingKeyFingerprint:null,contentKeyFingerprint:null,updatedAt:1}));
   app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1,async()=>PromptLibraryRowsListResponseV1Schema.parse({status:'listed',rows:PromptLibraryCatalogKeyV1Schema.options.map(key=>({key,revision:1,content:sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }),mode:'plain',material:null,record:key==='registry-sources'?registryRow.record:emptyPromptLibraryRecordV1(key)})}))}));
   await app.ready();accountHttp.push({app,restore:installAxiosFastifyAdapter({app,origin})});
-  return runWithServerHttpBaseUrl(origin,()=>{
+  return runWithServerHttpBaseUrl({serverId,serverApiUrl:origin},()=>{
     setActiveAccountSettingsSnapshot({...active,settings,scopeKey:resolveAccountSettingsScopeKey(credentials)});
     vi.mocked(persistence.readStoredCredentials).mockResolvedValue({token:`e30.${Buffer.from(JSON.stringify({sub:'custodian-account'})).toString('base64url')}.fixture`,credentialProvenance:'stored_session',encryption:null});
-    const params={token:credentials.token,credentials,sessionId:'fixture-session',rawSession:{path:'/fixture-workspace'},mode:'plain' as const,ctx:null,happyHomeDir,serverId:'selected-home',serverHttpBaseUrl:origin};
-    return {credentials,origin,executor:createCliActionExecutor({...params,pluginActionExecutionOwner:'current_process'}),harness:createCliActionExecutorHarness(params),
-      requester:createCliActionExecutorFromCredentials({credentials,serverId:'selected-home',serverApiUrl:origin,pluginActionExecutionOwner:'current_process'})};
+    const params={token:credentials.token,credentials,sessionId:'fixture-session',rawSession:{path:'/fixture-workspace'},mode:'plain' as const,ctx:null,happyHomeDir,serverId,serverHttpBaseUrl:origin};
+    return {credentials,origin,serverId,executor:createCliActionExecutor({...params,pluginActionExecutionOwner:'current_process'}),harness:createCliActionExecutorHarness(params),
+      requester:createCliActionExecutorFromCredentials({credentials,serverId,serverApiUrl:origin,pluginActionExecutionOwner:'current_process'})};
   });
 }
 afterEach(async()=>{for(const fixture of accountHttp.splice(0).reverse()){fixture.restore();await fixture.app.close();}vi.unstubAllGlobals();vi.restoreAllMocks();vi.mocked(undici.fetch).mockReset();daemonBoundary.request.mockReset();daemonBoundary.decide.mockReset();daemonBoundary.status.mockReset();resetActiveAccountSettingsSnapshotForTests();await Promise.all(homes.splice(0).map(removeTempDir));});
@@ -175,11 +177,11 @@ describe('exact Account marketplace install',()=>{
         uiArtifacts:{verification:'verified',contributionIds:[]},
       })});
     daemonBoundary.request.mockResolvedValue(pending);
-    const {harness}=await marketplaceActionComposition(happyHomeDir);
+    const {harness,serverId}=await marketplaceActionComposition(happyHomeDir);
     const input={machineId:'machine-1',source:{kind:'marketplace',sourceId:source.id,pluginId:SAMPLE_PLUGIN_ID,version:'1.0.0'}};
     const preview=await harness.deps.buildApprovalPreview?.({actionId:'plugins.install',input,context:{surface:'ui',authority:'present_user',actionCaller:{kind:'host'}},defaultPreview:{actionId:'plugins.install',actionArgs:input,summary:'Install external plugin'}});
     const request=ApprovalRequestV2Schema.parse({v:2,status:'open',createdAtMs:1,updatedAtMs:1,createdBy:{surface:'system'},actionId:'plugins.install',actionArgs:input,summary:'Install external plugin',preview,
-      executionOriginV1:{v:1,authority:'present_user',caller:{kind:'host'},requestId:'external-install',surface:'ui',serverId:'selected-home',machineId:'machine-1',target:{kind:'machine',machineId:'machine-1'},actionId:'plugins.install'}});
+      executionOriginV1:{v:1,authority:'present_user',caller:{kind:'host'},requestId:'external-install',surface:'ui',serverId,machineId:'machine-1',target:{kind:'machine',machineId:'machine-1'},actionId:'plugins.install'}});
     expect(resolveApprovalRequestApproveAdmission(JSON.parse(JSON.stringify(request))).status).toBe('available');
     if(pending.reviewKind!=='installation')throw new Error('Expected the installation review');
     expect(pending.review.contributions).toContainEqual({family:'skills',count:1});
@@ -250,7 +252,7 @@ describe('exact Account marketplace install',()=>{
     const requestsBeforeAgent=daemonBoundary.request.mock.calls.length;
     // Stay at the receiving factory: the HTTP fixture represents a terminal.
     const agentResult=await requester.execute('plugins.install',input,{surface:'agent'});
-    expect(agentResult).toMatchObject({ok:true,result:{ok:true,kind:'plugins_install',outcome:'applied'}});
+    expect(agentResult,agentResult.ok?undefined:agentResult.errorCode).toMatchObject({ok:true,result:{ok:true,kind:'plugins_install',outcome:'applied'}});
     expect(daemonBoundary.request).toHaveBeenCalledTimes(requestsBeforeAgent+1);
     expect(daemonBoundary.decide).toHaveBeenLastCalledWith({pendingChangeId:pending.pendingChangeId,decision:'installAndTrust',optionalSelections:[]});
     const requestsBefore=daemonBoundary.request.mock.calls.length;
