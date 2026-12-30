@@ -66,6 +66,7 @@
   "plugins.documentPreviews.officePage.previous": "Alteração anterior",
   "plugins.documentPreviews.officePage.next": "Próxima alteração",
   "plugins.documentPreviews.officePage.ofChanges": "{number} de {count} alterações",
+  "plugins.documentPreviews.officePage.allChanges": "{count} alterações",
   "plugins.documentPreviews.officePage.follows": "{name}: agora {after}, antes {before}.",
   "plugins.documentPreviews.officePage.before": "Antes",
   "plugins.documentPreviews.officePage.notUndone": "Não funcionou. O arquivo está como você vê aqui.",

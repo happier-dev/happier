@@ -101,6 +101,7 @@
   "plugins.documentPreviews.officePage.previous": "Previous change",
   "plugins.documentPreviews.officePage.next": "Next change",
   "plugins.documentPreviews.officePage.ofChanges": "{number} of {count} changes",
+  "plugins.documentPreviews.officePage.allChanges": "{count} changes",
   "plugins.documentPreviews.officePage.follows": "{name} is now {after}. It was {before}.",
   "plugins.documentPreviews.officePage.before": "Before",
   "plugins.documentPreviews.officePage.notUndone": "That didn’t work. The file is as you see it here.",

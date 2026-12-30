@@ -71,7 +71,7 @@
     padding: 10px 10px 10px 16px; border-radius: 14px; background: var(--o-float); box-shadow: 0 0 0 1px var(--o-edge), 0 8px 24px rgb(0 0 0 / .12);
     animation: office-in .32s var(--o-ease);
 }
-.office-card-words { flex: 1; min-width: 0; margin-right: 14px; display: flex; align-items: center; gap: 4px; }
+.office-card-words { position: relative; flex: 1; min-width: 0; margin-right: 14px; display: flex; align-items: center; gap: 4px; }
 .office-card[data-many] .office-card-words { margin-right: 8px; }
 .office-card-place { flex: 1; min-width: 0; padding: 0; border: 0; border-radius: 9px; background: none; font: inherit; color: inherit; text-align: inherit; cursor: pointer; }
 .office-card[data-many] .office-card-place { min-width: 236px; padding: 3px 6px; text-align: center; }
@@ -80,6 +80,24 @@
 .office-card-line { font-size: 15px; line-height: 21px; letter-spacing: -.15px; font-variant-numeric: tabular-nums; }
 .office-card-line s { color: var(--o-muted); text-decoration-thickness: 1.5px; }
 .office-card small { display: block; font-size: 12px; line-height: 17px; color: var(--o-quiet); font-variant-numeric: tabular-nums; }
+.office-card .office-card-count { display: flex; align-items: center; justify-content: center; gap: 4px; }
+.office-change-list {
+    position: absolute; z-index: 12; left: 50%; bottom: calc(100% + 16px); translate: -50% 0; box-sizing: border-box; width: 300px; padding: 6px;
+    border-radius: 14px; background: var(--o-float); box-shadow: 0 0 0 1px var(--o-edge), 0 12px 32px rgb(0 0 0 / .16); animation: office-in .22s var(--o-ease);
+}
+.office-change-list h2 { display: none; margin: 0; padding: 12px 12px 10px; font-size: 13px; line-height: 18px; font-weight: 500; color: var(--o-quiet); }
+.office-change-rows { max-height: min(320px, 46vh); overflow-y: auto; overscroll-behavior: contain; }
+.office-change-rows button {
+    display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: 100%; min-height: 34px; padding: 6px 10px; border: 0; border-radius: 9px;
+    background: none; color: inherit; font: inherit; font-size: 13px; line-height: 18px; text-align: start; font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.office-change-rows button[aria-current] { background: var(--o-control); }
+@media (hover: hover) { .office-change-rows button:hover { background: var(--o-control); } }
+.office-change-rows button:focus-visible { outline: 2px solid var(--happier-plugin-color-focus); outline-offset: -2px; }
+.office-change-rows span { flex: 1 1 40%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.office-change-rows :is(s, b) { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.office-change-rows s { color: var(--o-muted); text-decoration-thickness: 1.5px; }
+.office-change-rows b { font-weight: 600; }
 .office-card-before { flex: 1 0 100%; color: var(--o-quiet); }
 .office-card-problem { flex: 1 0 100%; color: var(--happier-plugin-color-danger); }
 .office-card-answers { flex: none; display: flex; gap: 8px; }
@@ -93,6 +111,10 @@
     .office-card[data-many] .office-card-words { padding: 0; }
     .office-card[data-many] .office-card-place { min-width: 0; }
     .office-card-answers { flex: 1 0 100%; }
+    .office-change-list { position: fixed; left: 8px; right: 8px; bottom: 8px; translate: none; width: auto; }
+    .office-change-list h2 { display: block; }
+    .office-change-rows { max-height: 56vh; }
+    .office-change-rows button { min-height: 44px; padding: 8px 12px; font-size: 14px; line-height: 20px; }
     .office-card-answers > * { flex: 1; }
 }
 @keyframes office-rise { from { opacity: 0; translate: 0 90%; } }

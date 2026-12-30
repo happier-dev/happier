@@ -66,6 +66,7 @@
   "plugins.documentPreviews.officePage.previous": "上一處變更",
   "plugins.documentPreviews.officePage.next": "下一處變更",
   "plugins.documentPreviews.officePage.ofChanges": "第 {number} 處，共 {count} 處變更",
+  "plugins.documentPreviews.officePage.allChanges": "{count} 處變更",
   "plugins.documentPreviews.officePage.follows": "{name}現在是 {after}，原本是 {before}。",
   "plugins.documentPreviews.officePage.before": "之前",
   "plugins.documentPreviews.officePage.notUndone": "沒有成功。檔案就是您在這裡看到的樣子。",

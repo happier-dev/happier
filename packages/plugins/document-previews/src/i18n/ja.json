@@ -66,6 +66,7 @@
   "plugins.documentPreviews.officePage.previous": "前の変更",
   "plugins.documentPreviews.officePage.next": "次の変更",
   "plugins.documentPreviews.officePage.ofChanges": "{count}件中{number}件目の変更",
+  "plugins.documentPreviews.officePage.allChanges": "{count}件の変更",
   "plugins.documentPreviews.officePage.follows": "{name}は{after}になりました。変更前は{before}です。",
   "plugins.documentPreviews.officePage.before": "変更前",
   "plugins.documentPreviews.officePage.notUndone": "うまくいきませんでした。ファイルはここに見えているとおりです。",

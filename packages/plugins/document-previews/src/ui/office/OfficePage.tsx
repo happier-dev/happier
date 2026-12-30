@@ -171,6 +171,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
                     : review.change?.changes.length === 1 ? [copy('officePage.restAsWas')] : [],
             ] : []}
             onPrevious={() => { void office.previousChange(); }} onNext={() => { void office.nextChange(); }}
+            onChoose={index => { void office.showChange(index); }}
             onShow={() => { const delta = review.change?.changes[review.index]; if (delta) void office.goTo(delta.place); }}
             onUndo={() => { void office.undo(); }} onKeep={() => { void office.keep(); }}
             onApplyAgain={() => { void office.applyAgain(); }} onCheckAgain={() => { void office.checkReview(); }} /> : null}

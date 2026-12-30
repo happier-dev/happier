@@ -1,6 +1,8 @@
+import { useCallback, useRef, useState } from 'react';
 import { Button, IconButton } from '@happier-dev/plugin-ui';
 import type { OfficeChange } from '../../office/contracts.js';
 import { useDocumentPreviewCopy } from '../copy.js';
+import { OfficeChangeList } from './OfficeChangeList.js';
 import { OfficeGlyph } from './officeUi.js';
 import { officePlaceWords } from './placeWords.js';
 
@@ -18,13 +20,15 @@ const NEW_VALUE = '\u0001';
 const shown = (text: string | undefined, value: Delta['before']) => text ?? (value === null ? '' : String(value));
 
 /** Stands under the file, never over it: what changed, what follows from it, and the person's answer. */
-export function OfficeChangeCard({ review, head, notes = [], onPrevious, onNext, onShow, onUndo, onKeep, onApplyAgain, onCheckAgain }: Readonly<{
+export function OfficeChangeCard({ review, head, notes = [], onPrevious, onNext, onShow, onChoose, onUndo, onKeep, onApplyAgain, onCheckAgain }: Readonly<{
     review: OfficeReview;
     head?: string;
     notes?: readonly string[];
     onPrevious(): void;
     onNext(): void;
     onShow(): void;
+    /** One of several, chosen from the list. */
+    onChoose(index: number): void;
     onUndo(): void;
     onKeep(): void;
     onApplyAgain(): void;
@@ -32,6 +36,9 @@ export function OfficeChangeCard({ review, head, notes = [], onPrevious, onNext,
 }>) {
     const copy = useDocumentPreviewCopy();
     const { change, index, busy, state } = review;
+    const [listed, setListed] = useState(false);
+    const middle = useRef<HTMLButtonElement>(null);
+    const closeList = useCallback(() => { setListed(false); middle.current?.focus({ preventScroll: true }); }, []);
     const delta = change?.changes[index];
     if (state !== 'prepared' || !delta) {
         const words = state === 'original' ? 'officePage.isOriginal' : state === 'changed' ? 'officePage.isChanged'
@@ -61,10 +68,11 @@ export function OfficeChangeCard({ review, head, notes = [], onPrevious, onNext,
         <div className="office-card-words">
             {count > 1 ? <IconButton accessibilityLabel={copy('officePage.previous')} disabled={index === 0} onPress={onPrevious}
                 icon={<OfficeGlyph name="arrow-left" size={18} />} testID="office-change-previous" /> : null}
-            {/* The bar stays while the person looks elsewhere; its middle goes back to the place. */}
-            <button type="button" className="office-card-place" onClick={onShow} aria-live="polite">
+            {/* The bar stays while the person looks elsewhere; its middle goes back to the place, or lists them all. */}
+            <button ref={middle} type="button" className="office-card-place" onClick={count > 1 ? () => setListed(true) : onShow} aria-live="polite"
+                {...count > 1 ? { 'aria-haspopup': 'dialog' as const, 'aria-expanded': listed } : {}} data-testid="office-change-place">
                 {line}
-                {count > 1 ? <small>{copy('officePage.ofChanges', { number: index + 1, count })}</small>
+                {count > 1 ? <small className="office-card-count">{copy('officePage.ofChanges', { number: index + 1, count })}<OfficeGlyph name="caret-up" size={12} /></small>
                     : follows ? <small data-testid="office-change-follows">{copy('officePage.follows', {
                         name: follows.name ?? officePlaceWords(copy, follows.place), after: NEW_VALUE, before: shown(follows.beforeText, follows.before),
                     }).split(NEW_VALUE).flatMap((words, part) => part ? [<b key={part}>{shown(follows.afterText, follows.after)}</b>, words] : [words])}</small> : null}
@@ -72,6 +80,8 @@ export function OfficeChangeCard({ review, head, notes = [], onPrevious, onNext,
             </button>
             {count > 1 ? <IconButton accessibilityLabel={copy('officePage.next')} disabled={index === count - 1} onPress={onNext}
                 icon={<OfficeGlyph name="arrow-right" size={18} />} testID="office-change-next" /> : null}
+            {listed && count > 1 ? <OfficeChangeList changes={change.changes} current={index} earlierVersionGone={change.notices.includes('earlier_version_gone')}
+                onChoose={chosen => { closeList(); onChoose(chosen); }} onClose={closeList} /> : null}
         </div>
         {review.code ? <p className="office-card-problem" role="status">{copy('officePage.notUndone')}</p> : null}
         <div className="office-card-answers">

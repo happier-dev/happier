@@ -66,6 +66,7 @@
   "plugins.documentPreviews.officePage.previous": "Предыдущее изменение",
   "plugins.documentPreviews.officePage.next": "Следующее изменение",
   "plugins.documentPreviews.officePage.ofChanges": "Изменение {number} из {count}",
+  "plugins.documentPreviews.officePage.allChanges": "Изменения: {count}",
   "plugins.documentPreviews.officePage.follows": "{name}: сейчас {after}, было {before}.",
   "plugins.documentPreviews.officePage.before": "Было",
   "plugins.documentPreviews.officePage.notUndone": "Не получилось. Файл такой, каким вы видите его здесь.",

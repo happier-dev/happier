@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react';
 const paths = {
     'arrow-left': 'M19 12H5M11 6l-6 6 6 6',
     'arrow-right': 'M5 12h14M13 6l6 6-6 6',
+    'caret-up': 'M6 15l6-6 6 6',
     close: 'M6 6l12 12M18 6L6 18',
     copy: 'M8 8h12v12H8zM16 8V4H4v12h4',
     device: 'M5 5h14v10H5zM3 19h18',

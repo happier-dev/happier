@@ -254,6 +254,31 @@ it('copies the pointed cells as rows and columns, an empty cell included', async
     expect(writeClipboard).toHaveBeenCalledWith('€14\t4\n\t3');
 });
 
+it('lists every place of a change and goes to the one that is chosen', async () => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    page.action.mockResolvedValue({ kind: 'review', state: 'prepared', change });
+    await act(async () => root.render(officeSurface({ file, loadAdapter: page.loadAdapter })({
+        surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'riverbank' } }),
+        plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
+        hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>() } as RenderContext['hostApi'],
+    })));
+    const press = (id: string) => act(async () => { container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!.click(); });
+    await settle(() => expect(container.querySelector('[data-testid="office-change-place"]')).not.toBeNull());
+    await press('office-change-place');
+    expect(container.querySelectorAll('[data-testid^="office-change-row:"]')).toHaveLength(change.changes.length);
+    expect(page.goTo).not.toHaveBeenCalled();
+    await press('office-change-row:1');
+    expect(page.goTo).toHaveBeenLastCalledWith(places[1]);
+    expect(container.querySelector('[data-testid="office-change-list"]')).toBeNull();
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('office-change-place');
+    await press('office-change-place');
+    expect(container.querySelector('[aria-current]')?.getAttribute('data-testid')).toBe('office-change-row:1');
+});
+
 it('opens the chooser from the Project workbook even with a Session composer open elsewhere', async () => {
     const page = await setup();
     window.matchMedia = vi.fn(() => ({

@@ -62,7 +62,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
     const [state, setState] = useState(empty);
     const active = useRef<{
         adapter: () => OfficeAdapter | undefined;
-        navigate: (step: number) => Promise<void>;
+        showChange: (index: number | ((shown: number) => number)) => Promise<void>;
         operate: (kind: ReviewOperation) => Promise<void>;
         checkReview: () => Promise<void>;
     } | null>(null);
@@ -246,9 +246,9 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
 
         active.current = {
             adapter: () => adapter,
-            async navigate(step) {
+            async showChange(next) {
                 if (!review?.change || !adapter) return;
-                const index = review.index + step;
+                const index = typeof next === 'function' ? next(review.index) : next;
                 const delta = review.change.changes[index];
                 if (!delta) return;
                 const before = review;
@@ -301,8 +301,9 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
         ...state,
         showPart: (index: number) => active.current?.adapter()?.showPart(index) ?? Promise.resolve(),
         goTo: (place: OfficePlace) => active.current?.adapter()?.goTo(place) ?? Promise.resolve(),
-        previousChange: () => active.current?.navigate(-1) ?? Promise.resolve(),
-        nextChange: () => active.current?.navigate(1) ?? Promise.resolve(),
+        previousChange: () => active.current?.showChange(shown => shown - 1) ?? Promise.resolve(),
+        nextChange: () => active.current?.showChange(shown => shown + 1) ?? Promise.resolve(),
+        showChange: (index: number) => active.current?.showChange(index) ?? Promise.resolve(),
         undo: () => active.current?.operate('undo') ?? Promise.resolve(),
         keep: () => active.current?.operate('keep') ?? Promise.resolve(),
         applyAgain: () => active.current?.operate('applyAgain') ?? Promise.resolve(),

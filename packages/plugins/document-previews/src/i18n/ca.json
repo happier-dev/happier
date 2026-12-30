@@ -66,6 +66,7 @@
   "plugins.documentPreviews.officePage.previous": "Canvi anterior",
   "plugins.documentPreviews.officePage.next": "Canvi següent",
   "plugins.documentPreviews.officePage.ofChanges": "{number} de {count} canvis",
+  "plugins.documentPreviews.officePage.allChanges": "{count} canvis",
   "plugins.documentPreviews.officePage.follows": "{name}: ara {after}, abans {before}.",
   "plugins.documentPreviews.officePage.before": "Abans",
   "plugins.documentPreviews.officePage.notUndone": "No ha funcionat. El fitxer és com el veus aquí.",
