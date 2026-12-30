@@ -13,6 +13,9 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol';
+import { createSensitiveDiagnosticTextRedactor } from '@happier-dev/protocol/bugs/reports/redaction';
+import { projectTargetActionFailure } from '../../../../cli-common/src/plugins/registration/actionFailureProjection.js';
 import { activate } from '../activate.js';
 import { activate as activateAccount } from '../accountRuntime.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
@@ -400,6 +403,47 @@ it('scans every selected GitLab project through project-scoped provider lanes', 
   expect(paths.every((path) => /^\/api\/v4\/projects\/(11|22)\/(issues|merge_requests)$/u.test(path))).toBe(true);
   expect(paths.some((path) => path.includes('/11/'))).toBe(true);
   expect(paths.some((path) => path.includes('/22/'))).toBe(true);
+});
+
+it('resumes a selected self-managed project after its page crosses Action result projection', async () => {
+  const base = 'https://gitlab.example.test:9531';
+  const query = 'Stock count drops below zero';
+  const issue = { ...issueList[0], iid: 1, title: query, project_id: 3,
+    web_url: `${base}/qd-lab/pantry/-/issues/1`, references: { full: 'qd-lab/pantry#1' } };
+  const mergeRequests = [1, 2].map(iid => ({ ...mergeRequestList[0], iid, project_id: 3,
+    web_url: `${base}/qd-lab/pantry/-/merge_requests/${iid}`, references: { full: `qd-lab/pantry!${iid}` } }));
+  const seam = harness({
+    '/api/v4/user': { body: VIEWER },
+    '/api/v4/projects/3/merge_requests': { body: [] },
+    '/api/v4/projects/3/issues': { body: [] },
+    '/api/v4/projects/3/merge_requests?scope=created_by_me&per_page=2&order_by=updated_at&sort=desc': { body: mergeRequests },
+    '/api/v4/projects/3/issues?scope=created_by_me&per_page=2&order_by=updated_at&sort=desc': { body: [issue] },
+  }, { publishedBases: [base] });
+  const instance = configuredInstance({ localInstanceKey: base, configuration: encodeGitlabConfiguration({
+    v: 1, selection: { kind: 'selected', unitIds: ['3'] },
+  })! });
+  const scan = (page: TriageScanInputV1['page']) => scanGitlabTriageSource({
+    scan: { v: 1, instance, page }, connectedAccounts: seam.connectedAccounts,
+    fetcher: seam.fetcher, signal: new AbortController().signal, nowMs: NOW_MS,
+  });
+  const first = await scan({ kind: 'initial', limit: 2 });
+  if (first.kind !== 'page') throw new Error(`expected a continuation, got ${first.kind}`);
+  const continued = await scan({ kind: 'continuation', continuation: first.continuation });
+  const foundIssue = (result: TriageScanResultV1) => result.kind === 'failed' ? result.failure.code
+    : result.observations.some(observation => observation.kind === 'present'
+      && observation.localRef.kindId === 'issue' && observation.localRef.entryId === '1' && observation.snapshot.title === query);
+  expect(foundIssue(continued)).toBe(true);
+  const projection = projectTargetActionFailure(
+    { status: 'executed', value: AgentRuntimeJsonValueV1Schema.parse(first) },
+    createSensitiveDiagnosticTextRedactor().redact,
+  );
+  if (projection.status !== 'executed') throw new Error('expected a projected scan result');
+  const delivered = TriageScanResultV1Schema.parse(projection.value);
+  if (delivered.kind !== 'page') throw new Error('expected a delivered continuation');
+  seam.materializeListedAccount.mockClear();
+  const resumed = await scan({ kind: 'continuation', continuation: delivered.continuation });
+  expect({ found: foundIssue(resumed), authorized: seam.materializeListedAccount.mock.calls.length > 0 })
+    .toEqual({ found: true, authorized: true });
 });
 
 async function scanPage(
