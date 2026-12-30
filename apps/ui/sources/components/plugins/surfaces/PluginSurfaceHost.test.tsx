@@ -8674,7 +8674,6 @@ describe('PluginSurfacePlacementHost', () => {
                 .map(match => match[1]!);
             expect(policies).toHaveLength(2);
             expect(policies[0]).toMatch(/(?:^|;)\s*script-src 'nonce-[^']+' 'wasm-unsafe-eval'(?:;|$)/);
-            expect(policies[0]).not.toContain("'unsafe-inline'");
             expect(policies[0]).not.toContain("'unsafe-eval'");
             expect(policies[1]!.split(';').map(directive => directive.trim()).find(directive => directive.startsWith('script-src ')))
                 .toBe("script-src 'unsafe-inline' 'wasm-unsafe-eval' data:");

@@ -64,6 +64,10 @@ afterAll(installBundledPluginUiDeclarationsForTests([{
     entriesById: projectPluginPortableUiDeclarationsV1(bundledSeoManifest, [bundledSeoGraph]),
 }]));
 
+// Resolve the real host graph before the lazy placement mounts in the renderer.
+await import('./PluginSurfaceHost');
+await loadPluginUiHostSupport();
+
 it('updates Search on the Environment Overview without a Machine supply', async () => {
     const { DeploymentEnvironmentPluginPages } = await import('@/components/projects/deployments/DeploymentEnvironmentPluginPages');
     const { selectDeploymentEnvironmentSearchPlacement } = await import('@/components/projects/deployments/deploymentEnvironmentPluginPageNavigation');
@@ -71,7 +75,6 @@ it('updates Search on the Environment Overview without a Machine supply', async 
     const { SEO_ACTION_IDS, SEO_PLACED_HISTORY_RESOURCE_ID, SEO_SITES_RESOURCE_ID } = await import('../../../../../../packages/plugins/seo/src/seoActionIds');
     const { FATHOM, AUDIT, REPORT } = await import('../../../../../../packages/plugins/seo/src/ui/fixtures.testSupport');
     const { createPluginSurfaceDestinationNavigationBinding, PluginSurfaceDestinationNavigationBindingProvider } = await import('./pluginSurfaceDestinationNavigation');
-    await loadPluginUiHostSupport();
     const accountId = 'account-a';
     const connection = await restoreServerAccountForTest({
         serverUrl: 'https://server-a',
