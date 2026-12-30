@@ -1003,8 +1003,9 @@ export class ConnectedServiceRefreshCoordinator {
         trigger: 'reconnect_propagation',
       });
       input.signal?.throwIfAborted();
-      if (input.isCurrent?.() === false) return;
-      this.adoptAuthUpdatedApplication(binding, credentialRevision, application);
+      const current = input.isCurrent?.() !== false;
+      this.settleAuthUpdatedApplication(binding, current ? credentialRevision : null, application);
+      if (!current) return;
     }
     for (const failure of result.failedTargets) {
       const classification = classifyConnectedServiceMaterializationDiagnosticForCredentialRefresh(failure.diagnostic);
@@ -2141,7 +2142,7 @@ export class ConnectedServiceRefreshCoordinator {
     }
   }
 
-  private adoptAuthUpdatedApplication(
+  private settleAuthUpdatedApplication(
     binding: BoundProfile,
     credentialRevision: ConnectedServiceCredentialRevisionV1 | null,
     application: ConnectedServiceAuthUpdatedApplicationResult | void,
@@ -2195,7 +2196,7 @@ export class ConnectedServiceRefreshCoordinator {
       credentialRevision,
       trigger: 'refresh_triggered_restart',
     });
-    this.adoptAuthUpdatedApplication(binding, credentialRevision, application);
+    this.settleAuthUpdatedApplication(binding, credentialRevision, application);
   }
 
   private async rematerializeTargetsForBindingDetailed(

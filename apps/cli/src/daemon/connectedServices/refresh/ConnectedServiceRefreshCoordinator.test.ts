@@ -868,7 +868,7 @@ afterEach(() => {
     }));
   });
 
-  it.each(['direct-only', 'pool-unavailable', 'pool-missing', 'pool-unselected', 'unrelated-pool-missing'] as const)(
+  it.each(['direct-only', 'pool-unavailable', 'pool-missing', 'pool-unselected', 'unrelated-pool-missing', 'recipient-reregistered'] as const)(
     'rematerializes available targets on credential replacement (%s)', async (groupState) => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-external-update-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-external-update-'));
@@ -923,8 +923,18 @@ afterEach(() => {
     } as unknown as ApiClient;
     completeCredentialAuthorityBoundaryFixture(api);
 
+    const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
+    const previousRevision = `csr_${'b'.repeat(22)}`;
     type OnAuthUpdated = NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['onAuthUpdated']>;
     const onAuthUpdated = vi.fn<OnAuthUpdated>(({ affectedTargets }) => {
+      if (groupState === 'recipient-reregistered') {
+        // A live apply can publish a replacement registration before handing back its report.
+        runtimeRegistry.registerTarget({ pid: 123, sessionDirectory: '/new-workspace' });
+        return {
+          appliedRuntimeIdentityKeys: new Set(affectedTargets.map(target => target.runtimeIdentityKey)),
+          applicationFailure: { cause: applicationFailure },
+        };
+      }
       const partialApplication = affectedTargets.some((target) => target.pid === 123)
         && affectedTargets.some((target) => target.pid === 125);
       return {
@@ -940,6 +950,7 @@ afterEach(() => {
       machineIdProvider: () => 'machine-1',
       activeServerDir,
       baseDir,
+      runtimeRegistry,
       refreshWindowMs: 60_000,
       refreshLeaseMs: 30_000,
       now: () => now,
@@ -956,7 +967,7 @@ afterEach(() => {
       },
       connectedServiceSelectionsEnv: {
         [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-          kind: 'profile', serviceId: 'openai-codex', profileId: 'work', credentialRevision: `csr_${'b'.repeat(22)}`,
+          kind: 'profile', serviceId: 'openai-codex', profileId: 'work', credentialRevision: previousRevision,
         }]),
       },
       materializationKey: `session-openai-${pid}`,
@@ -993,7 +1004,7 @@ afterEach(() => {
         },
         materializationKey: 'session-mixed',
       });
-    } else if (groupState !== 'direct-only') {
+    } else if (groupState !== 'direct-only' && groupState !== 'recipient-reregistered') {
       coordinator.registerSpawnTarget({
         pid: 124,
         agentId: 'codex',
@@ -1018,12 +1029,21 @@ afterEach(() => {
       });
     }
 
-    const delivery = coordinator.handleExternalCredentialUpdate(update);
+    const [registration] = runtimeRegistry.listTargetRegistrations();
+    const delivery = coordinator.handleExternalCredentialUpdate({
+      ...update,
+      ...(groupState === 'recipient-reregistered' && registration
+        ? { isCurrent: () => runtimeRegistry.isCurrentTargetRegistration(registration) }
+        : {}),
+    });
     if (groupState === 'pool-unavailable') {
       await expect(delivery).rejects.toBe(applicationFailure);
       await expect(coordinator.handleExternalCredentialUpdate(update)).rejects.toMatchObject({
         diagnostic: { providerErrorCode: 'canonical_group_state_unavailable' },
       });
+    } else if (groupState === 'recipient-reregistered') {
+      await expect(delivery).rejects.toBe(applicationFailure);
+      expect(runtimeRegistry.getByPid(123)?.activeBindings[0]?.credentialRevision).toBe(previousRevision);
     } else if (groupState === 'unrelated-pool-missing') {
       await expect(delivery).rejects.toMatchObject({
         diagnostic: { providerErrorCode: 'canonical_group_state_unavailable' },
