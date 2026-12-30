@@ -1303,7 +1303,11 @@ test('source edits refresh the inventory module consumed by a running Metro', as
       .files.some(file => file.asset.includes('live-recovered')),
     'the next source edit must advance through the same refresh queue'), { timeout: 120_000, interval: 100 });
     const { resolveBundledPluginUiArtifactsInputPaths } = await import('../../../ui/scripts/generateBundledPluginUiArtifacts.mjs');
-    for (const asset of resolveBundledPluginUiArtifactsInputPaths(inventoryPath).slice(1)) {
+    const { nativeBundledPluginUiInventoryPath } = await import('../../../ui/scripts/bundledPluginUiInventoryPaths.cjs');
+    const inputs = resolveBundledPluginUiArtifactsInputPaths(inventoryPath);
+    const nativeInventory = nativeBundledPluginUiInventoryPath(inventoryPath);
+    assert.ok(inputs.includes(nativeInventory));
+    for (const asset of inputs.filter(path => path !== inventoryPath && path !== nativeInventory)) {
       assert.ok(asset.startsWith(`${fixture.path('consumer/artifacts')}${sep}`));
       assert.equal(indexedAsset(asset, 'web'), asset);
     }
