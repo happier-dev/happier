@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
-import { ResultRow, ResultSheet } from '@/components/results/WhatCameBack';
+import { ResultRow, ResultSheet } from '@/components/results/ReturnedResults';
 import { createTaskReturnEditionApproval } from '@/sync/ops/discussions/returnTaskEdition';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';

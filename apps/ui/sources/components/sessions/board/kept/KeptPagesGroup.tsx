@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { ResultPictureSize } from '@/components/results/ResultPicture';
-import { ResultRow, ResultSheet } from '@/components/results/WhatCameBack';
+import { ResultRow, ResultSheet } from '@/components/results/ReturnedResults';
 import { useSessionCompanionRevealPort } from '@/components/sessions/companion/presentation/SessionCompanionRevealPort';
 import { buildSessionDetailsHref } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';

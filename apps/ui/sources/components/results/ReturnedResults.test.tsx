@@ -9,7 +9,7 @@ import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/session
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
-import { WhatCameBack } from './WhatCameBack';
+import { ReturnedResults } from './ReturnedResults';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -24,13 +24,13 @@ afterEach(async () => {
     await standardCleanup();
 });
 
-describe('WhatCameBack', () => {
+describe('ReturnedResults', () => {
     it.each([
         ['answers that it could not', async (): Promise<boolean> => false],
         ['fails', async (): Promise<boolean> => { throw new Error('PRIVATE_CAUSE'); }],
     ] as const)('says a result is unavailable when opening it %s, and opens it on the next press', async (_case, first) => {
         const onOpen = vi.fn<() => Promise<boolean>>().mockImplementationOnce(first).mockResolvedValue(true);
-        const screen = await renderScreen(<WhatCameBack serverId="home" items={[{ key: 'page', testID: 'result', onOpen,
+        const screen = await renderScreen(<ReturnedResults serverId="home" items={[{ key: 'page', testID: 'result', onOpen,
             reference: { kind: 'preview_url', url: 'https://preview.example.test/sale' } }]} />);
 
         await pressTestInstanceAsync(screen.findHostByTestId('result'));
@@ -49,7 +49,7 @@ describe('WhatCameBack', () => {
             [`lead-${index}`, buildSessionListRenderableFromSession(createSessionFixture({
                 id: `lead-${index}`, serverId: 'home', metadata: { path: '/repo', host: 'dev', name },
             }))])) } });
-        const screen = await renderScreen(<WhatCameBack serverId="home" items={[0, 1].map(index => ({
+        const screen = await renderScreen(<ReturnedResults serverId="home" items={[0, 1].map(index => ({
             key: `result-${index}`, testID: `result-${index}`, reference: page, onOpen: () => true,
             cameBack: { at: Date.now() - 3_600_000, to: { serverId: 'home', sessionId: `lead-${index}` } },
         }))} />);
@@ -62,7 +62,7 @@ describe('WhatCameBack', () => {
     it('says what was checked instead of what it is, a failed check first and never by its name alone', async () => {
         const reference = { kind: 'artifact', artifactId: 'sale', bodyVersion: 2, title: 'Sale page', mime: 'text/html', checks: [
             { name: 'Opened on a phone', outcome: 'passed' }, { name: 'Print version', outcome: 'skipped' }, { name: 'Every link opens', outcome: 'failed' }] } as const;
-        const row = async (item: WorkerDeliverableReferenceV1) => await renderScreen(<WhatCameBack serverId="home" items={[{ key: 'sale', testID: 'result', reference: item, onOpen: () => true }]} />);
+        const row = async (item: WorkerDeliverableReferenceV1) => await renderScreen(<ReturnedResults serverId="home" items={[{ key: 'sale', testID: 'result', reference: item, onOpen: () => true }]} />);
         const checked = await row({ ...reference, checks: [...reference.checks] });
         const words = checked.getTextContent(checked.findByTestId('result:checks')!);
         expect(words).toMatch(/Every link opens.*Opened on a phone.*Print version/u);
@@ -89,7 +89,7 @@ describe('WhatCameBack', () => {
         scope = await activateStorageAccountScope({ serverId: 'home', accountId: 'owner' });
         const note = { kind: 'artifact', artifactId: 'help', bodyVersion: 2, title: 'Help article', mime: 'text/markdown' } as const;
         const items = [{ key: 'help', testID: 'result', reference: note, onOpen: () => true }];
-        const screen = await renderScreen(<WhatCameBack serverId="home" items={items} />);
+        const screen = await renderScreen(<ReturnedResults serverId="home" items={items} />);
         expect(screen.getTextContent(screen.findByTestId('result:version')!)).toContain('2');
         expect(screen.getTextContent()).not.toContain(HEADER.excerpt);
 
@@ -108,9 +108,9 @@ describe('WhatCameBack', () => {
         } satisfies DecryptedArtifact } }));
         await hold();
         const items = [{ key: 'sale', testID: 'result', onOpen: () => true, reference: { kind: 'artifact', artifactId: 'sale', bodyVersion: 1, title: 'Spring sale', mime: 'text/html' } as const }];
-        const chat = await renderScreen(<WhatCameBack serverId="home" items={items} />);
-        const overview = await renderScreen(<WhatCameBack serverId="home" items={items} layout="cards" />);
-        const otherHome = await renderScreen(<WhatCameBack serverId="other-home" items={items} />);
+        const chat = await renderScreen(<ReturnedResults serverId="home" items={items} />);
+        const overview = await renderScreen(<ReturnedResults serverId="home" items={items} layout="cards" />);
+        const otherHome = await renderScreen(<ReturnedResults serverId="other-home" items={items} />);
         const says = (screen: typeof chat) => screen.getTextContent(screen.findByTestId('result:fact')!);
         const kind = t('sessionWork.cameBack.kind.page');
         expect(says(chat)).toBe(kind);
@@ -123,7 +123,7 @@ describe('WhatCameBack', () => {
         // Another Home's result of the same id: this row says nothing about it.
         expect(says(otherHome)).toBe(kind);
         // What was checked stands in that place where there is any (lab agents-at-work, story 2 "One answer, four results").
-        const checked = await renderScreen(<WhatCameBack serverId="home" items={[{ ...items[0]!, reference: { ...items[0]!.reference, checks: [{ name: 'Links work', outcome: 'passed' }] } }]} />);
+        const checked = await renderScreen(<ReturnedResults serverId="home" items={[{ ...items[0]!, reference: { ...items[0]!.reference, checks: [{ name: 'Links work', outcome: 'passed' }] } }]} />);
         expect(checked.getTextContent(checked.findByTestId('result:checks')!)).toBe('Links work');
         await hold();
         expect(says(chat)).toBe(kind);

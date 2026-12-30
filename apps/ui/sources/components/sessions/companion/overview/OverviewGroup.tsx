@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS, HAPPIER_WORK_PANE_METRICS, HappierPageSectionContext } from '@happier-dev/plugin-ui/presentation';
 
-import { ResultSheet } from '@/components/results/WhatCameBack';
+import { ResultSheet } from '@/components/results/ReturnedResults';
 import { WorkSection } from '@/components/sessions/work/WorkSection';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 

@@ -14,7 +14,7 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 
 import { ResultPicture } from './ResultPicture';
-import { WhatCameBack } from './WhatCameBack';
+import { ReturnedResults } from './ReturnedResults';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
@@ -114,8 +114,8 @@ describe('ResultPicture', () => {
         const reference = { kind: 'artifact', artifactId: 'note', bodyVersion: 2, title: 'Title sent in the report', mime: 'text/markdown' } as const;
         const items = [{ key: 'note', testID: 'note-result', reference, onOpen: () => true }];
         const screen = await renderScreen(<View>
-            <WhatCameBack serverId={served.homes.shared!.id} testID="shared-report" items={items} />
-            <WhatCameBack serverId={served.homes.closed!.id} testID="closed-report" items={items} />
+            <ReturnedResults serverId={served.homes.shared!.id} testID="shared-report" items={items} />
+            <ReturnedResults serverId={served.homes.closed!.id} testID="closed-report" items={items} />
         </View>, { createNodeMock: () => ({}) });
         expect(screen.getTextContent()).not.toContain('Focused Home’s private words');
 

@@ -10,7 +10,7 @@ import {
 
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
-import { ResultSheet } from '@/components/results/WhatCameBack';
+import { ResultSheet } from '@/components/results/ReturnedResults';
 import { isComposerTrayQuestion } from '@/components/tools/renderers/workflow/askUserQuestionCardState';
 import { QuestionGroupAsker, UngroupedQuestion } from '@/components/tools/renderers/workflow/QuestionSendGroup';
 import type { QuestionWaits } from '@/components/tools/shell/userActions/UserActionPromptCard';

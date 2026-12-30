@@ -17,7 +17,7 @@ import { ResultPicture, type ResultPictureEntry, type ResultPictureSize } from '
 import { describeResultChecks, ResultCheckLine } from './ResultChecks';
 import { presentReturnedResult, type ReturnedResultReference } from './returnedResult';
 
-export type WhatCameBackItem = Readonly<{
+export type ReturnedResultsItem = Readonly<{
     key: string;
     testID: string;
     reference: WorkerDeliverableReferenceV1;
@@ -28,18 +28,18 @@ export type WhatCameBackItem = Readonly<{
 }>;
 
 /** `sheet`: the results of one answer, on one sheet (a conversation). `cards`: things that came back by themselves (an Overview). */
-export type WhatCameBackLayout = 'sheet' | 'cards';
+export type ReturnedResultsLayout = 'sheet' | 'cards';
 
 /**
  * What came back, small: each returned thing with its small picture, what it is and the press that opens it (lab
  * agents-at-work, stories 2 and 6). It draws only what the report says and has no empty places. A
  * lead's conversation uses it first; every other place that shows a result small uses this same part.
  */
-export const WhatCameBack = React.memo(function WhatCameBack(props: Readonly<{
-    items: readonly WhatCameBackItem[];
+export const ReturnedResults = React.memo(function ReturnedResults(props: Readonly<{
+    items: readonly ReturnedResultsItem[];
     /** The Home these results are kept at. Without one they have no pictures. */
     serverId: string | null | undefined;
-    layout?: WhatCameBackLayout;
+    layout?: ReturnedResultsLayout;
     /** The narrow pane beside a conversation takes the phone's smaller picture. */
     pictures?: ResultPictureSize;
     /** One quiet line under the sheet that is about these results together. */
@@ -66,10 +66,10 @@ export const WhatCameBack = React.memo(function WhatCameBack(props: Readonly<{
     return props.footer ? <View style={styles.withFooter}>{sheet}{props.footer}</View> : sheet;
 });
 
-type ReturnedItem = WhatCameBackItem & Readonly<{ reference: ReturnedResultReference }>;
-type ReturnedRowProps = Readonly<{ item: ReturnedItem; serverId: string | null | undefined; divided: boolean; layout: WhatCameBackLayout; pictures?: ResultPictureSize }>;
+type ReturnedItem = ReturnedResultsItem & Readonly<{ reference: ReturnedResultReference }>;
+type ReturnedRowProps = Readonly<{ item: ReturnedItem; serverId: string | null | undefined; divided: boolean; layout: ReturnedResultsLayout; pictures?: ResultPictureSize }>;
 
-function DatedResultRow({ cameBack, ...row }: ReturnedRowProps & Readonly<{ cameBack: NonNullable<WhatCameBackItem['cameBack']> }>) {
+function DatedResultRow({ cameBack, ...row }: ReturnedRowProps & Readonly<{ cameBack: NonNullable<ReturnedResultsItem['cameBack']> }>) {
     const conversation = useConversationName(cameBack.to?.serverId ?? '', cameBack.to?.sessionId);
     const run = useReturnedRunName(cameBack.by ? { by: cameBack.by } : null);
     const age = useWorkRelativeTime(cameBack.at);

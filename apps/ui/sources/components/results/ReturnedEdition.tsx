@@ -3,7 +3,7 @@ import * as React from 'react';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { t } from '@/text';
-import { ResultRow, ResultSheet } from './WhatCameBack';
+import { ResultRow, ResultSheet } from './ReturnedResults';
 
 /**
  * One version somebody returned to a Task, or posted into a Discussion. It opens exactly that version for whoever may read it, whoever the Task

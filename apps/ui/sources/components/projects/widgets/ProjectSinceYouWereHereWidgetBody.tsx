@@ -20,7 +20,7 @@ import { useProjectSinceYouWereHere, type ProjectSinceYouWereHereRow } from '@/c
 import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { readReturnedArtifactReference } from '@/components/results/returnedResult';
 import { useReturnedResults, type ReturnedResultsScope } from '@/components/results/useReturnedResults';
-import { ResultSheet, WhatCameBack, type WhatCameBackItem } from '@/components/results/WhatCameBack';
+import { ResultSheet, ReturnedResults, type ReturnedResultsItem } from '@/components/results/ReturnedResults';
 import { KeptPagesSection } from '@/components/sessions/board/kept/KeptPagesGroup';
 import { useKeptPages } from '@/components/sessions/board/kept/useKeptPages';
 import { OverviewGroup, OverviewRowCard } from '@/components/sessions/companion/overview/OverviewGroup';
@@ -84,7 +84,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
     const waitingWork = React.useMemo(() => [{ items: needsYou.filter(row => 'kind' in row) }], [needsYou]);
     const results = useReturnedResults(scope, { enabled: presented, reuseCurrent: true });
     const navigate = React.useCallback((route: string) => { router.push(route as never); }, [router]);
-    const items = React.useMemo(() => results.rows.slice(0, GROUP_ROWS).map((row): WhatCameBackItem => ({
+    const items = React.useMemo(() => results.rows.slice(0, GROUP_ROWS).map((row): ReturnedResultsItem => ({
         key: row.key,
         testID: `${testID}.cameBack.${row.key}`,
         reference: readReturnedArtifactReference(row.artifact, row.returnedVersion),
@@ -144,7 +144,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
                     testID: `${testID}.allResults`, label: t('sessionWork.allResults.title'),
                     onPress: () => navigate(allResultsRoute({ serverId, workspaceRefId: workspaceRef.id })),
                 }}>
-                    <WhatCameBack items={items} serverId={serverId} layout="cards" pictures={pictures} />
+                    <ReturnedResults items={items} serverId={serverId} layout="cards" pictures={pictures} />
                 </OverviewGroup>
             ) : null}
             {failed ? (

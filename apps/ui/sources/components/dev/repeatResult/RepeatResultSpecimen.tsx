@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ArtifactResultFactsLine } from '@/components/artifacts/ArtifactView';
 import { ArtifactPictureFill } from '@/components/artifacts/useArtifactPicture';
-import { WhatCameBack, type WhatCameBackItem } from '@/components/results/WhatCameBack';
+import { ReturnedResults, type ReturnedResultsItem } from '@/components/results/ReturnedResults';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import type { RepeatResultCard } from '@/components/workflows/repeat/RepeatDeck';
 import { RepeatResultEntry } from '@/components/workflows/repeat/RepeatResultButton';
@@ -62,7 +62,7 @@ const SCENES: Readonly<Record<string, Scene>> = {
     monthUnknown: { month: 'unknown' },
 };
 
-const MADE = (id: string, title: string): WhatCameBackItem => ({ key: id, testID: `specimen-result:${id}`, onOpen: () => true,
+const MADE = (id: string, title: string): ReturnedResultsItem => ({ key: id, testID: `specimen-result:${id}`, onOpen: () => true,
     reference: { kind: 'artifact', artifactId: id, bodyVersion: 1, title, mime: 'text/html' } });
 const EARLIER = [MADE('january', 'Marketing in January')], NEWEST = [MADE('february', 'Marketing in February')];
 const OPENED = { id: 'february', title: 'Marketing in February', isDecrypted: true, header: { kind: 'html', mime: 'text/html', title: 'Marketing in February' }, headerVersion: 1, bodyVersion: 1, seq: 1,
@@ -75,8 +75,8 @@ function ChatScene() {
     const [width, setWidth] = React.useState(0);
     return <View style={wide ? styles.beside : styles.below}>
         <View style={styles.chat}>
-            <WhatCameBack items={EARLIER} serverId={null} />
-            <WhatCameBack items={NEWEST} serverId={null} footer={<RepeatResultEntry on={null} onPress={noop} />} />
+            <ReturnedResults items={EARLIER} serverId={null} />
+            <ReturnedResults items={NEWEST} serverId={null} footer={<RepeatResultEntry on={null} onPress={noop} />} />
         </View>
         <View style={styles.opened} onLayout={event => setWidth(event.nativeEvent.layout.width)}>
             <View style={[styles.picture, { height: width * 0.56 }]}>{width > 0 ? KINDS.page!.picture({ width, height: width * 0.56 }) : null}</View>

@@ -22,7 +22,7 @@ import { useTranscriptWorkflowRunAnswer } from '@/components/sessions/transcript
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useArtifactOpener } from '@/components/artifacts/useArtifactOpener';
-import { WhatCameBack, type WhatCameBackItem } from '@/components/results/WhatCameBack';
+import { ReturnedResults, type ReturnedResultsItem } from '@/components/results/ReturnedResults';
 import { Icon } from '@/components/ui/icons/Icon';
 import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
 import { Text } from '@/components/ui/text/Text';
@@ -167,12 +167,12 @@ function WorkerDeliverables(props: Readonly<{ deliverables: readonly WorkerDeliv
     const { navigate, sessionId } = useSessionTranscriptSource();
     const { deliverables, serverId, enabled } = props;
     const openArtifact = useArtifactOpener({ sessionId, serverId: serverId ?? null, navigate });
-    const items = React.useMemo(() => deliverables.map((reference, index): WhatCameBackItem => {
+    const items = React.useMemo(() => deliverables.map((reference, index): ReturnedResultsItem => {
         const opens = enabled && Boolean(serverId) && ('url' in reference || navigate !== null);
         return { key: `${serverId}:${index}`, testID: `worker-deliverable:${index}`, reference,
             ...(opens && serverId ? { onOpen: () => openDeliverable(reference, serverId, navigate, openArtifact) } : {}) };
     }), [deliverables, enabled, navigate, openArtifact, serverId]);
-    return <WhatCameBack testID="worker-deliverables" items={items} serverId={serverId} />;
+    return <ReturnedResults testID="worker-deliverables" items={items} serverId={serverId} />;
 }
 
 /**

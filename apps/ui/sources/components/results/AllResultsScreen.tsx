@@ -41,7 +41,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 import { RESULT_PICTURE_SIZE, ResultPicture } from './ResultPicture';
-import { ResultRow, ResultSheet } from './WhatCameBack';
+import { ResultRow, ResultSheet } from './ReturnedResults';
 import { presentReturnedResult, readReturnedArtifactReference } from './returnedResult';
 import { useReturnedResults, type ReturnedResultRow, type ReturnedResultsScope } from './useReturnedResults';
 

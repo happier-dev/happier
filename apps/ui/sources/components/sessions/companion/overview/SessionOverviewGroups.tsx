@@ -11,7 +11,7 @@ import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { readReturnedArtifactReference } from '@/components/results/returnedResult';
 import { useReturnedResults, type ReturnedResultsScope } from '@/components/results/useReturnedResults';
-import { ResultSheet, WhatCameBack, type WhatCameBackItem } from '@/components/results/WhatCameBack';
+import { ResultSheet, ReturnedResults, type ReturnedResultsItem } from '@/components/results/ReturnedResults';
 import { KeptPagesGroup } from '@/components/sessions/board/kept/KeptPagesGroup';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { useSessionWorkSources, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
@@ -133,7 +133,7 @@ function CameBackGroup({ address, demanded, testID }: Readonly<{ address: Sessio
     const router = useRouter();
     const scope = React.useMemo((): ReturnedResultsScope => ({ kind: 'session', ...address }), [address]);
     const { rows, failed, retry } = useReturnedResults(scope, { enabled: demanded, reuseCurrent: true });
-    const items = React.useMemo(() => rows.slice(0, CAME_BACK_ROWS).map((row): WhatCameBackItem => ({
+    const items = React.useMemo(() => rows.slice(0, CAME_BACK_ROWS).map((row): ReturnedResultsItem => ({
         key: row.key,
         testID: `${testID}:${row.key}`,
         reference: readReturnedArtifactReference(row.artifact, row.returnedVersion),
@@ -148,7 +148,7 @@ function CameBackGroup({ address, demanded, testID }: Readonly<{ address: Sessio
         <OverviewGroup testID={testID} title={t('sessionCompanion.overview.cameBack')} all={items.length > 0 ? {
             testID: `${testID}-all`, label: t('sessionWork.allResults.title'), onPress: () => router.push(allResultsRoute(address) as never),
         } : undefined}>
-            {items.length > 0 ? <WhatCameBack items={items} serverId={address.serverId} layout="cards" pictures="small" /> : null}
+            {items.length > 0 ? <ReturnedResults items={items} serverId={address.serverId} layout="cards" pictures="small" /> : null}
             {failed ? (
                 <SurfaceStateCard testID={`${testID}-failed`} size="line" kind="error" title={t('sessionWork.allResults.failedTitle')}
                     action={{ label: t('common.retry'), onPress: retry }} />

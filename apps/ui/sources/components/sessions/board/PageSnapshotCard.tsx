@@ -3,7 +3,7 @@ import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useReturnedResults } from '@/components/results/useReturnedResults';
-import { ResultRow, ResultSheet } from '@/components/results/WhatCameBack';
+import { ResultRow, ResultSheet } from '@/components/results/ReturnedResults';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
