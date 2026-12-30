@@ -12,7 +12,10 @@ import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import type { SessionTurnMutationV1 } from '@/api/session/mutations/sessionMutationTypes';
 import type { AcpTurnOutcome } from '@/agent/acp/backend/turn/_types';
 import { AcpPromptSubmissionPhaseError } from '@/agent/acp/AcpBackend';
-import { ProviderPromptSubmissionRejectedBeforeEffectError } from '@/agent/runtime/providerPromptSubmission';
+import {
+  ProviderPromptSubmissionRejectedBeforeEffectError,
+  resolveProviderPromptFailureDeliveryReason,
+} from '@/agent/runtime/providerPromptSubmission';
 import { SessionMutationJournalAdmissionBlockedError } from '@/api/session/mutations/createSessionMutationOutbox';
 
 /**
@@ -1484,21 +1487,32 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
     await expect.poll(() => completedReady).toEqual(['partial in-flight output + final answer']);
   });
 
-  it('propagates deferred Ready notification to a queued provider continuation that starts while the released turn is flushing', async () => {
+  it.each(['completed', 'failed', 'status error'] as const)('notifies Ready for a successor queued while the released turn settles as %s', async (outcome) => {
     let providerTurnActive = false;
     const firstCommitStarted = createDeferred<void>();
     const firstCommit = createDeferred<void>();
-    const base = createFakeAcpRuntimeBackend();
+    const base = createFakeAcpRuntimeBackend({
+      waitForResponseComplete: async () => ({ kind: 'completed', stopReason: 'end_turn' }),
+    });
     const backend = {
       ...base,
       hasActiveProviderTurn: () => providerTurnActive,
     };
     const completedReady: Array<string | null> = [];
+    const mutations: SessionTurnMutationV1[] = [];
+    const sessionTurnLifecycle = createSessionTurnLifecycle({
+      sessionId: 'provider-session',
+      enqueueSessionTurn: async mutation => { mutations.push(mutation); },
+    });
     const runtime = createAcpRuntime({
       provider: 'agy',
       directory: '/tmp',
       inFlightSteer: { enabled: true, replyBoundary: 'usage_report' },
       session: createBasicSessionClientWithOverrides({
+        sessionTurnLifecycle,
+        sendAgentMessage: (provider, body) => {
+          sessionTurnLifecycle.observeAcpLifecycleMarker({ provider, body });
+        },
         sendAgentMessageCommitted: async (_provider, body) => {
           if (body.type === 'message' && body.message === 'first continuation') {
             firstCommitStarted.resolve();
@@ -1512,6 +1526,10 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
       onThinkingChange: () => {},
       onProviderTurnCompleted: ({ assistantText }) => {
         completedReady.push(assistantText);
+      },
+      hooks: {
+        classifyAssistantTurnFailure: ({ text }) => outcome === 'failed' && text === 'first continuation'
+          ? new Error('First provider turn failed') : null,
       },
       ensureBackend: async () => backend,
     });
@@ -1527,7 +1545,9 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
     });
 
     // T1 finishes and enters async transcript flush; T2 starts before T1's commit completes.
-    backend.emit({ type: 'status', status: 'idle' });
+    backend.emit(outcome === 'status error'
+      ? { type: 'status', status: 'error', detail: 'First provider turn failed' }
+      : { type: 'status', status: 'idle', turnFinished: true });
     await firstCommitStarted.promise;
     backend.emit({ type: 'status', status: 'running' });
     backend.emit({ type: 'model-output', fullText: 'second continuation', fullTextScope: 'segment' });
@@ -1536,6 +1556,8 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
     firstCommit.resolve();
 
     await expect.poll(() => completedReady).toEqual(['second continuation']);
+    expect(mutations.filter(mutation => mutation.action !== 'begin').map(mutation => mutation.action))
+      .toEqual([outcome === 'completed' ? 'complete' : 'fail', 'complete']);
   });
 
   it('does not double-notify onProviderTurnCompleted if a released adopted turn is re-adopted and settled by the host', async () => {
@@ -1750,9 +1772,9 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
     const error = await result;
     expect(sendPrompt).not.toHaveBeenCalled();
     expect(runtime.isTurnInFlight()).toBe(false);
+    expect(resolveProviderPromptFailureDeliveryReason(error, true)).toBe('runtime_disposed_before_delivery');
     if (action === 'reset') {
       expect(runtime.getSessionId()).toBeNull();
-      expect(error).toBeInstanceOf(ProviderPromptSubmissionRejectedBeforeEffectError);
     } else {
       expect(error).toMatchObject({ name: 'AbortError' });
       if (action !== 'stop after turn retirement') {

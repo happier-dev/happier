@@ -1586,6 +1586,28 @@ export function createAcpRuntime(params: {
     return enqueueTurnSettlement(() => settlePromptFailure(detailRaw, turn));
   };
 
+  const settleProviderTurn = (
+    turn: RuntimeTurnState,
+    successor: RuntimeTurnState,
+    settle: () => Promise<void>,
+  ): Promise<void> => enqueueTurnSettlement(async () => {
+    try {
+      await settle();
+    } finally {
+      if (
+        turn.notifyOnProviderTurnCompletion
+        && successor !== turn
+        && successor.currentTurnId !== null
+        && !successor.turnInFlight
+        && !successor.adoptedProviderTurn
+        && !successor.turnAborted
+      ) {
+        // A queued provider continuation owns Ready once its own settlement succeeds.
+        successor.notifyOnProviderTurnCompletion = true;
+      }
+    }
+  });
+
   /** Retire the captured turn before awaiting completion so late settlement cannot borrow a successor's transcript identity. */
   const flushCapturedTurn = (turn: RuntimeTurnState, completion?: Promise<AcpTurnOutcome | void>): Promise<void> => {
     if (turn.settlement) return turn.settlement;
@@ -1606,7 +1628,7 @@ export function createAcpRuntime(params: {
       },
       { keepRetainedPastTurn: !turn.turnAborted },
     );
-    turn.settlement = enqueueTurnSettlement(async () => {
+    turn.settlement = settleProviderTurn(turn, nextTurnState, async () => {
       if (turn.pendingTurnOutcome?.kind === 'failed') {
         if (!turn.turnAborted) {
           turn.turnAborted = true;
@@ -1703,16 +1725,6 @@ export function createAcpRuntime(params: {
       }
 
       if (
-        turn.notifyOnProviderTurnCompletion
-        && nextTurnState.currentTurnId !== null
-        && !nextTurnState.turnInFlight
-        && !nextTurnState.adoptedProviderTurn
-        && !nextTurnState.turnAborted
-      ) {
-        // A queued provider continuation started before this turn finished flushing;
-        // propagate completion notification onto that successor so Ready fires once the chain settles.
-        nextTurnState.notifyOnProviderTurnCompletion = true;
-      } else if (
         (params.promptTurnOwner === 'provider' || turn.notifyOnProviderTurnCompletion)
         && terminalTurn.providerTurnId
         && turnState === nextTurnState
@@ -1909,7 +1921,7 @@ export function createAcpRuntime(params: {
           const shouldSurfaceFailure = !turn.turnAborted && !isTurnCancellationError(failureError);
           turn.turnAborted = true;
           if (!turn.turnInFlight) retireCurrentTurn();
-          void enqueueTurnSettlement(async () => {
+          void settleProviderTurn(turn, turnState, async () => {
             const transcriptFlush = flushCapturedTurnTranscript(turn, { reason: 'abort', interruptedReason: 'status-error' });
             const statusErrorSettlement = shouldSurfaceFailure
               ? beginStatusErrorSurface(failureError, statusErrorTurn)
@@ -2708,7 +2720,9 @@ export function createAcpRuntime(params: {
   const assertPromptCanReachProvider = (scope: PromptDeliveryScope, turn: RuntimeTurnState): void => {
     assertPromptRuntimeGeneration(scope.generation);
     if (scope.stopSequence !== promptStopSequence || turn.pendingTurnOutcome?.kind === 'aborted') {
-      throw new DOMException('ACP turn was cancelled before prompt delivery', 'AbortError');
+      throw createRejectedBeforeProviderEffectError(
+        new DOMException('ACP turn was cancelled before prompt delivery', 'AbortError'),
+      );
     }
   };
 

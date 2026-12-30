@@ -19,7 +19,9 @@ export class ProviderPromptSubmissionRejectedBeforeEffectError extends Error {
     cause: unknown,
   ) {
     super(cause instanceof Error ? cause.message : String(cause));
-    this.name = 'ProviderPromptSubmissionRejectedBeforeEffectError';
+    this.name = cause instanceof Error && cause.name === 'AbortError'
+      ? cause.name
+      : 'ProviderPromptSubmissionRejectedBeforeEffectError';
     this.reason = reason;
     this.cause = cause;
   }
