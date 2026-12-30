@@ -1076,6 +1076,111 @@ describe('mounted Design panel result', () => {
         expect(dialog()?.textContent).toContain('Pricing comparison');
     });
 
+    async function openSlowImprovement(start: () => Promise<unknown> = async () => ({ kind: 'started' })) {
+        const release = Promise.withResolvers<void>();
+        const starts: unknown[] = [];
+        const revised = variantRef(centered.artifactId, 3);
+        const execute = async (id: string, value: unknown) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                return get({ finished: true, output: { variants: [candidate(0, centered), candidate(1, split)] } });
+            }
+            if (id === 'discussion.list') return { discussions: [], nextCursor: null };
+            if (id === 'action.options.resolve') return { options: [{ value: 'agent:happier.agent.codex/codex', label: 'Codex' }] };
+            if (id === DESIGN_ACTION_IDS.panelStart) {
+                starts.push(value);
+                return start();
+            }
+            throw new Error(id);
+        };
+        let showRefinement = false;
+        const read = vi.fn(async (ref: DesignPanelVariantRef) => {
+            if (ref.artifactId === revised.artifactId && ref.revision.bodyVersion === revised.revision.bodyVersion) await release.promise;
+            return { artifactId: ref.artifactId, revision: ref.revision, work: createPricingHeroResult(),
+                title: ref.artifactId === split.artifactId ? 'Pricing comparison' : 'Centered headline' };
+        });
+        const panel = await fixture(execute, launchInput, read, undefined, {
+            async readDisplayedRevision(ref) {
+                return showRefinement && ref.artifactId === centered.artifactId
+                    ? { original: ref.revision, revision: revised.revision, refinement: { revision: revised.revision, showing: 'refined' } }
+                    : { revision: ref.revision };
+            },
+            presentFailure: async error => error.code === 'unavailable' ? 'The Home could not start this round.' : undefined,
+        });
+        const open = async () => {
+            await act(async () => panel.button('More').click());
+            await act(async () => panel.element.querySelector<HTMLButtonElement>('[role=menuitem]')!.click());
+        };
+        const dialog = () => panel.element.querySelector<HTMLElement>('.dce-improve');
+        const submit = () => act(async () => dialog()!.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
+        showRefinement = true;
+        await open();
+        expect(read).toHaveBeenCalledWith(revised, expect.anything());
+        expect(dialog()).toBeNull();
+        return { panel, open, dialog, submit, starts, finishFirstOpen: () => act(async () => release.resolve()) };
+    }
+
+    it('starts Keep improving from the newer choice when the first revision read finishes last', async () => {
+        const { panel, open, dialog, submit, starts, finishFirstOpen } = await openSlowImprovement();
+        await act(async () => panel.tab(2).click());
+        await open();
+        expect(dialog()?.textContent).toContain('Pricing comparison');
+
+        await finishFirstOpen();
+        await submit();
+        expect(starts).toMatchObject([{ improve: {
+            ref: { serverId: split.serverId, artifactId: split.artifactId }, revision: split.revision,
+        } }]);
+    });
+
+    it('keeps a cancelled improvement setup closed when an earlier design finishes loading', async () => {
+        const { panel, open, dialog, starts, finishFirstOpen } = await openSlowImprovement();
+        await act(async () => panel.tab(2).click());
+        await open();
+        expect(dialog()?.textContent).toContain('Pricing comparison');
+        await act(async () => panel.button('Cancel').click());
+        expect(dialog()).toBeNull();
+
+        await finishFirstOpen();
+        expect(dialog()).toBeNull();
+        expect(starts).toEqual([]);
+        await open();
+        expect(dialog()?.textContent).toContain('Pricing comparison');
+    });
+
+    it('keeps a pending improvement and its refusal on the design whose Start was pressed', async () => {
+        const reply = Promise.withResolvers<never>();
+        const start = vi.fn().mockReturnValueOnce(reply.promise).mockResolvedValue({ kind: 'started' });
+        const { panel, open, dialog, submit, starts, finishFirstOpen } = await openSlowImprovement(start);
+        await act(async () => panel.tab(2).click());
+        await open();
+        await submit();
+
+        await finishFirstOpen();
+        await act(async () => reply.reject(new PluginError({ code: 'unavailable' })));
+        expect(dialog()?.textContent).toContain('Pricing comparison');
+        expect(dialog()?.querySelector('[role=alert]')?.textContent).toContain('The Home could not start this round.');
+        await submit();
+        expect(starts).toMatchObject([
+            { improve: { ref: { artifactId: split.artifactId }, revision: split.revision } },
+            { improve: { ref: { artifactId: split.artifactId }, revision: split.revision } },
+        ]);
+        expect(dialog()).toBeNull();
+    });
+
+    it('leaves the newer tab selected without opening setup for the old tab after a slow read', async () => {
+        const { panel, open, dialog, finishFirstOpen } = await openSlowImprovement();
+        await act(async () => panel.tab(1).dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'ArrowRight', bubbles: true, cancelable: true,
+        })));
+        expect(panel.tab(2).getAttribute('aria-selected')).toBe('true');
+
+        await finishFirstOpen();
+        expect(dialog()).toBeNull();
+        expect(panel.tab(2).getAttribute('aria-selected')).toBe('true');
+        await open();
+        expect(dialog()?.textContent).toContain('Pricing comparison');
+    });
+
     it('shows evicted Keep improving rounds without retrying and still lets a transient read retry', async () => {
         const { revision, ...ref } = centered;
         const draft = createPricingHeroResult();

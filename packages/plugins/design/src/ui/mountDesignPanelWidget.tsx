@@ -304,6 +304,9 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     const openRow = chosen ? undefined : rows.find(row => row.selection?.ref.artifactId === inDetails?.artifactId);
     const focus = improvement ? String(rows.some(row => row.index === improvement.focus) ? improvement.focus : 0) : openRow?.variant.id ?? panelFocus;
     function setFocus(id: string) {
+        if (focus !== id) {
+            setCardAction(current => current.improving instanceof Promise ? { ...current, improving: undefined } : current);
+        }
         if (improvement) return improvement.select(Number(id));
         setChosen(true);
         setPanelFocus(id);
@@ -352,7 +355,6 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     }>({ unsettled: false });
     const [draftNotice, setDraftNotice] = useState<DesignPanelNotice>();
     const [mixPreview, setMixPreview] = useState<DesignPanelMix>();
-    const [failure, setFailure] = useState<string | null>(null);
     const [activeExplore, setActiveExplore] = useState(false);
     const [notice, setNotice] = useState<DesignPanelNotice>();
     const [refusal, setRefusal] = useState<{ part: string; reason: string; onRemove: () => void }>();
@@ -360,11 +362,15 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     const stale = focusedRow && staleByIndex.get(focusedRow.index);
     const focusedStale = stale
         && stale.candidate.ref.artifactId === focusedRef?.artifactId ? stale : undefined;
-    const [improving, setImproving] = useState<DesignImproveSetup>();
+    const [cardAction, setCardAction] = useState<{
+        failure: string | null;
+        improving?: DesignImproveSetup | ReturnType<typeof refreshSelected>;
+        wantsModels: boolean;
+    }>({ failure: null, wantsModels: false });
+    const improving = cardAction.improving instanceof Promise ? undefined : cardAction.improving;
     const [feedbackOn, setFeedbackOn] = useState<DesignFeedbackSubject>();
     // The models are read the first time Keep improving opens, then kept for every later opening of it on this card.
-    const [wantsModels, setWantsModels] = useState(false);
-    const models = useDesignPanelEngines(wantsModels ? listEngines : undefined);
+    const models = useDesignPanelEngines(cardAction.wantsModels ? listEngines : undefined);
     if (focusedStale && !matchesRefineBasis(focusedRef, focusedStale.candidate.ref)) setStale(undefined);
     const namedEngine = (accepted: unknown) =>
         models.engines && accepted !== undefined ? designPanelEngineFor(models.engines, accepted)?.label : undefined;
@@ -405,6 +411,14 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
         void actOn(candidate, details);
     }
 
+    function setFailure(failure: string | null) {
+        setCardAction(current => current.failure === failure ? current : { ...current, failure });
+    }
+
+    function variantOpenFailure(error: unknown) {
+        return failureText(error, say('plugins.design.ui.theDesignVariantCouldNot', 'The Design variant could not be opened.'), input.presentFailure, signal);
+    }
+
     async function actOn(candidate: DesignPanelCandidateSelection | undefined, action: OpenCandidates) {
         if (!candidate) return;
         setFailure(null);
@@ -413,9 +427,30 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
             if (!fresh) return;
             await action(fresh, results.candidates);
         } catch (error) {
-            const message = await failureText(error, say('plugins.design.ui.theDesignVariantCouldNot', 'The Design variant could not be opened.'), input.presentFailure, signal);
+            const message = await variantOpenFailure(error);
             if (!signal.aborted) setFailure(message);
         }
+    }
+
+    async function openImprovement(id: string) {
+        const candidate = find(id);
+        if (!candidate || improving) return;
+        const opening = refreshSelected(candidate.index);
+        setCardAction(current => ({ ...current, improving: opening, failure: null }));
+        let setup: DesignImproveSetup | undefined;
+        let failure: string | undefined;
+        try {
+            const fresh = await opening;
+            if (fresh) setup = improveSetup(fresh);
+        } catch (error) {
+            failure = await variantOpenFailure(error);
+        }
+        if (signal.aborted) return;
+        setCardAction(current => current.improving === opening ? {
+            improving: setup,
+            failure: failure ?? current.failure,
+            wantsModels: current.wantsModels || setup !== undefined,
+        } : current);
     }
 
     async function runControl(action: () => Promise<void>) {
@@ -789,7 +824,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
                 });
             } : undefined}
             onStop={stop && !improvement ? () => { void runControl(stop); } : undefined}
-            onKeepImproving={id => { void actOn(find(id), async candidate => { setWantsModels(true); setImproving(improveSetup(candidate)); }); }}
+            onKeepImproving={id => { void openImprovement(id); }}
             onSelectToMix={input.prepareMix && canPick && !mixOpen ? part => {
                 if (part) togglePart(part, true);
                 else void actOn(find(focus), () => {
@@ -811,8 +846,10 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
                 },
                 refusal,
             } : undefined}
-            notice={panelNotice(failure, draftNotice ?? notice, observationFailure?.reload ? observationFailure : focusedReviewFailure ?? observationFailure, reviewFailure)} />
-        <DesignImproveSheetHost setup={improving} models={models} onClose={() => setImproving(undefined)} />
+            notice={panelNotice(cardAction.failure, draftNotice ?? notice, observationFailure?.reload ? observationFailure : focusedReviewFailure ?? observationFailure, reviewFailure)} />
+        <DesignImproveSheetHost setup={improving} models={models} onClose={() => {
+            setCardAction(current => current.improving === improving ? { ...current, improving: undefined } : current);
+        }} />
         {input.feedbackPresentation && feedbackOn ? <DesignFeedbackSheet presentation={input.feedbackPresentation} sessionId={input.session.sessionId}
             subject={feedbackOn} waitForMarkupApproval={input.waitForMarkupApproval}
             executeAction={input.executeAction} signal={input.signal} onPosted={() => readComments(feedbackOn.ref, true)} onClose={() => setFeedbackOn(undefined)}
