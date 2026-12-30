@@ -1428,10 +1428,13 @@ function LegendListTranscriptRendererInner<TItem>(
     useCommittedTranscriptRef(restoreRetainedViewportRef, restoreRetainedViewport);
     const observeRetainedEntrySettlementRef = React.useRef(observeInitialPresentationSettlement);
     useCommittedTranscriptRef(observeRetainedEntrySettlementRef, observeInitialPresentationSettlement);
-    const [retainedWebPlacement, setRetainedWebPlacement] = React.useState(
-        () => isWebFrame && retainedEntryIndex >= 0 ? retainedEntry : null,
-    );
-    const placingRetainedWebEntry = retainedWebPlacement !== null && retainedWebPlacement === retainedEntry;
+    const [retainedWebPlacement, setRetainedWebPlacement] = React.useState(() => (
+        isWebFrame && retainedEntry?.anchor && retainedEntryIndex >= 0
+            ? { entry: retainedEntry, seed: { index: retainedEntryIndex, viewOffset: retainedEntry.anchor.itemOffsetPx }, pending: true }
+            : null
+    ));
+    const retainedWebMount = retainedWebPlacement?.entry === retainedEntry ? retainedWebPlacement : null;
+    const placingRetainedWebEntry = retainedWebMount?.pending === true;
     const canConsumeRetainedEntry = isWebFrame || retainedEntryIndex >= 0;
     React.useLayoutEffect(() => {
         if (!retainedEntry?.anchor || !canConsumeRetainedEntry) return;
@@ -1446,7 +1449,7 @@ function LegendListTranscriptRendererInner<TItem>(
         return observeRetainedEntrySettlementRef.current({
             dataKey: props.dataKey,
             revision: 0,
-            onSettled: () => setRetainedWebPlacement(null),
+            onSettled: () => setRetainedWebPlacement(current => current?.pending ? { ...current, pending: false } : current),
         });
     }, [canConsumeRetainedEntry, isWebFrame, placingRetainedWebEntry, props.dataKey, retainedEntry]);
 
@@ -1935,13 +1938,15 @@ function LegendListTranscriptRendererInner<TItem>(
             }
             : false
     ), [heldEndOwnership, heldScrollIntentRef]);
-    const initialRetainedIndex = !isWebFrame || placingRetainedWebEntry ? retainedEntryIndex : -1;
     const retainedAnchorOffsetPx = retainedEntry?.anchor?.itemOffsetPx;
-    const legendInitialScrollIndex = React.useMemo(() => (
-        initialRetainedIndex >= 0 && retainedAnchorOffsetPx !== undefined
-            ? { index: initialRetainedIndex, viewOffset: retainedAnchorOffsetPx }
-            : undefined
-    ), [initialRetainedIndex, retainedAnchorOffsetPx]);
+    const legendInitialScrollIndex = React.useMemo(() => {
+        // Reveal only changes presentation. Clearing Legend's startup input mid-bootstrap
+        // enables its web contentOffset effect to replay the stale startup offset.
+        if (isWebFrame) return retainedWebMount?.seed;
+        return retainedEntryIndex >= 0 && retainedAnchorOffsetPx !== undefined
+            ? { index: retainedEntryIndex, viewOffset: retainedAnchorOffsetPx }
+            : undefined;
+    }, [isWebFrame, retainedWebMount?.seed, retainedEntryIndex, retainedAnchorOffsetPx]);
     const legendListHeaderSlot = toLegendSlot(projectChronologicalIndex ? props.footer : props.header);
     const isSidechain = props.frame.capability.kind === 'sidechain';
     const keyboardDismissMode = props.frame.rendererOptions.interaction.keyboardDismissMode;
