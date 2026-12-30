@@ -8,7 +8,7 @@ import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/proto
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema,
-    type PromptLibraryCatalogKeyV1, type PromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+    type PromptLibraryCatalogKeyV1, type PromptLibraryContentV1, type SkillRulesRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { projectAdmittedSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { resolveSessionComposerSendDestination } from '@/sync/domains/session/input/resolveSessionComposerSendDestination';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -6088,10 +6088,12 @@ describe('captured Account Action response decoding', () => {
         const selectedReference = 'happier:shared-secret:v1:selected-for-session';
         const skillFiles = [{ path: 'SKILL.md', contentKind: 'utf8',
             contentBase64: encodeBase64(new TextEncoder().encode('---\nname: release-notes\ndescription: Writes them\n---\nSteps of the own Skill')) }];
-        const skillRules = { v: 1, rules: [
-              // A rule that names a Project needs the folder's Project, which is none here.
-              ...[{ skillId: 'rule-skill', target: { t: 'allMachines' as const } }, { skillId: 'project-skill', target: { t: 'project' as const, projectKey: 'other-project' } }]
-                .map(rule => ({ ...rule, id: `on:${rule.skillId}`, enabled: true, createdAt: 1, updatedAt: 1 }))] };
+        const skillRules: SkillRulesRecordV1 = { v: 1, rules: [
+            { id: 'on:rule-skill', skillId: 'rule-skill', target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 },
+            // This rule applies only when the folder belongs to the named Project.
+            { id: 'on:project-skill', skillId: 'project-skill', target: { t: 'project', projectKey: 'other-project' },
+                enabled: true, createdAt: 1, updatedAt: 1 },
+        ] };
         homes.answer(serverId, '/v2/account/settings', { body: { version: 0, content: { t: 'plain', v: {} } } });
         answerPromptLibraryRows([{ key: 'skill-rules', revision: 1,
             content: { t: 'plain', v: { key: 'skill-rules', value: skillRules } } }]);

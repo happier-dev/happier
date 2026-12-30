@@ -295,11 +295,12 @@ describe('trigger Runs on', () => {
         // The same for an AI account that has been signed in to again since.
         const account = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' };
         const holder = { kind: 'computer' as const, accountId: 'machine-owner', machineId: 'studio', installationId: 'there', installationXWingPublicKey: 'key' };
-        const kept = (credentialRevision: string | null) => ({ enabled: true,
-            placements: [{ machineId: 'studio' }], context: { armedWorkflow: { bodyVersions: {}, holder, accounts: [{ account, credentialRevision }] } } });
+        const savedSet = { enabled: true, placements: [{ machineId: 'studio', directory: '/repo' }], triggers: [] };
+        const kept = (credentialRevision: string | null) => ({ ...savedSet,
+            context: { armedWorkflow: { bodyVersions: {}, holder, accounts: [{ account, credentialRevision }] } } });
         expect(await read('studio', { kept: kept('csr_123456789ABCDEFGHJKMNPQRST') })).toBe(t('workflows.triggers.custody.olderAccounts'));
         expect(await read('studio', { kept: kept(null) })).toBeNull();
-        // Saved though some steps can't work there: the schedule names each once and starts.
+        // The saved copy names each step that can't work there once.
         const elsewhere = { ...kept(null), context: { armedWorkflow: { ...kept(null).context.armedWorkflow, failingSteps: [
             { kind: 'action' as const, actionId: 'session.message.send' as const, name: 'Tell my laptop' },
             { kind: 'action' as const, actionId: 'notifications.notify_me' as const }, { kind: 'action' as const, actionId: 'notifications.notify_me' as const }] } } };
@@ -319,7 +320,7 @@ describe('trigger Runs on', () => {
             t('workflows.triggers.custody.roleChanged'));
         // And for the person's own Agent, or its saved key, that changed since.
         const scope = { serverId: home.home.id, accountId: 'artifact-account' };
-        const mine = (updatedAt: number, revision: number) => ({ enabled: true, placements: [{ machineId: 'studio' }],
+        const mine = (updatedAt: number, revision: number) => ({ ...savedSet,
             context: { armedWorkflow: { bodyVersions: {}, holder, ownAgents: [{ definitionId: 'mine', updatedAt, secrets: [{ resourceId: 'mine-key', revision }] }] } } });
         expect(await read('studio', { kept: mine(1, 1) })).toBeNull();
         const ref = formatSharedSavedSecretRefV1('mine-key');

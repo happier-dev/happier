@@ -948,9 +948,10 @@ describe('Account Workflow Library and settings', () => {
         await reopened.unmount();
 
         const [saved] = await listWorkflowTriggerSets({ automationId });
-        if (!saved?.project || !saved.context?.executionTarget || saved.target?.kind !== 'workflow') {
+        if (!saved?.project?.machineId || !saved.context?.executionTarget || saved.target?.kind !== 'workflow') {
             throw new Error('Expected the saved trigger set to reference its Workflow and run target');
         }
+        const { machineId, directory, workspaceRefId, sessionPlacement } = saved.project;
         const artifact = await getWorkflowDefinition({ definitionId: saved.target.ref });
         const destinations = [];
         for (const [triggerId, attentionKind] of [[editedId, 'approval'], [siblingId, 'blocked']] as const) {
@@ -971,8 +972,8 @@ describe('Account Workflow Library and settings', () => {
                 context: { source: { kind: 'automation', automationId, definitionId: artifact.definitionId,
                     revision: artifact.revision, savedBy: artifact.savedBy ?? null },
                 actionCaller: { kind: 'automationRun', runId, automationId, cause },
-                inputs: saved.context.inputs ?? {}, machineId: saved.project.machineId, executionTarget: saved.context.executionTarget,
-                workspaceTarget: { project: { ...saved.project, checkoutRootPath: saved.project.directory } },
+                inputs: saved.context.inputs ?? {}, machineId, executionTarget: saved.context.executionTarget,
+                workspaceTarget: { project: { machineId, directory, workspaceRefId, checkoutRootPath: directory }, sessionPlacement },
                 origin: { kind: 'direct', originSessionId: evidence.sourceSessionId }, authorization: { principal: { kind: 'host' } } },
                 effects: { resolveTargetAvailability: async () => true },
                 admission: { kind: 'trigger', workDepth: 0, admitLeaf: async (leaf, { permissionCeiling }) => admitAgentStartV1(
