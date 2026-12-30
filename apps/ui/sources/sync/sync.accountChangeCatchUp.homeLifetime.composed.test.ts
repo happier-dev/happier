@@ -608,7 +608,7 @@ describe('sync AccountChange catch-up projection · Home lifetimes', () => {
             expect(wakes).toEqual([]);
             expect(wakeRuntime.changesCursor).toBe(durableCursor);
             await waitForHomeGovernance(() => expect(getSessionName(renderedRow())).toBe('After rename'));
-            expect(storage.getState().sessions[sessionId]?.metadataVersion).toBe(retained ? 1 : undefined);
+            expect(storage.getState().sessions[sessionId]?.metadataVersion).toBe(retained ? 2 : undefined);
             expect(requests.filter(path => path === '/v2/sessions/read-batch')).toHaveLength(1);
             expect(requests).not.toContain('/v2/changes');
             expect(requests).not.toContain('/v2/sessions');

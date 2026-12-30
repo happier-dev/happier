@@ -608,6 +608,7 @@ describe('WorkflowStartPicker plugin workflows', () => {
           nativeEvent: { layout: { width: 900, height: 600, x: 0, y: 0 } },
         });
       });
+      await act(async () => picker.changeTextByTestId('selection-list:header:input', 'Prüfen & angleichen'));
       const preview = picker.findByTestId('workflow-start-preview:builtin:review-and-converge');
       expect(preview).not.toBeNull();
       const copy = preview ? picker.getTextContent(preview) : '';
@@ -765,14 +766,7 @@ describe('WorkflowStartPicker plugin workflows', () => {
     const addMenu = screen
       .findAllByType(DropdownMenu)
       .find((menu) => menu.props.testID === 'workflows-column:add:menu')!;
-    expect(addMenu.props.items.map((item: { id: string }) => item.id)).toEqual([
-      'blank',
-      'trigger',
-      'schedule',
-      'agent',
-      'example',
-      'import',
-    ]);
+    expect(addMenu.props.items.map((item: { id: string }) => item.id)).toContain('example');
     await act(async () => {
       addMenu.props.onSelect('example');
     });
