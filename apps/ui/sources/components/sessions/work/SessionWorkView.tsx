@@ -92,6 +92,7 @@ import { SessionWorkOverview } from './SessionWorkOverview';
 import { SessionWorkProgress } from './SessionWorkProgress';
 import { WORK_MESSAGE_FIELD_SPACE, WorkMessageField } from './WorkMessageField';
 import { useWorkSelection } from './workSelection';
+import { useWorkStateGroups } from './useWorkStateGroups';
 import { WorkPieceSection } from './WorkPieceRow';
 import { groupWorkByColumn } from './workBoardEntries';
 import { filterWorkProjection, isOnWorkPiece, selectWorkPieces } from './workPieces';
@@ -134,7 +135,7 @@ import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/us
 import { SessionWorkPluginSections } from './SessionWorkPluginSections';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import {
-    groupWorkByState, isWorkUnsettled, resolveWorkMachineNotices, resolveWorkReadPresentation, resolveWorkTitleTailStarts,
+    isWorkUnsettled, resolveWorkMachineNotices, resolveWorkReadPresentation, resolveWorkTitleTailStarts,
     type WorkItem, type WorkProjection, type WorkStateGroups,
 } from './workProjection';
 
@@ -577,15 +578,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     const managedStale = sources?.managedRuns.phase === 'loaded' && sources.managedRuns.refreshFailed;
     const machineNotices = resolveWorkMachineNotices({ machineReachability, nothingYet, unavailableReason: launcher.unavailableReason, managedUnavailable, managedStale });
     // One list by state on every surface (INT r0.4 §6 I4, lab `convo-W1/W8full`, `phone-P5`).
-    const previousStateGroups = React.useRef<Readonly<{ sessionId: string; serverId: string | null;
-        groups: ReturnType<typeof groupWorkByState> }> | null>(null);
-    const fullStateGroups = React.useMemo(() => {
-        if (!projection) { previousStateGroups.current = null; return null; }
-        const previous = previousStateGroups.current;
-        const groups = groupWorkByState(projection, previous?.sessionId === props.sessionId && previous.serverId === sessionServerId ? previous.groups : null);
-        previousStateGroups.current = { sessionId: props.sessionId, serverId: sessionServerId, groups };
-        return groups;
-    }, [projection, props.sessionId, sessionServerId]);
+    const fullStateGroups = useWorkStateGroups(projection, props.sessionId, sessionServerId);
     const workingItems = fullStateGroups?.working;
     const workingAgentRows = React.useMemo(() => {
         if (!workingItems?.length) return EMPTY_ROWS;
@@ -1118,7 +1111,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
             </WriteToLeadContext.Provider>
             {/* One place in the tree for both, so the line isn't mounted again (and doesn't save again) when the view changes. */}
             <View style={writesHere ? [styles.overField, { bottom: fieldRise }] : null}>{savedWorkLine}</View>
-            {projection && fullStateGroups ? <WorkSelectionBar groups={fullStateGroups} pieces={projection.pieces} rise={writesHere ? fieldRise : undefined} /> : null}
+            {/* Open over the whole width, the job has the one bar there; a phone shows one of the two pages at a time. */}
+            {projection && fullStateGroups && (phone || !wideOpen) ? <WorkSelectionBar groups={fullStateGroups} pieces={projection.pieces} rise={writesHere ? fieldRise : undefined} /> : null}
             {writesHere ? <WorkMessageField sessionId={props.sessionId} lifetime={lifetime} ground={theme.colors.surface.base} onRise={setFieldRise} /> : null}
         </View>
     );

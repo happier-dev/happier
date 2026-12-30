@@ -1,6 +1,7 @@
 import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
+import { View } from 'react-native';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
 
@@ -29,6 +30,14 @@ const { WorkSelectionProvider, useWorkSelection } = await import('./workSelectio
 const { WorkSelectionBar } = await import('./WorkSelectionBar');
 const { WorkStopsProvider } = await import('./workStops');
 const { readWorkSessionKey } = await import('./workProjection');
+const { SessionWorkMapDetailsView, createSessionWorkMapDetailsTab } = await import('./SessionWorkMapDetailsView');
+const { SessionWorkView } = await import('./SessionWorkView');
+const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+const { PaneMainColumnContext } = await import('@/components/appShell/panes/mainColumn/usePaneMainColumn');
+const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
+const { SessionViewerSourceAccountScopeProvider } = await import('@/components/sessions/viewer/SessionViewerSourceAccountScope');
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 
 import type { WorkItem } from './workProjection';
 
@@ -100,6 +109,15 @@ function Chooser() {
     choose = titles => select(titles.map(keyOf));
     return null;
 }
+/** The Tasks as this pane holds them, and as pieces of the lead's work. */
+function readTasks(sources: ReturnType<typeof useSessionWorkSourcesOwner>) {
+    const { serverId } = connection;
+    const facts = Object.entries(tasks).map(([taskId, task]) => ({ title: taskId, task: { address: { ownerAccountId: 'nora', taskId }, ...task, ...(task.state === 'unstarted' ? { readiness: { ready: true } } : {}) } }));
+    const taskItems = { sessionId: 'lead', scope: { serverId, accountId: 'nora' }, items: { linkedRefs: [], complete: true,
+        items: new Map(facts.map(item => [buildWorkBoardItemKeyV1({ kind: 'task', pluginId: 'happier.triage', qualifiedId: { serverId, id: item.title } }), item])) } } as unknown as typeof sources.taskItems;
+    return { taskItems, read: projectWorkPieces(facts.map(({ title, task }) =>
+        projectSessionWorkTaskPiece({ ...task, title } as unknown as Parameters<typeof projectSessionWorkTaskPiece>[0], 'lead', 'nora')), []) };
+}
 function Pane() {
     const { serverId } = connection;
     const [, again] = React.useReducer((count: number) => count + 1, 0);
@@ -107,12 +125,8 @@ function Pane() {
     const activity = useSessionAgentActivity({ sessionId: 'lead', serverId });
     const sources = useSessionWorkSourcesOwner({ sessionId: 'lead', serverId,
         ownerMetadata: storage.getState().sessions.lead?.metadata ?? null, agentActivity: activity });
-    const facts = Object.entries(tasks).map(([taskId, task]) => ({ title: taskId, task: { address: { ownerAccountId: 'nora', taskId }, ...task, ...(task.state === 'unstarted' ? { readiness: { ready: true } } : {}) } }));
-    const taskItems = { sessionId: 'lead', scope: { serverId, accountId: 'nora' }, items: { linkedRefs: [], complete: true,
-        items: new Map(facts.map(item => [buildWorkBoardItemKeyV1({ kind: 'task', pluginId: 'happier.triage', qualifiedId: { serverId, id: item.title } }), item])) } } as unknown as typeof sources.taskItems;
-    const { pieces: read } = projectWorkPieces(facts.map(({ title, task }) =>
-        projectSessionWorkTaskPiece({ ...task, title } as unknown as Parameters<typeof projectSessionWorkTaskPiece>[0], 'lead', 'nora')), []);
-    const pieces = read.map(piece => piece.title === 'Search' && tasks.Search!.state === 'started' ? { ...piece, group: 'failed' as const }
+    const { taskItems, read } = readTasks(sources);
+    const pieces = read.pieces.map(piece => piece.title === 'Search' && tasks.Search!.state === 'started' ? { ...piece, group: 'failed' as const }
         : piece.title === 'Table' ? { ...piece, group: 'working' as const, workerKeys: [readWorkSessionKey('page')] } : piece);
     const key = readWorkSessionKey('page');
     const rows = new Map([[key, { kind: 'session', key, title: 'Page', agentId: 'claude', status: { bucket: 'working', state: 'working' }, open: { kind: 'session', sessionId: 'page' },
@@ -241,3 +255,62 @@ it('gives chosen pieces to a new agent, asks a lost start for the same start aga
     expect(second.get('Form')).toEqual({ ...first.get('Form'), take: { expectedVersion: 6 } });
     expect(execute.mock.calls.filter(([action]) => action === 'session.stop')).toHaveLength(1);
 });
+
+/** The job over the whole width with the chat away, alone or with Work open beside it. */
+function WholeWidth(props: Readonly<{ beside: boolean }>) {
+    const { serverId } = connection;
+    const scopeId = createSessionPaneScopeId('lead', serverId);
+    const activity = useSessionAgentActivity({ sessionId: 'lead', serverId });
+    const sources = useSessionWorkSourcesOwner({ sessionId: 'lead', serverId,
+        ownerMetadata: storage.getState().sessions.lead?.metadata ?? null, agentActivity: activity });
+    const [lifetime] = React.useState(captureActiveServerAccountScopeLifetime);
+    const { read, taskItems } = readTasks(sources);
+    const projected = { ...sources.projection, ...read };
+    return <SessionViewerSourceAccountScopeProvider accountLifetime={lifetime}>
+        <PaneMainColumnContext.Provider value={CHAT_AWAY}><AppPaneProvider>
+            <SessionWorkSourcesProvider value={{ ...sources, taskItems, projection: projected }}>
+                <Opened scopeId={scopeId} />
+                {props.beside ? <View testID="work-pane"><SessionWorkView sessionId="lead" serverId={serverId} scopeId={scopeId} /></View> : null}
+                <View testID="whole-width"><SessionWorkMapDetailsView sessionId="lead" serverId={serverId} scopeId={scopeId} /></View>
+            </SessionWorkSourcesProvider>
+        </AppPaneProvider></PaneMainColumnContext.Provider>
+    </SessionViewerSourceAccountScopeProvider>;
+}
+const CHAT_AWAY: React.ContextType<typeof PaneMainColumnContext> = { hidden: true, canHide: true, folded: false, labels: { hideLabel: '', showLabel: '' }, identity: { name: 'Claude' },
+    setHidden: () => {}, requestHidden: () => {}, toggle: () => {} };
+function Opened({ scopeId }: Readonly<{ scopeId: string }>) {
+    const { openDetailsTab } = useAppPaneScope(scopeId);
+    React.useEffect(() => { openDetailsTab(createSessionWorkMapDetailsTab({ sessionId: 'lead' }), { intent: 'pinned' }); }, [openDetailsTab]);
+    return null;
+}
+
+it.each([false, true])('acts on what is chosen over the whole width in one bar, in every view (Work beside it: %s)', async beside => {
+    tasks = { Cart: tasks.Cart!, Menu: tasks.Menu!, Form: tasks.Form! };
+    const screen = await renderScreen(<WholeWidth beside={beside} />, {
+        wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider> });
+    const page = () => screen.findHostByTestId('whole-width')!;
+    const inPage = (testID: string) => page().findAll(({ props, type }) => typeof type === 'string' && props.testID === testID).length;
+    const bars = () => screen.root.findAll(({ props, type }) => typeof type === 'string' && props.testID === 'work-selection-bar').length;
+    const check = async (title: string) => act(async () => {
+        page().findAll(({ props }) => props.testID === `session-work-board-choose:${keyOf(title)}` && typeof props.onPress === 'function')[0]!.props.onPress({});
+    });
+    const resize = (width: number) => act(async () => { screen.findHostByTestId('session-work-wide-width')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 0 } } }); });
+    // Columns beside each other draw no cards in this environment: here they are chosen under each other.
+    await resize(500);
+    expect(inPage('work-message')).toBe(1);
+    await check('Cart');
+    await resize(1000);
+    for (const view of ['board', 'map', 'timeline', 'board']) {
+        await screen.pressByTestIdAsync(`session-work-wide-view:${view}`);
+        expect([view, inPage('work-selection-bar'), bars(), inPage('work-message')]).toEqual([view, 1, 1, 0]);
+    }
+    await screen.pressByTestIdAsync('work-selection-end');
+    expect([bars(), inPage('work-message')]).toEqual([0, 1]);
+
+    await resize(500);
+    await check('Cart');
+    await check('Menu');
+    await screen.pressByTestIdAsync('work-selection-accept');
+    await act(async () => { await vi.waitFor(() => expect(inPage(TRAY)).toBe(1), { timeout: 30_000 }); });
+    expect([tasks.Cart!.state, bars(), inPage('work-message')]).toEqual(['completed', 0, 1]);
+}, 180_000);

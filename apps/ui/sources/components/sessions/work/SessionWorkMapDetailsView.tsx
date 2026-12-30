@@ -8,6 +8,7 @@ import { useSessionViewShellSession } from '@/components/sessions/shell/sessionV
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { usePageScroller } from '@/components/ui/lists/pageScroller';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -28,6 +29,8 @@ import { useWorkShow } from './WorkShowFilter';
 import { useWorkViewPreference } from './workViewPreference';
 import { WORK_MESSAGE_FIELD_SPACE, WorkMessageField } from './WorkMessageField';
 import { useWorkSelection } from './workSelection';
+import { WorkSelectionBar } from './WorkSelectionBar';
+import { useWorkStateGroups } from './useWorkStateGroups';
 import { useWorkStops } from './workStops';
 import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 
@@ -57,7 +60,9 @@ const stylesheet = StyleSheet.create(() => ({
     frame: { flex: 1, minHeight: 0 },
     scroll: { flex: 1, minHeight: 0 },
     overField: { position: 'absolute', left: 0, right: 0, zIndex: 13 },
-    clearsField: { paddingBottom: WORK_MESSAGE_FIELD_SPACE },
+    // The bar brings its own space around it; here it stands as far in as the page's text.
+    overEnd: { position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 13 },
+    overWideEnd: { left: 12, right: 12, bottom: 6 },
     content: { paddingHorizontal: 16, paddingBottom: 16, gap: 16 },
     tabs: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
     more: { marginLeft: 'auto' },
@@ -100,13 +105,16 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
         projection: shownWork,
         active: view === 'map',
     });
-    // With the chat away, this page carries the line to whoever leads. Who is chosen in the List gets its own bar there.
+    // With the chat away, this page carries the line to whoever leads. Whoever is chosen gets the one bar in its place.
     const { theme } = useUnistyles();
     const chatAway = usePaneMainColumn()?.hidden === true;
     const { lead: messageTarget } = useWorkStops();
     const { selecting } = useWorkSelection();
     const field = chatAway && !selecting && messageTarget && lifetime && presented;
     const [fieldRise, setFieldRise] = React.useState(0);
+    const [barHeight, setBarHeight] = React.useState(0);
+    const onBarLayout = React.useCallback((event: LayoutChangeEvent) => setBarHeight(Math.round(event.nativeEvent.layout.height)), []);
+    const groups = useWorkStateGroups(projection, props.sessionId, props.serverId);
     // Beside an open chat this tab is as narrow as the pane, and its views take the pane's form.
     const [width, setWidth] = React.useState(0);
     const wide = width >= WIDE_WORK_MIN;
@@ -114,6 +122,8 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     const startedAtMs = session?.createdAt ?? null;
     const lead = React.useMemo(() => ({ key: `session:${props.sessionId}`, title: leadTitle, agentId: leadAgentId, startedAtMs }),
         [leadAgentId, leadTitle, props.sessionId, startedAtMs]);
+    /** What the page needs free at its end for what floats there. */
+    const endSpace = selecting ? barHeight + 16 : field ? WORK_MESSAGE_FIELD_SPACE : undefined;
     if (!projection || !shownWork || (view === 'map' && !map)) {
         return (
             <View style={styles.content}>
@@ -146,7 +156,11 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     const framed = (body: React.ReactNode) => (
         <View style={styles.frame}>
             {body}
-            <View style={field ? [styles.overField, { bottom: fieldRise }] : null}>{savedWorkLine}</View>
+            <View style={selecting || field ? [styles.overField, { bottom: selecting ? barHeight : fieldRise }] : null}>{savedWorkLine}</View>
+            {selecting ? <ScrollEdgeFades color={theme.colors.surface.base} size={WORK_MESSAGE_FIELD_SPACE} edges={{ bottom: true }} /> : null}
+            {groups ? <View testID="session-work-wide-selection" pointerEvents="box-none" style={selecting ? [styles.overEnd, wide ? styles.overWideEnd : null] : null} onLayout={selecting ? onBarLayout : undefined}>
+                <WorkSelectionBar groups={groups} pieces={projection.pieces} rise={field ? fieldRise : undefined} />
+            </View> : null}
             {field ? <WorkMessageField sessionId={props.sessionId} lifetime={lifetime} ground={theme.colors.surface.base} onRise={setFieldRise} /> : null}
         </View>
     );
@@ -155,13 +169,13 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
             <View style={styles.timelineTabs}>{tabs}</View>
             {pause.refused ? pause.line : null}
             <View testID="session-work-wide-width" onLayout={onWidth} />
-            {width === 0 ? null : <SessionWorkTimeline fills endSpace={field ? WORK_MESSAGE_FIELD_SPACE : undefined} lead={lead} live={projection.summary.outstanding > 0} projection={shownWork} size={wide ? 'page' : 'pane'}
+            {width === 0 ? null : <SessionWorkTimeline fills endSpace={endSpace} lead={lead} live={projection.summary.outstanding > 0} projection={shownWork} size={wide ? 'page' : 'pane'}
                 sessionId={props.sessionId} serverId={props.serverId ?? null} lifetime={presented ? lifetime : null} onOpenItem={openItem} canOpenItem={canOpenItem} />}
         </>,
     );
     const { onWheel, ...pageHandlers } = page.handlers;
     return framed(page.provide(
-        <ScrollView ref={scrollRef} style={[...page.style]} contentContainerStyle={field ? [styles.content, styles.clearsField] : styles.content} {...pageHandlers}
+        <ScrollView ref={scrollRef} style={[...page.style]} contentContainerStyle={endSpace === undefined ? styles.content : [styles.content, { paddingBottom: endSpace }]} {...pageHandlers}
             {...(onWheel ? { onWheel } as object : {})}>
             {tabs}
             {pause.refused ? pause.line : null}
