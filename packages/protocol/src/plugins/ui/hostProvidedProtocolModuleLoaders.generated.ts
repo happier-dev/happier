@@ -971,6 +971,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/automations/pullRequestTrigger': () => require('@happier-dev/protocol/automations/pullRequestTrigger'),
     '@happier-dev/protocol/automations/result-delivery': () => require('@happier-dev/protocol/automations/result-delivery'),
     '@happier-dev/protocol/automations/run-cause': () => require('@happier-dev/protocol/automations/run-cause'),
+    '@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1': () => require('@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1'),
     '@happier-dev/protocol/backends': () => require('@happier-dev/protocol/backends'),
     '@happier-dev/protocol/backends/index': () => require('@happier-dev/protocol/backends/index'),
     '@happier-dev/protocol/backends/targets/backendTargetRef': () => require('@happier-dev/protocol/backends/targets/backendTargetRef'),

@@ -4089,8 +4089,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.gifFilesCanBeImported'
     | 'plugins.design.ui.gifUnavailable'
     | 'plugins.design.ui.giveAgentsInASense'
-    | 'plugins.design.ui.goesOutWithYourNextRelease'
+    | 'plugins.design.ui.goesOntoThePage'
     | 'plugins.design.ui.goesToThisSessionAnd'
+    | 'plugins.design.ui.goesWithNextRelease'
     | 'plugins.design.ui.googleFontsByName'
     | 'plugins.design.ui.gradient'
     | 'plugins.design.ui.gradientFade'
@@ -4132,6 +4133,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.home'
     | 'plugins.design.ui.horizontal'
     | 'plugins.design.ui.horizontalAutoLayout'
+    | 'plugins.design.ui.howDesignsReach'
     | 'plugins.design.ui.howProjectLooks'
     | 'plugins.design.ui.howTheNextDesignsShould'
     | 'plugins.design.ui.hue'
@@ -4628,6 +4630,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.range'
     | 'plugins.design.ui.reExtract'
     | 'plugins.design.ui.reReadRepo'
+    | 'plugins.design.ui.reachPage'
+    | 'plugins.design.ui.reachPageBody'
+    | 'plugins.design.ui.reachPageTooMany'
+    | 'plugins.design.ui.reachRelease'
+    | 'plugins.design.ui.reachReleaseBody'
     | 'plugins.design.ui.reactVueSvelteHtmlSvg'
     | 'plugins.design.ui.reactions'
     | 'plugins.design.ui.reactions2'
@@ -16491,8 +16498,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.gifFilesCanBeImported",
   "plugins.design.ui.gifUnavailable",
   "plugins.design.ui.giveAgentsInASense",
-  "plugins.design.ui.goesOutWithYourNextRelease",
+  "plugins.design.ui.goesOntoThePage",
   "plugins.design.ui.goesToThisSessionAnd",
+  "plugins.design.ui.goesWithNextRelease",
   "plugins.design.ui.googleFontsByName",
   "plugins.design.ui.gradient",
   "plugins.design.ui.gradientFade",
@@ -16534,6 +16542,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.home",
   "plugins.design.ui.horizontal",
   "plugins.design.ui.horizontalAutoLayout",
+  "plugins.design.ui.howDesignsReach",
   "plugins.design.ui.howProjectLooks",
   "plugins.design.ui.howTheNextDesignsShould",
   "plugins.design.ui.hue",
@@ -17030,6 +17039,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.range",
   "plugins.design.ui.reExtract",
   "plugins.design.ui.reReadRepo",
+  "plugins.design.ui.reachPage",
+  "plugins.design.ui.reachPageBody",
+  "plugins.design.ui.reachPageTooMany",
+  "plugins.design.ui.reachRelease",
+  "plugins.design.ui.reachReleaseBody",
   "plugins.design.ui.reactVueSvelteHtmlSvg",
   "plugins.design.ui.reactions",
   "plugins.design.ui.reactions2",
