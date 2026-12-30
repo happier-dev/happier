@@ -11,6 +11,7 @@ import { addConfiguredSourceInstance, removeConfiguredSourceInstance } from '../
 import { mintTriageOpaqueIdV1 } from '../../opaqueId.js';
 import { useTriageDurableAccount, type TriageDurableAccountV1 } from '../durable/accountDurableState.js';
 import { TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1, type TriageConfiguredSourceInstanceV1, type TriageSourceInstanceDraftV1 } from '@happier-dev/triage-protocol/v1';
+import { readInternalTaskSourceNameV1 } from '../../internalTasks/identity.js';
 import { readTargetedContributionAccountDataSourcesV1 } from '../../corpus/configuration/accountDataSources.js';
 import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 
@@ -104,13 +105,14 @@ export function useTriageConfiguredSources(
       configurationRowId: record.rowId,
       configurationRevision: record.revision,
       configured: record.value.configured,
-      displayLabel: record.value.configured.locator?.displayLabel ?? record.value.configured.localInstanceKey,
+      displayLabel: readInternalTaskSourceNameV1(record.value.configured.instance.source, text)
+        ?? record.value.configured.locator?.displayLabel ?? record.value.configured.localInstanceKey,
       removable: !result.automaticSourceInstanceIds.includes(record.value.configured.instance.sourceInstanceId),
       ...(record.value.configured.locator?.displayPath === undefined
         ? {}
         : { displayPath: record.value.configured.locator.displayPath }),
     })));
-  }, [accountDataSources, currentRead]);
+  }, [accountDataSources, currentRead, text]);
   const unavailableReason = durable.collections === null
     ? text('plugins.triage.surface.sources.unavailable', UNAVAILABLE_REASON)
     : currentRead?.unavailableReason ?? null;

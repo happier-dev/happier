@@ -16,7 +16,7 @@ import { projectPullRequestStatusFactsV1, type PullRequestStatusFactsV1 } from '
 
 import type { ProjectedObservationV1 } from '../../corpus/fold/projectedObservation.js';
 import type { TriageListLaneV1, TriageListRowV1 } from '../../projection/listWindow.js';
-import { isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { isInternalTaskReferenceV1, readInternalTaskSourceNameV1 } from '../../internalTasks/identity.js';
 import { readTriageSourceStatusSignalV1, type TriageListRowSignalV1 } from '../list/sections.js';
 import { readTriageKindNameInSentenceV1 } from './sourceSurface.js';
 import { projectTriageEntryDisplay, type TriageEntryDisplayTextV1, type TriageEntryDisplayV1 } from '../window/entryDisplay.js';
@@ -242,10 +242,11 @@ export function projectTriageDetailHeaderV1(
   // The row's own display owner: the "You" rule and the mark's facts are read there, never re-derived here.
   const display = projectTriageEntryDisplay(row, input.text);
   // A source may address an entry by its own title (a personal task): saying it twice is not an address.
+  const builtInName = readInternalTaskSourceNameV1(row.entryRef.source, input.text ?? fallbackText);
   const addressLabel = (present?.locator.displayPath !== undefined && present.locator.displayPath !== present.snapshot.title
-    ? present.locator.displayPath : undefined) ?? present?.snapshot.scopeDisplayName ?? present?.snapshot.scopeLabel ?? identity.sourceLabel;
+    ? present.locator.displayPath : undefined) ?? (present === null ? undefined : builtInName) ?? present?.snapshot.scopeDisplayName ?? present?.snapshot.scopeLabel ?? identity.sourceLabel;
   const breadcrumb = present === null ? null : Object.freeze([
-    present.snapshot.scopeLabel,
+    builtInName ?? present.snapshot.scopeLabel,
     ...(present.snapshot.designation === undefined ? [] : [present.snapshot.designation]),
   ]);
   const addressSaysBreadcrumb = kind?.workflowSubject === 'issue'

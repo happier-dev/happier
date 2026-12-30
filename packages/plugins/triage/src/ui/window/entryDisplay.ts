@@ -10,6 +10,7 @@ import {
 import type { PluginUiIconTokenV1 } from '@happier-dev/plugin-sdk/ui';
 
 import { triageEntryRowKey, type TriageListRowV1 } from '../../projection/listWindow.js';
+import { readInternalTaskSourceNameV1 } from '../../internalTasks/identity.js';
 import { readTriageAttentionReasonDangerV1, readTriageAttentionReasonIconV1 } from '../../corpus/attention/deriveAttention.js';
 
 /**
@@ -184,6 +185,8 @@ export function projectTriageEntryDisplay(
 ): TriageEntryDisplayV1 {
   const snapshot = row.content?.outcome.snapshot;
   const presence = presenceDetail(row, text);
+  const scopeDisplayName = snapshot?.scopeDisplayName === undefined ? undefined
+    : readInternalTaskSourceNameV1(row.entryRef.source, text) ?? snapshot.scopeDisplayName;
   // Attention outranks a presence note only when the row is actually present:
   // "your review is requested" over an entry the source no longer reports would
   // send the reader somewhere that is not there.
@@ -209,7 +212,7 @@ export function projectTriageEntryDisplay(
     // entry id is the only true thing we know about this row.
     title: snapshot?.title ?? row.entryRef.entryId,
     scopeLabel: snapshot?.scopeLabel ?? row.entryRef.collisionScope,
-    ...(snapshot?.scopeDisplayName === undefined ? {} : { scopeDisplayName: snapshot.scopeDisplayName }),
+    ...(scopeDisplayName === undefined ? {} : { scopeDisplayName }),
     ...(snapshot?.scopeUnitId === undefined ? {} : { scopeUnitId: snapshot.scopeUnitId }),
     identifierLabel: row.content?.outcome.locator.displayPath ?? row.entryRef.entryId,
     summary: snapshot?.summary ?? null,

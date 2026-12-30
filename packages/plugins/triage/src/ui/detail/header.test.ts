@@ -204,7 +204,10 @@ describe('projectTriageDetailHeaderV1', () => {
         expect(projected.breadcrumb).toEqual(breadcrumb);
     });
 
-    it('names a Happier task\'s place once, in its facts line', () => {
+    it.each([
+        ['English', undefined, INTERNAL_TASK_SOURCE_LABEL_V1],
+        ['German', (key: string, fallback?: string) => key === 'plugins.triage.source.tasks' ? 'Happier-Aufgaben' : fallback ?? key, 'Happier-Aufgaben'],
+    ] as const)('names a Happier task\'s place once, in its facts line (%s)', (_language, text, name) => {
         const outcome = testkitPresentOutcome({ locator: testkitLocator({ displayPath: 'New checkout' }),
             snapshot: testkitSnapshot({ title: 'New checkout', scopeLabel: INTERNAL_TASK_SOURCE_LABEL_V1, scopeDisplayName: INTERNAL_TASK_SOURCE_LABEL_V1 }),
             viewer: testkitViewer() });
@@ -212,9 +215,9 @@ describe('projectTriageDetailHeaderV1', () => {
             row: { ...row(), entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('t1') },
                 content: { sourceInstanceId: INSTANCE, observedAtMs: 1_000, outcome }, observations: [{ sourceInstanceId: INSTANCE, observedAtMs: 1_000, outcome }] },
             lanes: [HEALTHY_LANE], connectionLabel: null, sourceDescriptor: INTERNAL_TASK_DESCRIPTOR_V1,
-            linkedSessions: [], linkedSessionsHasMore: false,
+            linkedSessions: [], linkedSessionsHasMore: false, ...(text === undefined ? {} : { text }),
         });
-        expect(projected.addressLabel).toBe(INTERNAL_TASK_SOURCE_LABEL_V1);
+        expect(projected.addressLabel).toBe(name);
         expect(projected.breadcrumb).toBeNull();
     });
 

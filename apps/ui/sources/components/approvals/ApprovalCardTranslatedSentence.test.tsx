@@ -33,7 +33,7 @@ it('uses the localized widget size in the retained approval sentence', async () 
     });
     const preview = { summary: 'Add “Reiseplan” (small) to Session board.' };
     expect(readApprovalPreviewSummary(preview, { actionId, actionArgs, status: 'open' }))
-        .toBe(`„Reiseplan“ (${t('widgetAdd.sizes.small')}) hinzufügen: Session-Board.`);
+        .toBe(`Session-Board: „Reiseplan“ (${t('widgetAdd.sizes.small')}) hinzufügen.`);
 });
 
 it('localizes technical widget and setting labels while retaining exact operands', async () => {

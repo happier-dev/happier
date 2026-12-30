@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { CORPUS_LANE } from '../../corpus/fold/lane.js';
 import type { ProjectedObservationV1 } from '../../corpus/fold/projectedObservation.js';
+import { INTERNAL_TASK_SOURCE_LABEL_V1, INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import type { TriageListRowV1 } from '../../projection/listWindow.js';
 import {
   testkitLocator,
@@ -91,6 +92,16 @@ describe('projectTriageEntryDisplay', () => {
     expect(projectTriageEntryDisplay(row({ content: {
       sourceInstanceId: INSTANCE_A, observedAtMs: 1_000, outcome,
     } }))).toMatchObject({ scopeLabel: 'group/subgroup/project', scopeDisplayName: 'Project name' });
+  });
+  it('names the built-in tasks source in the reader’s language and leaves an equal name from another source alone', () => {
+    const observation = present({ sourceInstanceId: INSTANCE_A, title: 'Same title', observedAtMs: 1_000 });
+    if (observation.outcome.kind !== 'present') throw new Error('Expected present fixture');
+    const content = { sourceInstanceId: INSTANCE_A, observedAtMs: 1_000, outcome: { ...observation.outcome,
+      snapshot: { ...observation.outcome.snapshot, scopeDisplayName: INTERNAL_TASK_SOURCE_LABEL_V1 } } };
+    const german = (key: string, fallback?: string) => key === 'plugins.triage.source.tasks' ? 'Happier-Aufgaben' : fallback ?? key;
+    expect(projectTriageEntryDisplay(row({ content, entryRef: { ...entryRef(), source: INTERNAL_TASK_SOURCE_V1 } }), german))
+      .toMatchObject({ scopeDisplayName: 'Happier-Aufgaben' });
+    expect(projectTriageEntryDisplay(row({ content }), german)).toMatchObject({ scopeDisplayName: INTERNAL_TASK_SOURCE_LABEL_V1 });
   });
   it('retains the source-owned display path without parsing opaque identity or routing data', () => {
     const observation = present({ sourceInstanceId: INSTANCE_A, title: 'Same title', observedAtMs: 1_000 });

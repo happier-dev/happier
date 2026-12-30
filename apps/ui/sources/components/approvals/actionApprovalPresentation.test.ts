@@ -74,7 +74,7 @@ describe('the shared Action approval presentation owner', () => {
     });
 
     it.each([
-        ['de', '„S15“ (Klein) hinzufügen: Session-Board.', 'Kein Netzwerkzugriff'],
+        ['de', 'Session-Board: „S15“ (Klein) hinzufügen.', 'Kein Netzwerkzugriff'],
         ['fr', 'Ajouter « S15 » (Petit) : Tableau de session.', 'Aucun accès au réseau'],
     ] as const)('presents the widget surface as a separate place in %s and keeps network access visible', async (language, summary, network) => {
         await preloadTranslations(language);
