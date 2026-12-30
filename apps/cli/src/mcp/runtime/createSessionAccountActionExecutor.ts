@@ -273,6 +273,7 @@ export function createSessionAccountActionExecutor(params: Readonly<{
           createRequest: (capability) => ({ v: 1,
             context: { token: capability, sessionId: params.client.sessionId },
             operation: { kind: 'action.execute', requestId, actionId, input, witness,
+              ...(context?.agentStartWorkCapacityV1 ? { workCapacityV1: context.agentStartWorkCapacityV1 } : {}),
               ...(scmWorkspace?.success ? { scmWorkspace: scmWorkspace.data } : {}),
               ...(context?.reviewCommentPrincipal ? { reviewCommentPrincipal: context.reviewCommentPrincipal } : {}),
               ...(executionRun ? { executionRun: { runId: executionRun.runId, occurrenceId: executionRun.occurrenceId } } : {}),

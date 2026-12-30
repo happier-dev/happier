@@ -1,7 +1,7 @@
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowIdsV1.js';
 import {
   WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
-  WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1,
+  WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1,
 } from '../actionIds.js';
 import { WorkflowDefinitionGetActionResultV1Schema, WorkflowDefinitionUpdateActionResultV1Schema,
   WorkflowRunStartResultV1Schema } from '../../workflows/actionsV1.js';
@@ -857,6 +857,9 @@ export type WorkflowAccountRunActionDeps = Readonly<{
   resolveAccountId: (signal?: AbortSignal) => Promise<string>;
   resolveSubjectServerId?: (signal?: AbortSignal) => Promise<string | null>;
   storage: Storage;
+  editWorkCapacityShare?: (input: Readonly<{
+    runId: string; accountId: string; originSessionId: string; workCapacityShare: number; context: ActionExecutorContext;
+  }>) => Promise<number>;
   definitions: DefinitionReader;
   /** What a contributed Action declares, read by the Machine that has the plugin. */
   listContributedActionDefinitions?: WorkflowTriggerActionsDependencies['listContributedActionDefinitions'];
@@ -2586,6 +2589,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           anotherRound: startsAnotherRound,
           ...(replayRequest.agentOverride ? { agentOverride: replayRequest.agentOverride } : {}) } } : {}),
         admission: args.context.surface === 'agent' ? { kind: 'agent',
+        needsRunWorkCapacityAdmission: args.context.agentStartWorkCapacityV1 !== undefined,
         admitRun: async ({ permissionCeiling, frozenChildrenSavedBy }) => admitActionAgentStartV1(args.context, {
           kind: 'workflow_run', facts: { machineId: projectTarget.machineId, directory: projectTarget.directory,
             permissionMode: permissionCeiling }, ...(originSessionId ? { targetSessionId: originSessionId } : {}),
@@ -2595,7 +2599,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           const resolvedAgentContext = await readAgentStartContext();
           const resolved = resolvedAgentContext && !('ok' in resolvedAgentContext) && facts.role ? { ...resolvedAgentContext,
             roles: { ...resolvedAgentContext.roles, [facts.role.roleId]: facts.role } } : resolvedAgentContext;
-          return admitActionAgentStartV1(args.context, readWorkflowRunLeafStartRequestV1(leaf), resolved,
+          // The Run owns its loan. Leaf preparation still admits policy and reach independently.
+          return admitActionAgentStartV1(args.context.agentStartWorkCapacityV1 === undefined ? args.context
+            : { ...args.context, agentStartWorkCapacityV1: undefined }, readWorkflowRunLeafStartRequestV1(leaf), resolved,
             readWorkflowStepPlacement(args.context, source, facts.frozenChildrenSavedBy));
         } } : { kind: 'user' },
         context: {
@@ -5424,6 +5430,17 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       } catch (error) {
         translateStorageError(error);
       }
+    }
+    if (args.actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1) {
+      const opened = preopenedAccepted ?? await readAccepted(args.input.runId, args.context.signal, undefined, preopenedSnapshot);
+      const accountId = await deps.resolveAccountId(args.context.signal);
+      const originSessionId = opened.snapshot.run.origin.originSessionId;
+      if (opened.snapshot.run.ownerAccountId !== accountId || !originSessionId)
+        throw workflowError('run_access_denied');
+      await assertControllerDominates(args, opened.accepted, ingressContext, deps.isAcceptedAuthorizationCurrent, deps);
+      if (!deps.editWorkCapacityShare) throw workflowError('target_unavailable');
+      const workCapacityShare = await deps.editWorkCapacityShare({ ...args.input, accountId, originSessionId, context: args.context });
+      return WorkflowActionOutputSchemasV1[WORKFLOW_RUN_EDIT_ACTION_ID_V1].parse({ runId: args.input.runId, originSessionId, workCapacityShare });
     }
     if (args.actionId === 'workflow.run.pause' || args.actionId === 'workflow.run.cancel' || args.actionId === 'workflow.run.delete'
       || args.actionId === 'workflow.run.read_state.set') {

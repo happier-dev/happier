@@ -133,7 +133,7 @@ type WorkflowChildrenSavedByV1 = NonNullable<WorkflowAcceptedSnapshotV1['frozenC
 
 export type WorkflowMaterializationAdmissionV1 =
   | Readonly<{ kind: 'user' }>
-  | Readonly<{ kind: 'agent'; admitRun?: (facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; frozenChildrenSavedBy: WorkflowChildrenSavedByV1 }>) => Promise<WorkflowStartAdmissionV1>; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
+  | Readonly<{ kind: 'agent'; needsRunWorkCapacityAdmission?: boolean; admitRun?: (facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; frozenChildrenSavedBy: WorkflowChildrenSavedByV1 }>) => Promise<WorkflowStartAdmissionV1>; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
     facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; role?: ResolvedRoleV1; frozenChildrenSavedBy: WorkflowChildrenSavedByV1 }>) => Promise<WorkflowStartAdmissionV1> }>
   | Readonly<{ kind: 'trigger'; eventOccurrence?: WorkflowTriggerEventOccurrenceV1; workDepth: number; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
     facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; role?: ResolvedRoleV1 }>) => Promise<WorkflowStartAdmissionV1> }>;
@@ -1982,14 +1982,16 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     }), ...fixPermissions]);
   const frozenChildrenSavedBy = Object.fromEntries(forest.childSavedBy);
   let workDepth = input.admission.kind === 'trigger' ? input.admission.workDepth : 0;
+  let workCapacityShareV1: number | undefined;
   let machineDriveReach = input.context.authorization.machineDriveReach;
   let machineDriveReachCallerMachineId = input.context.authorization.machineDriveReachCallerMachineId;
   let callerLimits = input.context.authorization.callerLimits;
-  if (input.admission.kind === 'agent' && agentStartLeaves.length === 0) {
+  if (input.admission.kind === 'agent' && (agentStartLeaves.length === 0 || input.admission.needsRunWorkCapacityAdmission)) {
     const admitted = await input.admission.admitRun?.({ permissionCeiling, frozenChildrenSavedBy });
     if (!admitted) return { ok: false, error: { code: 'target_unavailable', reason: 'run_admission_unavailable' } };
     if (!admitted.ok) return { ok: false, error: admitted.refusal };
     workDepth = admitted.stamped.workDepth;
+    workCapacityShareV1 = admitted.stamped.workCapacityShareV1;
     callerLimits = admitted.stamped.callerLimits;
     if (admitted.stamped.machineDriveReach) {
       machineDriveReach = admitted.stamped.machineDriveReach;
@@ -2118,6 +2120,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     triggerEventValues: replay ? replay.snapshot.triggerEventValues
       : sealWorkflowTriggerEventValuesV1(concrete.values(), input.admission.kind === 'trigger' ? input.admission.eventOccurrence : undefined),
     definition: concrete.get('$root'), authoredDefinition: root, materializedLeaves, frozenChildren, workDepth,
+    ...(workCapacityShareV1 === undefined ? {} : { workCapacityShareV1 }),
     ...(forest.childSavedBy.size > 0 ? { frozenChildrenSavedBy } : {}),
     requiresMachineStartCapacity: workflowRequiresMachineStartCapacityV1(materializedLeaves, input.context, cause),
     targetSessionIds: deriveWorkflowDestinationsV1({ definition: concrete.get('$root')!, materializedLeaves,

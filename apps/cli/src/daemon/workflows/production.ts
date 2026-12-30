@@ -36,7 +36,7 @@ import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepPr
 import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { listWorkflowActionInputIssueFieldsV1, type WorkflowValidationIssueCode } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { WorkflowPaidWorkSourceOutputV1Schema, applyWorkflowInvocationFactV1, classifyWorkflowHoldV1, isTerminalWorkflowInvocationLifecycleV1, isWorkflowHoldAnsweredV1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFactV1Schema, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowOperationErrorCodeV1Schema, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sameStrictJsonValue, StrictJsonValueSchema, type JsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -142,6 +142,7 @@ import {
   currentWorkflowRows,
   hasCurrentWorkflowFailure,
   WorkflowControlBoundary,
+  assertWorkflowAdmissionSignal,
   workflowInvocationKey,
   type WorkflowActionExecutor,
   type WorkflowCoordinatorInvocation,
@@ -351,6 +352,9 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   private stepProgressRefresh?: { promise: Promise<void>; dirty: boolean };
   private readonly loopProgressRefreshes = new Map<string, { promise: Promise<void>; dirty: boolean }>();
   private hasLocalFailure = false;
+  private readonly occupyingAgentSteps = new Set<string>();
+  private readonly capacityWaiters = new Set<() => void>();
+  private capacityReconstructed = false;
   private readonly workingSteps = new Set<string>();
   private readonly stepsWaitingForPerson = new Set<string>();
   private stepActivity: WorkflowStepActivity = 'idle';
@@ -364,6 +368,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       runId: string;
       parentAttempt: number;
       machineId?: string;
+      originSessionId?: string;
       storage: Pick<StorageClient, 'execute'>;
       encryption: WorkflowRunEncryptionV1;
       rootRecordId: string;
@@ -415,6 +420,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     if (params.createdRoot) {
       store.locallyCreatedParents.add(params.rootRecordId);
       store.stepProgressReconstructed = true;
+      store.capacityReconstructed = true;
     }
     const original = await store.readInvocationBindingRow(params.rootRecordId);
     if (!original) throw new Error('workflow_root_invocation_missing');
@@ -579,6 +585,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     this.records.set(key, record);
     this.recordsById.set(index.id, record);
     this.reportStepActivity(record);
+    if (this.params.checkpoint.workCapacityShareV1 !== undefined) this.updateAgentStepCapacity(record);
     const slot = `${index.parentRecordId}:${index.memberOrdinal}`;
     const current = this.currentSlots.get(slot);
     if (!current || current.recordId === record.recordId || record.attempt > current.attempt) this.currentSlots.set(slot, record);
@@ -1484,6 +1491,67 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     return remembered;
   }
 
+  private updateAgentStepCapacity(record: WorkflowCoordinatorInvocation): void {
+    if (record.blockKind !== 'step') return;
+    const { execution, lifecycle, reason } = record;
+    const origin = (execution?.kind === 'session' || execution?.kind === 'session_ready')
+      && execution.sessionId === this.params.originSessionId;
+    if (!origin && reason !== WORKFLOW_SESSION_QUOTA_WAIT_REASON
+      && (lifecycle === 'admitting' || lifecycle === 'cancel_requested'
+        || lifecycle === 'running' && execution?.kind !== 'action')) {
+      this.occupyingAgentSteps.add(record.key);
+    } else if (this.occupyingAgentSteps.delete(record.key)) {
+      this.wakeAgentStepCapacityWaiters();
+    }
+  }
+
+  private wakeAgentStepCapacityWaiters(): void {
+    const share = this.params.checkpoint.workCapacityShareV1;
+    if (share !== undefined && this.occupyingAgentSteps.size >= share) return;
+    for (const wake of this.capacityWaiters) wake();
+  }
+
+  admitAgentStep: NonNullable<WorkflowCoordinatorStore['admitAgentStep']> = async (fact, signal) => {
+    const admission = { ...fact, lifecycle: 'admitting' as const };
+    if (this.params.checkpoint.workCapacityShareV1 === undefined) return await this.commitFact(admission);
+    for (;;) {
+      assertWorkflowAdmissionSignal(signal);
+      const decision = await this.serialized(async () => {
+        assertWorkflowAdmissionSignal(signal);
+        if (!this.capacityReconstructed) {
+          // A reclaimed Run can have live siblings the frontier has yet to open.
+          for (const cached of this.records.values()) this.updateAgentStepCapacity(cached);
+          await this.listByLifecycle({ runId: this.params.runId, lifecycles: ['admitting', 'running', 'cancel_requested'] });
+          this.capacityReconstructed = true;
+        }
+        const share = this.params.checkpoint.workCapacityShareV1;
+        if (share === undefined || this.occupyingAgentSteps.has(fact.key) || this.occupyingAgentSteps.size < share) {
+          return { admitted: await this.commitFact(admission) };
+        }
+        const current = this.records.get(fact.key);
+        if (current?.lifecycle === 'pending') {
+          await this.commitFact({ key: fact.key, lifecycle: 'waiting_for_capacity' });
+        }
+        assertWorkflowAdmissionSignal(signal);
+        const waiting = Promise.withResolvers<void>();
+        const wake = () => waiting.resolve();
+        this.capacityWaiters.add(wake);
+        signal?.addEventListener('abort', wake, { once: true });
+        this.wakeAgentStepCapacityWaiters();
+        return { waiting: waiting.promise, detach: () => {
+          this.capacityWaiters.delete(wake);
+          signal?.removeEventListener('abort', wake);
+        } };
+      });
+      if (decision.admitted) return decision.admitted;
+      try {
+        await decision.waiting;
+      } finally {
+        decision.detach?.();
+      }
+    }
+  };
+
   commitFact = async (
     fact: Parameters<WorkflowCoordinatorStore['commitFact']>[0],
   ): Promise<WorkflowCoordinatorInvocation> => {
@@ -1910,16 +1978,9 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         this.params.revision = Math.max(this.params.revision, run.revision);
         this.params.checkpoint = checkpoint;
       } catch (error) {
-        const snapshot = parseRunSnapshot(await this.params.storage.execute({ operation: 'get', runId: this.params.runId }));
-        const envelope = snapshot.checkpointEnvelope && parseWorkflowStoredContentEnvelopeV1(snapshot.checkpointEnvelope);
-        if (!envelope) throw error;
-        const opened = openWorkflowCheckpointStoredEnvelopeV1({
-          ...openMode(this.params.encryption),
-          binding: { v: 1, purpose: 'checkpoint', accountId: this.params.accountId, runId: this.params.runId },
-          envelope,
-        });
-        if (opened.kind !== 'available') throw error;
-        const current = opened.content;
+        const confirmed = await this.readCurrentCheckpoint().catch(() => null);
+        if (!confirmed) throw error;
+        const { snapshot, checkpoint: current } = confirmed;
         this.params.revision = Math.max(this.params.revision, snapshot.run.revision);
         this.params.checkpoint = current;
         if (current.frontier.nextBlockOrdinal >= nextBlockOrdinal) return;
@@ -2139,8 +2200,48 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     }
   });
 
-  async retainRunSandboxProjectFiles(projectFiles: NonNullable<WorkflowCheckpointEnvelopeV1['runSandboxProjectFiles']>) {
-    const checkpoint = { ...this.params.checkpoint, runSandboxProjectFiles: projectFiles };
+  retainRunSandboxProjectFiles(projectFiles: NonNullable<WorkflowCheckpointEnvelopeV1['runSandboxProjectFiles']>) {
+    return this.serialized(() => this.retainCheckpoint({ ...this.params.checkpoint, runSandboxProjectFiles: projectFiles }));
+  }
+
+  retainWorkCapacityShare(workCapacityShareV1: number, options?: { decreaseOnly: true }): Promise<number> {
+    return this.serialized(async () => {
+      const current = this.params.checkpoint.workCapacityShareV1;
+      if (options?.decreaseOnly && (current === undefined || workCapacityShareV1 > current)) {
+        throw Object.assign(new Error('run_access_denied'), { code: 'run_access_denied' });
+      }
+      if (workCapacityShareV1 === current) return workCapacityShareV1;
+      const control = await this.readControl();
+      if (control !== 'running') throw new WorkflowControlBoundary(control === 'cancel_requested' ? 'cancelled' : 'paused');
+      const checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse({ ...this.params.checkpoint, workCapacityShareV1 });
+      const previouslyUnlimited = this.params.checkpoint.workCapacityShareV1 === undefined;
+      try {
+        await this.retainCheckpoint(checkpoint);
+      } catch (error) {
+        const confirmed = await this.readCurrentCheckpoint().catch(() => null);
+        if (confirmed?.checkpoint.workCapacityShareV1 !== workCapacityShareV1) throw error;
+        this.params.revision = Math.max(this.params.revision, confirmed.snapshot.run.revision);
+        this.params.checkpoint = confirmed.checkpoint;
+      }
+      if (previouslyUnlimited) this.capacityReconstructed = false;
+      this.wakeAgentStepCapacityWaiters();
+      return workCapacityShareV1;
+    });
+  }
+
+  private async readCurrentCheckpoint() {
+    const snapshot = parseRunSnapshot(await this.params.storage.execute({ operation: 'get', runId: this.params.runId }));
+    const envelope = snapshot.checkpointEnvelope && parseWorkflowStoredContentEnvelopeV1(snapshot.checkpointEnvelope);
+    if (!envelope) return null;
+    const opened = openWorkflowCheckpointStoredEnvelopeV1({
+      ...openMode(this.params.encryption),
+      binding: { v: 1, purpose: 'checkpoint', accountId: this.params.accountId, runId: this.params.runId },
+      envelope,
+    });
+    return opened.kind === 'available' ? { snapshot, checkpoint: opened.content } : null;
+  }
+
+  private async retainCheckpoint(checkpoint: WorkflowCheckpointEnvelopeV1) {
     const run = WorkflowRunSummaryV1Schema.parse(await this.params.storage.execute({
       operation: 'transition', runId: this.params.runId, parentAttempt: this.params.parentAttempt,
       accountCurrentness: this.params.encryption.witness, expectedRevision: this.params.revision,
@@ -2348,6 +2449,27 @@ async function readAutomaticLocatorRepairOccurrences(
   return occurrences;
 }
 
+type WorkflowWorkCapacityScope = Readonly<{ serverId: string; accountId: string; originSessionId: string; runId: string }>;
+const liveWorkCapacityOwners = new Map<string, DurableWorkflowCoordinatorStore>();
+
+function workCapacityOwnerKey(scope: WorkflowWorkCapacityScope): string {
+  return JSON.stringify([scope.serverId, scope.accountId, scope.originSessionId, scope.runId]);
+}
+
+export function registerWorkflowWorkCapacityOwner(scope: WorkflowWorkCapacityScope, owner: DurableWorkflowCoordinatorStore): () => void {
+  const key = workCapacityOwnerKey(scope);
+  liveWorkCapacityOwners.set(key, owner);
+  return () => {
+    if (liveWorkCapacityOwners.get(key) === owner) liveWorkCapacityOwners.delete(key);
+  };
+}
+
+export async function editLiveWorkflowWorkCapacityShare(scope: WorkflowWorkCapacityScope, share: number): Promise<number> {
+  const owner = liveWorkCapacityOwners.get(workCapacityOwnerKey(scope));
+  if (!owner) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+  return await owner.retainWorkCapacityShare(share, { decreaseOnly: true });
+}
+
 export function createProductionWorkflowRunCoordinator(params: Readonly<{
   requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;
   token: string;
@@ -2466,6 +2588,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse({
         kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: '1',
         frontier: { nextBlockOrdinal: 0, paused: false },
+        ...(accepted.workCapacityShareV1 === undefined ? {} : { workCapacityShareV1: accepted.workCapacityShareV1 }),
       });
       const rootProgress = WorkflowProgressEnvelopeV1Schema.parse({
         stepProgress: { completed: 0, skipped: 0, total: countWorkflowStepsV1(workflowDefinitionInvocationBlocksV1(accepted.authoredDefinition)), destinations },
@@ -3993,6 +4116,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const durableStore = await DurableWorkflowCoordinatorStore.load({
       accountId: params.accountId, runId: claim.runId, parentAttempt: claim.attempt, machineId: params.machineId,
       storage, encryption, rootRecordId, checkpoint, revision,
+      originSessionId: accepted.origin?.originSessionId,
       authoredDefinition: accepted.authoredDefinition,
       definition: accepted.definition,
       frozenChildren: accepted.frozenChildren,
@@ -4613,6 +4737,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       logger.infoFile('[WORKFLOW] Run phase', { event: 'workflow_run_phase', runId: claim.runId,
         phase: 'coordinator_dispatch', timestamp: new Date().toISOString() });
       const releaseActivity = claim.registerLiveWorkProducer?.(coordinator.liveWorkProducer);
+      const originSessionId = accepted.origin.originSessionId;
+      const releaseWorkCapacity = originSessionId && durableStore.checkpoint.workCapacityShareV1 !== undefined
+        ? registerWorkflowWorkCapacityOwner({ serverId: params.execution.serverIdentityId ?? params.execution.serverId,
+          accountId: params.accountId, originSessionId, runId: claim.runId }, durableStore)
+        : undefined;
       try {
         const dispatch = () => withSharedUserScopedSocket(() => coordinator.run({ runId: claim.runId, definition: accepted.definition, inputs,
           testSelection: accepted.testSelection,
@@ -4721,7 +4850,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }
         return { state: terminalFailure ? 'failed' : 'interrupted', reason } satisfies WorkflowCoordinatorResult;
       }
-      finally { releaseActivity?.(); }
+      finally {
+        releaseWorkCapacity?.();
+        releaseActivity?.();
+      }
     };
     if (claim.creationSetupFailure !== undefined && (await durableStore.listByLifecycle({ runId: claim.runId,
       lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 })).every(record => record.recordId === rootRecordId)) {

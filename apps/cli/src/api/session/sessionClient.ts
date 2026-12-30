@@ -314,7 +314,7 @@ import type {
     UserMessageLocalConsumptionQuery,
 } from './sessionClientPort';
 import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
-import { SESSION_DETAIL_FINISHED_TURN_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_DETAIL_FINISHED_TURN_PROJECTION, SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import { readSessionMetadataLayoutVersion } from '@/session/metadata/sessionMetadataLayout';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { holdSessionProjectAccountRows, isProjectAccountRowsAccountWake, type SessionProjectAccountRowsHold } from '@/workspaces/projectAccountRows';
@@ -855,7 +855,7 @@ export class ApiSessionClient extends EventEmitter {
     private executionRunWorkerUpdateSource: Pick<import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge').ExecutionRunHostBridge,
         'takeWorkerUpdate' | 'waitForWorkerUpdateChange' | 'prepareWorkerUpdates' | 'setWorkerUpdatePublisher'>
         & Partial<Pick<import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge').ExecutionRunHostBridge,
-            'restoreRetainedRunWaits'>> | null = null;
+            'restoreRetainedRunWaits' | 'countWorkingDirectExecutionRuns'>> | null = null;
     private readonly pendingRequestSettlementAdmissions = new Set<Promise<void>>();
     private readonly pendingSessionTurnMutationUpdates = new Set<Promise<void>>();
     private lastFinishedTurnId: string | null = null;
@@ -5418,6 +5418,22 @@ export class ApiSessionClient extends EventEmitter {
         this.executionRunActivityListeners.add(listener);
         listener(this.activeExecutionRunIds.size);
         return () => this.executionRunActivityListeners.delete(listener);
+    }
+
+    readActiveExecutionRunCount(): number | undefined {
+        return this.executionRunWorkerUpdateSource?.countWorkingDirectExecutionRuns?.(this.sessionId);
+    }
+
+    async readWorkingManagedSessionCount(signal?: AbortSignal): Promise<number | null> {
+        const session = await this.runSessionRequest(() => fetchSessionByIdCompat({
+            token: this.token,
+            sessionId: this.sessionId,
+            sessionDetailProof: this.transport.sessionDetailProof,
+            projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION,
+            reason: 'session-action',
+            signal,
+        }));
+        return session?.managedSessions?.working ?? null;
     }
 
     async restoreAttachedExecutionRunWaits(): Promise<void> {

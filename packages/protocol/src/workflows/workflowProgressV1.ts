@@ -1180,6 +1180,7 @@ export type WorkflowPullRequestPublicationDiagnosticV1 = z.infer<typeof Workflow
 export const WorkflowCheckpointEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('happier.workflow-checkpoint.v1'),
   pullRequestPublication: z.optional(WorkflowPullRequestPublicationDiagnosticV1Schema),
+  workCapacityShareV1: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** The chosen Project's clone recipe retained before the Run's configured Sandbox is acquired. */
   runSandboxProjectFiles: z.optional(ResolvedSessionProjectFilesV1Schema),
   /** Final panel's agreed reviewed tree, present only on succeeded review Runs. */
@@ -1410,6 +1411,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   machine_reach_denied: workflowProblemCopy.policyDeniedField,
   permission_exceeds_ceiling: workflowProblemCopy.permissionExceedsCeiling,
   work_depth_exceeded: workflowProblemCopy.workDepthExceeded,
+  work_capacity_exhausted: { key: 'workflows.problem.workCapacityExhausted', text: 'All places for workers are taken. Try again when one is free.' },
   definition_exceeds_authority: workflowProblemCopy.definitionExceedsAuthority,
   invalid_input: workflowProblemCopy.needsRepair,
   missing_reference: workflowProblemCopy.needsRepair,

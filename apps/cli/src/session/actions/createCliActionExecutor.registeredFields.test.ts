@@ -10,7 +10,7 @@ import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/co
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1, SESSION_WORK_CAPACITY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
@@ -719,6 +719,33 @@ describe('headless registered Session field Actions', () => {
     const answeredBy = (actionId: ActionId, decidingAccountId: string): Partial<ActionExecutorContext> => ({
       ...approvedBy(actionId, decidingAccountId), bypassApprovals: true,
       approvedActionReplay: { artifactId: 'approval', origin: { authority: 'account_automation', surface: 'agent', caller: agentCaller } },
+    });
+
+    it('changes private work capacity for the owner through the CLI and an agent turn', async () => {
+      if (!boundary.session) throw new Error('Missing Home fixture');
+      boundary.accountMode = 'e2ee';
+      boundary.session = { ...boundary.session, metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
+        ownerMetadata: sealBotOwner({ v: 1, work: { memoryEnabled: false },
+          workCapacityV1: { v: 1, limit: 4, workflowShares: { 'existing-run': 3 } } }) };
+      const owner = executor();
+      const actionId = SESSION_WORK_CAPACITY_SET_ACTION_ID_V1;
+
+      expect(await owner.execute(actionId, { sessionId, limit: null }, workFor('guest')))
+        .toMatchObject({ ok: false, errorCode: 'permission_denied' });
+      expect(boundary.patches).toEqual([]);
+
+      expect(await owner.execute(actionId, { sessionId, limit: 2 },
+        { surface: 'cli', authority: 'present_user', serverId: 'home' }))
+        .toMatchObject({ ok: true, result: { ok: true, sessionId, limit: 2, version: 5 } });
+      expect(readBotOwner().workCapacityV1).toEqual({ v: 1, limit: 2, workflowShares: { 'existing-run': 3 }, requestedWorkflowShares: { 'existing-run': 2 } });
+      expect(boundary.session.ownerMetadata).toMatchObject({ t: 'encrypted' });
+      expect(boundary.session.metadata).not.toContain('existing-run');
+
+      expect(await owner.execute(actionId, { sessionId, limit: null }, workFor('owner')))
+        .toMatchObject({ ok: true, result: { ok: true, sessionId, limit: null, version: 6 } });
+      expect(readBotOwner().work).toEqual({ memoryEnabled: false });
+      expect(readBotOwner().workCapacityV1).toBeUndefined();
+      expect(boundary.patches).toHaveLength(2);
     });
 
     it('changes the approval profile only for the owner or once the owner approved it', async () => {

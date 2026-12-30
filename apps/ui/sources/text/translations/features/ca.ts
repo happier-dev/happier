@@ -19400,6 +19400,10 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const ca: typeof en = {
+    workflowCapacity: {
+        pending: ({ requested, confirmed }) => `Se n’han demanat ${requested} · aquest flux de treball encara en permet ${confirmed}`,
+        retry: 'Torna-ho a provar',
+    },
     crewSetup: {
         pending: ({ names }: { names: string }) => `Encara no han començat: ${names}`,
         crew: "Equip d’agents",

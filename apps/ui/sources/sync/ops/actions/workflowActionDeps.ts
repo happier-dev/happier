@@ -1,6 +1,7 @@
 import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 
 import { reconcileInstalledBrokerWebhookPermissions } from './actionBrokerWebhookPermission';
+import { WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { Platform } from 'react-native';
@@ -98,6 +99,8 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { invalidateAutomationReadAcquisitions } from '@/sync/api/automations/apiAutomationHttp';
 import { AutomationRunStateV3Schema } from '@happier-dev/protocol/automations/automationRunStateV3';
+import { confirmSessionWorkflowWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
+import { log } from '@/log';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { loadDaemonMergedProjectionCacheEntry, loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { projectedActionToDefinition } from '@/components/appShell/currentUiContext/contributedActionDefinition';
@@ -1216,14 +1219,15 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const restrictedResource = args.context.externalActionTarget && args.context.externalActionTarget.kind !== 'machine';
         const directMachineInvocationGet = args.actionId === 'workflow.run.invocations.get'
             && args.context.externalActionTarget?.kind === 'machine';
-        const recoveryRunId = args.actionId === WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1
+        const coordinatorRunId = args.actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1
+            || args.actionId === WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1
             || (args.actionId === WORKFLOW_RUN_RESUME_ACTION_ID_V1 && args.input.mode === 'recover') ? args.input.runId : undefined;
         const machineOrHostOperation = args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
-            || recoveryRunId !== undefined
+            || coordinatorRunId !== undefined
             || directMachineInvocationGet
             || (args.actionId === 'workflow.trigger.run_now' && isWorkflowTriggerAgentCallerV1(args.context))
             || (isWorkflowHostAdmittedChildActionIdV1(args.actionId) && args.context.authority !== 'present_user');
-        return { accountOperation: ordinaryAccountCredential && !restrictedResource && !machineOrHostOperation, recoveryRunId, directMachineInvocationGet };
+        return { accountOperation: ordinaryAccountCredential && !restrictedResource && !machineOrHostOperation, coordinatorRunId, directMachineInvocationGet };
     };
     // The one owner of a start's effective target: an omitted Project comes from the admitted origin
     // Session, resolved before review so the requester review, its confirmation and the relay share it.
@@ -1251,8 +1255,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         // trigger or definition write consumes the host's agent-start policy
         // and materializer.
         let result: unknown;
+        let capacityOriginSessionId: string | undefined;
         try {
-            const { accountOperation, recoveryRunId, directMachineInvocationGet } = resolveExecutionPlacement(args);
+            const { accountOperation, coordinatorRunId, directMachineInvocationGet } = resolveExecutionPlacement(args);
             // Account reads are admitted by the Workflow executor; ordinary Machine operations
             // consume the same UI policy before relaying. Scoped credentials keep host admission.
             if (ordinaryAccountCredential && !accountOperation) {
@@ -1271,12 +1276,20 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 }
                 if (startContext !== args.context) relayArgs = { ...args, context: startContext };
             }
-            if (ordinaryAccountCredential && args.context.externalActionTarget === undefined && recoveryRunId !== undefined) {
-                // Recovery belongs to the retained Run's Machine. A reachable Account
-                // relay is not a resource target and can fail the Run's target binding.
-                const run = await readRunSummary(recoveryRunId, args.signal ?? args.context.signal);
-                if (run.machineId === null) targetUnavailable();
-                relayArgs = { ...args, context: { ...args.context,
+            const target = args.context.externalActionTarget;
+            const editingCapacity = args.actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1;
+            if (ordinaryAccountCredential && !restrictedResource && coordinatorRunId !== undefined
+                && (editingCapacity || target === undefined)) {
+                // The retained Run binds its coordinator and lead on the same Account read.
+                const run = await readRunSummary(coordinatorRunId, args.signal ?? args.context.signal);
+                if (run.machineId === null || (target?.kind === 'machine' && target.machineId !== run.machineId)) {
+                    targetUnavailable();
+                }
+                if (editingCapacity) {
+                    if (run.ownerAccountId !== account.accountId || !run.origin.originSessionId) targetUnavailable();
+                    capacityOriginSessionId = run.origin.originSessionId;
+                }
+                if (target === undefined) relayArgs = { ...args, context: { ...args.context,
                     externalActionTarget: { kind: 'machine', machineId: run.machineId } } };
             }
             if (ordinaryAccountCredential && !restrictedResource && directMachineInvocationGet) {
@@ -1396,6 +1409,27 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         }
         const failure = WorkflowActionFailureV1Schema.safeParse(result);
         if (failure.success) return failure.data;
+        if (args.actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1 && capacityOriginSessionId) {
+            const receipt = WorkflowActionOutputSchemasV1[WORKFLOW_RUN_EDIT_ACTION_ID_V1].safeParse(result);
+            if (!receipt.success || receipt.data.originSessionId !== capacityOriginSessionId
+                || receipt.data.runId !== args.input.runId || receipt.data.workCapacityShare !== args.input.workCapacityShare) {
+                return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+            }
+            const signal = args.signal ?? args.context.signal;
+            try {
+                await sync.patchSessionMetadataWithRetry(capacityOriginSessionId,
+                    metadata => confirmSessionWorkflowWorkCapacityV1(metadata, receipt.data), {
+                        serverId: account.serverId,
+                        accountLifetime: account.accountLifetime,
+                        ...(account.prepareRequest ? { prepareRequest: account.prepareRequest } : {}),
+                        shouldContinue: () => account.accountLifetime.isCurrent() && !signal?.aborted,
+                    });
+            } catch {
+                // The Run already confirmed its share. Keep the pending amount visible for retry.
+                log.log('Could not confirm the Workflow share in the lead Session.');
+            }
+            return receipt.data;
+        }
         if (savedOccurrence) {
             // Project only after the trigger owner has admitted and bound the exact receipt.
             // An addressed Home must not publish private content into another focused Account.

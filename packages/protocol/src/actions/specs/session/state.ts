@@ -13,9 +13,9 @@ import { QualifiedConnectedAccountPurposeBindingV1Schema, QualifiedConnectedAcco
 import { SessionModelMutationExpectedV1Schema, SessionModelSetResultV1Schema } from '../../../sessions/control/modelTransitionV1.js';
 import { BotSetInputSchema, BotFaceSetInputSchema, BotFaceStyleSchema, BotFaceBodySchema, BotFacePaletteSchema } from '../../../sessions/identity/sessionBotV1.js';
 import { SessionTitleSetInputSchema, SessionStatusReasonSetInputSchema, SessionStatusReasonSetResultSchema, SessionToolCallsSetInputSchema, SessionMemorySetInputV1Schema, SessionVoicePreferenceSetInputV1Schema, SessionContextUpdateInputV1Schema, SessionInstructionsSetInputV1Schema } from '../../sessionStateFieldActions.js';
-import { SessionStatusClearInputSchema, SessionStatusProgressSetInputSchema, SessionStatusProgressSetResultSchema } from '../../sessionStateFieldActions.js';
+import { SessionStatusClearInputSchema, SessionStatusProgressSetInputSchema, SessionStatusProgressSetResultSchema, SessionWorkCapacitySetInputV1Schema, SessionWorkCapacitySetResultV1Schema } from '../../sessionStateFieldActions.js';
 import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 } from '../../actionIds.js';
-import { SESSION_TASKS_SET_ACTION_ID_V1 } from '../../actionIds.js';
+import { SESSION_TASKS_SET_ACTION_ID_V1, SESSION_WORK_CAPACITY_SET_ACTION_ID_V1 } from '../../actionIds.js';
 import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
 import type { SessionStopIntent } from '../../../sessions/metadata/sessionExplicitStopV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
@@ -381,6 +381,19 @@ function createSessionStateActionSpecs() {
     inputSchema: SessionInstructionsSetInputV1Schema, outputSchema: StrictJsonValueSchema,
     invocationServerIdForInput: actionInputServerId(SessionInstructionsSetInputV1Schema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'instructions', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: SESSION_WORK_CAPACITY_SET_ACTION_ID_V1,
+    title: 'Set Session work capacity',
+    description: 'Change how many workers can start or work at once in this Session’s job. Null restores unlimited capacity.',
+    safety: 'safe', sideEffectClass: 'write', changesAccount: true, executionPlacement: 'account', placements: [],
+    approval: { result: 'none' },
+    sessionTarget: { field: 'sessionId', cardinality: 'one' },
+    bindings: { mcpToolName: 'session_work_capacity_set' },
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    inputSchema: SessionWorkCapacitySetInputV1Schema,
+    outputSchema: SessionWorkCapacitySetResultV1Schema,
+    cli: { acceptsServerId: true, commands: [{ path: ['session', 'work-capacity', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.view.toolCalls.set', approval: {result: 'none'}, title: 'Set Session tool-call visibility',

@@ -1,5 +1,6 @@
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
+import { readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { splitCommunityIndexPublisherRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -6215,6 +6216,7 @@ function deferActionPort<T>(create: () => T): () => T {
           error: "Happier couldn't send this Approval Profile to the running Session. Try again when the computer is reachable.",
           effectAttempted: false };
       }
+      let requestedWorkflowShares: Readonly<Record<string, number>> | undefined;
       const result = await writeUiSessionStateField({
         sessionId: sid, fieldId,
         value: fieldId === 'display.title' ? { title: String(value), updatedAt } : contextIntent ?? value,
@@ -6227,7 +6229,9 @@ function deferActionPort<T>(create: () => T): () => T {
           let committedRevision: number | undefined;
           await sync.patchSessionMetadataWithRetry(targetSessionId, (metadata, metadataRevision) => {
             throwIfAborted(context.signal);
-            return updater(metadata, metadataRevision);
+            const next = updater(metadata, metadataRevision);
+            if (fieldId === 'intent.workCapacityLimit') requestedWorkflowShares = readSessionWorkCapacityV1(next)?.requestedWorkflowShares;
+            return next;
           }, { serverId: serverId ?? null,
             ...(fieldId === 'display.title' ? { mutationIntent: 'rename_session' as const } : {}),
             botPausedAt: fieldId === 'display.bot' ? write.botPausedAt : undefined,
@@ -6242,11 +6246,13 @@ function deferActionPort<T>(create: () => T): () => T {
       });
       if (!result.ok) return { ok: false, errorCode: result.reason, error: result.reason,
         ...('effectAttempted' in result && result.effectAttempted === false ? { effectAttempted: false } : {}) };
+      if (requestedWorkflowShares) await write.offerWorkflowWorkCapacity?.(requestedWorkflowShares);
       return { ok: true, sessionId: sid, ...(fieldId === 'display.title' ? { title: value, updatedAt }
         : fieldId === 'display.statusReason' ? { reason: value }
         : fieldId === 'display.statusProgress' ? { progress: value === 'clear' ? null : value }
         : fieldId === 'display.bot' ? { bot: value, ...(write.botPausedAt !== undefined ? { pausedAt: write.botPausedAt } : {}) } : fieldId === 'display.botFace' ? { face: value }
         : fieldId === 'intent.memoryEnabled' ? { enabled: value }
+        : fieldId === 'intent.workCapacityLimit' ? { limit: value }
         : fieldId === 'intent.voicePreference' ? { preference: value }
         : fieldId === 'intent.approvalProfileId' ? { approvalProfileId: value }
         : fieldId === 'intent.context' ? { updated: true } : { toolCalls: value }), version: result.version };

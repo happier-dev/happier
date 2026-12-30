@@ -14,6 +14,7 @@ import { SessionAgentStartAllowListsV1StrictSchema } from '@happier-dev/protocol
 import { RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS, RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS } from './executionRunSnapshotProtocol';
 import { FiniteCommandFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { SessionWorkCapacityAdmissionV1Schema } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ManagedExecutableRefSchema } from '@happier-dev/protocol/plugins/contributions/agentAcpTransport';
 import { AgentSessionTeamProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1';
@@ -338,6 +339,7 @@ const SESSION_IDENTITY_OPERATIONS = [
 
 const ActionExecuteOperationSchema = z.strictObject({
   kind: z.literal('action.execute'),
+  workCapacityV1: z.optional(asHostProtocolZod(SessionWorkCapacityAdmissionV1Schema)),
   surface: z.optional(z.enum(['agent', 'mcp'])),
   reviewCommentPrincipal: z.optional(asHostProtocolZod(ReviewCommentPrincipalHeaderV1Schema)),
   executionRun: z.optional(z.strictObject({ runId: OpaqueIdSchema, occurrenceId: OpaqueIdSchema })),

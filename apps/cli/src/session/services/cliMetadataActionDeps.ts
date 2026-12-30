@@ -8,6 +8,7 @@ import type { ResolvedSessionTransport } from '../actions/cliActionDeps/types';
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import { writeSessionApprovalReviewerOverrideV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { projectCurrentSessionPresentationActionResult } from '@/session/presentation/currentSessionPresentationService';
+import { confirmSessionWorkflowWorkCapacityV1, readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { admitSessionContextIntentV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { admitDeclaredSessionVoicePreferenceV1, readBuiltInSessionVoiceDeclarationV1 } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
@@ -342,14 +343,32 @@ export function createCliMetadataActionDeps(
         return { ok: false, errorCode: res.code, error: res.error ?? res.code, ...(res.candidates ? { candidates: res.candidates } : {}),
           ...('effectAttempted' in res && res.effectAttempted === false ? { effectAttempted: false } : {}) };
       }
+      let version = res.version;
+      if (fieldId === 'intent.workCapacityLimit' && write.offerWorkflowWorkCapacity) {
+        const requested = readSessionWorkCapacityV1(res.metadata)?.requestedWorkflowShares;
+        if (requested) {
+          const confirmed = await write.offerWorkflowWorkCapacity(requested);
+          if (confirmed.length > 0) {
+            const { updateSessionMetadataForTarget } = await import("@/session/services/updateSessionMetadataForTarget");
+            const confirm = () => updateSessionMetadataForTarget({ credentials, idOrPrefix: res.sessionId,
+              expectedSessionId: res.sessionId, resolveAuthorizationHeaders, currentness: { signal: context.signal },
+              updater: metadata => confirmed.reduce((next, receipt) => confirmSessionWorkflowWorkCapacityV1(next, receipt), metadata),
+            });
+            const settled = await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, confirm) : confirm())
+              .catch(() => null);
+            if (settled?.ok) version = settled.version;
+          }
+        }
+      }
       return { ok: true, sessionId: res.sessionId, ...(fieldId === 'display.title' ? { title: value }
         : fieldId === 'display.statusReason' ? { reason: value }
         : fieldId === 'display.statusProgress' ? { progress: value === 'clear' ? null : value }
         : fieldId === 'display.bot' ? { bot: value, ...(write.botPausedAt !== undefined ? { pausedAt: write.botPausedAt } : {}) } : fieldId === 'display.botFace' ? { face: value }
         : fieldId === 'intent.memoryEnabled' ? { enabled: value }
+        : fieldId === 'intent.workCapacityLimit' ? { limit: value }
         : fieldId === 'intent.approvalProfileId' ? { approvalProfileId: value }
         : fieldId === 'intent.voicePreference' ? { preference: value }
-        : fieldId === 'intent.context' ? { work: res.metadata.work } : { toolCalls: value }), version: res.version };
+        : fieldId === 'intent.context' ? { work: res.metadata.work } : { toolCalls: value }), version };
     },
 
     currentSessionPresentationApply: async ({ input, context, signal }) => {

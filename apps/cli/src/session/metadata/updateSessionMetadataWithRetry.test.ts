@@ -317,6 +317,46 @@ describe('updateSessionMetadataWithRetry', () => {
     fetchAccountEncryptionCurrentnessMock.mockResolvedValue(plainCurrentness);
   });
 
+  it('preserves a concurrent private work-capacity update when a stale editor renames the Session', async () => {
+    const credentials = { token: 'capacity-token', encryption: null };
+    const workCapacityV1 = { v: 1 as const, limit: 3, workflowShares: { 'workflow-run': 2 } };
+    const rawSession = {
+      id: 'sess_capacity_edit', encryptionMode: 'plain' as const, metadataLayoutVersion: 1,
+      runtimePlacement: { kind: 'home' as const }, metadata: JSON.stringify({ v: 1 }),
+      ownerMetadata: { t: 'plain', v: { v: 1, workspace: { name: 'Before' } } },
+      metadataVersion: 4, agentState: null, agentStateVersion: 7, dataEncryptionKey: null, effectiveAccess: ownerEffectiveAccess,
+    };
+    patchSessionMetadataEnvelopeTupleMock
+      .mockResolvedValueOnce({ success: true, metadataLayoutVersion: 1,
+        sharedMetadata: { version: 5 }, agentState: { version: 7 } })
+      .mockResolvedValueOnce({ success: false, error: 'session_metadata_version_conflict' })
+      .mockResolvedValueOnce({ success: true, metadataLayoutVersion: 1,
+        sharedMetadata: { version: 6 }, agentState: { version: 7 } });
+
+    await updateSessionMetadataWithRetry({
+      token: credentials.token, credentials, sessionId: rawSession.id, rawSession,
+      accountEncryptionCurrentness: plainCurrentness,
+      updater: current => ({ ...current, workCapacityV1 }),
+    });
+    const applied = SessionMetadataTuplePatchV1Schema.parse(patchSessionMetadataEnvelopeTupleMock.mock.calls[0]?.[0].patch);
+    if (applied.mode !== 'owner' || !applied.ownerMetadata) throw new Error('Expected owner capacity patch');
+    fetchSessionByIdCompatMock.mockResolvedValue({
+      ...rawSession, metadataVersion: 5, metadata: applied.sharedMetadata.ciphertext, ownerMetadata: applied.ownerMetadata,
+    });
+
+    await updateSessionMetadataWithRetry({
+      token: credentials.token, credentials, sessionId: rawSession.id, rawSession,
+      accountEncryptionCurrentness: plainCurrentness,
+      updater: current => ({ ...current, name: 'After' }),
+    });
+    const retried = SessionMetadataTuplePatchV1Schema.parse(patchSessionMetadataEnvelopeTupleMock.mock.calls[2]?.[0].patch);
+    expect(retried).toMatchObject({
+      mode: 'owner', expectedOwnerMetadata: applied.ownerMetadata,
+      ownerMetadata: { t: 'plain', v: { v: 1, workspace: { name: 'After' }, workCapacityV1 } },
+    });
+    expect(retried.sharedMetadata.ciphertext).not.toContain('workflow-run');
+  });
+
   it('refuses a reported plain Home Session after an encrypted rename conflicts', async () => {
     const credentials = { token: 'rename-token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) } };
     const accountEncryptionCurrentness = e2eeCurrentness(credentials);

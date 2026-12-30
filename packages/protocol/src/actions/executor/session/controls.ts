@@ -22,10 +22,11 @@ import {
 import type { ActionExecutorContext } from '../types.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { ActionExecuteResult, ActionExecutorDeps } from '../types.js';
-import { ActionIdSchema, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
+import { ActionIdSchema, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import { SessionConfigOptionWriteReceiptSchema } from '../../../sessions/control/sessionConfigOptionV1.js';
 import { SessionStatusResultSchema } from '../../../sessions/control/contract.js';
 import type { NativePermissionChoiceAnswerV1, NativePermissionChoicesV1 } from '../../../sessions/permissions/nativeChoicesV1.js';
+import { WorkflowRunEditResultV1Schema, type WorkflowRunEditResultV1 } from '../../../workflows/actionsV1.js';
 import { PendingNativeAnswerLocalIdV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
 
 export function readOfferedPermissionFollowUp(offer: NativePermissionChoicesV1 | undefined, answer: NativePermissionChoiceAnswerV1 | undefined) {
@@ -61,6 +62,7 @@ function readUserActionDecision(raw: unknown): 'approve' | 'reject' | 'request_c
 
 export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'actionId' | 'parsed' | 'ctx' | 'deps' | 'data'> & Readonly<{
   isSameHome: (targetServerId: unknown, currentServerId: string | null | undefined, ctx: ActionExecutorContext) => boolean;
+  executeFollowUp: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 }>): Promise<ActionExecuteResult | null> {
   const { actionId, parsed, ctx, deps, data, isSameHome } = inv;
 
@@ -76,6 +78,20 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
             ctx.invocationServices?.templateInstructionsSessionId === sessionId);
           const reviewedBasis = ctx.approvedActionReplay?.sessionStateFieldBasis;
           const res = await deps.sessionStateFieldSet({ context: ctx, actionId, sessionId, ...write,
+            ...(write.fieldId === 'intent.workCapacityLimit' ? {
+              offerWorkflowWorkCapacity: async (requested: Readonly<Record<string, number>>): Promise<WorkflowRunEditResultV1[]> => {
+                const confirmed: WorkflowRunEditResultV1[] = [];
+                for (const [runId, workCapacityShare] of Object.entries(requested)) {
+                  const receipt: ActionExecuteResult | null = await inv.executeFollowUp(WORKFLOW_RUN_EDIT_ACTION_ID_V1, { runId, workCapacityShare },
+                    { ...ctx, defaultSessionId: sessionId, ...(serverId ? { serverId } : {}) }).catch(() => null);
+                  if (!receipt?.ok) continue;
+                  const edit: ReturnType<typeof WorkflowRunEditResultV1Schema.safeParse> = WorkflowRunEditResultV1Schema.safeParse(receipt.result);
+                  if (edit.success && edit.data.originSessionId === sessionId && edit.data.runId === runId
+                    && edit.data.workCapacityShare === workCapacityShare) confirmed.push(edit.data);
+                }
+                return confirmed;
+              },
+            } : {}),
             ...(serverId ? { serverId } : {}),
             ...(reviewedBasis?.actionId === actionId ? { expectedFieldBasis: reviewedBasis.basis } : {}) });
           return completeActionResult(res);

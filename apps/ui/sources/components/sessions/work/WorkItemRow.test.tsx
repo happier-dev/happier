@@ -18,6 +18,7 @@ const rowPaints = new Map<string, number>();
 /** The exact-Run reader's Action client is the network boundary (as in the Run screen's tests). */
 const detailActions = vi.hoisted(() => ({
     getRun: vi.fn(),
+    editRunCapacity: vi.fn(),
     listInvocations: vi.fn(),
 }));
 vi.mock('@/sync/domains/workflows/workflowRunDetailActions', () => ({
@@ -104,6 +105,47 @@ const { WORKER_KIND_GLYPHS } = await import('./workerKindGlyphs');
 await import('./WorkItemRow');
 
 describe('WorkItemRow', () => {
+    it('retries the pending share of this Workflow and clears the control when the lead sees it confirmed', async () => {
+        const { WorkItemRow } = await import('./WorkItemRow');
+        const { SessionWorkSourcesProvider } = await import('./sessionWorkSources');
+        const run = createWorkflowRunSummaryFixture({ id: 'capacity', startedBy: 'agent',
+            origin: { kind: 'automation', automationId: 'auto', originSessionId: 'lead' } });
+        const input: WorkProjectionInput = { sessionId: 'lead', ...SCOPE, reportSessions: [], agentEntries: [],
+            managedRuns: [{ run, canEdit: true, title: 'Review', word: 'Running' }], workflowHeadlineRuns: [],
+            ownTriggerRunIds: new Set(), describeAgentStatus: (entry) => entry.status, describeProgress: () => '' };
+        const pending = projectWork({ ...input, workCapacity: { v: 1, limit: 2,
+            workflowShares: { capacity: 3 }, requestedWorkflowShares: { capacity: 2 } } });
+        expect(projectWork({ ...input, workCapacity: { v: 1, limit: 2,
+            workflowShares: { capacity: 3 }, requestedWorkflowShares: { capacity: 2 } } }, pending)).toBe(pending);
+        const onOpen = vi.fn();
+        const binding = { scope: SCOPE, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const draw = (projection: ReturnType<typeof projectWork>, operationBinding = binding) =>
+            <SessionWorkSourcesProvider value={{ ...workSources({}), operationBinding, projection }}>
+                <WorkItemRow item={projection.workflows[0]!} onOpen={onOpen} />
+            </SessionWorkSourcesProvider>;
+        const screen = await renderScreen(draw(pending));
+        try {
+            const retry = 'session-work-capacity-retry:capacity';
+            expect(screen.findByTestId(retry)).toBeTruthy();
+            detailActions.editRunCapacity.mockRejectedValueOnce(new Error('Machine disconnected'))
+                .mockResolvedValueOnce({ runId: 'capacity', originSessionId: 'lead', workCapacityShare: 2 });
+            await act(async () => { screen.pressByTestId(retry); });
+            expect(screen.findByTestId(retry)).toBeTruthy();
+            await act(async () => { screen.pressByTestId(retry); });
+            expect(detailActions.editRunCapacity.mock.calls).toEqual([
+                [{ runId: 'capacity', workCapacityShare: 2 }], [{ runId: 'capacity', workCapacityShare: 2 }],
+            ]);
+            expect(onOpen).not.toHaveBeenCalled();
+            await screen.update(draw(pending, { ...binding, scope: { ...SCOPE, accountId: 'other' } }));
+            expect(screen.findByTestId(retry)).toBeFalsy();
+            await screen.update(draw(projectWork({ ...input, workCapacity: { v: 1, limit: 2,
+                workflowShares: { capacity: 2 } } }, pending)));
+            expect(screen.findByTestId(retry)).toBeFalsy();
+        } finally {
+            await screen.unmount();
+            detailActions.editRunCapacity.mockReset();
+        }
+    });
     it('keeps a retained Work row clock silent while hidden and reopens with the current completion', async () => {
         const { WorkItemRow } = await import('./WorkItemRow');
         const now = Date.parse('2026-09-30T12:00:00.000Z');

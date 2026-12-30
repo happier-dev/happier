@@ -11,6 +11,7 @@ import { SessionLifecycleStateReasonSchema } from './sessionDisplaySchemasV1.js'
 export { SessionLifecycleStateReasonSchema, type SessionLifecycleStateReason } from './sessionDisplaySchemasV1.js';
 import { UsageSessionWriteTimingV1Schema, UsageTimingBoundsV1Schema, UsageWriteTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 import { SessionStatusProgressV1Schema } from '../work/state/sessionWorkStatePrimary.js';
+import { SessionWorkCapacityV1Schema } from '../work/workCapacityV1.js';
 import {
   SessionWorkStateGoalCapabilitiesV1Schema,
   SessionWorkStateItemV1Schema,
@@ -1551,6 +1552,8 @@ function createSessionOwnerMetadataV1Schema() {
     history: z.optional(SessionOwnerHistoryV1Schema),
     handoff: z.optional(SessionOwnerHandoffV1Schema),
     cursors: z.optional(SessionOwnerCursorsV1Schema),
+    // A pre-capacity editor can retain this raw field even when its projected work section is empty.
+    workCapacityV1: z.optional(SessionWorkCapacityV1Schema),
     work: z.optional(SessionOwnerWorkV1Schema),
     system: z.optional(SessionOwnerSystemV1Schema),
   });
@@ -1619,6 +1622,7 @@ export const SessionOwnerCompatibilityViewV1Schema = lazyZodSchema(() => z.stric
   ...SessionOwnerHandoffV1Schema.shape,
   ...SessionOwnerCursorsV1Schema.shape,
   ...SessionOwnerCompatibilityFlatWorkV1Schema.shape,
+  workCapacityV1: z.optional(SessionWorkCapacityV1Schema),
   work: z.optional(SessionOwnerPrivateWorkV1Schema),
   ...SessionOwnerSystemV1Schema.shape,
 }).check(z.superRefine((value, context) => {
@@ -2090,6 +2094,7 @@ export function projectAdmittedSessionOwnerCompatibilityViewV1(
     ...(sessionWorkStateV1 ? { sessionWorkStateV1 } : {}),
     ...(sessionWorkflowActivityHeadlineV1 ? { sessionWorkflowActivityHeadlineV1 } : {}),
     ...(sessionAgentActivityHeadlineV1 ? { sessionAgentActivityHeadlineV1 } : {}),
+    ...(ownerMetadata.workCapacityV1 ? { workCapacityV1: ownerMetadata.workCapacityV1 } : {}),
     ...(Object.keys(privateWork).length > 0 ? { work: privateWork } : {}),
     ...(ownerMetadata.system ?? {}),
   });
@@ -2519,6 +2524,7 @@ export function createSessionOwnerMetadataV1(params: Readonly<{
     'externalSessionV1',
     'directSessionV1',
     'directSessionAttentionV1',
+    'workCapacityV1',
     'work',
   ]);
   const unsupportedFields = storedRead ? [] : Object.keys(metadata)
@@ -2854,6 +2860,12 @@ export function createSessionOwnerMetadataV1(params: Readonly<{
   const ownerMetadata: Record<string, unknown> = {
     v: SESSION_OWNER_METADATA_VERSION_V1,
   };
+  if (metadata.workCapacityV1 !== undefined) {
+    const schema = storedRead ? createStoredReadSchema(SessionWorkCapacityV1Schema) : SessionWorkCapacityV1Schema;
+    const parsed = schema.safeParse(metadata.workCapacityV1);
+    if (parsed.success) ownerMetadata.workCapacityV1 = parsed.data;
+    else unsupportedFields.push('workCapacityV1');
+  }
   for (const [category, schema, input] of categoryInputs) {
     if (Object.keys(input).length === 0) continue;
     const parsed = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input);

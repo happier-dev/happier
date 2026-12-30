@@ -5,6 +5,7 @@ import type { WorkflowAccountRunActionDeps } from '@happier-dev/protocol';
 import { resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type { WorkflowApprovedOperationNativeAccountV1 } from '@happier-dev/protocol/actions/executor/workflowRunActions';
+import { editLiveWorkflowWorkCapacityShare } from '@/daemon/workflows/production';
 import { matchesWorkflowChangedPaths } from '@/daemon/workflows/deploymentPushFilter';
 
 /** CLI path and randomness effects for the shared admission owner. */
@@ -18,6 +19,11 @@ export function createWorkflowRunActionOwner(deps: Omit<WorkflowAccountRunAction
   const { nativeAccount, serverIdentityId, hostExecutionTarget, ...ownerDeps } = deps;
   return createWorkflowAccountRunActionOwner({
     ...ownerDeps,
+    editWorkCapacityShare: ({ context, accountId, runId, originSessionId, workCapacityShare }) => {
+      const serverId = serverIdentityId ?? context.serverIdentityId ?? context.serverId;
+      if (!serverId) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+      return editLiveWorkflowWorkCapacityShare({ serverId, accountId, runId, originSessionId }, workCapacityShare);
+    },
     matchesChangedPaths: matchesWorkflowChangedPaths,
     resolveSubjectServerId: async () => serverIdentityId ?? null,
     resolveLocalAuthenticatedStarter: async context => {

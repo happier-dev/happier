@@ -49,6 +49,7 @@ function createSessionStateCapabilitySchemas(strict: boolean) {
           role: z.optional(SessionStateFieldCapabilitySchema),
           sessionRoles: z.optional(SessionStateFieldCapabilitySchema),
           memoryEnabled: z.optional(SessionStateFieldCapabilitySchema),
+          workCapacityLimit: z.optional(SessionStateFieldCapabilitySchema),
           approvalProfileId: z.optional(SessionStateFieldCapabilitySchema),
           voicePreference: z.optional(SessionStateFieldCapabilitySchema),
           templateDraftRef: z.optional(SessionStateFieldCapabilitySchema),

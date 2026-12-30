@@ -103,6 +103,27 @@ function createExternalSpawnApprovalContext(requestId: string) {
 }
 
 describe('session.spawn_new canonical execution', () => {
+  it('carries the place admitted by the lead to Session birth', async () => {
+    const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => ({
+      type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
+    }));
+    const executor = createActionExecutor({ sessionSpawnNew });
+    const result = await executor.execute('session.spawn_new', canonicalInput, {
+      surface: 'agent', authority: 'account_automation', serverId: 'server-1', runtimeAccountId: 'account-1',
+      defaultSessionId: 'parent-session', actionCaller: agentStartContext.caller,
+      agentStartContext: { ...agentStartContext, baseline: { ...agentStartContext.baseline, machineId: 'machine-1' },
+        workCapacityV1: { freePlaces: 1 } },
+      callerPermissionMode: 'default',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['agent'] } }),
+    });
+    expect(result).toMatchObject({ ok: true, result: { type: 'pending' } });
+    const birth = sessionSpawnNew.mock.calls[0]?.[0];
+    expect(birth?.context?.agentStartWorkCapacityShareV1).toBe(1);
+    expect(birth?.admittedInput).not.toHaveProperty('workCapacityShareV1');
+  });
+
   it.each(['inherited', 'explicit', 'different Agent'] as const)('starts with the %s shared model choice and the original task', async choice => {
     const target = canonicalInput.agentTarget;
     const shared = {

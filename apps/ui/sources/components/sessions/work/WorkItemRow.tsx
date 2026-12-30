@@ -25,6 +25,7 @@ import { WorkRowEnd } from './WorkRowEnd';
 import { WorkRowPieces } from './WorkRowPieces';
 import { useOptionalWorkSelection } from './workSelection';
 import { useWorkflowPauseControl } from './WorkflowPauseLine';
+import { WorkflowCapacityRetryLine } from './WorkflowCapacityRetryLine';
 import { describeWorkStopState, useWorkStopView, WorkStopLine } from './WorkStopLine';
 
 /**
@@ -408,6 +409,10 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
             <WorkRowPieces itemKey={item.key} />
             <WorkStopLine item={item} view={stopView} />
             {pause.line}
+            {item.workflowCapacityRetry ? <WorkflowCapacityRetryLine
+                key={JSON.stringify([item.workflowCapacityRetry.serverId, item.workflowCapacityRetry.accountId,
+                    item.workflowCapacityRetry.runId, item.workflowCapacityRetry.requested])}
+                retry={item.workflowCapacityRetry} /> : null}
             {liveMapRunId === null ? null : (
                 <WorkRunMiniMapSlot rowRef={rowRef} runId={liveMapRunId} itemKey={item.key} onOpen={onPress} />
             )}

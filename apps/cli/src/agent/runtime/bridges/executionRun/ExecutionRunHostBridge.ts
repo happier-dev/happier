@@ -3263,6 +3263,21 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return Boolean(run && run.sessionId !== null);
   }
 
+  countWorkingDirectExecutionRuns(sessionId: string): number {
+    let active = 0;
+    for (const run of this.runs.values()) {
+      // Only the lead's own starts: not a Workflow's, another Run's or a person's.
+      if (run.sessionId !== sessionId || run.originWorkflowRunId || run.parentRunId || run.personStarterAccountId) continue;
+      const controller = this.controllers.get(run.runId);
+      if (readExecutionRunUsageLimitWait(run, controller)) continue;
+      const projected = { ...run, inputTurns: this.projectInputTurns(run, controller) };
+      const turnInFlight = readExecutionRunTurnInFlight(projected, controller ?? null,
+        controller?.kind === 'voice_agent' ? this.voiceAgentManager.isTurnInFlight(controller.voiceAgentId) : undefined);
+      if (isExecutionRunActive({ status: run.status, runClass: run.runClass, turnInFlight })) active++;
+    }
+    return active;
+  }
+
   private captureRetainedState(runId: string): ExecutionRunState | null {
     const run = this.runs.get(runId);
     if (!run) return null;

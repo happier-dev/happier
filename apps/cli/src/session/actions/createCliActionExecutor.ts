@@ -69,7 +69,7 @@ import { prepareRunStartPresetV1 } from '@happier-dev/protocol/actions/executor/
 import { ExecutionRunStartInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import { publishesReviewDecisionV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_RUN_EDIT_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { canUseLocalRuntimeReviewAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
 
 type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>[0]
@@ -510,12 +510,14 @@ export function createCliActionHost(params: CliActionExecutorParams):
       ...(params.projectReadinessRead ? { projectReadinessRead: params.projectReadinessRead } : {}),
       routeHostChildAction: async request => await routeContributedChildAction(request)
         ?? await params.routeHostChildAction?.(request) ?? null,
-      ...(params.pluginActionExecutionOwner === 'current_process' && params.invokeContributedAction ? {
-        executeOrdinaryChildAction: async request => {
-          const reference = readPluginActionExecutionReference(request.actionId, request.input);
-          return !reference || hasBoundMachineAction(reference) ? null : routeContributedChildAction(request, true);
-        },
-      } : {}),
+      executeOrdinaryChildAction: async request => {
+        if (request.actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1 && request.context.surface === 'cli') {
+          return await params.routeHostChildAction?.(request) ?? null;
+        }
+        if (params.pluginActionExecutionOwner !== 'current_process' || !params.invokeContributedAction) return null;
+        const reference = readPluginActionExecutionReference(request.actionId, request.input);
+        return !reference || hasBoundMachineAction(reference) ? null : routeContributedChildAction(request, true);
+      },
       ...(managedMachineAction ? { managedMachineAction } : {}),
       ...(params.machineReachabilityAction ? { machineReachabilityAction: params.machineReachabilityAction } : {}),
       ...(params.sessionStop ? { sessionStop: params.sessionStop } : {}),

@@ -12,7 +12,7 @@ import { WorkflowAcceptedTestSelectionV1Schema, WorkflowTestSelectionRequestV1Sc
 export type { WorkflowStoreUpdateCheckResultV1 } from './workflowStoreActionsV1.js';
 import { WorkflowStoreAdoptInputV1Schema, WorkflowStoreAdoptResultV1Schema, WorkflowStoreVersionInputV1Schema, WorkflowStoreVersionResultV1Schema, WorkflowStoreCheckInputV1Schema, WorkflowStoreCheckResultV1Schema, WorkflowStoreUpdateCheckResultV1Schema, WorkflowStoreApplyInputV1Schema, WorkflowStoreSetupV1Schema } from './workflowStoreActionsV1.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { isMachineSetupCombinedActionIdV1 } from '../machines/managed/actionIdsV1.js';
 import { readWorkflowStartRunIdV1 } from './workflowInvocationIdentityV1.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
@@ -584,6 +584,8 @@ export const WorkflowActivityListResultV1Schema: z.ZodMiniObject<{
   live: z.strictObject({ kind: z.literal('unavailable'), reason: z.literal('ui_local_only') }),
 }));
 
+export type WorkflowRunEditResultV1 = z.infer<typeof WorkflowRunEditResultV1Schema>;
+
 export const WorkflowRunGetRequestV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowRunIdV1Schema,
   /** Scope readers need the accepted frame, without opening usage history. */
@@ -942,6 +944,14 @@ export const WorkflowRunWaitResultV1Schema: z.ZodMiniDiscriminatedUnion<[
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowRunWaitResultBaseV1Schema, { observation: z.literal('timeout') })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowRunWaitResultBaseV1Schema, { observation: z.literal('not_matched_terminal') })),
 ]));
+export const WorkflowRunEditRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: WorkflowRunIdV1Schema,
+  workCapacityShare: z.number().check(z.int(), z.nonnegative()),
+}));
+export const WorkflowRunEditResultV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkflowRunEditRequestV1Schema.shape,
+  originSessionId: z.string().check(z.minLength(1)),
+}));
 export const WorkflowRunPauseRequestV1Schema = lazyZodSchema(() => z.strictObject({ runId: WorkflowRunIdV1Schema, expectedRevision: RevisionSchema }));
 export const WorkflowRunCancelRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ...WorkflowRunPauseRequestV1Schema.shape,
@@ -1224,6 +1234,7 @@ export function workflowActionAddressesRepositoryV1(actionId: WorkflowActionIdV1
 }
 
 export const WorkflowActionInputSchemasV1: {
+  readonly [WORKFLOW_RUN_EDIT_ACTION_ID_V1]: typeof WorkflowRunEditRequestV1Schema;
   readonly 'workflow.validate': typeof WorkflowValidateRequestV1Schema;
   readonly 'workflow.run.start': typeof WorkflowRunStartRequestV1Schema;
   readonly [WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1]: typeof WorkflowLocatorRepairSearchV1Schema;
@@ -1273,6 +1284,7 @@ export const WorkflowActionInputSchemasV1: {
   'workflow.run.get': WorkflowRunGetRequestV1Schema,
   'workflow.run.read_state.set': WorkflowRunReadStateSetRequestV1Schema,
   'workflow.run.wait': WorkflowRunWaitRequestV1Schema,
+  [WORKFLOW_RUN_EDIT_ACTION_ID_V1]: WorkflowRunEditRequestV1Schema,
   'workflow.run.pause': WorkflowRunPauseRequestV1Schema,
   'workflow.run.resume': WorkflowResumeInputV1Schema,
   'workflow.run.cancel': WorkflowRunCancelRequestV1Schema,
@@ -1304,6 +1316,7 @@ export const WorkflowActionInputSchemasV1: {
 }));
 
 export const WorkflowActionOutputSchemasV1: {
+  readonly [WORKFLOW_RUN_EDIT_ACTION_ID_V1]: typeof WorkflowRunEditResultV1Schema;
   readonly 'workflow.validate': typeof WorkflowValidateResultV1Schema;
   readonly 'workflow.run.start': typeof WorkflowRunStartResultV1Schema;
   readonly [WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1]: typeof WorkflowLocatorRepairSearchResultV1Schema;
@@ -1353,6 +1366,7 @@ export const WorkflowActionOutputSchemasV1: {
   'workflow.run.get': WorkflowRunGetResultV1Schema,
   'workflow.run.read_state.set': WorkflowRunReadStateSetResultV1Schema,
   'workflow.run.wait': WorkflowRunWaitResultV1Schema,
+  [WORKFLOW_RUN_EDIT_ACTION_ID_V1]: WorkflowRunEditResultV1Schema,
   'workflow.run.pause': WorkflowRunControlResultV1Schema,
   'workflow.run.resume': WorkflowRunControlResultV1Schema,
   'workflow.run.cancel': WorkflowRunCancelResultV1Schema,

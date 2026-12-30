@@ -69,6 +69,7 @@ const roleTargetUnavailable: string = WORKFLOW_OPERATION_PROBLEM_COPY_V1.role_ta
 const projectFilesCloneSourceUnavailable: string = WORKFLOW_OPERATION_PROBLEM_COPY_V1.project_files_clone_source_unavailable.text;
 const defaultWorkflowProblemCopy = {
     pullRequestHeadUnavailable,
+    workCapacityExhausted: WORKFLOW_OPERATION_PROBLEM_COPY_V1.work_capacity_exhausted.text as string,
     testNotSetUp: WORKFLOW_OPERATION_PROBLEM_COPY_V1.workflow_not_set_up.text as string,
     testsFailed: WORKFLOW_OPERATION_PROBLEM_COPY_V1.workflow_tests_failed.text as string,
     browserCheckNotMet: WORKFLOW_OPERATION_PROBLEM_COPY_V1.browser_check_not_met.text as string,

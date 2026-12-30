@@ -68,6 +68,7 @@ export interface SessionStateFieldRegistry {
   'intent.role': { value: string };
   'intent.sessionRoles': { value: SessionRoleConfigurationV1 };
   'intent.memoryEnabled': { value: boolean };
+  'intent.workCapacityLimit': { value: number | null };
   'intent.approvalProfileId': { value: string | null };
   'intent.voicePreference': { value: SessionVoicePreferenceV1 | null };
   'intent.templateDraftRef': { value: z.infer<typeof BotTemplateDraftRefV1Schema> | null };

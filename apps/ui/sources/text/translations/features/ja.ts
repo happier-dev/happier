@@ -19345,6 +19345,10 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const ja: typeof en = {
+    workflowCapacity: {
+        pending: ({ requested, confirmed }) => `リクエストは ${requested} 件 · このワークフローでは引き続き ${confirmed} 件まで許可されています`,
+        retry: '再試行',
+    },
     crewSetup: {
         pending: ({ names }: { names: string }) => `未開始：${names}`,
         crew: "クルー",

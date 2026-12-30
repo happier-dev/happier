@@ -7,6 +7,9 @@ import {
   type SessionMetadataTuplePatchV1,
   type SessionSharedMetadataV1,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { readSessionWorkCapacityV1, writeSessionWorkCapacityLimitV1ToMetadata } from '@happier-dev/protocol/sessions/work/workCapacityV1';
+import { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import { ExternalSessionOperationProgressV1Schema, projectExternalSessionOperationSharedPresentationV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import { describe, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
@@ -190,6 +193,44 @@ describe('updateSessionMetadataTupleWithRetry', () => {
     });
     expect(winning.ownerMetadata).not.toHaveProperty('v.workspace.name');
     expect(winning.ownerMetadata).not.toHaveProperty('v.futureShared');
+  });
+
+  it('retains the work capacity when a pre-capacity editor saves an unrelated owner field', async () => {
+    const current = ownerSnapshot({ metadata: { name: 'Before' } });
+    const ownerWithCapacity = createSessionOwnerMetadataV1({
+      metadata: writeSessionWorkCapacityLimitV1ToMetadata(current.value.metadata, 3),
+    });
+    if (!ownerWithCapacity.ok) throw new Error('Invalid capacity fixture');
+    // These are the fields the preceding owner schema knows for this fixture.
+    const preCapacityRead = createStoredReadSchema(z.strictObject({
+      v: z.literal(1),
+      workspace: z.strictObject({ name: z.string() }),
+      work: z.optional(z.strictObject({ memoryEnabled: z.optional(z.boolean()) })),
+    }));
+    const rawOwnerMetadata = ownerWithCapacity.ownerMetadata;
+    const projectedOwnerMetadata = preCapacityRead.parse(rawOwnerMetadata);
+    expect(readSessionWorkCapacityV1(projectedOwnerMetadata)).toBeNull();
+
+    const patches: SessionMetadataTuplePatchV1[] = [];
+    await updateSessionMetadataTupleWithRetry({
+      initialSnapshot: {
+        ...current,
+        ownerMetadataEnvelope: { t: 'plain', v: projectedOwnerMetadata },
+        value: { ...current.value, ownerMetadata: projectedOwnerMetadata },
+        rawOwnerMetadata,
+      },
+      crypto: cryptoAdapter(),
+      mutation: { kind: 'metadata', update: metadata => ({ ...metadata, name: 'After' }) },
+      commit: async patch => {
+        patches.push(patch);
+        return { result: 'success', metadataVersion: 3, agentStateVersion: 4 };
+      },
+    });
+
+    const patch = patches[0];
+    if (patch?.mode !== 'owner' || patch.ownerMetadata?.t !== 'plain') throw new Error('Expected owner write');
+    expect(patch.ownerMetadata.v.workspace?.name).toBe('After');
+    expect(readSessionWorkCapacityV1(patch.ownerMetadata.v)).toEqual({ v: 1, limit: 3 });
   });
 
   it('never sends owner fields from stored shared metadata or shared fields from stored owner metadata', async () => {

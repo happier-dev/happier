@@ -1364,6 +1364,18 @@ it('compares actual selections and carries admitted depth only as host context',
   expect(deps.executionRunStart).toHaveBeenCalledWith('s1', expect.not.objectContaining({ workDepth: expect.anything() }), expect.objectContaining({ workDepth: 3 }));
 });
 
+it('carries the place admitted by the lead to the Run start effect', async () => {
+  const deps = createDeps();
+  const result = await createActionExecutor(deps).execute('execution.run.start', RUN_START_BASE, {
+    ...RUN_DISPATCHER_CALLER,
+    agentStartContext: { ...START_CONTEXT, workCapacityV1: { freePlaces: 1 } },
+  });
+  expect(result).toMatchObject({ ok: true });
+  const [, request, options] = vi.mocked(deps.executionRunStart).mock.calls[0]!;
+  expect(options?.workCapacityShareV1).toBe(1);
+  expect(request).not.toHaveProperty('workCapacityShareV1');
+});
+
 it.each(['agent_start_context_unavailable', 'role_source_incomplete'] as const)('fails closed when the host cannot resolve an agent start baseline: %s', async reason => {
   const deps = createDeps({ resolveAgentStartContext: async () => reason === 'agent_start_context_unavailable'
     ? null : actionStartTargetUnavailableV1(undefined, 'agent_start_context', reason) });

@@ -19403,6 +19403,10 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const de: typeof en = {
+    workflowCapacity: {
+        pending: ({ requested, confirmed }) => `${requested} angefordert · dieser Workflow erlaubt weiterhin ${confirmed}`,
+        retry: 'Erneut versuchen',
+    },
     crewSetup: {
         pending: ({ names }: { names: string }) => `Noch nicht gestartet: ${names}`,
         crew: "Crew",

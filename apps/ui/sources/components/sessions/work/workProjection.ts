@@ -4,6 +4,7 @@ import { isSessionTaskItemV1 } from '@happier-dev/protocol/sessions/work/state/s
 import type { SessionWorkflowRunHeadlineV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { shallow } from 'zustand/shallow';
+import type { SessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 
 import {
     isTerminalWorkflowRunState,
@@ -52,6 +53,14 @@ import type { readAgentSessionStopScope } from '@/agents/backendCatalog/currentA
 
 export type WorkBucket = WorkStatusBucket;
 export type WorkStatus = WorkStatusPresentation;
+
+export type WorkWorkflowCapacityRetry = Readonly<{
+    runId: string;
+    requested: number;
+    confirmed: number;
+    serverId: string;
+    accountId: string;
+}>;
 
 export type WorkWorkflowPause = Readonly<{
     action: 'pause' | 'resume';
@@ -194,6 +203,7 @@ export type WorkItem = Readonly<{
     projectCommands?: readonly WorkItem[];
     /** Managed boundary control and its observed scope, when the caller can use it. */
     workflowPause?: WorkWorkflowPause;
+    workflowCapacityRetry?: WorkWorkflowCapacityRetry;
     stopAddress?: WorkStopAddress;
     stopScope?: WorkStopScope;
     changeAddress?: WorkChangeAddress;
@@ -314,6 +324,7 @@ export type WorkProjectionInput = Readonly<{
     readAgentTakesMessages?: (entryId: string) => boolean | undefined;
     workflowHeadlineRuns: readonly SessionWorkflowRunHeadlineV1[];
     managedRuns: readonly WorkManagedRunSource[];
+    workCapacity?: SessionWorkCapacityV1 | null;
     /** The Session's own trigger runs (FIN's Triggers section owns them). */
     ownTriggerRunIds: ReadonlySet<string>;
     /** The word for each agent-activity status (the agent presenter's label). */
@@ -559,6 +570,13 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             ? source.run.origin && source.run.startedBy === 'agent' ? resolveWorkflowRunParentSessionId({ origin: source.run.origin, startedBy: source.run.startedBy }) : null
             : null;
         const terminal = isTerminalWorkflowRunState(source.run.state);
+        const requestedShare = input.workCapacity?.requestedWorkflowShares?.[runId];
+        const confirmedShare = input.workCapacity?.workflowShares?.[runId];
+        const workflowCapacityRetry = !terminal && starterSessionId === input.sessionId && source.canEdit
+            && input.serverId && input.accountId && requestedShare !== undefined && confirmedShare !== undefined
+            && requestedShare !== confirmedShare
+            ? { runId, requested: requestedShare, confirmed: confirmedShare, serverId: input.serverId, accountId: input.accountId }
+            : undefined;
         if (starterSessionId && !terminal) {
             runsByStarterSession.set(starterSessionId, (runsByStarterSession.get(starterSessionId) ?? 0) + 1);
         }
@@ -578,6 +596,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             progress,
             open: { kind: 'workflow_run', runId },
             ...(stopAddress ? { stopAddress } : {}),
+            ...(workflowCapacityRetry ? { workflowCapacityRetry } : {}),
         });
     }
 
@@ -773,6 +792,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
             && shallow(item.facts, old.facts) && shallow(item.status, old.status) && shallow(item.progress, old.progress)
             && shallow(item.steps, old.steps) && item.takesMessages === old.takesMessages
             && shallow(item.workflowPause, old.workflowPause)
+            && shallow(item.workflowCapacityRetry, old.workflowCapacityRetry)
             && item.stopAddress?.leadSessionId === old.stopAddress?.leadSessionId
             && shallow(item.stopAddress?.target, old.stopAddress?.target)
             && item.changeAddress?.leadSessionId === old.changeAddress?.leadSessionId

@@ -2,7 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import type { SessionBotV1, SessionBotFaceV1 } from '../sessions/identity/sessionBotV1.js';
 import type { ActionExecutorContext } from './executor/types.js';
 import type { AdmittedActionInputById } from './actionSpecs.js';
-import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 } from './actionIds.js';
+import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1, SESSION_WORK_CAPACITY_SET_ACTION_ID_V1 } from './actionIds.js';
 import { SessionIdSchema } from '../sessions/idsV1.js';
 import { SessionStatusProgressV1Schema, type SessionStatusProgressV1 } from '../sessions/work/state/sessionWorkStatePrimary.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -13,6 +13,19 @@ import { SessionVoicePreferenceV1Schema, type SessionVoicePreferenceV1 } from '.
 import { ApprovalProfileIdV1Schema } from './approvalProfileIdV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { TranscriptToolCallsSchema, type TranscriptToolCalls } from '../sessions/metadata/transcriptToolCalls.js';
+import { SessionWorkCapacityLimitV1Schema } from '../sessions/work/workCapacityV1.js';
+
+export const SessionWorkCapacitySetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: asProtocolZod(SessionIdSchema),
+  limit: z.nullable(SessionWorkCapacityLimitV1Schema),
+}));
+
+export const SessionWorkCapacitySetResultV1Schema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(true),
+  sessionId: asProtocolZod(SessionIdSchema),
+  limit: z.nullable(SessionWorkCapacityLimitV1Schema),
+  version: z.number().check(z.int(), z.nonnegative()),
+}));
 
 export const SessionTitleSetInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: z.optional(z.string().check(z.minLength(1))),
@@ -75,6 +88,7 @@ export const SESSION_STATE_FIELD_ACTIONS = {
   'session.bot.face.set': { fieldId: 'display.botFace', inputKey: 'face' },
   'session.view.toolCalls.set': { fieldId: 'view.transcriptToolCalls', inputKey: 'toolCalls' },
   'session.memory.set': { fieldId: 'intent.memoryEnabled', inputKey: 'enabled' },
+  [SESSION_WORK_CAPACITY_SET_ACTION_ID_V1]: { fieldId: 'intent.workCapacityLimit', inputKey: 'limit' },
   'session.approval_profile.set': { fieldId: 'intent.approvalProfileId', inputKey: 'approvalProfileId' },
   'session.voice.preference.set': { fieldId: 'intent.voicePreference', inputKey: 'preference' },
   'session.context.update': { fieldId: 'intent.context', inputKey: 'intent' },
@@ -109,6 +123,7 @@ export type SessionStateFieldActionValue =
   | Readonly<{ fieldId: 'display.botFace'; value: SessionBotFaceV1 | null }>
   | Readonly<{ fieldId: 'view.transcriptToolCalls'; value: TranscriptToolCalls | null }>
   | Readonly<{ fieldId: 'intent.memoryEnabled'; value: boolean; expectedMetadataRevision: number }>
+  | Readonly<{ fieldId: 'intent.workCapacityLimit'; value: number | null }>
   | Readonly<{ fieldId: 'intent.approvalProfileId'; value: string | null; expectedMetadataRevision: number }>
   | Readonly<{ fieldId: 'intent.voicePreference'; value: SessionVoicePreferenceV1 | null; expectedMetadataRevision: number }>
   | Readonly<{ fieldId: 'intent.context'; value: SessionContextIntentV1; expectedMetadataRevision?: number }>;
@@ -118,6 +133,8 @@ export type SessionStateFieldActionWrite = Readonly<{
   sessionId: string;
   serverId?: string | null;
   expectedFieldBasis?: SessionStateFieldApprovalBasisV1;
+  offerWorkflowWorkCapacity?: (requested: Readonly<Record<string, number>>) =>
+    Promise<readonly import('../workflows/actionsV1.js').WorkflowRunEditResultV1[]>;
 }> & SessionStateFieldActionValue;
 
 export function isSessionStateFieldActionId(value: string): value is SessionStateFieldActionId {
@@ -170,6 +187,10 @@ export function resolveSessionStateFieldActionWrite(
   if (actionId === 'session.voice.preference.set') {
     const request = input as AdmittedActionInputById['session.voice.preference.set'];
     return { fieldId: 'intent.voicePreference', value: request.preference, expectedMetadataRevision: request.expectedMetadataRevision };
+  }
+  if (actionId === SESSION_WORK_CAPACITY_SET_ACTION_ID_V1) {
+    const request = input as AdmittedActionInputById[typeof SESSION_WORK_CAPACITY_SET_ACTION_ID_V1];
+    return { fieldId: SESSION_STATE_FIELD_ACTIONS[actionId].fieldId, value: request.limit };
   }
   if (actionId === 'session.memory.set') {
     const request = input as AdmittedActionInputById['session.memory.set'];

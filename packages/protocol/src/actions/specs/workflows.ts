@@ -22,7 +22,7 @@ import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_D
   WORKFLOW_RUN_SUMMARY_ACTION_ID_V1,
   WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1,
   WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
-  WORKFLOW_RUN_START_ACTION_ID_V1,
+  WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1,
   WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import { isPrivateSearchConsoleEnrollmentInputV1 } from '../presentUserApprovalAuthority.js';
 import { getWorkflowInputHints, getWorkflowRunStartToolInputHints, WORKFLOW_AUTOMATION_REMOVAL_WARNING, WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from './workflowInputHints.js';
@@ -62,6 +62,7 @@ export const WORKFLOW_ACTION_TITLES: Readonly<Record<WorkflowActionIdV1, string>
   'workflow.run.get': 'Get workflow Run',
   'workflow.run.read_state.set': 'Mark workflow failure seen',
   'workflow.run.wait': 'Wait for workflow Run',
+  [WORKFLOW_RUN_EDIT_ACTION_ID_V1]: 'Edit workflow Run',
   'workflow.run.pause': 'Pause workflow Run',
   'workflow.run.resume': 'Resume workflow Run',
   'workflow.run.cancel': 'Cancel workflow Run',
@@ -103,6 +104,7 @@ const workflowPersonDescriptions = {
   'workflow.run.get': 'Read the current state and recorded results of one Workflow Run.',
   'workflow.run.read_state.set': 'Mark the selected Workflow failure as seen.',
   'workflow.run.wait': 'Wait for a Workflow Run to reach its next reported outcome.',
+  [WORKFLOW_RUN_EDIT_ACTION_ID_V1]: 'Change how many agents this Workflow Run can start. Active agents finish their work.',
   'workflow.run.pause': 'Pause the selected Workflow Run.',
   'workflow.run.resume': 'Resume the selected paused Workflow Run.',
   'workflow.run.cancel': 'Request cancellation of the selected Workflow Run.',
@@ -299,14 +301,14 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       requesterAccountContentDemandForInput: (_input: unknown, context: ActionExecutorContext) =>
         context.externalActionTarget?.kind === 'machine' && Boolean(context.externalActionTarget.project),
     } : actionId === WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 || actionId === WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1
-      || actionId === 'workflow.run.start' || actionId === 'workflow.run.get' || actionId === 'workflow.run.wait'
+      || actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1 || actionId === 'workflow.run.start' || actionId === 'workflow.run.get' || actionId === 'workflow.run.wait'
       || actionId === 'workflow.run.invocations.get' || actionId === 'workflow.run.invocations.retry'
       || actionId === 'workflow.run.invocations.publish_draft' || actionId === 'workflow.run.invocations.complete_review' ? {
         requesterAccountContentDemandForInput: () => true,
       } : {}),
     ...(actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID ? { agentMachineReach: 'drive' as const } : {}),
     ...(actionId === 'workflow.run.cancel' ? { allowsUnreadSettings: true as const } : {}),
-    executionPlacement: actionId === 'workflow.run.start' ? 'machine' : 'account',
+    executionPlacement: actionId === 'workflow.run.start' || actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1 ? 'machine' : 'account',
     // Every Action a Run's step executes opens that Run's own ancestry first (readActionWorkflowInvocationContextV1).
     // A detached Review step reads its Project rows and keeps its Review record under the Run's own signed start.
     ...(actionId === 'workflow.run.start' ? { executionChildEffects: ['workflow.run.get', 'workflow.run.invocations.list', 'review.start'] as const } : {}),
@@ -321,6 +323,9 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       } : {}),
     ...(actionId === WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 ? {
       safetyForInput: (input: unknown) => workflowActionAddressesRepositoryV1(actionId, input) ? 'danger' : undefined,
+    } : {}),
+    ...(actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1 ? {
+      originalExecution: { daemonIngressSurfaces: ['cli', 'ui'] as const },
     } : {}),
     ...(actionId === 'workflow.run.start' || repositoryScopedDefinition ? {
       originalExecution: { daemonIngressSurfaces: ['cli', 'ui'] as const },

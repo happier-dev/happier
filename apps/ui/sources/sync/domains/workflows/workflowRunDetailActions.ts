@@ -1,7 +1,8 @@
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { WorkflowInvocationCompleteReviewRequestV1Schema, WorkflowInvocationCompleteReviewResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListRequestV1Schema, WorkflowInvocationListResultV1Schema, WorkflowInvocationPublishDraftRequestV1Schema, WorkflowInvocationPublishDraftResultV1Schema, WorkflowInvocationRetryResultV1Schema, WorkflowRunControlResultV1Schema, WorkflowRunDeleteResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunGetRequestV1Schema, type WorkflowInvocationCompleteReviewRequestV1, type WorkflowInvocationCompleteReviewResultV1, type WorkflowInvocationGetResultV1, type WorkflowInvocationListResultV1, type WorkflowInvocationPublishDraftRequestV1, type WorkflowInvocationPublishDraftResultV1, type WorkflowInvocationRetryResultV1, type WorkflowRunControlResultV1, type WorkflowRunDeleteResultV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_RUN_EDIT_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { WorkflowRunEditRequestV1Schema, WorkflowRunEditResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { workflowRunPresentedFailureAt, type WorkflowInvocationLifecycleV1, type WorkflowInvocationRetryInputV1, type WorkflowResumeInputV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { callWorkflowAction, type WorkflowActionExecute } from './callWorkflowAction';
@@ -61,6 +62,8 @@ export interface WorkflowRunDetailActions {
      * the authorized client's own Account-content step, never the server's.
      */
     readonly getInvocation: (input: Readonly<{ runId: string; invocationId: string }>, signal?: AbortSignal, context?: WorkflowRunActionContext) => Promise<WorkflowInvocationGetResultV1>;
+    readonly editRunCapacity: (input: ReturnType<typeof WorkflowRunEditRequestV1Schema.parse>, signal?: AbortSignal)
+        => Promise<ReturnType<typeof WorkflowRunEditResultV1Schema.parse>>;
     readonly pauseRun: (input: RevisionInput, signal?: AbortSignal) => Promise<WorkflowRunControlResultV1>;
     readonly resumeRun: (input: WorkflowResumeInputV1, signal?: AbortSignal) => Promise<WorkflowRunControlResultV1>;
     readonly restoreWorkspace: (input: WorkflowResumeInputV1, machineId: string, signal?: AbortSignal) => Promise<WorkflowRunControlResultV1>;
@@ -115,6 +118,8 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
 
     return {
         getRun,
+        editRunCapacity: (input, signal) => call(WORKFLOW_RUN_EDIT_ACTION_ID_V1, WorkflowRunEditRequestV1Schema.parse(input),
+            value => WorkflowRunEditResultV1Schema.parse(value), signal),
         markFailureSeen: (input, signal) =>
             call('workflow.run.read_state.set', WorkflowRunReadStateSetRequestV1Schema.parse(input),
                 value => WorkflowRunReadStateSetResultV1Schema.parse(value), signal),

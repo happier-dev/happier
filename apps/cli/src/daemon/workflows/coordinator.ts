@@ -271,6 +271,11 @@ export type WorkflowCoordinatorStore = Readonly<{
     container?: WorkflowContainerProgressV1;
     containerResult?: WorkflowContainerResultSelectorV1;
   }>) => Promise<WorkflowCoordinatorInvocation>;
+  admitAgentStep?: (fact: Readonly<{
+    key: string;
+    input?: WorkflowAuthoredInputV1;
+    workspace?: WorkflowWorkspaceProgressV1;
+  }>, signal?: AbortSignal) => Promise<WorkflowCoordinatorInvocation>;
   readContainerResult: (record: WorkflowCoordinatorInvocation,
     resolveWorkflowOutput?: (record: WorkflowCoordinatorInvocation) => Promise<WorkflowJsonValue>,
   ) => WorkflowJsonValue | undefined | Promise<WorkflowJsonValue | undefined>;
@@ -5625,11 +5630,14 @@ async function executeStepBlock(
           || (admitted.lifecycle === 'waiting_for_approval' && admitted.execution?.kind === 'action'
             && (admitted.execution.actionId === 'discussion.invite' || isInputAsk(admitted.execution))))) {
           try {
-            admitted = await context.deps.store.commitFact({ key, lifecycle: 'admitting',
+            const fact = { key, lifecycle: 'admitting' as const,
               ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
               ...(renderedText !== undefined && admitted.input?.renderedText === undefined
                 ? { input: { ...authoredInput, renderedText } } : {}),
-            });
+            };
+            admitted = context.deps.store.admitAgentStep
+              ? await context.deps.store.admitAgentStep(fact, context.signal)
+              : await context.deps.store.commitFact(fact);
           } catch (error) {
             // A lost transition response is ambiguous. Do not dispatch on the
             // strength of a subsequent read that merely says `admitting`.

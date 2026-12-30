@@ -19306,6 +19306,10 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const zhHant: typeof en = {
+    workflowCapacity: {
+        pending: ({ requested, confirmed }) => `已要求 ${requested} 個 · 此工作流程仍允許 ${confirmed} 個`,
+        retry: '再試一次',
+    },
     crewSetup: {
         pending: ({ names }: { names: string }) => `尚未啟動：${names}`,
         crew: "智慧體小隊",

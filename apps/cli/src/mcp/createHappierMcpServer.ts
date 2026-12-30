@@ -33,6 +33,12 @@ import { resolveSessionDefaultWorkspaceAddress } from '@/agent/tools/happierTool
 import { getActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createSessionAgentTitleWriteGuard, SessionAgentTitleUpdateDenied } from '@/agent/permissions/codingPromptTitlePermission';
 import { createHappierActionIngressExecutor } from '@/agent/permissions/happierActionPermission';
+import { WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
+import { readAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { withSessionWorkCapacity } from '@/mcp/runtime/sessionWorkCapacity';
 import { isAgentStartActionInvocationV1, requiresActionAgentWorkPolicyV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { createChangeTitleToolHandler } from '@/agent/tools/happierTools/createChangeTitleToolHandler';
@@ -1014,7 +1020,7 @@ function createHappierMcpToolRuntime(
           }
         }
       }
-      return await accountExecutor.execute(actionId, input, {
+      const actionContext: ActionExecutorContext = {
         ...context,
         sourceSessionEncryptionMode: client.getStoredContentEncryptionContext?.()?.mode ?? 'unknown',
         ...(actionInvocation ? { surface: toolSurface, authority: actionInvocation.authority, actionCaller: actionInvocation.caller } : {}),
@@ -1027,7 +1033,34 @@ function createHappierMcpToolRuntime(
         ...(policy && 'machineDriveReach' in policy ? { machineDriveReach: policy.machineDriveReach } : {}),
         ...(retainedSessionCrewRowsAsRuns ? { retainedSessionCrewRowsAsRuns,
           readRetainedCrewRunStarts: client.getSessionRoleContext?.()?.readRetainedCrewRunStarts } : {}),
-      });
+      };
+      const kind = readAgentStartActionV1(actionId)?.kind;
+      const workflow = actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? WorkflowRunStartRequestV1Schema.safeParse(input) : undefined;
+      const workflowRunId = workflow?.success ? workflow.data.runId : undefined;
+      if (toolSurface !== 'agent' || client.getAgentStartRunCaller || (!workflowRunId && kind !== 'spawn_new' && kind !== 'execution_run')) {
+        return await accountExecutor.execute(actionId, input, actionContext);
+      }
+      const creationKey = kind === 'spawn_new' ? SessionCreationKeyV1Schema.safeParse(readRecord(input).creationKey) : undefined;
+      return await withSessionWorkCapacity(client, creationKey?.success ? creationKey.data : undefined, signal,
+        (capacity, onStarted) => accountExecutor.execute(actionId, input, capacity ? {
+          ...actionContext,
+          agentStartWorkCapacityV1: capacity,
+          ...(kind === 'execution_run' && onStarted ? { onExecutionRunStarted: (runId: string) => {
+            onStarted();
+            actionContext.onExecutionRunStarted?.(runId);
+          } } : {}),
+        } : actionContext),
+        async runIds => {
+          const finished = new Set<string>();
+          await Promise.all(runIds.map(async runId => {
+            const result = await accountExecutor.execute(WORKFLOW_RUN_GET_ACTION_ID_V1, { runId },
+              { ...actionContext, actionRequestId: undefined }).catch(() => null);
+            const opened = result?.ok ? WorkflowRunGetResultV1Schema.safeParse(result.result) : null;
+            if (opened?.success && opened.data.run.origin.originSessionId === client.sessionId
+              && isTerminalAutomationRunStateV3(opened.data.run.state)) finished.add(runId);
+          }));
+          return finished;
+        }, workflowRunId);
     },
   };
   const executor = toolSurface === 'agent' ? createHappierActionIngressExecutor({

@@ -1,4 +1,4 @@
-import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 } from './actionIds.js';
+import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from './actionIds.js';
 import { ProjectStarterCreateInputV1Schema } from '../projects/starters/createV1.js';
 import { SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1, isSessionComposerOptionsRequestV1, projectComposerOptionsInputV1 } from '../embed/embedSessionOptionsV1.js';
 import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../artifacts/artifactKindV1.js';
@@ -5214,7 +5214,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             }
           }
           ctx = { ...ctx, agentStartContext: startContext ?? undefined, agentStartWorkDepth: admission.stamped.workDepth,
-            agentStartWorkspaceWrites: admission.stamped.workspaceWrites };
+            agentStartWorkspaceWrites: admission.stamped.workspaceWrites,
+            ...(admission.stamped.workCapacityShareV1 === undefined ? {} : { agentStartWorkCapacityShareV1: admission.stamped.workCapacityShareV1 }) };
         }
       }
     }
@@ -7970,6 +7971,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });
             case 'workflow.run.wait':
               return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });
+            case WORKFLOW_RUN_EDIT_ACTION_ID_V1:
+              return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });
             case 'workflow.run.pause':
               return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });
             case 'workflow.run.resume':
@@ -10103,7 +10106,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           return completeActionResult(await executeSessionCoordinatorEnableV1(request,
             (childId, childInput) => executeHostChild(childId, childInput, ctx), ctx.signal));
         }
-        const dispatchSessionControls1Result = await dispatchSessionControls1({ actionId, parsed, ctx, deps, data, isSameHome });
+        const dispatchSessionControls1Result = await dispatchSessionControls1({ actionId, parsed, ctx, deps, data, isSameHome,
+          executeFollowUp: (childId, childInput, childContext) => executeChild(childId, childInput, childContext, false,
+            childContext.executeOrdinaryChildAction && ((id, input, admitted) =>
+              childContext.executeOrdinaryChildAction!(id, input, { actionRequestId: admitted.actionRequestId, signal: admitted.signal }))) });
         if (dispatchSessionControls1Result !== null) return dispatchSessionControls1Result;
         const dispatchSessionLifecycle2Result = await dispatchSessionLifecycle2({ actionId, deps, parsed, ctx, data, sameHome: (left, right) => isSameHome(left, right, ctx), isDeferredApprovalResult, stopThenArchiveSession, executeHostChild });
         if (dispatchSessionLifecycle2Result !== null) return dispatchSessionLifecycle2Result;

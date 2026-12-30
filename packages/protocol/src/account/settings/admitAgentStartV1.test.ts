@@ -24,6 +24,25 @@ const leaf = (facts: AgentStartFactsV1 = {}): MaterializedWorkflowLeafV1 => ({ b
 const spawn = (facts: AgentStartFactsV1 = {}): AgentStartRequestV1 => ({ kind: 'spawn_new', facts });
 
 describe('admitAgentStartV1', () => {
+  it('refuses an agent start without a place and exempts a person starting a Session', () => {
+    const request = spawn({ agentTarget: target });
+    const context = { ...baseline, workCapacityV1: { freePlaces: 0 } };
+    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, request, context))
+      .toEqual({ ok: false, refusal: { code: 'work_capacity_exhausted' } });
+    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, request, { ...context, initiator: 'user' }))
+      .toMatchObject({ ok: true, stamped: { workDepth: 0 } });
+  });
+
+  it('carries one place to direct work and leaves unlimited work unstamped', () => {
+    const request: AgentStartRequestV1 = { kind: 'execution_run', source: 'execution_run', facts: { agentTarget: target },
+      backendTargets: [target], intent: 'delegate' };
+    const policy = DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1;
+    expect(admitAgentStartV1(policy, request, baseline)).toMatchObject({ ok: true });
+    expect(admitAgentStartV1(policy, request, baseline)).not.toHaveProperty('stamped.workCapacityShareV1');
+    expect(admitAgentStartV1(policy, request, { ...baseline, workCapacityV1: { freePlaces: 2 } }))
+      .toMatchObject({ ok: true, stamped: { workCapacityShareV1: 1 } });
+  });
+
   it('migrates stored 0.2 Machine restrictions without leaking the obsolete key', () => {
     for (const [legacy, kind] of [[false, 'own_machine'], [true, 'any'], [undefined, 'any']] as const) {
       const policy = accountSettingsParse({ sessionAgentSpawnPolicyV1: { allowCrossMachine: legacy, allowEnvironmentVariables: false } }).sessionAgentSpawnPolicyV1;

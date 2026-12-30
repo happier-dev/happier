@@ -1239,6 +1239,7 @@ export function admitActionAgentStartV1(context: ActionExecutorContext, request:
     const callerMachineId = context.machineDriveReachCallerMachineId ?? resolved.machineDriveReachCallerMachineId;
     const admission = admitAgentStartV1(policy.data, request, {
         ...resolved, machineDriveReach: context.machineDriveReach ?? resolved.machineDriveReach,
+        ...(context.agentStartWorkCapacityV1 ? { workCapacityV1: context.agentStartWorkCapacityV1 } : {}),
         ...(callerMachineId ? { machineDriveReachCallerMachineId: callerMachineId } : {}),
     });
     if (!admission.ok && admission.refusal.code === 'target_unavailable' && admission.refusal.reason)

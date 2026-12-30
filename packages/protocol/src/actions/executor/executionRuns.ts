@@ -357,6 +357,7 @@ export async function startExecutionRunWithSelectionV1(
   return deps.executionRunStart(sessionId, admitted, { ...opts,
     ...(context.reviewVerification ? { reviewVerification: context.reviewVerification } : {}),
     ...(current ? { agentStartContext: current } : {}),
+    ...(context.agentStartWorkCapacityShareV1 === undefined ? {} : { workCapacityShareV1: context.agentStartWorkCapacityShareV1 }),
     ...(context.startedCrewRunRow ? { startedCrewRow: context.startedCrewRunRow, startedCrewRole: context.startedCrewRunRole } : {}),
     ...(context.approvalProfileId === undefined ? {} : { approvalProfileId: context.approvalProfileId }),
     ...(input.approvalProfileId === undefined && !leaveProfileToHost ? { approvalProfileInherited: true as const } : {}),

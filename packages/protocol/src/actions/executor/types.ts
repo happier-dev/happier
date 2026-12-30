@@ -87,7 +87,7 @@ import type { WorkflowAuthoringActionId } from '../workflowAuthoringActionIds.js
 import type { ManagedMachineActionIdV1, ManagedMachineActionInputV1 } from '../../machines/managed/actionsV1.js';
 import type { MachineReferenceCensusV1 } from '../../machines/machineReferenceCensusV1.js';
 import type { MachinePresetHttpActionIdV1, MachinePresetActionInputV1 } from '../../machines/managed/machinePresetActionsV1.js';
-import type { AgentStartContextV1, AgentStartSessionCallerV1 } from '../../account/settings/admitAgentStartV1.js';
+import type { AgentStartContextV1, AgentStartSessionCallerV1, StampedStartV1 } from '../../account/settings/admitAgentStartV1.js';
 import type { HomeHubLayoutActionId } from '../specs/homeHub.js';
 import type { HomeHubArtifactPortV1 } from '../../home/homeHubArtifactV1.js';
 import type { WidgetActionSurfacePortV1, WidgetActionInputResolverV1, WidgetCatalogSourceEntryV1, WidgetInstanceActionIdV1, WidgetSurfaceReadV1 } from '../../widgets/actionsV1.js';
@@ -1351,7 +1351,10 @@ export type ActionExecutorContext = Readonly<{
   /** Live lead Session configuration stamped by its host, never Action input. */
   sessionRoleConfiguration?: SessionRoleConfigurationV1;
   /** Admission output retained only within this executor invocation/replay. */
+  /** Available places reserved by the initiating Session host. */
+  agentStartWorkCapacityV1?: AgentStartContextV1['workCapacityV1'];
   agentStartWorkDepth?: number;
+  agentStartWorkCapacityShareV1?: StampedStartV1['workCapacityShareV1'];
   /** Current-Session Crew assignment opened by the Action owner, outside authored Run input. */
   startedCrewRunRow?: StartedCrewRowV1;
   /** Role already opened with the row, including when its Run resumes after approval. */
@@ -1770,6 +1773,7 @@ type ExecutionRunActionOptions = Readonly<{
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   /** Absolute host-admitted delegation depth, never public Run input. */
   workDepth?: number;
+  workCapacityShareV1?: StampedStartV1['workCapacityShareV1'];
   startedCrewRow?: StartedCrewRowV1;
   startedCrewRole?: ResolvedRoleV1;
   agentStartContext?: AgentStartContextV1;

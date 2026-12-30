@@ -596,6 +596,7 @@ import { PROMPT_INVOCATION_ACTION_IDS } from './promptInvocationActionIds.js';
 import { PUBLIC_PROFILE_ACTION_IDS_V1 } from '../account/publicProfileActionIds.js';
 import { AUTOMATION_OCCURRENCE_ACTION_IDS } from '../automations/occurrenceActionIds.js';
 
+export const WORKFLOW_RUN_EDIT_ACTION_ID_V1 = 'workflow.run.edit' as const;
 export const WORKFLOW_RUN_START_ACTION_ID_V1 = 'workflow.run.start';
 export const WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 = 'workflow.run.locator_repair.search';
 export const WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 = 'workflow.run.locator_repair.accept';
@@ -636,7 +637,7 @@ export const WORKFLOW_ACTION_IDS_V1 = [
   WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
   WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, 'workflow.run.list', WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, 'workflow.run.wait',
   'workflow.run.read_state.set',
-  'workflow.run.pause', WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, 'workflow.run.invocations.list',
+  WORKFLOW_RUN_EDIT_ACTION_ID_V1, 'workflow.run.pause', WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, 'workflow.run.invocations.list',
   'workflow.run.invocations.get', WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, 'workflow.run.delete',
   'workflow.run.invocations.publish_draft', 'workflow.run.invocations.complete_review',
   WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1,
@@ -832,6 +833,8 @@ export function isCurrentUiContextActionId(actionId: string): actionId is Curren
   return actionId === CURRENT_UI_CONTEXT_READ_ACTION_ID || actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID
     || actionId === CURRENT_UI_CONTEXT_REVEAL_ACTION_ID;
 }
+
+export const SESSION_WORK_CAPACITY_SET_ACTION_ID_V1 = 'session.work_capacity.set';
 
 export const SESSION_GOAL_ACTION_IDS_V1 = Object.freeze({
   get: 'session.goal.get',
@@ -1143,6 +1146,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.unarchive',
     SESSION_STATUS_GET_ACTION_ID_V1,
     'session.work_state.get',
+    SESSION_WORK_CAPACITY_SET_ACTION_ID_V1,
     'session.goal.get',
     'session.goal.set',
     'session.goal.clear',

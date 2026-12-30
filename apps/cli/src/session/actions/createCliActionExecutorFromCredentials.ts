@@ -97,7 +97,8 @@ import { readCliPluginActionDiscovery } from './cliPluginActionDiscoveryScope';
 import { awaitCliActionResult } from './awaitCliActionResult';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isActionSpecReadActionIdV1, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isPersonSignedSessionControlActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
+import { WorkflowRunEditRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isActionSpecReadActionIdV1, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isPersonSignedSessionControlActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { hasApiTokenUsageAppCallsScopeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -2048,6 +2049,24 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         if (selected) return { context, invocation: createOneShotPatInvocation(selected) };
       }
       let selectedMachineHint = params.machineId;
+      if (originalCliCaller && actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1 && hasStoredSessionCredentialProvenance(credentials)) {
+        const input = WorkflowRunEditRequestV1Schema.safeParse(admittedInput);
+        const accountId = readAccountIdFromToken(credentials.token);
+        if (!input.success || !accountId) return { context,
+          invocation: createOneShotPatInvocation(async () => actionFailure(input.success ? 'admission_unavailable' : 'invalid_parameters')) };
+        const { readWorkflowRunCoordinator } = await import('./workflowRunStorage');
+        const machineId = await readWorkflowRunCoordinator({ token: credentials.token,
+          serverHttpBaseUrl: resolveActionServerApiUrl(), runId: input.data.runId, accountId,
+          ...(requireDaemonIngress && context.defaultSessionId ? { originSessionId: context.defaultSessionId } : {}),
+          signal: combineInvocationSignals(invocationSignal, context.signal),
+        }).catch(() => null);
+        const target = context.externalActionTarget;
+        if (!machineId || (target && (target.kind !== 'machine' || target.machineId !== machineId))
+          || (selectedMachineHint && selectedMachineHint !== machineId)) return { context,
+          invocation: createOneShotPatInvocation(async () => actionFailure('target_unavailable')) };
+        selectedMachineHint = machineId;
+        context = { ...context, externalActionTarget: { kind: 'machine', machineId } };
+      }
       if (originalCliCaller && isWorkspaceSyncStopAction(actionId) && hasStoredSessionCredentialProvenance(credentials)) {
         const placement = await prepareWorkspaceSyncStopPlacement({ rawInput: admittedInput, credentials,
           serverId: context.serverIdentityId ?? params.serverIdentityId ?? approvalServerId,

@@ -150,6 +150,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     policy_denied_field: { repair: 'none', accessibilitySemantics: 'alert' },
     permission_exceeds_ceiling: { repair: 'none', accessibilitySemantics: 'alert' },
     work_depth_exceeded: { repair: 'none', accessibilitySemantics: 'alert' },
+    work_capacity_exhausted: { repair: 'retry', accessibilitySemantics: 'status' },
     definition_exceeds_authority: { repair: 'none', accessibilitySemantics: 'alert' },
     invalid_input: { repair: 'none', accessibilitySemantics: 'alert' },
     missing_reference: { repair: 'none', accessibilitySemantics: 'alert' },

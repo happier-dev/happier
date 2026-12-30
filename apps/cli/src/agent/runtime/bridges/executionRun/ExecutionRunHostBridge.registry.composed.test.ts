@@ -222,6 +222,41 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     });
   });
 
+  it('counts only a lead’s direct Run while its turn works', async () => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true, run: async fixture => {
+      const direct = createNativeSessionBoundary();
+      const personal = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementationOnce(direct.open).mockImplementationOnce(personal.open);
+      const bridge = fixture.bridge!;
+      const session = fixture.session;
+      const publication = createHostWorkerUpdatePublication({ getSession: () => session, agentId: 'codex' });
+      session.setExecutionRunWorkerUpdateSource(bridge);
+      publication.bind(session);
+      const started = await fixture.start({ instructions: '', runClass: 'long_lived', retentionPolicy: 'resumable',
+        launchOrigin: { kind: 'session', sessionId: session.sessionId } });
+      let other: Awaited<ReturnType<AdmittedSessionRunFixture['start']>> | undefined;
+      try {
+        await vi.waitFor(() => expect(direct.opens, JSON.stringify(bridge.getPublic(started.runId))).toHaveLength(1));
+        expect(await send(fixture, started.runId, 'Inspect.')).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(direct.inputs, JSON.stringify(bridge.getPublic(started.runId))).toHaveLength(1));
+        other = await fixture.start({ launchOrigin: { kind: 'session', sessionId: session.sessionId }, personStarterAccountId: 'alice' });
+        const otherRunId = other.runId;
+        await vi.waitFor(() => expect(personal.inputs, JSON.stringify(bridge.getPublic(otherRunId))).toHaveLength(1));
+        expect(session.readActiveExecutionRunCount()).toBe(1);
+        direct.complete();
+        await vi.waitFor(() => expect(bridge.getPublic(started.runId)).toMatchObject({ status: 'running', turnInFlight: false }));
+        expect(session.readActiveExecutionRunCount()).toBe(0);
+        expect(await send(fixture, started.runId, 'Now inspect the result.')).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(direct.inputs, JSON.stringify(bridge.getPublic(started.runId))).toHaveLength(2));
+        expect(session.readActiveExecutionRunCount()).toBe(1);
+      } finally {
+        publication.dispose();
+        await stop(fixture, started.runId);
+        if (other) await stop(fixture, other.runId);
+      }
+    } });
+  });
+
   it.each([
     { name: 'prose and fenced JSON', answer: (json: string) => `Here is the change analysis.\n\`\`\`json\n${json}\n\`\`\`` },
     { name: 'bare JSON', answer: (json: string) => json },

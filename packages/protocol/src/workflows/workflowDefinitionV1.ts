@@ -311,6 +311,7 @@ const workflowMaterializationFields = () => ({
   startedBy: WorkflowRunStartedByV1Schema,
   visibleTeamId: workflowRunSealedTeam(),
   workDepth: z.number().check(z.int(), z.nonnegative(), z.int()),
+  workCapacityShareV1: z.optional(z.number().check(z.int(), z.nonnegative())),
   roleOverrides: z.optional(WorkflowRoleOverridesV1Schema),
   authoredDefinition: WorkflowDefinitionV1Schema,
   materializedLeaves: z.array(WorkflowMaterializedLeafV1Schema),

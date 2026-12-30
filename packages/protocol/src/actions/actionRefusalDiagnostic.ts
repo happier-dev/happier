@@ -10,6 +10,7 @@ export const ActionRefusalDiagnosticV1Schema = lazyZodSchema(() => z.strictObjec
   'explicit_machine_target_absent', 'session_transport_absent', 'session_machine_absent', 'caller_fallback_unsupported',
   'channels_result_invalid', 'channels_session_mismatch', 'channels_operation_mismatch',
   'session_absent', 'capability_identity_unresolved',
+  'work_capacity_unavailable',
 ]) }));
 export type ActionRefusalReasonV1 = z.infer<typeof ActionRefusalDiagnosticV1Schema>['reason'];
 

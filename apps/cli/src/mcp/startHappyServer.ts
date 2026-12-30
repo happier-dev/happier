@@ -101,6 +101,8 @@ export type HappyMcpSessionClient = {
     enqueueRegisteredSessionStateFieldMutation?: import('@/api/session/sessionClient').ApiSessionClient['enqueueRegisteredSessionStateFieldMutation'];
     enqueueSessionEventCommitted?: import('@/api/session/sessionClient').ApiSessionClient['enqueueSessionEventCommitted'];
     getMetadataSnapshot?(): Metadata | null;
+    readActiveExecutionRunCount?(): number | undefined;
+    readWorkingManagedSessionCount?(signal?: AbortSignal): Promise<number | null>;
     getPermissionMode?(): PermissionMode | null | undefined;
     /** Host-owned absolute starter depth, never a tool request field. */
     getWorkDepth?(): number;

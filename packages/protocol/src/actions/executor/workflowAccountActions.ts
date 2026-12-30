@@ -1,3 +1,4 @@
+import { WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '../actionIds.js';
 import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 } from '../actionIds.js';
 import { WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1 } from '../actionIds.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDefinitionGetRequestV1Schema,
@@ -467,6 +468,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
         case 'workflow.run.get':
         case 'workflow.run.read_state.set':
         case 'workflow.run.wait':
+        case WORKFLOW_RUN_EDIT_ACTION_ID_V1:
         case 'workflow.run.pause':
         case 'workflow.run.resume':
         case 'workflow.run.cancel':

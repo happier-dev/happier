@@ -29,6 +29,7 @@ const CLI_SESSION_STATE_METADATA_CAPABILITIES: SessionStateCapabilitiesV1 = {
     acpConfigOption: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
     context: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
     memoryEnabled: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
+    workCapacityLimit: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
     voicePreference: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
   },
   display: {

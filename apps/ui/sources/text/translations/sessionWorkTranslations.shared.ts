@@ -4,6 +4,10 @@ import { cameBackTranslations } from './cameBackTranslations';
 
 
 export const en = {
+    workflowCapacity: {
+        pending: ({ requested, confirmed }: { requested: number; confirmed: number }) => `${requested} asked for · this Workflow still allows ${confirmed}`,
+        retry: 'Try again',
+    },
     crewSetup: {
         pending: ({ names }: { names: string }) => `Not started yet: ${names}`,
         crew: 'Crew',

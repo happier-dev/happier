@@ -19,6 +19,7 @@ import { RoleEngineUnavailableDisplayV1Schema, type ResolvedRolesSnapshotV1, typ
 import type { AgentPermissionIntentV1 } from '../../runtime/permissionIntentV1.js';
 import { readSessionStartTargetChoiceV1 } from '../../sessions/creation/resolveSessionStartV1.js';
 import type { SessionSpawnNewInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import type { SessionWorkCapacityAdmissionV1 } from '../../sessions/work/workCapacityV1.js';
 import { MachineReachV1Schema, readMachineReachDenialDetailsV1, type MachineReachV1, type SessionAgentSpawnPolicyV1, type SessionAgentStartOverridesV1 } from './sessionAgentSpawnPolicyV1.js';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, type SessionAgentStartAllowListsV1 } from './sessionAgentStartAllowListsV1.js';
 
@@ -151,6 +152,8 @@ export type AgentStartContextV1 = Readonly<{
   /** Host-only: reads the Sessions this Run works in from its own finished steps. Without it there are none. */
   readRunWorkSessionIds?: () => Promise<readonly string[]>;
   workDepthLimit: number | null;
+  /** Free places computed by the runtime admitting this start. Omitted for unlimited work. */
+  workCapacityV1?: Readonly<SessionWorkCapacityAdmissionV1>;
   /** Current branch roster supplied by the same Session metadata read as its baseline. */
   crew?: import('../../prompts/roles/sessionRolesSnapshot.js').SessionCrewRosterV1;
   /** The started Crew row names no Agent, so it runs like the calling Session: on its model and accounts. */
@@ -166,6 +169,7 @@ export type AgentStartContextV1 = Readonly<{
 
 export type StampedStartV1 = Readonly<{
   workDepth: number;
+  workCapacityShareV1?: number;
   engine?: RoleEngineV1;
   intent?: ExecutionRunIntent;
   profileId?: string;
@@ -435,5 +439,11 @@ export function admitAgentStartV1(
   // already that frozen Run. Keep the Run stamp distinct from leaf admission.
   const startedWorkDepth = request.kind === 'workflow_run_leaf' && request.selection !== 'deferred' && context.caller.kind === 'session'
     ? workDepth + 1 : workDepth;
-  return context.initiator !== 'user' && context.workDepthLimit !== null && startedWorkDepth > context.workDepthLimit ? refuse({ code: 'work_depth_exceeded' }) : admission;
+  if (context.initiator === 'user') return admission;
+  if (context.workDepthLimit !== null && startedWorkDepth > context.workDepthLimit) return refuse({ code: 'work_depth_exceeded' });
+  const capacity = context.workCapacityV1;
+  if (!capacity || request.kind === 'workflow_run_leaf' && request.selection === 'deferred') return admission;
+  const share = request.kind === 'workflow_run' ? capacity.requestedPlaces ?? 1 : 1;
+  if (capacity.freePlaces < share) return refuse({ code: 'work_capacity_exhausted' });
+  return { ok: true, stamped: { ...admission.stamped, workCapacityShareV1: share } };
 }

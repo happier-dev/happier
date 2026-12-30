@@ -29,6 +29,8 @@ import { blocksPublicProviderComment, INTERNAL_DISCUSSION_REPLY_MESSAGE, INTERNA
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isManagedUpdatesChildActionV1, isMountedTeamCredentialUsageChildActionV1, isPinnedCurrentUiContributedChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, SideChatCurrentUiRouteV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { isManagedUpdatesParentActionIdV1 } from '@happier-dev/protocol/actions/updatesActionIdsV1';
+import { SESSION_WORK_CAPACITY_SET_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WorkflowRunEditRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import { isSharedRequesterActionV1, isUnapprovedWorkForAnotherPersonV1, materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
@@ -453,6 +455,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       surface: operationSurface, authority: 'account_automation', serverId: params.serverId,
       runtimeAccountId: readAccountIdFromToken(params.token) ?? undefined,
       actionCaller: caller.data,
+      ...(operation.workCapacityV1 ? { agentStartWorkCapacityV1: operation.workCapacityV1 } : {}),
       sourceSessionEncryptionMode: admitted.sessionEncryptionMode,
       workspaceWrites: readSessionWorkspaceWritesV1(admitted.sessionOwnerMetadata),
       ...(witness.nativeRealtimeAdmission ? { nativeRealtimeInput: true as const } : {}),
@@ -618,6 +621,21 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     let admittedSessionBirth: ActionPreparedOperation['admittedSessionBirth'];
     try {
       const credentials = params.credentials;
+      if (operation.actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1) {
+        const input = WorkflowRunEditRequestV1Schema.safeParse(operation.input);
+        if (!input.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+        const accountId = credentials && readAccountIdFromToken(credentials.token);
+        if (!credentials || !accountId || accountId !== context.runtimeAccountId) return refuse('session_not_owner');
+        const { readWorkflowRunCoordinator } = await import('@/session/actions/workflowRunStorage');
+        const machineId = await readRequesterHomeWithinActionLifetime(() => readWorkflowRunCoordinator({
+          token: credentials.token, serverHttpBaseUrl: params.serverHttpBaseUrl, runId: input.data.runId, accountId,
+          originSessionId: authority.sessionId, signal: authority.signal,
+        }), authority.signal);
+        if (!machineId || (targetMachineId !== undefined && targetMachineId !== machineId)) {
+          return refuse('external_authorization_preparation_failed');
+        }
+        targetMachineId = machineId;
+      }
       if (credentials && isWorkspaceSyncStopAction(operation.actionId)) {
         const serverIdentityId = readServerIdentityIdFromFeaturesSnapshot(await params.resolveServerFeaturesSnapshot?.());
         const placement = await prepareWorkspaceSyncStopPlacement({
@@ -918,6 +936,18 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
             ...(operation.executionRun ? { executionRun: operation.executionRun } : {}) },
           options.signal ? { ...authority, signal: options.signal } : authority, undefined, target.machineId,
           options.pluginInvocation);
+        },
+      } : {}),
+      ...(operation.actionId === SESSION_WORK_CAPACITY_SET_ACTION_ID_V1 ? {
+        executeOrdinaryChildAction: (actionId, input, options) => {
+          const parsed = StrictJsonValueSchema.safeParse(input);
+          if (actionId !== WORKFLOW_RUN_EDIT_ACTION_ID_V1 || !parsed.success || !options?.actionRequestId) {
+            return Promise.resolve({ ok: false as const, errorCode: 'invalid_action_input', error: 'invalid_action_input' });
+          }
+          return execute({ kind: 'action.execute', actionId, input: parsed.data, requestId: options.actionRequestId,
+            witness: operation.witness, ...(operation.surface ? { surface: operation.surface } : {}),
+            ...(operation.executionRun ? { executionRun: operation.executionRun } : {}) },
+          options.signal ? { ...authority, signal: options.signal } : authority);
         },
       } : {}),
       ...(operation.actionId === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 ? {

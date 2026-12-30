@@ -55,7 +55,7 @@ import type { HappyMcpSessionClient } from './startHappyServer';
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unavailable', 'guest_policy_unavailable', 'workflow_preflight', 'ordinary_run_authority',
-  'protected_guest_run_observation', 'home_authority', 'review_inventory', 'review_start_inventory', 'review_start_inventory_account_runtime', 'usage_price_read'] as const)(
+  'work_capacity', 'protected_guest_run_observation', 'home_authority', 'review_inventory', 'review_start_inventory', 'review_start_inventory_account_runtime', 'usage_price_read'] as const)(
   'dispatches through the production daemon/native composition for an authored Agent (%s)', async scenario => {
   let installed: Parameters<typeof controlServer.startDaemonControlServer>[0] | null = null;
   // The listener and Home HTTP are system boundaries; startup, request admission,
@@ -293,10 +293,14 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       }));
   }
   const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: h.sessionId, encryptionMode: 'plain' });
+  const readWorkingManagedSessionCount = vi.fn(async () => 1);
+  const readActiveExecutionRunCount = vi.fn(() => 0);
   const host: HappyMcpSessionClient = {
     sessionId: h.sessionId, updateMetadata() {}, getMetadataSnapshot: () => metadata,
     getServerBinding: () => ({ serverId: 'session-home', serverUrl: 'https://session-home.test' }),
     rpcHandlerManager,
+    readWorkingManagedSessionCount,
+    readActiveExecutionRunCount,
     ...(scenario === 'ordinary_run_authority' || protectedGuest ? { executionRuns: createSessionClientExecutionRunService({
       token: h.f.bootstrap.credentials.token, sessionId: h.sessionId, serverUrl: 'https://session-home.test',
       getStoredContentCryptoContext: () => ({ mode: 'plain' }),
@@ -510,6 +514,18 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       } finally { settingsChangeDuringProfileRead = false; }
       return;
     }
+    if (scenario === 'work_capacity') {
+      Object.assign(metadata, { workCapacityV1: { v: 1, limit: 2, workflowShares: { 'workflow-run': 1 } } });
+      const refused = await start(request);
+      expect(refused).toMatchObject({ ok: false, errorCode: 'work_capacity_exhausted',
+        details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
+      expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs ?? []).toEqual([]);
+      expect(readWorkingManagedSessionCount).toHaveBeenCalledTimes(1);
+      expect(readActiveExecutionRunCount).toHaveBeenCalledTimes(1);
+      readWorkingManagedSessionCount.mockClear();
+      readActiveExecutionRunCount.mockClear();
+      Object.assign(metadata, { workCapacityV1: null });
+    }
     const refusePolicy = async (policy: Record<string, unknown>, input: Record<string, unknown>, errorCode: string) => {
       await setAccountPolicy(policy);
       const refused = await start(input);
@@ -558,6 +574,10 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     expect(manager?.get(accepted.result.runId)).toMatchObject({ sessionId: h.sessionId, depth: 1,
       backendId: h.retainedAgent.agentId, permissionMode: 'read_only' });
     expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs).toHaveLength(1);
+    if (scenario === 'work_capacity') {
+      expect(readWorkingManagedSessionCount).not.toHaveBeenCalled();
+      expect(readActiveExecutionRunCount).not.toHaveBeenCalled();
+    }
     if (protectedGuest) {
       const { runId } = accepted.result;
       expect(manager?.get(runId)?.requesterWorkAttributionV1).toEqual(guest);
