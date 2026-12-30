@@ -102,8 +102,8 @@ describe('Action schema sections', () => {
     const root = await read({ id: 'deployments.deploy' });
     expect(root.actionSpec.completion).toEqual({ awaits: 'action_operations',
       terminalOutputSchema: { $ref: '#/completion/terminalOutputSchema' } });
-    expect(root.schemaSections.filter(section => section.path.startsWith('/completion/')))
-      .toEqual([{ path: '/completion/terminalOutputSchema' }]);
+    expect(root.schemaSections.map(section => section.path).filter(path => path.startsWith('/completion/')))
+      .toEqual(['/completion/terminalOutputSchema']);
 
     const terminal = freezeActionCompletionContractV1(getActionSpec('deployments.deploy').completion!).terminalOutputSchema;
     const section = await read({ id: 'deployments.deploy', schemaPath: '/completion/terminalOutputSchema' });

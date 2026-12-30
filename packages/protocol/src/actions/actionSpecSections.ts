@@ -280,7 +280,7 @@ function projectInlineActionSpec(
   if (schemaPath === undefined) {
     const summary = projectAgentInputSummary(definition, ref('/inputSchema'));
     const schemaSections: ReadableSection[] = [
-      { path: '/inputSchema', description: 'Full input. Use action_spec_get with this id and any listed schemaPath. To follow a local # reference, append its pointer to the schema root. For selectable values, call action_execute with actionId "action.options.resolve" and input {actionId, fieldPath}.' },
+      { path: '/inputSchema', description: 'Full input schema before Session defaults. Use action_spec_get with this id and any listed schemaPath. To follow a local # reference, append its pointer to the schema root. For selectable values, call action_execute with actionId "action.options.resolve" and input {actionId, fieldPath}.' },
       ...(definition.inputHints && summary.inputHints?.fields.length !== definition.inputHints.fields.length
         ? [{ path: '/inputHints', description: 'All input hints.' }] : []),
       ...(outputSchema ? [{ path: '/outputSchema', description: 'Full immediate result.' }] : []),
