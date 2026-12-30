@@ -196,11 +196,25 @@ function isUnphasedPlainBinding(binding: BindingPatchSetEntry): binding is z.inf
     return binding.purpose === 'variable' && !('phase' in binding);
 }
 
-/** Applies a settled patch and gives a new variable one opaque Machine-grant reference per phase. */
-export function applyEnvironmentSecretBindingsPatchV1(bindings: readonly EnvironmentSecretBindingV1[], patch: Readonly<{
+type BindingPatch = Readonly<{
     set: readonly BindingPatchSetEntry[];
     remove: readonly EnvironmentSecretBindingIdentityV1[];
-}>, createVariableGrantReference: () => string, options: BindingPhaseOptions & Readonly<{ upgradeRetainedVariableRefs?: boolean }> = {}): EnvironmentSecretBindingV1[] {
+}>;
+type BindingPatchOptions = BindingPhaseOptions & Readonly<{ upgradeRetainedVariableRefs?: boolean }>;
+
+/** Applies a settled patch and gives a new variable one opaque Machine-grant reference per phase. */
+export function applyEnvironmentSecretBindingsPatchV1(
+    bindings: readonly EnvironmentSecretBindingV1[], patch: BindingPatch, createVariableGrantReference: () => string,
+    options?: BindingPhaseOptions & Readonly<{ upgradeRetainedVariableRefs?: true }>,
+): z.infer<typeof EnvironmentSecretBindingV1Schema>[];
+export function applyEnvironmentSecretBindingsPatchV1(
+    bindings: readonly EnvironmentSecretBindingV1[], patch: BindingPatch, createVariableGrantReference: () => string,
+    options: BindingPatchOptions,
+): EnvironmentSecretBindingV1[];
+export function applyEnvironmentSecretBindingsPatchV1(
+    bindings: readonly EnvironmentSecretBindingV1[], patch: BindingPatch, createVariableGrantReference: () => string,
+    options: BindingPatchOptions = {},
+): EnvironmentSecretBindingV1[] {
     const current = new Map(bindings.map(binding => [environmentSecretBindingIdentityV1(binding), binding]));
     const removed = new Set(patch.remove.map(environmentSecretBindingIdentityV1));
     const explicit = new Map<string, EnvironmentSecretBindingInputV1>();
