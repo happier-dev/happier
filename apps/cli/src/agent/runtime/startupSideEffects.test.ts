@@ -546,6 +546,30 @@ describe('startup side effects: daemon session reporting retry', () => {
     }
   });
 
+  it('slows repeated reconciliation failures and retries promptly again if the daemon goes away', async () => {
+    let now = 0;
+    const attempts: number[] = [];
+    await reportSessionToDaemonIfRunning(
+      { sessionId: 'reconciliation-backoff', metadata: metadataStub, requireDaemonAck: true },
+      {
+        notifyDaemonSessionStartedFn: async () => {
+          attempts.push(now);
+          if (attempts.length >= 7) return { status: 'ok' };
+          if (attempts.length >= 5) return { error: 'No daemon running' };
+          return {
+            error: 'Request failed: /session-started, HTTP 503 (session_startup_reconciliation_failed)',
+            errorCode: 'session_startup_reconciliation_failed',
+          };
+        },
+        sleepFn: async (ms) => { now += ms; },
+        nowFn: () => now,
+        retryTimeoutMs: 5_000,
+        retryIntervalMs: 250,
+      },
+    );
+    expect(attempts).toEqual([0, 250, 750, 1_750, 3_750, 4_000, 4_250]);
+  });
+
   it('throws after bounded retries when daemon readiness acknowledgement is required', async () => {
     let calls = 0;
     let now = 0;

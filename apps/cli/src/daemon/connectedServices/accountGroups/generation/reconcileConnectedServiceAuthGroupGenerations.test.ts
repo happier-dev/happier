@@ -43,6 +43,36 @@ function createConsumer() {
 }
 
 describe('live connected-service projection reconciliation', () => {
+  it.each([
+    ['passive_projection', 'unsupported', true],
+    ['passive_projection', 'unavailable', false],
+    ['runtime_recovery', 'unsupported', false],
+  ] as const)('handles %s with %s live application scope (acknowledged: %s)', async (executionAuthority, status, acknowledgeable) => {
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const applyCommittedGeneration = vi.fn();
+    const consumer = new ConnectedServiceAuthGroupGenerationConsumer({
+      applyCommittedGeneration,
+      resolveGenerationApplicationScope: async () => ({ status, errorCode: `scope_${status}` }),
+      verifySharedGenerationApplication: async () => null,
+    });
+    const pass = reconcileConnectedServiceAuthGroupGenerationForRuntimeTarget({
+      consumer,
+      target: {
+        sessionId: 'live',
+        activeBindings: [{ serviceId, groupId: 'team', profileId: 'previous', generation: 1 }],
+        connectedServicesBindingsRaw: null,
+      },
+      listCurrentGroups: async () => [{ serviceId, groupId: 'team', activeProfileId: 'current', generation: 2 }],
+      resolveCredentialRevision: () => 'csr_bbbbbbbbbbbbbbbbbbbbbb',
+      resolveCredentialPresence: revisionedCredentialPresence,
+      executionAuthority,
+    });
+
+    if (acknowledgeable) await expect(pass).resolves.toMatchObject({ acknowledgeable: true });
+    else await expect(pass).rejects.toMatchObject({ errorCode: `scope_${status}` });
+    expect(applyCommittedGeneration).not.toHaveBeenCalled();
+  });
+
   it.each(['metadata-only', 'selection-update', 'replacement', 'unbind'] as const)(
     'delivers availability only to the original live pool recipient through %s settlement', async (scenario) => {
       const registry = new ConnectedServiceRuntimeRegistry();

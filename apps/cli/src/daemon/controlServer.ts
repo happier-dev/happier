@@ -53,7 +53,7 @@ import {
   registerExtensionBridgeControlRoutes,
   type ExtensionCdpControlTransport,
 } from '@/daemon/browser/extensionBridge/extensionCdpControlTransport';
-import { SessionStartedSuccessReportSchema } from './sessions/sessionStartedReportSchema';
+import { SESSION_STARTUP_RECONCILIATION_FAILED, SessionStartedSuccessReportSchema } from './sessions/sessionStartedReportSchema';
 import { ExternalSessionOperationSocketResponseErrorCodeV1Schema } from '@happier-dev/protocol/sessions/external/operationActionsV1';
 import {
   ExternalSessionPersistedTakeoverPreflightError,
@@ -2489,7 +2489,7 @@ export function createDaemonControlApp({
           errorCode: z.union([
             z.enum([
               SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
-              'session_startup_reconciliation_failed',
+              SESSION_STARTUP_RECONCILIATION_FAILED,
               'session_startup_failure_unavailable',
               'persisted_takeover_admission_failed',
               'persisted_takeover_admission_upgrade_required',
@@ -2606,11 +2606,11 @@ export function createDaemonControlApp({
       logger.debug('[CONTROL SERVER] Session startup reconciliation failed');
       reply.code(503);
       return {
-        status: 'error' as const,
+        status: 'error',
         errorCode: resolveThrownSpawnSessionErrorCode(error) === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
           ? SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
-          : 'session_startup_reconciliation_failed' as const,
-      };
+          : SESSION_STARTUP_RECONCILIATION_FAILED,
+      } as const;
     }
     markSpawnNonceFromTrackedSession(sessionId);
 

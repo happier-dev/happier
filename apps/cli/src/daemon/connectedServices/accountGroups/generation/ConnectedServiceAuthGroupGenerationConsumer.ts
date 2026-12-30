@@ -33,15 +33,23 @@ function resolveGenerationRecipientApplyReason(
   return 'manual';
 }
 
-type RecipientResult = Readonly<{
-  providerAdoptedTarget?: ConnectedServiceProviderAdoptedGenerationTarget;
-  disposition: 'applied_hot' | 'inactive' | 'deferred_restart' | 'restart_requested' | 'failed' | 'unavailable';
-  reconciliationDisposition: ConnectedServiceAuthGenerationReconciliationDisposition;
-  errorCode: string | null;
-  pendingRecorded: boolean;
-}>;
+type RecipientResult =
+  | Readonly<{
+    providerAdoptedTarget?: ConnectedServiceProviderAdoptedGenerationTarget;
+    disposition: 'applied_hot' | 'inactive' | 'deferred_restart' | 'restart_requested' | 'failed' | 'unavailable';
+    reconciliationDisposition: ConnectedServiceAuthGenerationReconciliationDisposition;
+    errorCode: string | null;
+    pendingRecorded: boolean;
+  }>
+  | Readonly<{
+    disposition: 'skipped_unsupported';
+    reconciliationDisposition?: undefined;
+    errorCode: string;
+    pendingRecorded: false;
+    providerAdoptedTarget?: undefined;
+  }>;
 
-export type ConnectedServiceAuthGroupGenerationConsumptionResult = ApplyAuthGroupGenerationToSessionsResult & Readonly<{
+export type ConnectedServiceAuthGroupGenerationConsumptionResult = Omit<ApplyAuthGroupGenerationToSessionsResult, 'resultsBySessionId'> & Readonly<{
   acknowledgeable: boolean;
   outcome: ConnectedServiceAuthGroupGenerationConsumptionOutcome;
   resultsBySessionId: Readonly<Record<string, RecipientResult>>;
@@ -49,6 +57,7 @@ export type ConnectedServiceAuthGroupGenerationConsumptionResult = ApplyAuthGrou
 
 export type ConnectedServiceAuthGroupGenerationConsumptionOutcome =
   | 'adopted_current'
+  | 'settled_for_passive_projection'
   | 'retryable_not_acknowledged'
   | 'superseded_by_newer_truth'
   | 'action_required_restart_required';
@@ -243,6 +252,15 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
         continue;
       }
       const { application } = resolution;
+      // Passive observation cannot change the plugin's declared live application capability.
+      if (application.status === 'unsupported' && input.executionAuthority === 'passive_projection') {
+        resultsBySessionId[session.sessionId] = {
+          disposition: 'skipped_unsupported',
+          errorCode: application.errorCode,
+          pendingRecorded: false,
+        };
+        continue;
+      }
       if (application.status !== 'supported') {
         recordFailure(session.sessionId, application.errorCode);
         continue;
@@ -305,19 +323,23 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
       if (result.reconciliationDisposition !== 'converged') continue;
       this.deps.onRecipientApplied?.({ sessionId, target: input.committedGeneration.decisionCommittedTarget });
     }
-    const acknowledgeable = input.sessions.every((session) => {
-      if (session.isCurrent?.() === false) return true;
-      const result = resultsBySessionId[session.sessionId];
-      return result?.disposition === 'inactive' || result?.reconciliationDisposition === 'converged';
-    });
+    const currentResults = input.sessions
+      .filter((session) => session.isCurrent?.() !== false)
+      .map((session) => resultsBySessionId[session.sessionId]);
+    const acknowledgeable = currentResults.every((result) =>
+      result?.disposition === 'inactive'
+      || result?.disposition === 'skipped_unsupported'
+      || result?.reconciliationDisposition === 'converged');
+    const recipients = Object.entries(resultsBySessionId);
     const outcome: ConnectedServiceAuthGroupGenerationConsumptionOutcome = acknowledgeable
-      ? 'adopted_current'
-      : Object.values(resultsBySessionId).some((result) => result.reconciliationDisposition === 'superseded_after_apply')
+      ? currentResults.some((result) => result?.disposition === 'skipped_unsupported')
+        ? 'settled_for_passive_projection'
+        : 'adopted_current'
+      : recipients.some(([, result]) => result.reconciliationDisposition === 'superseded_after_apply')
         ? 'superseded_by_newer_truth'
-        : Object.values(resultsBySessionId).some((result) => result.reconciliationDisposition === 'deferred_restart')
+        : recipients.some(([, result]) => result.reconciliationDisposition === 'deferred_restart')
           ? 'action_required_restart_required'
           : 'retryable_not_acknowledged';
-    const recipients = Object.entries(resultsBySessionId);
     const failures = recipients.flatMap(([sessionId, result]) => (
       result.disposition === 'failed' || result.disposition === 'unavailable'
         ? [{ sessionId, errorCode: result.errorCode }]
