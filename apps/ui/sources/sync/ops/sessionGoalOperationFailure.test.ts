@@ -7,6 +7,7 @@ vi.mock('@/text', () => ({
 import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
 
 import { resolveSessionGoalFailurePresentation } from './sessionGoalOperationFailure';
+import { readGoalOperationResult } from './sessionGoalOperationResult';
 
 describe('resolveSessionGoalFailurePresentation', () => {
     it.each([
@@ -57,6 +58,13 @@ describe('resolveSessionGoalFailurePresentation', () => {
     it('puts a typed Action refusal in words instead of showing its code', () => {
         expect(resolveSessionGoalFailurePresentation({ ok: false, error: 'target_unavailable', errorCode: 'target_unavailable' }))
             .toEqual({ title: 't:common.error', message: 't:errors.actionTargetUnavailable' });
+    });
+
+    it('says that the computer does not answer when the Action was refused for it', () => {
+        const result = readGoalOperationResult({ ok: false, error: 'target_unavailable', errorCode: 'target_unavailable',
+            details: { diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' }, machineDisplayName: 'Studio' } });
+        if (result.ok) throw new Error('Expected a refusal');
+        expect(resolveSessionGoalFailurePresentation(result).message).toBe('t:errors.machineNotAnsweringNamed');
     });
 
     // Each Agent reports its own code; the closed settlement phase is the shared typed cause.

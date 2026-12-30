@@ -13,6 +13,8 @@ export type SessionGoalOperationResult =
         errorCode?: string;
         goalControlFailure?: SessionGoalControlFailureV1;
         failureCause?: ActionFailureCauseV1;
+        /** The refusal's own typed facts, for example which computer doesn't answer. */
+        details?: unknown;
     }>;
 
 /** Read the Goal operation itself, including when an Action has already accepted its envelope. */
@@ -25,7 +27,8 @@ export function readGoalOperationResult(response: unknown): SessionGoalOperation
             const failureCause = ActionFailureCauseV1Schema.safeParse(raw.failureCause);
             return { ok: false, error: raw.error, ...(typeof raw.errorCode === 'string' ? { errorCode: raw.errorCode } : {}),
                 ...(goalControlFailure.success ? { goalControlFailure: goalControlFailure.data } : {}),
-                ...(failureCause.success ? { failureCause: failureCause.data } : {}) };
+                ...(failureCause.success ? { failureCause: failureCause.data } : {}),
+                ...(raw.details === undefined ? {} : { details: raw.details }) };
         }
         if (SessionWorkStateGetResponseV1Schema.safeParse(raw).success) return { ok: true,
             ...(typeof raw.agentGoalFailure === 'string' ? { agentGoalFailure: raw.agentGoalFailure } : {}) };
