@@ -11,7 +11,7 @@ import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHel
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { clearTerminalConnectPresentation, takeTerminalConnectRouteHandoff } from '@/auth/terminal/terminalConnectContinuation';
+import { clearTerminalConnectPresentation, readTerminalConnectQuestion, readTerminalConnectQuestionPresentation } from '@/auth/terminal/terminalConnectContinuation';
 import { getPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
 import { buildHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
 import { encodeBase64 } from '@/encryption/base64';
@@ -78,14 +78,15 @@ it.each(['valid', 'expired'] as const)('opens Terminal for a %s pasted link with
         <RestoreScanComputerQrView embedded entryIntent="add_home" initialPairingLink={`happier://terminal?v4=${payload}`} />
     </InjectedAuthProvider>);
     await vi.waitFor(() => expect(navigation.push).toHaveBeenCalledWith('/terminal/connect'));
-    const handoff = takeTerminalConnectRouteHandoff();
+    const question = readTerminalConnectQuestion(null);
+    const presentation = question && readTerminalConnectQuestionPresentation(question);
 
     if (state === 'expired') {
-        expect(handoff?.presentation).toEqual({ kind: 'expired' });
+        expect(presentation).toEqual({ kind: 'expired' });
         expect(getPendingTerminalConnect()).toBeNull();
         expect(authRequests).toEqual([]);
     } else {
-        expect(handoff?.presentation).toMatchObject({
+        expect(presentation).toMatchObject({
             kind: 'ready',
             request: { homeConnectionDescriptor: descriptor, serverIdentityId: descriptor.homeServerIdentityId },
         });

@@ -145,6 +145,27 @@ describe('/scan/terminal', () => {
         expect(screen.findByTestId('scan-terminal-wizard')).toBeNull();
     });
 
+    it('keeps a signed-out inline question when the scanner route reopens', async () => {
+        const { default: Screen } = await import('@/app/(app)/scan/terminal');
+        const opened = await renderScanRoute(<Screen />);
+        try {
+            await act(async () => {
+                await opened.findByTestId('scan-terminal-camera')!.props.onBarcodeScanned({ data: buildScannerLink(scannedTerminalKey) });
+            });
+            expect(opened.findByTestId('terminal-connect-sign-in')).not.toBeNull();
+        } finally { await opened.unmount(); }
+
+        const reopened = await renderScanRoute(<Screen />);
+        try {
+            await vi.waitFor(() => expect(reopened.findByTestId('terminal-connect-sign-in')).not.toBeNull());
+            expect(reopened.findByTestId('scan-terminal-camera')).toBeNull();
+            expect(statusReads).toHaveLength(1);
+            await reopened.pressByTestIdAsync('terminal-connect-sign-in');
+            await vi.waitFor(() => expect(routerReplaceSpy)
+                .toHaveBeenCalledWith(`/?server=${encodeURIComponent(home.canonicalServerUrl)}`));
+        } finally { await reopened.unmount(); }
+    });
+
     it.each([
         ['an account URL', (): string => 'happier:///account?abc123', 'terminal.invalidConnectionLink'],
         ['an expired terminal URL', (): string => buildScannerLink(scannedTerminalKey, true), 'modals.authRequestExpired'],

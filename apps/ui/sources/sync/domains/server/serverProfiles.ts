@@ -2506,8 +2506,9 @@ function adjudicateDescriptorRevision(
 const resolveHomeRequestOrigin = (descriptor: HomeConnectionDescriptorV1): string =>
     resolveDescriptorApplicationOrigin(descriptor) ?? descriptor.canonicalServerUrl;
 
-const connectionChoice = ({ createdAt, homeConnectionDescriptor, addressSelection }: ServerProfile): string =>
-    JSON.stringify([createdAt, homeConnectionDescriptor, addressSelection]);
+export const getServerProfileConnectionChoice = (profile: ServerProfile): string =>
+    JSON.stringify([profile.createdAt, profile.serverUrl, profile.canonicalServerUrl, profile.serverIdentityId,
+        profile.descriptorProvenance, profile.homeConnectionDescriptor, profile.addressSelection]);
 
 type HomeConnectionDescriptorObservation = Readonly<{
     serverUrl: string;
@@ -2638,7 +2639,7 @@ export async function reconcileServerProfileHomeConnectionDescriptor(
             await withPersistedStateMutation(() => {
                 // The answer can take long. What the person did with this Home meanwhile outranks the announcement.
                 const current = getServerProfileById(askedFor.id);
-                if (current && connectionChoice(current) === connectionChoice(askedFor)) {
+                if (current && getServerProfileConnectionChoice(current) === getServerProfileConnectionChoice(askedFor)) {
                     reconcileServerProfileHomeConnectionDescriptorUnlocked(params);
                 }
             });

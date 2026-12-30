@@ -1,7 +1,7 @@
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { buildEstablishedHomeTransportDescriptor, resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import {
-    buildHomeConnectionDescriptorForProfile, getActiveServerUrl, listServerProfiles,
+    buildHomeConnectionDescriptorForProfile, getActiveServerUrl, getServerProfileById, getServerProfileConnectionChoice, listServerProfiles,
     resolveServerProfileForPortableIdentity, resolveUniqueServerProfileByUrl, type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
@@ -16,6 +16,7 @@ type TerminalApprovalTarget = Readonly<{
     descriptor?: HomeConnectionDescriptorV1;
     transportOptions?: Parameters<typeof resolveHomeEnrollmentTransport>[1];
     credentials: AuthCredentials | null;
+    isCurrent?: () => boolean;
 }>;
 
 /**
@@ -84,10 +85,12 @@ export async function resolveTerminalApprovalTarget(params: Readonly<{
         || focusedEndpointUrl;
     if (!requestedEndpointUrl) throw new Error('Terminal pairing requires an explicit target server');
 
-    const profile = params.admittedProfile ?? findSignedInProfileForTerminalLink({
+    const profile = params.admittedProfile ? getServerProfileById(params.admittedProfile.id) : findSignedInProfileForTerminalLink({
         expectedServerIdentityId,
         endpointUrl: requestedEndpointUrl,
     });
+    if (params.admittedProfile && (profile?.id !== params.admittedProfile.id
+        || profile.serverIdentityId !== params.admittedProfile.serverIdentityId)) throw new Error('Terminal pairing Home changed');
     const establishedEndpointUrl = profile ? profile.canonicalServerUrl ?? profile.serverUrl : requestedEndpointUrl;
     let endpointUrl = effectiveRequestedEndpointUrl || establishedEndpointUrl;
     // A link is discovery advice, not authority to reroute a saved Home's bearer.
@@ -112,11 +115,17 @@ export async function resolveTerminalApprovalTarget(params: Readonly<{
         profile.serverUrl,
         serverId ? { serverId } : {},
     );
+    const choice = getServerProfileConnectionChoice(profile);
+    const isCurrent = () => {
+        const current = getServerProfileById(profile.id);
+        return current?.id === profile.id && getServerProfileConnectionChoice(current) === choice;
+    };
     if (credentials) {
-        const active = readActiveHomeTransport({
+        const readTransport = () => readActiveHomeTransport({
             serverIdentityId: profile.serverIdentityId,
             canonicalServerUrl: establishedEndpointUrl,
         });
+        const active = readTransport();
         let targetsEstablishedEndpoint = createServerUrlComparableKey(endpointUrl)
             === createServerUrlComparableKey(establishedEndpointUrl);
         const targetsActiveRuntimeOrigin = Boolean(active?.runtimeOrigin)
@@ -130,7 +139,11 @@ export async function resolveTerminalApprovalTarget(params: Readonly<{
             // The connection owner has already authenticated this transport. Borrow it
             // for this one approval even when the same Home's saved descriptor names
             // another origin. A link cannot establish that trust or replace the descriptor.
-            return { endpointUrl, serverId, descriptor, credentials, transportOptions: {
+            return { endpointUrl, serverId, descriptor, credentials, isCurrent: () => {
+                const current = readTransport();
+                return isCurrent() && current?.runtimeOrigin === active.runtimeOrigin && current?.carrier === active.carrier
+                    && current?.homeCarrier === active.homeCarrier;
+            }, transportOptions: {
                 runtimeOrigin: active.runtimeOrigin,
                 runtimeCarrier: active.carrier,
                 homeCarrier: active.homeCarrier,
@@ -145,5 +158,5 @@ export async function resolveTerminalApprovalTarget(params: Readonly<{
             throw new Error('Terminal pairing requires the saved Home\'s verified transport');
         }
     }
-    return { endpointUrl, ...(serverId ? { serverId } : {}), descriptor, credentials };
+    return { endpointUrl, ...(serverId ? { serverId } : {}), descriptor, credentials, isCurrent };
 }

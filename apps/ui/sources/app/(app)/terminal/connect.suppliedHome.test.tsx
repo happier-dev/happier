@@ -8,7 +8,10 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { useConnectTerminal } from '@/hooks/session/useConnectTerminal';
 import { useTerminalConnectContinuation } from '@/hooks/session/useTerminalConnectContinuation';
-import type { AdmittedTerminalConnect } from '@/auth/terminal/terminalConnectContinuation';
+import {
+    beginTerminalConnectQuestion, clearTerminalConnectPresentation, readTerminalConnectQuestion,
+    resolveTerminalConnectAccount, type AdmittedTerminalConnect,
+} from '@/auth/terminal/terminalConnectContinuation';
 import { useAuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import { createRootLayoutFeaturesResponse, createSignInServiceFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { buildTerminalConnectWebHref } from '@/utils/path/terminalConnectUrl';
@@ -19,7 +22,6 @@ import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testH
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 import { MMKV } from 'react-native-mmkv';
-import { clearPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
 import type { IrohNativeLifecycleModule } from '@/sync/runtime/nativeIrohTunnels/supervisor';
 import { disposeIrohHomeTunnelRuntime, getIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -119,19 +121,16 @@ function terminalRequest(serverUrl: string, serverIdentityId: string) {
     };
 }
 
-function useAdmittedApproval(request: AdmittedTerminalConnect['request'] & { serverUrl: string }) {
-    const initialPresentation = React.useMemo<AdmittedTerminalConnect>(() => ({
-        kind: 'ready',
-        request,
-        admittedRequest: {},
-        serverUrl: request.serverUrl,
-    }), [request]);
-    return useTerminalConnectContinuation({
-        request,
-        initialPresentation,
-        replace: replaceSpy,
-        revealHome: () => {},
-        onReject: () => {},
+function seedAdmittedQuestion(presentation: AdmittedTerminalConnect, credentials: AuthCredentials) {
+    const account = resolveTerminalConnectAccount(credentials);
+    if (!account) throw new Error('Expected the focused Account');
+    const question = beginTerminalConnectQuestion(presentation.request, 'inline', account);
+    question.presentation = presentation;
+}
+
+function useAdmittedApproval() {
+    return useTerminalConnectContinuation({ source: 'inline',
+        replace: replaceSpy, revealHome: () => {},
     });
 }
 
@@ -143,7 +142,7 @@ beforeEach(() => {
 afterEach(async () => {
     await standardCleanup();
     await disposeIrohHomeTunnelRuntime();
-    clearPendingTerminalConnect();
+    clearTerminalConnectPresentation();
     replaceSpy.mockClear();
     pushSpy.mockClear();
     confirmSpy.mockReset();
@@ -660,7 +659,7 @@ it.each([
     } finally { await screen.unmount(); }
 });
 
-it('keeps the link when the person signs out while the question for another Home is open', async () => {
+it('keeps another Home’s question with the Account that opened it through sign-out', async () => {
     const address = 'https://other-home.example.test';
     const serverIdentityId = 'srv_signed_out_question';
     const homeConnectionDescriptor = {
@@ -677,13 +676,18 @@ it('keeps the link when the person signs out while the question for another Home
     const { getPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
     const { TerminalConnectRouteBody } = await import('@/components/terminalConnect/TerminalConnectRouteBody');
     const question: AdmittedTerminalConnect = { kind: 'ready', request, admittedRequest: {}, serverUrl: address };
-    const render = (credentials: AuthCredentials | null) => <InjectedAuthProvider credentials={credentials}>
-        <TerminalConnectRouteBody request={request} initialPresentation={question} />
+    const credentials = { token: 'focused-account-token' };
+    seedAdmittedQuestion(question, credentials);
+    const render = (current: AuthCredentials | null) => <InjectedAuthProvider credentials={current}>
+        <TerminalConnectRouteBody source="inline" />
     </InjectedAuthProvider>;
-    const screen = await renderScreen(render({ token: 'focused-account-token' }));
+    const screen = await renderScreen(render(credentials));
     try {
         expect(getPendingTerminalConnect()).toBeNull();
         await screen.update(render(null));
+        expect(screen.findByTestId('terminal-connect-sign-in')).toBeNull();
+        await screen.update(render(credentials));
+        await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-sign-in')).not.toBeNull());
         await screen.pressByTestIdAsync('terminal-connect-sign-in');
         await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith(`/?server=${encodeURIComponent(address)}`));
         expect(getPendingTerminalConnect()).toMatchObject({ serverIdentityId, pairing: request.pairing });
@@ -770,7 +774,7 @@ it('uses the peer after choosing a certificate for the main address in Terminal'
     const parsed = { ...request, homeConnectionDescriptor: descriptor };
     const clock = vi.spyOn(Date, 'now').mockReturnValue(request.pairing.createdAtMs);
     const hook = await renderHook(() => useTerminalConnectContinuation({
-        request: parsed, replace: replaceSpy, revealHome: () => {}, onReject: () => {},
+        request: parsed, source: 'native', replace: replaceSpy, revealHome: () => {},
     }), { wrapper: signedOut });
     try {
         await vi.waitFor(() => expect(hook.getCurrent().certificateRepair?.address).toBe(address));
@@ -930,7 +934,8 @@ it('keeps an authenticated Home focused and saves nothing before its user answer
             })}`);
         });
     } finally { vi.useRealTimers(); }
-    expect(presented).toHaveBeenCalledWith(expect.objectContaining({ kind: 'ready' }), expect.anything());
+    expect(presented).toHaveBeenCalledOnce();
+    expect(readTerminalConnectQuestion(resolveTerminalConnectAccount(credentials))?.presentation).toMatchObject({ kind: 'ready' });
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(profiles.getActiveServerId()).toBe(active.id);
     expect(profiles.resolveSelectedAccountServiceEndpoint()).toEqual(beforeService);
@@ -988,7 +993,8 @@ it.each([
             })}`);
         });
     } finally { vi.useRealTimers(); }
-    expect(presented).toHaveBeenLastCalledWith(expect.objectContaining({ kind: asks ? 'declined' : 'ready' }), expect.anything());
+    expect(presented).toHaveBeenCalledOnce();
+    expect(readTerminalConnectQuestion(null)?.presentation).toMatchObject({ kind: asks ? 'declined' : 'ready' });
     expect(confirmSpy).toHaveBeenCalledTimes(asks ? 1 : 0);
     expect([...new Set(asked)]).toEqual(asks ? [] : [address]);
     await hook.unmount();
@@ -1045,7 +1051,8 @@ it.each(['https-origin', 'native-iroh-origin', 'browser-iroh-carrier'] as const)
             ...descriptor, endpoints: [{ kind: 'https' as const, url: 'https://untrusted-advice.example.test' }],
         },
     };
-    const hook = await renderHook(() => useAdmittedApproval(request), { wrapper: newlySignedIn });
+    seedAdmittedQuestion({ kind: 'ready', request, admittedRequest: {}, serverUrl: request.serverUrl }, credentials);
+    const hook = await renderHook(() => useAdmittedApproval(), { wrapper: newlySignedIn });
     await vi.waitFor(() => expect(hook.getCurrent().approvalDetails).toMatchObject({
         kind: 'ready', homeUrl: descriptor.canonicalServerUrl, storageMode: 'plain',
     }));
@@ -1058,9 +1065,8 @@ it.each(['https-origin', 'native-iroh-origin', 'browser-iroh-carrier'] as const)
     await hook.unmount();
     // The question names the address the approval goes to, or says the link's own claim can't be checked.
     const { TerminalConnectRouteBody } = await import('@/components/terminalConnect/TerminalConnectRouteBody');
-    const admitted: AdmittedTerminalConnect = { kind: 'ready', request, admittedRequest: {}, serverUrl: request.serverUrl };
     const question = await renderScreen(<InjectedAuthProvider credentials={credentials}>
-        <TerminalConnectRouteBody request={request} initialPresentation={admitted} />
+        <TerminalConnectRouteBody source="inline" />
     </InjectedAuthProvider>);
     await vi.waitFor(() => expect(question.findByTestId('terminal-connect-details')).not.toBeNull());
     await question.pressByTestIdAsync('terminal-connect-details');
@@ -1100,7 +1106,8 @@ it.each(['unpublished', 'different-home'] as const)(
     function authenticated({ children }: React.PropsWithChildren) {
         return <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>;
     }
-    const hook = await renderHook(() => useAdmittedApproval(request), { wrapper: authenticated });
+    seedAdmittedQuestion({ kind: 'ready', request, admittedRequest: {}, serverUrl: request.serverUrl }, credentials);
+    const hook = await renderHook(() => useAdmittedApproval(), { wrapper: authenticated });
     await vi.waitFor(() => expect(hook.getCurrent().approvalDetails).toMatchObject({ kind: 'error' }));
     expect(runtimeFetchSpy).not.toHaveBeenCalled();
     expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, {
@@ -1170,11 +1177,9 @@ it.each([
     const request = { ...terminalRequest(targetUrl, descriptor.homeServerIdentityId), homeConnectionDescriptor: descriptor,
         publicKeyB64Url: encodeBase64(keys.publicKey, 'base64url'), supportsTokenOnly: true as const };
     const admission: AdmittedTerminalConnect = { kind: 'ready', request, admittedRequest: {}, serverUrl: targetUrl };
-    const { clearTerminalConnectPresentation, readTerminalConnectPresentation, retainTerminalConnectPresentation } =
-        await import('@/auth/terminal/terminalConnectContinuation');
-    if (responseStatus !== 200) retainTerminalConnectPresentation(admission);
+    seedAdmittedQuestion(admission, focusedCredentials);
     const screen = await renderScreen(<InjectedAuthProvider credentials={focusedCredentials}>
-        <TerminalConnectRouteBody request={request} initialPresentation={admission} />
+        <TerminalConnectRouteBody source="inline" />
     </InjectedAuthProvider>);
     let unmounted = false;
     try {
@@ -1199,15 +1204,15 @@ it.each([
             const used = responseStatus === 409;
             expect(screen.findByTestId('terminal-connect-surface-title')?.props.children)
                 .toBe(used ? 'terminal.linkUsed' : 'terminal.linkGone');
-            expect.soft(readTerminalConnectPresentation(null)).toBeNull();
+            expect.soft(readTerminalConnectQuestion(resolveTerminalConnectAccount(focusedCredentials))).toBeNull();
             await screen.pressByTestIdAsync(used ? 'terminal-connect-next' : 'terminal-connect-go-home');
             const { MACHINES_RAIL_ROOT } = await import('@/components/machines/page/machinePageHref');
             if (used) expect(replaceSpy).toHaveBeenCalledWith(MACHINES_RAIL_ROOT);
-            expect(readTerminalConnectPresentation(null)).toBeNull();
+            expect(readTerminalConnectQuestion(resolveTerminalConnectAccount(focusedCredentials))).toBeNull();
             await screen.unmount();
             unmounted = true;
             const reopened = await renderScreen(<InjectedAuthProvider credentials={focusedCredentials}>
-                <TerminalConnectRouteBody request={null} allowRetained />
+                <TerminalConnectRouteBody />
             </InjectedAuthProvider>);
             try {
                 expect(reopened.findByTestId('terminal-connect-approve')).toBeNull();
@@ -1262,8 +1267,10 @@ it('leads from a refused approval to the key repair of the Home in the link', as
     const { TerminalConnectRouteBody } = await import('@/components/terminalConnect/TerminalConnectRouteBody');
     const request = { ...terminalRequest(address, descriptor.homeServerIdentityId), homeConnectionDescriptor: descriptor };
     const question: AdmittedTerminalConnect = { kind: 'ready', request, admittedRequest: {}, serverUrl: address };
-    const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: 'focused-account-token' }}>
-        <TerminalConnectRouteBody request={request} initialPresentation={question} />
+    const credentials = { token: 'focused-account-token' };
+    seedAdmittedQuestion(question, credentials);
+    const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+        <TerminalConnectRouteBody source="inline" />
     </InjectedAuthProvider>);
     try {
         await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-approve')?.props.disabled).toBe(false));
@@ -1316,7 +1323,8 @@ it('reads the target Account mode for approval preview without using focused Acc
         ...terminalRequest(descriptor.canonicalServerUrl, descriptor.homeServerIdentityId),
         homeConnectionDescriptor: descriptor,
     };
-    const hook = await renderHook(() => useAdmittedApproval(request), { wrapper: focusedAccount });
+    seedAdmittedQuestion({ kind: 'ready', request, admittedRequest: {}, serverUrl: request.serverUrl }, focusedCredentials);
+    const hook = await renderHook(() => useAdmittedApproval(), { wrapper: focusedAccount });
     await vi.waitFor(() => expect(hook.getCurrent().approvalDetails).toMatchObject({
         kind: 'ready', homeUrl: descriptor.canonicalServerUrl, storageMode: 'plain',
     }));
@@ -1339,7 +1347,8 @@ it('reads the target Account mode for approval preview without using focused Acc
         },
     };
     runtimeFetchSpy.mockClear();
-    const forgedHook = await renderHook(() => useAdmittedApproval(forgedRequest), { wrapper: focusedAccount });
+    seedAdmittedQuestion({ kind: 'ready', request: forgedRequest, admittedRequest: {}, serverUrl: forgedUrl }, focusedCredentials);
+    const forgedHook = await renderHook(() => useAdmittedApproval(), { wrapper: focusedAccount });
     // The explicit destination is kept for a fresh sign-in; no saved bearer is sent anywhere.
     await vi.waitFor(() => expect(forgedHook.getCurrent().approvalDetails).toEqual({
         kind: 'needs_sign_in', homeUrl: forgedUrl,

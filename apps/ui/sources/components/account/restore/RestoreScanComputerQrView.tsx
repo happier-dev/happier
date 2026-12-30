@@ -1367,6 +1367,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
             }
             if (link.kind === 'terminal_connect') {
                 await openTerminalConnectApproval(link.terminal, {
+                    credentials: auth.credentials,
                     navigate: router.push,
                     refreshAuth: auth.refreshFromActiveServer,
                     isAuthenticated: auth.isAuthenticated,
@@ -1403,7 +1404,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
             }
             await processHomeQrInvite({ invite });
         },
-        [auth.isAuthenticated, auth.refreshFromActiveServer, classifyScannedLink, openShowQrInstead, processHomeQrInvite,
+        [auth.credentials, auth.isAuthenticated, auth.refreshFromActiveServer, classifyScannedLink, openShowQrInstead, processHomeQrInvite,
             props.onRequesterInvite, props.onShowQrInstead, router],
     );
 

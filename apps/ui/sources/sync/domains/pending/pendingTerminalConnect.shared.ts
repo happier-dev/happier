@@ -27,6 +27,24 @@ export type PendingTerminalConnect = Readonly<{
     machineName?: string;
 }>;
 
+export type TerminalConnectRequestIdentity = Readonly<{
+    publicKeyB64Url: string;
+    serverIdentityId?: string;
+    pairing?: PendingTerminalPairing;
+}>;
+
+/** Capturing an existing request can update its address without changing which question it asks. */
+export function isSameTerminalConnectRequest(
+    left: TerminalConnectRequestIdentity | null | undefined,
+    right: TerminalConnectRequestIdentity,
+): boolean {
+    return !!left && left.publicKeyB64Url === right.publicKeyB64Url
+        && left.serverIdentityId === right.serverIdentityId
+        && left.pairing?.secretB64Url === right.pairing?.secretB64Url
+        && left.pairing?.createdAtMs === right.pairing?.createdAtMs
+        && left.pairing?.expiresAtMs === right.pairing?.expiresAtMs;
+}
+
 export type PendingTerminalConnectRecord = Readonly<{
     publicKeyB64Url: string;
     serverUrl: string;

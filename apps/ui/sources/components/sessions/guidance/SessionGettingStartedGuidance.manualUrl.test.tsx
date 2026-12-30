@@ -38,7 +38,7 @@ installHomeGovernanceBoundaries(home);
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const pending = await import('@/sync/domains/pending/pendingTerminalConnect');
-const { takeTerminalConnectRouteHandoff } = await import('@/auth/terminal/terminalConnectContinuation');
+const { readTerminalConnectQuestion } = await import('@/auth/terminal/terminalConnectContinuation');
 const { clearTerminalConnectPresentation } = await import('@/auth/terminal/terminalConnectContinuation');
 const initialStorageState = getStorage().getState();
 
@@ -113,7 +113,7 @@ describe('SessionGettingStartedGuidance manual URL action', () => {
                 placeholder: 'connect.terminalUrlPlaceholder' }),
         );
         await vi.waitFor(() => {
-            expect(takeTerminalConnectRouteHandoff()?.request).toMatchObject({
+            expect(readTerminalConnectQuestion(null)?.request).toMatchObject({
                 publicKeyB64Url, pairing, serverIdentityId: HOME_IDENTITY,
                 supportsTokenOnly: true, homeConnectionDescriptor: descriptor,
             });

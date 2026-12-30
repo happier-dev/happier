@@ -60,8 +60,13 @@ export function readTerminalConnectWebBootstrapHash(sessionStorage: Pick<Storage
 }
 
 /** Drops this tab's stashed link. A platform without browser storage never stashed one. */
-export function clearTerminalConnectWebBootstrapHash(): void {
+export function clearTerminalConnectWebBootstrapHash(matches?: (hash: string) => boolean): void {
     try {
-        if (typeof window !== 'undefined' && window.sessionStorage) invalidateTerminalConnectWebBootstrapHash(window.sessionStorage);
+        if (typeof window === 'undefined' || !window.sessionStorage) return;
+        if (matches) {
+            const hash = readTerminalConnectWebBootstrapHash(window.sessionStorage);
+            if (!hash || !matches(hash)) return;
+        }
+        invalidateTerminalConnectWebBootstrapHash(window.sessionStorage);
     } catch { /* The browser denies storage, so nothing was stashed. */ }
 }

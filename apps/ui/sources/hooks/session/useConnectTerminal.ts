@@ -26,6 +26,7 @@ export function useConnectTerminal(options?: UseConnectTerminalOptions) {
                 navigate: options?.navigateToApproval ?? router.push,
                 refreshAuth: auth.refreshFromActiveServer,
                 isAuthenticated: auth.isAuthenticated,
+                credentials: auth.credentials,
                 onPresentation: options?.onPresentation,
             });
             options?.onApprovalOpened?.();
@@ -33,7 +34,7 @@ export function useConnectTerminal(options?: UseConnectTerminalOptions) {
         } finally {
             setIsLoading(false);
         }
-    }, [auth.isAuthenticated, auth.refreshFromActiveServer, options, router]);
+    }, [auth.credentials, auth.isAuthenticated, auth.refreshFromActiveServer, options, router]);
 
     const connectTerminal = React.useCallback(async () => {
         if (!canUseCurrentDeviceQrScanner()) {
