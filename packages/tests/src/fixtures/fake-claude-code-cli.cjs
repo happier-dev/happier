@@ -219,6 +219,7 @@ safeAppendJsonl(logPath, {
   invocationId,
   mode,
   scenario,
+  ...(scenario === 'daemon-runtime-continuity' ? { sessionId } : {}),
   pid: process.pid,
   ts: Date.now(),
   cwd: process.cwd(),
