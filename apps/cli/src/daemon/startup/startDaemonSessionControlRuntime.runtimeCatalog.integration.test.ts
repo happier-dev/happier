@@ -9090,7 +9090,7 @@ describe('startDaemonSessionControlRuntime', () => {
                             session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', nativeRuntimeActivity: 'settled',
                         };
                         if (action === 'restart_prepare') return { status: 'ready' };
-                        if (action === 'restart_hold') {
+                        if (action === 'restart_hold' || action === 'restart_hold_at_boundary') {
                             const signal = request.signal;
                             if (signal && !signal.aborted) {
                                 await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
@@ -21196,6 +21196,8 @@ describe('startDaemonSessionControlRuntime', () => {
             'answer ends while daemon is away'] as const)
             .map(scenario => ({ scenario, ...agent }))),
         { scenario: 'Pi startup during machine recovery', ...poolMoveAgents[3] },
+        { scenario: 'manual choice at a busy terminal receipt', agent: 'pi' as const,
+            pluginId: 'happier.agent.claude', localId: 'claude-subscription', legacyService: 'claude-subscription' as const },
         ...([
             { agent: 'claude', pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' },
             poolMoveAgents[3],
@@ -21229,7 +21231,8 @@ describe('startDaemonSessionControlRuntime', () => {
         const terminal = accountChangeWake || scenario === 'terminal automatic' || scenario === 'terminal manual';
         const startedBy = terminal ? 'happy directly - likely by user from terminal' : 'daemon';
         const processCommand = `node /fixture/index.mjs ${agent} --happy-starting-mode ${terminal ? 'local' : 'remote'} --started-by ${terminal ? 'terminal' : 'daemon'}`;
-        const queuedAtTurnEnd = scenario.startsWith('queued at turn end');
+        const manualAtBoundary = scenario === 'manual choice at a busy terminal receipt';
+        const queuedAtTurnEnd = manualAtBoundary || scenario.startsWith('queued at turn end');
         const hotApply = agent === 'codex';
         const piRecovery = scenario === 'Pi startup during machine recovery';
         const homeConfirmsAnswer = scenario === 'Home confirms the answer after daemon restart';
@@ -21240,7 +21243,8 @@ describe('startDaemonSessionControlRuntime', () => {
         const backgroundRun = scenario === 'pool moves during a background Run' || returnsToOriginalAccount || overlappingRun;
         const service = { pluginId, localId };
         const sharedClaudeHome = agent === 'claude' && legacyService === 'claude-subscription';
-        const piRequestTime = agent === 'pi' && (legacyService === 'claude-subscription' || legacyService === 'openai-codex');
+        const piRequestTime = !manualAtBoundary && agent === 'pi'
+            && (legacyService === 'claude-subscription' || legacyService === 'openai-codex');
         const manualSignInMove = scenario === 'Claude sign-in manually moved';
         const blockedPeer = scenario === 'Home moves Claude sign-in with a blocked peer';
         const automaticSignInMove = scenario === 'Claude sign-in moves after a refusal';
@@ -21578,13 +21582,22 @@ describe('startDaemonSessionControlRuntime', () => {
                 { sessionRuntimeControls: adaptAgentSessionRuntimeAuthControl(codex.runtimeAuth) });
         }
         let onRestartHold: (() => Promise<void>) | undefined;
+        const terminalReceipt = Promise.withResolvers<void>();
+        let runnerWaitingForReceipt = false;
+        let terminalReceiptReturned = false;
         vi.mocked(callSessionRpc).mockImplementation(async ({ method, request, signal }) => {
             if (method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION)) {
                 const action = Reflect.get(request as object, 'action');
                 // Native process activity and restart custody terminate at the runner boundary.
                 if (action === 'activity_read') return { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', nativeRuntimeActivity: 'settled' };
-                if (action === 'restart_prepare') return { status: 'ready' };
-                if (action === 'restart_hold') {
+                if (action === 'restart_prepare') return { status: manualAtBoundary ? 'busy' : 'ready' };
+                if (action === 'restart_prepare_at_boundary' && manualAtBoundary) {
+                    runnerWaitingForReceipt = true;
+                    // The running process cannot finish releasing foreground work until the daemon replies.
+                    await terminalReceipt.promise;
+                    return { status: 'ready' };
+                }
+                if (action === 'restart_hold' || action === 'restart_hold_at_boundary') {
                     if (!signal?.aborted) await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
                     return { status: 'released' };
                 }
@@ -22301,7 +22314,7 @@ describe('startDaemonSessionControlRuntime', () => {
             if (scenario !== 'unchanged during reattachment') {
                 pool = { accountId: scenario === 'empty during reattachment' ? null : accountB, generation: 2 };
             }
-            const move = scenario === 'terminal manual'
+            const move = scenario === 'terminal manual' || manualAtBoundary
                 ? vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0].handleSessionConnectedServiceAuthSwitch!({
                     sessionId, agentId: agent,
                     bindings: { v: 2, bindingsByServiceId: {
@@ -22451,14 +22464,26 @@ describe('startDaemonSessionControlRuntime', () => {
             if (queuedAtTurnEnd) {
                 expect(await Promise.race([deferred.promise, retirement, settlement])).toBe('turn boundary');
                 pending.push('cedar', 'elm');
-                expect(await lifecycle({ ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed' }))
-                    .toMatchObject({ status: 'continue', turnCustody: { status: 'recorded', activeTurnId: null } });
-                const delay = Number(scenario.split(' ').at(-2));
-                if (delay > 0) await new Promise<void>(resolve => setTimeout(resolve, delay));
-                // The old runner asks for input as soon as the lifecycle response lets it.
-                void exit.promise.then(() => stopPredecessor.abort());
-                const nextOnOldRunner = await predecessor.consumer.waitForNextInput({ abortSignal: stopPredecessor.signal });
-                expect(nextOnOldRunner?.message).toBeUndefined();
+                const receipt = lifecycle({ ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed' });
+                if (manualAtBoundary) {
+                    void receipt.then(() => {
+                        terminalReceiptReturned = true;
+                        terminalReceipt.resolve();
+                    }, () => {});
+                    await vi.waitFor(() => expect(runnerWaitingForReceipt).toBe(true));
+                    await vi.waitFor(() => {
+                        expect(terminalReceiptReturned, 'the daemon returns the terminal receipt while the runner still owns the foreground').toBe(true);
+                    });
+                }
+                expect(await receipt).toMatchObject({ status: 'continue', turnCustody: { status: 'recorded', activeTurnId: null } });
+                if (!manualAtBoundary) {
+                    const delay = Number(scenario.split(' ').at(-2));
+                    if (delay > 0) await new Promise<void>(resolve => setTimeout(resolve, delay));
+                    // The old runner asks for input as soon as the lifecycle response lets it.
+                    void exit.promise.then(() => stopPredecessor.abort());
+                    const nextOnOldRunner = await predecessor.consumer.waitForNextInput({ abortSignal: stopPredecessor.signal });
+                    expect(nextOnOldRunner?.message).toBeUndefined();
+                }
                 expect(await Promise.race([retirement, settlement])).toBe('runner exit');
                 await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
                 expect(await settlement).toBeNull();
@@ -22670,6 +22695,7 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(vendor.mock.calls).toEqual([[accountB, 'birch'], [accountA, 'cedar']]);
             expect(pending).toEqual([]);
         } finally {
+            terminalReceipt.resolve();
             releaseGroupRead.resolve();
             await unregisterPredecessorSecrets?.();
             stopPredecessor.abort();

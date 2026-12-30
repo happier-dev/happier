@@ -634,13 +634,14 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         }
       };
     },
-    observeForegroundInputBoundary(signal) {
+    observeForegroundInputBoundary(signal, onBoundary) {
       if (!isTakingForegroundInput()) return null;
       let batch = releasedInputBatch;
       return new Promise<boolean>(resolve => {
         const finish = (settled: boolean) => {
           if (wakeForegroundBoundary === onChange) wakeForegroundBoundary = undefined;
           signal.removeEventListener('abort', onAbort);
+          if (settled) onBoundary?.();
           resolve(settled);
         };
         const onChange = () => {

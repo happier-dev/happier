@@ -58,7 +58,7 @@ export type RequestPlannedRunnerRestartParams = Readonly<{
   waitForChildTurns?: (signal: AbortSignal, admission: PlannedRunnerRestartSignalAdmission, acknowledgeBoundary?: () => void) =>
     Promise<PlannedRunnerRestartSignalGateResult>;
   /** Once ready, receiving admission remains closed through capture, the final check and the signal. */
-  prepareSignal?: (signal: AbortSignal) => Promise<SessionRunnerRestartAdmissionRelease | null>;
+  prepareSignal?: (signal: AbortSignal, acknowledgeForegroundWait: () => void) => Promise<SessionRunnerRestartAdmissionRelease | null>;
   reason?: string;
   hasKnownRuntimeAuthRecovery?: () => boolean;
   isShuttingDown?: () => boolean;
@@ -260,7 +260,7 @@ export async function requestPlannedRunnerRestart(
       if (params.prepareSignal && !releaseSignalAdmission) {
         const receivingPid = params.tracked.sessionRunnerPid ?? expectedPid;
         let release: SessionRunnerRestartAdmissionRelease | null;
-        try { release = await params.prepareSignal(signal); }
+        try { release = await params.prepareSignal(signal, () => acknowledgeBoundary?.()); }
         catch (error) {
           if (error instanceof SessionRunnerRestartAdmissionBusyError) {
             notSignaledReason = 'turn_in_progress';

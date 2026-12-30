@@ -115,7 +115,7 @@ export type SessionProviderInputConsumer<Mode, Message> = Readonly<{
   /** The prompt-loop owner releases the batch after preparation/turn custody settles. */
   releaseInputBatch: () => void;
   /** A taken foreground input owns the runner until settlement, even before a turn start is published. */
-  observeForegroundInputBoundary: (signal: AbortSignal) => Promise<boolean> | null;
+  observeForegroundInputBoundary: (signal: AbortSignal, onBoundary?: () => void) => Promise<boolean> | null;
   waitForNextInput: (opts: WaitForNextProviderInputOptions) => Promise<MessageBatch<Mode, Message> | null>;
   deferContextOnlyInput: (batch: MessageBatch<Mode, Message>) => void;
   finalizeContextOnlyInput: (opts: Readonly<{

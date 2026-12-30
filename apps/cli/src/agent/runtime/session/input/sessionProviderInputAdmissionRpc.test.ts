@@ -53,7 +53,7 @@ describe('session provider-input admission RPC composition', () => {
     } finally { owner.abort(); await held; await creating; }
   });
 
-  it('lets a foreground turn settle the deferred replacement when a paused Run start finishes its old admission read', async () => {
+  it.each(['release the attempt', 'keep the same attempt'] as const)('settles the foreground turn despite a stale admission read (%s)', async mode => {
     const rpc = new RpcHandlerManager({ scopePrefix: 'session', encryptionMode: 'plain', logger: () => {} });
     rpc.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_START, async () => ({ admitted: true }));
     const queue = new MessageQueue2<string>(() => 'mode');
@@ -65,6 +65,7 @@ describe('session provider-input admission RPC composition', () => {
     const currentness = Promise.withResolvers<boolean>();
     const materializing = Promise.withResolvers<void>();
     const finishMaterialization = Promise.withResolvers<void>();
+    const observedBusy = Promise.withResolvers<void>();
     const owner = new AbortController();
     const paused = vi.spyOn(rpc, 'pauseRequestAdmission');
     const admission = createSessionRunnerRestartAdmission(() => rpc, {
@@ -80,7 +81,7 @@ describe('session provider-input admission RPC composition', () => {
       queue.pushImmediate('the foreground message', 'mode');
       return await consumer.waitForNextInput({ abortSignal: owner.signal });
     });
-    let preparing: Promise<unknown> | undefined;
+    let preparing: ReturnType<typeof prepareSessionRunnerRestartAdmission> | undefined;
     let starting: Promise<unknown> | undefined;
     try {
       await materializing.promise;
@@ -88,20 +89,28 @@ describe('session provider-input admission RPC composition', () => {
         expectedPid: process.pid,
         signal: owner.signal,
         boundarySignal: owner.signal,
+        ...(mode === 'keep the same attempt' ? { acknowledgeForegroundWait: observedBusy.resolve } : {}),
         callRpc: admission,
-      }).catch((error: unknown) => error);
+      });
+      void preparing.catch(() => undefined);
       await vi.waitFor(() => expect(paused).toHaveBeenCalledOnce());
       starting = rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {}, { signal: owner.signal });
       await readStarted.promise;
       finishMaterialization.resolve();
       await taken;
-      const decision = await preparing;
-      expect(decision).toBeInstanceOf(SessionRunnerRestartAdmissionBusyError);
-      if (!(decision instanceof SessionRunnerRestartAdmissionBusyError)) throw new Error('Expected the foreground boundary');
-      currentness.resolve(false); // The daemon has already given up this hold.
+      const decision = mode === 'release the attempt' ? await preparing.catch((error: unknown) => error) : null;
+      if (mode === 'keep the same attempt') await observedBusy.promise;
+      else expect(decision).toBeInstanceOf(SessionRunnerRestartAdmissionBusyError);
+      currentness.resolve(false); // A result from before admission reopened.
       await expect(starting).resolves.toEqual({ admitted: true });
       consumer.releaseInputBatch();
-      await expect(decision.waitForBoundary).resolves.toBe(true);
+      if (decision instanceof SessionRunnerRestartAdmissionBusyError) {
+        await expect(decision.waitForBoundary).resolves.toBe(true);
+      } else {
+        const release = await preparing;
+        expect(release?.signal.aborted).toBe(false);
+        await release?.();
+      }
     } finally {
       paused.mockRestore();
       owner.abort();

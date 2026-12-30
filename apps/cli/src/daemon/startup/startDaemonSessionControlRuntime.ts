@@ -6500,7 +6500,13 @@ export async function startDaemonSessionControlRuntime(
       return 'activity_observation_unavailable';
     }
   };
-  const prepareSessionRunnerSignal = async (sessionId: string, expectedPid: number, signal: AbortSignal, boundarySignal?: AbortSignal) => {
+  const prepareSessionRunnerSignal = async (
+    sessionId: string,
+    expectedPid: number,
+    signal: AbortSignal,
+    boundarySignal?: AbortSignal,
+    acknowledgeForegroundWait?: () => void,
+  ) => {
     try {
       return await withSessionProcessContext(sessionId, async (accountContext) =>
         await withSessionAccountHome(accountContext, async () => {
@@ -6510,7 +6516,7 @@ export async function startDaemonSessionControlRuntime(
           await assertSessionProcessCurrent(sessionId, accountContext);
           const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
           if (!tracked || (tracked.sessionRunnerPid ?? tracked.pid) !== expectedPid) return null;
-          return await prepareSessionRunnerRestartAdmission({ expectedPid, signal, boundarySignal,
+          return await prepareSessionRunnerRestartAdmission({ expectedPid, signal, boundarySignal, acknowledgeForegroundWait,
             onHold: attempt => {
               tracked.plannedRestartAdmission = attempt;
               attempt.signal.addEventListener('abort', () => {
@@ -6624,9 +6630,9 @@ export async function startDaemonSessionControlRuntime(
       await requestPlannedRunnerRestart({
         reason: input.restartDiagnostic.reason ?? input.restartDiagnostic.trigger,
         hasKnownRuntimeAuthRecovery: input.hasKnownRuntimeAuthRecovery,
-        prepareSignal: signal => prepareSessionRunnerSignal(input.sessionId, input.tracked.sessionRunnerPid ?? input.tracked.pid,
+        prepareSignal: (signal, acknowledgeForegroundWait) => prepareSessionRunnerSignal(input.sessionId, input.tracked.sessionRunnerPid ?? input.tracked.pid,
           AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]),
-          input.signal ? AbortSignal.any([input.signal, shutdownCancellationDomains.daemonWorkSignal]) : shutdownCancellationDomains.daemonWorkSignal),
+          undefined, () => { acknowledgeForegroundWait(); input.acknowledgeTurnBoundary?.(); }),
         sessionId: input.sessionId,
         tracked: input.tracked,
         // Keep transition custody through the existing exact-predecessor

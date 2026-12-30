@@ -19,12 +19,17 @@ import { openSession } from './host';
 it.each([
     'right after the queue take', 'preparing the native write', 'during the native handover', 'after provider acceptance',
     'generation blocked before observation', 'generation blocked during observation', 'preparation parked during observation',
+    'three messages waiting', 'messages arriving every 700 ms', 'caller disappears at the boundary',
 ] as const)(
     'replaces a runner once without losing or overtaking foreground input (%s)',
     async phase => {
         const generationBlocked = phase === 'generation blocked before observation' || phase === 'generation blocked during observation';
         const preparationParked = phase === 'preparation parked during observation';
         const accountChangeNeeded = generationBlocked || preparationParked;
+        const waitingChange = phase === 'three messages waiting' || phase === 'messages arriving every 700 ms'
+            || phase === 'caller disappears at the boundary';
+        const streaming = phase === 'messages arriving every 700 ms';
+        const callerDisappears = phase === 'caller disappears at the boundary';
         let reached = false;
         const proceed = createDeferred();
         const firstDecision = createDeferred();
@@ -80,14 +85,19 @@ it.each([
                     serviceId: 'happier.agent.claude/claude-subscription', groupId: 'pool',
                 });
                 if (!receiving) throw new Error('Missing receiving runner admission');
-                const admission = receiving;
                 const lifetime = new AbortController();
+                const signalGate = createDeferred();
+                let signalEntered = false;
                 const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
                 let closing: Promise<void> | undefined;
                 let replacement: ReturnType<typeof requestPlannedRunnerRestart> | undefined;
                 let decisionObserved = false;
                 void firstDecision.promise.then(() => { decisionObserved = true; });
                 const signals: string[][] = [];
+                const waiting = waitingChange ? ['3', '4', '5'] : ['3', '4', '5', '6', '7'];
+                let arrivals: Promise<void> | undefined;
+                let firstAttempt: string | undefined;
+                const later: string[] = [];
                 const prompts = () => engine.vendor.prompts.map(prompt => prompt.text);
                 const answer = async (message: string) => {
                     await vi.waitFor(() => expect(prompts().at(-1)).toBe(message), { timeout: 5_000 });
@@ -99,11 +109,12 @@ it.each([
                     await fixture.enqueueOwnerInput('2');
                     await vi.waitFor(() => expect(prompts()).toEqual(['1', '2']), { timeout: 5_000 });
                     third = await fixture.enqueueOwnerInput('3');
-                    const later: string[] = [];
-                    for (const text of ['4', '5', '6', '7']) later.push(await fixture.enqueueOwnerInput(text));
+                    for (const text of waiting.slice(1)) later.push(await fixture.enqueueOwnerInput(text));
                     [fourth] = later;
-                    await answer('2');
-                    if (phase === 'right after the queue take') {
+                    if (!waitingChange) await answer('2');
+                    if (waitingChange) {
+                        expect(prompts()).toEqual(['1', '2']);
+                    } else if (phase === 'right after the queue take') {
                         await vi.waitFor(() => expect(claimObserved, 'SQLite Home took message 3').toBe(true), { timeout: 5_000 });
                     } else await vi.waitFor(async () => {
                         expect(reached).toBe(true);
@@ -126,10 +137,19 @@ it.each([
                             turnDeferralQueue: queue, signal: lifetime.signal },
                         restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[trackingKey, tracked]]),
                         isProcessSafeToSignal: async () => true,
-                        prepareSignal: signal => prepareSessionRunnerRestartAdmission({
-                            expectedPid: pid, signal, boundarySignal: lifetime.signal, onHold: attempt => { tracked.plannedRestartAdmission = attempt; },
+                        prepareSignal: (signal, acknowledgeForegroundWait) => prepareSessionRunnerRestartAdmission({
+                            expectedPid: pid, signal, boundarySignal: lifetime.signal, acknowledgeForegroundWait,
+                            onHold: attempt => { tracked.plannedRestartAdmission = attempt; },
                             callRpc: async (request, callSignal) => {
-                                const result = await admission(request, callSignal);
+                                firstAttempt ??= request.requestId;
+                                if (waitingChange && !callerDisappears && request.requestId !== firstAttempt) {
+                                    // Model the next RPC taking longer than the old runner's next queue take.
+                                    if (!callSignal?.aborted) await new Promise<void>(resolve =>
+                                        callSignal?.addEventListener('abort', () => resolve(), { once: true }));
+                                }
+                                const result = await fixture.client.rpcHandlerManager.invokeLocal(
+                                    SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION, request, { signal: callSignal },
+                                ) as Awaited<ReturnType<typeof receiving>>;
                                 if (['busy', 'foreground_settled'].includes(result.status)) firstDecision.resolve();
                                 return result;
                             },
@@ -143,6 +163,11 @@ it.each([
                         requestSignal: async request => {
                             try {
                                 if (!await request.shouldSignal()) return { status: 'skipped_stale_owner' };
+                                if (callerDisappears) {
+                                    signalEntered = true;
+                                    await signalGate.promise;
+                                    if (lifetime.signal.aborted) return { status: 'skipped_stale_owner' };
+                                }
                                 signals.push(prompts());
                                 fixture.client.prepareForClose();
                                 proceed.resolve();
@@ -161,8 +186,31 @@ it.each([
                         expect(signals).toEqual([]);
                         proceed.resolve();
                     }
-                    const waiting = ['3', '4', '5', '6', '7'];
-                    if (!accountChangeNeeded) {
+                    if (waitingChange) {
+                        if (streaming) {
+                            arrivals = (async () => {
+                                for (const text of ['6', '7', '8', '9']) {
+                                    await new Promise(resolve => setTimeout(resolve, 700));
+                                    waiting.push(text);
+                                    later.push(await fixture.enqueueOwnerInput(text));
+                                }
+                            })();
+                            await vi.waitFor(() => expect(waiting).toContain('6'));
+                        }
+                        await answer('2');
+                        if (callerDisappears) {
+                            await vi.waitFor(() => expect(signalEntered || prompts().length > 2).toBe(true), { timeout: 8_000 });
+                            expect(prompts()).toEqual(['1', '2']);
+                            lifetime.abort();
+                            signalGate.resolve();
+                            await expect(replacement).resolves.toMatchObject({ signaled: false });
+                            for (const text of waiting) await answer(text);
+                            expect(prompts()).toEqual(['1', '2', ...waiting]);
+                            return;
+                        }
+                        await vi.waitFor(() => expect(signals.length > 0 || prompts().length > 2).toBe(true), { timeout: 8_000 });
+                        expect(signals[0], 'the account must change before the old runner takes message 3').toEqual(['1', '2']);
+                    } else if (!accountChangeNeeded) {
                         expect(signals).toEqual([]);
                         proceed.resolve();
                         // A subsequent take can beat the next signal. Let that turn finish here too.
@@ -175,18 +223,19 @@ it.each([
                     }
                     await vi.waitFor(() => expect(signals).toHaveLength(1), { timeout: 8_000 });
                     await expect(replacement).resolves.toMatchObject({ signaled: true });
-                    if (accountChangeNeeded) expect(signals[0]).toEqual(['1', '2']);
+                    if (accountChangeNeeded || waitingChange) expect(signals[0]).toEqual(['1', '2']);
                     else expect(signals[0].slice(0, 3)).toEqual(['1', '2', '3']);
                     await closing;
                     await fixture.restartPublisher({ retireBeforeDispatch: true });
                     // The replacement reopens the same native conversation under a new publisher.
                     const successor = await openSession(engine, null, first.readMetadata() ?? undefined, undefined, fixture);
                     try {
+                        await arrivals;
                         for (const text of waiting.slice(signals[0].length - 2)) {
                             await answer(text);
                         }
-                        expect(prompts()).toEqual(['1', '2', '3', '4', '5', '6', '7']);
-                        const answers = ['1', '2', '3', '4', '5', '6', '7'].map(text => 'Answer ' + text);
+                        expect(prompts()).toEqual(['1', '2', ...waiting]);
+                        const answers = ['1', '2', ...waiting].map(text => 'Answer ' + text);
                         await vi.waitFor(async () => {
                             const transcript = await fixture.readTranscript();
                             expect(transcript.flatMap(row => {
@@ -202,6 +251,8 @@ it.each([
                 } finally {
                     proceed.resolve();
                     lifetime.abort();
+                    signalGate.resolve();
+                    await arrivals?.catch(() => undefined);
                     await replacement?.catch(() => undefined);
                     fixture.client.prepareForClose();
                     await (closing ?? first.dispose());
