@@ -2492,7 +2492,8 @@ export function createDiscussionRepository(options: Readonly<{
             updateMutation(localId, null);
             intents.delete(localId);
         },
-        canRetryDelivery(message: DiscussionOpenedMessageV1, roster?: DiscussionParticipantsListResponseV1 | null): boolean {
+        canRetryDelivery(message: DiscussionOpenedMessageV1,
+            roster?: Readonly<{ participants: readonly DiscussionParticipantsListResponseV1['participants'][number][] }> | null): boolean {
             return canReplayDelivery(message) && (message.participantDeliveryV1?.some(delivery => delivery.disposition === 'pending'
                 || (delivery.disposition === 'held' && roster?.participants.some(row =>
                     readInviterCrewSessionId(row) === delivery.participantSessionId))) ?? false);
