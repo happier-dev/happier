@@ -783,6 +783,11 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                     const session = sessions.get(view.browserSessionId);
                     return !session?.closing ? session?.result?.contextCapture?.getNavigationState?.(view) ?? null : null;
                 },
+                awaitInitialDocument: async (view) => {
+                    const session = sessions.get(view.browserSessionId);
+                    if (!session?.result || session.closing) return 'view_closed';
+                    return session.result.contextCapture?.awaitInitialDocument?.(view) ?? 'committed';
+                },
                 subscribeBrowserEvents: (listener) => { browserEventListeners.add(listener); return () => { browserEventListeners.delete(listener); }; },
                 resolveProfile: (view) => {
                     const profileId = sessions.get(view.browserSessionId)?.profileId;

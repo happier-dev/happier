@@ -104,7 +104,7 @@ async function inputSettlementBoundary(
       }
       const result = command.method === 'Target.createTarget' ? { targetId: HANDLE.targetId }
         : command.method === 'Target.attachToTarget' ? { sessionId: HANDLE.sessionId }
-        : command.method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main-frame' } } }
+        : command.method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main-frame', loaderId: 'opened-document', url: 'https://example.test/' } } }
         : command.method === 'Page.createIsolatedWorld' ? { executionContextId: 7 }
         : command.method === 'DOMSnapshot.captureSnapshot' ? createSnapshotMaskingFixture()
         : command.method === 'Runtime.evaluate' ? cdpEvaluateValue(command.params?.expression === browserContextSensitiveFieldsExpression
@@ -1876,6 +1876,7 @@ describe('control adapter automation transport bridge', () => {
     try {
       await adapter.dispatchCommand({ kind: 'openView', commandId: 'open', ...view, platform: 'web', focus: false,
         target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.test/' } });
+      navigate('opened', 'Opened page');
       navigate('shared', 'Shared page');
       expect(await service.execute({ ...request, automationRequestId: 'shared-page', navigationGeneration: 1 }))
         .toMatchObject({ status: 'succeeded', resultSummary: { title: 'Shared page', navigationGeneration: 1 } });

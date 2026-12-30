@@ -597,6 +597,12 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       }
       return null;
     },
+    awaitInitialDocument: async (view) => {
+      for (const surface of getViewContextCaptureSurfaces(view)) {
+        if (surface.awaitInitialDocument) return surface.awaitInitialDocument(view);
+      }
+      return 'committed';
+    },
     subscribeCdpEvents: (listener) => {
       attachSurfaceToCompositeStreams(browserSidecarContextCapture);
       attachSurfaceToCompositeStreams(extensionBridgeControlAdapter?.contextCapture ?? null);

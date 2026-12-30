@@ -116,7 +116,7 @@ describe('product browser session isolation', () => {
             browserEvents.length = 0;
             navigateFromEngine('happier_session_a', 'https://example.test/engine-a');
             expect(result.contextCapture?.getNavigationState?.({ browserSessionId: 'happier_session_a', viewId: 'view' }))
-                .toMatchObject({ currentUrl: 'https://example.test/engine-a', navigationGeneration: 1 });
+                .toMatchObject({ currentUrl: 'https://example.test/engine-a', navigationGeneration: 0 });
             expect(result.contextCapture?.getNavigationState?.({ browserSessionId: 'happier_session_b', viewId: 'view' }))
                 .toMatchObject({ currentUrl: 'https://example.test', navigationGeneration: 0 });
             expect(browserEvents).toMatchObject([{ browserSessionId: 'happier_session_a', viewId: 'view',
@@ -219,7 +219,7 @@ describe('product browser session isolation', () => {
             expect(browserEvents).toEqual([]);
             navigateFromEngine('happier_session_b', 'https://example.test/engine-b');
             expect(result.contextCapture.getNavigationState?.({ browserSessionId: 'happier_session_b', viewId: 'view' }))
-                .toMatchObject({ currentUrl: 'https://example.test/engine-b', navigationGeneration: 1 });
+                .toMatchObject({ currentUrl: 'https://example.test/engine-b', navigationGeneration: 0 });
             expect(browserEvents).toMatchObject([{ browserSessionId: 'happier_session_b', viewId: 'view',
                 kind: 'navigationStateChanged', currentUrl: 'https://example.test/engine-b' }]);
             store.register({ profileId: 'other_session_profile', storageMode: 'session',

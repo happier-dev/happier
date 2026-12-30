@@ -428,6 +428,9 @@ describe('browser sidecar CDP control adapter', () => {
                         .toMatchObject({ status: 'dispatched' });
                 } else if (outcome === 'replace') {
                     emit({ method: 'Page.frameNavigated', sessionId: original.sessionId, params: {
+                        frame: { id: 'main', loaderId: 'original', url: 'https://browser.example.test/start' },
+                    } });
+                    emit({ method: 'Page.frameNavigated', sessionId: original.sessionId, params: {
                         frame: { id: 'main', loaderId: 'updated', url: 'https://original.test/updated' },
                     } });
                     expect(await adapter.dispatchCommand({ ...open, commandId: 'winner' })).toMatchObject({
@@ -510,9 +513,11 @@ describe('browser sidecar CDP control adapter', () => {
         listener?.({ method: 'Page.frameNavigated', sessionId: 'cdp_session_secret', params: { frame: { id: 'main', loaderId: 'document_1', url: 'https://redirect.test/' } } });
         listener?.({ method: 'Target.targetInfoChanged', params: { targetInfo: { targetId: 'cdp_target_secret', title: 'Redirected', url: 'https://redirect.test/' } } });
         listener?.({ method: 'Page.frameStoppedLoading', sessionId: 'cdp_session_secret', params: { frameId: 'main' } });
-        expect(events.at(-1)).toMatchObject({ kind: 'navigationStateChanged', currentUrl: 'https://redirect.test/', title: 'Redirected', loadingState: 'ready', navigationGeneration: 1 });
+        expect(events.at(-1)).toMatchObject({ kind: 'navigationStateChanged', currentUrl: 'https://redirect.test/', title: 'Redirected', loadingState: 'ready', navigationGeneration: 0 });
         listener?.({ method: 'Page.frameNavigated', sessionId: 'cdp_session_secret', params: { frame: { id: 'main', loaderId: 'document_2', url: 'https://redirect.test/' } } });
-        expect(adapter.getNavigationState({ browserSessionId: 'browser_session_1', viewId: 'view_1' })?.navigationGeneration).toBe(2);
+        const view = { browserSessionId: 'browser_session_1', viewId: 'view_1' };
+        expect(adapter.getNavigationState(view)?.navigationGeneration).toBe(1);
+        await expect(adapter.awaitInitialDocument({ ...view, navigationGeneration: 0 })).resolves.toBe('stale_navigation');
         await adapter.dispatchCommand({ kind: 'closeView', commandId: 'close', browserSessionId: 'browser_session_1', viewId: 'view_1' });
         const count = events.length;
         listener?.({ method: 'Page.frameNavigated', sessionId: 'cdp_session_secret', params: { frame: { id: 'main', loaderId: 'late', url: 'https://late.test/' } } });
@@ -783,7 +788,7 @@ describe('browser sidecar CDP control adapter', () => {
             listener({ method: 'Page.frameNavigated', sessionId: 'cdp_session_secret',
                 params: { frame: { id: 'main', loaderId: 'document', url } } });
             listener({ method: 'Page.frameStoppedLoading', sessionId: 'cdp_session_secret', params: { frameId: 'main' } });
-            expect(adapter.getNavigationState(view)).toMatchObject({ loadingState: 'ready', navigationGeneration: 1, currentUrl: url });
+            expect(adapter.getNavigationState(view)).toMatchObject({ loadingState: 'ready', navigationGeneration: 0, currentUrl: url });
         } finally { adapter.dispose(); }
     });
 
@@ -891,7 +896,7 @@ describe('browser sidecar CDP control adapter', () => {
         releaseTree({ frameTree: { frame: { id: 'main', loaderId: 'initial', url: 'https://browser.example.test/start' } } });
         expect(await opening).toMatchObject({ status: 'dispatched' });
         expect(adapter.getNavigationState({ browserSessionId: 'browser_session_1', viewId: 'view_1' }))
-            .toMatchObject({ currentUrl: 'https://redirect.test/', navigationGeneration: 1 });
+            .toMatchObject({ currentUrl: 'https://redirect.test/', navigationGeneration: 0 });
     });
     it('closes the native page without publishing a binding when first-open bootstrap fails', async () => {
         const transport = { ...createTransport(), subscribeCdpEvents: () => () => undefined,

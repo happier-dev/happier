@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,6 +20,7 @@ import { createBrowserContextRoutes } from '../../context/routes';
 import { createBrowserDiagnosticsInteractionTransport } from '../../diagnostics/interactionTransport';
 import { connectBrowserSidecarCdpTransport } from '../../sidecar/cdpTransport';
 import { createBrowserSidecarCdpControlAdapter } from '../../sidecar/controlAdapter';
+import { createBrowserSidecarCdpControlAdapterFactory } from '../../sidecar/controlAdapterFactory';
 import { createBrowserAutomationRoutes } from '../routes';
 import { createBrowserAutomationDaemonService } from '../service';
 import { createBrowserAutomationCdpAdapter } from './cdp';
@@ -650,3 +653,85 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
         await rm(profile, { recursive: true, force: true });
     }
 }, 60_000);
+it.skipIf(!executable)('reads the requested document on the first snapshot while its response is pending', async () => {
+    const requestReceived = Promise.withResolvers<void>();
+    const respond = Promise.withResolvers<void>();
+    const server = createServer(async (request, response) => {
+        if (request.url === '/never') return;
+        if (request.url === '/pending') {
+            requestReceived.resolve();
+            await respond.promise;
+        }
+        response.writeHead(200, { 'Content-Type': 'text/html' });
+        response.end('<!doctype html><title>First document</title><p>First document contents</p>');
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Navigation fixture did not bind');
+    const profile = await mkdtemp(join(tmpdir(), 'happier-native-first-document-'));
+    const child = spawn(executable!, ['--headless', '--remote-debugging-pipe', `--user-data-dir=${profile}`],
+        { stdio: ['ignore', 'ignore', 'inherit', 'pipe', 'pipe'] });
+    const closed = once(child, 'close');
+    try {
+        const view = { browserSessionId: 'native-first-document', viewId: 'page' };
+        const owner = await createBrowserSidecarCdpControlAdapterFactory({
+            browserSessionId: view.browserSessionId, sidecarId: 'native',
+            pipe: { writable: child.stdio[3] as Writable, readable: child.stdio[4] as Readable },
+        })({ machineId: 'fixture' });
+        if (!owner.ok || !owner.contextCapture) throw new Error('Chromium control unavailable');
+        const { adapter, contextCapture } = owner;
+        const browserContext = createBrowserContextRoutes({ ownerAccountId: 'owner',
+            resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }),
+            source: createCdpBrowserContextSource({ transport: contextCapture.transport, resolveView: contextCapture.resolvePageHandle,
+                screenshotMediaWriter: { write: async () => ({ ok: false, reason: 'capture_failed' }) } }),
+        });
+        const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
+            transport: createControlAdapterAutomationTransport({ adapter, browserContext, contextCapture }),
+        }) });
+        try {
+            const open = (path: string, viewId: string) => adapter.dispatchCommand({ ...view, viewId, kind: 'openView',
+                commandId: `open-${viewId}`, focus: true, platform: 'web',
+                target: { kind: 'externalUrl', targetId: 'fixture', url: `http://127.0.0.1:${address.port}/${path}` },
+            });
+            const ready = Promise.withResolvers<void>();
+            const unsubscribe = contextCapture.subscribeBrowserEvents?.(event => {
+                if (event.kind === 'navigationStateChanged' && event.viewId === 'no-read' && event.loadingState === 'ready') ready.resolve();
+            });
+            if (!unsubscribe) throw new Error('Missing Chromium navigation events');
+            try {
+                expect(await open('immediate', 'no-read')).toMatchObject({ status: 'dispatched' });
+                await ready.promise;
+            } finally { unsubscribe(); }
+            expect(await open('pending', view.viewId)).toMatchObject({ status: 'dispatched' });
+            await requestReceived.promise;
+            expect(contextCapture.getNavigationState?.(view)).toMatchObject({ navigationGeneration: 0, loadingState: 'loading' });
+            const snapshot = (viewId: string, timeoutMs: number) => service.execute({
+                v: 1, ...view, viewId, automationRequestId: `read-${viewId}`, actionKind: 'snapshot', payload: {},
+                navigationGeneration: 0, requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'fixture' }, timeoutMs,
+            });
+            const result = snapshot(view.viewId, 15_000);
+            await delay(250);
+            respond.resolve();
+            const snapshotResult = await result;
+            expect(snapshotResult, snapshotResult.errorCode).toMatchObject({ status: 'succeeded',
+                navigationGenerationBefore: 0, navigationGenerationAfter: 0,
+                resultSummary: { visibleText: 'First document contents' } });
+
+            expect(await open('never', 'never')).toMatchObject({ status: 'dispatched' });
+            expect(await snapshot('never', 250)).toMatchObject({ status: 'failed', errorCode: 'runtime_unavailable' });
+        } finally {
+            service.dispose();
+            try {
+                await contextCapture.transport.dispatchBrowserCommand?.({ method: 'Browser.close' });
+                await closed;
+            } finally { await owner.dispose?.(); }
+        }
+    } finally {
+        respond.resolve();
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+        await closed;
+        server.closeAllConnections();
+        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+        await rm(profile, { recursive: true, force: true, maxRetries: 8 });
+    }
+}, 40_000);

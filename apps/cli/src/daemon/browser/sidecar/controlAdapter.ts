@@ -17,6 +17,7 @@ import { createBrowserViewportOwner, type BrowserViewportOwner } from './viewpor
 import { SIDECAR_CDP_DIAGNOSTICS_FIDELITY } from './diagnostics/cdpEventSource';
 import { readSidecarFrameAddress, readSidecarFrameUnreachableUrl } from './frame';
 import { projectBrowserNavigationEvent } from './navigationEvent';
+import { waitForChangeOrDeadline } from '../../lifecycle/waitForChangeOrDeadline';
 
 import {
     browserCommandDispatchFailure,
@@ -108,6 +109,7 @@ export type BrowserSidecarResourceTarget = Readonly<{
  * fail-closed (the unavailable source).
  */
 export type BrowserSidecarContextCaptureSurface = Readonly<{
+    awaitInitialDocument?: AwaitInitialDocument;
     resolveViewportOwner?(view: Readonly<{ browserSessionId: string; viewId: string }>): BrowserViewportOwner | undefined;
     interactions?: BrowserSidecarInteractions;
     /** Private actual-launch fact for the exact live owned view, never caller metadata. */
@@ -197,6 +199,7 @@ type BrowserSidecarCdpControlAdapterInput = Readonly<{
  * the binding state. Returns `null` for an unbound view so the producer stays fail-closed.
  */
 export type BrowserSidecarCdpControlAdapter = BrowserDaemonControlAdapter & Readonly<{
+    awaitInitialDocument: AwaitInitialDocument;
     viewportOwner: BrowserViewportOwner;
     extensions: Pick<BrowserSidecarExtensionSurface, 'openView'>;
     getNavigationEvent(view: Readonly<{ browserSessionId: string; viewId: string }>): Extract<BrowserEventV1, { kind: 'navigationStateChanged' }> | null;
@@ -234,10 +237,18 @@ type BoundView = BrowserSidecarCdpPageHandle & {
     state: BrowserSidecarNavigationState;
     navigationEvent?: Extract<BrowserEventV1, { kind: 'navigationStateChanged' }>;
     loaderId?: string;
+    initialDocumentReaders?: Set<(result: InitialDocumentResult) => void>;
     frameId?: string;
     captureScoped?: true;
     detachLifetime?: () => void;
 };
+
+type InitialDocumentResult = 'committed' | 'runtime_unavailable' | 'view_closed' | 'stale_navigation';
+type AwaitInitialDocument = (view: Readonly<{
+    browserSessionId: string;
+    viewId: string;
+    navigationGeneration: number;
+}> & BrowserSidecarCdpCommandScope) => Promise<InitialDocumentResult | 'user_canceled'>;
 
 function dispatched(command: Readonly<{ commandId: string }>): Extract<BrowserCommandDispatchResultV1, { status: 'dispatched' }> {
     return {
@@ -331,8 +342,40 @@ export function createBrowserSidecarCdpControlAdapter(
         unsubscribeCdp = undefined;
     }
 
+    function settleInitialDocument(view: BoundView, result: InitialDocumentResult): void {
+        const readers = view.initialDocumentReaders;
+        if (!readers) return;
+        delete view.initialDocumentReaders;
+        for (const resolve of readers) resolve(result);
+    }
+
+    const awaitInitialDocument: AwaitInitialDocument = async request => {
+        const view = boundViews.get(browserViewKey(request));
+        if (!view) return 'view_closed';
+        if (view.state.navigationGeneration !== request.navigationGeneration) return 'stale_navigation';
+        if (request.signal?.aborted) return 'user_canceled';
+        const readers = view.initialDocumentReaders;
+        if (!readers) return 'committed';
+        let result: InitialDocumentResult = 'runtime_unavailable';
+        const outcome = await waitForChangeOrDeadline({
+            signal: request.signal,
+            remainingMs: request.deadlineMs === undefined ? undefined : request.deadlineMs - Date.now(),
+            waitForChange: signal => new Promise<void>(resolve => {
+                const onSettled = (settled: InitialDocumentResult) => {
+                    result = settled;
+                    resolve();
+                };
+                readers.add(onSettled);
+                signal.addEventListener('abort', () => readers.delete(onSettled), { once: true });
+            }),
+        });
+        if (outcome === 'aborted') return 'user_canceled';
+        return result;
+    };
+
     function unbindView(view: BoundView, sourceDestroyed = false, unavailableReason?: string): BrowserEventV1 {
         view.detachLifetime?.();
+        settleInitialDocument(view, 'view_closed');
         const event: BrowserEventV1 = { eventId: `cdp:${++eventSequence}`, occurredAt: Date.now(),
             browserSessionId: view.browserSessionId, viewId: view.viewId, navigationGeneration: view.state.navigationGeneration,
             ...(unavailableReason ? { kind: 'adapterUnavailable', adapterKind: 'chromiumSidecar', reasonCode: unavailableReason }
@@ -415,19 +458,23 @@ export function createBrowserSidecarCdpControlAdapter(
         if (bootstrap && view.loaderId !== undefined) return;
         const address = readSidecarFrameAddress(frame);
         const url = BrowserHttpUrlV1Schema.safeParse(address);
-        const failedNavigation = view.captureScoped && readSidecarFrameUnreachableUrl(frame) !== undefined;
+        const unreachable = readSidecarFrameUnreachableUrl(frame) !== undefined;
+        const failedNavigation = view.captureScoped && unreachable;
         if (view.captureScoped && !url.success && !failedNavigation) return;
         // Track the main frame for frameStoppedLoading even if the request never commits.
         // The temporary blank loader cannot prove that the requested page is ready.
         view.frameId = typeof frame.id === 'string' ? frame.id : view.frameId;
         if ((address === '' || address === 'about:blank') && view.loaderId === undefined && !view.openerViewId && view.state.currentUrl) return;
         const loaderId = typeof frame.loaderId === 'string' ? frame.loaderId : undefined;
-        const changedDocument = !bootstrap && loaderId !== undefined && loaderId !== view.loaderId;
+        // Opening reserves a generation for the requested document, even if it commits after bootstrap.
+        const changedDocument = !bootstrap && (!view.initialDocumentReaders || unreachable)
+            && loaderId !== undefined && loaderId !== view.loaderId;
         view.loaderId = loaderId ?? view.loaderId;
         view.state = { ...view.state, navigationGeneration: view.state.navigationGeneration + (changedDocument ? 1 : 0),
             ...(url.success ? { currentUrl: url.data } : {}),
             loadingState: failedNavigation ? 'failed'
                 : bootstrap ? view.state.loadingState : navigationType === 'BackForwardCacheRestore' ? 'ready' : 'loading' };
+        if (loaderId !== undefined) settleInitialDocument(view, unreachable ? 'runtime_unavailable' : 'committed');
         publishState(view);
         // A restored document is complete without another frameStoppedLoading notification.
         if (navigationType === 'BackForwardCacheRestore' && boundViews.get(browserViewKey(view)) === view) void refreshHistory(view);
@@ -559,6 +606,7 @@ export function createBrowserSidecarCdpControlAdapter(
             || ((notification.method === 'Page.frameStartedLoading' || notification.method === 'Page.frameStoppedLoading') && params.frameId === view.frameId)) {
             if (!view.frameId || (view.captureScoped && view.state.loadingState === 'failed')) return;
             view.state = { ...view.state, loadingState: notification.method === 'Page.frameStartedLoading' ? 'loading' : 'ready' }; publishState(view);
+            if (notification.method === 'Page.frameStoppedLoading') settleInitialDocument(view, 'runtime_unavailable');
             if (bound && notification.method !== 'Page.frameStartedLoading') void refreshHistory(view);
         } else if (notification.method === 'Target.targetInfoChanged') {
             const title = BrowserTitleChangedEventV1Schema.shape.title.safeParse(target?.title);
@@ -618,6 +666,7 @@ export function createBrowserSidecarCdpControlAdapter(
         try {
             scope.signal?.throwIfAborted();
             if (navigation) scope.signal?.addEventListener('abort', interruptNavigation, { once: true });
+            if (navigation) settleInitialDocument(boundView, 'stale_navigation');
             issued = true;
             const reply = await input.transport.dispatchPageCommand({
                 // Once issued, abort must not discard the CDP acknowledgement before drain.
@@ -639,6 +688,7 @@ export function createBrowserSidecarCdpControlAdapter(
             // Publish that engine fact before the response can trail its terminal CDP event.
             if (command.kind === 'stop' && readBoundView(command) === boundView
                 && boundView.state.navigationGeneration === navigationGeneration) {
+                settleInitialDocument(boundView, 'runtime_unavailable');
                 boundView.state = { ...boundView.state, loadingState: 'ready' };
                 publishState(boundView);
             }
@@ -821,6 +871,8 @@ export function createBrowserSidecarCdpControlAdapter(
                 targetId: page.targetId,
                 ...(page.sessionId ? { sessionId: page.sessionId } : {}),
                 ...(lifetime ? { captureScoped: true } : {}),
+                ...(currentUrl.success && !lifetime && !page.initialNavigationAborted && input.transport.subscribeCdpEvents
+                    ? { initialDocumentReaders: new Set<(result: InitialDocumentResult) => void>() } : {}),
             };
             attachingTargets.set(page.targetId, openedView);
             try {
@@ -844,6 +896,7 @@ export function createBrowserSidecarCdpControlAdapter(
             if (previous) openedView.state = { ...openedView.state,
                 navigationGeneration: previous.state.navigationGeneration + 1 + openedView.state.navigationGeneration };
             previous?.detachLifetime?.();
+            if (previous) settleInitialDocument(previous, 'stale_navigation');
             boundViews.set(key, openedView);
             terminalViews.delete(key);
             targetToClose = previous?.targetId !== page.targetId ? previous?.targetId : undefined;
@@ -903,6 +956,7 @@ export function createBrowserSidecarCdpControlAdapter(
             },
         },
         viewportOwner,
+        awaitInitialDocument,
         dispose,
         subscribeViewLifecycle(listener) {
             lifecycleListeners.add(listener);
@@ -918,6 +972,7 @@ export function createBrowserSidecarCdpControlAdapter(
             const view = boundViews.get(key);
             if (!view) return;
             view.detachLifetime?.();
+            settleInitialDocument(view, 'view_closed');
             boundViews.delete(key);
             emitLifecycle({ type: 'unbound', browserSessionId: view.browserSessionId, viewId: view.viewId, transferred: true });
             releaseCdpListener();

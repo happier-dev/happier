@@ -97,6 +97,7 @@ export function createBrowserSidecarCdpControlAdapterFactory(input: Readonly<{
                 subscribeViewLifecycle: (listener) => adapter.subscribeViewLifecycle(listener),
                 getNavigationEvent: (view) => adapter.getNavigationEvent(view),
                 getNavigationState: (view) => adapter.getNavigationState(view),
+                awaitInitialDocument: adapter.awaitInitialDocument,
                 subscribeBrowserEvents: (listener) => adapter.subscribeBrowserEvents(listener),
             },
             dispose: async () => {

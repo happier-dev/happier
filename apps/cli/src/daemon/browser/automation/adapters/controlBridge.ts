@@ -514,6 +514,8 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     query: BrowserAutomationCdpPageQueryInput,
   ): Promise<BrowserAutomationCdpPageQueryResult> {
     if (!input.browserContext?.captureSnapshot) return { ok: false, errorCode: 'runtime_unavailable' };
+    const document = await contextCapture?.awaitInitialDocument?.(query);
+    if (document && document !== 'committed') return { ok: false, errorCode: document };
     const snapshot = await input.browserContext.captureSnapshot({
       browserSessionId: query.browserSessionId,
       viewId: query.viewId,
