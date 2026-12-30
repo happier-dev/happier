@@ -15,7 +15,6 @@ import { ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approva
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
-import { readDecodedToolResult, resolveToolCallOutcome } from '../presentation/resolveToolCallOutcome';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import {
   collectHostText,
@@ -71,6 +70,7 @@ const { settingsDefaults } = await import('@/sync/domains/settings/settings');
 const { SessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
 
 const { ToolInlineBody } = await import('./ToolInlineBody');
+const { readDecodedToolResult, resolveToolCallOutcome } = await import('../presentation/resolveToolCallOutcome');
 const { resolveToolErrorSummary } = await import('../presentation/resolveToolErrorSummary');
 const { ToolDetailsPageHeader } = await import('../presentation/ToolDetailsPageHeader');
 const { projectToolFindText } = await import('../../renderers/core/toolDisplayText');
