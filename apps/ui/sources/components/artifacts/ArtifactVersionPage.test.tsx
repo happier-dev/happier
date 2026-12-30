@@ -286,7 +286,7 @@ describe('A saved .csv', () => {
 describe('What can be done with an opened result', () => {
     const maker = 'later-return';
     const holdMaker = (canWrite: boolean, goesOn = true) => act(() => getStorage().getState().applySessions([createSessionFixture({ id: maker,
-        accessLevel: canWrite ? 'owner' : 'view', canApprovePermissions: false,
+        accessLevel: canWrite ? undefined : 'view', canApprovePermissions: false,
         metadata: { path: '/kiln', host: 'studio', machineId: 'machine-1', ...(goesOn ? { flavor: 'claude', claudeSessionId: 'kept' } : {}) } })]));
     const readDraft = (serverId: string) => readSessionDraftComposerSnapshot({ kind: 'session', sessionId: maker }, createServerAccountScope(serverId, 'owner')!);
 

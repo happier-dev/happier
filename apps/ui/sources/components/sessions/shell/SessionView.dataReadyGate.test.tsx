@@ -921,6 +921,7 @@ describe('SessionView (data ready gating)', () => {
             afterComposer: null,
             statusRegions: [],
             renderAttachmentSurface: () => undefined,
+            renderPostedAttachmentSurface: () => undefined,
             resolveAttachmentInteraction: () => undefined,
         };
         composerScopePluginPresentationState.value = sharedPresentation;
