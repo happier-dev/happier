@@ -407,7 +407,8 @@ it.each([
     await connect(createHome({ stops: 1 }));
     const screen = await openStep();
     await findRepair(screen, [answer]);
-    await says(screen, 'nothing.title');
+    // Only a search that looked and found nothing may say something about the page.
+    await says(screen, answer.reason === 'no_replacement' ? 'nothing.title' : 'nothing.undecided');
     expect(said(screen, 'why')).toContain(words);
     expect(screen.findByTestId(`${CARD}-accept`)).toBeNull();
     await screen.pressByTestIdAsync(`${CARD}-search`);

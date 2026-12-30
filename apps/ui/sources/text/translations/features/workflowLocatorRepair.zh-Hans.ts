@@ -23,6 +23,7 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     },
     nothing: {
         title: '此页面上没有作用相同的控件', body: '该控件可能被误删了。',
+        undecided: '未找到修复方法',
         unproven: 'QA 有一个想法，但无法在页面上证实。',
         changedMeanwhile: 'QA 查找期间页面发生了变化。', noAnswer: 'QA 结束时没有给出答案。',
     },

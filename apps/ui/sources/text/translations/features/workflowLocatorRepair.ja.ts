@@ -23,6 +23,7 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     },
     nothing: {
         title: 'このページに同じ働きをするものはありません', body: '誤って削除された可能性があります。',
+        undecided: '修復方法が見つかりませんでした',
         unproven: 'QA に候補はありましたが、ページ上で確かめられませんでした。',
         changedMeanwhile: '調べている間にページが変わりました。', noAnswer: 'QA は答えを出さずに終了しました。',
     },

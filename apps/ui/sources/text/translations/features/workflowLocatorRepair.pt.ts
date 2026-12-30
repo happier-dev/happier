@@ -23,6 +23,7 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     },
     nothing: {
         title: 'Nada nesta página faz o mesmo', body: 'O controle pode ter sido removido por engano.',
+        undecided: 'Nenhum reparo encontrado',
         unproven: 'O QA teve uma ideia, mas não conseguiu prová-la na página.',
         changedMeanwhile: 'A página mudou enquanto o QA procurava.', noAnswer: 'O QA terminou sem resposta.',
     },

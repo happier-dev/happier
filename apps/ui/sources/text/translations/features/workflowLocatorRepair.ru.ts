@@ -23,6 +23,7 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     },
     nothing: {
         title: 'Ничто на этой странице не делает то же самое', body: 'Возможно, элемент убрали по ошибке.',
+        undecided: 'Исправление не найдено',
         unproven: 'У QA была идея, но подтвердить её на странице не удалось.',
         changedMeanwhile: 'Страница изменилась во время поиска.', noAnswer: 'QA завершил работу без ответа.',
     },

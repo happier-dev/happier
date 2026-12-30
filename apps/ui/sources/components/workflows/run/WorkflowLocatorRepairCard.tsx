@@ -104,6 +104,7 @@ export function WorkflowLocatorRepairView(props: WorkflowLocatorRepairCardProps 
     const findings = repair !== null && 'findings' in repair.state ? repair.state.findings : null;
     const after = React.useMemo(() => findings?.proposals.map((proposal) => describeWorkflowLocator(proposal.locator)) ?? [], [findings]);
     const nothing = repair?.state.kind === 'nothing';
+    const nothingFits = repair?.state.kind === 'nothing' && searchRuledOut(repair.state.findings);
     const say = presentAnswer(repair, after, subject, props.searchAgent);
     const count = control.testCount > 1 ? t('workflowLocatorRepair.stoppedTests', { count: control.testCount })
         : control.occurrences.length > 1 ? t('workflowLocatorRepair.stoppedPlaces', { count: control.occurrences.length }) : null;
@@ -166,7 +167,7 @@ export function WorkflowLocatorRepairView(props: WorkflowLocatorRepairCardProps 
                             <View key={words?.raw ?? index} testID={`${testID}-pair`} style={styles.pair}>
                                 <ControlTile caption={t('workflowLocatorRepair.before')} words={before} />
                                 <View style={styles.arrow}><Icon name="arrow-right" size={ICON_SIZE.sm} color={theme.colors.text.tertiary} /></View>
-                                <ControlTile caption={t('workflowLocatorRepair.now')} words={words} found={words !== null} nothing={nothing} looking={say.mark === 'working'} />
+                                <ControlTile caption={t('workflowLocatorRepair.now')} words={words} found={words !== null} nothing={nothingFits} looking={say.mark === 'working'} />
                             </View>
                         ))}
                         <View testID={`${testID}-answer`} style={styles.head} accessibilityLiveRegion="polite" role="status">
@@ -261,7 +262,8 @@ function presentAnswer(repair: WorkflowLocatorRepairController | null, after: re
                 ...(onSignIn === null ? {} : { onSignIn }),
                 action: search(t('workflowLocatorRepair.action.again'), onSignIn === null), onOpenSearch: () => subject.onOpenRun(state.searchRunId) };
         }
-        case 'nothing': return { mark: 'magnifying-glass', title: t('workflowLocatorRepair.nothing.title'), body: explainNothing(state.findings),
+        case 'nothing': return { mark: 'magnifying-glass', body: explainNothing(state.findings),
+            title: t(searchRuledOut(state.findings) ? 'workflowLocatorRepair.nothing.title' : 'workflowLocatorRepair.nothing.undecided'),
             action: search(t('workflowLocatorRepair.action.again'), false) };
         case 'found': return { mark: 'magnifying-glass', ...presentFound(state.findings, after),
             action: { id: 'accept', title: t('workflowLocatorRepair.action.accept'), leads: true, onPress: repair.accept, needsMachine: true, loading: pending === 'accept' } };
@@ -288,6 +290,12 @@ function presentFound(findings: WorkflowLocatorFindings, after: readonly Workflo
             findings.unresolved.length === 0 ? null : t('workflowLocatorRepair.found.partly', { count: findings.accepted.length, total }),
             t('workflowLocatorRepair.found.checksStay')].filter((line) => line !== null).join('\n'),
     };
+}
+
+/** Only an answer that looked and found nothing says something about the page. The others leave it open. */
+function searchRuledOut(findings: WorkflowLocatorFindings): boolean {
+    const reason = findings.unresolved[0]?.reason;
+    return reason === undefined || reason === 'no_replacement';
 }
 
 function explainNothing(findings: WorkflowLocatorFindings): string {
