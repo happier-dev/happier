@@ -955,11 +955,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     try {
       const selections: DiscussionReadInputV1[] = [...new Set(sequences)].map(seq => ({ discussionId, afterSeq: seq - 1, throughSeq: seq }));
       const order = ++messageOrder;
-      const pages = await Promise.all(selections.map(async selection => DiscussionReadResultV1Schema.parse(
+      const reads = await Promise.allSettled(selections.map(async selection => DiscussionReadResultV1Schema.parse(
         await input.executeAction('discussion.read', selection, { signal }))));
       if (!active()) return;
-      const rows = pages.flatMap(page => page.serverId === ref.serverId && page.discussionId === discussionId ? page.messages : []);
+      const rows = reads.flatMap(read => read.status === 'fulfilled' && read.value.serverId === ref.serverId
+        && read.value.discussionId === discussionId ? read.value.messages : []);
       storeReadMessages(discussion, rows, order, signal);
+      const failedRead = reads.find(read => read.status === 'rejected');
+      if (failedRead) throw failedRead.reason;
     } catch (error) {
       if (active()) input.onStatus(errorMessage(error, say('plugins.design.ui.thisDiscussionCouldNotBeRefreshed', 'This discussion could not be refreshed.')));
     }
@@ -1176,6 +1179,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const retained = linkReview.find(review => pluginJsonValuesEqual(review.link, link));
       let observedDiscussionId = discussionId;
       let comments: readonly DesignLinkReviewComment[];
+      let failedRead: PromiseRejectedResult | undefined;
       if (sequences === undefined) {
         // A whole-Discussion invalidation can remove a message, so replace this link's retained comments.
         const review = await readLinkReviewComments(link, signal);
@@ -1184,11 +1188,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         observedDiscussionId = review.observedDiscussionId;
         comments = review.comments;
       } else {
-        const pages = await Promise.all([...new Set(sequences)].map(async messageSeq => PublicShareReviewOwnerOpenedCommentsV1Schema.parse(
+        const reads = await Promise.allSettled([...new Set(sequences)].map(async messageSeq => PublicShareReviewOwnerOpenedCommentsV1Schema.parse(
           await input.executeAction('artifact.public_link.comments.list', { ...link, messageSeq }, { signal }))));
-        const changes = pages.flatMap(page => page.discussionId === discussionId ? page.comments : []);
-        if (!changes.length) return;
-        comments = changes;
+        failedRead = reads.find(read => read.status === 'rejected');
+        comments = reads.flatMap(read => read.status === 'fulfilled' && read.value.discussionId === discussionId ? read.value.comments : []);
+        if (!comments.length) {
+          if (failedRead) throw failedRead.reason;
+          return;
+        }
       }
       if (!root || signal.aborted) return;
       const currentIndex = linkReview.findIndex(review => pluginJsonValuesEqual(review.link, link));
@@ -1220,6 +1227,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       projected = undefined;
       render();
+      if (failedRead) throw failedRead.reason;
     } catch (error) {
       if (root && !signal.aborted) await presentActionFailure(error, say('plugins.design.ui.commentsOnThePreviewLink', 'Comments on the preview link could not be refreshed.'));
     }

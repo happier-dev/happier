@@ -2608,7 +2608,8 @@ describe('hosted Design editor mounted observation', () => {
                 { actorId: 'mika', equalityToken: 'B'.repeat(42) + 'A', reaction: approval, mine: true },
             ] };
         const otherGuest = { ...guest, id: 'c2', guestActorId: 'guest:another', createdAt: 2, content: { ...guest.content,
-            publicReview: { ...guest.content.publicReview, name: 'Another guest' } } };
+            publicReview: { ...guest.content.publicReview, name: 'Another guest' } },
+            reactions: [{ ...guest.reactions[1], reaction: { kind: 'unicode', emoji: '🔥' } }] };
         let comments: unknown[] = [];
         let reviewDiscussionId = initialDiscussionId;
         let listChanged: (() => void) | undefined;
@@ -2816,6 +2817,35 @@ describe('hosted Design editor mounted observation', () => {
             artifactId: 'preview-1', shareId: 'share-1', messageSeq: 1,
         }, expect.anything());
         expect(host.querySelector('.dce-thread [aria-label="Add reaction 👍, 1"]')).not.toBeNull();
+
+        const openPin = async (name: string) => {
+            const button = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')]
+                .find(candidate => candidate.getAttribute('aria-label')?.includes(name));
+            expect(button).toBeDefined();
+            await act(async () => button!.click());
+        };
+        const siblingReaction = () => host.querySelector('.dce-thread [aria-label="Remove reaction 🔥, 1"]');
+        await openPin('Another guest');
+        expect(siblingReaction()).not.toBeNull();
+        await openPin('Jules Roche');
+
+        const secondRead = Promise.withResolvers<unknown[]>();
+        const unavailable = new PluginError({ code: 'network_error', message: 'Could not load the other comment.' });
+        reviewReads.set(1, Promise.resolve([{ ...guest, reactions: [] }]));
+        reviewReads.set(2, secondRead.promise);
+        await act(async () => pushReviewChange?.([1, 2]));
+        await act(async () => secondRead.reject(unavailable));
+        expect(presentFailure).toHaveBeenLastCalledWith(unavailable, lifetime.signal);
+        expect(host.dataset.status).toBe('Please try posting again.');
+        expect(host.querySelector('.dce-thread [aria-label="Add reaction 👍, 1"]')).toBeNull();
+        await openPin('Another guest');
+        expect(siblingReaction()).not.toBeNull();
+
+        reviewReads.set(2, Promise.resolve([{ ...otherGuest, reactions: [] }]));
+        await act(async () => pushReviewChange?.([2]));
+        expect(siblingReaction()).toBeNull();
+        reviewReads.clear();
+        await openPin('Jules Roche');
         await chooseAudience(host, 'comment');
         const composer = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
         await act(async () => {
@@ -2995,7 +3025,9 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('[aria-label="Attached expressions"]')).toBeNull();
     });
 
-    it.each([false, true])('refreshes older reactions on an open thread after a generic change (removal: %s)', async removing => {
+    it.each(['addition', 'withdrawal', 'withdrawal beside a failed read'] as const)('refreshes older reactions on an open thread: %s', async change => {
+        const removing = change !== 'addition';
+        const partial = change === 'withdrawal beside a failed read';
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -3014,8 +3046,13 @@ describe('hosted Design editor mounted observation', () => {
         });
         const equalityToken = 'A'.repeat(43);
         const own = [{ actorId: 'designer', equalityToken, reaction: { kind: 'unicode', emoji: '👍' } }];
-        let rows = [comment(1, 'Raise contrast here.'), { ...comment(2, 'And here.'), reactions: removing ? own : [] }, comment(3, 'Thanks.')];
-        const reads: unknown[] = [];
+        const fire = [{ actorId: 'designer', equalityToken, reaction: { kind: 'unicode', emoji: '🔥' } }];
+        let rows = [comment(1, 'Raise contrast here.'), { ...comment(2, 'And here.'), reactions: removing ? own : [] },
+            { ...comment(3, 'Thanks.'), reactions: partial ? fire : [] }];
+        const refusal = new PluginError({ code: 'network_error', message: 'Could not load the other reply.' });
+        let failThird = false;
+        const secondRead = Promise.withResolvers<void>();
+        const onStatus = vi.fn();
         const mutateDiscussionReaction = vi.fn(async () => ({ ok: true as const, reactions: [] }));
         const executeAction = vi.fn(async (id: string, input: unknown) => {
             if (id === 'discussion.list' || id === 'discussion.get') {
@@ -3031,9 +3068,12 @@ describe('hosted Design editor mounted observation', () => {
                     : { ...emptyDiscussions, discussions: [summary] };
             }
             if (id === 'discussion.read') {
-                reads.push(input);
-                const { afterSeq = 0 } = input as { afterSeq?: number };
-                return { v: 1, serverId: 'home', discussionId, messages: rows.filter(row => row.seq > afterSeq), hasMoreOlder: false, messageSeq: 3, incomplete: false };
+                const { afterSeq = 0, throughSeq } = input as { afterSeq?: number; throughSeq?: number };
+                if (partial && throughSeq === 2) await secondRead.promise;
+                if (failThird && throughSeq === 3) throw refusal;
+                return { v: 1, serverId: 'home', discussionId,
+                    messages: rows.filter(row => row.seq > afterSeq && (throughSeq === undefined || row.seq <= throughSeq)),
+                    hasMoreOlder: false, messageSeq: 3, incomplete: false };
             }
             throw new Error(id);
         });
@@ -3050,7 +3090,7 @@ describe('hosted Design editor mounted observation', () => {
             opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
             expressionHost: { mutateDiscussionReaction },
             watchDiscussion: async (_id, listener) => { threadChanged = listener; return { dispose() {} }; },
-            onStatus: vi.fn(),
+            onStatus,
         }); });
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-pin')!.click());
         const mine = () => host.querySelector('[aria-label="Remove reaction 👍, 1"]');
@@ -3058,8 +3098,24 @@ describe('hosted Design editor mounted observation', () => {
         expect(Boolean(mine())).toBe(removing);
 
         rows = rows.map(row => row.seq === 2 ? { ...row, reactions: removing ? [] : own } : row);
-        await act(async () => threadChanged());
-        expect(Boolean(mine())).toBe(!removing);
+        if (partial) {
+            rows = rows.map(row => row.seq === 3 ? { ...row, reactions: [] } : row);
+            failThird = true;
+            const sibling = () => host.querySelector('[aria-label="Remove reaction 🔥, 1"]');
+            expect(sibling()).not.toBeNull();
+            await act(async () => threadChanged([2, 3]));
+            await act(async () => secondRead.resolve());
+            expect(onStatus).toHaveBeenLastCalledWith(refusal.message);
+            expect(mine()).toBeNull();
+            expect(sibling()).not.toBeNull();
+
+            failThird = false;
+            await act(async () => threadChanged([3]));
+            expect(sibling()).toBeNull();
+        } else {
+            await act(async () => threadChanged());
+            expect(Boolean(mine())).toBe(!removing);
+        }
     });
 
     it('shows Home and Cloud guest reviews and addresses replies and moderation to the same Cloud publication', async () => {
