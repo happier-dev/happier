@@ -179,8 +179,7 @@ it('fills in last month for a Workflow started by hand, and takes another month'
     expect(screen.getTextContent()).toContain(reading(lastMonth));
     await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
     const field = () => screen.root.findByType(HappierInputField);
-    expect(field().props.options.map((option: { label: string }) => option.label)[0])
-        .toBe(reading(lastMonth));
+    expect(field().props.options?.[0]?.label).toBe(reading(lastMonth));
     await act(async () => { field().props.onChange(JSON.stringify(before)); });
     await screen.pressByTestIdAsync('workflow-run-inputs-run');
     expect(onRun.mock.calls[1]?.[0]).toEqual({ period: before });

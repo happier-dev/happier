@@ -22,7 +22,7 @@ it('withholds Crew members while Roles load and refuses only the member whose Ro
     });
     await publishMachineInventoryForTest(accountLifetime.scope, [createMachineFixture({ id: 'my-computer' })]);
     applyHomeSessionDefaultsProjection(accountLifetime.scope, { homeDefaults: null }, true);
-    const hook = await renderHook((crewId: string | null) =>
+    const hook = await renderHook<ReturnType<typeof useDiscussionCrewPicker>, string | null>((crewId) =>
         useDiscussionCrewPicker({ scope: accountLifetime.scope, open: true, crewId }), { initialProps: null });
     try {
         await vi.waitFor(() => expect(hook.getCurrent().crews.map(crew => crew.crewId)).toContain(discussionTestCrewId));

@@ -82,5 +82,5 @@ it('names the current Goal revision in Sentence and Run comparison detail', asyn
     expect.soft(formatWorkflowConditionSentence(definition, when)).toContain('Goal revision');
     expect.soft(resolveWorkflowConditionHeadline(definition, when, 'run').sentence).toContain('Goal revision');
     const section = projectWorkflowPreview(definition).details.get('same-goal')?.sections.find(item => item.id === 'when');
-    expect(section?.rows[0]?.label).toContain('Goal revision');
+    expect(section?.rows?.[0]?.label).toContain('Goal revision');
 });
