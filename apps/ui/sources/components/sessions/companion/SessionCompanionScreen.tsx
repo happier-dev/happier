@@ -7,6 +7,8 @@ import { usePaneHeaderSlotContent } from '@/components/appShell/panes/paneHeader
 import { useMountedSessionBoardController } from '@/components/sessions/board/SessionBoardControllerProvider';
 import { PhoneBodyRowsProvider } from '@/components/ui/lists/listPresentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { SCM_SESSION_REFRESH_INTERVAL_MS } from '@/scm/scmStatusSync';
+import { useScmSessionAutoRefresh } from '@/scm/refresh/useScmSessionAutoRefresh';
 import { t } from '@/text';
 import { useIsTablet } from '@/utils/platform/responsive';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -46,6 +48,8 @@ export const SessionCompanionScreen = React.memo(function SessionCompanionScreen
     const styles = stylesheet;
     const mountedBoard = useMountedSessionBoardController(props.address);
     const session = useSessionViewShellSession(props.sessionId, props.address.serverId);
+    // A phone can open Overview before the chat, whose composer otherwise asks for the repository's state.
+    useScmSessionAutoRefresh({ sessionId: props.sessionId, serverId: props.address.serverId, intervalMs: SCM_SESSION_REFRESH_INTERVAL_MS });
     const controller = useSessionCompanionController({
         sessionId: props.sessionId,
         serverId: props.address.serverId,

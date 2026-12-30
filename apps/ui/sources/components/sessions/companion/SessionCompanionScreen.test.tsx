@@ -117,6 +117,7 @@ import {
     usePublishedPaneHeaderContent,
 } from '@/components/appShell/panes/paneHeaderSlot';
 
+import { scmStatusSync } from '@/scm/scmStatusSync';
 import { SessionCompanionScreen } from './SessionCompanionScreen';
 
 /** The phone cockpit's surface header: the large title plus what the Companion publishes. */
@@ -213,6 +214,20 @@ describe('SessionCompanionScreen (mounted, mobile Cockpit)', () => {
         expect(headerText).toContain('sessionBoard.companion.pane.besideChat');
         expect(headerText).not.toContain('sessionBoard.companion.pane.itemCount');
         expect(renderer.findByTestId('session-companion-content-item-builtin:session_summary')).not.toBeNull();
+    });
+
+    it('asks for the repository state itself while it is open, because a phone can open it before the chat', async () => {
+        const release = vi.fn();
+        const retain = vi.spyOn(scmStatusSync, 'retainAutoRefresh').mockReturnValue(release);
+        try {
+            const renderer = await renderScreen(inCockpitHeader(<SessionCompanionScreen {...shellProps} />));
+
+            expect(retain).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1', serverId: 'server-a' }));
+            await renderer.unmount();
+            expect(release).toHaveBeenCalledTimes(retain.mock.calls.length);
+        } finally {
+            retain.mockRestore();
+        }
     });
 
     it('invites an empty Companion with the summary and says it is personal (lab STp)', async () => {
