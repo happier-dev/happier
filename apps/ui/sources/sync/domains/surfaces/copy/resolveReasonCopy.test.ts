@@ -942,6 +942,8 @@ describe('resolvePluginSurfaceStatePresentation', () => {
     ['database_engine_error', 'errors.dataViewQueryFailed'],
     ['database_connection_unavailable', 'plugins.database.failure.database_connection_unavailable'],
     ['database_target_unavailable', 'plugins.database.failure.database_target_unavailable'],
+    ['database_connection_wrong_machine', 'plugins.database.failure.database_connection_wrong_machine'],
+    ['database_connection_wrong_installation', 'plugins.database.failure.database_connection_wrong_installation'],
   ] as const)('shows the safe database reason on a retained Dashboard card for %s', (code, key) => {
     const presentation = resolvePluginSurfaceStatePresentation({
       state: 'unavailable', reasonCode: 'plugin_resource_unavailable',

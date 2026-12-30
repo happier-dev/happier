@@ -841,8 +841,9 @@ describe('plugin surface execution requirement', () => {
             // Origin selection belongs to the plugin, not the currently open
             // page. Another current installation may expose a different page.
             const otherMachineId = 'machine-other-source';
+            const otherInstallationId = 'installed-on-source-owner';
             const otherMachine = createHydratedPlainMachineFixture({ id: otherMachineId, accountId,
-                machine: { active: true, activeAt: Date.now(), presenceProtocolVersion: 1 } });
+                machine: { installationId: otherInstallationId, active: true, activeAt: Date.now(), presenceProtocolVersion: 1 } });
             const otherEntryId = `surfacePlacement:${pluginId}:other`;
             const otherEntry = { ...initialProjection.surfacePlacementsById[entryId]!, id: otherEntryId,
                 hostOrigin: null, hostSupplies: readPluginUiContributionSupplies(initialProjection.surfacePlacementsById[entryId]).map(supply => ({
@@ -867,6 +868,29 @@ describe('plugin surface execution requirement', () => {
             expect(multiHook.getCurrent().selection.state).toMatchObject({ kind: 'selected', selectionSource: 'auto',
                 origin: { sourceRef: { machineId } } });
             expect(multiHook.getCurrent().selectedSupply?.machineId).toBe(machineId);
+            const connectionPlacement = { serverIdentityId: 'srv_surface_source', machineId: otherMachineId,
+                installationId: otherInstallationId };
+            let automaticPlacement: typeof connectionPlacement | null = null;
+            const savedView = await renderHook(() => usePluginSurfaceExecutionOrigin({ pluginId, projection: multiProjection,
+                entry: otherEntry, enabled: true, automaticPlacement }));
+            // The kept connection is still being named. No query may reach Auto's incumbent.
+            expect(savedView.getCurrent().selection.resolveExecutionOrigin()).toBeNull();
+            automaticPlacement = connectionPlacement;
+            await savedView.rerender();
+            expect(savedView.getCurrent().selection.resolveExecutionOrigin({ recordUse: false })?.machineTarget.target.machineId)
+                .toBe(otherMachineId);
+            expect(savedView.getCurrent().selectedSupply?.machineId).toBe(otherMachineId);
+            const deliberateOrigin = readPluginUiContributionSupplies(pageEntry)[0]!.executionOrigin!;
+            await act(async () => storage.setState({ settings: { ...storage.getState().settings,
+                ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture({}, pluginId, deliberateOrigin))} }));
+            expect(savedView.getCurrent().selection.resolveExecutionOrigin({ recordUse: false })?.machineTarget.target.machineId)
+                .toBe(machineId);
+            await act(async () => storage.setState({ settings: { ...storage.getState().settings,
+                ...machineAdministrationTargetPreferencesFixture({})} }));
+            automaticPlacement = { ...connectionPlacement, installationId: 'previous-installation' };
+            await savedView.rerender();
+            expect(savedView.getCurrent().selection.resolveExecutionOrigin()).toBeNull();
+            await savedView.unmount();
             const savedOtherOrigin = readPluginUiContributionSupplies(otherEntry)[0]?.executionOrigin;
             if (!savedOtherOrigin || !('sourceRef' in savedOtherOrigin)) throw new Error('Other source must have an exact origin');
             // A second mounted consumer shares the incumbent Auto choice. An

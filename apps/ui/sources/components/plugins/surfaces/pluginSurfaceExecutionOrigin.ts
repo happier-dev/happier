@@ -207,6 +207,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     /** Only a rendered Run-on selector needs the full Machine label projection. */
     includeMachineCandidates?: boolean;
     contextualTarget?: PluginExecutionOriginContextualTarget | null;
+    automaticPlacement?: PluginExecutionOriginContextualTarget | null;
     surfaceTarget?: PluginUiHostApiSurfaceTargetV1 | ProjectSurfaceTargetV1 | null;
     sections?: readonly string[];
 }>) {
@@ -248,7 +249,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         pluginId: params.pluginId, enabled: active, accountLifetime: addressed?.accountLifetime,
         includeMachineCandidates: params.includeMachineCandidates,
         ...supplied, readSourceCandidates, readMachineRejections, readDeclaredDefaultOrigins,
-        contextualTarget,
+        contextualTarget, automaticPlacement: params.automaticPlacement,
     });
     const holdsContextualInstallation = contextualTarget?.installationId === undefined || !!selection.projectionTarget;
     const selectedSupplyFromSelection = React.useMemo(() => selection.selectedOrigin
@@ -256,7 +257,8 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
             && arePluginMachineExecutionOriginsEqual(supply.executionOrigin, selection.selectedOrigin!)) ?? null
         : null, [params.entry, selection.selectedOrigin]);
     const choiceKey = JSON.stringify([params.pluginId, selection.storedTarget ?? null,
-        contextualTarget === undefined ? 'automatic' : contextualTarget]);
+        contextualTarget === undefined ? params.automaticPlacement : contextualTarget,
+        params.automaticPlacement === null]);
     const lastSelectedSupply = React.useRef<Readonly<{
         accountLifetime: typeof accountLifetime;
         entryId: string;
@@ -275,7 +277,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     const previousOriginRefusal = offlineCandidate?.validation.kind === 'rejected' ? offlineCandidate.validation.reason : undefined;
     const hasPreviousPresentation = params.enabled && accountLifetime?.isCurrent() === true
         && previous?.accountLifetime === accountLifetime && previous.entryId === params.entry?.id;
-    const exactInstallation = contextualTarget?.installationId;
+    const exactInstallation = (contextualTarget ?? params.automaticPlacement)?.installationId;
     const hasSamePresentation = hasPreviousPresentation && previous.choiceKey === choiceKey;
     const hasSameExactPresentation = exactInstallation !== undefined && hasSamePresentation;
     const matchesPreviousSupply = (supply: NonNullable<typeof selectedSupplyFromSelection>) => (
@@ -295,7 +297,8 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         || arePluginMachineExecutionOriginsEqual(selection.selectedOrigin, previous.supply.executionOrigin));
     const previousOriginTemporarilyUnavailable = previousOriginRefusal === 'source_not_ready'
         || isMachinePresentationTransportWithdrawal(previousOriginRefusal);
-    const canRetainSupply = hasPreviousPresentation && holdsContextualInstallation
+    const canRetainSupply = (params.automaticPlacement === undefined ? hasPreviousPresentation : hasSamePresentation)
+        && holdsContextualInstallation
         && confirmsPreviousOrigin && previousOriginTemporarilyUnavailable;
     // The offline census can outlast the runtime supply for this exact
     // installation. Use its scoped refusal to retain presentation only.

@@ -480,6 +480,8 @@ const PLUGIN_RUNTIME_KEYS = {
     database_engine_error: 'errors.dataViewQueryFailed',
     database_connection_unavailable: 'plugins.database.failure.database_connection_unavailable',
     database_target_unavailable: 'plugins.database.failure.database_target_unavailable',
+    database_connection_wrong_machine: 'plugins.database.failure.database_connection_wrong_machine',
+    database_connection_wrong_installation: 'plugins.database.failure.database_connection_wrong_installation',
     local_artifact_failure: 'pluginRuntime.localArtifactFailure',
     load_error: 'pluginRuntime.localArtifactLoadFailure',
     load_failed: 'pluginRuntime.localArtifactLoadFailure',
@@ -677,6 +679,8 @@ type PluginRuntimeMessageKey =
     | 'pluginRuntime.telegramChatMismatch'
     | 'plugins.database.failure.database_connection_unavailable'
     | 'plugins.database.failure.database_target_unavailable'
+    | 'plugins.database.failure.database_connection_wrong_machine'
+    | 'plugins.database.failure.database_connection_wrong_installation'
     | 'errors.authenticationFailed'
     | 'errors.permissionDenied'
     | 'errors.pluginArchiveAuthorshipRequired'

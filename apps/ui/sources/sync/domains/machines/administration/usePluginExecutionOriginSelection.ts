@@ -425,6 +425,8 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
     /** Notify the consumer of readiness, the selected origin, and selectable origin changes. */
     observeOriginsOnly?: boolean;
     contextualTarget?: PluginExecutionOriginContextualTarget | null;
+    /** Exact placement supplied by the open data source. Null while its placement is being read. */
+    automaticPlacement?: PluginExecutionOriginContextualTarget | null;
 }>): PluginMachineExecutionOriginSelectionV1 {
     const enabled = params.enabled !== false;
     const observeOriginsOnly = params.observeOriginsOnly === true;
@@ -472,7 +474,17 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
         accountLifetime: typeof expectedAccountLifetime;
         origin: PluginMachineExecutionOriginV1;
     }> | null>(null);
-    const fixedTarget = enabled && params.contextualTarget?.installationId !== undefined ? params.contextualTarget : null;
+    const automaticPlacement = params.automaticPlacement;
+    const choosePlacement = React.useCallback((pin: MachineAdministrationTargetV1 | null | undefined) => {
+        if (params.contextualTarget !== undefined) return params.contextualTarget;
+        if (automaticPlacement === null) return null;
+        // A deliberate pin to another computer takes precedence. A pin to
+        // this computer still requires the source's installation.
+        return !pin || (pin.serverIdentityId === automaticPlacement?.serverIdentityId
+            && pin.machineId === automaticPlacement?.machineId) ? automaticPlacement : undefined;
+    }, [automaticPlacement, params.contextualTarget]);
+    const placement = choosePlacement(storedTarget);
+    const fixedTarget = enabled && placement?.installationId !== undefined ? placement : null;
     const installationId = useServerScopedMachine(fixedTarget?.serverIdentityId, fixedTarget?.machineId, readInstallationId);
     const hasContextualChoice = Boolean(params.contextualTarget && params.contextualTarget.installationId === undefined && contextualChoice
         && contextualChoice.pluginId === params.pluginId
@@ -485,7 +497,7 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
         ? hasContextualChoice ? contextualChoice!.origin : null
         : null;
     const contextualTarget = hasContextualChoice ? undefined
-        : matchesContextualInstallation(fixedTarget, installationId) ? params.contextualTarget : null;
+        : matchesContextualInstallation(fixedTarget, installationId) ? placement : null;
     const contextualTargetRefusal = fixedTarget && contextualTarget === null ? CONTEXTUAL_TARGET_UNAVAILABLE : undefined;
     const selectionRevisionRef = React.useRef<PluginExecutionOriginSelectionRevisionState>({
         pluginId: params.pluginId,
@@ -510,14 +522,15 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
         params.renderedVersion, availabilityNotLoaded, localStatus]);
     const semanticMachineSelection = usePluginExecutionOriginMachineSnapshots({ enabled, pluginId: params.pluginId,
         materializations, sources, accountLifetime: addressed,
-        readinessServerIdentityId: params.contextualTarget?.serverIdentityId ?? (addressed ? homeServerIdentityId ?? undefined : undefined), selection: descriptiveInputs,
+        readinessServerIdentityId: placement?.serverIdentityId ?? (addressed ? homeServerIdentityId ?? undefined : undefined), selection: descriptiveInputs,
         observeOriginsOnly: params.observeOriginsOnly });
     const machineFactsKey = semanticMachineSelection.key;
     const selectedMachineContentPending = semanticMachineSelection.selection?.selectedMachineContentPending === true;
     const candidates = semanticMachineSelection.selection?.candidates ?? EMPTY_PLUGIN_EXECUTION_CANDIDATES;
     const state = semanticMachineSelection.selection?.state ?? EMPTY_PLUGIN_EXECUTION_STATE;
     const projectionTarget = enabled ? semanticMachineSelection.selection?.projectionTarget ?? null : null;
-    const loading = enabled && (semanticMachineSelection.selection?.loading ?? true);
+    const loading = enabled && (placement === null && automaticPlacement === null
+        || (semanticMachineSelection.selection?.loading ?? true));
     const currentParamsRef = React.useRef(params);
     currentParamsRef.current = params;
     const contextualFacts = React.useRef({ params, enabled, reader, classifyRelease, expectedAccountLifetime, expectedSettingsScope });
@@ -612,20 +625,22 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
     const readFreshParams = React.useCallback((): FreshPluginExecutionOriginParams | null => {
         if (!enabled || expectedAccountLifetime?.isCurrent() !== true
             || (!addressed && !areAccountSettingsScopesEqual(expectedSettingsScope, storage.getState().settingsScope))) return null;
+        const pin = addressed || params.contextualTarget !== undefined ? null : readCurrentPluginMachineExecutionTargetPreference(params.pluginId);
         return {
             pluginId: params.pluginId,
             origin: params.contextualTarget !== undefined ? storedOrigin : null,
             accountLifetime: addressed,
-            storedTarget: addressed || params.contextualTarget !== undefined ? null : readCurrentPluginMachineExecutionTargetPreference(params.pluginId),
+            storedTarget: pin,
             reader,
             classifyRelease,
             sourceCandidates: currentParamsRef.current.readSourceCandidates?.() ?? currentParamsRef.current.sourceCandidates,
             machineRejections: currentParamsRef.current.readMachineRejections?.() ?? currentParamsRef.current.machineRejections,
             declaredDefaultOrigins: currentParamsRef.current.readDeclaredDefaultOrigins?.() ?? currentParamsRef.current.declaredDefaultOrigins,
             autoPick: currentParamsRef.current.autoPick, renderedVersion: currentParamsRef.current.renderedVersion,
-            contextualTarget,
+            contextualTarget: hasContextualChoice ? undefined : choosePlacement(pin),
         };
-    }, [addressed, enabled, expectedAccountLifetime, expectedSettingsScope, contextualTarget, params.contextualTarget, classifyRelease, params.pluginId, reader, storedOrigin]);
+    }, [addressed, enabled, expectedAccountLifetime, expectedSettingsScope, choosePlacement, hasContextualChoice,
+        params.contextualTarget, classifyRelease, params.pluginId, reader, storedOrigin]);
     const readActionProjectionTarget = React.useCallback(() => {
         const fresh = readFreshParams();
         if (!fresh) return null;

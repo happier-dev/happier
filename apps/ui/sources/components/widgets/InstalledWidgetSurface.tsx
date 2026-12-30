@@ -9,6 +9,9 @@ import type {
 } from '@happier-dev/protocol/plugins/ui';
 
 import { PluginInlineSurfaceHost } from '@/components/plugins/surfaces';
+import { useSavedViewExecutionPlacement } from '@/components/plugins/surfaces/useSavedViewExecutionPlacement';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { resolvePluginSurfaceState } from '@/components/plugins/surfaces/pluginSurfaceDestinations';
 import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
@@ -327,11 +330,22 @@ function MountedAppWidget(props: MountedWidgetProps & Readonly<{ projectContext?
     );
     const placement = props.mount.placement;
     const inlineMount = props.mount.inlineMount;
+    const presented = useLayoutPresentationActive();
+    const viewPlacement = useSavedViewExecutionPlacement({
+        surface: placement?.target.kind === 'app' ? { pluginId: placement.pluginId, localId: placement.descriptorId } : undefined,
+        launchInput: props.input, account: props.runtime.accountLifetime, active: presented && inlineMount !== null,
+    });
     if (!placement || !inlineMount) return null;
+    if (viewPlacement.errorCode) return <PluginSurfaceFallback
+        testID="widget-source-unavailable"
+        reasonCode={viewPlacement.errorCode}
+        onRetry={viewPlacement.retry}
+    />;
     return (
         <PluginInlineSurfaceHost
             {...hostProps}
             placement={placement}
+            automaticPlacement={viewPlacement.target}
             inlineMount={inlineMount}
             binding={binding}
             projectContext={props.projectContext}

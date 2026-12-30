@@ -41,6 +41,7 @@ import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/bo
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { createPluginSurfaceLaunchAuthority, resolveSelectedPluginSurfaceLaunchAuthority } from '@/components/plugins/surfaces/pluginSurfaceLaunchAuthority';
 import { isPluginSurfaceMachineBound, usePluginSurfaceExecutionOrigin } from '@/components/plugins/surfaces/pluginSurfaceExecutionOrigin';
+import { useSavedViewExecutionPlacement } from '@/components/plugins/surfaces/useSavedViewExecutionPlacement';
 import { t } from '@/text';
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { usePluginDetailNavigation } from './pluginDetailNavigation';
@@ -93,6 +94,7 @@ function PluginPageRouteActions(props: Readonly<{
     surfaceTarget?: Parameters<typeof usePluginSurfaceExecutionOrigin>[0]['surfaceTarget'];
     contextualExecutionTarget?: React.ComponentProps<typeof PluginSurfacePlacementHost>['contextualExecutionTarget'];
     accountLifetime: PluginUiProjectionCurrentness['accountLifetime'];
+    automaticPlacement?: Parameters<typeof usePluginSurfaceExecutionOrigin>[0]['automaticPlacement'];
     pagePicker: PluginOriginPagePicker;
     renderAccountReleaseChoice?: (onSelected: () => void) => React.ReactNode;
     compact: boolean;
@@ -114,6 +116,7 @@ function PluginPageRouteActions(props: Readonly<{
         enabled: needsMachineExecution,
         includeMachineCandidates: !fixedMachine,
         contextualTarget: props.contextualExecutionTarget,
+        automaticPlacement: props.automaticPlacement,
         surfaceTarget: props.page?.placement.target.kind === 'project' ? props.surfaceTarget : undefined,
     });
     const actionAuthority = fixedMachine && needsMachineExecution
@@ -299,6 +302,11 @@ export function PluginPageContent(props: Readonly<{
     });
     // A companion opened from this page shows the page's own entity: its launch input and current location.
     const pageLaunchInput = props.joinedArtifact ? signedInLinkLaunchInput : launch?.input;
+    const viewPlacement = useSavedViewExecutionPlacement({
+        surface: page?.target.kind === 'app' && !props.joinedArtifact && props.contextualExecutionTarget === undefined
+            ? { pluginId: props.pluginId, localId: props.localId } : undefined,
+        subPath: props.subPath, launchInput: pageLaunchInput, account: accountLifetime, active: isVisible && pageIsLive,
+    });
     const surfaceInput = React.useMemo(() => ({
         ...(pageLaunchInput === undefined ? {} : { launchInput: pageLaunchInput }), subPath: props.subPath,
         ...(props.reviewContext ? { review: props.reviewContext } : {}),
@@ -472,7 +480,7 @@ export function PluginPageContent(props: Readonly<{
         () => resolvePluginPageHeaderActions(page),
         [page],
     );
-    const activePageForHeader = pageIsLive ? page : null;
+    const activePageForHeader = pageIsLive && !viewPlacement.errorCode ? page : null;
     // The page owns its picker and hands it to the Machine chip the bar mounts, outside the page's providers.
     const pageIdentity = JSON.stringify([accountLifetime?.scope?.serverId, accountLifetime?.scope?.accountId, props.pluginId, props.localId]);
     const pagePicker = usePluginMachineExecutionOriginPagePickerState(props.pluginId, pageIdentity);
@@ -521,6 +529,7 @@ export function PluginPageContent(props: Readonly<{
         surfaceTarget={props.projectContext?.target}
         contextualExecutionTarget={props.contextualExecutionTarget}
         accountLifetime={accountLifetime}
+        automaticPlacement={viewPlacement.target}
         headerActions={activePageForHeader && openSurface && pageHeaderActions.length > 0 && page?.headerStyle !== 'canvas' ? {
             actions: pageHeaderActions,
             page: activePageForHeader,
@@ -544,6 +553,7 @@ export function PluginPageContent(props: Readonly<{
         releaseChoices?.length,
         renderAccountReleaseChoice,
         props.contextualExecutionTarget,
+        viewPlacement.target,
         props.pluginId,
         props.projectContext?.target,
         phoneTitleChrome,
@@ -715,11 +725,17 @@ export function PluginPageContent(props: Readonly<{
                         anchorRef={canvasAnchorRef} anchor={canvasAnchor} /> : null}
                     <PluginPageNavigationContext.Provider value={detailNavigation.projection}>
                     <PluginPageCanvasChromeContext.Provider value={canvasChrome}>
-                    <PluginSurfacePlacementHost
+                    {viewPlacement.errorCode ? <PluginSurfaceFallback
+                        testID="plugin-app-page-unavailable"
+                        subjectName={headerTitle}
+                        reasonCode={viewPlacement.errorCode}
+                        onRetry={viewPlacement.retry}
+                    /> : <PluginSurfacePlacementHost
                         // Keeps the page's name and loading frame up while the host's code arrives, as the host itself does next.
                         codeFallback={<PluginSurfaceFallback testID="plugin-app-page-loading" state="loading" />}
                         placement={page.placement}
                         contextualExecutionTarget={props.contextualExecutionTarget}
+                        automaticPlacement={viewPlacement.target}
                         projectContext={props.projectContext}
                         deploymentEnvironment={props.deploymentEnvironment}
                         isHostCurrent={props.isHostCurrent}
@@ -741,7 +757,7 @@ export function PluginPageContent(props: Readonly<{
                         webRecoveryAction={webRecoveryAction}
                         projectionInteractionEnabled={projection.phase === 'current'
                             && projection.interactionEnabled}
-                    />
+                    />}
                     </PluginPageCanvasChromeContext.Provider>
                     </PluginPageNavigationContext.Provider>
                     </PluginPageIdentityHeaderProvider>

@@ -2078,6 +2078,7 @@ function PluginSurfaceHostMount(props: Readonly<(
 ) & {
     resourceBrowserTarget?: unknown;
     contextualExecutionTarget?: PluginExecutionOriginContextualTarget | null;
+    automaticPlacement?: PluginExecutionOriginContextualTarget | null;
     machineId?: string | null;
     serverId?: string | null;
     /** Explicit Settings-route daemon target; `null` intentionally disables origin fallback. */
@@ -2360,6 +2361,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         workspaceFileTarget: (props.binding?.openableWorkspaceFile ?? props.binding?.openableContent?.workspaceFile)?.target,
         includeMachineCandidates: mayShowExecutionOriginSelector || ephemeralMachineChoice,
         contextualTarget: props.contextualExecutionTarget,
+        automaticPlacement: props.automaticPlacement,
         surfaceTarget: surfaceScope.declared && (surfaceScope.targetKind === 'project' || surfaceScope.targetKind === 'services')
             ? projectContext?.target : undefined,
     });
@@ -5025,6 +5027,7 @@ export function PluginSurfacePlacementHost(props: Readonly<{
     placement: PluginUiPhysicalSurfacePlacementProjection;
     resourceBrowserTarget?: unknown;
     contextualExecutionTarget?: PluginExecutionOriginContextualTarget | null;
+    automaticPlacement?: PluginExecutionOriginContextualTarget | null;
     machineId?: string | null;
     serverId?: string | null;
     sessionId?: string | null;
@@ -5070,6 +5073,7 @@ export function PluginSurfacePlacementHost(props: Readonly<{
             renderer={props.placement.renderer}
             resourceBrowserTarget={props.resourceBrowserTarget}
             contextualExecutionTarget={props.contextualExecutionTarget}
+            automaticPlacement={props.automaticPlacement}
             machineId={props.machineId}
             serverId={props.serverId}
             sessionId={props.sessionId}
