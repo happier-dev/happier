@@ -41,6 +41,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { useBotNewWorkEnabled } from '@/hooks/server/useFeatureDecision';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { randomUUID } from '@/platform/randomUUID';
 
@@ -220,10 +221,10 @@ export function NewBotChooser(props: NewBotChooserProps) {
     if (bundledRows.length > 0) {
       next.push({ key: 'bundled', content: <ItemGroup testID="new-bot.bundled" title={t('botTemplates.fromHappier')}
         titleLeading={<Icon name="seal-check" size={ICON_SIZE.sm} color={theme.colors.accent.blue} />}
-        headerStyle={styles.groupHeader} surface="none">{null}</ItemGroup> }, ...bundledRows);
+        headerStyle={styles.groupHeader} titleStyle={styles.groupTitle} surface="none">{null}</ItemGroup> }, ...bundledRows);
     }
     if (receivedRows.length > 0 || received.hasNextPage || received.error) {
-      next.push({ key: 'received', content: <ItemGroup title={t('botTemplates.sharedWithYou')} headerStyle={styles.groupHeader} surface="none">{null}</ItemGroup> },
+      next.push({ key: 'received', content: <ItemGroup title={t('botTemplates.sharedWithYou')} headerStyle={styles.groupHeader} titleStyle={styles.groupTitle} surface="none">{null}</ItemGroup> },
         ...receivedRows);
       if (received.error) {
         next.push({ key: 'received-error', content: <SurfaceStateCard kind="error" size="line" title={t('botTemplates.unavailable')}
@@ -238,7 +239,7 @@ export function NewBotChooser(props: NewBotChooserProps) {
     const storeSpeaks = standaloneRows.length > 0 || storeRows.length > 0 || store.loading || standalone.loading
       || Boolean(store.error || standalone.error) || store.hasNextPage || standalone.hasNextPage;
     if (storeSpeaks) {
-      next.push({ key: 'store', content: <ItemGroup title={t('botTemplates.fromStore')} headerStyle={styles.groupHeader} surface="none">{null}</ItemGroup> },
+      next.push({ key: 'store', content: <ItemGroup title={t('botTemplates.fromStore')} headerStyle={styles.groupHeader} titleStyle={styles.groupTitle} surface="none">{null}</ItemGroup> },
         ...standaloneRows, ...storeRows);
     }
     if (storeRows.length === 0 && standaloneRows.length === 0) {
@@ -344,6 +345,7 @@ function TemplateCatalog(props: Readonly<{
     {alone ? <Text variant="heading" accessibilityRole="header" style={styles.listTitle}>{t('bots.new')}</Text> : null}
     {props.search}
     <VirtualizedList testID="new-bot.list" style={styles.fill} contentContainerStyle={styles.listContent}
+      showsVerticalScrollIndicator={false}
       keyboardShouldPersistTaps="handled" ListHeaderComponent={props.header} data={props.rows} keyExtractor={rowKey}
       renderItem={renderRow} extraData={selectedKey}
       scrollEventThrottle={16} onLayout={fades.onViewportLayout}
@@ -466,9 +468,10 @@ const styles = StyleSheet.create((theme) => ({
   listTitle: { paddingTop: theme.space.s16, paddingBottom: theme.space.s4, paddingHorizontal: theme.space.s20, color: theme.colors.text.primary },
   // One list of 48 px rows, 54 alone on a phone, its headings on the rows' marks (lab story 5).
   row: { borderRadius: theme.borderRadius.lg },
-  rowInside: { minHeight: 48, paddingVertical: theme.space.s4 },
+  rowInside: { minHeight: 48, paddingVertical: theme.space.s4, paddingRight: theme.space.s10 },
   rowAlone: { minHeight: 54, paddingVertical: theme.space.s6 },
-  groupHeader: { paddingHorizontal: theme.space.s10 },
+  groupHeader: { paddingHorizontal: theme.space.s10, paddingTop: theme.space.s14 },
+  groupTitle: { ...Typography.variant('meta', 'medium'), color: theme.colors.text.secondary },
   search: {
     paddingTop: theme.space.s12,
     paddingHorizontal: theme.space.s12,

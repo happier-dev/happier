@@ -7,6 +7,7 @@ import { useTranscriptFindClearance } from '@/components/sessions/transcript/fin
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { SessionGoalCard, SessionGoalOpeningLine } from '@/components/sessions/workState/SessionGoalInConversation';
+import { BotConversationOpening } from '@/components/sessions/bots/BotConversationOpening';
 import { TranscriptSessionActivityLine } from './TranscriptSessionActivityLine';
 import { SessionReportsChip } from './SessionReportsChip';
 import { SessionWorkHappenedCard } from '@/components/sessions/work/SessionWorkHappened';
@@ -43,6 +44,7 @@ export const ListHeader = React.memo((props: Readonly<{
     return (
         <View>
             <Animated.View testID="transcript-top-gutter" style={gutterStyle} />
+            {props.startOf ? <BotConversationOpening {...props.startOf} /> : null}
             {props.startOf ? <SessionGoalOpeningLine {...props.startOf} /> : null}
         </View>
     );

@@ -4416,6 +4416,38 @@ describe('multi-Home Session creation composition', () => {
         } finally { unsubscribe(); await hook.unmount(); }
     });
 
+    it('says once that the computer of a Bot draft is off', async () => {
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const draftId = crypto.randomUUID();
+        const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
+        expect(seedAndOpenNewSession({ scope, createDraftId: () => draftId, isCurrent: () => true,
+            navigateToNewSession: () => {},
+            seed: { prompt: 'Read my note', placement: { kind: 'exactTarget', serverId: homeAScopeId,
+                machineId: 'machine-b', directory: '/workspace/project' } },
+            configurationDraft: { input: '', sessionName: 'Note helper', selectedMachineId: 'machine-b',
+                selectedPath: '/workspace/project', targetServerId: homeAScopeId, selectedProfileId: null,
+                selectedSecretId: null, agentType: 'codex', backendTarget: { kind: 'backend', backendId: 'codex' },
+                permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
+                initialSessionFacts: { bot: { kind: 'bot' }, createdAsBot: true } },
+        }).kind).toBe('opened');
+        routeBoundary.params = { draftId, machineId: 'machine-b', directory: '/workspace/project', spawnServerId: homeAScopeId,
+            draftServerId: scope.serverId, draftAccountId: scope.accountId };
+        const hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId });
+        try {
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
+            await act(async () => {
+                recordMachineRequestFailed({ ...scope, machineId: 'machine-b' });
+                storage.getState().applyMachines(machineHttpSnapshots.get(new URL(homeA.serverUrl).origin)!
+                    .map(machine => ({ ...machine, active: false, activeAt: 1 })), true, { sourceServerId: homeAScopeId });
+            });
+            await vi.waitFor(() => expect(hook.getCurrent().botCreation?.start?.offline).toBe(true));
+            const model = hook.getCurrent();
+            expect((model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer).connectionStatus).toBeUndefined();
+        } finally { await hook.unmount(); }
+    });
+
     it('refuses captured Bot Instructions Send after the Account changes during ordinary launch custody', async () => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
         routeBoundary.params = { machineId: 'machine-b', directory: '/workspace/project', spawnServerId: homeAScopeId };

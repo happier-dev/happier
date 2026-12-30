@@ -46,7 +46,7 @@ export function BotTemplatePageLayout(
   // In a window the list ends at its last row; the window's own margin follows it.
   const contained = useContainedPageScope();
   const list = (
-    <ItemList keyboardAware pageColumn="wide" containerStyle={contained ? styles.windowEnd : undefined} testID={props.testID}>
+    <ItemList keyboardAware pageColumn="wide" containerStyle={contained ? [styles.windowEnd, compact ? styles.windowTopPhone : null] : undefined} testID={props.testID}>
       {props.header}
       {props.notice}
       <PageAsideColumns
@@ -204,6 +204,8 @@ const styles = StyleSheet.create((theme) => ({
   quiet: { color: theme.colors.text.secondary },
   page: { flex: 1, minHeight: 0 },
   windowEnd: { paddingBottom: theme.space.s20 },
+  // Under the window's own Back the page's name follows at once (lab story 5, phone): the page's top air is the Back's line.
+  windowTopPhone: { marginTop: -theme.space.s24 },
   footerRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx },
   footerStacked: { gap: theme.space.s8 },
   actionsStacked: { flexDirection: 'column-reverse', gap: theme.space.s8 },

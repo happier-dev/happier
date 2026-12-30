@@ -4,6 +4,7 @@ import { BotTemplateInstantiateResultV1Schema,
     BotTemplateStartRefusalDetailsV1Schema, type BotTemplateSavedSetupV1,
     type BotTemplateSetupSelectionsV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import type { BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { isBundledBotTemplateSource } from '@happier-dev/plugins-bot-templates/catalog';
 import { prepareBotTemplateSetupV1 } from '@happier-dev/protocol/bots/templates/botTemplateOperations';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -260,7 +261,8 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
         status: failed ? 'unavailable' : preview ? 'ready' : 'loading',
         ...(failed ? { refusal: { reason: refusal ?? 'unavailable', ...(refusal ? {} : { retry: () => { void reload(); } }) } } : {}),
         name: content?.identity.name ?? '',
-        version: address.version, authorName: preview?.presentation?.ownerDisplayName ?? undefined,
+        version: address.version, authorName: preview?.source.kind === 'plugin' && isBundledBotTemplateSource(preview.source)
+            ? 'Happier' : preview?.presentation?.ownerDisplayName ?? undefined,
         changed, acknowledgeChange: () => setChanged(false),
         ...(content?.pet ? { pet: { name: content.pet.name,
             included: petsAvailable && setup.pet !== false,

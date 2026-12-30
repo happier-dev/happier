@@ -23,6 +23,8 @@ export const BotDraftFootLine = React.memo(function BotDraftFootLine(props: Read
   const { instructions, template } = props;
   const from = template?.status === 'ready' ? template : undefined;
   if (!instructions && !from) return null;
+  // "1.0", as people say it; a repair release keeps its third number.
+  const version = from?.version.replace(/^(\d+\.\d+)\.0$/, '$1') ?? '';
   return (
     <View testID="bot-draft-foot" style={styles.root}>
       <View style={styles.line}>
@@ -33,8 +35,8 @@ export const BotDraftFootLine = React.memo(function BotDraftFootLine(props: Read
         ) : <View />}
         {from ? (
           <Text variant="body" numberOfLines={1} style={styles.madeBy} testID="bot-draft-made-by">
-            {from.authorName ? t('botTemplates.madeByVersion', { author: from.authorName, version: from.version })
-              : t('botTemplates.madeVersion', { version: from.version })}
+            {from.authorName ? t('botTemplates.madeByVersion', { author: from.authorName, version })
+              : t('botTemplates.madeVersion', { version })}
           </Text>
         ) : null}
       </View>

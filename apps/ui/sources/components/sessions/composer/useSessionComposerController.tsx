@@ -8312,8 +8312,10 @@ export function useSessionComposerController({
                         ? t(externalSessionOperationShell.composerPlaceholderKey)
                         : externalSendUnavailableReason ?? (walkthroughRecipient
                             ? t('agentStart.pane.replyTo', { agent: t('walkthrough.eyebrow') })
-                            : embedded?.composerPlaceholder ?? (agentInputAgentType
-                                ? t('agentStart.pane.replyTo', { agent: botWorkHeader?.name ?? currentAgentLabel })
+                            : embedded?.composerPlaceholder ?? (botWorkHeader
+                                ? t('session.collaboration.discussion.controls.writeTo', { name: botWorkHeader.name })
+                                : agentInputAgentType
+                                ? t('agentStart.pane.replyTo', { agent: currentAgentLabel })
                                 : t('session.inputPlaceholder')))}
                 submitAccessibilityLabel={externalSendUnavailableReason
                     ?? (canChooseComposerSendActions && composerSendActions.queues ? t('agentInput.sendOptions.queue') : undefined)}

@@ -5930,6 +5930,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             action: { label: t('sessionHandoff.failure.chooseAnotherMachine'), onPress: changeManagedMachine } };
         const needsCloudEnvironment = cloudSelected && !cloudAuthoring.ready && launchStatus.line?.kind === 'blocked'
             && launchStatus.line.text === cloudAuthoring.reason;
+        // The Bot draft says itself that its computer is off.
+        if (botDraftOffline && launchStatus.line?.text === t('newSession.machineUnavailableStatus')) return status;
         if (!launchStatus.line || (status?.recovery === 'machine' && actionStartFailureLine?.refusalSource !== 'pool')
             || (status && !agentLaunchRefusal && !startFailureLine && !needsCloudEnvironment)) return status;
         return launchStatus.line.kind === 'blocked'

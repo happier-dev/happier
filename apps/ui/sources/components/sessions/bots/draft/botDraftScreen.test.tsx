@@ -43,6 +43,12 @@ describe('a Bot draft made from a template', () => {
     expect(asked.findByTestId('bot-draft-needs-ask')).not.toBeNull();
   });
 
+  it('aaw-ao- names its version as people say it', async () => {
+    const line = async (version: string) => (await renderScreen(<BotDraftFootLine template={model({ version })} />)).getTextContent();
+    expect(await line('1.0.0')).toBe(await line('1.0'));
+    expect(await line('1.0.2')).not.toBe(await line('1.0'));
+  });
+
   it('aaw-ao- offers each missing need while the person writes, and nothing once all are there', async () => {
     const template = model({ needs: [github, pnpm, telegram] });
     const screen = await renderScreen(<BotDraftNeedsStrip template={template} />);

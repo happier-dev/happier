@@ -24,7 +24,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { getSessionAvatarId, getSessionName, getSessionStatus, getSessionSubtitle, resolveLockedSessionTitle } from '@/utils/sessions/sessionUtils';
+import { getSessionAvatarId, getSessionName, getSessionStatus, getSessionSubtitle, getSessionWorkContextParts, resolveLockedSessionTitle } from '@/utils/sessions/sessionUtils';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
 import { readSessionAgentCloudPresentation } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
@@ -54,7 +54,7 @@ import { SessionHeaderExternalAgentStatus } from './SessionHeaderExternalAgentSt
 import { Icon } from '@/components/ui/icons/Icon';
 import { resolveSessionCompanionHeaderPlacement } from '@/components/sessions/companion/sessionCompanionHeaderPlacement';
 import { resolveSessionCompanionHeaderIntent } from '@/components/sessions/companion/sessionCompanionHeaderIntent';
-import { readSessionBotFaceFacts, type SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
+import { isSessionBot, readSessionBotFaceFacts, type SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { readBotActivity, type BotActivity } from '@/components/sessions/bots/botActivity';
 import type { SessionCompanionPlacement } from '@/components/sessions/companion/layout/resolveSessionCompanionPlacement';
 import type { SessionCompanionAvailability } from '@/components/sessions/companion/state/useSessionCompanionPreference';
@@ -310,11 +310,20 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     // A Crew's lead says which Crew it runs before where it runs (lab agentsPanel); a member's line names its lead.
     const roles = readSessionRolesV1(ownerMetadata);
     const crewName = roles?.crew?.branchRowId === undefined ? sessionCrewName(roles) : undefined;
-    const placeParts = [
+    // A Bot says where it lives and what drives it (lab agents-at-work story 5: "Nora's laptop · Claude"); its folder
+    // only when it has one of its own.
+    const bot = !cloudUi && !voiceConversation && isSessionBot(session) ? getSessionWorkContextParts(session, session.serverId ?? null) : null;
+    const botFolder = bot && readSessionDirectoryKind(ownerMetadata) !== 'managed' && fallbackSubtitle !== '~' ? placeSubtitle : undefined;
+    const placeParts = (bot ? [
+        crewName === title ? undefined : crewName,
+        machinePower && bot.locationLabel && machinePower.word.includes(bot.locationLabel) ? undefined : bot.locationLabel,
+        botFolder === bot.locationLabel ? undefined : botFolder,
+        bot.agentLabel,
+    ] : [
         crewName === title || crewName === placeSubtitle ? undefined : crewName,
         cloudUi ? locationSubtitle : placeSubtitle,
         controllerName ?? (machineName && machineName !== placeSubtitle && !machinePower.word.includes(machineName) ? machineName : undefined),
-    ].filter((part): part is string => typeof part === 'string' && part.length > 0);
+    ]).filter((part): part is string => typeof part === 'string' && part.length > 0);
     const avatarId = getSessionAvatarId(session);
     const { botFace, botActivity, isConnected, turnRetry } = resolveSessionViewHeaderLiveStatus(session, input.managedWakeProjection);
     const externalRuntime = input.externalSessionRuntime;
@@ -335,7 +344,7 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     const subtitleState = plainHomeState ?? runState;
     const subtitle = (plainHomeState && runState ? [...placeParts, runState] : placeParts).join(' · ') || undefined;
     const subtitleEllipsizeMode = subtitle
-        ? voiceConversation || cloudUi ? 'tail' as const : input.workspaceSubtitleEllipsizeMode ?? 'head' as const
+        ? voiceConversation || cloudUi || bot ? 'tail' as const : input.workspaceSubtitleEllipsizeMode ?? 'head' as const
         : undefined;
     const liveStatusSource: SessionViewHeaderLiveStatusSource = { session, managedWakeProjection: input.managedWakeProjection };
     const agentId = readSessionPresentationAgentId(session);
@@ -369,7 +378,9 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     }
     // The leaf subscribes to its selected role; catalog/snapshot edits do not invalidate the shell.
     // The role stays on every width; a tight title row takes its compact mark (SessionPaneHeader).
-    const roleId = roles?.roleId ?? null;
+    // A Bot on its own is its role: it already has that name, and its Work and message field keep the role to change
+    // (lab agents-at-work story 5). In a Crew the role says which part it plays there.
+    const roleId = bot && !roles?.crew ? null : roles?.roleId ?? null;
     // SessionView owns mounted identity with useMemo. Global retention would keep
     // pane callbacks and their component trees alive after navigation.
 

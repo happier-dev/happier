@@ -5,10 +5,13 @@ import { Session } from '@/sync/domains/state/storageTypes';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
 import { StyleSheet } from 'react-native-unistyles';
 import { t } from '@/text';
+import { TRANSCRIPT_TOP_GUTTER_PX } from '@/components/sessions/transcript/_constants';
 import { EmptyState } from './EmptyState';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionWorkStateFromMetadata } from '@/sync/domains/session/workState/readSessionWorkState';
 import { resolveEditableGoalItem } from '@/components/sessions/workState/sessionGoalSelectors';
+import { BotConversationOpening } from '@/components/sessions/bots/BotConversationOpening';
+import { isSessionBot } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { SessionGoalNotStarted } from '@/components/sessions/workState/SessionGoalNotStarted';
 
 
@@ -21,6 +24,7 @@ const stylesheet = StyleSheet.create(() => ({
         justifyContent: 'center',
         alignItems: 'center',
     },
+    opening: { flex: 1, alignSelf: 'stretch', paddingTop: TRANSCRIPT_TOP_GUTTER_PX },
 }));
 
 interface EmptyMessagesProps {
@@ -58,6 +62,14 @@ export function EmptyMessages({ session }: EmptyMessagesProps) {
         return (
             <View testID="session-empty-messages" style={styles.container}>
                 <SessionGoalNotStarted sessionId={session.id} serverId={session.serverId ?? null} goal={goal} />
+            </View>
+        );
+    }
+    // A Bot is there before its first message is (lab agents-at-work story 5): its conversation begins as it always will.
+    if (metadata?.createdAsBot === true && isSessionBot(session)) {
+        return (
+            <View testID="session-empty-messages" style={styles.opening}>
+                <BotConversationOpening sessionId={session.id} serverId={session.serverId} />
             </View>
         );
     }

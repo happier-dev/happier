@@ -28351,7 +28351,7 @@ export const en: TranslationStructure = {
     title: 'Bots',
     pin: 'Pin to rail',
     unpin: 'Unpin from rail',
-    new: 'New bot',
+    new: 'New Bot',
     empty: { title: 'Give a session an ongoing job', body: 'Create a bot, or make an existing session a bot.' },
     off: { title: 'Bots are off', body: 'Turn them on to create one.' },
     loading: 'Loading your bots…',
@@ -28396,7 +28396,7 @@ export const en: TranslationStructure = {
         noteLead: "Not sure where to start?", noteLine: "Ask Happier sets it up with you and shows you what it can do. It asks before changing anything by default.",
         startBlank: "Start a blank bot", menuSubtitle: "Set up Happier and find what it can do",
     },
-    name: { placeholder: "New bot", label: "Bot name", hint: "Leave the name empty to let it name itself." },
+    name: { placeholder: "New Bot", label: "Bot name", hint: "Leave the name empty to let it name itself." },
     face: { ...botFaceNameTranslations.en, title: "Choose a face", change: "Change face", style: "Style", body: "Body", colour: "Colour", styles: { dither: "Dither", pixel: "Pixel", solid: "Solid", dots: "Dots", planet: "Planet" }, note: "Seeded from this Bot; only its face changes.", useDefault: "Use my default", surprise: "Surprise me", custom: "Custom", surpriseNote: "A new shape each time. Seeded from this Bot; only its face changes.", customNote: "Your Bot drew this shape. Ask it for another, or pick one here.", pet: "Pet", findPet: "Find a pet", createPet: "Create…", petAccountNote: ({ name }: { name: string }) => `Only you see ${name}. People you share this Bot with see its own face.`, wearTitle: ({ name }: { name: string }) => `Use ${name} as a face for…`, wearBody: "The Bot keeps its own face underneath. People you share it with see that one.", wearNewBot: ({ name }: { name: string }) => `${name} will be its face`, petEmptyNote: "Pets you add in Settings › Pets appear here.", customPrompt: "Make yourself a ", failed: "Couldn't save this face. Try again." },
     create: {
         description: "Tell it what to look after. You can change its name and instructions any time.",

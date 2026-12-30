@@ -83,6 +83,7 @@ vi.mock('@/text', async () => {
   const { getPreferredLanguage } = await import('@/text/preferredLanguage');
   return (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key, params) => {
     const locale = getPreferredLanguage();
+    if (key === 'session.collaboration.discussion.controls.writeTo') return `${key}:${String((params as { name?: string } | undefined)?.name)}`;
     if (key === 'agentStart.pane.replyTo') return `${key}:${String((params as { agent?: string } | undefined)?.agent)}`;
     if (key === 'sessionPages.info.cliNoticeTitle') return `${key}:${String(params?.machine)}`;
     return locale === 'en' ? key : `${locale}:${key}`;
@@ -889,11 +890,11 @@ describe('SessionView composer typing', () => {
     }
   });
 
-  it('invites a reply to a Bot by the name its person gave it', async () => {
+  it('invites writing to a Bot by the name its person gave it', async () => {
     publishSessionOwnerMetadata(metadata => ({ ...metadata, bot: { kind: 'bot' as const }, summary: { text: 'Release Bot', updatedAt: 1 } }));
     const screen = await renderScreen();
     try {
-      expect(findAgentInput(screen).props.placeholder).toBe('agentStart.pane.replyTo:Release Bot');
+      expect(findAgentInput(screen).props.placeholder).toBe('session.collaboration.discussion.controls.writeTo:Release Bot');
     } finally {
       await screen.unmount();
     }
