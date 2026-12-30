@@ -1,17 +1,15 @@
 import * as React from 'react';
 
-import { useDetailsTabHeaderActionsCompact } from '@/components/appShell/panes/details/header/DetailsTabHeader';
 import { useSessionSurfacePresence } from '@/components/sessions/shell/sessionSurfacePresence';
 import { useSessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
 import { useSessionArchivedReports } from '@/components/sessions/work/useSessionArchivedReports';
 
 import { askForWorkUsed, useSessionWorkUsedAmount } from './SessionWorkUsed';
 
-/** The job's amount in the chat's own head, beside Follow. A press shows Work with who used it. */
+/** The job's amount in the chat's own head. It stays when a tight head folds its other buttons into the menu. A press shows Work with who used it. */
 export function SessionWorkUsedInHead({ onOpenWork }: Readonly<{ onOpenWork: () => void }>) {
     const sources = useSessionWorkSources();
-    const folded = useDetailsTabHeaderActionsCompact();
-    return folded || !sources?.serverId || !sources.reportIds?.length ? null
+    return !sources?.serverId || !sources.reportIds?.length ? null
         : <JobAmount sources={sources} onOpenWork={onOpenWork} />;
 }
 

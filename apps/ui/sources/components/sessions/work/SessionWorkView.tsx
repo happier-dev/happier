@@ -176,6 +176,8 @@ const stylesheet = StyleSheet.create(() => ({
         paddingBottom: 16,
         gap: 18,
     },
+    // What it used is read like a page: its words start on the header's title, not on the list's row edge.
+    usedContent: { paddingHorizontal: HAPPIER_WORK_PANE_METRICS.contentInsetPx + 12 },
     // Nothing started stands where the list will be, in flow: the sections after it (Automations) follow it
     // instead of being pushed to the pane's floor.
     empty: {
@@ -844,7 +846,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
 
     if (usedPage) return (
         <View style={styles.container}>
-            <ScrollView testID="session-work-used-scroll" style={styles.scroll} contentContainerStyle={[styles.content, { maxWidth: columnMaxWidth }]}>{usedPage}</ScrollView>
+            <ScrollView testID="session-work-used-scroll" style={styles.scroll} contentContainerStyle={[styles.content, styles.usedContent, { maxWidth: columnMaxWidth }]}>{usedPage}</ScrollView>
         </View>
     );
 

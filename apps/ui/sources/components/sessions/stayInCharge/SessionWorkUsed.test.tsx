@@ -24,6 +24,7 @@ import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 
+import { DetailsTabHeaderActionsCompactContext } from '@/components/appShell/panes/details/header/DetailsTabHeader';
 import { useSessionWorkUsed, WorkUsed } from './SessionWorkUsed';
 import { SessionWorkUsedInHead } from './SessionWorkUsedInHead';
 
@@ -68,7 +69,8 @@ function ChatWithWork({ scope }: Readonly<{ scope: ServerAccountScope }>) {
     const address = { sessionId: 'lead', serverId: scope.serverId };
     const sources = useSessionWorkSourcesOwner({ ...address, accountScope: scope, agentActivity: useSessionAgentActivity(address), ownerMetadata: null });
     return <SessionSurfacePresenceProvider {...PRESENTED}><SessionWorkSourcesProvider value={sources}>
-        <SessionWorkUsedInHead onOpenWork={() => setWork(true)} />
+        {/* A tight head, as beside an open Work pane at 1440. */}
+        <DetailsTabHeaderActionsCompactContext.Provider value><SessionWorkUsedInHead onOpenWork={() => setWork(true)} /></DetailsTabHeaderActionsCompactContext.Provider>
         {work ? <WorkMenu scope={scope} /> : null}
     </SessionWorkSourcesProvider></SessionSurfacePresenceProvider>;
 }
