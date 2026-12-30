@@ -135,7 +135,11 @@ describe('PermissionPromptCard interactive targets', () => {
             sessionId="session-1" serverId="home-a" session={createSessionFixture({ active: true })}
             permissions={[{ id: 'permission-1', kind: 'permission', tool: 'Read', arguments: {}, createdAt: 1 }]} userActions={[]} />, source);
         await screen.pressByTestIdAsync('permission-prompt-view-tool');
-        expect(navigate).toHaveBeenCalledWith('/session/session-1?jumpSeq=4&serverId=home-a');
+        expect(navigate).toHaveBeenCalledTimes(1);
+        const destination = new URL(navigate.mock.calls[0]![0], 'https://app.test');
+        expect(destination.pathname).toBe('/session/session-1');
+        expect(destination.searchParams.get('serverId')).toBe('home-a');
+        expect(destination.searchParams.get('jumpSeq')).toBe('4');
     });
 
     it('keeps a waiting card untouched while unrelated transcript messages arrive', async () => {

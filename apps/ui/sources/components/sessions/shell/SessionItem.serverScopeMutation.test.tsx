@@ -231,12 +231,12 @@ async function pressRowMenuAction(screen: Awaited<ReturnType<typeof renderScreen
     await screen.pressByTestIdAsync(testId);
 }
 
-async function expectStopRequest(sessionId: string) {
+async function expectStopRequest(sessionId: string, stopIntent?: 'explicit_stop') {
     await vi.waitFor(() => expect({
         requests: network.requests.filter((request) => request.method === RPC_METHODS.STOP_SESSION),
         alerts: modalAlertSpy.mock.calls,
     }, JSON.stringify(modalAlertSpy.mock.calls)).toEqual({
-        requests: [expect.objectContaining({ serverUrl: account!.home.serverUrl, targetId: 'machine-row', payload: { sessionId, stopIntent: 'explicit_stop' }, token: account!.credentials.token })],
+        requests: [expect.objectContaining({ serverUrl: account!.home.serverUrl, targetId: 'machine-row', payload: { sessionId, ...(stopIntent ? { stopIntent } : {}) }, token: account!.credentials.token })],
         alerts: [],
     }));
 }
@@ -801,7 +801,7 @@ describe('SessionItem server-scoped mutations', () => {
         />);
         await openRowMenu(screen, 'sess_direct_stop');
         await pressRowMenuAction(screen, SESSION_ACTION_STOP_ID);
-        await expectStopRequest('sess_direct_stop');
+        await expectStopRequest('sess_direct_stop', 'explicit_stop');
         expect(modalConfirmSpy).not.toHaveBeenCalled();
         expect(modalAlertSpy).not.toHaveBeenCalled();
     });
