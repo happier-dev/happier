@@ -51,6 +51,8 @@ test('both core suites start from one prepared workspace and wait for it', () =>
     const restore = consumer.steps.find(step => step.with?.['prepared-artifact']);
     assert.equal(restore.with['prepared-artifact'], upload.with.name, id);
     assert.ok(!consumer.steps.some(step => step.run?.includes('ensureWorkspacePackagesBuiltCli.mjs')), id);
+    // A journey that builds the CLI with its type check used up the 16 GB machine, and the part was lost.
+    assert.equal(consumer.env.HAPPIER_WORKSPACE_BUILD_MODE, 'source-dev', id);
   }
   for (const id of ['gate', 'ci_summary']) assert.ok(workflow.jobs[id].needs.includes('e2e-core-prepare'), id);
 });
@@ -63,7 +65,7 @@ test('Core E2E provisions Chromium before starting the fast browser journeys', (
   assert.ok(installBrowser >= 0 && installBrowser < runFastJourneys, 'the fast suite must start with Chromium installed');
 });
 
-test('the affected gate runs the real UI integration command on the first UI partition', (t) => {
+test('the affected gate runs the real UI integration command on every UI partition', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'happier-gate-ui-integration-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const log = join(root, 'pnpm.log');
@@ -74,7 +76,7 @@ test('the affected gate runs the real UI integration command on the first UI par
   const expression = step.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replaceAll('steps.gate-unit-install', "steps['gate-unit-install']");
   const selected = Function('matrix', 'steps', 'cancelled', `return (${expression});`);
   for (const part of [1, 2]) {
-    assert.equal(selected({ part }, { 'gate-unit-install': { outcome: 'success' } }, () => false), part === 1);
+    assert.equal(selected({ part }, { 'gate-unit-install': { outcome: 'success' } }, () => false), true);
   }
 
   const { include } = planGateUnitMatrix({

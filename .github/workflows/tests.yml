@@ -3995,6 +3995,8 @@ jobs:
       HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: "1"
       HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: "1"
       HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: "1"
+      # Some journeys build the CLI. Its type check took 12.7 GB of this 16 GB machine, and the part was lost.
+      HAPPIER_WORKSPACE_BUILD_MODE: source-dev
       # These journeys run with their own services or release fixtures in Extended Database Tests.
       CORE_SLOW_EXTENDED_DB_FILES: >-
         suites/core-e2e/cloudSubscriberCapacity.postgres.slow.e2e.test.ts
