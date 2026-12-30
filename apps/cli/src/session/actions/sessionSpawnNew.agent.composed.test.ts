@@ -49,8 +49,19 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
     agentTargetKey: inheritedCodexInput.modelSelection.ref.agentTargetKey, modelId: 'shared-codex',
   } as const;
   let useTeamModel = false;
+  const pool = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+    source: 'connected', selection: 'group', groupId: 'lead-pool',
+  } } } as const;
+  let savedPlainModel: string | null | undefined;
+  const readMetadata = () => ({ ...metadata, ...(useTeamModel && savedPlainModel !== null ? {
+    modelSelectionIntentV2: { v: 2, updatedAt: 1, ref: savedPlainModel !== undefined
+      ? { source: 'native', agentTargetKey: teamModel.agentTargetKey, modelId: savedPlainModel }
+      : { source: 'team_resource', teamId: teamModel.teamId, resourceId: teamModel.resourceId,
+          expectedResourceRevision: teamModel.expectedResourceRevision, deliveryMode: teamModel.deliveryMode,
+          agentTargetKey: teamModel.agentTargetKey, modelId: teamModel.modelId } },
+  } : {}) });
   const readAppliedChildSelection = (): ExecutionRunAppliedParentSelection => selectionAvailable
-    ? { status: 'applied', backendTarget, connectedServices: null,
+    ? { status: 'applied', backendTarget, connectedServices: useTeamModel ? pool : null,
       ...(useTeamModel ? { modelId: teamModel.modelId, teamCredentialModel: teamModel }
         : { modelId: inheritedCodexInput.modelSelection.ref.modelId, modelSelection: inheritedCodexInput.modelSelection.ref }) }
     : { status: 'unavailable' };
@@ -67,7 +78,7 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
     if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: {
-      session: createSessionRecordFixture({ id: sessionId, metadata: JSON.stringify(metadata), encryptionMode: 'plain', botPausedAt }),
+      session: createSessionRecordFixture({ id: sessionId, metadata: JSON.stringify(readMetadata()), encryptionMode: 'plain', botPausedAt }),
     } };
     if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
     if (path === '/v1/account/encryption') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
@@ -76,7 +87,7 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
   });
   const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId,
     mode: 'plain', ctx: null, serverId, serverHttpBaseUrl: 'https://spawn-owner.test',
-    getCurrentSessionMetadata: () => backendAvailable ? metadata : { machineId, path: metadata.path },
+    getCurrentSessionMetadata: () => backendAvailable ? readMetadata() : { machineId, path: metadata.path },
     getCurrentSessionBackendTarget: () => backendAvailable ? backendTarget : null,
     getCurrentSessionWorkDepth: () => 0, getCurrentTurnWorkDepth: id => id === 'cont6-turn-2' ? 0 : undefined,
     getSessionRoleContext: () => roles,
@@ -133,6 +144,19 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
     expectedResourceRevision: teamModel.expectedResourceRevision, deliveryMode: teamModel.deliveryMode,
     agentTargetKey: teamModel.agentTargetKey, modelId: teamModel.modelId,
   } } });
+  expect(sessionSpawnNew.mock.calls[0]?.[0]?.connectedServices).toBeUndefined();
+  for (const [creationKey, modelId] of [
+    ['same-agent-pool-child', teamModel.modelId],
+    ['same-agent-default-pool-child', null],
+  ] as const) {
+    savedPlainModel = modelId;
+    sessionSpawnNew.mockClear();
+    const poolChild = await invoke({ creationKey, directory: inheritedCodexInput.directory, initialInput });
+    expect(poolChild, JSON.stringify(poolChild)).toMatchObject(expected);
+    expect(sessionSpawnNew.mock.calls[0]?.[0], creationKey).toMatchObject({ initialInput, connectedServices: pool, modelSelection: { ref: {
+      agentTargetKey: teamModel.agentTargetKey, modelId: teamModel.modelId, providerConnectionId: null,
+    } } });
+  }
   useTeamModel = false;
   sessionSpawnNew.mockClear();
   for (const malformed of [{ ...inheritedCodexInput, agentTarget: null },
