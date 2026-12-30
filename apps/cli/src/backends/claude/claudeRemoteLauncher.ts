@@ -59,7 +59,7 @@ import {
 } from '@/agent/runtime/session/pendingDelivery/undeliverableProviderPrompt';
 import { PermissionHandler } from "./utils/permissionHandler";
 import { Future } from "@/utils/future";
-import { AbortError, hasUnverifiedProviderTermination, type SDKAssistantMessage, type SDKMessage, type SDKUserMessage } from "./sdk/types";
+import { AbortError, hasUnverifiedProviderTermination, type SDKAssistantMessage, type SDKMessage, type SDKResultMessage, type SDKUserMessage } from "./sdk/types";
 import { readClaudeSdkResultFailureCode } from './remote/resultTurnBoundary';
 import { formatClaudeMessageForInk } from "@/ui/messageFormatterInk";
 import { logger } from "@/ui/logger";
@@ -117,7 +117,7 @@ import { isClaudeExplicitDiffToolInput } from './utils/isClaudeExplicitDiffToolI
 import {
     buildClaudeSessionModelsMetadataFromSupportedModels,
 } from './remote/buildClaudeSessionModelsMetadataFromSupportedModels';
-import { applyClaudeEffectiveModelUpdate, type ClaudeEffectiveModelObservation } from './sessionModels/effectiveModelUpdate';
+import { applyClaudeEffectiveModelUpdate, applyClaudeResultContextWindow, type ClaudeEffectiveModelObservation } from './sessionModels/effectiveModelUpdate';
 import {
     createStreamedTranscriptWriter,
     type StreamedTranscriptWriter,
@@ -132,6 +132,7 @@ import {
     handleClaudeRuntimeActivityLoss,
     observeClaudeProviderTaskRuntimeActivityHook,
     observeClaudeProviderTaskRuntimeActivityRow,
+    isReplaySdkMessage,
 } from './remote/runtimeActivityEvidence';
 import { isLivePrimaryClaudeProviderHook } from './utils/sessionHookAttribution';
 import type { SessionHookData } from './utils/startHookServer';
@@ -1133,6 +1134,15 @@ export async function claudeRemoteLauncher(
             }
         }
 
+        if (message.type === 'result' && !message.parent_tool_use_id && !isReplaySdkMessage(message)) {
+            applyClaudeResultContextWindow({
+                client: session.client,
+                reconcileModels: session.reconcileSessionModels,
+                modelId: sdkToLogConverter.readTurnMainModelId(),
+                modelUsage: (message as SDKResultMessage).modelUsage,
+                logPrefix: '[remote]',
+            });
+        }
         const logMessage = sdkToLogConverter.convert(msg);
         if (logMessage) {
             try {
