@@ -134,8 +134,9 @@ type TerminalVendor = SimulatedVendor & {
   showQuestion(screen: string, input: { questions: readonly unknown[] }, observedAnswers: Record<string, string>): Promise<string>;
   resizeQuestion(screens: readonly string[]): void;
   readQuestionSubmissions(): number;
-  showToolPermission(screen: string, name: string, toolInput: Record<string, unknown>): Promise<{
+  showToolPermission(screen: string, name: string, toolInput: Record<string, unknown>, deferCall?: boolean): Promise<{
     requestId: string;
+    publishCall(): Promise<void>;
     complete(decision: 'yes' | 'no' | 'stop' | 'mode-refused'): Promise<void>;
   }>;
   observeStatusline(): Promise<void>;
@@ -647,19 +648,19 @@ const withTerminal = (
       failNextSettingSubmit() { failSettingSubmit = true; },
       readQuestionSubmissions: () => questionSubmissions,
       readTerminalKeys: () => control.sentKeys.slice(),
-      async showToolPermission(screen, name, toolInput) {
+      async showToolPermission(screen, name, toolInput, deferCall = false) {
         await startup;
         await input;
         const requestId = randomUUID();
         const tool = { ...scope(), tool_name: name, tool_input: toolInput, permission_mode: permissionMode };
         await hook({ hook_event_name: 'PreToolUse', ...tool, tool_use_id: requestId });
-        await row({ type: 'assistant', message: { role: 'assistant', content: [
+        const publishCall = await row({ type: 'assistant', message: { role: 'assistant', content: [
           { type: 'tool_use', id: requestId, name, input: toolInput },
-        ], stop_reason: 'tool_use' } });
+        ], stop_reason: 'tool_use' } }, !deferCall);
         permissionScreen = screen;
         await permissionHook({ hook_event_name: 'PermissionRequest', ...tool });
         return {
-          requestId,
+          requestId, publishCall,
           async complete(decision) {
             permissionScreen = undefined;
             if (decision === 'yes') {
@@ -2688,6 +2689,101 @@ it.each(['Amber', 'Blue'])('settles an App answer while Claude reports %s from i
       else await dispose;
     }
   }, true));
+
+const recordedWritePermission = (fileName: string) => `────────────────────────────────────────────────────────────────────────────────
+ Create file
+ ${fileName}
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  1 Permission test marker
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to create ${fileName}?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file
+      commands) for this session (shift+tab)
+   3. No
+
+ tab to amend · esc to cancel`;
+
+it.each(['terminal', 'App'] as const)('shows a finished Claude Write once with the answer from %s', answerSurface =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, null);
+    try {
+      await session.openTerminal();
+      for (const promptSurface of ['terminal', 'App'] as const) {
+        const fileName = promptSurface === 'terminal' ? 'terminal.txt' : 'app.txt';
+        const prompt = 'Create ' + fileName;
+        let promptId: string;
+        if (promptSurface === 'terminal') {
+          promptId = await vendor.submitTerminalPrompt(prompt);
+        } else {
+          await session.send(prompt);
+          promptId = await vi.waitFor(() => {
+            const submitted = vendor.prompts.find(entry => entry.text.includes(prompt));
+            expect(vendor.prompts.map(entry => entry.text)).toContainEqual(expect.stringContaining(prompt));
+            return submitted!.promptId;
+          });
+        }
+        await vi.waitFor(() => expect(session.working).toBe(true));
+        const toolInput = { file_path: join(engine.cwd, fileName), content: 'Permission test marker\n' };
+        const { requestId, complete, publishCall } = await vendor.showToolPermission(
+          recordedWritePermission(fileName), 'Write', toolInput, true);
+        const live = createReducer();
+        const ask = promptSurface === 'App' ? await vi.waitFor(() => {
+          expect(Object.values(session.pendingAsks).map(entry => ({ tool: entry.tool, nativeChoices: entry.nativeChoices })))
+            .toMatchObject([{ tool: 'Write', nativeChoices: { requirementId: requestId } }]);
+          return Object.keys(session.pendingAsks)[0]!;
+        }) : undefined;
+        const offer = session.readAppTranscriptSources();
+        reducer(live, offer.rows, offer.agentState, [], { mainHistoryStartLoaded: true });
+        if (ask) {
+          expect.soft(offer.agentState.requests?.[ask]?.arguments).toEqual(toolInput);
+          expect([...live.messages.values()].filter(row => row.tool?.id === requestId))
+            .toMatchObject([{ tool: { permission: { status: 'pending' } } }]);
+        }
+        await publishCall();
+
+        const keysBeforeAnswer = vendor.readTerminalKeys().length;
+        const appAnswer = ask && answerSurface === 'App' ? session.answer('approved') : undefined;
+        void appAnswer?.catch(() => undefined);
+        if (appAnswer) {
+          await vi.waitFor(() => expect(vendor.readTerminalKeys().slice(keysBeforeAnswer)).toContain('Enter'));
+        }
+
+        vendor.setGenerating(false);
+        await complete('yes');
+        await vendor.replay([{ type: 'user', toolUseResult: 'File created successfully at: ' + toolInput.file_path,
+          message: { role: 'user', content: [
+            { type: 'tool_result', tool_use_id: requestId, content: 'File created successfully at: ' + toolInput.file_path },
+          ] } }]);
+        await vendor.say('Ready.');
+        await vendor.emitStop(promptId, 'Ready.');
+        await appAnswer;
+        await vi.waitFor(() => expect(session.working).toBe(false));
+
+        await vi.waitFor(() => {
+          const { rows, agentState } = session.readAppTranscriptSources();
+          if (ask) {
+            expect(agentState.requests?.[ask]).toBeUndefined();
+            expect(agentState.completedRequests?.[ask]?.status).toBe('approved');
+          }
+          reducer(live, rows, agentState, [], { mainHistoryStartLoaded: true });
+          expect([...live.messages.values()].filter(row => row.tool?.id === requestId), promptSurface)
+            .toMatchObject([{ tool: { name: 'Write', state: 'completed', input: toolInput } }]);
+          const { messages } = reducer(createReducer(), rows, {}, [], { mainHistoryStartLoaded: true });
+          expect(messages.filter(row => row.kind === 'tool-call' && row.tool.id === requestId), promptSurface)
+            .toMatchObject([{ tool: { name: 'Write', state: 'completed', input: toolInput } }]);
+        });
+      }
+      const { rows, agentState } = session.readAppTranscriptSources();
+      const { messages } = reducer(createReducer(), rows, agentState, [], { mainHistoryStartLoaded: true });
+      const writes = messages.flatMap(row => row.kind === 'tool-call' && row.tool.name === 'Write' ? [row.tool] : []);
+      expect(writes.map(tool => tool.input)).toEqual([
+        { file_path: join(engine.cwd, 'terminal.txt'), content: 'Permission test marker\n' },
+        { file_path: join(engine.cwd, 'app.txt'), content: 'Permission test marker\n' },
+      ]);
+    } finally { await session.dispose(); }
+  }, true, 'app_and_terminal', false, true));
 
 it.each([true, false])('records a Bash permission resolved in Claude (approved: %s)', approved =>
   withTerminal(async engine => {

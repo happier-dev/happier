@@ -575,8 +575,10 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
       requestId,
       ...(dialog.kind === 'native' ? { toolCallId: dialog.occurrenceId } : {}),
       toolName: nativePermission ? nativePermission.toolName : 'AskUserQuestion',
-      input: nativePermission ? { ...readObject(nativePermission.toolInput), description: nativePermission.question }
-        : buildClaudeUnifiedDialogQuestionInput(dialog),
+      input: nativePermission ? {
+        ...readObject(nativePermission.toolInput),
+        ...(!CLAUDE_NATIVE_EDIT_TOOLS.includes(nativePermission.toolName) ? { description: nativePermission.question } : {}),
+      } : buildClaudeUnifiedDialogQuestionInput(dialog),
       ...(nativeChoices ? { nativeChoices } : {}),
       traceSummary: buildClaudeUnifiedDialogTraceSummary(dialog),
       reason: dialog.requestReason,

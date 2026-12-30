@@ -14,7 +14,7 @@ import { markSidechainParentsChanged, resolveSidechainToolMessage } from './tool
 
 type ToolPermission = NonNullable<ToolCall['permission']>;
 
-function matchesPermissionTurn(row: Readonly<{ meta?: ReducerMessage['meta'] }> | undefined,
+export function matchesPermissionTurn(row: Readonly<{ meta?: ReducerMessage['meta'] }> | undefined,
     toolCallId: string, turnId: string | undefined): boolean {
     if (!row) return false;
     if (row.meta?.runtimeTurnId === turnId) return true;

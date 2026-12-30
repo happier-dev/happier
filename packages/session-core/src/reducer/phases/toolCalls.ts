@@ -8,6 +8,7 @@ import { setThinkingMergeCursor } from "../helpers/mergeCursors.js";
 import { normalizeTranscriptSeq, transcriptBlockIndexFromContentIndex } from "../../messages/transcriptOrdering.js";
 import { createTranscriptToolCallProjection } from "../helpers/toolCallProjection.js";
 import { readRuntimeFullToolSnapshotKind } from "../helpers/runtimeToolSnapshot.js";
+import { matchesPermissionTurn } from "./transcriptPermissions.js";
 
 function applyRuntimeTerminalToolSnapshotState(tool: ToolCall, input: unknown, completedAt: number): void {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return;
@@ -57,7 +58,7 @@ export function runToolCallsPhase(params: Readonly<{
                     const candidateId = state.toolIdToMessageId.get(c.id);
                     const candidate = candidateId ? state.messages.get(candidateId) : undefined;
                     const linkedTurn = candidate?.tool?.permission?.toolCallId ? candidate.meta?.runtimeTurnId : undefined;
-                    const existingMessageId = linkedTurn && linkedTurn !== msg.meta?.runtimeTurnId ? undefined : candidateId;
+                    const existingMessageId = linkedTurn && !matchesPermissionTurn(msg, c.id, linkedTurn) ? undefined : candidateId;
 
                     if (existingMessageId != null) {
                         if (enableLogging) {
