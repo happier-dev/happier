@@ -131,6 +131,21 @@ describe('HappierSelectionActionBar', () => {
     } finally { mounted.unmount(); vi.unstubAllGlobals(); vi.useRealTimers(); }
   });
 
+  it('keeps a small companion verb wordless beside the words of the others, and still says its name', async () => {
+    const onPress = vi.fn();
+    const mounted = await mountThroughReactNativeWeb(<HappierSelectionActionBar visible label="Prices, B4 to B9" colors={COLORS} reducedMotion host={host}
+      testID="bar" actions={actions(onPress).map((action) => (action.id === 'copy' ? { ...action, presentation: 'glyph' as const } : action))} />);
+    try {
+      const bar = mounted.container.querySelector<HTMLElement>('[data-testid="bar"]')!;
+      expect(bar.textContent).toContain('Send to session');
+      expect(bar.textContent).not.toContain('Copy');
+      await click(buttonNamed(bar, 'Copy'));
+      expect(onPress).toHaveBeenCalledWith('copy');
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
   it('gives up the words of its verbs before it cuts the status off', async () => {
     // Browser layout is the boundary: every text is 90 wide here, so the status alone decides whether the words fit.
     vi.stubGlobal('ResizeObserver', MeasuredBoxes);

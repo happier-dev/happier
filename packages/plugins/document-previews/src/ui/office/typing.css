@@ -5,7 +5,7 @@
 
 .office-typing-in-place {
     position: absolute; z-index: 9; box-sizing: border-box; margin: 0; padding: 0 5px; border: 2px solid var(--happier-plugin-color-focus); border-radius: 0; outline: 0;
-    /* It lies on the sheet, which is paper in both themes. */
+    /* It lies on the paper; on a dark sheet it is turned with it (office.css). */
     background: #fff; color: #17191d; color-scheme: light; font: 14px/1.4 system-ui, sans-serif; font-variant-numeric: tabular-nums; resize: none;
 }
 .office-typing-in-place[data-input=number] { text-align: right; }
@@ -43,7 +43,7 @@
 .office-typing-value[data-input=number] { text-align: right; }
 .office-typing-value[data-input=lines] { width: 100%; height: auto; min-height: 48px; max-height: 32dvh; padding: 10px 12px; font-size: 16px; line-height: 24px; field-sizing: content; resize: none; }
 .office-typing-value:focus { outline: 2px solid var(--happier-plugin-color-focus); outline-offset: 1px; }
-@media (max-width: 600px) {
+@media (max-width: 480px) {
     .office-card[data-typing=which] { width: auto; }
     .office-card[data-typing=which] .office-card-answers { flex-wrap: wrap; }
     .office-card[data-typing=which] .office-card-answers > :first-child:not(:last-child) { order: 1; flex: 1 0 100%; }

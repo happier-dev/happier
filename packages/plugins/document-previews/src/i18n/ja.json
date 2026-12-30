@@ -47,6 +47,8 @@
   "plugins.documentPreviews.officePage.onSlide": "{slide}、「{text}」",
   "plugins.documentPreviews.officePage.selection": "選択した場所",
   "plugins.documentPreviews.officePage.addToMessage": "メッセージに追加",
+  "plugins.documentPreviews.officePage.copy": "コピー",
+  "plugins.documentPreviews.officePage.copied": "コピーしました",
   "plugins.documentPreviews.officePage.clearSelection": "選択を解除",
   "plugins.documentPreviews.officePage.noMessage": "先にセッションを開いてから、メッセージに追加してください。",
   "plugins.documentPreviews.officePage.notAdded": "メッセージに追加できませんでした。",

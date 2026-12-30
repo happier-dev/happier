@@ -20,14 +20,14 @@ export function OfficeGlyph({ name, size, color = 'currentColor' }: Readonly<{ n
         strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>;
 }
 
-const narrowPage = '(max-width: 600px)';
+const narrowPage = '(max-width: 480px)';
 function subscribe(listener: () => void) {
     const query = window.matchMedia(narrowPage);
     query.addEventListener('change', listener);
     return () => query.removeEventListener('change', listener);
 }
 
-/** The page's own width: a phone, or a narrow pane beside the conversation. */
+/** The page's own width: a phone. A pane beside the conversation is wider. */
 export function useNarrowOfficePage(): boolean {
     return useSyncExternalStore(subscribe, () => window.matchMedia(narrowPage).matches);
 }

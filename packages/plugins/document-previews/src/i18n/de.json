@@ -47,6 +47,8 @@
   "plugins.documentPreviews.officePage.onSlide": "{slide}, „{text}“",
   "plugins.documentPreviews.officePage.selection": "Ausgewählte Stelle",
   "plugins.documentPreviews.officePage.addToMessage": "Zur Nachricht hinzufügen",
+  "plugins.documentPreviews.officePage.copy": "Kopieren",
+  "plugins.documentPreviews.officePage.copied": "Kopiert",
   "plugins.documentPreviews.officePage.clearSelection": "Auswahl aufheben",
   "plugins.documentPreviews.officePage.noMessage": "Öffne zuerst eine Sitzung und füge dies dann deiner Nachricht hinzu.",
   "plugins.documentPreviews.officePage.notAdded": "Das konnte deiner Nachricht nicht hinzugefügt werden.",

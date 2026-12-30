@@ -47,6 +47,8 @@
   "plugins.documentPreviews.officePage.onSlide": "{slide}，「{text}」",
   "plugins.documentPreviews.officePage.selection": "所選位置",
   "plugins.documentPreviews.officePage.addToMessage": "加入訊息",
+  "plugins.documentPreviews.officePage.copy": "複製",
+  "plugins.documentPreviews.officePage.copied": "已複製",
   "plugins.documentPreviews.officePage.clearSelection": "清除選取",
   "plugins.documentPreviews.officePage.noMessage": "請先開啟工作階段，再將其加入訊息。",
   "plugins.documentPreviews.officePage.notAdded": "無法將其加入訊息。",

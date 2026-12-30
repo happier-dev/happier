@@ -234,6 +234,26 @@ it('keeps the workbook cells readable in the hosted quick preview when the inter
     });
 });
 
+it('copies the pointed cells as rows and columns, an empty cell included', async () => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    const writeClipboard = vi.fn<PluginUiHostApi['writeClipboard']>().mockResolvedValue(undefined);
+    await act(async () => root.render(officeSurface({ file, loadAdapter: page.loadAdapter })({
+        surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'riverbank' } }),
+        plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
+        hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>(), writeClipboard } as RenderContext['hostApi'],
+    })));
+    await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe('ready'));
+    await page.select({ kind: 'cells', place: places[0], rects: [], cells: [
+        { ref: 'B4', value: 14, text: '€14' }, { ref: 'C4', value: 4, text: '4' }, { ref: 'C5', value: 3, text: '3' },
+    ] });
+    await act(async () => { container.querySelector<HTMLElement>('[data-testid="office-copy"]')!.click(); });
+    expect(writeClipboard).toHaveBeenCalledWith('€14\t4\n\t3');
+});
+
 it('opens the chooser from the Project workbook even with a Session composer open elsewhere', async () => {
     const page = await setup();
     window.matchMedia = vi.fn(() => ({

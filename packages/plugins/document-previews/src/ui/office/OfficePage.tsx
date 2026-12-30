@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { defineUiSurface, ErrorState, LoadingState, formatHappierDataBytes, useSurfaceContext, type PassiveDocumentProps } from '@happier-dev/plugin-ui';
 import { buildArtifactHtmlDocumentV1, HARD_OPENABLE_CONTENT_MAX_BYTES_V1, type RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { addOfficeSelectionToMessage } from '../../office/composer/addOfficeSelectionToMessage.js';
@@ -39,6 +39,19 @@ function around(rects: OfficeSelection['rects']): OfficeRect {
     return { x, y, width: Math.max(...rects.map(rect => rect.x + rect.width)) - x, height: Math.max(...rects.map(rect => rect.y + rect.height)) - y };
 }
 
+/** What Copy takes along: cells as rows and columns, so they land in cells again; a paragraph as its words. */
+function selectedText({ place, cells }: OfficeSelection): string | null {
+    if (place.format === 'docx') return place.text || null;
+    if (!cells?.length) return null;
+    const rows = new Map<string, Map<string, string>>();
+    for (const { ref, text } of cells) {
+        const [, column, row] = /^([A-Z]+)(\d+)$/u.exec(ref) ?? [];
+        if (column && row) rows.set(row, (rows.get(row) ?? new Map<string, string>()).set(column, text));
+    }
+    const columns = [...new Set([...rows.values()].flatMap(row => [...row.keys()]))].sort((a, b) => a.length - b.length || a.localeCompare(b));
+    return [...rows.values()].map(row => columns.map(column => row.get(column) ?? '').join('\t')).join('\n');
+}
+
 function HostedOfficeQuickDocument({ bundle, title, testID }: PassiveDocumentProps) {
     const document = useMemo(() => buildArtifactHtmlDocumentV1(bundle, { networkOff: true }), [bundle]);
     return <iframe title={title} data-testid={testID} srcDoc={document} sandbox="" />;
@@ -46,7 +59,7 @@ function HostedOfficeQuickDocument({ bundle, title, testID }: PassiveDocumentPro
 
 export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePageProps) {
     const copy = useDocumentPreviewCopy();
-    const { locale } = useSurfaceContext();
+    const { locale, colorScheme } = useSurfaceContext();
     const narrow = useNarrowOfficePage();
     const [container, setContainer] = useState<HTMLElement | null>(null);
     const office = useOfficeDocument({ host: context.hostApi, file, container, loadAdapter, watchFile, locale });
@@ -100,6 +113,9 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
         setMessage({ of: pointed, adding: false, status: copy(result.status === 'composerUnavailable' ? 'officePage.noMessage' : 'officePage.notAdded') });
     };
 
+    const copyable = pointed ? selectedText(pointed) : null;
+    const dismiss = useCallback(() => setDismissed(pointed), [pointed]);
+
     const failed = content.status === 'failed' ? content : null;
     const tooLarge = failed?.code === 'tooLarge' && failed.sizeBytes !== undefined;
     const password = failed?.code === 'office_password';
@@ -111,7 +127,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
             limit: formatHappierDataBytes(HARD_OPENABLE_CONTENT_MAX_BYTES_V1, { kind: 'storage', locale }),
         }) : copy(password || unsupported ? 'handoff' : 'retryOrMenu')}
         onRetry={tooLarge || password || unsupported ? undefined : () => { void office.checkReview(); }} /> : null;
-    return <div className="office-page" data-testid="office-page" data-format={file.format} data-viewer={viewer.status}>
+    return <div className="office-page" data-testid="office-page" data-format={file.format} data-theme={colorScheme} data-viewer={viewer.status}>
         {ready && (parts && parts.labels.length > 0 || typed) ? <div className="office-top">
             {parts && parts.labels.length > 0 ? <OfficeParts labels={parts.labels} current={parts.current} onShow={index => { void office.showPart(index); }} /> : null}
             {typed && typing ? <OfficeTypingActions typing={typing} state={typed} narrow={narrow} /> : null}
@@ -131,7 +147,9 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
                     actions={!narrow && typed && typing && pointed && !pointed.readOnlyReason ? [{ id: 'type', label: copy('typing.type'), testID: 'office-type',
                         renderIcon: (color, size) => <OfficeGlyph name="pencil" color={color} size={size} />,
                         onPress: () => { void typing.begin(pointed.place, officePlaceWords(copy, pointed.place)); } }] : []}
-                    status={current?.status} onAdd={() => { void add(); }} onDismiss={() => setDismissed(pointed)} />
+                    status={current?.status} onAdd={() => { void add(); }} onCopy={copyable === null || !pointed ? undefined : () => {
+                        void context.hostApi.writeClipboard(copyable).then(() => setMessage({ of: pointed, adding: false, status: copy('officePage.copied') }), () => undefined);
+                    }} onDismiss={dismiss} />
             </div>
             {typed && typing && pointed && fieldInPlace ? <OfficeTypingInPlace key={JSON.stringify(editing?.place)}
                 typing={typing} state={typed} rect={pointed.look?.rect ?? around(pointed.rects)} look={pointed.look} /> : null}

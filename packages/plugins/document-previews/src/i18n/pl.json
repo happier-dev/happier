@@ -47,6 +47,8 @@
   "plugins.documentPreviews.officePage.onSlide": "{slide}, „{text}”",
   "plugins.documentPreviews.officePage.selection": "Zaznaczone miejsce",
   "plugins.documentPreviews.officePage.addToMessage": "Dodaj do wiadomości",
+  "plugins.documentPreviews.officePage.copy": "Kopiuj",
+  "plugins.documentPreviews.officePage.copied": "Skopiowano",
   "plugins.documentPreviews.officePage.clearSelection": "Wyczyść zaznaczenie",
   "plugins.documentPreviews.officePage.noMessage": "Najpierw otwórz sesję, a potem dodaj to do wiadomości.",
   "plugins.documentPreviews.officePage.notAdded": "Nie udało się dodać tego do wiadomości.",

@@ -1,4 +1,4 @@
-import { useState, type ComponentProps } from 'react';
+import { useEffect, useState, type ComponentProps } from 'react';
 import {
     HappierSelectionActionBar, HappierText, Menu, usePluginTheme, type HappierSelectionActionBarAction, type HappierSelectionActionBarHost,
 } from '@happier-dev/plugin-ui';
@@ -25,7 +25,7 @@ function OfficeOverflowMenu({ items, onSelect, accessibilityLabel }:
 }
 
 /** The shared selection bar, naming the place. `actions` holds what a format adds beside Add to message (Type, Another picture). */
-export function OfficeSelectionBar({ place, actions = [], status, adding, onAdd, onDismiss }: Readonly<{
+export function OfficeSelectionBar({ place, actions = [], status, adding, onAdd, onCopy, onDismiss }: Readonly<{
     /** The place in words; null while nothing is selected. */
     place: string | null;
     actions?: readonly HappierSelectionActionBarAction[];
@@ -33,20 +33,35 @@ export function OfficeSelectionBar({ place, actions = [], status, adding, onAdd,
     adding: boolean;
     /** Left out for a part that can only be viewed; `status` says why. */
     onAdd?: () => void;
+    onCopy?: () => void;
     onDismiss(): void;
 }>) {
     const copy = useDocumentPreviewCopy();
     const { colors } = usePluginTheme();
     const narrow = useNarrowOfficePage();
+    // The bar at the place has no ✕: pressing elsewhere or Escape ends the selection. On a phone the ✕ stands under the thumb.
+    const leaving = place !== null && !narrow;
+    useEffect(() => {
+        if (!leaving) return;
+        const leave = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented) onDismiss(); };
+        window.addEventListener('keydown', leave);
+        return () => window.removeEventListener('keydown', leave);
+    }, [leaving, onDismiss]);
+    const copies: readonly HappierSelectionActionBarAction[] = onCopy ? [{
+        id: 'copy', label: copy('officePage.copy'), presentation: 'glyph', testID: 'office-copy',
+        renderIcon: (color, size) => <OfficeGlyph name="copy" color={color} size={size} />, onPress: onCopy,
+    }] : [];
+    const adds: readonly HappierSelectionActionBarAction[] = onAdd ? [{
+        id: 'add', label: copy('officePage.addToMessage'), emphasis: narrow ? 'primary' : 'secondary', busy: adding, testID: 'office-add-to-message',
+        renderIcon: (color, size) => narrow ? null : <OfficeGlyph name="message" color={color} size={size} />, onPress: onAdd,
+    }] : [];
+    // A phone's bar has no room for the place and a word about it; the frame in the file still shows the place.
+    const said = narrow && status ? status : null;
     return <div className="office-selection-seat">
-        <HappierSelectionActionBar testID="office-selection-bar" visible={place !== null} label={place ?? ''} status={status}
-            statusTestID="office-selection-status"
-            shape={narrow ? 'capsule' : 'pill'} host={host} accessibilityLabel={copy('officePage.selection')}
+        <HappierSelectionActionBar testID="office-selection-bar" visible={place !== null} label={said ?? place ?? ''} labelTestID={said ? 'office-selection-status' : undefined}
+            status={said ? null : status} statusTestID="office-selection-status" host={host} accessibilityLabel={copy('officePage.selection')}
             colors={{ foreground: colors.text, background: colors.elevatedSurface, primary: { background: colors.text, foreground: colors.canvas } }}
-            actions={[...actions, ...(onAdd ? [{
-                id: 'add', label: copy('officePage.addToMessage'), emphasis: 'primary', busy: adding, testID: 'office-add-to-message',
-                renderIcon: (color, size) => <OfficeGlyph name="message" color={color} size={size} />, onPress: onAdd,
-            }] satisfies HappierSelectionActionBarAction[] : [])]}
-            dismiss={{ label: copy('officePage.clearSelection'), onPress: onDismiss }} />
+            actions={narrow ? [...copies, ...actions, ...adds] : [...adds, ...actions, ...copies]}
+            dismiss={narrow ? { label: copy('officePage.clearSelection'), onPress: onDismiss } : undefined} />
     </div>;
 }

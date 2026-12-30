@@ -24,7 +24,25 @@
 .office-quick iframe { flex: 1; min-height: 0; width: 100%; border: 0; }
 .office-note { flex: none; padding: 8px 16px; color: var(--o-quiet); }
 
-/* The mark in the cell: old and new side by side; what follows is only underlined. The sheet is paper in both themes, so its marks are too. */
+/* The viewer draws a sheet only on white. In the dark it is turned with everything on it, hues kept, so the file's own colours stay what they are;
+   a sheet with a photo stays light. Everything below is therefore written for white. */
+.office-page[data-theme=dark] .office-viewer:not([data-pictures]) [data-testid="xlsx-grid"],
+.office-page[data-theme=dark] .office-viewer:not([data-pictures]) ~ .office-typing-in-place { filter: invert(.9) hue-rotate(180deg); }
+.office-viewer { --o-pick: #007aff; }
+.office-viewer :is([data-testid="xlsx-column-headers"], [data-testid="xlsx-row-headers"], [data-testid="xlsx-grid-corner"]) { background: #f6f6f5 !important; color: #73767c !important; filter: grayscale(1); font: 11px/1 var(--happier-plugin-text-body-family, system-ui), system-ui, sans-serif !important; }
+.office-viewer [data-testid="xlsx-grid-corner"] > span { display: none; }
+.office-viewer :is([data-testid="xlsx-selection"], [data-testid="xlsx-active-cell"]) {
+    box-shadow: inset 0 0 0 2px var(--o-pick) !important; border-radius: 2px; background: color-mix(in srgb, var(--o-pick) 9%, transparent) !important;
+}
+.office-viewer :is([data-testid="xlsx-selection"], [data-testid="xlsx-active-cell"])::after {
+    content: ''; position: absolute; right: -4px; bottom: -4px; width: 9px; height: 9px; border-radius: 50%; background: var(--o-pick); box-shadow: 0 0 0 2px #fff;
+}
+.office-viewer :is([data-testid="xlsx-selection-fill"], [data-testid="xlsx-header-underline"]) { background: transparent !important; }
+/* The viewer always holds a selection, its first cell included; it shows once somebody points. One frame is enough for several cells. */
+.office-viewer:not([data-pointed]) :is([data-testid="xlsx-selection"], [data-testid="xlsx-active-cell"]),
+.office-viewer [data-testid="xlsx-selection"] ~ [data-testid="xlsx-active-cell"] { visibility: hidden; }
+
+/* The mark in the cell: old and new side by side; what follows is only underlined. */
 .office-xlsx-mark {
     --o-paper: #fff; --o-ink: #17191d; --o-ink-muted: #6b6f76; --o-paper-need: #9a5b00;
     box-sizing: border-box; display: flex; align-items: flex-end; justify-content: flex-end; gap: .3em; padding: 0 2px; overflow: hidden;
@@ -66,7 +84,8 @@
 .office-card-problem { flex: 1 0 100%; color: var(--happier-plugin-color-danger); }
 .office-card-answers { flex: none; display: flex; gap: 8px; }
 
-@media (max-width: 600px) {
+/* A phone. The pane beside a conversation is wider and keeps the wide form. */
+@media (max-width: 480px) {
     .office-parts { padding: 4px 10px 8px; }
     .office-part { height: 36px; padding: 0 14px; }
     .office-card { align-self: stretch; flex-wrap: wrap; max-width: none; margin: 8px 10px 10px; padding: 13px 12px 12px; }

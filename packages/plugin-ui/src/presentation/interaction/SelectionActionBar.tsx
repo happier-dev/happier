@@ -30,6 +30,8 @@ export type HappierSelectionActionBarAction = Readonly<{
   /** Already-translated. Printed while the bar's labels show; always the action's spoken name and help text. */
   label: string;
   accessibilityLabel?: string;
+  /** `glyph`: a small companion of the main verb (Copy) that never prints its words; its help text still names it. */
+  presentation?: 'label' | 'glyph';
   /** One `primary` per bar; `destructive` for the irreversible one. Everything else is quiet. */
   emphasis?: 'primary' | 'secondary' | 'destructive';
   disabled?: boolean;
@@ -277,6 +279,8 @@ type Presented = Readonly<{
 
 type Geometry = (typeof GEOMETRY)[keyof typeof GEOMETRY];
 
+const wordsOf = (action: HappierSelectionActionBarAction, labels: 'shown' | 'hidden') => action.presentation === 'glyph' ? 'hidden' : labels;
+
 function actionBoxStyle(geometry: Geometry, labels: 'shown' | 'hidden'): HappierPortableStyle {
   return labels === 'shown'
     ? { height: geometry.action, minWidth: geometry.action, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, borderRadius: geometry.actionRadius }
@@ -473,9 +477,9 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         {presented.label !== undefined ? <View style={countBoxStyle}>{countFace(labels)}</View> : null}
         {labels === 'shown' && presented.count !== undefined ? statusFace() : null}
         {presented.label !== undefined && presented.actions.length > 0 ? divider : null}
-        {listed.map((action) => <View key={action.id} style={actionBoxStyle(geometry, labels)}
+        {listed.map((action) => <View key={action.id} style={actionBoxStyle(geometry, wordsOf(action, labels))}
           {...(labels === 'shown' && onLabeledVerbLayout ? { onLayout: (event: LayoutChangeEvent) => onLabeledVerbLayout(action.id, event.nativeEvent.layout.width) } : {})}
-        >{actionFace(action, labels)}</View>)}
+        >{actionFace(action, wordsOf(action, labels))}</View>)}
         {menuOnly ? <View style={glyphBox}>{props.host.renderGlyph('more', foreground, geometry.glyph)}</View> : null}
         {collapse ? <View style={glyphBox}>{collapseFace}</View> : null}
         {dismiss ? <View style={dismissBoxStyle}>{dismissFace}</View> : null}
@@ -551,7 +555,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
           {layout.inline.map((action) => (
             <View key={action.id} onLayout={event => { verbLayouts.current.set(action.id, event.nativeEvent.layout); }} ref={(node) => { verbAnchor(action.id).current = node; }} collapsable={false}>
             {/* Words already on the verb need no help text of their own; its keys, or a lone glyph's name, do. */}
-            {hinted(layout.labels === 'shown' && action.shortcutCommandId === undefined ? '' : action.label, action.shortcutCommandId, action.id, (
+            {hinted(wordsOf(action, layout.labels) === 'shown' && action.shortcutCommandId === undefined ? '' : action.label, action.shortcutCommandId, action.id, (
             <HappierPressable
               tabIndex={action.id === tabStop ? 0 : -1}
               controlRef={node => { if (node) controls.current.set(action.id, node as View); else controls.current.delete(action.id); }}
@@ -582,13 +586,13 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
               } : {})}
               // Rounded, never clipping: the hit area reaches past the pill, so its primary fill carries the radius itself.
               style={({ pressed, focused }) => ({
-                ...actionBoxStyle(geometry, layout.labels),
+                ...actionBoxStyle(geometry, wordsOf(action, layout.labels)),
                 ...HAPPIER_FOCUS_RING_DELEGATED_STYLE,
                 ...happierFocusRingStyle({ visible: focused, color: inkOf(action), placement: 'inset' }),
                 opacity: action.disabled ? 0.45 : pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
               })}
             >
-              {actionFace(action, layout.labels)}
+              {actionFace(action, wordsOf(action, layout.labels))}
             </HappierPressable>
             ), action.hintHidden)}
             </View>

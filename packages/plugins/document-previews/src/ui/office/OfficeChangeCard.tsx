@@ -13,6 +13,8 @@ export type OfficeReview = Readonly<{
     busy: boolean;
 }>;
 
+/** Marks where the new value stands in the translated sentence, so that it can be set in bold there. */
+const NEW_VALUE = '\u0001';
 const shown = (text: string | undefined, value: Delta['before']) => text ?? (value === null ? '' : String(value));
 
 /** Stands under the file, never over it: what changed, what follows from it, and the person's answer. */
@@ -64,9 +66,8 @@ export function OfficeChangeCard({ review, head, notes = [], onPrevious, onNext,
                 {line}
                 {count > 1 ? <small>{copy('officePage.ofChanges', { number: index + 1, count })}</small>
                     : follows ? <small data-testid="office-change-follows">{copy('officePage.follows', {
-                        name: follows.name ?? officePlaceWords(copy, follows.place),
-                        after: shown(follows.afterText, follows.after), before: shown(follows.beforeText, follows.before),
-                    })}</small> : null}
+                        name: follows.name ?? officePlaceWords(copy, follows.place), after: NEW_VALUE, before: shown(follows.beforeText, follows.before),
+                    }).split(NEW_VALUE).flatMap((words, part) => part ? [<b key={part}>{shown(follows.afterText, follows.after)}</b>, words] : [words])}</small> : null}
                 {notes.length > 0 ? <small data-testid="office-change-notes">{notes.join(' ')}</small> : null}
             </button>
             {count > 1 ? <IconButton accessibilityLabel={copy('officePage.next')} disabled={index === count - 1} onPress={onNext}

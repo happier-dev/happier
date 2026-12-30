@@ -47,6 +47,8 @@
   "plugins.documentPreviews.officePage.onSlide": "{slide}, « {text} »",
   "plugins.documentPreviews.officePage.selection": "Endroit sélectionné",
   "plugins.documentPreviews.officePage.addToMessage": "Ajouter au message",
+  "plugins.documentPreviews.officePage.copy": "Copier",
+  "plugins.documentPreviews.officePage.copied": "Copié",
   "plugins.documentPreviews.officePage.clearSelection": "Effacer la sélection",
   "plugins.documentPreviews.officePage.noMessage": "Ouvrez d’abord une session, puis ajoutez ceci à votre message.",
   "plugins.documentPreviews.officePage.notAdded": "Impossible d’ajouter ceci à votre message.",

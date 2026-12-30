@@ -9,7 +9,7 @@
 .office-paragraph-before p { max-height: 24dvh; overflow-y: auto; font: 14px/21px Georgia, 'Times New Roman', serif; color: var(--o-quiet); white-space: pre-line; }
 .office-paragraph-before p:focus-visible { outline: 2px solid var(--happier-plugin-color-focus); outline-offset: 2px; }
 
-@media (max-width: 600px) {
+@media (max-width: 480px) {
     .office-paragraph-before { width: calc(100% - 28px); margin-top: 10px; }
     .office-paragraph-before p { max-height: 18dvh; }
 }

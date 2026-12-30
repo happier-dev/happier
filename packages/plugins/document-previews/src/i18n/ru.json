@@ -47,6 +47,8 @@
   "plugins.documentPreviews.officePage.onSlide": "{slide}, «{text}»",
   "plugins.documentPreviews.officePage.selection": "Выбранное место",
   "plugins.documentPreviews.officePage.addToMessage": "Добавить в сообщение",
+  "plugins.documentPreviews.officePage.copy": "Копировать",
+  "plugins.documentPreviews.officePage.copied": "Скопировано",
   "plugins.documentPreviews.officePage.clearSelection": "Снять выделение",
   "plugins.documentPreviews.officePage.noMessage": "Сначала откройте сеанс, затем добавьте это в сообщение.",
   "plugins.documentPreviews.officePage.notAdded": "Не удалось добавить это в сообщение.",

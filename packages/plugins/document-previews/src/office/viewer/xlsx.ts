@@ -69,7 +69,7 @@ async function readMarkStyle(instance: XlsxAsyncEditorApi, sheet: number, ref: s
 
 const scrollSelector = '[data-testid="xlsx-scroll"]';
 const overlaySelector = '[data-testid="xlsx-overlay-host"]';
-const PHONE_WIDTH = 600;
+const PHONE_WIDTH = 480;
 const PHONE_FIRST_VIEW = 'A1:Z60';
 const ROW_HEADER_WIDTH = 46;
 /** A column is as wide as so many digits of the sheet's own font. */
@@ -93,7 +93,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     let disposed = false;
     // The viewer always holds a selection, its own first cell included. It counts once a person points or types in the grid.
     let pointed = false;
-    const point = () => { pointed = true; };
+    const setPointed = (value: boolean) => { pointed = value; container.toggleAttribute('data-pointed', value); };
+    const point = () => setPointed(true);
     container.addEventListener('pointerdown', point, { capture: true, signal });
     container.addEventListener('keydown', point, { capture: true, signal });
     const partListeners = new Set<(value: OfficeParts) => void>();
@@ -287,7 +288,9 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             if (disposed || signal.aborted) throw new DOMException('Office viewer closed', 'AbortError');
             edition?.abort();
             edition = new AbortController();
-            pointed = false;
+            setPointed(false);
+            // A picture can't be turned for a dark page; file names stand uncompressed in the package.
+            container.toggleAttribute('data-pictures', new TextDecoder('latin1').decode(bytes).includes('xl/media/'));
             const opening = edition.signal;
             typing.opened(bytes, opening);
             const scroll = container.querySelector(scrollSelector);
@@ -380,7 +383,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         async goTo(place) {
             const sheet = place.format === 'xlsx' && sheets.find(sheet => sheet.name === place.sheet);
             if (!sheet || place.format !== 'xlsx') throw new PluginError({ code: 'office_place_unavailable' });
-            pointed = false;
+            setPointed(false);
             await navigate(sheet, readRange(place.range), true);
         },
         mark(next) {

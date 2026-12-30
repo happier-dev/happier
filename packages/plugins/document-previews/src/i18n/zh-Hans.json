@@ -47,6 +47,8 @@
   "plugins.documentPreviews.officePage.onSlide": "{slide}，“{text}”",
   "plugins.documentPreviews.officePage.selection": "所选位置",
   "plugins.documentPreviews.officePage.addToMessage": "添加到消息",
+  "plugins.documentPreviews.officePage.copy": "复制",
+  "plugins.documentPreviews.officePage.copied": "已复制",
   "plugins.documentPreviews.officePage.clearSelection": "清除所选内容",
   "plugins.documentPreviews.officePage.noMessage": "请先打开一个会话，再将其添加到消息。",
   "plugins.documentPreviews.officePage.notAdded": "无法将其添加到消息。",
