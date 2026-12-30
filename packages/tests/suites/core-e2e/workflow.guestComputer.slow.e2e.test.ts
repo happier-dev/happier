@@ -1206,7 +1206,9 @@ it('starts and reopens encrypted Reviews on a computer shared with Full access f
     cli: await cli.executeReviewed('review.start', review, placement),
     app: await guest.withPersonActionClient(execute => execute('review.start', review, placement)),
   };
-  const reviews = await Promise.all(Object.entries(launched).map(async ([surface, result]) => {
+  // One after the other: every App read signs in to the same App storage of this process.
+  const reviews: { read: { reviewId: string; includeHeaderArtifact: true }; opened: ReturnType<typeof ReviewGetResponseV1Schema.parse> }[] = [];
+  for (const [surface, result] of Object.entries(launched)) {
     if (!result.ok || !result.result || typeof result.result !== 'object' || !('reviewRound' in result.result)
       || !('results' in result.result) || !Array.isArray(result.result.results)) {
       throw new Error(`${surface} did not start a Review: ${JSON.stringify(result)}`);
@@ -1219,8 +1221,8 @@ it('starts and reopens encrypted Reviews on a computer shared with Full access f
     const opened = ReviewGetResponseV1Schema.parse(await accept(guest, 'review.get', read));
     expect(opened.review).toMatchObject({ reviewId, sourceKind: 'direct', currentRoundOrdinal: 1 });
     expect(opened.reviewHeader).toMatchObject({ title: expect.any(String) });
-    return { read, opened };
-  }));
+    reviews.push({ read, opened });
+  }
   expect(reviews[0]?.read.reviewId).not.toEqual(reviews[1]?.read.reviewId);
   await machine.restart();
   for (const { read, opened } of reviews) {
