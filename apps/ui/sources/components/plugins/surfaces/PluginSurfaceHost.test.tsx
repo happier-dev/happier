@@ -272,6 +272,7 @@ vi.stubGlobal('indexedDB', deviceIndexedDB);
 const GENERATED_DESTINATION_UNAVAILABLE_HOST_METHODS = new Set<PluginUiHostMethodV1>([
     'statOpenableContent',
     'readOpenableContent',
+    'watchOpenableContent',
     'openSurface',
     // Only an ephemeral-input mount installs the terminal settlement owner.
     // An ordinary generated destination must not advertise it.
