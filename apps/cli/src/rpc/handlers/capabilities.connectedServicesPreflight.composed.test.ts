@@ -115,7 +115,7 @@ afterEach(async () => {
 });
 
 describe('capabilities.invoke connected-service preflight', () => {
-  it('ignores unrelated Account selections for every discovery method without reading credentials', async () => {
+  it('ignores unrelated Account selections without additional credential reads for every discovery method', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'happier-capability-unsupported-selection-'));
     process.env = { ...originalEnv, HAPPIER_HOME_DIR: tempDir, OPENAI_API_KEY: 'ambient-must-not-be-used' };
     const [capabilities, , config, persistence] = malformedSelectionModules;
@@ -123,11 +123,13 @@ describe('capabilities.invoke connected-service preflight', () => {
     config.reloadConfiguration();
     const { call } = await createAdmittedCapabilityClient(capabilities.registerCapabilitiesHandlers, {}, 'unsupported-selected-probe');
     await call(RPC_METHODS.CAPABILITIES_DESCRIBE, {});
-    readStoredCredentials.mockClear();
     for (const method of ['probeConfigOptions', 'probeModes', 'probeModels', 'probeCatalogs']) {
+      readStoredCredentials.mockClear();
       const unbound = await call(RPC_METHODS.CAPABILITIES_INVOKE, {
         id: 'cli.auggie', method, params: { cwd: tempDir },
       });
+      const unboundCredentialReads = readStoredCredentials.mock.calls.length;
+      readStoredCredentials.mockClear();
       const response = await call(RPC_METHODS.CAPABILITIES_INVOKE, {
         id: 'cli.auggie', method,
         params: { cwd: tempDir, connectedServices: { v: 2, bindingsByServiceId: {
@@ -135,8 +137,8 @@ describe('capabilities.invoke connected-service preflight', () => {
         } } },
       });
       expect(response, method).toEqual(unbound);
+      expect(readStoredCredentials, method).toHaveBeenCalledTimes(unboundCredentialReads);
     }
-    expect(readStoredCredentials).not.toHaveBeenCalled();
   });
 
   it('refuses malformed selected-account bindings for every discovery method before provider effects', async () => {

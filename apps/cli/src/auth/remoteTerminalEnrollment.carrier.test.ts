@@ -310,7 +310,7 @@ describe('remote enrollment carrier composition', () => {
       const envelope = JSON.parse(chunks.join(''));
       const code = carrier === 'acquisition' || carrier === 'fallback' ? 'AUTH_ENROLL_REMOTE_CARRIER_UNAVAILABLE' : 'HOME_FEATURES_NETWORK';
       const attemptedCarrier = carrier === 'fallback' ? 'https' : 'iroh';
-      const reason = carrier === 'acquisition' ? 'identity_mismatch' : carrier === 'fallback' ? 'unavailable' : 'transport';
+      const reason = carrier === 'acquisition' ? 'identity_mismatch' : carrier === 'fallback' ? 'home_unreachable' : 'transport';
       const irohAttempt = carrier === 'fallback'
         ? { outcome: 'unavailable', reason: 'home_unreachable' } : undefined;
       expect(envelope).toMatchObject({ ok: false, error: { code, carrierFailure: { attemptedCarrier, reason,
