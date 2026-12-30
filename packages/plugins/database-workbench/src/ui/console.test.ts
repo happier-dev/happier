@@ -353,10 +353,10 @@ it.each(['late rows', 'late engine error', 'late page', 'settled page'] as const
             statementRanges: databaseStatementRangesV1,
             client: { presentDeviceStorageError(error) { throw error; } },
         }, 'target', 1);
-        const savedQuery = (queryId: string, sql: string) => ({
+        const savedQuery = (queryId: string, sql: string): Parameters<typeof console.openSaved>[0] => ({
             ...connectionRef, queryId, sql, rowId: queryId + ':1', revision: 1, label: queryId, connectionRef,
             parameters: [], visibility: 'private', contentDigest: 'a'.repeat(64), status: 'verified', access: 'owner',
-        } as const);
+        });
         const first = savedQuery('first', 'select 1');
         const second = savedQuery('second', 'select 2');
         const pageResult = (value: string) => ({
@@ -371,7 +371,7 @@ it.each(['late rows', 'late engine error', 'late page', 'settled page'] as const
         const firstPage = pageResult('1');
         const run = console.run();
         const next = console.next();
-        const gesture = { signal: run.signal };
+        const gesture = { signal: run.signal! };
         await console.openSaved(first);
         expect(await run.controller.prepare(gesture)).toMatchObject({ input: { savedQuery: { rowId: first.rowId } } });
 
@@ -458,7 +458,7 @@ it.each([
     await console.setText(write);
     console.setMode('write');
     const run = console.run();
-    const gesture = { signal: run.signal };
+    const gesture = { signal: run.signal! };
     expect(await run.controller.prepare(gesture)).toMatchObject({ input: { mode: 'write', statements: [{ sql: write }] } });
 
     await console.openSaved({ ...connectionRef, queryId: 'saved', rowId: 'saved:1', revision: 1, label: 'Saved',

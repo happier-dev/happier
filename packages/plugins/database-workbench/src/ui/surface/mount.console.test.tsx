@@ -12,6 +12,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import type { WorkbenchInstance } from '../workbench.js';
 import { workbenchTargetKey } from '../workbench.js';
 import { useWorkbenchMount } from './mount.js';
+import { createDeferred } from '../../../../../../apps/cli/src/testkit/async/deferred.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -162,8 +163,8 @@ it.each(['engine error', 'unknown outcome'] as const)('shows a detached write %s
     const targetKey = workbenchTargetKey(descriptor.target);
     const scope = { kind: 'catalog' as const };
     const mounted: { instance?: WorkbenchInstance } = {};
-    const entered = Promise.withResolvers<void>();
-    const settled = Promise.withResolvers<PluginUiActionControlExecution>();
+    const entered = createDeferred<void>();
+    const settled = createDeferred<PluginUiActionControlExecution>();
     const action = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => {
         entered.resolve();
         return settled.promise;
