@@ -38,6 +38,9 @@ describe('HappierPictureComparison', () => {
     expect(slider(view.container).getAttribute('aria-label')).toBe('Compare the design and Built 3');
     await act(async () => { slider(view.container).dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); });
     expect(slider(view.container).getAttribute('aria-valuenow')).toBe('55');
+    expect(slider(view.container).style.outlineColor).toBe('rgb(0, 119, 255)');
+    await act(async () => { slider(view.container).dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
+    expect(slider(view.container).style.outlineColor).toBe('');
     const box = view.container.querySelector<HTMLElement>('[data-testid="pair-slider"]')!;
     vi.spyOn(box, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 400));
     await act(async () => {
@@ -82,6 +85,15 @@ describe('HappierPictureComparison', () => {
     expect([left, top]).toEqual(['74%', '60%']);
     await view.render(<HappierPictureComparison {...props} view="after" marksQuiet />);
     expect(getComputedStyle(number().parentElement!).pointerEvents).toBe('none');
+    await view.unmount();
+  });
+
+  it('keeps the proportions of a picture of its own under the divider', async () => {
+    const view = await mountThroughReactNativeWeb(<HappierPictureComparison {...props} view="slider" after={{ ...props.after, apart: true, size: { width: 1200, height: 1600 } }} />);
+    const page = view.container.querySelector<HTMLElement>('[data-testid="pair-after-page"]')!;
+    const picture = page.querySelector<HTMLElement>('img')!.closest<HTMLElement>('[style*="left"]')!;
+    const share = (value: string) => Number.parseFloat(value) / 100;
+    expect(Number.parseFloat(page.style.aspectRatio) * share(picture.style.width) / share(picture.style.height)).toBeCloseTo(1200 / 1600);
     await view.unmount();
   });
 

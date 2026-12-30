@@ -4,6 +4,7 @@ import { Path, Svg } from 'react-native-svg';
 
 import { useOptionalHappierUiAccessibility, useOptionalHappierUiTheme } from '../../environment/context.js';
 import { HAPPIER_MOTION_V1 } from '../interaction/motion.js';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, happierFocusRingStyle, isHappierFocusVisible } from '../interaction/focusVisible.js';
 import { HappierPressable } from '../interaction/Pressable.js';
 import { HappierText } from '../text/Text.js';
 import { resolveHappierTypeScale } from '../text/typeScale.js';
@@ -260,6 +261,8 @@ function Slider({ before, after, colors, sliderLabel, testID, captionBackdrop, b
   beforeFrame: FrameProps; afterFrame: FrameProps; split: number; setSplit: Dispatch<SetStateAction<number>>; scroll: Scroll; children: ReactNode;
 }>) {
   const box = useRef<View>(null);
+  const [focused, setFocused] = useState(false);
+  const ring = happierFocusRingStyle({ visible: focused, color: colors.mark });
   const to = (value: number) => setSplit(Math.max(0, Math.min(100, value)));
   const by = (step: number) => setSplit((value) => Math.max(0, Math.min(100, value + step)));
   const follow = (event: GestureResponderEvent) => {
@@ -268,6 +271,8 @@ function Slider({ before, after, colors, sliderLabel, testID, captionBackdrop, b
   };
   const keys = {
     tabIndex: 0,
+    onFocus: (event: Readonly<{ target: unknown }>) => setFocused(isHappierFocusVisible(event.target)),
+    onBlur: () => setFocused(false),
     onKeyDown: (event: Readonly<{ key?: string; nativeEvent?: Readonly<{ key?: string }>; preventDefault(): void }>) => {
       const key = event.key ?? event.nativeEvent?.key;
       if (key === 'ArrowLeft' || key === 'ArrowDown') by(-STEP);
@@ -275,33 +280,36 @@ function Slider({ before, after, colors, sliderLabel, testID, captionBackdrop, b
       else if (key === 'Home') to(0);
       else if (key === 'End') to(100);
       else return;
+      setFocused(true);
       event.preventDefault();
     },
   } as object;
   const covered = split / 100;
+  // A picture of its own (`apart`) is longer or shorter than the design: each keeps its proportions, and the longer one says how far it scrolls.
+  const longer = beforeFrame.window.height / beforeFrame.window.width < afterFrame.window.height / afterFrame.window.width ? afterFrame.window : beforeFrame.window;
   return <View ref={box} testID={testID && `${testID}-slider`} style={[{ position: 'relative' }, WEB_SLIDER]}
     onStartShouldSetResponder={() => true} onMoveShouldSetResponder={() => true}
     // A finger may only be about to scroll the page: the divider follows its movement and its tap, not its first touch.
     onResponderMove={follow} onResponderRelease={follow}>
-    <Frame {...afterFrame}><Page window={beforeFrame.window} scroll={scroll} style={WEB_SLIDER_TOUCH}>
-      <Picture side={before} {...beforeFrame} />
+    <Frame {...afterFrame}><Page window={longer} scroll={scroll} style={WEB_SLIDER_TOUCH}>
+      <View style={ownLength(beforeFrame.window)}><Picture side={before} {...beforeFrame} /></View>
       <View testID={testID && `${testID}-after`} style={Platform.OS === 'web' ? [FILL, { clipPath: `inset(0 0 0 ${split}%)`, backgroundColor: colors.inset } as ViewStyle]
         : [FILL, { left: percent(covered), overflow: 'hidden', backgroundColor: colors.inset }]}>
         <View style={Platform.OS === 'web' ? FILL : { position: 'absolute', top: 0, bottom: 0, right: 0, width: percent(1 / Math.max(1 - covered, 0.001)) }}>
-          <Picture side={after} {...afterFrame} coveredShare={covered} />
+          <View testID={testID && `${testID}-after-page`} style={ownLength(afterFrame.window)}><Picture side={after} {...afterFrame} coveredShare={covered} /></View>
         </View>
       </View>
-      {children}
+      <View style={[ownLength(afterFrame.window), { pointerEvents: 'box-none' }]}>{children}</View>
     </Page></Frame>
     <View style={[{ position: 'absolute', zIndex: 4, top: -8, bottom: -8, left: percent(covered), width: 2, marginLeft: -1, backgroundColor: colors.handle, boxShadow: '0 0 0 .5px rgba(0,0,0,.3)' }]}>
       <View style={{ height: '50%', marginBottom: -KNOB / 2 }} />
       <View role="slider" aria-label={sliderLabel} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(split)}
         accessible accessibilityActions={ADJUST} onAccessibilityAction={({ nativeEvent }) => by(nativeEvent.actionName === 'increment' ? STEP : -STEP)} {...keys}
         style={[{ width: KNOB, height: KNOB, marginLeft: 1 - KNOB / 2, borderRadius: KNOB / 2, alignItems: 'center', justifyContent: 'center',
-          backgroundColor: colors.handle, boxShadow: HANDLE_EDGE }, stickyKnob(captionBackdrop ? 44 : 12)]}>
-        <View style={HANDLE_RING}>
+          backgroundColor: colors.handle, boxShadow: HANDLE_EDGE }, ring ?? HAPPIER_FOCUS_RING_DELEGATED_STYLE, stickyKnob(captionBackdrop ? 44 : 12)]}>
+        <View style={[HANDLE_RING, ring]}>
           <Svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke={colors.onHandle} strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round">
-            <Path d="m8 9 4-4 4 4M8 15l4 4 4-4" />
+            <Path d="m9 8-4 4 4 4M15 8l4 4-4 4" />
           </Svg>
         </View>
       </View>
@@ -309,6 +317,7 @@ function Slider({ before, after, colors, sliderLabel, testID, captionBackdrop, b
   </View>;
 }
 
+const ownLength = ({ width, height }: PictureComparisonWindow): ViewStyle => ({ position: 'absolute', top: 0, left: 0, right: 0, aspectRatio: width / height });
 const HANDLE_EDGE = '0 0 0 1px rgba(0,0,0,.14), 0 1px 4px rgba(0,0,0,.3)';
 const HANDLE_RING: ViewStyle = { width: 14, height: 14, borderRadius: 7, boxShadow: HANDLE_EDGE };
 
