@@ -39,7 +39,8 @@ import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnv
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 
 const counters = vi.hoisted(() => new Map<string, ReturnType<typeof createRenderCommitCounter>>());
-const transcriptList = vi.hoisted(() => ({ state: null as null | Readonly<{ props: unknown }> }));
+const transcriptList = vi.hoisted(() => ({ state: null as null | Readonly<{ props: unknown;
+    refHandle: Readonly<{ scrollToIndex: ReturnType<typeof vi.fn> }> }> }));
 vi.mock('react-native', async () => {
     const React = await import('react');
     const { createRenderCommitCounter, useRenderCommitCounter } = await import('@/dev/testkit/performance/counts');
@@ -1423,26 +1424,28 @@ it.each([
     } finally { await screen.unmount(); }
 });
 
-it('loads one-round Debate facts for Agent returns on a cold Discussion and folds around the digest', async () => {
+it.each(['ordinary open', 'linked reply'] as const)('loads Debate facts for a cold Discussion on %s', async entry => {
     const { serverId, fixture, newMessage, workflowRows } = await prepareLongDiscussion();
     const root = fixture.messages[0]!;
     // REPLAY4-1108: native Session leaves publish Agent returns, with their exact
     // Workflow invocation under replyReturn.workflow rather than producer kind workflow.
     const rows = [
-        { id: 'f4a83613-647f-43ca-bdf5-9fb61e17b3fd', blockId: 'reply', sessionId: 'speaker', text: 'Tea offers a gentler caffeine lift.' },
-        { id: 'f9872160-6c15-493a-be44-28414a9ebd41', blockId: 'default-digest', sessionId: 'summarizer', text: 'The round summary.' },
+        { id: 'f4a83613-647f-43ca-bdf5-9fb61e17b3fd', round: 0, blockId: 'reply', sessionId: 'speaker', text: 'Tea offers a gentler caffeine lift.' },
+        { id: 'f9872160-6c15-493a-be44-28414a9ebd41', round: 0, blockId: 'default-digest', sessionId: 'summarizer', text: 'The first round summary.' },
+        { id: 'f4a83613-647f-43ca-bdf5-9fb61e17b3fe', round: 1, blockId: 'reply', sessionId: 'speaker', text: 'Coffee works with breakfast.' },
+        { id: 'f9872160-6c15-493a-be44-28414a9ebd42', round: 1, blockId: 'default-digest', sessionId: 'summarizer', text: 'The second round summary.' },
     ].map((leaf, index) => {
         const invocation = createWorkflowInvocationIndexFixture({ id: leaf.id, runId: 'run-1', sequence: String(index + 1), lifecycle: 'completed' });
         const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
             logicalInvocationRecordId: leaf.id, invocationPath: { blockId: leaf.blockId,
-                scope: [{ kind: 'iteration', blockId: 'rounds', index: 0 },
+                scope: [{ kind: 'iteration', blockId: 'rounds', index: leaf.round },
                     ...(leaf.blockId === 'reply' ? [{ kind: 'iteration', blockId: 'speakers', index: 0 }] : [])] },
             blockKind: 'step', attempt: '0', result: leaf.text,
             execution: { kind: 'session', sessionId: leaf.sessionId, localInputId: `input-${leaf.id}` } });
         const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
             binding: { v: 1, purpose: 'invocation_progress', accountId: 'alice', runId: 'run-1', recordId: leaf.id,
                 sequence: invocation.sequence, parentRecordId: invocation.parentRecordId, memberOrdinal: invocation.memberOrdinal, attempt: '0' }, progress }));
-        const message = { ...newMessage(index + 2), id: `answer-${leaf.blockId}`, replyTarget: { kind: 'message' as const, messageId: root.id },
+        const message = { ...newMessage(index + 2), id: `answer-${leaf.blockId}-${leaf.round}`, replyTarget: { kind: 'message' as const, messageId: root.id },
             producerV1: DiscussionProducerV1Schema.parse({ v: 1, kind: 'agent', sessionId: leaf.sessionId, runId: 'run-1',
                 replyReturn: { serverId, requestLocalId: `input-${leaf.id}`, outcome: 'answer',
                     workflow: { runId: 'run-1', invocationRecordId: leaf.id, invocationAttempt: '0' } } }),
@@ -1460,16 +1463,27 @@ it('loads one-round Debate facts for Agent returns on a cold Discussion and fold
         throw new Error(`Unexpected storage operation:${input.operation}`);
     } });
     const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
-        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread',
+            ...(entry === 'linked reply' ? { messageId: rows[0]!.message.id } : {}) }} active /></AppPaneProvider>);
     await vi.waitFor(() => expect(screen.findByTestId('discussion-workflow-round:run-1:0')).not.toBeNull());
-    expect(screen.getTextContent()).toContain('The round summary.');
-    expect(screen.getTextContent()).not.toContain('Tea offers a gentler caffeine lift.');
+    await vi.waitFor(() => expect(screen.findByTestId('discussion-workflow-round:run-1:1')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('The first round summary.');
+    expect(screen.getTextContent()).toContain('The second round summary.');
+    expect(screen.getTextContent()).not.toContain('Coffee works with breakfast.');
+    if (entry === 'linked reply') {
+        expect(screen.getTextContent()).toContain('Tea offers a gentler caffeine lift.');
+        // The messages arrive before their rounds: the list ends on the round that holds the reply.
+        const { data } = transcriptList.state!.props as { data: readonly { kind: string; rows?: readonly { message: { id: string } }[] }[] };
+        const revealed = data[transcriptList.state!.refHandle.scrollToIndex.mock.lastCall![0].index];
+        expect(revealed?.rows?.map(row => row.message.id)).toContain(rows[0]!.message.id);
+    } else {
+        expect(screen.getTextContent()).not.toContain('Tea offers a gentler caffeine lift.');
+        await screen.pressByTestIdAsync('workflow-run-fold-toggle:run-1:round:0');
+        expect(screen.getTextContent()).toContain('Tea offers a gentler caffeine lift.');
+    }
     const reads = () => homes.requestsFor(route).map(request => request.input)
         .filter(input => input && typeof input === 'object' && 'operation' in input && input.operation === 'invocations.list');
     expect(reads()).toEqual([expect.objectContaining({ runId: 'run-1', progressEnvelopes: true })]);
-    await screen.pressByTestIdAsync('workflow-run-fold-toggle:run-1:round:0');
-    expect(screen.getTextContent()).toContain('Tea offers a gentler caffeine lift.');
-    expect(screen.getTextContent()).toContain('The round summary.');
     await screen.pressByTestIdAsync('workflow-run-fold-toggle:run-1:round:0');
     await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Tea offers a gentler caffeine lift.'));
     expect(reads()).toHaveLength(1);

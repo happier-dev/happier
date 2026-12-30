@@ -68,6 +68,29 @@ it('folds a finished round to its digest and reports only presented rows to the 
     expect(presented.mock.lastCall?.[1]).toEqual([]);
 });
 
+it('opens a folded round for each reply a link names, and keeps it as the person leaves it', async () => {
+    const { TranscriptContentDemandProvider } = await import('@/components/sessions/transcript/viewport/visibility/TranscriptRowContentDemand');
+    const round = { runId: 'debate', index: 0, messageIds: ['reply', 'answer', 'digest'], digestMessageId: 'digest',
+        speakerCount: 2, sitOut: [], allPassed: false, finished: true };
+    const rows = round.messageIds.map(id => ({ message: { id } }));
+    const presented = vi.fn();
+    const renderRound = (linkedMessageId: string, canPresent = true) => <TranscriptContentDemandProvider enabled={canPresent}>
+        <DiscussionWorkflowRoundRow round={round} rows={rows} linkedMessageId={linkedMessageId} resolveSessionLabel={() => null}
+            onVisibleMessageIdsChange={presented} digest={null}>{null}</DiscussionWorkflowRoundRow>
+    </TranscriptContentDemandProvider>;
+    // The digest already stands under the folded round.
+    const screen = await renderScreen(renderRound('digest'));
+    expect(presented.mock.lastCall?.[1]).toEqual(['digest']);
+    await act(async () => screen.update(renderRound('reply')));
+    expect(presented.mock.lastCall?.[1]).toEqual(round.messageIds);
+    await screen.pressByTestIdAsync('workflow-run-fold-toggle:debate:round:0');
+    await act(async () => screen.update(renderRound('reply', false)));
+    await act(async () => screen.update(renderRound('reply')));
+    expect(presented.mock.lastCall?.[1]).toEqual(['digest']);
+    await act(async () => screen.update(renderRound('answer')));
+    expect(presented.mock.lastCall?.[1]).toEqual(round.messageIds);
+});
+
 afterEach(async () => {
     viewport.width = 1440;
     viewport.height = 900;

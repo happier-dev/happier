@@ -1374,13 +1374,21 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         return next;
     }, [dataKey, displayMessages, managedRuns.runs, workflowRounds, messageLabels, props.target.address.serverId, discussionId, publishedByRun, readSourceExecutionRunEntry, sourceSubagents]);
     // Reveal a linked message once. The newest one is already where the thread opens.
-    const revealedMessageId = React.useRef<string | null>(null);
+    // Messages arrive before their Workflow rounds, so a reply is revealed again when its round takes it in.
+    const revealedMessage = React.useRef<Readonly<{ id: string; inRound: boolean }> | null>(null);
     React.useEffect(() => {
-        if (!messageId || revealedMessageId.current === messageId) return;
-        const index = items.findIndex(item => item.kind === 'human_message' && item.message.id === messageId);
-        if (index < 0) return;
-        revealedMessageId.current = messageId;
-        if (index < items.length - 1) void transcriptListRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0.5 });
+        const revealed = revealedMessage.current?.id === messageId ? revealedMessage.current : null;
+        if (!messageId || revealed?.inRound) return;
+        const index = items.findIndex(item => item.kind === 'human_message' ? item.message.id === messageId
+            : item.kind === 'workflow_round' && item.rows.some(row => row.message.id === messageId));
+        const item = items[index];
+        if (!item) return;
+        const round = item.kind === 'workflow_round' ? item : null;
+        if (revealed && !round) return;
+        revealedMessage.current = { id: messageId, inRound: round !== null };
+        // A round can be taller than the screen: aim at the reply's place in it, not at the round's middle.
+        const viewPosition = round ? (round.rows.findIndex(row => row.message.id === messageId) + 0.5) / round.rows.length : 0.5;
+        if (round || index < items.length - 1) void transcriptListRef.current?.scrollToIndex({ index, animated: false, viewPosition });
     }, [items, messageId]);
     // C7: a shared Bot's outward request waits in the thread that asked, under the Bot's reply to that
     // ask (or the ask itself while the Bot is blocked on it), joined by the request's admitted cause.
@@ -1632,7 +1640,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // Rows still receive narrow props, so waking a cell need not rerender its Markdown.
     const plainItemReply = isPlainItemDiscussion(discussion);
     const rowContext = React.useMemo(() => ({
-        plainItemReply,
+        plainItemReply, linkedMessageId: messageId,
         requesterApprovalsByMessage, proposalDocReads, proposalClient, shownProposalDocs,
         workflowMetadata: managedRuns.metadataByRunId,
         workflowAccess: managedRuns.callerAccessByRunId,
@@ -1646,7 +1654,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     }), [requesterApprovalsByMessage, proposalDocReads, proposalClient, shownProposalDocs,
         managedRuns.metadataByRunId, managedRuns.callerAccessByRunId, managedRuns.supportsAnotherRoundByRunId, managedRuns.retry, workflowInvocations.errors, workflowInvocations.byInvocationId,
         discussion?.archivedAt, discussion?.capabilities.postMessages, viewer, mutation, plainItemReply, props.source, mentionedSessionTitles, mentionedSessionAgentIds, rosterPresentations, threadViewed, accessRevoked,
-        openQuotedMessage, replyToMessage, dismissRefusal, taskSources.resolve, newestSendableAnswerId]);
+        openQuotedMessage, replyToMessage, dismissRefusal, taskSources.resolve, newestSendableAnswerId, messageId]);
     // The canonical Legend adapter admits only a primitive dataVersion. Adapt
     // actual context changes to that key; do not serialize the entire history.
     const rowContextVersion = React.useRef({ context: rowContext, revision: 0 });
@@ -1968,6 +1976,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             const digest = item.rows.find(row => row.message.id === item.round.digestMessageId);
             return <DiscussionWorkflowRoundRow round={item.round} resolveSessionLabel={resolveSessionLabel}
                 rows={item.rows}
+                linkedMessageId={messageId}
                 onVisibleMessageIdsChange={reportVisibleRoundMessageIds}
                 digest={digest ? renderMessageRow(digest) : null}>
                 {item.rows.map(row => <React.Fragment key={row.message.id}>{renderMessageRow(row)}</React.Fragment>)}
