@@ -24,8 +24,9 @@ export const TaskResourceContentV1Schema = lazyZodSchema(() => z.union([
 export type TaskResourceContentV1 = z.infer<typeof TaskResourceContentV1Schema>;
 const ownerDisplayName = z.optional(z.nullable(z.string()));
 export const TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 = 'resource_encryption_material_unavailable' as const;
+export const TaskResourceVersionV1Schema = z.number().check(z.int(), z.nonnegative());
 export const TaskResourceV1Schema = lazyZodSchema(() => z.extend(TaskResourceAddressV1Schema, {
-  version: z.number().check(z.int(), z.nonnegative()),
+  version: TaskResourceVersionV1Schema,
   content: TaskResourceContentV1Schema,
   access: ResourceCallerAccessV1Schema,
   encryptionMode: z.enum(['plain', 'e2ee']),
@@ -48,12 +49,12 @@ export const TaskResourcesListResponseV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export type TaskResourcesListResponseV1 = z.infer<typeof TaskResourcesListResponseV1Schema>;
 export const TaskResourceMutateRequestV1Schema = lazyZodSchema(() => z.strictObject({
-  expectedVersion: z.number().check(z.int(), z.nonnegative()), content: TaskResourceContentV1Schema,
+  expectedVersion: TaskResourceVersionV1Schema, content: TaskResourceContentV1Schema,
 }));
 export type TaskResourceMutateRequestV1 = z.infer<typeof TaskResourceMutateRequestV1Schema>;
 export const TaskResourceDeleteResponseV1Schema = lazyZodSchema(() => z.strictObject({ deleted: z.literal(true) }));
 export const TaskResourcePromotionV1Schema = lazyZodSchema(() => z.strictObject({
-  expectedVersion: z.number().check(z.int(), z.nonnegative()),
+  expectedVersion: TaskResourceVersionV1Schema,
   content: TaskResourceStoredJsonContentEnvelopeSchema,
   ownerKeyEnvelope: ResourceRecipientKeyEnvelopeInputV1Schema,
   recipientKeyEnvelopes: ResourceRecipientKeyEnvelopesV1Schema,

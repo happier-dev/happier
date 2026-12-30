@@ -187,7 +187,7 @@ it.each(['sequential', 'concurrent'])('recognizes a committed Task result in a f
     const saved = resource;
     expect(await runResult()).toMatchObject(settled);
     expect(await createExecutor().execute('tasks.internal.transition', input, { ...context, runtimeRunId: 'other-run' }))
-      .toMatchObject({ ok: false, errorCode: 'task_version_conflict' });
+      .toMatchObject({ ok: false, errorCode: 'task_claim_lost' });
     expect(await createExecutor().execute('tasks.internal.transition', { ...input, expectedVersion: 5 }, context))
       .toMatchObject({ ok: false, errorCode: 'task_version_conflict' });
     expect(await createExecutor().execute('tasks.internal.transition', { ...input, claim: { kind: 'result', report: 'Changed report' } }, context))
@@ -195,7 +195,9 @@ it.each(['sequential', 'concurrent'])('recognizes a committed Task result in a f
     expect(resource).toEqual(saved);
     expect(await createExecutor().execute('tasks.internal.edit', { scope, taskId, expectedVersion: 7, fields: { title: 'New title' } }, context))
       .toMatchObject({ ok: true, result: { status: 'applied', todo: { version: 8 } } });
-    expect(await runResult()).toMatchObject({ ok: false, errorCode: 'task_version_conflict' });
+    expect(await runResult()).toMatchObject({ ...settled, result: { ...settled.result,
+      todo: { ...settled.result.todo, title: 'Claimed task' } } });
+    expect(resource).toMatchObject({ version: 8, content: { t: 'plain', v: { title: 'New title' } } });
     expect(await createExecutor().execute('tasks.internal.transition', { ...input, expectedVersion: 7 }, context))
       .toMatchObject({ ok: false, errorCode: 'task_version_conflict' });
   } finally { restore(); await app.close(); }

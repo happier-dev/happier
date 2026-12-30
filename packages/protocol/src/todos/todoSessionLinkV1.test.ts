@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyTodoSessionLinkV1, buildTodoSessionLinkKeyV1, TodoItemV1Schema, TodoItemV1StoredSchema,
   TodoSessionLinkInputV1Schema, type TodoItemV1,
-  createTodoItemV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1,
+  createTodoItemV1, updateTodoItemV1, transitionTodoItemV1, transitionTodoClaimV1, resolveTodoStateV1,
   projectTodoSessionLinkFailureV1,
   resolveTodoSessionLinkInputV1,
 } from './todoSessionLinkV1.js';
@@ -64,6 +64,21 @@ describe('stored Todo session linking', () => {
     ]) expect(TodoItemV1Schema.safeParse({ ...created, blockedBy: [blocker] }).success).toBe(false);
     expect(TodoItemV1StoredSchema.safeParse({ ...created, blockedBy: [{ ...external, entryId: '' }] }).success).toBe(false);
     expect(TodoItemV1StoredSchema.parse(predecessor)).toEqual(predecessor);
+  });
+
+  it('normalizes person assignment without replacing a live worker, including a stored person assignee', () => {
+    const person = { kind: 'person' as const, accountId: 'legacy-responsible' };
+    const worker = { sessionId: 'working-session' };
+    const created = createTodoItemV1({ id: 'one', title: 'One', assignee: person }, 1);
+    expect(created).toMatchObject({ owner: person.accountId });
+    expect(created.assignee).toBeUndefined();
+    const legacy = { ...created, owner: 'older-owner', assignee: person };
+    const taken = transitionTodoClaimV1(legacy, 'started', { kind: 'take' }, worker, { ready: true }, 2);
+    expect(taken).toMatchObject({ ok: true, todo: { owner: person.accountId, assignee: { kind: 'session', ...worker } } });
+    if (!taken.ok) throw new Error(taken.reason);
+    const edited = updateTodoItemV1(taken.todo, { assignee: { ...person, accountId: 'new-responsible' } }, 3);
+    expect(edited).toMatchObject({ owner: 'new-responsible', assignee: { kind: 'session', ...worker }, attemptBinding: worker });
+    expect(updateTodoItemV1(legacy, { owner: null }, 4).owner).toBeUndefined();
   });
 
   it('retains predecessor records and projects task state into the existing done fields', () => {

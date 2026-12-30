@@ -683,19 +683,16 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     // does not compete against 60 list rows; already-loaded links stay displayed.
     pauseLinkReads: openEntry !== null,
     withSessionTitle: surface.filters.tasks === 'agents',
-    // Keep exact terminal events observed within this page when switching to a readiness filter.
     observeClaimRelease: true,
   });
   const taskAudience = surface.filters.tasks;
   const taskOrderSorted = taskAudience !== undefined && surface.sort !== undefined;
   const personalTaskOrder = usePersonalTaskOrder(taskAudience !== undefined, window.snapshot.taskProjection, refresh);
   const { doneOpen, collapsedGroups, chooseDoneExpanded } = useTriageTaskGroupDisclosure(taskAudience !== undefined);
-  const releasedClaimVersions = React.useMemo(() => sessionActivity.releasedClaims.size === 0 ? undefined
-    : Object.fromEntries(Array.from(sessionActivity.releasedClaims, ([key, claim]) => [key, claim.version])), [sessionActivity.releasedClaims]);
   const settledSortSources = window.snapshot.configuredSourcesReady ? window.snapshot.configuredSources : undefined;
   const windowLens = React.useMemo(
-    () => readTriageWindowLensV1(surface, undefined, releasedClaimVersions, settledSortSources),
-    [surface, releasedClaimVersions, settledSortSources],
+    () => readTriageWindowLensV1(surface, undefined, settledSortSources),
+    [surface, settledSortSources],
   );
   useTriageWindowLensBinding(window.setLens, windowLens);
   const completedSinceMs = windowLens.tasks?.completedSinceMs;
@@ -815,8 +812,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
             return pin === undefined ? [] : [pin];
           }) : marks.pins,
           readRows: incremental ? [] : readPinnedRows(),
-          lens: { query: windowLens.query, filters: windowLens.filters, sort: windowLens.sort,
-            ...(windowLens.releasedClaimVersions === undefined ? {} : { releasedClaimVersions: windowLens.releasedClaimVersions }) },
+          lens: { query: windowLens.query, filters: windowLens.filters, sort: windowLens.sort },
           groupOf,
           locale: surfaceContext.locale,
           workflowSubjectOf,
@@ -835,7 +831,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
             hasSessions: (key) => (sessionActivity.linkedSessions.get(key)?.length ?? 0) > 0,
           } }),
     }, previous),
-    [completedSinceMs, groupOf, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.releasedClaimVersions, windowLens.sort, workflowSubjectOf]
+    [completedSinceMs, groupOf, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.sort, workflowSubjectOf]
   );
   listPublication.setPlanner(planItems);
   const items = listsItems ? listPublication.getItems() : NO_LIST_ITEMS;
@@ -1011,7 +1007,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     }
     if (optimistic && !unchanged) {
       if (action.kind !== 'searchChanged') {
-        window.setLens(readTriageWindowLensV1(next, undefined, releasedClaimVersions, settledSortSources));
+        window.setLens(readTriageWindowLensV1(next, undefined, settledSortSources));
       }
       dispatch(action);
     }
@@ -1021,7 +1017,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       if (accepted !== null) setSearchDraft(current => current === searchDraft ? null : current);
     });
     return settled;
-  }, [reduceSurface, releasedClaimVersions, route, routeRefused, searchDraft, settledSortSources, submitRoute, surface, window.setLens]);
+  }, [reduceSurface, route, routeRefused, searchDraft, settledSortSources, submitRoute, surface, window.setLens]);
 
   const applyLensEdit = React.useCallback((
     action: TriageSurfaceActionV1,
@@ -3555,16 +3551,15 @@ function useTriageWindowLensBinding(
   setLens: (lens: TriageListLensV1) => void,
   lens: TriageListLensV1,
 ): void {
-  const { filters, limit, order, query, sort, smartPolicy, releasedClaimVersions } = lens;
+  const { filters, limit, order, query, sort, smartPolicy } = lens;
   const completedSinceMs = lens.tasks?.completedSinceMs;
 
   // Called before the page-view demand and after the window subscription.
   // Binding a cold window is not itself a materialization producer.
   React.useEffect(() => {
     setLens({ filters, limit, order, query, smartPolicy, ...(sort === undefined ? {} : { sort }),
-      ...(releasedClaimVersions === undefined ? {} : { releasedClaimVersions }),
       ...(completedSinceMs === undefined ? {} : { tasks: { completedSinceMs } }) });
-  }, [completedSinceMs, filters, limit, order, query, releasedClaimVersions, setLens, sort, smartPolicy]);
+  }, [completedSinceMs, filters, limit, order, query, setLens, sort, smartPolicy]);
 }
 
 /** A connection that could not be read while others still list rows: its name and why, and the fix beside them. */

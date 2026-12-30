@@ -84,6 +84,10 @@ import {
     TriageVerifyExistingReviewWorkspaceInputV1Schema,
     TriageVerifyExistingReviewWorkspaceResultV1Schema,
 } from './entrySessionProtocol.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { TaskResourceMutateRequestV1Schema, TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
+
 import type { TriageAdmittedSourceV1 } from './listEntries.js';
 
 /**
@@ -1132,6 +1136,8 @@ describe('the Session-start Action a mounted header can actually press', () => {
             ['todo.index', { key: 'todo.index', version: 1, value: { undoneOrder: ['task-1'], completedOrder: [] } }],
         ]);
         // The Account's stored rows are the boundary; the Task owner's own compare-and-set runs above them.
+        let takeWrites = 0;
+        let loseReply = true;
         const port = {
             read: async (key: string) => rows.get(key) ?? { value: null, version: -1 },
             list: async (prefix: string) => [...rows.values()].filter((row) => row.key.startsWith(prefix)),
@@ -1139,20 +1145,26 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 const errors = mutations.filter((row) => (rows.get(row.key)?.version ?? -1) !== row.version)
                     .map((row) => rows.get(row.key)!);
                 if (errors.length > 0) return { success: false as const, errors };
-                return { success: true as const, results: mutations.map((row) => {
+                takeWrites++;
+                const results = mutations.map((row) => {
                     rows.set(row.key, { key: row.key, value: row.value, version: row.version + 1 });
                     return { key: row.key, version: row.version + 1 };
-                }) };
+                });
+                if (loseReply) {
+                    loseReply = false;
+                    throw new Error('Task write reply lost');
+                }
+                return { success: true as const, results };
             },
         };
         const { collections } = createTestkitCorpusCollections();
-        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess(), spawnSuccess({ sessionId: 'session-b' })] });
+        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess(), spawnSuccess({ sessionId: 'session-b' })],
+            send: [{ status: 'rejected', code: 'session_input_archived' }] });
         const calls: string[] = [];
         const context = await createContext(collections, invoker, async (actionId, input) => {
             calls.push(String(actionId));
             if (actionId !== 'tasks.internal.transition') return await (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(actionId, input);
             const answer = await executeInternalTaskAction({ actionId, input, scope, port, requireCurrent: () => {}, createId: () => 'unused' });
-            if (answer.status === 'refused') throw new PluginError({ code: answer.reason, retryable: false });
             return answer;
         });
         const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
@@ -1165,17 +1177,125 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 attachments: [{ entryRef, display, title: 'Fix the import' }] },
         };
 
-        expect(await handler(start, context)).toMatchObject({ type: 'linked', sessionId: 'session-a' });
+        const pending = TriageStartEntrySessionResultV1Schema.parse(await handler(start, context));
+        const taskClaim = { attempt: { sessionId: 'session-a' }, version: 5 };
+        expect(pending).toMatchObject({ type: 'openPending', sessionId: 'session-a', taskClaim });
         expect(calls).toEqual(['session.spawn_new', 'tasks.internal.transition', 'session.message.send']);
         expect(rows.get('todo.task-1')?.value).toMatchObject({ state: 'started', attemptBinding: { sessionId: 'session-a' } });
+
+        const resumed = await handler({ ...start, resume: { phase: 'openPending', sessionId: 'session-a',
+            disposition: 'created', taskClaim } }, context);
+        expect(TriageStartEntrySessionResultV1Schema.parse(resumed)).toMatchObject({ type: 'linked', taskClaim });
+        expect(takeWrites).toBe(1);
+        const messages = invoker.callsFor('session.message.send');
+        expect(messages).toHaveLength(2);
+        expect(messages[1].input).toEqual(messages[0].input);
+        expect(invoker.callsFor('session.spawn_new')).toHaveLength(1);
 
         // The second person still saw version 4 as ready.
         calls.length = 0;
         expect(await handler({ ...start, destination: { ...NEW_DESTINATION, creationKey: 'creation-key-2' } }, context)).toMatchObject({
-            type: 'linkPending', sessionId: 'session-b', failure: { codes: ['task_version_conflict'] },
+            type: 'linkPending', sessionId: 'session-b', sessionAddress: { sessionId: 'session-b' },
+            takeRefusal: 'task_version_conflict', failure: { codes: ['task_version_conflict'] },
         });
         expect(calls).toEqual(['session.spawn_new', 'tasks.internal.transition']);
+        expect(takeWrites).toBe(1);
+        expect(invoker.callsFor('session.message.send')).toHaveLength(2);
         expect(rows.get('todo.task-1')?.value).toMatchObject({ attemptBinding: { sessionId: 'session-a' } });
+    });
+
+    it('gives the shared Task to the selected Session and releases only the returned attempt', async () => {
+        const scope = { serverId: 'home', accountId: 'requester' };
+        const address = { ownerAccountId: 'owner', taskId: 'task-1' };
+        const task = { id: address.taskId, title: 'Shared work', done: false, state: 'unstarted', createdAt: 1, updatedAt: 1 };
+        const personal = { key: 'todo.task-1', version: 4, value: { ...task, title: 'Personal work' } };
+        let resource = TaskResourceV1Schema.parse({ ...address, version: 4, access: 'edit',
+            encryptionMode: 'plain', encryptedDataKey: null, content: { t: 'plain', v: task } });
+        const setSharedTask = (value: unknown) => { resource = TaskResourceV1Schema.parse({ ...resource, content: { t: 'plain', v: value } }); };
+        let writes = 0;
+        let dropTakeReply = true;
+        const resources: TaskResourceClientOptionsV1 = {
+            accountId: scope.accountId, requireCurrent() {},
+            request: async ({ method, path, body }) => {
+                if (path === '/v1/tasks/owner/blocker') return { status: 404, body: { error: 'task_not_found' } };
+                if (path.startsWith('/v1/tasks?selection=')) {
+                    return { status: 200, body: { tasks: [], selectionApplied: true } };
+                }
+                expect(path).toBe('/v1/tasks/owner/task-1');
+                if (method === 'PUT') {
+                    if (resource.access === 'view') return { status: 403, body: { error: 'task_access_forbidden' } };
+                    const { expectedVersion, content } = TaskResourceMutateRequestV1Schema.parse(body);
+                    expect(expectedVersion).toBe(resource.version);
+                    writes++;
+                    resource = { ...resource, version: resource.version + 1, content };
+                    if (dropTakeReply) {
+                        dropTakeReply = false;
+                        throw new Error('Shared Task write reply lost');
+                    }
+                } else expect(method).toBe('GET');
+                return { status: 200, body: resource };
+            },
+            crypto: { randomBytes: () => new Uint8Array(32), openKey: async () => null, open: async () => null,
+                openAccount: async () => ({ value: null }), seal: async () => '', sealAccount: async () => '' },
+        };
+        let personalWrites = 0;
+        const port = {
+            read: async (key: string) => key === personal.key ? personal : { value: null, version: -1 },
+            list: async () => [personal],
+            mutate: async () => { personalWrites++; throw new Error('Unexpected write to the requester'); },
+        };
+        const transition = (input: unknown) => executeInternalTaskAction({ actionId: 'tasks.internal.transition',
+            input, scope, port, resources, requireCurrent() {}, createId: () => 'unused' });
+        const { collections } = createTestkitCorpusCollections();
+        const invoker = createTestkitActionInvoker();
+        const context = await createContext(collections, invoker, async (id, input) => id === 'tasks.internal.transition'
+            ? transition(input)
+            : (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(id, input));
+        const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
+        const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(address.taskId, address.ownerAccountId) };
+        const display = { locator: testkitLocator(), scopeLabel: 'Tasks' };
+        const start = {
+            ...START_INPUT_BASE, entryRef, display, workspaceMode: 'reference_only' as const,
+            destination: { kind: 'existing', sessionId: 'recipient', serverId: 'home' } as const,
+            finalOpen: 'suppressed' as const, take: { expectedVersion: 4 },
+            delivery: { kind: 'send' as const, text: 'Work on this.', idempotencyKey: 'give-shared-task',
+                attachments: [{ entryRef, display, title: task.title }] },
+        };
+        const run = async (input = start) => TriageStartEntrySessionResultV1Schema.parse(await handler(input, context));
+
+        setSharedTask({ ...task, blockedBy: ['blocker'] });
+        expect(await run()).toMatchObject({ type: 'linkPending', takeRefusal: 'task_not_ready' });
+        setSharedTask(task);
+        expect(await run({ ...start, take: { expectedVersion: 3 } })).toMatchObject({ type: 'linkPending', takeRefusal: 'task_version_conflict' });
+        resource = { ...resource, access: 'view' };
+        expect(await run()).toMatchObject({ type: 'linkPending', takeRefusal: 'task_access_forbidden' });
+        resource = { ...resource, access: 'edit' };
+        expect(writes).toBe(0);
+        expect(invoker.callsFor('session.message.send')).toHaveLength(0);
+
+        const taskClaim = { attempt: { sessionId: 'recipient' }, version: 5 };
+        expect(await run()).toMatchObject({ type: 'linked', disposition: 'existing', taskClaim });
+        expect(resource.content).toMatchObject({ t: 'plain', v: { state: 'started', attemptBinding: taskClaim.attempt } });
+        expect(writes).toBe(1);
+
+        // A replay of the same press recovers the version from the owner.
+        expect(await run()).toMatchObject({ type: 'linked', taskClaim });
+        const messages = invoker.callsFor('session.message.send');
+        expect(messages).toHaveLength(2);
+        expect(messages[1].input).toEqual(messages[0].input);
+        expect(await run({ ...start, take: { expectedVersion: 5 }, delivery: { ...start.delivery, idempotencyKey: 'different-press' } }))
+            .toMatchObject({ type: 'linkPending', takeRefusal: 'task_claimed' });
+        expect(invoker.callsFor('session.message.send')).toHaveLength(2);
+        expect(invoker.callsFor('session.spawn_new')).toHaveLength(0);
+        expect(writes).toBe(1);
+
+        const release = { ...address, expectedVersion: taskClaim.version, state: 'unstarted' };
+        expect(await transition({ ...release, claim: { kind: 'release', attemptBinding: { sessionId: 'another-attempt' } } }))
+            .toMatchObject({ status: 'refused', reason: 'task_claim_lost' });
+        expect(await transition({ ...release, claim: { kind: 'release', attemptBinding: taskClaim.attempt } }))
+            .toMatchObject({ status: 'applied', scope, todo: { ownerAccountId: address.ownerAccountId, version: 6, state: 'unstarted' } });
+        expect(writes).toBe(2);
+        expect(personalWrites).toBe(0);
     });
 
     it('never removes a link while starting a Session', async () => {

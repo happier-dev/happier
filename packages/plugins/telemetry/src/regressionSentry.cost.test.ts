@@ -120,11 +120,11 @@ async function settlement(sentry: Vendor, links: readonly TaskLink[], {
             return { status: 'ok', todos: tasks.filter(task => task.state === (value as { state: string }).state) };
         }
         if (id === 'tasks.internal.transition') {
-            const input = value as { taskId: string; state: string; claim: { deploymentId: string } };
+            const input = value as { taskId: string; claim: { deploymentId: string } };
             const task = tasks.find(task => task.id === input.taskId)!;
-            expect(input).toMatchObject({ ownerAccountId: taskOwner, expectedVersion: 1, state: targetState });
+            expect(input).toMatchObject({ ownerAccountId: taskOwner, expectedVersion: 1, claim: { comparison } });
             expect(task.version).toBe(1);
-            task.state = input.state;
+            task.state = targetState;
             task.version++;
             task.handoff.deploymentId = input.claim.deploymentId;
             return { status: 'applied', todo: task };

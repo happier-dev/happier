@@ -4,7 +4,7 @@ import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRecord } from '../inputs/inputRecords.js';
-import { TodoClaimMutationV1ProtocolSchema, TodoCreateInputV1Schema, TodoItemPatchV1Schema, TodoItemV1Schema,
+import { TodoClaimAttemptBindingV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TodoCreateInputV1Schema, TodoItemPatchV1Schema, TodoItemV1Schema,
   TodoReadinessReasonV1ProtocolSchema, TodoReadinessV1ProtocolSchema, TodoStateV1Schema } from '../todos/todoSessionLinkV1.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
 import { ResourceAccessLevelV1Schema, ResourceCallerAccessV1Schema } from '../teams/resourceGrantAccessV1.js';
@@ -21,6 +21,8 @@ export type InternalTaskActionId = z.infer<typeof InternalTaskActionIdSchema>;
 export const InternalTaskScopeSchema = lazyZodSchema(() => z.strictObject({ serverId: z.string().check(z.minLength(1)), accountId: z.string().check(z.minLength(1)) }));
 export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(TodoItemV1Schema, { settledClaim: true, planOrigin: true }), { state: TodoStateV1Schema,
   version: z.optional(TaskResourceV1Schema.shape.version),
+  lastReturned: z.optional(z.strictObject({ by: asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema),
+    version: TaskResourceV1Schema.shape.version })),
   readiness: z.optional(asProtocolZod(TodoReadinessV1ProtocolSchema)),
   ownerAccountId: z.optional(z.string().check(z.minLength(1))), access: z.optional(ResourceCallerAccessV1Schema),
   ownerDisplayName: TaskResourceV1Schema.shape.ownerDisplayName, sharedByName: TaskResourceV1Schema.shape.sharedByName,
@@ -61,7 +63,9 @@ export const InternalTaskEditInputSchema = lazyZodSchema(() => z.strictObject({ 
     hold: z.optional(z.nullable(z.strictObject({ reason: z.optional(z.string()) }))),
   }) }));
 export const InternalTaskTransitionInputSchema = lazyZodSchema(() => z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
-  expectedVersion, state: TodoStateV1Schema, claim: z.optional(asProtocolZod(TodoClaimMutationV1ProtocolSchema)) }));
+  expectedVersion, state: z.optional(TodoStateV1Schema), claim: z.optional(asProtocolZod(TodoClaimMutationV1ProtocolSchema)) }).check(
+    z.refine(({ state, claim }) => state !== undefined || claim?.kind === 'merge' || claim?.kind === 'deployment' || claim?.kind === 'accept'),
+  ));
 export const InternalTaskDeleteInputSchema = lazyZodSchema(() => z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress }));
 export const InternalTaskReadInputSchema = lazyZodSchema(() => z.strictObject(taskAddress));
 /** The exact read of one Task, or the look-up of a saved plan by the plan itself. */

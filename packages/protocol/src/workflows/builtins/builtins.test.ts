@@ -432,7 +432,7 @@ describe('built-in workflow catalog', () => {
       const rendered = renderWorkflowActionTextV1(finish.input.claim.document, readWorkflowActionFieldTextEncodingV1(schema, 'claim'),
         index => [url, sentryIssueRef, deployTo.environmentId, deployTo.projectSourceId][index]);
       expect(rendered).toEqual({ ok: true, value: { kind: 'result', finish: {
-        kind: 'leave_in_review', prRef: { url }, ...(incident ? { sentryIssueRef, deployTo } : {}),
+        kind: incident ? 'leave_in_review' : 'mark_completed_on_merge', prRef: { url }, ...(incident ? { sentryIssueRef, deployTo } : {}),
       } } });
       if (incident) {
         const withoutIssue = leaves.find(block => block.id === 'finish-task-without-issue');

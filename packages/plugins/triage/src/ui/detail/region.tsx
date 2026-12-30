@@ -588,7 +588,10 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       }
       if (!mounted.current) return null;
     }
+    const taskVersion = isInternalTaskReferenceV1(request.entryRef) && action.target.kind === 'agent'
+      && readTriageActionIntentV1(action) !== 'ask' ? props.snapshot?.version : undefined;
     const startRequest = {
+      ...(taskVersion === undefined ? {} : { take: { expectedVersion: taskVersion } }),
       action,
       savedAction: executable.action,
       entryRef: request.entryRef,
@@ -624,10 +627,25 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     }
     const resolved = await resolveStartRequest(request);
     if (resolved?.kind !== 'ready') return resolved;
+    if (isInternalTaskReferenceV1(request.entryRef) && resolved.request.action.target.kind === 'agent'
+      && resolved.request.action.target.delivery === 'send' && readTriageActionIntentV1(resolved.request.action) !== 'ask'
+      && resolved.request.take === undefined) return { kind: 'unavailable' as const };
     controller.start(resolved.request);
     return null;
   }, [controller, pendingReview, props.snapshot, resolveStartRequest]);
   const prepareSend: NonNullable<TriageEntryActionControlsPropsV1['sendControl']>['prepare'] = async (request, options) => {
+    if (isInternalTaskReferenceV1(request.entryRef) && readTriageActionIntentV1(request.action) !== 'ask') {
+      const resolved = await resolveStartRequest(request);
+      if (options.signal.aborted || !mounted.current) return null;
+      if (resolved?.kind !== 'ready') return resolved;
+      if (resolved.request.take === undefined) return { kind: 'unavailable' };
+      const action = resolved.request.action;
+      const titleKey = readTriageActionTitleKeyV1(action);
+      return controller.prepareAction({ ...resolved.request, destinationChoice: 'existingSession',
+        sendPresentation: { actionLabel: titleKey === null ? action.label : text(titleKey, action.label),
+          untitledSession: text('plugins.triage.surface.actions.untitledSession', 'Untitled Session') },
+      }, options);
+    }
     // The displayed action narrows the chooser. Resolve the executable action only once a person picks.
     const selected = await selectTriageSendRecipientV1(host, { action: request.action, repository: props.repository }, options)
       .catch((error: unknown) => ({ kind: 'unavailable' as const, ...(isPluginError(error) ? { failure: error } : {}) }));

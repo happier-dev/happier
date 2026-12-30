@@ -595,6 +595,16 @@ export function isTriageActionTargetOfferableV1(
     return kind === 'agent' || kind === 'reviewStart';
 }
 
+export type TriageActionIntentV1 = 'review' | 'fix' | 'ask' | 'other';
+
+/** What an action does to the entry, read from its own declared target and workspace, never from its label. */
+export function readTriageActionIntentV1(action: TriageActionV1): TriageActionIntentV1 {
+  if (action.target.kind === 'reviewStart' || action.workspaceMode === 'pull_request') return 'review';
+  if (action.workspaceMode === 'repository') return 'fix';
+  if (action.workspaceMode === 'reference_only') return 'ask';
+  return 'other';
+}
+
 /** Whether this action has task intent rather than entry facts alone. */
 export function hasTriageActionInstructionSourceV1(
     target: TriageActionTargetV1,

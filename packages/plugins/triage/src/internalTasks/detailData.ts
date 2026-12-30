@@ -1,4 +1,7 @@
-import { ResourceCallerAccessV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+import {
+  ResourceCallerAccessV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema,
+  WorkerKeptArtifactAddressV1ProtocolSchema, defineProtocolArray, defineProtocolNumber, defineProtocolObject, defineProtocolString,
+} from '@happier-dev/plugin-sdk/protocol';
 
 import { TriageSourceReadSessionLinksResultV1Schema, type TriageEntryRefV1, type TriageSourceSessionLinksSliceV1 } from '@happier-dev/triage-protocol/v1';
 import type { InternalTaskListProjection } from './listProjection.js';
@@ -13,12 +16,28 @@ type TodoClaimAttemptBindingV1 = ReturnType<typeof TodoClaimAttemptBindingV1Prot
 export type InternalTaskDetailLinkV1 = Readonly<{ url: string; title?: string }>;
 type InternalTaskDetailAccessV1 = ReturnType<typeof ResourceCallerAccessV1ProtocolSchema.parse>;
 
+const earlierResultSchema = defineProtocolObject({
+  by: TodoClaimAttemptBindingV1ProtocolSchema,
+  version: defineProtocolNumber({ integer: true, minimum: 0 }),
+  report: defineProtocolString().optional(),
+  branch: defineProtocolString({ minLength: 1 }).optional(),
+  runLink: defineProtocolObject({
+    sessionId: defineProtocolString({ minLength: 1 }),
+    runId: defineProtocolString({ minLength: 1 }),
+  }, { policy: 'closed' }).optional(),
+  pullRequestUrl: defineProtocolString({ minLength: 1 }).optional(),
+  results: defineProtocolArray(WorkerKeptArtifactAddressV1ProtocolSchema).optional(),
+}, { policy: 'closed' });
+export type InternalTaskEarlierResultV1 = ReturnType<typeof earlierResultSchema.parse>;
+
 export type InternalTaskDetailDataV1 = Readonly<{
   state?: string;
   notes?: string;
   access?: InternalTaskDetailAccessV1;
   links?: readonly InternalTaskDetailLinkV1[];
   runLink?: Readonly<{ sessionId: string; runId: string }>;
+  /** The returned attempt's facts; the live claim is represented separately. */
+  earlierResult?: InternalTaskEarlierResultV1;
   sessionLinks?: Exclude<TriageSourceSessionLinksSliceV1, { kind: 'failed' }>;
   /** The Task's assignee is an Agent, not a person: the Session it works in, when the assignment names one. */
   assignedAgent?: Readonly<{ sessionId?: string }>;
@@ -49,6 +68,7 @@ export function readInternalTaskDetailDataV1(
     return null;
   const record = value as Record<string, unknown>;
   const access = ResourceCallerAccessV1ProtocolSchema.safeParse(record.access);
+  const earlierResult = earlierResultSchema.safeParse(record.earlierResult);
   const sessionLinks = TriageSourceReadSessionLinksResultV1Schema.safeParse(record.sessionLinks);
   const links = readLinks(record.links);
   const link = record.runLink;
@@ -74,6 +94,7 @@ export function readInternalTaskDetailDataV1(
     ...(access.success ? { access: access.data } : {}),
     ...(links === undefined ? {} : { links }),
     ...(runLink === undefined ? {} : { runLink }),
+    ...(earlierResult.success ? { earlierResult: earlierResult.data } : {}),
     ...(sessionLinks.success && sessionLinks.data.kind === 'complete' ? { sessionLinks: sessionLinks.data } : {}),
     ...(agent === undefined ? {} : { assignedAgent: nonEmptyString(agent.sessionId) ? { sessionId: agent.sessionId } : {} }),
     ...(attemptBinding?.success !== true ? {} : { claim: { attemptBinding: attemptBinding.data,

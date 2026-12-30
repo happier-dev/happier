@@ -57,6 +57,7 @@ export function projectTriageBulkEntrySessionStartInputV1(input: Readonly<{
             attachments: input.unit.entries.map((entry) => ({ entryRef: entry.entryRef, display: entry.display,
                 sourceInstanceId: entry.sourceInstance.sourceInstanceId, title: entry.presentation.label })),
             idempotencyKey: input.unit.creationKey,
+            ...(input.take === undefined ? {} : { returnResult: true as const }),
         } } : {}),
     };
 }
@@ -97,8 +98,10 @@ function readTriageBulkStartResumeV1(
             // resume invokes the idempotent sender again; a settled answer is
             // carried so an open retry cannot send twice.
             ...(result.delivery === undefined || result.delivery === 'outcomeUnknown'
+                || (result.type === 'openPending' && result.retryDelivery === true)
                 ? {}
                 : { delivery: result.delivery }),
+            ...(result.type === 'openPending' && result.taskClaim !== undefined ? { taskClaim: result.taskClaim } : {}),
             ...(result.preparedReviewWorkspace === undefined
                 ? {}
                 : { preparedReviewWorkspace: result.preparedReviewWorkspace }),

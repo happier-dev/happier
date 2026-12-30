@@ -104,34 +104,31 @@ export const telemetryRegressionActions = {
                 if (tasks.status !== 'ok') throw new PluginError({ code: 'reason' in tasks ? tasks.reason : 'task_storage_unavailable' });
                 return tasks.todos;
             }
-            const tasks = await listTasks('ready_for_review');
-            const completed = await listTasks('completed');
-            tasks.push(...completed.filter(({ handoff }) => handoff?.mergeCommitSha && !handoff.deploymentId));
-
-            const targetState = comparison === 'clean' ? 'completed' : 'unstarted';
-            const movedTasks = targetState === 'completed' ? completed : await listTasks(targetState);
+            const tasks = [...await listTasks('ready_for_review'), ...await listTasks('completed')];
+            const reopened = comparison === 'regression' ? await listTasks('unstarted') : [];
             const claim = { kind: 'deployment' as const, deploymentId, comparison };
             function linkedIncident(task: (typeof tasks)[number]) {
                 const handoff = task.handoff;
                 if (!handoff?.sentryIssueRef || handoff.deployTo?.environmentId !== environmentId
                     || handoff.deployTo.projectSourceId !== projectSourceId) return undefined;
-                return { taskId: task.id, sentryIssueRef: handoff.sentryIssueRef, prRef: handoff.prRef };
+                return { taskId: task.id, sentryIssueRef: handoff.sentryIssueRef, prRef: { url: handoff.prRef.url } };
             }
-            // The Task owner records this deployment with the transition. A retry can
-            // finish Sentry for the same Task without changing its state again.
-            const incidents = movedTasks.flatMap(task => {
+            // A recorded deployment can still await Accept. Resume its issue update in any settlement state.
+            const incidents = [...tasks, ...reopened].flatMap(task => {
                 if (task.handoff?.deploymentId !== deploymentId) return [];
                 const incident = linkedIncident(task);
-                return incident ? [incident] : [];
+                return incident ? [{ incident, outcome: task.handoff.deploymentOutcome ?? comparison }] : [];
             });
             const transitions = tasks.flatMap(task => {
                 const incident = linkedIncident(task);
-                if (!incident || task.version === undefined) return [];
+                if (!incident || task.version === undefined || task.handoff?.deploymentId === deploymentId) return [];
+                const handoff = task.handoff!;
+                if ((task.state === 'completed' && !handoff.mergeCommitSha)
+                    || (handoff.deploymentId && !(handoff.requireCleanDeployment && handoff.deploymentOutcome === 'regression'))) return [];
                 return [{
                     incident,
                     result: context.services.actions.execute('tasks.internal.transition', {
-                        taskId: task.id, ownerAccountId: task.ownerAccountId, expectedVersion: task.version,
-                        state: targetState, claim,
+                        taskId: task.id, ownerAccountId: task.ownerAccountId, expectedVersion: task.version, claim,
                     }, options),
                 }];
             });
@@ -148,7 +145,7 @@ export const telemetryRegressionActions = {
                 if (isPluginActionApprovalRequestCreated(result)) {
                     unsettled.push({ taskId: incident.taskId, reason: 'approval_required' });
                 } else if (result.status === 'applied') {
-                    incidents.push(incident);
+                    incidents.push({ incident, outcome: result.todo.handoff?.deploymentOutcome ?? comparison });
                 } else if (result.status !== 'refused' || result.reason !== 'task_pr_not_merged') {
                     unsettled.push({ taskId: incident.taskId, reason: 'reason' in result ? result.reason : 'task_storage_unavailable' });
                 }
@@ -167,9 +164,9 @@ export const telemetryRegressionActions = {
             const discover = () => discoverSentrySettlementCandidates(context, options).catch(sentryActionFailure);
             let discovery: ReturnType<typeof discover> | undefined;
             const issueResults = new Map<string, unknown>();
-            async function settleIssue(issueRef: TriageEntryRefV1) {
+            async function settleIssue(issueRef: TriageEntryRefV1, outcome: 'clean' | 'regression') {
                 const input = {
-                    v: 1, issueRef, status: comparison === 'clean' ? 'resolved' : 'unresolved',
+                    v: 1, issueRef, status: outcome === 'clean' ? 'resolved' : 'unresolved',
                 };
                 try {
                     const sentry = await context.services.actions.execute(SENTRY_ISSUE_STATUS_ACTION, input, options);
@@ -193,9 +190,9 @@ export const telemetryRegressionActions = {
                     };
                 }
             }
-            for (const incident of incidents) {
-                const key = buildTriageEntryRouteSegmentV1(incident.sentryIssueRef);
-                if (!issueResults.has(key)) issueResults.set(key, await settleIssue(incident.sentryIssueRef));
+            for (const { incident, outcome } of incidents) {
+                const key = `${outcome}:${buildTriageEntryRouteSegmentV1(incident.sentryIssueRef)}`;
+                if (!issueResults.has(key)) issueResults.set(key, await settleIssue(incident.sentryIssueRef, outcome));
                 const sentry = issueResults.get(key);
                 if (isPluginActionApprovalRequestCreated(sentry)) {
                     retryCode ??= 'approval_required';

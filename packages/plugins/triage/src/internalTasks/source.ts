@@ -59,9 +59,6 @@ export function internalTaskStateV1(state: Task['state']): InternalTaskStatePres
 }
 
 function ownerOf(task: Task, list: Pick<TaskList, 'scope'>): string { return task.ownerAccountId ?? list.scope.accountId; }
-function personAssigneeOf(task: Task): string | undefined {
-  return task.owner ?? (task.assignee?.kind === 'person' ? task.assignee.accountId : undefined);
-}
 function taskKey(id: string, ownerAccountId: string): string { return JSON.stringify([ownerAccountId, id]); }
 function taskRef(id: string, ownerAccountId: string, viewerAccountId: string): TriageEntryRefV1 {
   return { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, ownerAccountId === viewerAccountId ? undefined : ownerAccountId) };
@@ -179,10 +176,9 @@ function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: reado
   const title = projectTriageDisplayTextV1(task.title);
   const dueDate = taskDueDate(task);
   const ownerAccountId = ownerOf(task, list);
-  const assignee = personAssigneeOf(task);
+  const assignee = task.owner;
   // An Account id is no name: the screen reads the person's name from the directory instead.
-  const assigneeName = assignee === ownerAccountId ? task.ownerDisplayName ?? undefined
-    : task.assignee === undefined ? assignee : undefined;
+  const assigneeName = assignee === ownerAccountId ? task.ownerDisplayName ?? undefined : undefined;
   const assigneeLabel = assignee === undefined && task.assignee === undefined ? null
     : assigneeName === undefined ? undefined : projectTriageDisplayTextV1(assigneeName).value || undefined;
   const ref = (id: string) => taskRef(id, ownerAccountId, list.scope.accountId);
@@ -333,7 +329,7 @@ export async function getInternalTask(input: TriageGetInputV1, context: TriageDa
 function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: TriageSourceEntryLocalRefV1,
   children?: readonly Task[], sessionLinks?: InternalTaskDetailDataV1['sessionLinks']): TriageGetPresentV1 {
   const owner = ownerOf(task, list);
-  const assignee = personAssigneeOf(task);
+  const assignee = task.owner;
   return { ...observation(task, list, children), localRef, taskFields: {
     title: task.title, body: task.notes ?? '', assigneeIds: assignee === undefined ? [] : [assignee],
     labelIds: [...(task.labels ?? [])], dueDate: taskDueDate(task),
@@ -346,6 +342,14 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
     ...(task.access === undefined ? {} : { access: task.access }),
     ...(task.links === undefined ? {} : { links: task.links }),
     ...(task.runLink === undefined ? {} : { runLink: task.runLink }),
+    ...(task.lastReturned === undefined ? {} : { earlierResult: {
+      ...task.lastReturned,
+      ...(task.report === undefined ? {} : { report: task.report }),
+      ...(task.results === undefined ? {} : { results: task.results }),
+      ...(task.branch === undefined ? {} : { branch: task.branch }),
+      ...(task.runLink === undefined ? {} : { runLink: task.runLink }),
+      ...(task.handoff === undefined ? {} : { pullRequestUrl: task.handoff.prRef.url }),
+    } }),
     ...(sessionLinks === undefined ? {} : { sessionLinks }),
     ...(task.assignee === undefined || task.assignee.kind === 'person' ? {}
       : { assignedAgent: task.assignee.kind === 'session' ? { sessionId: task.assignee.sessionId } : {} }),

@@ -30,6 +30,8 @@ import {
   readTriageActionTitleKeyV1,
   type TriageActionLaunchModeV1,
   type TriageActionV1,
+  readTriageActionIntentV1,
+  type TriageActionIntentV1,
 } from '../../settings/actions.js';
 import type { TriageActionTargetV1 } from '../state/actionTarget.js';
 import {
@@ -188,7 +190,7 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
  * by side (`DESIGN.md` "Hierarchy"). An action this source can never run is not
  * the primary one; one that only waits on this entry's read keeps its place.
  */
-type TriageActionIntentV1 = 'review' | 'fix' | 'ask' | 'other';
+export { readTriageActionIntentV1 } from '../../settings/actions.js';
 
 
 /** Source support and the selected entry's readiness are separate facts. */
@@ -198,14 +200,6 @@ export function resolveTriageReviewPreparationV1(input: Readonly<{
 }>): TriageReviewPreparationV1 {
   return !input.sourceCanPrepare ? 'unsupported'
     : input.entryReady ? 'ready' : 'pending';
-}
-
-/** What an action does to the entry, read from its own declared target and workspace, never from its label. */
-export function readTriageActionIntentV1(action: TriageActionV1): TriageActionIntentV1 {
-  if (action.target.kind === 'reviewStart' || action.workspaceMode === 'pull_request') return 'review';
-  if (action.workspaceMode === 'repository') return 'fix';
-  if (action.workspaceMode === 'reference_only') return 'ask';
-  return 'other';
 }
 
 /**

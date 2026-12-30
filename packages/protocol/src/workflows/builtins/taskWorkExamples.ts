@@ -53,9 +53,9 @@ function actionValueToken(index: number, label: string) {
   return { kind: MENTION_KIND_V1.workflowInput, ref, label, token };
 }
 
-function claimResult(issue?: TaskIssueLink): WorkflowActionLeafV1['input'][string] {
+function claimResult(issue?: TaskIssueLink, leaveInReview = issue !== undefined): WorkflowActionLeafV1['input'][string] {
   const pr = actionValueToken(0, 'Pull request URL');
-  const finish = `{"kind":"result","finish":{"kind":"leave_in_review","prRef":{"url":${pr.token}}`;
+  const finish = `{"kind":"result","finish":{"kind":"${leaveInReview ? 'leave_in_review' : 'mark_completed_on_merge'}","prRef":{"url":${pr.token}}`;
   if (issue === undefined) {
     return { kind: 'text', document: { text: `${finish}}}`, references: [pr] }, input: [scopedPr(settlementScope)] };
   }
@@ -143,7 +143,7 @@ function taskWork(address: TaskAddress, steps: WorkflowBlock[], issueLink?: Task
   const finish: WorkflowActionLeafV1 = {
     kind: 'action', id: 'finish-task', name: 'Leave the Task for review', actionId: 'tasks.internal.transition',
     execution: { conversation: claimConversation },
-    input: { ...address, expectedVersion, state: literal('ready_for_review'), claim: claimResult() },
+    input: { ...address, expectedVersion, state: literal('ready_for_review'), claim: claimResult(undefined, issueLink !== undefined) },
   };
   const settlementSteps: WorkflowActionLeafV1[] = issueLink === undefined ? [finish] : [
     { ...finish, onlyWhen: issueLink.exists, input: { ...finish.input, claim: claimResult(issueLink) } },

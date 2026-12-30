@@ -6,6 +6,7 @@ import { EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH, ExecutionRunCompletionV1Sc
 import { ExecutionRunResumeHandleSchema } from '../../execution/runs/startRequest.js';
 import { ExecutionRunTerminalStatusSchema } from '../../execution/runs/waitForTerminal.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { defineProtocolNumber, defineProtocolObject, defineProtocolString } from '../../plugins/actions/protocolComposableSchema.js';
 import {
   WorkflowInvocationRecordIdSchema,
   WorkflowRunIdV1Schema,
@@ -19,10 +20,17 @@ import { classifyWorkerUpdateEventV1 } from './classifyWorkerUpdateEventV1.js';
 export { classifyWorkerUpdateEventV1, WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from './classifyWorkerUpdateEventV1.js';
 
 const WorkerUpdateSessionIdV1Schema = asProtocolZod<string, string>(SessionIdSchema);
-const ArtifactReferenceId = z.string().check(z.minLength(1));
+const ArtifactReferenceId = defineProtocolString({ minLength: 1 });
+const ArtifactBodyVersion = defineProtocolNumber({ integer: true, minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
+export const WorkerKeptArtifactAddressV1ProtocolSchema = defineProtocolObject({
+  artifactId: ArtifactReferenceId,
+  bodyVersion: ArtifactBodyVersion,
+}, { policy: 'closed' });
+export const WorkerKeptArtifactAddressV1Schema = asProtocolZod(WorkerKeptArtifactAddressV1ProtocolSchema);
+export type WorkerKeptArtifactAddressV1 = z.infer<typeof WorkerKeptArtifactAddressV1Schema>;
 /** What the host adds when it keeps a listed file. `title` is the worker's own name for the thing. */
 const KeptDeliverableFields = {
-  bodyVersion: z.optional(z.int().check(z.positive())),
+  bodyVersion: z.optional(asProtocolZod(ArtifactBodyVersion)),
   title: z.optional(z.string().check(z.trim(), z.minLength(1))),
   mime: z.optional(z.string().check(z.minLength(1))),
   sourcePath: z.optional(z.string().check(z.minLength(1))),
@@ -42,8 +50,8 @@ export const WorkerDeliverableReferenceV1Schema = lazyZodSchema(() => z.discrimi
     notKept: z.optional(z.strictObject({ code: z.string().check(z.minLength(1)) })),
   }),
   // The containing report supplies the Home. A ref cannot select a foreign Account.
-  z.strictObject({ kind: z.literal('artifact'), artifactId: ArtifactReferenceId, ...KeptDeliverableFields }),
-  z.strictObject({ kind: z.literal('screenshot'), artifactId: ArtifactReferenceId, ...KeptDeliverableFields }),
+  z.strictObject({ kind: z.literal('artifact'), artifactId: asProtocolZod(ArtifactReferenceId), ...KeptDeliverableFields }),
+  z.strictObject({ kind: z.literal('screenshot'), artifactId: asProtocolZod(ArtifactReferenceId), ...KeptDeliverableFields }),
   z.strictObject({ kind: z.literal('check_outcome'), name: z.string().check(z.trim(), z.minLength(1)),
     outcome: z.enum(['passed', 'failed', 'skipped']) }),
   z.strictObject({ kind: z.literal('pull_request'), url: BrowserHttpUrlV1Schema }),

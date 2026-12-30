@@ -21,8 +21,8 @@ export function readTriageTaskClaimActivityV1(
 
 /**
  * A still-claimed Happier Task's positive release fact, read from its claiming Session's own task-claim facts: the
- * claimed Run ended, or the claim's host went away after the claim. A pending question holds the claim. The list's
- * Ready lens and the Task's detail both read release through this one reader.
+ * claimed Run ended, or the claim's host went away after the claim. A pending question holds the claim. The list and
+ * detail use this observation to offer a versioned replacement.
  */
 export function readTriageTaskClaimReleaseV1(
   claim: Parameters<typeof deriveTodoClaimReleaseV1>[0],

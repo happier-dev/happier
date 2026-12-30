@@ -41,6 +41,7 @@ export function createTriageConfiguredActionHost(context: PluginAccountActionCon
         // Domain owners below still parse their results, including approval deferral.
         executeAction: executeAction as HandoffHost['executeAction'],
         selectActionInput,
+        startTaskSession: (input, placement) => startTriageEntrySessionInContext(input, context, undefined, placement),
         ...(ui ? { readSession: ui.readSession } : {
             startEntrySessionWithAdmittedPrepare: (input, operation) => startTriageEntrySessionInContext(input, context, {
                 operation,

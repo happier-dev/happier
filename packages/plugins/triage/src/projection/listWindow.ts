@@ -283,8 +283,6 @@ export type TriageListOrderV1 = (typeof TRIAGE_LIST_ORDERS_V1)[number];
 export type TriageListLensV1 = Readonly<{
     /** The Tasks page supplies its calendar boundary; no source chooses a retention policy. */
     tasks?: Readonly<{ completedSinceMs: number }>;
-    /** Exact Task revisions whose mounted Session join observed release. Local to this window. */
-    releasedClaimVersions?: Readonly<Record<string, number>>;
     order: TriageListOrderV1;
     /** Explicit source ordering is acquired before paging, never locally re-ranked. */
     sort?: TriageListSortV1;
@@ -592,19 +590,8 @@ function compileTriageListFilterMatcherV1(
 /** Pins retain identity and display text, but cannot claim unread status, attention or connection facts. */
 type TriageListNotReadyReasonCountsV1 = { blocker_not_terminal: number; blocker_unreadable: number; on_hold: number };
 
-const READY_TASK = Object.freeze({ ready: true } as const);
-
-/** Use the source's answer, including a hold, unless the exact claim it describes has been released. */
-export function readTriageListTaskReadinessV1(row: TriageListRowV1, releasedClaimVersions?: TriageListLensV1['releasedClaimVersions']) {
-    if (row.presence.kind !== 'present') return undefined;
-    const snapshot = row.content?.outcome.snapshot;
-    const readiness = snapshot?.taskReadiness;
-    return readiness?.ready === false && readiness.reason === 'task_claimed' && snapshot?.version !== undefined
-        && releasedClaimVersions?.[triageEntryRowKey(row.entryRef)] === snapshot.version ? READY_TASK : readiness;
-}
-
 export function createTriageListLensMatcherV1(
-    lens: Pick<TriageListLensV1, 'query' | 'filters' | 'releasedClaimVersions'>,
+    lens: Pick<TriageListLensV1, 'query' | 'filters'>,
     notReadyReasonCounts?: TriageListNotReadyReasonCountsV1,
 ) {
     const terms = parseTriageSearchQuery(lens.query);
@@ -619,7 +606,7 @@ export function createTriageListLensMatcherV1(
         if (lens.filters.ready === undefined) return true;
         if (!('presence' in entry) || entry.presence.kind !== 'present') return false;
         const snapshot = entry.content?.outcome.snapshot;
-        const readiness = readTriageListTaskReadinessV1(entry, lens.releasedClaimVersions);
+        const readiness = snapshot?.taskReadiness;
         if (lens.filters.ready === 'unstarted') {
             return snapshot?.state.presentation === 'active' && snapshot.state.stage === 'unstarted' && readiness?.ready === true;
         }

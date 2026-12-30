@@ -125,6 +125,7 @@ export type TriageEntrySessionStartRequestV1 = Readonly<{
     sendPresentation?: Readonly<{ actionLabel: string; untitledSession: string }>;
     /** Explicit host-shaped destinations use the incumbent draft projection. */
     settlement?: unknown;
+    take?: TriageStartEntrySessionInputV1['take'];
     /**
      * Where the reader asked this press to go, when not the action's own resolution (the split's Send to a
      * Session): `existingSession` hands the configured action to a Session selected by the host's picker. Choosing
@@ -717,8 +718,10 @@ export function createTriageEntrySessionStartController(
                         // the retained public idempotency key. A settled answer
                         // is carried so an open retry cannot send a second time.
                         ...(result.delivery === undefined || result.delivery === 'outcomeUnknown'
+                            || (result.type === 'openPending' && result.retryDelivery === true)
                             ? {}
                             : { delivery: result.delivery }),
+                        ...(result.type === 'openPending' && result.taskClaim !== undefined ? { taskClaim: result.taskClaim } : {}),
                         ...(result.preparedReviewWorkspace === undefined
                             ? {}
                             : { preparedReviewWorkspace: result.preparedReviewWorkspace }),
@@ -1130,7 +1133,7 @@ export function createTriageEntrySessionStartController(
                 const projectQuery = checkout === 'preparedReviewWorkspace'
                     ? request.repository === undefined ? undefined : { kind: 'repository' as const, repository: request.repository }
                     : { kind: 'saved' as const };
-                if (action.target.kind === 'reviewStart' && settlement === undefined) {
+                if ((action.target.kind === 'reviewStart' || (request.take !== undefined && !composes)) && settlement === undefined) {
                     // The host supplies the chosen Session setup. This press still
                     // owns the prepared checkout and the linked Review continuation.
                     setPhase(CHOOSING);
@@ -1252,6 +1255,7 @@ export function createTriageEntrySessionStartController(
                         ? { finalOpen: 'deferred' as const } : {}),
                     ...(request.comparisonDestination === undefined && action.target.kind === 'agent' && action.target.delivery === 'send'
                         ? {
+                            ...(request.take === undefined ? {} : { take: request.take }),
                             delivery: {
                                 kind: 'send' as const,
                                 ...(promptText === null || promptText.trim().length === 0
@@ -1264,7 +1268,7 @@ export function createTriageEntrySessionStartController(
                                     title: request.presentation.label,
                                 }],
                                 idempotencyKey: mintCreationKey(),
-                                ...(request.requestedTask === undefined ? {} : { returnResult: true as const }),
+                                ...(request.requestedTask === undefined && request.take === undefined ? {} : { returnResult: true as const }),
                                 ...(request.forgeEvidence === undefined ? {} : { forgeEvidence: request.forgeEvidence }),
                             },
                         }
@@ -1327,7 +1331,7 @@ export function createTriageEntrySessionStartController(
     let releasePreparation: (() => void) | undefined;
     const prepareAction: TriageEntrySessionStartControllerV1['prepareAction'] = async (request, options, selectedSession) => {
         if (inFlight.current || retired.current || options.signal.aborted) return null;
-        if (configuredOutcomeUnknown && configuredResult?.recovery === undefined) {
+        if (configuredOutcomeUnknown && configuredResult?.recovery === undefined && preparedAction?.taskTake === undefined) {
             setPhase(unavailable('priorHandoffOutcomeUnknown'));
             return null;
         }
@@ -1346,7 +1350,19 @@ export function createTriageEntrySessionStartController(
         options.signal.addEventListener('abort', cancel, { once: true });
         releasePreparation = () => options.signal.removeEventListener('abort', cancel);
         try {
-            let session = selectedSession;
+            const previousHandoff = preparedAction?.handoff;
+            const previousRecipient = previousHandoff?.context.kind === 'entry'
+                && previousHandoff.configuredActionId === request.action.actionId
+                && previousHandoff.context.entry.sourceInstanceId === request.sourceInstance.sourceInstanceId
+                && sameTriageEntryReference(previousHandoff.context.entry.entryRef, request.entryRef)
+                && previousHandoff.sessionChoice.kind === 'existing'
+                && typeof previousHandoff.sessionChoice.session !== 'string'
+                && previousHandoff.sessionChoice.session.selector === 'sessions'
+                ? previousHandoff.sessionChoice.session.addresses[0] : undefined;
+            const existingTaskTake = request.take !== undefined && 'expectedVersion' in request.take ? request.take : undefined;
+            const retryingTask = existingTaskTake !== undefined && preparedAction?.taskTake !== undefined
+                && (previous !== undefined || configuredOutcomeUnknown || configuredResult?.result?.type === 'linkPending');
+            let session = selectedSession ?? (retryingTask ? previousRecipient : undefined);
             if (session === undefined && request.destinationChoice === 'existingSession') {
                 const choice = await selectTriageSendRecipientV1(host, {
                     action: request.action, ...(request.repository === undefined ? {} : { repository: request.repository }),
@@ -1383,8 +1399,32 @@ export function createTriageEntrySessionStartController(
             const exactRecipient = session !== undefined && recipient?.sessionId === session.sessionId
                 && recipient.serverId === session.serverId ? recipient : undefined;
             const resumeStart = sameRequest ? previous : undefined;
+            let taskTake: TriageRunConfiguredActionInputV1['taskTake'];
+            if (existingTaskTake !== undefined && session !== undefined) {
+                if (sameRequest && (retryingTask && (resumeStart !== undefined || configuredOutcomeUnknown)
+                    || preparedAction?.taskTake?.take.expectedVersion === existingTaskTake.expectedVersion)) {
+                    taskTake = preparedAction?.taskTake;
+                }
+                if (taskTake === undefined) {
+                    const references = await resolveTriageActionReferencesV1(host, request.action, options);
+                    if (options.signal.aborted || retired.current) { cancel(); return null; }
+                    if (references.status !== 'resolved') {
+                        inFlight.current = false;
+                        setPhase(unavailable(referenceRefusal(references), references.status === 'referenceUnavailable' ? references.failure : undefined));
+                        return null;
+                    }
+                    const text = resolveTriageActionInstructionV1(request.action, references.prompt?.text ?? null,
+                        { task: handoff.task, context: 'entry' });
+                    taskTake = { take: existingTaskTake, delivery: { kind: 'send', returnResult: true,
+                        ...(text === null || text.trim() === '' ? {} : { text }),
+                        idempotencyKey: mintCreationKey(), attachments: [{ entryRef: request.entryRef, display: request.display,
+                            sourceInstanceId: request.sourceInstance.sourceInstanceId, title: request.presentation.label }],
+                    } };
+                }
+            }
             if (!sameRequest) configuredResult = null;
             preparedAction = TriageRunConfiguredActionInputV1Schema.parse({ v: 1, handoff,
+                ...(taskTake === undefined ? {} : { taskTake }),
                 ...(singleIntent === undefined ? {} : { singleIntent }), ...(resumeStart === undefined ? {} : { resumeStart }) });
             preparedComparison = request.comparisonSource;
             prepared = true;

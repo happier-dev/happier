@@ -11,6 +11,7 @@ import { applyTodoSessionLinkV1, TodoSessionLinkInputV1Schema, resolveTodoSessio
 import { InternalTaskListInputSchema, InternalTaskListOutputSchema, InternalTaskReadInputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { INTERNAL_TASK_DESCRIPTOR_V1 } from './contribution.js';
 import { readInternalTaskDetailDataV1 } from './detailData.js';
+import { buildTriageTaskHandoverFactsV1 } from './handover.js';
 import { qualifySourceObservation } from '../corpus/fold/qualify.js';
 import { runTriageScanPass } from '../projection/scanPass.js';
 import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1, TRIAGE_LIST_NO_FILTERS_V1 } from '../projection/listWindow.js';
@@ -540,7 +541,7 @@ describe('registered internal Happier task source', () => {
         v: 1, instance, page: { kind: 'initial', limit: 20 },
       }));
       expect(scan).toMatchObject({ kind: 'complete', observations: [{ snapshot: { assigneeLabel: 'Mara' } }] });
-    }, { status: 'ok', scope, todos: [{ ...predecessor, state: 'unstarted', owner: 'Mara' }], undoneOrder: [predecessor.id], completedOrder: [] });
+    }, { status: 'ok', scope, todos: [{ ...predecessor, state: 'unstarted', owner: scope.accountId, ownerDisplayName: 'Mara' }], undoneOrder: [predecessor.id], completedOrder: [] });
     await withSource(async kit => {
       const scan = TriageScanResultV1Schema.parse(await kit.invokeAction('internal/tasks/scan-v1', {
         v: 1, instance, page: { kind: 'initial', limit: 20 },
@@ -549,12 +550,51 @@ describe('registered internal Happier task source', () => {
       expect(scan.observations[0].snapshot.assigneeLabel).toBeNull();
     });
     const friends = { ...predecessor, state: 'unstarted', assignee: { kind: 'person', accountId: 'friend-account' } };
+    const port: AccountJsonKvCollectionPort = {
+      read: async key => key === `todo.${friends.id}` ? { value: friends, version: 3 } : { value: null, version: -1 },
+      list: async () => [],
+      mutate: async () => { throw new Error('An exact read cannot change the legacy row'); },
+    };
     await withSource(async kit => {
       const detail = TriageGetResultV1Schema.parse(await kit.invokeAction('internal/tasks/get-v1', { v: 1, instance, localRef }));
       if (detail.kind !== 'present') throw new Error('Expected the friend task');
       expect(detail).toMatchObject({ taskFields: { assigneeIds: ['friend-account'] } });
       expect(detail.snapshot).not.toHaveProperty('assigneeLabel');
-    }, { status: 'ok', scope, todos: [friends], undoneOrder: [friends.id], completedOrder: [] });
+    }, undefined, (id, input) => {
+      if (id !== 'tasks.internal.read' && id !== 'tasks.internal.list') throw new Error(`Unexpected Action ${id}`);
+      return executeInternalTaskAction({ actionId: id, input, scope, port, requireCurrent() {}, createId: () => 'unused' });
+    });
+  });
+  it('keeps the Responsible person in Mine while showing an earlier return beside the live worker', async () => {
+    const current = { sessionId: 'live-worker', runId: 'live-run' };
+    const earlier = { sessionId: 'previous-worker', runId: 'previous-run' };
+    const notes = '  Keep the exact request.\nSecond paragraph.  ';
+    const results = [{ artifactId: 'earlier-artifact', bodyVersion: 3 }];
+    const todo = { ...predecessor, title: 'Original request', notes, state: 'started', version: 7,
+      owner: scope.accountId, assignee: { kind: 'session', sessionId: current.sessionId }, attemptBinding: current,
+      runLink: earlier, report: 'Earlier report', branch: 'worker/earlier',
+      lastReturned: { by: earlier, version: 5 }, results };
+    await withSource(async kit => {
+      const detail = TriageGetResultV1Schema.parse(await kit.invokeAction('internal/tasks/get-v1', { v: 1, instance, localRef }));
+      if (detail.kind !== 'present') throw new Error('Expected the handed-over Task');
+      expect(detail).toMatchObject({
+        taskFields: { title: todo.title, body: notes, assigneeIds: [scope.accountId] },
+        viewer: { involvement: ['assignee'] },
+      });
+      const data = readInternalTaskDetailDataV1(detail.detailData);
+      expect(data).toMatchObject({
+        claim: { attemptBinding: current },
+        earlierResult: { by: earlier, version: 5, runLink: earlier, report: 'Earlier report', branch: 'worker/earlier', results },
+      });
+      if (!detail.taskFields) throw new Error('Expected the original request');
+      expect(buildTriageTaskHandoverFactsV1(detail.taskFields, data?.earlierResult, [])).toEqual({
+        request: { title: todo.title, body: notes },
+        earlierResult: { by: earlier, version: 5, report: 'Earlier report', branch: 'worker/earlier', links: [] },
+      });
+      expect(buildTriageTaskHandoverFactsV1(detail.taskFields, undefined, [])).toEqual({
+        request: { title: todo.title, body: notes },
+      });
+    }, { status: 'ok', scope, todos: [todo], undoneOrder: [todo.id], completedOrder: [] });
   });
   it('keeps a claimant assigned while projecting Ready for review as unfinished work', async () => {
     const todo = { ...predecessor, state: 'ready_for_review', assignee: { kind: 'session', sessionId: 'work-session' } };

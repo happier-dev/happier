@@ -24,7 +24,7 @@ export function createTodoLinkedEvidenceReaderV1(
 ): TodoLinkedEvidenceReaderV1 {
   return {
     async readPullRequest({ sessionId, prRef }) {
-      const output = unwrap(await execute('scm.pullRequest.get', { sessionId, prReference: prRef }));
+      const output = unwrap(await execute('scm.pullRequest.get', { sessionId, prReference: { url: prRef.url } }));
       const parsed = ScmPullRequestGetResponseSchema.safeParse(output);
       if (!parsed.success) return refuse('invalid_action_output');
       if (!parsed.data.success) return refuse(parsed.data.errorCode ?? 'task_pr_unavailable');

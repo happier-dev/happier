@@ -1465,7 +1465,7 @@ describe('the mounted PRs & Issues surface', () => {
         await expect(shell.getByText(task.title)).resolves.toBeDefined();
     });
 
-    it('shows a released pinned Task once in Ready to take, until a newer claim', async () => {
+    it('keeps a pinned Task out of Ready to take until its own record is free, then shows it once', async () => {
         const sessionId = 'ready-task-session';
         const scope = { serverId: 'home-a', accountId: 'account-a' };
         let task: TaskList['todos'][number] = {
@@ -1496,16 +1496,20 @@ describe('the mounted PRs & Issues surface', () => {
         expect(taskRows()).toHaveLength(0);
         expect(mountedRows()).toHaveLength(0);
 
+        // The worker's Run ended, but the Task still names that worker.
+        const readsBefore = harness.state.sessionReads;
         harness.state.terminalRunIds.set(sessionId, ['bound-run']);
         await act(async () => { shell.invalidateSession(sessionId, `sha256:${'a'.repeat(64)}`); });
-        await vi.waitFor(() => expect(taskRows()).toHaveLength(1));
-        expect(mountedRows()).toHaveLength(1);
-
-        task = { ...task, version: 2, updatedAt: 2, claimedAt: 2, attemptBinding: { sessionId, runId: 'new-run' } };
+        await vi.waitFor(() => expect(harness.state.sessionReads).toBeGreaterThan(readsBefore));
         await settleWindow('manual', shell);
-        expect(snapshot().taskProjection?.entries.find(entry => entry.entryRef.entryId === task.id)?.claim?.version).toBe(2);
         expect(taskRows()).toHaveLength(0);
         expect(mountedRows()).toHaveLength(0);
+
+        const { attemptBinding: _worker, claimedAt: _claimedAt, ...free } = task;
+        task = { ...free, version: 2, updatedAt: 2, readiness: { ready: true } };
+        await settleWindow('manual', shell);
+        await vi.waitFor(() => expect(taskRows()).toHaveLength(1));
+        expect(mountedRows()).toHaveLength(1);
     });
 
     it.each([2, 20])('takes one of %i Ready tasks from its row in one press, and says when somebody was faster', async count => {

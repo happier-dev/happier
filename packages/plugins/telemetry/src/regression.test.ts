@@ -145,6 +145,45 @@ describe('retained regression Actions', () => {
         expect(signups).toMatchObject({ label: 'signup', outcome: 'regression', changePercent: -85 });
     });
 
+    it.each(['clean', 'regression'] as const)('settles Sentry from recorded %s evidence while Accept is pending', async deploymentOutcome => {
+        const prRef = { url: 'https://github.com/journey/app/pull/53' };
+        const target = { environmentId: 'env', projectSourceId: 'source' };
+        const task = { id: 'incident', ownerAccountId: 'owner', version: 7, state: 'ready_for_review', handoff: {
+            sentryIssueRef: issueRef('53'), prRef, deployTo: target, requireAccept: true,
+            deploymentId: undefined as string | undefined, deploymentOutcome: undefined as typeof deploymentOutcome | undefined,
+        } };
+        const input = { ...target, deploymentId: 'live', comparison: 'clean' };
+        const statuses: string[] = [];
+        const execute = vi.fn(async (id: string | { pluginId: string; localId: string }, value: unknown) => {
+            if (id === 'tasks.internal.list') return {
+                status: 'ok', todos: (value as { state: string }).state === task.state ? [task] : [],
+            };
+            if (id === 'tasks.internal.transition') {
+                expect(value).toEqual({ taskId: task.id, ownerAccountId: 'owner', expectedVersion: 7,
+                    claim: { kind: 'deployment', deploymentId: 'live', comparison: 'clean' } });
+                task.handoff.deploymentId = 'live';
+                task.handoff.deploymentOutcome = deploymentOutcome;
+                task.version += 1;
+                return { status: 'applied', todo: task };
+            }
+            expect(id).toEqual(SENTRY_ISSUE_STATUS_ACTION);
+            statuses.push((value as { status: string }).status);
+            throw new PluginError({ code: 'plugin_disabled' });
+        });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { actions: { execute } as unknown as PluginServices['actions'] } });
+        try {
+            for (let invocation = 0; invocation < 2; invocation++) {
+                await expect(host.invokeAction(SETTLE_INCIDENTS_LOCAL_ID, input)).resolves.toMatchObject({
+                    incidents: [{ taskId: task.id, sentryIssueRef: task.handoff.sentryIssueRef, prRef }],
+                });
+            }
+            const status = deploymentOutcome === 'clean' ? 'resolved' : 'unresolved';
+            expect(statuses).toEqual([status, status]);
+            expect(task).toMatchObject({ version: 8, state: 'ready_for_review' });
+        } finally { await host.dispose(); }
+    });
+
     it.each([
         'plugin_disabled', 'plugin_action_unavailable', 'contributed_action_unavailable', 'other deployment', 'version conflict',
     ] as const)('reports incident settlement for %s', async outcome => {
@@ -165,7 +204,7 @@ describe('retained regression Actions', () => {
                 ? [{ id: 'unlinked', ownerAccountId: 'owner', version: 4 }, incident] : [] };
             if (id === 'tasks.internal.transition') {
                 expect(input).toEqual({ taskId: 'incident', ownerAccountId: 'owner', expectedVersion: 7,
-                    state: 'unstarted', claim: { kind: 'deployment', deploymentId: 'live', comparison: 'regression' } });
+                    claim: { kind: 'deployment', deploymentId: 'live', comparison: 'regression' } });
                 if (canSettle) {
                     settled = true;
                     return { status: 'applied', todo: incident };
@@ -224,7 +263,7 @@ describe('retained regression Actions', () => {
                     return { status: 'refused', reason: 'task_version_conflict' };
                 }
                 expect(healthy.state).toBe(initialState);
-                expect(input).toMatchObject({ taskId: 'healthy', expectedVersion: 7, state: target });
+                expect(input).toMatchObject({ taskId: 'healthy', expectedVersion: 7, claim: { kind: 'deployment', deploymentId: 'live', comparison } });
                 healthy = { ...healthy, state: target, version: 8, handoff: { ...healthy.handoff, deploymentId: 'live' } };
                 return { status: 'applied', todo: healthy };
             }

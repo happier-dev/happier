@@ -7,7 +7,7 @@ import { presentTriageStatusWordV1, projectTriageDetailFieldsV1, projectTriageDe
 
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import { CORPUS_LANE } from '../../corpus/fold/lane.js';
-import { createTriageListLensMatcherV1, readTriageListTaskReadinessV1, TRIAGE_LIST_NO_FILTERS_V1, triageEntryRowKey, triageTaskCompletionMatchesWindowV1,
+import { createTriageListLensMatcherV1, TRIAGE_LIST_NO_FILTERS_V1, triageEntryRowKey, triageTaskCompletionMatchesWindowV1,
   type TriageListLensV1, type TriageListRowV1 } from '../../projection/listWindow.js';
 import type { TriagePinnedEntryV1 } from '../marks/pinCommand.js';
 import {
@@ -110,15 +110,14 @@ export function readTriageTaskBlockerNameV1(item: TriageListItemV1 | undefined):
   return item === undefined ? null : item.row.designation ?? item.row.title;
 }
 
-function readTaskFacts(row: TriageListRowV1 | null, releasedClaims: TriageListLensV1['releasedClaimVersions'],
-  declared?: TriageTaskCapabilitiesV1): TriageListTaskFactsV1 | null {
+function readTaskFacts(row: TriageListRowV1 | null, declared?: TriageTaskCapabilitiesV1): TriageListTaskFactsV1 | null {
   if (row === null) return null;
   const snapshot = row.content?.outcome.snapshot;
   if (snapshot === undefined) return null;
   // Display content may come from a different connection. A write affordance
   // uses only the exact selected connection's workflow, as the detail does.
   const selected = readTriageSelectedObservationV1(row);
-  const readiness = readTriageListTaskReadinessV1(row, releasedClaims);
+  const readiness = snapshot.taskReadiness;
   const capabilities = selected === null ? undefined : selected.observation.snapshot.taskCapabilities ?? declared;
   const completing = capabilities?.transitions?.find(transition => transition.id === capabilities.completingTransitionId
     && triageTaskStatusCategoryV1(transition.state) === 'completed');
@@ -203,7 +202,7 @@ export function planTriageListItemsV1(input: Readonly<{
    * display. They never join the window's own groups. A window row for the same entry wins.
    */
   readRows?: readonly TriageListRowV1[];
-  lens?: Pick<TriageListLensV1, 'query' | 'filters' | 'sort' | 'releasedClaimVersions'>;
+  lens?: Pick<TriageListLensV1, 'query' | 'filters' | 'sort'>;
   groupOf?: (item: TriageListItemV1) => TriageListGroupIdV1;
   locale?: string;
   /** The admitted source contribution's workflow subject for this kind, or `null` when none was declared. */
@@ -281,7 +280,7 @@ export function planTriageListItemsV1(input: Readonly<{
       signal: readSignal(projected, input.locale ?? 'en', input.display?.text),
       agent: readTriageEntryAgentStatusV1(agentStatesOf(row.key)),
       locator: projected === null ? null : readTriageSelectedObservationV1(projected)?.observation.locator ?? null,
-      ...(input.tasks === undefined ? {} : { task: readTaskFacts(projected, input.lens?.releasedClaimVersions, input.tasks.capabilitiesOf?.(pin.entryRef)) }),
+      ...(input.tasks === undefined ? {} : { task: readTaskFacts(projected, input.tasks.capabilitiesOf?.(pin.entryRef)) }),
     });
   });
   for (const windowRow of input.rows) {
@@ -298,7 +297,7 @@ export function planTriageListItemsV1(input: Readonly<{
       signal: readSignal(windowRow, input.locale ?? 'en', input.display?.text),
       agent: readTriageEntryAgentStatusV1(agentStatesOf(row.key)),
       locator: readTriageSelectedObservationV1(windowRow)?.observation.locator ?? null,
-      ...(input.tasks === undefined ? {} : { task: readTaskFacts(windowRow, input.lens?.releasedClaimVersions, input.tasks.capabilitiesOf?.(windowRow.entryRef)) }),
+      ...(input.tasks === undefined ? {} : { task: readTaskFacts(windowRow, input.tasks.capabilitiesOf?.(windowRow.entryRef)) }),
     }));
   }
   if (input.lens?.sort === undefined && input.tasks?.personalOrder !== undefined) {
