@@ -28,6 +28,7 @@ export const repeatResult = createRepeatResultTranslations({
     options: '選項',
     worksOn: ({ computer }) => `在${computer}上工作`,
     worksOnBody: '如果它關著，結果會等到它開機。',
+    onlyWhile: ({ computer }) => `僅在${computer}開機時`,
     readsSame: '讀取與這一份相同的內容',
     account: ({ agent }) => `你的 ${agent} 帳號`,
     paidBy: ({ agent }) => `由你的 ${agent} 帳號付費`,

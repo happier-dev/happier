@@ -33,6 +33,7 @@ export type RepeatResultCopy = Readonly<{
     options: string;
     worksOn: (params: Readonly<{ computer: string }>) => string;
     worksOnBody: string;
+    onlyWhile: (params: Readonly<{ computer: string }>) => string;
     readsSame: string;
     account: (params: Readonly<{ agent: string }>) => string;
     paidBy: (params: Readonly<{ agent: string }>) => string;

@@ -111,7 +111,7 @@ function RepeatResultForm(props: SheetProps & CustomModalInjectedProps & Readonl
     const { row, sessionId, existing, waiting, onExisting, acknowledge, onClose } = props;
     const router = useRouter();
     const sessionTitle = useConversationName(row.serverId, sessionId) ?? '';
-    const { facts, machineName } = useRepeatResultFacts(row.serverId, sessionId);
+    const { facts, machineName, machineWaits } = useRepeatResultFacts(row.serverId, sessionId);
     const [step, setStep] = React.useState<RepeatResultStep>(existing && isRepeatResultOn(existing) ? 'change' : 'ask');
     const readSession = useRepeatSessionReader(row.serverId, sessionId);
     // Turning it on is what both answers of this window do, so what was turned off comes back on.
@@ -172,7 +172,7 @@ function RepeatResultForm(props: SheetProps & CustomModalInjectedProps & Readonl
     return <RepeatResultView {...props} step={step} onStep={setStep} result={result} form={form} dates={dates} datesProblem={datesProblem}
         onChange={(next) => { setStatus(null); setForm(next); }}
         onChangeWhen={(when) => { setStatus(null); setForm(current => followRepeatResultSchedule(current, when)); }}
-        trial={trial.trial} onMakeNow={missingPrompt || waiting ? null : trial.make} sources={sources} sessionTitle={sessionTitle} machineName={machineName}
+        trial={trial.trial} onMakeNow={missingPrompt || waiting ? null : trial.make} sources={sources} sessionTitle={sessionTitle} machineName={machineName} machineWaits={machineWaits}
         facts={facts} pending={pending} problem={status} status={missingPrompt && step !== 'on' ? t('repeatResult.needsPrompt') : null}
         canSave={!waiting && write !== null && datesProblem === null} onSave={onSave} onTurnOff={onTurnOff} />;
 }

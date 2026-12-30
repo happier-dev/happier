@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { OutcomeRow } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -45,6 +46,8 @@ export type RepeatResultViewProps = Readonly<{
     sources: readonly RepeatResultSource[];
     sessionTitle: string;
     machineName: string | null;
+    /** Its next ones wait while that computer is off. */
+    machineWaits: boolean;
     facts: readonly RepeatResultFact[];
     /** More of Options, when this Home can hold it (the limit). */
     limit?: React.ReactNode;
@@ -114,7 +117,9 @@ export function RepeatResultView(props: RepeatResultViewProps & CustomModalInjec
                         workflowFields={NO_OPTIONS} nextRunAt={next?.at ?? null} rawInputText={NO_INPUT_TEXT} onChangeInputText={ignore} onChangeInputValue={ignore}
                         pending={pending !== null} />
                     <Item testID="repeat-result.session" mode="info" title={t('workflows.triggers.then.session')} detail={props.sessionTitle} showChevron={false} />
-                    {props.machineName ? <Item testID="repeat-result.runs-on" mode="info" title={t('workflows.triggers.card.runsOn')} detail={props.machineName} showChevron={false} /> : null}
+                    {props.machineName ? <Item testID="repeat-result.runs-on" mode="info" title={t('workflows.triggers.editor.runsOn')} detail={props.machineName} showChevron={false} /> : null}
+                    {props.machineName && props.machineWaits ? <View style={styles.onlyWhile}><OutcomeRow testID="repeat-result.only-while" glyph="laptop" link={null}
+                        text={t('repeatResult.onlyWhile', { computer: props.machineName })} /></View> : null}
                 </ItemGroup>
             </PageRowDensityProvider></ListPresentationProvider>
             <RepeatResultOptions sources={props.sources} testID="repeat-result" facts={props.facts} more={props.limit} moreSummary={props.limitText ?? null} />
@@ -153,6 +158,8 @@ const styles = StyleSheet.create((theme) => ({
     body: { paddingTop: theme.space.s4, paddingBottom: theme.space.s12 },
     quiet: { color: theme.colors.text.secondary },
     words: { flex: 1, minWidth: 0 },
+    // It belongs to the row above it, not to Options below.
+    onlyWhile: { paddingBottom: theme.space.s20 },
     only: { flexDirection: 'row', alignItems: 'center', gap: 7 },
     line: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s12, minHeight: 28, marginTop: theme.space.s16 },
     lineAction: { marginTop: -7, marginRight: -theme.space.s12 },

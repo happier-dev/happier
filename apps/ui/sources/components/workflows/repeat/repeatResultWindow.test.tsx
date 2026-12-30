@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
-import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -143,6 +143,20 @@ describe('One like this every month?', () => {
             target: { definition: { blocks: [{ document: { text: PROMPT } }] } } } }]);
         await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-result.done')).toBeTruthy());
         expect(screen.findByTestId('repeat-result.save')).toBeNull();
+    });
+
+    it.each([
+        { computer: 'a computer of their own', managedMachineRef: null, waits: true },
+        { computer: 'a cloud computer that is woken for the work', managedMachineRef: { homeId: 'home', managedId: 'cloud' }, waits: false },
+    ])('says that it waits while the computer is off only for $computer', async ({ managedMachineRef, waits }) => {
+        const held = getStorage().getState().sessions[SESSION]!;
+        getStorage().setState({
+            machineListByServerId: { [serverId]: [createMachineFixture({ id: 'laptop', managedMachineRef })] },
+            sessions: { [SESSION]: { ...held, metadata: { ...held.metadata!, machineId: 'laptop' } } },
+        });
+        const screen = await openWindow();
+        expect(screen.findByTestId('repeat-result.runs-on')).toBeTruthy();
+        expect(screen.findByTestId('repeat-result.only-while') !== null).toBe(waits);
     });
 
     it('turns the one that was turned off on again instead of adding a second', async () => {

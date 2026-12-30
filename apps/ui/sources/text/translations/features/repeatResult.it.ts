@@ -28,6 +28,7 @@ export const repeatResult = createRepeatResultTranslations({
     options: 'Opzioni',
     worksOn: ({ computer }) => `Lavora su ${computer}`,
     worksOnBody: 'Se è spento, il risultato aspetta che si accenda.',
+    onlyWhile: ({ computer }) => `Solo mentre ${computer} è acceso`,
     readsSame: 'Legge quello che ha letto questo',
     account: ({ agent }) => `il tuo account ${agent}`,
     paidBy: ({ agent }) => `Pagato dal tuo account ${agent}`,

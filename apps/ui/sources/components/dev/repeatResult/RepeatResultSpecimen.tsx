@@ -59,7 +59,7 @@ const SCENES: Readonly<Record<string, Scene>> = {
 
 function useFacts() {
     const { theme } = useUnistyles();
-    return React.useMemo(() => describeRepeatResultFacts({ machineName: 'Nora’s laptop', agent: 'Claude', agentId: 'claude', color: theme.colors.text.secondary }), [theme]);
+    return React.useMemo(() => describeRepeatResultFacts({ machineName: 'Nora’s laptop', machineWaits: true, agent: 'Claude', agentId: 'claude', color: theme.colors.text.secondary }), [theme]);
 }
 
 function SpecimenWindow({ scene, result, ...chrome }: Readonly<{ scene: Scene; result: RepeatResultCard }> & CustomModalInjectedProps) {
@@ -71,7 +71,7 @@ function SpecimenWindow({ scene, result, ...chrome }: Readonly<{ scene: Scene; r
     return <RepeatResultView {...chrome} step={step} onStep={setStep} result={result} form={form} onChange={setForm}
         onChangeWhen={when => setForm(current => ({ ...current, when }))} dates={scene.dates ?? (readRepeatWord(form.when) === 'month' ? MONTHLY_DATES : WEEKLY_DATES)}
         datesProblem={scene.problem ?? null} trial={trial} onMakeNow={() => setTrial({ kind: 'making', period: PERIOD, onStop: () => setTrial(null) })}
-        sources={SOURCES} sessionTitle="Marketing report" machineName="Nora’s laptop" facts={facts} pending={null} problem={scene.status ?? null} status={null}
+        sources={SOURCES} sessionTitle="Marketing report" machineName="Nora’s laptop" machineWaits facts={facts} pending={null} problem={scene.status ?? null} status={null}
         canSave={!scene.problem} onSave={() => setStep('on')} onTurnOff={chrome.onClose} />;
 }
 

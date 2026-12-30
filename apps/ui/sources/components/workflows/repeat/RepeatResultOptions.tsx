@@ -4,13 +4,14 @@ import { HappierDisclosureToggle } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
+import { useSessionMachineDisplayTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { readSessionAgentLabel } from '@/components/sessions/companion/summary/useSessionSummaryModel';
 import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { Text } from '@/components/ui/text/Text';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { useSession } from '@/sync/domains/state/storage';
+import { useServerScopedMachine, useSession } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 import type { RepeatResultSource } from './repeatResultSources';
@@ -21,26 +22,29 @@ export type RepeatResultFact = Readonly<{
     /** In the closed line: "Nora's laptop". */
     short: string;
     title: string;
-    body: string;
+    body: string | null;
 }>;
 
 /** Where the next one is made and what pays for it, as the conversation has it now. */
-export function useRepeatResultFacts(serverId: string, sessionId: string): Readonly<{ facts: readonly RepeatResultFact[]; machineName: string | null }> {
+export function useRepeatResultFacts(serverId: string, sessionId: string): Readonly<{ facts: readonly RepeatResultFact[]; machineName: string | null; machineWaits: boolean }> {
     const { theme } = useUnistyles();
     const session = useSession(sessionId, serverId);
     const machineName = useSessionMachineName(sessionId, serverId);
+    // A computer somebody turns on is waited for; a cloud computer is woken for the work.
+    const machineId = useSessionMachineDisplayTarget(sessionId, serverId)?.machineId;
+    const machineWaits = useServerScopedMachine(serverId, machineId, machine => machine !== null && !machine.managedMachineRef);
     const agent = session ? readSessionAgentLabel(session) : null;
     const agentId = session ? readSessionPresentationAgentId(session) : null;
-    const facts = React.useMemo((): RepeatResultFact[] => describeRepeatResultFacts({ machineName, agent, agentId, color: theme.colors.text.secondary }),
-        [agent, agentId, machineName, theme]);
-    return { facts, machineName };
+    const facts = React.useMemo((): RepeatResultFact[] => describeRepeatResultFacts({ machineName, machineWaits, agent, agentId, color: theme.colors.text.secondary }),
+        [agent, agentId, machineName, machineWaits, theme]);
+    return { facts, machineName, machineWaits };
 }
 
-export function describeRepeatResultFacts(input: Readonly<{ machineName: string | null; agent: string | null; agentId: string | null; color: string }>): RepeatResultFact[] {
+export function describeRepeatResultFacts(input: Readonly<{ machineName: string | null; machineWaits: boolean; agent: string | null; agentId: string | null; color: string }>): RepeatResultFact[] {
     const { machineName, agent } = input;
     return [
         ...(machineName ? [{ key: 'computer', icon: <Icon name="laptop" size={18} color={input.color} />, short: machineName,
-            title: t('repeatResult.worksOn', { computer: machineName }), body: t('repeatResult.worksOnBody') }] : []),
+            title: t('repeatResult.worksOn', { computer: machineName }), body: input.machineWaits ? t('repeatResult.worksOnBody') : null }] : []),
         ...(agent ? [{ key: 'account', icon: <AgentMarkGlyph agentId={input.agentId} size={18} />, short: t('repeatResult.account', { agent }),
             title: t('repeatResult.paidBy', { agent }), body: t('repeatResult.paidByBody') }] : []),
     ];
@@ -72,12 +76,12 @@ export function RepeatResultOptions(props: Readonly<{
     </View>;
 }
 
-function FactRow(props: Readonly<{ testID: string; icon: React.ReactNode; title: string; body: string }>) {
+function FactRow(props: Readonly<{ testID: string; icon: React.ReactNode; title: string; body: string | null }>) {
     return <View testID={props.testID} style={styles.fact}>
         {props.icon}
         <View style={styles.words}>
             <Text variant="label">{props.title}</Text>
-            <Text variant="body" style={styles.quiet}>{props.body}</Text>
+            {props.body ? <Text variant="body" style={styles.quiet}>{props.body}</Text> : null}
         </View>
     </View>;
 }
