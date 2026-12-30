@@ -199,11 +199,14 @@ export async function readBoardTaskItems(input: Readonly<{
                 if (explicit) {
                     for (const ref of explicit) result.entries.push([buildWorkBoardItemKeyV1(ref), item]);
                 }
-                // A source lookup discovers candidates; the same returned live facts prove filter membership:
-                // a link, or for Session Work also the Session the Task was given to, which only native facts name.
-                if (!item || !linkedSet.has(id) || !item.linkedSessions.some(session =>
-                    areServerProfileIdentifiersEquivalent(session.serverId, input.serverId) && sessionIdSet.has(session.sessionId))
-                    && !(item.task?.assigneeSessionId !== undefined && sessionIdSet.has(item.task.assigneeSessionId))) continue;
+                if (!item || !linkedSet.has(id)) continue;
+                // Session Work uses the built-in Task source's admitted job membership.
+                if (!includeNativeTaskFacts || !item.task) {
+                    const linkedToSession = item.linkedSessions.some(session =>
+                        areServerProfileIdentifiersEquivalent(session.serverId, input.serverId) && sessionIdSet.has(session.sessionId));
+                    const assigneeSessionId = item.task?.assigneeSessionId;
+                    if (!linkedToSession && !(assigneeSessionId !== undefined && sessionIdSet.has(assigneeSessionId))) continue;
+                }
                 const ref: Extract<BoardItemRefV1, { kind: 'task' }> = explicit?.[0] ?? { kind: 'task', pluginId: source.pluginId, qualifiedId: { serverId: input.serverId, id } };
                 const key = buildWorkBoardItemKeyV1(ref);
                 result.linked.push(ref);

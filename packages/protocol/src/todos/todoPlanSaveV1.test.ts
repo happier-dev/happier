@@ -209,6 +209,8 @@ describe('Saving work underway', () => {
     const found = await home.check(offer, fields);
     if (found.status !== 'plan_applied') throw new Error(JSON.stringify(found));
     expect(found.tasks.map(task => task.planTaskId)).toEqual(offer.map(task => task.id));
+    // The job keeps the chat it came from, so that chat can still hand it over.
+    expect(home.todo(found.jobTaskId!)).toMatchObject({ planOrigin: { sessionId: 'lead', source: { kind: 'session_work', id: found.jobTaskId } } });
     expect(await home.save(offer, fields)).toEqual({ ...found, alreadySaved: offer.map(task => task.id) });
     expect(home.writes).toHaveLength(1);
     const taskId = found.tasks[1]!.taskId;

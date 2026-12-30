@@ -294,7 +294,7 @@ import {
 } from '../projects/sources/projectSourceV1.js';
 import { readSessionStateFieldApprovalBasis, resolveSessionStateFieldActionWrite, SessionStateFieldApprovalBasisV1Schema } from './sessionStateFieldActions.js';
 import { SessionCoordinatorEnableInputV1Schema } from '../sessions/follow/sessionCoordinatorActionsV1.js';
-import { executeSessionCoordinatorEnableV1 } from './executor/sessionCoordinator.js';
+import { executeSessionCoordinatorEnableV1, readHandoverSessionOwnerFailure } from './executor/sessionCoordinator.js';
 import { withActionFailureCauseDiagnostic } from './executor/actionFailureDiagnostic.js';
 import { isProjectDefinitionActionId } from './projectDefinitionActionFamily.js';
 import { AccountHomeContinuationInputV1Schema } from './accountHomeContinuationV1.js';
@@ -9840,6 +9840,19 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
         if (isActionFamilyId(actionId, InternalTaskActionIdSchema)) {
           if (!deps.internalTaskAction) return { ok: true, result: { status: 'unavailable' } };
+          if (actionId === INTERNAL_TASK_EDIT_ACTION_ID_V1) {
+            const edit = parsed.data as AdmittedActionInputById[typeof actionId];
+            if ('expectedLeadSessionId' in edit) {
+              const sessionId = edit.fields.assignee.sessionId;
+              const serverId = resolveServerIdForSession(deps, ctx, sessionId);
+              if (!serverId || !deps.sessionStatusGet) {
+                return { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' };
+              }
+              const read = await deps.sessionStatusGet({ sessionId, serverId, context: ctx, signal: ctx.signal });
+              const refusal = readHandoverSessionOwnerFailure(sessionId, read);
+              if (refusal) return refusal;
+            }
+          }
           // Approval authorizes the effect. The attempt still belongs to the original caller.
           const origin = ctx.approvedActionReplay?.origin;
           const caller = readInitiatingActionCallerV1(origin?.caller ?? ctx.actionCaller);

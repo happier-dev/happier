@@ -1640,7 +1640,8 @@ export function resolvePluginUiClientWorkItemsRegistration(input: Readonly<{
             // Discovery and resolution are one read. Keep their context and lifetime identical.
             const readContext = { ...context, signal: merged.signal };
             const discovery = sessionIds?.length && captured.findLinked
-                ? await captured.findLinked({ serverId, sessionIds: [...sessionIds] }, readContext)
+                ? await captured.findLinked({ serverId, sessionIds: [...sessionIds],
+                    ...(includeNativeTaskFacts ? { includeNativeTaskFacts } : {}) }, readContext)
                 : { itemIds: [], complete: true };
             assertCurrent();
             throwIfAborted(merged.signal);

@@ -267,13 +267,11 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     if (jobTaskId !== undefined) rows.unshift(createTodoItemV1({ id: rootId, title: draft.title ?? draft.tasks[0]?.title
       ?? draft.milestones![0]!.title, group: true, createdBy: scope.accountId }, now));
     const root = rows[0]!;
-    if (privatePlans !== undefined) {
-      const origin = joined?.todo.planOrigin;
-      const source = origin?.source ?? draft.source;
-      rows[0] = { ...root, title: draft.copy ? `${root.title} (2)` : root.title,
-        planOrigin: { sessionId: origin?.sessionId ?? draft.sessionId,
-          source: source.kind === 'session_work' ? { ...source, id: rootId } : source, digest: proposal } };
-    }
+    const origin = joined?.todo.planOrigin;
+    const source = origin?.source ?? draft.source;
+    rows[0] = { ...root, title: draft.copy ? `${root.title} (2)` : root.title,
+      planOrigin: { sessionId: origin?.sessionId ?? draft.sessionId,
+        source: source.kind === 'session_work' ? { ...source, id: rootId } : source, digest: proposal } };
     const joinedPart = joined && { ...joined.todo, parentId: rootId };
     const refusal = await validate(joinedPart ? [...rows, joinedPart] : rows, joined ? { joined: joined.todo } : undefined);
     if (refusal) return { refusal };

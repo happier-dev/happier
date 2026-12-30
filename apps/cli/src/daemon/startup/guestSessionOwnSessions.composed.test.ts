@@ -52,6 +52,9 @@ import { DiscussionSecondOpinionStartResultV1Schema } from '@happier-dev/protoco
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { InternalTaskCreateOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { bindTaskResourcePathV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
+import { TaskAccessGrantMutationResponseV1Schema, TaskResourceV1Schema, type TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 } from '@happier-dev/protocol/actions/actionSettings';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -805,6 +808,88 @@ it.each((['plain', 'e2ee'] as const).flatMap(mode => (['Session', 'Run', 'detach
     expect(listed).toMatchObject({ ok: true, result: { status: 'failed', reason: 'account_storage_currentness_unavailable' } });
     for (const settled of [edited, moved, created]) expect(settled).toMatchObject({ ok: false, errorCode: 'action_disabled' });
   }
+}, 180_000);
+
+it("moves only the guest's saved Task through the guest Session on the custodian's computer", async () => {
+  const fixture = await openHome(undefined, false, false, true);
+  const { home } = fixture;
+  const guest = await addGuest(fixture, 'plain');
+  await allowForAgent(guest.accountId, {}, { 'tasks.internal.create': ['agent'], 'tasks.internal.edit': ['agent'] });
+  const { run, sessionId: replacementSessionId } = await openSessionActions(fixture, guest);
+  const formerSessionId = await createSession(home, { accountId: guest.accountId, machineId: guest.machineId });
+  const alternateSessionId = await createSession(home, { accountId: guest.accountId, machineId: guest.machineId });
+  const custodianSessionId = await createSession(home, { accountId: home.accountId, machineId: home.machineId });
+  const guestHeaders = { Authorization: `Bearer ${guest.credentials.token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
+  const custodianToken = await auth.createToken(home.accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new',
+    authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
+  const custodianHeaders = { ...guestHeaders, Authorization: `Bearer ${custodianToken}` };
+  const taskUrl = (address: TaskResourceAddressV1) => `${home.baseUrl}${bindTaskResourcePathV1(address)}`;
+  const readTask = async (address: TaskResourceAddressV1, headers = guestHeaders) =>
+    TaskResourceV1Schema.parse((await axios.get(taskUrl(address), { headers })).data);
+  const moveLead = (address: TaskResourceAddressV1, expectedVersion: number, expectedLeadSessionId: string, sessionId: string) =>
+    run('tasks.internal.edit', { ...address, expectedVersion, expectedLeadSessionId, fields: { assignee: { kind: 'session', sessionId } } });
+
+  const foreign = { ownerAccountId: home.accountId, taskId: randomUUID() };
+  const value = Buffer.from(JSON.stringify({ t: 'plain', v: {
+    id: foreign.taskId, title: 'Custodian Task', done: false, createdAt: 1, updatedAt: 1, createdBy: home.accountId,
+    assignee: { kind: 'session', sessionId: custodianSessionId },
+    planOrigin: { sessionId: custodianSessionId, source: { kind: 'session_work', id: randomUUID() }, digest: 'custodian-work' },
+  } })).toString('base64');
+  await axios.post(`${home.baseUrl}/v1/kv`, { mutations: [{ key: `todo.${foreign.taskId}`, version: -1, value }] }, { headers: custodianHeaders });
+  const grant = await axios.put(`${taskUrl(foreign)}/grants`, {
+    principal: { kind: 'account', accountId: guest.accountId }, accessLevel: 'edit',
+  }, { headers: custodianHeaders });
+  expect(TaskAccessGrantMutationResponseV1Schema.parse(grant.data)).toEqual({ changed: true });
+  const editable = await readTask(foreign);
+  expect(editable.access).toBe('edit');
+  const ordinaryEdit = await run('tasks.internal.edit', { ...foreign, expectedVersion: editable.version, fields: { title: 'Edited by the guest' } });
+  expect(ordinaryEdit).toMatchObject({ ok: true, result: { status: 'applied', todo: { title: 'Edited by the guest' } } });
+  const beforeRefusal = await readTask(foreign, custodianHeaders);
+  expect(beforeRefusal).toMatchObject({ version: editable.version + 1, content: { t: 'plain', v: {
+    title: 'Edited by the guest', createdBy: home.accountId, planOrigin: { sessionId: custodianSessionId },
+    assignee: { kind: 'session', sessionId: custodianSessionId },
+  } } });
+
+  const foreignRefusal = await moveLead(foreign, beforeRefusal.version, custodianSessionId, replacementSessionId);
+  if (!foreignRefusal.ok) throw new Error(JSON.stringify(foreignRefusal));
+  expect(foreignRefusal.result).toEqual({ status: 'refused', reason: 'task_not_found' });
+  expect(await readTask(foreign, custodianHeaders)).toEqual(beforeRefusal);
+
+  const saved = await run('tasks.internal.create', { plan: {
+    source: { kind: 'session_work', id: randomUUID() }, sessionId: formerSessionId,
+    tasks: [{ id: 'guest-work', title: 'Guest Task' }],
+  } });
+  if (!saved.ok) throw new Error(JSON.stringify(saved));
+  const plan = InternalTaskCreateOutputSchema.parse(saved.result);
+  if (plan.status !== 'plan_applied' || !plan.tasks[0]) throw new Error(JSON.stringify(plan));
+  expect(plan.scope.accountId).toBe(guest.accountId);
+  const own = { ownerAccountId: guest.accountId, taskId: plan.tasks[0].taskId };
+  const original = await readTask(own);
+  expect(original.content).toMatchObject({ t: 'plain', v: { planOrigin: { sessionId: formerSessionId } } });
+  expect(original.content).not.toHaveProperty('v.assignee');
+  const deletion = await axios.delete(`${home.baseUrl}/v1/sessions/${formerSessionId}`, { headers: guestHeaders });
+  expect(deletion.data).toEqual({ success: true });
+
+  const destinationGrant = await axios.post(`${home.baseUrl}/v2/sessions/access-grants/set`, {
+    sessionId: custodianSessionId, subject: { kind: 'account', accountId: guest.accountId }, accessLevel: 'edit', canApprovePermissions: false,
+  }, { headers: custodianHeaders });
+  expect(destinationGrant.data).toMatchObject({ changed: true, grant: { accessLevel: 'edit' } });
+  expect(await run('session.status.get', { sessionId: custodianSessionId })).toMatchObject({
+    ok: true, result: { session: { id: custodianSessionId, effectiveAccess: { level: 'edit' } } },
+  });
+  expect(await moveLead(own, original.version, formerSessionId, custodianSessionId)).toMatchObject({
+    ok: false, errorCode: 'permission_denied',
+  });
+  expect(await readTask(own)).toEqual(original);
+
+  const winner = await moveLead(own, original.version, formerSessionId, replacementSessionId);
+  expect(winner).toMatchObject({ ok: true, result: { status: 'applied', scope: { accountId: guest.accountId } } });
+  expect(await moveLead(own, original.version, formerSessionId, alternateSessionId)).toMatchObject({
+    ok: false, errorCode: 'task_version_conflict',
+  });
+  expect(await readTask(own)).toMatchObject({ version: original.version + 1, content: { t: 'plain', v: {
+    title: 'Guest Task', planOrigin: { sessionId: formerSessionId }, assignee: { kind: 'session', sessionId: replacementSessionId },
+  } } });
 }, 180_000);
 
 it("lists an encrypted guest's own Sessions to their Agent although the owner's computer can't open their Settings", async () => {

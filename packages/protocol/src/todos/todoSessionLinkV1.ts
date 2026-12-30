@@ -184,6 +184,13 @@ export const TodoItemV1Schema = lazyZodSchema(() => z.extend(TodoItemBodyV1Schem
 }));
 export const TodoItemV1StoredSchema = createStoredReadSchema(TodoItemV1Schema);
 export type TodoItemV1 = z.infer<typeof TodoItemV1Schema>;
+
+/** Use the current Session assignee, then the origin retained with the saved plan. */
+export function readTodoLeadSessionIdV1(
+  todo: Readonly<Pick<TodoItemV1, 'assignee' | 'planOrigin'>>,
+): string | null {
+  return todo.assignee?.kind === 'session' ? todo.assignee.sessionId : todo.planOrigin?.sessionId ?? null;
+}
 /** Existing todo.index order; completed tasks retain their separate newest-first list. */
 export const TodoIndexV1Schema = lazyZodSchema(() => z.strictObject({
   undoneOrder: z.array(z.string()), completedOrder: z.array(z.string()),

@@ -1,4 +1,4 @@
-import { createTodoItemV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt,
+import { createTodoItemV1, readTodoLeadSessionIdV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt,
   transitionTodoClaimV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, readTodoClaimResultReplayV1, matchesTodoActiveTakeV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1, type TodoClaimMutationV1,
   TodoSessionLinkErrorV1, type TodoItemV1, type TodoIndexV1 } from './todoSessionLinkV1.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
@@ -20,6 +20,7 @@ import { hasResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
 import { admitItemRecipientsV1, type ItemSharesV1 } from '../teams/itemShareRecordV1.js';
 import { executeTodoPlanSaveV1 } from './todoPlanSaveV1.js';
 import { isTodoLinkedMutationV1, matchesTodoLinkedFactReplayV1, projectTodoLastReturnV1, readTodoCompletionAcceptanceV1, settleTodoLinkedWorkV1, writeTodoPullRequestHandoffV1, type TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
+import { SessionIdSchema } from '../sessions/idsV1.js';
 export * from './taskResourceClientV1.js';
 export type { TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
 
@@ -36,7 +37,15 @@ export type AccountJsonKvCollectionPort = Readonly<{
 }>;
 
 const indexSchema = TodoIndexV1StoredSchema;
-const project = ({ settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, runLink, owner, assignee, ...todo }: TodoItemV1, version: number) => {
+function readOwnedTodoSavedLeadSessionId(todo: TodoItemV1, requesterAccountId: string, ownerAccountId: string): string | undefined {
+  if (ownerAccountId !== requesterAccountId || todo.createdBy !== ownerAccountId || !todo.planOrigin) return undefined;
+  // Saved Task records predate the Session ID constraints used by the handover Action.
+  const sessionId = SessionIdSchema.safeParse(readTodoLeadSessionIdV1(todo));
+  return sessionId.success ? sessionId.data : undefined;
+}
+const project = (item: TodoItemV1, version: number, requesterAccountId: string, ownerAccountId = requesterAccountId) => {
+  const savedLeadSessionId = readOwnedTodoSavedLeadSessionId(item, requesterAccountId, ownerAccountId);
+  const { settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, runLink, owner, assignee, ...todo } = item;
   const lastReturned = projectTodoLastReturnV1(settledClaim);
   const returnedBy = lastReturned?.by;
   // Older Takes wrote the new worker's Run here even when the report came from the prior worker.
@@ -46,6 +55,7 @@ const project = ({ settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOri
   return { ...todo, state: resolveTodoStateV1(todo), version,
     ...(responsible === undefined ? {} : { owner: responsible }),
     ...(assignee === undefined || assignee.kind === 'person' ? {} : { assignee }),
+    ...(savedLeadSessionId === undefined ? {} : { savedLeadSessionId }),
     ...(returnedRun === undefined ? {} : { runLink: returnedRun }),
     ...(lastReturned === undefined ? {} : { lastReturned }) };
 };
@@ -55,9 +65,6 @@ const includeVisibleParent = <T extends TodoItemV1>(todo: T, visible: boolean) =
   return visibleTodo;
 };
 const toGraphRow = ({ resource, todo }: OpenedTaskResourceV1): TaskGraphRow => ({ ownerAccountId: resource.ownerAccountId, todo });
-const projectResource = (task: OpenedTaskResourceV1) => ({ ...project(task.todo, task.resource.version), ownerAccountId: task.resource.ownerAccountId, access: task.resource.access,
-  ...(task.resource.ownerDisplayName === undefined ? {} : { ownerDisplayName: task.resource.ownerDisplayName }),
-  ...(task.resource.sharedByName === undefined ? {} : { sharedByName: task.resource.sharedByName }) });
 /** Retain the latest membership change in the same Task envelope and CAS. */
 function retainTaskLabelChange(todo: TodoItemV1, previous: TodoItemV1 | null, nextVersion: number): TodoItemV1 {
   const before = new Set(previous?.labels);
@@ -234,6 +241,14 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
   try {
     args.requireCurrent();
     const resources = args.resources ? createTaskResourceClientV1(args.resources) : null;
+    const projectOwned = (todo: TodoItemV1, version: number) => project(todo, version, args.scope.accountId);
+    const projectResource = ({ todo, resource }: OpenedTaskResourceV1) => ({
+      ...project(todo, resource.version, args.scope.accountId, resource.ownerAccountId),
+      ownerAccountId: resource.ownerAccountId,
+      access: resource.access,
+      ...(resource.ownerDisplayName === undefined ? {} : { ownerDisplayName: resource.ownerDisplayName }),
+      ...(resource.sharedByName === undefined ? {} : { sharedByName: resource.sharedByName }),
+    });
     const readGraphSelection = (useResources: boolean) => async (addresses: readonly TaskResourceAddressV1[]): Promise<TaskGraphInventory> => {
       try {
         if (useResources && resources) {
@@ -396,7 +411,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         if (row.key === 'todo.index') continue;
         const taskId = row.key.slice(5);
         try {
-          todos.push(project(parseTodo(taskId, row.value), row.version));
+          todos.push(projectOwned(parseTodo(taskId, row.value), row.version));
         } catch {
           unavailable.push({ ownerAccountId: args.scope.accountId, taskId });
         }
@@ -432,6 +447,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     const readInput = args.actionId === 'tasks.internal.read' ? InternalTaskReadActionInputSchema.parse(args.input) : null;
     if (readInput && 'plan' in readInput) return await executePlan(readInput.plan, true);
     const edit = args.actionId === 'tasks.internal.edit' ? InternalTaskEditInputSchema.parse(args.input) : null;
+    const handover = edit && 'expectedLeadSessionId' in edit ? edit : null;
     const outsideClaim = create?.claim;
     let outsideIndex: Awaited<ReturnType<typeof args.port.read>> | undefined;
     let selected: { todo: TodoItemV1; version: number; ownerAccountId: string } | undefined;
@@ -538,13 +554,13 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       if (!todo) return null;
       const previous = committedResult(todo, row.version);
       return previous ? { status: 'applied' as const, scope: args.scope,
-        todo: project(previous.todo, previous.version) } : null;
+        todo: projectOwned(previous.todo, previous.version) } : null;
     };
     const replayFromResource = (resource: OpenedTaskResourceV1) => {
       const previous = committedResult(resource.todo, resource.resource.version);
       return previous ? { ...resource, todo: previous.todo, resource: { ...resource.resource, version: previous.version } } : null;
     };
-    if ((remove || read?.preview?.kind === 'delete') && ownerAccountId !== args.scope.accountId) {
+    if ((remove || read?.preview?.kind === 'delete' || handover) && ownerAccountId !== args.scope.accountId) {
       return { status: 'refused', reason: 'task_not_found' };
     }
     const graphSnapshot = (result: Awaited<ReturnType<NonNullable<typeof resources>['list']>>) => {
@@ -600,8 +616,9 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     const createFields = create && !selected ? { ...create.fields, createdBy: create.fields.createdBy ?? args.scope.accountId,
       parentId: taskParentId(create.fields.parentId, args.scope.accountId, args.scope.accountId),
       blockedBy: taskBlockers(create.fields.blockedBy, args.scope.accountId, args.scope.accountId) } : null;
-    const { hold: holdEdit, ...fields } = edit?.fields ?? {};
-    const editFields = edit ? { ...fields, parentId: taskParentId(fields.parentId, ownerAccountId, args.scope.accountId),
+    const ordinaryEdit = edit && !('expectedLeadSessionId' in edit) ? edit : null;
+    const { hold: holdEdit, ...fields } = ordinaryEdit?.fields ?? {};
+    const editFields = ordinaryEdit ? { ...fields, parentId: taskParentId(fields.parentId, ownerAccountId, args.scope.accountId),
       blockedBy: taskBlockers(fields.blockedBy, ownerAccountId, args.scope.accountId) } : null;
     const graphFor = (todo: TodoItemV1, useResources: boolean, includeHold = true) => readTodoReadinessGraphV1(
       [{ todo, ownerAccountId }], { rows: [], unavailable: [] }, args.scope.accountId, graphLoader(useResources), includeHold,
@@ -613,6 +630,12 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     };
     const applyMutation = async (existing: TodoItemV1, version: number, useResources: boolean) => {
       const now = Date.now();
+      if (handover) {
+        if (readOwnedTodoSavedLeadSessionId(existing, args.scope.accountId, ownerAccountId) !== handover.expectedLeadSessionId) {
+          return { ok: false as const, reason: 'task_lead_changed' };
+        }
+        return { ok: true as const, todo: { ...updateTodoItemV1(existing, {}, now), assignee: handover.fields.assignee } };
+      }
       if (editFields) {
         const todo = updateTodoItemV1(existing, editFields, now);
         const reason = await graphRefusal(existing, todo, ownerAccountId);
@@ -734,7 +757,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       const row = await args.port.read(key); args.requireCurrent();
       if (row.value === null) return { status: 'refused', reason: 'task_deleted' };
       const stored = parseTodo(taskId, row.value);
-      const todo = project(stored, row.version);
+      const todo = projectOwned(stored, row.version);
       let preview;
       if (previewRequest) {
         const target = { todo: stored, version: row.version };
@@ -825,7 +848,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       const committed = takeReplay ? await args.port.read(key).then(replayFromRow, () => null) : null;
       return committed ?? { status: 'uncertain', reason: 'task_receipt_incomplete' };
     }
-    return { status: 'applied', scope: args.scope, todo: project(todo, written.version),
+    return { status: 'applied', scope: args.scope, todo: projectOwned(todo, written.version),
       ...('clearedHold' in next ? { clearedHold: next.clearedHold } : {}) };
   } catch (error) {
     if (error instanceof TaskResourceClientErrorV1) return { status: error.outcome === 'uncertain' && (args.actionId === 'tasks.internal.list' || args.actionId === 'tasks.internal.read') ? 'failed' : error.outcome, reason: error.code };

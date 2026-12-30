@@ -5,10 +5,21 @@ import {
   TodoSessionLinkInputV1Schema, type TodoItemV1,
   createTodoItemV1, updateTodoItemV1, transitionTodoItemV1, transitionTodoClaimV1, resolveTodoStateV1,
   projectTodoSessionLinkFailureV1,
-  resolveTodoSessionLinkInputV1,
+  readTodoLeadSessionIdV1, resolveTodoSessionLinkInputV1,
 } from './todoSessionLinkV1.js';
 
 describe('stored Todo session linking', () => {
+  it('uses the saved Session assignee and Plan origin without treating linked Sessions as leads', () => {
+    const stored = { id: 'task', title: 'Saved job', done: false, createdAt: 1, updatedAt: 1,
+      linkedSessions: { unrelated: { title: 'Another link', linkedAt: 1 } } };
+    const saved = TodoItemV1StoredSchema.parse({ ...stored,
+      planOrigin: { sessionId: 'original', source: { kind: 'plan_run', id: 'run' }, digest: 'digest' } });
+    const assigned = TodoItemV1StoredSchema.parse({ ...saved, assignee: { kind: 'session', sessionId: 'new-lead' } });
+    expect(readTodoLeadSessionIdV1(assigned)).toBe('new-lead');
+    expect(readTodoLeadSessionIdV1(saved)).toBe('original');
+    expect(readTodoLeadSessionIdV1(TodoItemV1StoredSchema.parse(stored))).toBeNull();
+  });
+
   it('defaults omitted Session qualifiers even when an adapter supplies optional undefined properties', () => {
     const scope = { serverId: 'home', accountId: 'viewer' };
     const input = TodoSessionLinkInputV1Schema.parse({ taskId: 'task', session: {

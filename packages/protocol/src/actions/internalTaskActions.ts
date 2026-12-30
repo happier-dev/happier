@@ -15,6 +15,7 @@ import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { TodoLabelColorV1Schema, TodoLabelColorTokenV1Schema } from '../todos/todoLabelColoursV1.js';
 import { PlanOutputMilestonesV1Schema, PlanOutputTasksV1Schema, validPlanMilestoneReferences } from '../messages/structured/planOutputV1.js';
+import { SessionIdSchema } from '../sessions/idsV1.js';
 export * from '../todos/taskResourceV1.js';
 
 export const InternalTaskActionIdSchema = lazyZodSchema(() => z.enum(INTERNAL_TASK_ACTION_IDS));
@@ -22,6 +23,7 @@ export type InternalTaskActionId = z.infer<typeof InternalTaskActionIdSchema>;
 export const InternalTaskScopeSchema = lazyZodSchema(() => z.strictObject({ serverId: z.string().check(z.minLength(1)), accountId: z.string().check(z.minLength(1)) }));
 export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(TodoItemV1Schema, { settledClaim: true, planOrigin: true }), { state: TodoStateV1Schema,
   version: z.optional(TaskResourceV1Schema.shape.version),
+  savedLeadSessionId: z.optional(asProtocolZod(SessionIdSchema)),
   lastReturned: z.optional(z.strictObject({ by: asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema),
     version: TaskResourceV1Schema.shape.version, addedAtSave: z.optional(z.literal(true)) })),
   readiness: z.optional(asProtocolZod(TodoReadinessV1ProtocolSchema)),
@@ -75,11 +77,15 @@ export const InternalTaskPlanCreateInputSchema = lazyZodSchema(() => z.strictObj
   copy: z.optional(z.literal(true)),
 }).check(z.refine(plan => validPlanMilestoneReferences(plan) && !(plan.copy && plan.revision))) }));
 export const InternalTaskCreateInputSchema = lazyZodSchema(() => z.union([singleTaskCreate, InternalTaskPlanCreateInputSchema]));
-export const InternalTaskEditInputSchema = lazyZodSchema(() => z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
+export const InternalTaskEditInputSchema = lazyZodSchema(() => z.union([z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
   expectedVersion, fields: z.extend(TodoItemPatchV1Schema, {
     parentId: z.optional(z.nullable(taskParent)),
     hold: z.optional(z.nullable(z.strictObject({ reason: z.optional(z.string()) }))),
-  }) }));
+  }) }), z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
+  expectedVersion: TaskResourceV1Schema.shape.version,
+  expectedLeadSessionId: asProtocolZod(SessionIdSchema),
+  fields: z.strictObject({ assignee: z.strictObject({ kind: z.literal('session'), sessionId: asProtocolZod(SessionIdSchema) }) }),
+})]));
 export const InternalTaskTransitionInputSchema = lazyZodSchema(() => z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
   expectedVersion, state: z.optional(TodoStateV1Schema), claim: z.optional(asProtocolZod(TodoClaimMutationV1ProtocolSchema)) }).check(
     z.refine(({ state, claim }) => claim?.kind === 'accept' ? state === undefined || state === 'completed'
@@ -245,7 +251,7 @@ function createInternalTaskActionSpecs() {
   { ...shared, id: 'tasks.internal.edit', title: 'Edit Happier task', description: 'Apply supported fields to the addressed task, preserving concurrent fields and Session links.',
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskEditInputSchema, outputSchema: internalTaskEditOutputSchema,
     approvalPolicy: { agentDefaultForInput: input => readRecord(readRecord(input).fields).hold === null },
-    approvalPresentation: { technicalInputPaths: ['expectedVersion'] },
+    approvalPresentation: { technicalInputPaths: ['expectedVersion', 'expectedLeadSessionId'] },
     inputHints: { description: 'Change the task details while keeping its existing Session links.', fields: [
       { path: 'scope', title: 'Task Home and Account', widget: 'json' },
       { path: 'taskId', title: 'Task', widget: 'text', required: true },

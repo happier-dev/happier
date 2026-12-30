@@ -26,7 +26,7 @@ export type TaskList = Extract<PluginActionResultById['tasks.internal.list'], { 
 /** This source addresses one Task, so a saved plan's answer never comes back to it. */
 type TaskRead = Exclude<PluginActionResultById['tasks.internal.read'], { status: 'unavailable' | 'plan_applied' }>;
 type Task = TaskList['todos'][number];
-type TaskFields = PluginActionInputById['tasks.internal.edit']['fields'];
+type TaskFields = Exclude<PluginActionInputById['tasks.internal.edit'], { expectedLeadSessionId: string }>['fields'];
 type TaskReadContext = Pick<TriageDataActionContext, 'signal'> & Readonly<{ services: Pick<TriageDataActionContext['services'], 'actions'> }>;
 type TaskListReadContext = Readonly<{
   signal: AbortSignal;
@@ -386,11 +386,18 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
 export type InternalTaskBatchResultV1 = Readonly<{
   observation: Exclude<TriageGetResultV1, { kind: 'present_content_withheld' }>;
   sessionLinks: TriageSourceReadSessionLinksResultV1;
+  savedLeadSessionId?: string;
+  parent?: Readonly<{ ref: TriageEntryRefV1; title: string }>;
+  group?: true;
 }>;
+
+function readSavedLeadSessionId(task: Task): string | undefined {
+  return 'savedLeadSessionId' in task && typeof task.savedLeadSessionId === 'string' ? task.savedLeadSessionId : undefined;
+}
 
 /** One operation's authorized inventory serves every selected task and its links. */
 export async function getInternalTasks(inputs: readonly TriageGetInputV1[], context: TaskReadContext,
-  admittedList?: TaskList | null): Promise<readonly InternalTaskBatchResultV1[]> {
+  admittedList?: TaskList | null, includeNativeTaskFacts?: true): Promise<readonly InternalTaskBatchResultV1[]> {
   if (inputs.length === 0) return [];
   const list = admittedList === undefined ? await readTasks(context) : admittedList;
   const byId = new Map(list?.todos.map(task => [taskKey(task.id, ownerOf(task, list)), task]));
@@ -411,6 +418,9 @@ export async function getInternalTasks(inputs: readonly TriageGetInputV1[], cont
     const task = selected[index];
     const key = taskKey(input.localRef.entryId, internalTaskOwnerAccountIdV1(input.localRef, list.scope.accountId)!);
     const missing = unavailable.get(key);
+    const savedLeadSessionId = task && readSavedLeadSessionId(task);
+    const parent = includeNativeTaskFacts && task?.parentId !== undefined
+      ? byId.get(taskKey(task.parentId, ownerOf(task, list))) : undefined;
     const holder = task?.readiness?.ready === false && task.readiness.reason === 'on_hold' && task.readiness.taskId !== task.id
       ? byId.get(taskKey(task.readiness.taskId, ownerOf(task, list))) : undefined;
     return {
@@ -420,6 +430,12 @@ export async function getInternalTasks(inputs: readonly TriageGetInputV1[], cont
         : taskGetResult(task, list, input.localRef, children.get(key), undefined, holder),
       sessionLinks: projectInternalTaskSessionLinks(input, { scope: list.scope, todos: task === undefined ? [] : [task],
         ...(missing === undefined ? {} : { unavailableTasks: [missing] }) }),
+      ...(savedLeadSessionId === undefined ? {} : { savedLeadSessionId }),
+      ...(parent === undefined ? {} : { parent: {
+        ref: taskRef(parent.id, ownerOf(parent, list), list.scope.accountId),
+        title: projectInternalTaskSessionDisplayV1(parent.id, projectTriageDisplayTextV1(parent.title).value).snapshot.title,
+      } }),
+      ...(includeNativeTaskFacts && task?.group ? { group: true as const } : {}),
     };
   });
 }
@@ -561,6 +577,35 @@ export function projectInternalTaskSessionLinks(input: { localRef?: TriageSource
   const unavailableRefs = list.unavailableTasks?.map(task => internalTaskLocalRefV1(task.taskId,
     task.ownerAccountId === list.scope.accountId ? undefined : task.ownerAccountId)) ?? [];
   return unavailableRefs.length === 0 ? { kind: 'complete', links } : { kind: 'partial', links, unavailableRefs };
+}
+
+/** Join the Task owner's saved lead and visible parent edges from the admitted inventory. */
+export function projectInternalTaskSessionWorkRefs(list: TaskList, sessionIds: ReadonlySet<string>,
+  includeNativeTaskFacts?: true): readonly TriageEntryRefV1[] {
+  const selected = new Set<Task>();
+  const pending: Task[] = [];
+  for (const task of list.todos) {
+    const { assignedSessionId } = internalTaskSessionLinks(task, list.scope);
+    if (assignedSessionId !== undefined && sessionIds.has(assignedSessionId)) selected.add(task);
+    const savedLeadSessionId = includeNativeTaskFacts ? readSavedLeadSessionId(task) : undefined;
+    if (savedLeadSessionId === undefined || !sessionIds.has(savedLeadSessionId)) continue;
+    selected.add(task);
+    if (task.group) pending.push(task);
+  }
+  if (pending.length > 0) {
+    const children = indexChildren(list, list.todos);
+    const reached = new Set(pending);
+    while (pending.length > 0) {
+      const parent = pending.pop()!;
+      for (const child of children.get(taskKey(parent.id, ownerOf(parent, list)))?.tasks ?? []) {
+        if (reached.has(child)) continue;
+        reached.add(child);
+        pending.push(child);
+        if (!child.group) selected.add(child);
+      }
+    }
+  }
+  return [...selected].map(task => taskRef(task.id, ownerOf(task, list), list.scope.accountId));
 }
 
 export function internalTaskSessionLinks(task: Task, scope: TaskList['scope']): Readonly<{

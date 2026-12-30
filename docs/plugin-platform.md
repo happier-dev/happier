@@ -5469,8 +5469,13 @@ the plugin remains their owner. `resolve` reads demanded stable item ids,
 `findLinked` returns `{ itemIds, complete }` for a Board's filtered Sessions:
 known accessible items remain usable when another source cannot be read, while
 `complete: false` explicitly preserves incomplete membership and prevents pruning.
-An empty partial result does not prove there are no linked items. Optional
-`watch` invalidates those reads. The host validates returned facts and retires
+An empty partial result does not prove there are no linked items.
+In 0.3 development, Session Work opts into native Task facts on the bundled
+Triage reader. Its discovery includes the saved jobs led by the requested
+Sessions and their accessible pieces, using one Task inventory for discovery
+and resolution. Native facts can mark a group or name a parent whose Task the
+viewer can read. The Board and Session badge continue to show direct links.
+Optional `watch` invalidates those reads. The host validates returned facts and retires
 subscriptions with the existing executable registration. There is no task mirror.
 The Account-stage UI projector carries `workItems`, `dragSources` and `dropTargets`
 from that same selected manifest, including their existing client executable

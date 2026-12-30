@@ -2,6 +2,7 @@ import * as React from 'react';
 import { buildWorkBoardItemKeyV1, type BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
 import type { TodoReadinessV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import type { BoardTaskItems } from '@/components/boards/model/boardTaskItems';
@@ -14,6 +15,9 @@ import type { WorkPieceSource } from './workPieces';
 import { readWorkSessionKey } from './workProjection';
 
 const EMPTY_REFS: readonly BoardItemRefV1[] = Object.freeze([]);
+/** A saved job this chat leads, at the version the reader saw: what `tasks.internal.edit` needs to give it to another chat. */
+export type SavedTaskHandoverSelection = TaskResourceAddressV1 & Readonly<{ expectedVersion: number }>;
+const EMPTY_HANDOVER_SELECTIONS: readonly SavedTaskHandoverSelection[] = Object.freeze([]);
 const NO_PRESENCE_SUBSCRIPTION = () => () => {};
 
 export type PresentedSessionTaskItems = Readonly<{
@@ -66,7 +70,7 @@ type SessionWorkTaskFacts = Omit<NonNullable<PluginWorkItemV1['task']>, 'state'>
 }>;
 
 export function projectSessionWorkTaskPiece(
-    { address, title, blockedBy, state, readiness, claim, returnedBy, assigneeSessionId, href }: SessionWorkTaskFacts,
+    { address, title, parent, blockedBy, state, readiness, claim, returnedBy, assigneeSessionId, href }: SessionWorkTaskFacts,
     sessionId: string,
     accountId: string,
 ): WorkPieceSource {
@@ -74,6 +78,7 @@ export function projectSessionWorkTaskPiece(
     return {
         ref: { kind: 'task', ...address },
         title,
+        ...(parent === undefined ? {} : { phase: { key: parent.itemId, title: parent.title } }),
         ...(blockedBy === undefined ? {} : { blockedBy }),
         classification: { state, readiness },
         ...readTaskPause(address.taskId, state, readiness, accountId),
@@ -85,13 +90,27 @@ export function projectSessionWorkTaskPiece(
     };
 }
 
+export function readSavedTaskHandoverSelections(
+    taskItems: PresentedSessionTaskItems | null | undefined,
+): readonly SavedTaskHandoverSelection[] {
+    if (!taskItems || taskItems.items.linkedRefs.length === 0) return EMPTY_HANDOVER_SELECTIONS;
+    const { items, linkedRefs } = taskItems.items;
+    return linkedRefs.flatMap(ref => {
+        const task = items.get(buildWorkBoardItemKeyV1(ref))?.task;
+        const handover = task?.savedTaskHandover;
+        return task && handover?.leadSessionId === taskItems.sessionId
+            ? [{ ...task.address, expectedVersion: handover.expectedVersion }]
+            : [];
+    });
+}
+
 export function projectSessionWorkTaskPieces(taskItems: PresentedSessionTaskItems | null): readonly WorkPieceSource[] | undefined {
     if (!taskItems || taskItems.items.linkedRefs.length === 0) return undefined;
     const { items, linkedRefs } = taskItems.items;
     return linkedRefs.flatMap((ref): WorkPieceSource[] => {
         if (ref.kind !== 'task') return [];
         const item = items.get(buildWorkBoardItemKeyV1(ref));
-        if (!item?.task) return [];
+        if (!item?.task || item.task.group) return [];
         return [projectSessionWorkTaskPiece({
             ...item.task, title: item.title, state: item.task.state ?? item.category ?? undefined,
             href: item.page === undefined ? undefined : readWorkItemTaskHref(ref.pluginId, item.page),

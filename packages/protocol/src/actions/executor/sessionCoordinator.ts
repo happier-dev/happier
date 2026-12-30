@@ -1,5 +1,8 @@
 import type { ActionId } from '../actionIds.js';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '../actionExecutionResult.js';
+import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionExecuteResult } from '../actionExecutionResult.js';
+import { readRecord } from '../../inputs/inputRecords.js';
+import { readSessionAccessProjectionRoleV1 } from '../../sessions/access/sessionEffectiveAccessV1.js';
+import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import type { FollowRuleSetActionOutputV1 } from '../../sessions/follow/actions.js';
 import { readSessionOrganizationBatchResponseV1 } from '../../sessions/organization/batch.js';
 import { SessionCoordinatorEnableInputV1Schema, type SessionCoordinatorEnableInputV1,
@@ -54,4 +57,16 @@ export async function executeSessionCoordinatorEnableV1(
     ...suggestion, receiver: { kind: 'session', sessionId: request.sessionId }, policy: { preset: 'important' },
   }, suggestion.source.ruleId);
   return { sessionId: request.sessionId, status: effects.every(effect => effect.status === 'accepted') ? 'configured' : 'partial', effects };
+}
+
+/** The new lead of saved work is one of the caller's own Sessions. */
+export function readHandoverSessionOwnerFailure(sessionId: string, response: unknown): ActionExecuteFailure | null {
+  const status = readRecord(response);
+  const failure = readActionFailureEnvelope(response);
+  if (failure) return failure;
+  if (status.ok === false && typeof status.code === 'string') return { ok: false, errorCode: status.code, error: status.code };
+  const session = readRecord(status.session);
+  return session.id === sessionId && session.effectiveAccess !== undefined
+    && readSessionAccessProjectionRoleV1(session) === 'owner'
+    ? null : { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
 }

@@ -15,6 +15,48 @@ import { collectWorkflowLeavesV1 } from '../workflows/workflowDestinationsV1.js'
 import { renderWorkflowActionTextV1 } from '../workflows/workflowActionTextV1.js';
 
 describe('Internal Task Action revisions', () => {
+  it('moves a saved plan root from its retained origin, and only one caller wins the same Task revision', async () => {
+    const { adopt, port, rows } = planGraphFixture();
+    const saved = await adopt({ tasks: [{ id: 'implement', title: 'Implement' }, { id: 'verify', title: 'Verify' }] });
+    if (saved.status !== 'plan_applied' || !saved.jobTaskId) throw new Error('Expected the saved plan root');
+    const taskId = saved.jobTaskId;
+    const scope = { serverId: 'home', accountId: 'account' };
+    const run = (actionId: 'tasks.internal.read' | 'tasks.internal.edit' | 'tasks.internal.list', input: unknown) =>
+      executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused' });
+    const read = () => run('tasks.internal.read', { taskId });
+    const list = () => run('tasks.internal.list', {});
+    const handover = (expectedLeadSessionId: string, expectedVersion: number, sessionId: string) =>
+      run('tasks.internal.edit', { taskId, expectedVersion, expectedLeadSessionId, fields: { assignee: { kind: 'session', sessionId } } });
+
+    const held = await run('tasks.internal.edit', { taskId, fields: { owner: 'responsible', hold: { reason: 'Awaiting review' } } });
+    if (held.status !== 'applied' || held.todo.version === undefined) throw new Error('Expected an editable saved Task revision');
+    const version = held.todo.version;
+    const ordinaryState = { id: taskId, owner: 'responsible', hold: { reason: 'Awaiting review' } };
+    expect(await read()).toMatchObject({ status: 'applied', todo: { ...ordinaryState, version, savedLeadSessionId: 'lead' } });
+    expect(await list()).toMatchObject({ status: 'ok', todos: expect.arrayContaining([
+      expect.objectContaining({ id: taskId, version, savedLeadSessionId: 'lead' }),
+    ]) });
+    expect(await handover('unrelated', version, 'replacement')).toEqual({ status: 'refused', reason: 'task_lead_changed' });
+
+    const results = await Promise.all([handover('lead', version, 'replacement-a'), handover('lead', version, 'replacement-b')]);
+    const winners = results.filter(result => result.status === 'applied');
+    expect(winners).toHaveLength(1);
+    expect(results).toContainEqual({ status: 'refused', reason: 'task_version_conflict' });
+    const winner = winners[0]!;
+    const assignee = winner.todo.assignee;
+    if (assignee?.kind !== 'session') throw new Error('Expected the replacement Session');
+    expect(winner.todo).toMatchObject({ ...ordinaryState, version: version + 1, savedLeadSessionId: assignee.sessionId });
+    expect(await read()).toMatchObject({ status: 'applied', todo: winner.todo });
+    expect(await list()).toMatchObject({ status: 'ok', todos: expect.arrayContaining([
+      expect.objectContaining({ id: taskId, version: version + 1, savedLeadSessionId: assignee.sessionId }),
+    ]) });
+    expect(await handover('lead', version + 1, 'stale-retry')).toEqual({ status: 'refused', reason: 'task_lead_changed' });
+    expect(await handover(assignee.sessionId, version + 1, 'next-lead')).toMatchObject({ status: 'applied', todo: {
+      ...ordinaryState, version: version + 2, assignee: { kind: 'session', sessionId: 'next-lead' },
+    } });
+    expect(rows.get(`todo.${taskId}`)?.value).toMatchObject({ createdBy: scope.accountId, planOrigin: { sessionId: 'lead' } });
+  });
+
   it('creates, replaces and clears a Discussion link and keeps it across title-only edits', async () => {
     const { port } = planGraphFixture();
     const base = { scope: { serverId: 'task-home', accountId: 'account' }, port, requireCurrent() {}, createId: () => 'task' };
@@ -560,7 +602,10 @@ describe('Internal Task Action revisions', () => {
     const ownerAccountId = 'owner';
     const heldParent = { ...createTodoItemV1({ id: 'parent', title: 'Private parent' }, 1),
       hold: { at: 2, by: { kind: 'person', accountId: ownerAccountId }, reason: 'Private reason' } };
-    const child = createTodoItemV1({ id: 'child', title: 'Shared child', parentId: heldParent.id }, 1);
+    const child = { ...createTodoItemV1({ id: 'child', title: 'Shared child', parentId: heldParent.id }, 1),
+      ...(visibility === 'readable' ? { createdBy: ownerAccountId,
+        planOrigin: { sessionId: 'old-lead', source: { kind: 'message', id: 'saved-offer' }, digest: 'saved-digest' },
+      } : {}) };
     let childRow = { ownerAccountId, taskId: child.id, version: 1, access: 'edit', encryptionMode: 'plain',
       content: { t: 'plain', v: child }, encryptedDataKey: null };
     const parentRow = { ...childRow, taskId: heldParent.id, content: { t: 'plain',
@@ -601,6 +646,16 @@ describe('Internal Task Action revisions', () => {
     if (visibility === 'readable') expect(edit).toHaveProperty('todo.parentId', heldParent.id);
     else expect(edit).not.toHaveProperty('todo.parentId');
     expect(childRow.content.v.parentId).toBe(heldParent.id);
+    if (visibility === 'readable') {
+      expect(listed).not.toHaveProperty('todos.0.savedLeadSessionId');
+      expect(read).not.toHaveProperty('todo.savedLeadSessionId');
+      expect(edit).not.toHaveProperty('todo.savedLeadSessionId');
+      const current = childRow;
+      expect(await run('tasks.internal.edit', { ...address, expectedVersion: 2, expectedLeadSessionId: 'old-lead',
+        fields: { assignee: { kind: 'session', sessionId: 'new-lead' } },
+      })).toEqual({ status: 'refused', reason: 'task_not_found' });
+      expect(childRow).toEqual(current);
+    }
     const taken = await run('tasks.internal.transition', { ...address, expectedVersion: 2, state: 'started', claim: { kind: 'take' } });
     if (visibility === 'hidden') {
       expect(JSON.stringify(listed)).not.toContain('parent');
