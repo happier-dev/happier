@@ -1354,7 +1354,9 @@ it.each(['subagents.plan.start', 'subagents.delegate.start'] as const)(
         notifyParentOnCompletion,
       }, UI_CALLER);
       expect(result).toMatchObject({ ok: true });
-      expect(vi.mocked(deps.executionRunStart).mock.calls[0]?.[1]).toMatchObject({ notifyParentOnCompletion });
+      const request = ExecutionRunStartRequestSchema.parse(vi.mocked(deps.executionRunStart).mock.calls[0]?.[1]);
+      expect(request).toMatchObject({ notifyParentOnCompletion });
+      expect(request.intentInput).not.toHaveProperty('notifyParentOnCompletion');
     }
   },
 );

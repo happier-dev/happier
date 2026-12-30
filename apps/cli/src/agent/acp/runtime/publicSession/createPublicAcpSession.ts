@@ -118,6 +118,7 @@ import {
   applyAcpRuntimeSessionModel,
 } from '@/agent/acp/runtime/sessionControls/applySessionControls';
 import {
+  isSessionModeConfigOption,
   readSessionModelStateFromSessionResponse,
   readSessionModelStateFromSessionResponseAwaitable,
   offersSessionConfigOptionValue,
@@ -1924,6 +1925,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const modeDescriptor = getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(dependencies.agentId));
   const approvalLevelModeIds = readApprovalLevelModeIds(modeDescriptor, permissionMapping);
   const readAgentModeId = (configuration: AgentSessionConfigurationSnapshot | null): string | null => {
+    if (isRunPermissionModeLocked(configuration)) return null;
     const modeId = resolveSessionAgentModeId(modeDescriptor, configuration?.mode.value, configuration?.permissionIntent.value);
     return modeId !== null && approvalLevelModeIds.includes(modeId) ? null : modeId;
   };
@@ -2590,7 +2592,13 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   // Without a declared one, the option that mirrors the native mode is a second way to the same approval levels.
   const readPermissionModeConfigOptionId = () => dependencies.readOnlyPermissionModeConfigOptionId
     ?? (approvalLevelModeIds.length > 0 && !permissionSessionModeIds
-      ? backend.getSessionConfigOptionsState()?.find(option => option.category === 'mode')?.id : undefined);
+      ? backend.getSessionConfigOptionsState()?.find(isSessionModeConfigOption)?.id : undefined);
+  const isRunPermissionModeLocked = (configuration: AgentSessionConfigurationSnapshot | null) =>
+    isRunInteraction && configuration?.permissionIntent.value === 'read-only' && Boolean(permissionMapping?.['read-only'])
+      && !backend.getSessionModeState();
+  const isPermissionModeOptionLocked = (id: string, configuration: AgentSessionConfigurationSnapshot | null) =>
+    id === readPermissionModeConfigOptionId() || (isRunPermissionModeLocked(configuration)
+      && backend.getSessionConfigOptionsState()?.some(option => option.id === id && isSessionModeConfigOption(option)));
   const catalogs = createPublicAcpSessionCatalogs({
     backend, models: dependencies.models, modes: dependencies.modes,
     modelConfigOptionId: options.definition?.modelConfigOptionId,
@@ -2752,11 +2760,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     const changedOptions = Object.entries(update.options).filter(([id, value]) => (
       configurationFieldChanged(previous?.options[id], value)
     ));
-    if (!applyOptions?.initial && changedOptions.some(([id]) => id === readPermissionModeConfigOptionId())) {
+    const nextConfiguration = mergeConfigurationSnapshot(previous, update);
+    if (!applyOptions?.initial && changedOptions.some(([id]) => isPermissionModeOptionLocked(id, nextConfiguration))) {
       return { status: 'rejected', diagnostic: diagnostic('acp_config_option_read_only') };
     }
 
-    const nextConfiguration = mergeConfigurationSnapshot(previous, update);
     // Only a declared agent mode the permission mode allows overrides the permission mapping; any other id is Build.
     const agentModeId = readAgentModeId(nextConfiguration);
     if (!applyOptions?.initial && activeTurn && (
@@ -2870,9 +2878,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       const configOptionsState = backend.getSessionConfigOptionsState();
       const priorModelState = backend.getSessionModelState();
       // Old selections must never overwrite the native policy when opening a retained Session.
-      const lockedOptionId = readPermissionModeConfigOptionId();
       const requestedOptions = changedOptions.filter(([id, value]) => (
-        id !== lockedOptionId && value.value !== null
+        !isPermissionModeOptionLocked(id, nextConfiguration) && value.value !== null
       ));
       const scopedOptionIds = new Set(priorModelState?.availableModels
         .find(model => model.id === priorModelState.currentModelId)?.modelOptions?.map(option => option.id));

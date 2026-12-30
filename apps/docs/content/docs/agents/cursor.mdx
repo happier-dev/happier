@@ -63,10 +63,13 @@ selecting the Machine for import.
 ### Trust the folder in Cursor
 
 Recent Cursor CLI releases refuse to start in a folder you haven't trusted.
-Happier says so when you start a Session and never trusts a folder for you on
-its own. On the Machine, open the folder in a terminal, run `cursor-agent`,
-choose **Trust this workspace**, then start the Session again. Cursor remembers
-the choice for that folder.
+If Cursor asks you to trust a folder when starting a Session, open the folder
+in a terminal on the Machine, run `cursor-agent`, and choose **Trust this
+workspace**. Start the Session again. Cursor remembers the choice for that
+folder.
+
+In 0.3 development builds, Happier trusts the selected workspace when launching
+a local Cursor background Run. Read-only Runs use Cursor's Ask mode.
 
 ## What Happier can drive
 

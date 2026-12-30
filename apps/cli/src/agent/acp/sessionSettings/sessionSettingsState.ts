@@ -117,6 +117,10 @@ function normalizeConfigOptionChoices(raw: ReadonlyArray<unknown>): SessionConfi
   });
 }
 
+export function isSessionModeConfigOption(option: Readonly<{ id: string; name: string; category?: string | null }>): boolean {
+  return [option.id, option.name, option.category].some(value => value?.trim().toLowerCase() === 'mode');
+}
+
 export function normalizeSessionConfigOptions(
   raw: ReadonlyArray<unknown>,
   disableModeControls = false,
@@ -132,8 +136,8 @@ export function normalizeSessionConfigOptions(
     const name = readNonBlankOpaqueIdentifier(entry.name);
     const type = readNonBlankOpaqueIdentifier(entry.type);
     if (!id || !name || !type) continue;
-    if (disableModeControls && [id, name, getString(entry, 'category')]
-      .some(value => value?.trim().toLowerCase() === 'mode')) {
+    const category = getString(entry, 'category');
+    if (disableModeControls && isSessionModeConfigOption({ id, name, category })) {
       if (typeof entry.currentValue === 'string') observeNativeMode?.(entry.currentValue);
       continue;
     }
@@ -142,7 +146,6 @@ export function normalizeSessionConfigOptions(
     if (currentValue === null) continue;
 
     const description = getString(entry, 'description');
-    const category = getString(entry, 'category');
     const optionsCandidate = entry.options;
     const groupsRaw = Array.isArray(entry.groups) ? entry.groups : null;
     const optionsRaw = Array.isArray(optionsCandidate) ? optionsCandidate : groupsRaw;

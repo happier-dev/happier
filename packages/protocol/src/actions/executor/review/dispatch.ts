@@ -1033,6 +1033,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           steps: _steps,
           savedReviewDocument: _savedReviewDocument,
           reviewDocumentEdition: _reviewDocumentEdition,
+          notifyParentOnCompletion,
           reviewRetryFromRunId,
           ...reviewIntentInput
         } = reviewInput;
@@ -1148,9 +1149,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
                 display: { groupId: reviewGroupId },
                 ...(machineTarget?.project ? { cwd: machineTarget.project.directory }
                   : detached && typeof engineInput.cwd === 'string' ? { cwd: engineInput.cwd } : {}),
-                ...(reviewInput.notifyParentOnCompletion !== undefined
-                  ? { notifyParentOnCompletion: reviewInput.notifyParentOnCompletion }
-                  : {}),
+                ...(notifyParentOnCompletion !== undefined ? { notifyParentOnCompletion } : {}),
                 instructions: selection.includeSessionTranscript === true && transcript?.ok
                   ? `${instructions}\n\n${transcript.instructions}` : instructions,
                 reviewOutputSelection: reviewInput.outputs && walkthroughLeftOut === null ? { outputs: reviewInput.outputs, narrator } : null,

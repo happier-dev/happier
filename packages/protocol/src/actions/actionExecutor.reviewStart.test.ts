@@ -1656,6 +1656,7 @@ describe('createActionExecutor (review.start)', () => {
     for (const call of executionRunStart.mock.calls) {
       expect(call[0]).toBe('s1');
       expect(call[1]).toMatchObject({ notifyParentOnCompletion, retentionPolicy: 'resumable' });
+      expect(call[1].intentInput).not.toHaveProperty('notifyParentOnCompletion');
     }
   });
 

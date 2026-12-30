@@ -128,6 +128,7 @@ import type {
   SessionModelState,
 } from './sessionSettings/sessionSettingsState';
 import {
+  isSessionModeConfigOption,
   normalizeSessionConfigOptions,
   readSessionConfigOptionsFromSessionResponse,
   observeDeclaredSessionModesWhenOmitted,
@@ -3908,6 +3909,18 @@ export class AcpBackend implements CatalogAcpBackend {
     if (normalizedModeId === 'default' && !advertised) return;
     if (this.sessionModeState && !advertised) {
       throw new Error('ACP session mode is unavailable');
+    }
+
+    // Agents using ACP configuration options can omit the older session mode RPC.
+    const modeOption = this.sessionModeState || this.restrictsSessionModes ? undefined
+      : this.sessionConfigOptionsState?.find(isSessionModeConfigOption);
+    if (modeOption) {
+      if (modeOption.currentValue === normalizedModeId) return;
+      const options = await this.setSessionConfigOption(normalizedSessionId, modeOption.id, normalizedModeId);
+      if (options?.find(option => option.id === modeOption.id)?.currentValue !== normalizedModeId) {
+        throw new Error('ACP Agent did not apply the requested session mode');
+      }
+      return;
     }
 
     const request: SetSessionModeRequest = { sessionId: normalizedSessionId, modeId: normalizedModeId };

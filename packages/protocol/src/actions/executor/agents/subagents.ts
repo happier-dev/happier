@@ -162,6 +162,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
             requiredMachineSecretNames: _requiredMachineSecretNames,
             approvalProfileId: _approvalProfileId,
             workspaceChoice: _workspaceChoice,
+            notifyParentOnCompletion,
             ...runIntentInput
           } = data;
           const { capabilitySelection, codingPromptBehaviorOverrides, ...delegateIntentInput } = runIntentInput;
@@ -201,9 +202,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                   retentionPolicy: data.retentionPolicy ?? 'ephemeral',
                   runClass: data.runClass ?? 'bounded',
                   ioMode: data.ioMode ?? 'request_response',
-                  ...(data.notifyParentOnCompletion !== undefined
-                    ? { notifyParentOnCompletion: data.notifyParentOnCompletion }
-                    : {}),
+                  ...(notifyParentOnCompletion !== undefined ? { notifyParentOnCompletion } : {}),
                   launchOrigin: actionId === 'subagents.delegate.start'
                     ? resolveWaitingExecutionRunLaunchOrigin(ctx, sessionId)
                     : resolveExecutionRunLaunchOrigin(ctx),

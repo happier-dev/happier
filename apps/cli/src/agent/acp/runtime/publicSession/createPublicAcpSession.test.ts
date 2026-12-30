@@ -369,6 +369,15 @@ function writePublicComposerAgent(dir: string): string {
       // FX 0.0.14 session/new capture, 2026-10-27; E-fx-live-probe.md §3.
       let configCatalog = ${JSON.stringify(createFxConfigOptionsFixture())};
       const cursorConfigOptions = () => [
+        ...(scenario === 'cursor-background-mode' ? [{
+          id: 'mode', name: 'Mode', category: 'mode', type: 'select',
+          currentValue: selectedOptions.mode ?? 'agent',
+          options: ['agent', 'ask', 'plan'].map(value => ({ value, name: value })),
+        }, {
+          id: 'workflow', name: 'Workflow', category: ' Mode ', type: 'select',
+          currentValue: selectedOptions.mode ?? 'agent',
+          options: ['agent', 'ask'].map(value => ({ value, name: value })),
+        }] : []),
         { id: 'model', name: 'Model', category: 'model', type: 'select',
           currentValue: selectedModel ?? 'default',
           options: [{ value: 'default', name: 'Auto' }, { value: 'gpt-6-luna', name: 'Luna' }] },
@@ -412,7 +421,10 @@ function writePublicComposerAgent(dir: string): string {
           ];
         }
         if (result.sessionId && scenario === 'grok-native-controls') result.configOptions = grokConfigOptions();
-        if (result.sessionId && scenario === 'cursor-scoped-reasoning') result.configOptions = cursorConfigOptions();
+        if ((result.sessionId && scenario === 'cursor-scoped-reasoning')
+          || (scenario === 'cursor-background-mode' && ['session/new', 'session/load'].includes(answering))) {
+          result.configOptions = cursorConfigOptions();
+        }
         if (result.sessionId && scenario === 'config-catalog') {
           result.configOptions = configCatalog;
           send({ jsonrpc: '2.0', method: 'session/update', params: {
@@ -604,7 +616,7 @@ function writePublicComposerAgent(dir: string): string {
                 ? { _meta: { acme: { steering: scenario !== 'declared-steer-unavailable' } } }
                 : scenario === 'media' || scenario === 'large-media' || scenario === 'structured-steer'
                 ? { promptCapabilities: { image: true } }
-                : scenario === 'capabilities' || scenario === 'cursor-terminal-output'
+                : scenario === 'capabilities' || scenario === 'cursor-terminal-output' || scenario === 'cursor-background-mode'
                   ? {
                       loadSession: true,
                       sessionCapabilities: { list: {}, fork: {}, close: {}, delete: {} },
@@ -804,7 +816,7 @@ function writePublicComposerAgent(dir: string): string {
               ok(request.id, { configOptions: grokConfigOptions() });
               continue;
             }
-            if (scenario === 'cursor-scoped-reasoning') {
+            if (scenario === 'cursor-scoped-reasoning' || scenario === 'cursor-background-mode') {
               const { configId, value } = request.params;
               const option = cursorConfigOptions().find(option => option.id === configId);
               if (!option?.options.some(choice => choice.value === value)) {
@@ -812,7 +824,7 @@ function writePublicComposerAgent(dir: string): string {
                 continue;
               }
               if (configId === 'model') selectedModel = value;
-              else selectedOptions[configId] = value;
+              else selectedOptions[scenario === 'cursor-background-mode' && configId === 'workflow' ? 'mode' : configId] = value;
               ok(request.id, { configOptions: cursorConfigOptions() });
               continue;
             }
@@ -865,6 +877,10 @@ function writePublicComposerAgent(dir: string): string {
                   }
               : { configOptions: [] });
           } else if (request.method === 'session/set_mode') {
+            if (scenario === 'cursor-background-mode') {
+              send({ jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Mode is a config option' } });
+              continue;
+            }
             if (scenario === 'resume-replay') {
               update(request.params.sessionId, 'live answer after load');
             }
@@ -1418,6 +1434,11 @@ function writePublicComposerAgent(dir: string): string {
               }
             } else if (scenario === 'kimi-native-reopen') {
               update(sessionId, JSON.stringify({ nativeOpenMethod, retainedPreviousInput, prompt: request.params.prompt }));
+              ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'cursor-background-mode') {
+              update(sessionId, JSON.stringify({
+                sessionId, mode: selectedOptions.mode ?? 'agent', model: selectedModel, reasoning: selectedOptions.reasoning,
+              }));
               ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario === 'cursor-terminal-output') {
               const input = request.params.prompt?.find(block => block?.type === 'text')?.text;
@@ -2740,6 +2761,61 @@ describe('createPublicAcpSession', () => {
           expect(events.find(event => event.kind === 'turn-failed')).toMatchObject({ diagnostic: { code: 'acp_turn_failed' } });
         }
       } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
+  it.each(['create', 'resume'] as const)('uses the read-only Cursor configuration before the first prompt on Run %s', async kind => {
+    await withTempDir('happier-cursor-run-mode-', async dir => {
+      const fixture = createFixture(dir, 'cursor-background-mode');
+      const { signal } = fixture.dependencies;
+      const pluginId = CURSOR_PLUGIN_MANIFEST.id;
+      const agentId = 'cursor';
+      const runId = 'cursor-read-only';
+      const runtime = await createCursorAgentRuntime({ plugin: { id: pluginId, version: '0.0.0' }, agent: { id: agentId }, signal });
+      const open = runtime.sessions!.open as AgentConversationOpener;
+      const unavailable = createUnavailablePluginServices();
+      const services = { ...unavailable, settings: { ...unavailable.settings,
+        forScope(scope: Parameters<typeof unavailable.settings.forScope>[0]) {
+          return { ...unavailable.settings.forScope(scope), get: async () => null };
+        },
+      } };
+      const context = createAcpExecutionRunRuntimeContextFixture({ pluginId, agentId, executionRunId: runId, directory: dir, signal, services,
+        protocols: { acp: {
+          async open() { throw new Error('A Run has no Happier Session'); },
+          openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request,
+            { ...options, transport: fixture.options.transport }, { ...fixture.dependencies, agentId, pluginId }),
+        } },
+      });
+      const request: AgentExecutionRunOpenRequest = {
+        ...(kind === 'resume' ? { kind, checkpointId: 'native-retained' } : { kind, input: { text: 'Read the project.' } }),
+        runId, cwd: dir, profile: { pluginId, localId: agentId },
+        launchEnvironment: { values: { CURSOR_API_KEY: 'test-key' }, unset: [] },
+        configuration: {
+          mode: { value: 'agent', updatedAtMs: 1 },
+          model: { value: 'gpt-6-luna', updatedAtMs: 1, selectionSource: 'explicit' },
+          permissionIntent: { value: 'read-only', updatedAtMs: 1 },
+          options: {
+            mode: { value: 'agent', updatedAtMs: 1 },
+            workflow: { value: 'agent', updatedAtMs: 1 },
+            reasoning: { value: 'low', updatedAtMs: 1 },
+          },
+        },
+      };
+      try {
+        const run = await open(request, context.context);
+        const events: AgentExecutionRunConversationEventV1[] = [];
+        const subscription = run.watch(event => events.push(event));
+        try {
+          await expect(run.send({ inputIds: ['first-input'], input: { text: 'Read the project.' },
+            delivery: { kind: 'newTurn', turnId: 'first-turn' } }, { permissionIntent: 'read-only' }))
+            .resolves.toMatchObject({ status: 'admitted' });
+          await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+            kind: 'message-delta',
+            text: JSON.stringify({ sessionId: kind === 'create' ? 'provider-created' : 'native-retained',
+              mode: 'ask', model: 'gpt-6-luna', reasoning: 'low' }),
+          })));
+        } finally { subscription.dispose(); await run.dispose(); }
+      } finally { await context.dispose(); }
     });
   });
 
