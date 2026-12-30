@@ -317,6 +317,11 @@ export async function listSessionDrafts(params: Readonly<{
 
 class SessionDraftAccountModeChangedError extends Error {}
 
+/**
+ * Existing-session saves take the Session lock first. New-session saves write the draft
+ * before locking the Account for publication, matching Account-mode migration.
+ * Write-time conflicts and mode changes abort the transaction before becoming responses.
+ */
 export async function mutateSessionDraft(params: Readonly<{
     accountId: string;
     address: SessionDraftAddressV1;
