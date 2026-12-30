@@ -708,7 +708,7 @@ function captureArtifactHistoryWriterBasis(
         owner: artifact.owner, level: artifact.access, canManageGrants: artifact.canManageGrants,
     });
     // Whoever opens a Design already receives its owner's name with it.
-    const owner = artifact.kindHint === DESIGN_WORK_ARTIFACT_KIND_V1 && artifact.owner.kind === 'account' && artifact.ownerDisplayName
+    const owner = artifact.kindHint === DESIGN_WORK_ARTIFACT_KIND_V1 && artifact.owner.kind === 'account' && artifact.ownerAccountId && artifact.ownerDisplayName
         ? { accountId: artifact.ownerAccountId, name: artifact.ownerDisplayName } : undefined;
     capture({ head: { bodyVersion: row.bodyVersion, bodyWrittenBy: row.bodyWrittenBy },
         ...(owner ? { owner } : {}),
