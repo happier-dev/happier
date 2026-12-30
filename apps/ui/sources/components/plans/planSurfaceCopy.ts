@@ -375,11 +375,11 @@ export function shownHostedAmount(amountMinor: number, currency: string, locale?
 
 /**
  * Where the person's plan stands: "Renews 12 Jan 2027 · $6.99 a month", or the date alone where the price they pay is
- * not shown ({@link shownPlanPrice}) or no longer offered. `prices` are the renewal plan's offered prices.
+ * not shown ({@link shownPlanPrice}) or no longer offered. A change at renewal names the destination offer.
  */
 export function formatPlanPeriod(
     plan: NonNullable<AccountPlanResponseV1['plan']>,
-    prices: readonly PlanPriceV1[],
+    renewalOffer?: Pick<PlanDefinitionV1, 'name' | 'prices'>,
 ): string | null {
     const standing = resolveAccountPlanStandingV1(plan);
     if (standing.state === 'ended') {
@@ -391,8 +391,19 @@ export function formatPlanPeriod(
     const interval = plan.interval ?? 'month';
     const next = plan.nextPlan?.interval ?? plan.nextInterval ?? interval;
     // These are hosted offers. Store subscriptions and Team seats have their own billing amounts.
-    const offered = plan.via === 'account' && plan.source === 'polar' ? prices.find((price) => price.interval === next) : undefined;
+    const offered = plan.via === 'account' && plan.source === 'polar'
+        ? renewalOffer?.prices.find((price) => price.interval === next) : undefined;
     const price = offered ? shownPlanPrice(offered)?.amount : undefined;
+    if (plan.nextPlan && plan.nextPlan.planId !== plan.id) {
+        const name = renewalOffer ? planShortName(renewalOffer.name) : plan.nextPlan.planId;
+        const billing = price === undefined
+            ? t(next === 'year' ? 'planInterval.yearly' : 'planInterval.monthly')
+            : next === 'year' ? price + t('planInterval.perYear') : t('homeGovernance.billing.sheets.perMonth', { price });
+        return [
+            t('planSurface.planRenewsOn', { date }),
+            t('homeGovernance.billing.person.thenPlan', { plan: [name, billing].join(' · ') }),
+        ].join(' · ');
+    }
     if (price === undefined) return t('planSurface.planRenewsOn', { date });
     if (next === 'year') return t('planInterval.renewsLine', { date, price });
     return interval === 'year' ? t('planInterval.monthlyFromLine', { date, price }) : t('planSurface.planRenewsLine', { date, price });

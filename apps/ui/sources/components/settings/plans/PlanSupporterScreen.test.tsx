@@ -2925,18 +2925,19 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
-    it.each(['effective', 'under a Team'] as const)('uses the scheduled offer for a web subscriber %s', async (placement) => {
-        const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500),
-            prices: [price(699), { ...price(6900), interval: 'year' as const }] };
-        const pro = { id: 'pro', name: 'Pro', limits: limits(null, 90, null), prices: [price(1900)] };
-        const subscription = { id: 'plus', name: 'Plus', source: 'polar' as const, interval: 'year' as const,
-            endsAt: Date.UTC(2027, 0, 12), renews: true, overdue: false, nextPlan: { planId: 'pro', interval: 'month' as const } };
+    it.each(['effective', 'under a Team'] as const)('names and prices the scheduled plan for a web subscriber %s', async (placement) => {
+        const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
+        const pro = { id: 'pro', name: 'Pro · Always-On', limits: limits(null, 90, null),
+            prices: [price(1900), { ...price(19000), interval: 'year' as const }] };
+        const subscription = { id: pro.id, name: pro.name, source: 'polar' as const,
+            interval: placement === 'effective' ? 'month' as const : 'year' as const,
+            endsAt: Date.UTC(2027, 0, 30), renews: true, overdue: false, nextPlan: { planId: plus.id, interval: 'month' as const } };
         const response: AccountPlanResponseV1 = {
             ...freeOnCloud([plus, pro]),
             ...(placement === 'effective' ? {
                 plan: { ...subscription, via: 'account', graceEndsAt: null },
             } : {
-                plan: { id: 'pro', name: 'Pro', via: 'team', source: 'team', endsAt: subscription.endsAt,
+                plan: { id: pro.id, name: pro.name, via: 'team', source: 'team', endsAt: subscription.endsAt,
                     renews: true, overdue: false, graceEndsAt: null },
                 personalSubscriptions: [subscription],
             }),
@@ -2945,13 +2946,15 @@ describe('PlanSupporterScreen', () => {
         const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
         await flush();
         try {
-            if (placement === 'under a Team') expect(screen.findByTestId('plan-manage-personal-web-plus')).toBeTruthy();
-            expect(screen.getTextContent()).toContain(t('planInterval.monthlyFromLine', {
-                date: formatPlanDate(subscription.endsAt), price: '$19',
-            }));
-            expect(screen.getTextContent()).not.toContain(t('planInterval.renewsLine', {
-                date: formatPlanDate(subscription.endsAt), price: '$69',
-            }));
+            const rows = placement === 'effective'
+                ? ['plan-status-line', 'plan-member-name'] : ['plan-manage-personal-web-pro'];
+            for (const testID of rows) {
+                const renewal = screen.getTextContent(screen.findByTestId(testID)!);
+                expect(renewal).toContain(formatPlanDate(subscription.endsAt));
+                expect(renewal).toContain('$6.99');
+                expect(renewal).toContain(plus.name);
+                expect(renewal).not.toContain('$19');
+            }
         } finally {
             await screen.unmount();
         }
