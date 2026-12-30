@@ -71,7 +71,7 @@ import { QuestionHelpLine } from '@/components/questions/askSomebody/QuestionHel
 import { QuestionMenu } from '@/components/questions/askSomebody/QuestionMenu';
 import { useQuestionHelp } from '@/components/questions/askSomebody/useQuestionHelp';
 import { QuestionAnswerPage, QuestionHeldAnswer, QuestionKeptPicture } from './QuestionAnswerMedia';
-import { QuestionFields, QuestionNoteField } from './QuestionFields';
+import { QuestionFields, QuestionNoteField, QuestionOwnAnswerField, type OwnAnswerPlace } from './QuestionFields';
 import { TellLeadNote } from './TellLeadNote';
 import { useAskUserQuestionAnsweredByLabel, useAskUserQuestionHandler } from './useAskUserQuestionHandler';
 import {
@@ -365,22 +365,13 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
         marginTop: theme.space.s2,
     },
-    // One line: what answering does, then the ways forward at its end; a narrow card wraps the actions beneath.
+    // What answering does, then the ways forward: leaving it at the start, sending it at the end (lab `.qw`, `.q .ft`).
     footer: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        alignItems: 'center',
-        columnGap: theme.space.s12,
-        rowGap: theme.space.s8,
-        marginTop: theme.space.s4,
-        paddingTop: theme.space.s12,
-        borderTopWidth: 1,
-        borderTopColor: theme.colors.border.default,
+        gap: theme.space.s10,
+        marginTop: -theme.space.s10,
     },
-    // In the tray the footer is set apart by space, not a rule.
-    footerInTray: {
-        borderTopWidth: 0,
-        paddingTop: theme.space.s4,
+    footerWithPage: {
+        marginTop: 0,
     },
     footerWithNote: {
         flexWrap: { xs: 'wrap', md: 'nowrap' },
@@ -419,17 +410,14 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         flexWrap: 'wrap',
         alignItems: 'center',
-        justifyContent: 'flex-end',
-        gap: theme.space.s12,
-        marginLeft: 'auto',
-        // A card narrower than its buttons wraps them; without this the last one is cut off.
-        maxWidth: '100%',
+        justifyContent: 'space-between',
+        gap: theme.space.s10,
     },
     submitButtonTrailing: {
         marginLeft: 'auto',
     },
     footerHint: {
-        ...Typography.variant('body'),
+        ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
         flexShrink: 1,
     },
@@ -467,7 +455,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     submitButton: {
         backgroundColor: theme.colors.button.primary.background,
-        paddingHorizontal: theme.space.s20,
+        paddingHorizontal: theme.space.s12,
         paddingVertical: theme.space.s6,
         borderRadius: 8,
         flexDirection: 'row',
@@ -484,7 +472,9 @@ const styles = StyleSheet.create((theme) => ({
     },
     dismissButton: {
         backgroundColor: 'transparent',
-        paddingHorizontal: theme.space.s4,
+        paddingHorizontal: theme.space.s8,
+        // Its words stand on the card's text edge.
+        marginLeft: -theme.space.s8,
     },
     menuAlone: {
         alignSelf: 'flex-end',
@@ -494,7 +484,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     submitButtonText: {
         color: theme.colors.button.primary.tint,
-        ...Typography.variant('label', 'semiBold'),
+        ...Typography.variant('body', 'semiBold'),
     },
     submitButtonTextQuiet: {
         color: theme.colors.text.primary,
@@ -703,6 +693,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             ? { sessionId, questionV1: activeMatchingRequest.questionV1 } : undefined);
     const answeredByLabel = useAskUserQuestionAnsweredByLabel(tool.permission?.status === 'approved' ? tool.permission.answeredBy : undefined, source.serverId ?? null);
     const rememberAnchorRef = React.useRef<View>(null);
+    const ownAnswerFieldRef = React.useRef<React.ComponentRef<typeof QuestionOwnAnswerField>>(null);
     const [rememberOpen, setRememberOpen] = React.useState(false);
     const [remembered, setRemembered] = React.useState(false);
 
@@ -941,10 +932,12 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     // The head keeps the node it is given, so what the menu calls stays the same function from one render to the next.
     const askFromMenu = useEventCallback(questionHelp.open);
     const dismissFromMenu = useEventCallback(() => { void handleDismiss(); });
-    const offersMenu = showActions && questionHelp.mayAsk;
+    const answersInFoot = presentedQuestion?.answersInFoot === true;
+    const mayAsk = questionHelp.mayAsk;
+    const offersMenu = showActions && (mayAsk || answersInFoot);
     const questionMenu = React.useMemo(() => offersMenu
-        ? <QuestionMenu onAsk={askFromMenu} onDismiss={dismissFromMenu} disabled={isSubmitting || answerUnconfirmed} />
-        : null, [offersMenu, askFromMenu, dismissFromMenu, isSubmitting, answerUnconfirmed]);
+        ? <QuestionMenu onAsk={mayAsk ? askFromMenu : undefined} onDismiss={dismissFromMenu} disabled={isSubmitting || answerUnconfirmed} />
+        : null, [offersMenu, mayAsk, askFromMenu, dismissFromMenu, isSubmitting, answerUnconfirmed]);
     // A question on a page of its own has no card head.
     const hasCardHead = React.useContext(ToolHeaderActionsContext) !== null;
     useToolHeaderActions(questionMenu);
@@ -1232,6 +1225,14 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     // A grouped question goes out with the set's one Send, so its own line would describe a button it lacks; while
     // the computer is away the agent has no next step.
     const showsFooterHint = !pageAlone && (footerHint.kind === 'progress' || !computerAway && (!grouped || sendFooter?.single === true));
+    // The person's own words: in the foot (a Project's Overview), in the message field (the tray's one question), else under "Other".
+    const answerFieldInFoot = answersInFoot && showActions && questions.length === 1 && firstQuestion !== undefined
+        && !firstQuestion.isSecret && !firstQuestion.page && (firstQuestion.options.length === 0 || Boolean(firstQuestion.freeform))
+        && firstQuestion.freeform?.inputMode !== 'multiLine';
+    const composerAnswer = composerQuestion ? sendFooter?.composer : undefined;
+    const ownAnswer: OwnAnswerPlace | undefined = answerFieldInFoot
+        ? { place: 'foot', write: () => { ownAnswerFieldRef.current?.focus(); } }
+        : composerAnswer ? { place: 'message', typed: composerAnswer.typed, write: composerAnswer.write } : undefined;
     const recommendation = resolveAskUserQuestionRecommendation({ recommendation: questionV1?.recommendation, questions });
     // Enter on a chosen answer or in a one-line typed answer sends a complete form; in a group the group's one Send does.
     const submitFromKeyboard = () => {
@@ -1244,6 +1245,34 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         }
         return true;
     };
+
+    const submitAction = grouped ? null : (
+        <PermissionDecisionButton
+            testID="ask-user-question.submit"
+            hitReach={theme.space.s12 / 2}
+            accessibilityRole="button"
+            accessibilityLabel={t('tools.askUserQuestion.submit')}
+            accessibilityState={{
+                disabled: !allQuestionsAnswered || isSubmitting || answerUnconfirmed,
+                busy: isSubmitting,
+            }}
+            style={[
+                styles.submitButton,
+                styles.submitButtonTrailing,
+                questionV1?.mode === 'continue' && styles.submitButtonQuiet,
+                (!allQuestionsAnswered || isSubmitting || answerUnconfirmed) && styles.submitButtonDisabled,
+            ]}
+            onPress={() => { void handleSubmit(); }}
+            disabled={!allQuestionsAnswered || isSubmitting || answerUnconfirmed}
+            activeOpacity={0.7}
+        >
+            {isSubmitting ? (
+                <ActivitySpinner size="small" color={questionV1?.mode === 'continue' ? theme.colors.text.primary : theme.colors.button.primary.tint} />
+            ) : (
+                <Text style={[styles.submitButtonText, questionV1?.mode === 'continue' && styles.submitButtonTextQuiet]}>{t('tools.askUserQuestion.submit')}</Text>
+            )}
+        </PermissionDecisionButton>
+    );
 
     return (
         <ToolSectionView>
@@ -1309,7 +1338,6 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     questions={questions}
                     form={form}
                     canInteract={canInteract}
-                    inTray={inTray}
                     messageId={messageId}
                     recommended={recommendation?.kind === 'choice' ? recommendation : null}
                     onChange={editForm}
@@ -1337,6 +1365,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                             <QuestionHeldAnswer question={question} proposal={proposal} onTake={() => { takeHeldProposal(question, index); }} />
                         ) : null;
                     }}
+                    ownAnswer={ownAnswer}
                     noteInFoot={noteInFoot}
                     onSubmitKey={submitFromKeyboard}
                     primaryAnswerRef={primaryAnswerRef}
@@ -1355,38 +1384,16 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     />
                 ) : null}
                 {showActions && (showsFooterHint || !dismissInBar) && (
-                    <View style={[styles.footer, (inTray || pageAlone) && styles.footerInTray, noteInFoot && styles.footerWithNote]}>
-                        {noteField}
+                    <View style={[styles.footer, pageAlone && styles.footerWithPage]}>
                         {showsFooterHint ? (
                             <Text testID="ask-user-question.hint" style={styles.footerHint}>{formatFooterHint(footerHint)}</Text>
                         ) : null}
-                        {!dismissInBar ? <View style={styles.footerActions}>
-                            {dismissAction}
-                            {!grouped ? <PermissionDecisionButton
-                                testID="ask-user-question.submit"
-                                hitReach={theme.space.s12 / 2}
-                                accessibilityRole="button"
-                                accessibilityLabel={t('tools.askUserQuestion.submit')}
-                                accessibilityState={{
-                                    disabled: !allQuestionsAnswered || isSubmitting || answerUnconfirmed,
-                                    busy: isSubmitting,
-                                }}
-                                style={[
-                                    styles.submitButton,
-                                    styles.submitButtonTrailing,
-                                    questionV1?.mode === 'continue' && styles.submitButtonQuiet,
-                                    (!allQuestionsAnswered || isSubmitting || answerUnconfirmed) && styles.submitButtonDisabled,
-                                ]}
-                                onPress={() => { void handleSubmit(); }}
-                                disabled={!allQuestionsAnswered || isSubmitting || answerUnconfirmed}
-                                activeOpacity={0.7}
-                            >
-                                {isSubmitting ? (
-                                    <ActivitySpinner size="small" color={questionV1?.mode === 'continue' ? theme.colors.text.primary : theme.colors.button.primary.tint} />
-                                ) : (
-                                    <Text style={[styles.submitButtonText, questionV1?.mode === 'continue' && styles.submitButtonTextQuiet]}>{t('tools.askUserQuestion.submit')}</Text>
-                                )}
-                            </PermissionDecisionButton> : null}
+                        {!dismissInBar ? <View style={[styles.footerActions, noteInFoot && styles.footerWithNote]}>
+                            {noteInFoot ? <QuestionNoteField form={form} questionIndex={0} canInteract={canInteract} onChange={editForm} onPersonEdit={markPersonEdit} /> : null}
+                            {answerFieldInFoot && firstQuestion ? <QuestionOwnAnswerField ref={ownAnswerFieldRef} form={form} question={firstQuestion}
+                                canInteract={canInteract} onChange={editForm} onSubmitKey={submitFromKeyboard} /> : null}
+                            {answersInFoot ? null : dismissAction}
+                            {submitAction}
                         </View> : null}
                     </View>
                 )}

@@ -124,6 +124,9 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
     const onlyResumeGoesOn = inactive && !stoppedWithPendingRequests && session.agentState != null && openRequests > 0
         && withoutAnswered(questions, answeredIds).length === 0;
     const offersResume = stoppedWithPendingRequests || onlyResumeGoesOn;
+    // On an Overview a question is a card of its own (lab story 6): its head says who asks, so no row above it does.
+    const questionLeads = props.placeInHeader === true && !pageSection && !statusOnly && !offersResume
+        && props.permissionRequests.length === 0 && props.userActionRequests.length > 0;
     const activeServerId = useActiveServerSnapshot(offersResume && !sessionServerId).serverId;
     const resumeServerId = sessionServerId ?? activeServerId;
     React.useEffect(() => () => resumeAbort.current?.abort(), [resumeServerId, session.id]);
@@ -155,27 +158,31 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
         }
     }, [execute, openSession, resumeServerId, session.id]);
 
+    const sessionTitle = readInboxSessionTitle(session, props.serverId);
+    const openAsker = props.onSelect ?? openSession;
+    const asker = React.useMemo(() => questionLeads ? { askerName: sessionTitle, onOpen: openAsker } : undefined, [openAsker, questionLeads, sessionTitle]);
+
     return (
         // Its requests are answered in Inbox → Needs you, which then moves on to the next item.
         <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={props.serverId} interaction={transcriptInteraction}
             answerSurface="needs_you" pendingPrompt={pendingPrompt}>
         <View testID={`inbox.session_attention.${session.id}`}>
-            <InboxSessionAttentionHeader
+            {questionLeads ? null : <InboxSessionAttentionHeader
                 session={session}
                 serverId={props.serverId}
                 identityDisplay={props.identityDisplay}
                 connected={props.connected}
-                sessionTitle={readInboxSessionTitle(session, props.serverId)}
+                sessionTitle={sessionTitle}
                 machineLabel={statusOnly || props.placeInHeader ? null : machineLabel}
                 pathLabel={recordingVisible ? props.contextLine ?? null : null}
                 onOpenSession={props.onSelect ?? openSession}
                 selected={props.selected}
                 row={props.row}
-            />
+            />}
 
             {/* A card whose requests cannot be shown yet is its header row alone, with no empty band under it. */}
             {offersResume || (!statusOnly && (props.permissionRequests.length > 0 || props.userActionRequests.length > 0)) ? (
-            <View testID="inbox.session_attention.requests" style={[styles.items, pageSection ? styles.pageSheetItems : props.placeInHeader ? styles.paneRowItems : null, selecting ? styles.resting : null]}>
+            <View testID="inbox.session_attention.requests" style={[styles.items, pageSection ? styles.pageSheetItems : questionLeads ? styles.leadingQuestion : props.placeInHeader ? styles.paneRowItems : null, selecting ? styles.resting : null]}>
                 {offersResume ? (
                     <View testID="inbox.session_attention.stopped" style={[styles.stoppedRow, pageSection ? styles.pageStoppedRow : null]}>
                         <Text style={styles.stoppedText}>{t(onlyResumeGoesOn ? 'errors.sessionNotRunning' : 'inbox.stoppedResumeToAnswer')}</Text>
@@ -223,6 +230,8 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
                         disabledReason={transcriptInteraction.permissionDisabledReason}
                         chrome={requestChrome}
                         inRow={pageSection !== null}
+                        answersInFoot={questionLeads}
+                        waits={asker}
                     />
                 ))}
             </View>
@@ -254,6 +263,8 @@ const styles = StyleSheet.create((theme) => ({
     },
     // The same on a compact row, on the row's own edges: a phone needs the width for the answer's buttons.
     paneRowItems: { paddingHorizontal: Math.max(0, HAPPIER_WORK_PANE_METRICS.rowInsetPx - theme.space.s12), paddingBottom: 0 },
+    // With the inline prompt's own 12 these are the card's edges.
+    leadingQuestion: { paddingHorizontal: { xs: theme.space.s2, md: theme.space.s6 }, paddingTop: { xs: 0, md: theme.space.s2 }, paddingBottom: 0 },
     // On the row's text column, as an inline prompt's own words are.
     quickQuestion: { paddingLeft: theme.space.s12, paddingRight: theme.space.s12, paddingBottom: theme.space.s16 },
     stoppedRow: { gap: theme.space.s8, minHeight: 44 },

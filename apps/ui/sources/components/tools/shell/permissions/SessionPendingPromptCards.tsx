@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
-import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
+import { UserActionPromptCard, type QuestionWaits } from '@/components/tools/shell/userActions/UserActionPromptCard';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { useSessionMachineAway } from '@/components/sessions/model/useSessionMachineAway';
@@ -42,6 +42,9 @@ type SessionPendingPromptCardsProps = Readonly<{
     permissions: readonly PendingPermissionRequest[];
     userActions: readonly PendingPermissionRequest[];
     chrome?: 'card' | 'inline';
+    /** The place has no heading of its own: the question's head names who asks. */
+    questionWaits?: QuestionWaits;
+    questionAnswersInFoot?: boolean;
 }>;
 
 const SessionPendingPromptCardsBody = React.memo(function SessionPendingPromptCardsBody(props: SessionPendingPromptCardsProps & Readonly<{
@@ -92,6 +95,8 @@ const SessionPendingPromptCardsBody = React.memo(function SessionPendingPromptCa
                 {chrome === 'inline' && index + props.permissions.length > 0 ? <View style={styles.inlineSeparator} /> : null}
                 <UserActionPromptCard
                     chrome={chrome}
+                    waits={props.questionWaits}
+                    answersInFoot={props.questionAnswersInFoot}
                     session={session}
                     request={request}
                     location={locations.get(request.id) ?? null}
@@ -135,6 +140,8 @@ const SessionPendingPromptCardsWithLocations = React.memo(function SessionPendin
             permissions={props.permissions}
             userActions={props.userActions}
             chrome={props.chrome}
+            questionWaits={props.questionWaits}
+            questionAnswersInFoot={props.questionAnswersInFoot}
             resolvedServerId={resolvedServerId}
             sourceServerId={source.serverId}
             locations={locations}

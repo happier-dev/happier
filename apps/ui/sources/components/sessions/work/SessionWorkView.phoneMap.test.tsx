@@ -1015,8 +1015,8 @@ describe('phone Work List → Map', () => {
             await screen.pressByTestIdAsync('session-work-needs-you-next');
             expect(screen.findHostByTestId(`session-work-needs-you-prompts:${helperKey}`)).not.toBeNull();
             await screen.pressByTestIdAsync('session-work-needs-you-next');
-            await waitForHomeGovernance(() => expect(screen.findHostByTestId('question-group-send')).not.toBeNull());
-            await screen.pressByTestIdAsync('question-group-send');
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('ask-user-question.submit')).not.toBeNull());
+            await screen.pressByTestIdAsync('ask-user-question.submit');
             await waitForHomeGovernance(() => expect(answers, JSON.stringify({ requests: [...new Set(requests)], calls }))
                 .toEqual([expect.objectContaining({ id: requestId, turnId, requestCreatedAt: createdAt,
                     approved: true, answers: { format: ['plain'] } })]));

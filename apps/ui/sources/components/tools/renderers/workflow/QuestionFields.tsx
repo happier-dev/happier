@@ -9,11 +9,21 @@ import { t } from '@/text';
 import { ToolFindText } from '../core/ToolFindText';
 import { AskUserQuestionChoices } from './AskUserQuestionChoices';
 import type { Question, QuestionArtifactReference } from './askUserQuestionContent';
-import { editFreeformAnswer, resolveFreeformAnswer, toggleQuestionOption } from './questionAnswers';
+import { clearQuestionSelection, editFreeformAnswer, resolveFreeformAnswer, toggleQuestionOption } from './questionAnswers';
 import type { QuestionFormState } from './useQuestionForm';
 
 const NO_SELECTION: ReadonlySet<number> = new Set();
 const NO_SUBMIT = () => false;
+
+type FocusTarget = Readonly<{ focus(): void }>;
+
+/** Where the one question's own words are written, when not under "Other": the card's foot or the message field. */
+export type OwnAnswerPlace = Readonly<{
+  place: 'foot' | 'message';
+  /** Words stand there now. */
+  typed?: boolean;
+  write(): void;
+}>;
 
 type QuestionDraft = Pick<QuestionFormState, 'selections' | 'freeformAnswers' | 'notes'>;
 
@@ -21,7 +31,6 @@ type QuestionFieldsProps = Readonly<{
   questions: readonly Question[];
   form: QuestionFormState;
   canInteract: boolean;
-  inTray?: boolean;
   messageId?: string;
   /** The choice the agent recommends; never chosen for the person. */
   recommended?: Readonly<{ questionIndex: number; optionIndex: number }> | null;
@@ -30,6 +39,7 @@ type QuestionFieldsProps = Readonly<{
   onPersonEdit?(questionIndex: number, field: 'values' | 'freeText' | 'note'): void;
   /** Enter on a chosen answer or in a one-line typed answer; false leaves the key to the field. */
   onSubmitKey?(): boolean;
+  ownAnswer?: OwnAnswerPlace;
   /** The card draws the note beside its buttons (`QuestionNoteField`). */
   noteInFoot?: boolean;
   primaryAnswerRef?: (node: unknown) => void;
@@ -74,6 +84,32 @@ export function QuestionNoteField(props: Readonly<{
   );
 }
 
+/** The one line that answers in the person's own words, beside the button that sends it (lab story 6, a Project's Overview). */
+export const QuestionOwnAnswerField = React.forwardRef<React.ComponentRef<typeof FieldTextInput>, Readonly<{
+  form: QuestionFormState;
+  question: Question;
+  canInteract: boolean;
+  onChange(produce: (current: QuestionFormState) => QuestionFormState): void;
+  onSubmitKey(): boolean;
+}>>(function QuestionOwnAnswerField(props, ref) {
+  const { question } = props;
+  return (
+    <View style={styles.footAnswer} onTouchStart={(event) => event.stopPropagation()}>
+      <FieldTextInput
+        ref={ref}
+        testID="ask-user-question.freeform:0"
+        value={props.form.freeformAnswers.get(0) ?? question.freeform?.initialValue ?? ''}
+        onChangeText={(text) => props.onChange(current => editFreeformAnswer(current, question, 0, text))}
+        onSubmitEditing={() => { props.onSubmitKey(); }}
+        placeholder={question.freeform?.placeholder ?? t('tools.askUserQuestion.writeAnswer')}
+        accessibilityLabel={`${t('tools.askUserQuestion.writeAnswer')}: ${resolveQuestionAccessibilityLabel(question)}`}
+        accessibilityHint={question.freeform?.description}
+        editable={props.canInteract}
+      />
+    </View>
+  );
+});
+
 /** The name a question's controls carry, so each answer is reachable with its question. */
 function resolveQuestionAccessibilityLabel(question: Question): string {
   return question.header ? `${question.header}: ${question.question}` : question.question;
@@ -84,6 +120,21 @@ export function QuestionFields(props: QuestionFieldsProps) {
   const { form, canInteract, messageId, recommended, onChange, recorded = false, replaced, renderPicture } = props;
   const { theme } = useUnistyles();
   const onSubmitKey = props.onSubmitKey ?? NO_SUBMIT;
+  const [otherOpen, setOtherOpen] = React.useState<ReadonlySet<number>>(NO_SELECTION);
+  const setOther = (index: number, open: boolean) => setOtherOpen(current => {
+    if (current.has(index) === open) return current;
+    const next = new Set(current);
+    if (open) next.add(index); else next.delete(index);
+    return next;
+  });
+  // The field under "Other" appears with its press; it takes the focus as soon as it stands.
+  const otherField = React.useRef(new Map<number, FocusTarget | null>());
+  const wantsFocus = React.useRef<number | null>(null);
+  const focusOtherField = (index: number) => {
+    const field = otherField.current.get(index);
+    wantsFocus.current = field ? null : index;
+    field?.focus();
+  };
   return (
     <>
       {props.questions.map((question, qIndex) => {
@@ -92,6 +143,44 @@ export function QuestionFields(props: QuestionFieldsProps) {
         const typed = recorded && !question.isSecret ? resolveFreeformAnswer(question, qIndex, form.freeformAnswers).value : '';
         const replacedTyped = replaced && !question.isSecret ? resolveFreeformAnswer(question, qIndex, replaced.freeformAnswers).value : '';
         const note = recorded && !question.isSecret ? form.notes.get(qIndex)?.trim() ?? '' : '';
+        // Its own page, a set and a correction keep the field in sight; a card asks with "Other" as the last choice.
+        const offersOther = !recorded && !props.prominent && !question.page && options.length > 0 && Boolean(question.freeform);
+        const own = qIndex === 0 ? props.ownAnswer : undefined;
+        const ownWords = resolveFreeformAnswer(question, qIndex, form.freeformAnswers).value;
+        const otherSelected = offersOther && (question.multiSelect || !form.selections.get(qIndex)?.size)
+          && (otherOpen.has(qIndex) || ownWords.length > 0 || own?.typed === true);
+        // Words kept from another place stay in sight here, even where new ones are written in the message field.
+        const otherFieldHere = otherSelected && (!own || own.place === 'message' && ownWords.length > 0);
+        const typedField = (
+            <View>
+              <TextInput
+                testID={`ask-user-question.freeform:${qIndex}`}
+                ref={offersOther ? (node: unknown) => { otherField.current.set(qIndex, node as FocusTarget | null); if (node && wantsFocus.current === qIndex) focusOtherField(qIndex); }
+                  : qIndex === 0 && canInteract ? props.primaryAnswerRef : undefined}
+                style={styles.input}
+                value={form.freeformAnswers.get(qIndex) ?? question.freeform?.initialValue ?? ''}
+                onChangeText={(text) => {
+                  props.onPersonEdit?.(qIndex, 'freeText');
+                  onChange?.(current => editFreeformAnswer(current, question, qIndex, text));
+                }}
+                onTouchStart={(event) => event.stopPropagation()}
+                placeholder={question.freeform?.placeholder ?? t(question.isSecret ? 'tools.askUserQuestion.secretPlaceholder' : 'tools.askUserQuestion.otherPlaceholder')}
+                placeholderTextColor={theme.colors.text.secondary}
+                secureTextEntry={question.isSecret}
+                multiline={!question.isSecret && question.freeform?.inputMode === 'multiLine'}
+                onSubmitEditing={question.freeform?.inputMode === 'multiLine' ? undefined : () => { onSubmitKey(); }}
+                editable={canInteract}
+                accessibilityLabel={questionLabel}
+                accessibilityHint={question.freeform?.description ?? question.description}
+                accessibilityState={{ disabled: !canInteract }}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              {question.freeform?.description && !offersOther ? (
+                <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-freeform-description`} text={question.freeform.description} style={styles.freeformDescription} />
+              ) : null}
+            </View>
+        );
         return (
           <View
             key={`${question.answerKey}:${qIndex}`}
@@ -133,18 +222,35 @@ export function QuestionFields(props: QuestionFieldsProps) {
                   replaced={replaced?.selections.get(qIndex)}
                   recommendedIndex={recommended?.questionIndex === qIndex ? recommended.optionIndex : null}
                   canInteract={canInteract}
-                  inTray={props.inTray === true}
                   messageId={messageId}
                   renderPicture={renderPicture ? (oIndex) => {
                     const picture = question.options[oIndex]?.picture;
                     return picture ? renderPicture(picture, 'choice', `ask-user-question.picture:${qIndex}:${oIndex}`) : null;
                   } : undefined}
                   onToggle={(oIndex) => {
+                    if (!question.multiSelect) setOther(qIndex, false);
                     props.onPersonEdit?.(qIndex, 'values');
                     onChange?.(current => toggleQuestionOption(current, qIndex, oIndex, question.multiSelect));
                   }}
+                  other={offersOther ? {
+                    selected: otherSelected,
+                    description: own?.place === 'message' && otherSelected ? t('tools.askUserQuestion.otherInMessageField')
+                      : question.freeform?.description ?? t('tools.askUserQuestion.otherDescription'),
+                    field: otherFieldHere ? typedField : undefined,
+                    onChoose: () => {
+                      const leaves = question.multiSelect && otherSelected;
+                      setOther(qIndex, !leaves);
+                      if (leaves) onChange?.(current => editFreeformAnswer(current, question, qIndex, ''));
+                      else if (!question.multiSelect) onChange?.(current => clearQuestionSelection(current, qIndex));
+                    },
+                    onWrite: () => {
+                      if (question.multiSelect && otherSelected) return;
+                      if (own) own.write();
+                      else focusOtherField(qIndex);
+                    },
+                  } : undefined}
                   onSubmitKey={onSubmitKey}
-                  firstChoiceRef={qIndex === 0 && !question.freeform && canInteract ? props.primaryAnswerRef : undefined}
+                  firstChoiceRef={qIndex === 0 && (offersOther || !question.freeform) && canInteract ? props.primaryAnswerRef : undefined}
                 />
               ) : null}
               {replacedTyped && (recorded ? replacedTyped !== typed : true) ? (
@@ -174,35 +280,7 @@ export function QuestionFields(props: QuestionFieldsProps) {
                     accessibilityHint={question.freeform?.description ?? question.description}
                   />
                 </View>
-              ) : !recorded && (options.length === 0 || question.freeform) ? (
-                <View>
-                  <TextInput
-                    testID={`ask-user-question.freeform:${qIndex}`}
-                    ref={qIndex === 0 && canInteract ? props.primaryAnswerRef : undefined}
-                    style={styles.input}
-                    value={form.freeformAnswers.get(qIndex) ?? question.freeform?.initialValue ?? ''}
-                    onChangeText={(text) => {
-                      props.onPersonEdit?.(qIndex, 'freeText');
-                      onChange?.(current => editFreeformAnswer(current, question, qIndex, text));
-                    }}
-                    onTouchStart={(event) => event.stopPropagation()}
-                    placeholder={question.freeform?.placeholder ?? t(question.isSecret ? 'tools.askUserQuestion.secretPlaceholder' : 'tools.askUserQuestion.otherPlaceholder')}
-                    placeholderTextColor={theme.colors.text.secondary}
-                    secureTextEntry={question.isSecret}
-                    multiline={!question.isSecret && question.freeform?.inputMode === 'multiLine'}
-                    onSubmitEditing={question.freeform?.inputMode === 'multiLine' ? undefined : () => { onSubmitKey(); }}
-                    editable={canInteract}
-                    accessibilityLabel={questionLabel}
-                    accessibilityHint={question.freeform?.description ?? question.description}
-                    accessibilityState={{ disabled: !canInteract }}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                  />
-                  {question.freeform?.description ? (
-                    <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-freeform-description`} text={question.freeform.description} style={styles.freeformDescription} />
-                  ) : null}
-                </View>
-              ) : null}
+              ) : !recorded && !offersOther && !(own?.place === 'foot') && (options.length === 0 || question.freeform) ? typedField : null}
             </View>
             {question.page && !recorded ? props.renderHeldProposal?.(question, qIndex) : null}
             {recorded && note ? <Text selectable style={styles.description}>{note}</Text> : null}
@@ -253,7 +331,7 @@ const styles = StyleSheet.create((theme) => ({
   questionText: {
     ...Typography.variant('heading'),
     color: theme.colors.text.primary,
-    marginBottom: theme.space.s8,
+    marginBottom: -theme.space.s2,
   },
   wordsAlone: {
     gap: theme.space.s8,
@@ -305,6 +383,12 @@ const styles = StyleSheet.create((theme) => ({
     flexGrow: 1,
     flexShrink: 1,
     flexBasis: { xs: '100%', md: 160 },
+    minWidth: 0,
+  },
+  footAnswer: {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 0,
     minWidth: 0,
   },
   answers: {

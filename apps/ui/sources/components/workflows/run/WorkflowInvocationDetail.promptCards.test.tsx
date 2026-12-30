@@ -588,10 +588,11 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         const group = screen.get('ask-user-question.question:0');
         expect(group.props.role).toBe('group');
         expect(group.props.accessibilityLabel).toBe('Branch: Which branch should the fix land on?');
-        expect(screen.get('ask-user-question.freeform:0').props.accessibilityLabel)
-            .toBe('Branch: Which branch should the fix land on?');
 
         await act(async () => { screen.get('ask-user-question.option:0:1').props.onPress(); });
+        await act(async () => { screen.get('ask-user-question.option:0:other').props.onPress(); });
+        expect(screen.get('ask-user-question.freeform:0').props.accessibilityLabel)
+            .toBe('Branch: Which branch should the fix land on?');
         await act(async () => { screen.get('ask-user-question.freeform:0').props.onChangeText('release'); });
         await act(async () => { screen.get('ask-user-question.submit').props.onPress(); });
 

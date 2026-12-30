@@ -10919,6 +10919,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             multipleQuestions: ({ count }: { count: number }) => `${count} 個問題`,
             other: '其他',
             otherDescription: '輸入你自己的答案',
+            otherInMessageField: '在下方的訊息欄位中',
+            writeAnswer: '寫下回答',
             otherPlaceholder: '輸入你的答案...',
             secretPlaceholder: '輸入時會隱藏',
             secretGiven: '已提供機密資訊。',

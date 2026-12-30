@@ -1077,6 +1077,7 @@ describe('AskUserQuestionView', () => {
         await pressPressableByLabel(screen, 'Logs');
         expect(submit().props.accessibilityState.disabled).toBe(true);
         await pressPressableByLabel(screen, 'Logs');
+        await pressTestInstanceAsync(screen.findByProps({ testID: 'ask-user-question.option:1:other' }), 'Other');
         await act(async () => changeTextTestInstance(screen.findByProps({ testID: 'ask-user-question.freeform:1' }),
             'A custom extra', 'optional custom answer'));
         expect(submit().props.accessibilityState.disabled).toBe(true);
@@ -1095,6 +1096,7 @@ describe('AskUserQuestionView', () => {
             options: [{ id: 'api', label: 'API' }, { id: 'ui', label: 'UI' }, { id: 'cli', label: 'CLI' }],
         }] } }));
         await pressPressableByLabel(screen, 'API');
+        await pressTestInstanceAsync(screen.findByProps({ testID: 'ask-user-question.option:0:other' }), 'Other');
         await act(async () => { changeTextTestInstance(screen.findByProps({ testID: 'ask-user-question.freeform:0' }),
             'Custom, other', 'custom question answer'); });
         expect(screen.findByProps({ testID: 'ask-user-question.submit' }).props.accessibilityState.disabled).toBe(true);
@@ -1212,6 +1214,7 @@ describe('AskUserQuestionView', () => {
             },
         }));
 
+        await pressTestInstanceAsync(screen.findByProps({ testID: 'ask-user-question.option:0:other' }), 'Other');
         await fillFreeformAndSubmit(screen, 'Custom goal, with commas');
 
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: {
@@ -1309,6 +1312,7 @@ describe('AskUserQuestionView', () => {
 
         await pressPressableByLabel(screen, 'API, gateway');
         await pressPressableByLabel(screen, 'UI');
+        await pressTestInstanceAsync(screen.findByProps({ testID: 'ask-user-question.option:0:other' }), 'Other');
         await fillFreeformAndSubmit(screen, 'Custom, other');
 
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: {
@@ -2776,7 +2780,7 @@ describe('AskUserQuestionView', () => {
         expect(screen.findByProps({ testID: 'ask-user-question.freeform:0' }).props.value).toBe('second draft');
     });
 
-    it('supports suggestion questions that allow a typed freeform answer (options + freeform)', async () => {
+    it('offers the person\'s own words as the last choice and sends them in place of the picked one', async () => {
         sessionAllowWithAnswers.mockResolvedValueOnce(undefined);
 
         const screen = await renderView(makeSuggestionsWithFreeformTool());
@@ -2785,6 +2789,15 @@ describe('AskUserQuestionView', () => {
         expect(submitBefore).toBeTruthy();
         expect(submitBefore!.props.disabled).toBe(true);
 
+        // The field stands only once "Other" is chosen, and choosing it lets go of the picked answer.
+        const selected = (option: string) => screen.findByProps({ testID: `ask-user-question.option:0:${option}` }).props.checked;
+        expect(screen.findAllByProps({ testID: 'ask-user-question.freeform:0' })).toHaveLength(0);
+        await pressPressableByLabel(screen, 'Option A');
+        expect(selected('0')).toBe(true);
+        await pressTestInstanceAsync(screen.findByProps({ testID: 'ask-user-question.option:0:other' }), 'Other');
+        expect(selected('0')).toBe(false);
+        expect(selected('other')).toBe(true);
+        expect(findPressableByLabel(screen, 'tools.askUserQuestion.submit')!.props.disabled).toBe(true);
         const input = screen.findByProps({ testID: 'ask-user-question.freeform:0' });
         await act(async () => {
             changeTextTestInstance(input, 'Custom goal, with commas', 'ask-user-question freeform input');

@@ -3,7 +3,6 @@ import { useSessionTranscriptSource } from '@/components/sessions/transcript/sou
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { glassContentFill } from '@/components/ui/glass/glassSurfacePaint';
 
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
@@ -24,6 +23,14 @@ import {
 import { isSessionActionConfirmationRequest } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { isAnswerKeptForRequest, isQuestionAnsweredAfterResume, type TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 
+export type QuestionWaits = Readonly<{
+    askerName: string | null;
+    onOpen?: () => void;
+    /** What the place adds to the head: a way to fold the card at its title, controls at its end. */
+    wrapTitle?: (title: React.ReactNode) => React.ReactNode;
+    trailing?: React.ReactNode;
+}>;
+
 type UserActionPromptCardProps = PromptResponseOrigin & Readonly<{
     request: PendingPermissionRequest;
     location: PermissionToolCallMessageLocation | null;
@@ -34,11 +41,15 @@ type UserActionPromptCardProps = PromptResponseOrigin & Readonly<{
     disabledReason?: TranscriptPermissionDisabledReason;
     chrome?: 'card' | 'inline';
     questionPresentation?: QuestionPresentation;
-    /** The composer tray's line under the title: who asks and that an answer is awaited (lab R6 A1). */
-    waits?: Readonly<{ askerName: string | null }>;
+    /** Who asks, where the place doesn't say it: the line under "Question" names them. Pressing the name opens their chat. */
+    waits?: QuestionWaits;
+    /** The foot holds a field for the person's own words; dismissing stands in the "…" (a Project's Overview). */
+    answersInFoot?: boolean;
     /** Part of an Inbox row or of "Answer together", which already names the asker and says that this is a question. */
     inRow?: boolean;
 }>;
+
+const ASKER_UNNAMED: QuestionWaits = Object.freeze({ askerName: null });
 
 const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptCard(props: UserActionPromptCardProps) {
     const { theme } = useUnistyles();
@@ -58,7 +69,8 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
     const presentedQuestion = React.useMemo(() => ({
         request: props.request,
         presentation: props.questionPresentation ?? 'surface',
-    } as const), [props.request, props.questionPresentation]);
+        answersInFoot: props.answersInFoot,
+    } as const), [props.answersInFoot, props.request, props.questionPresentation]);
 
     const onViewTool = React.useCallback(() => {
         if (props.sessionId === undefined) return;
@@ -75,9 +87,14 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
         return null;
     }
 
+    const isQuestion = headerText.normalizedToolName === 'AskUserQuestion';
+    // Nothing waits for someone who can't answer: the question's own line says why.
+    const waits = props.waits ?? (isQuestion && props.canApprovePermissions ? ASKER_UNNAMED : undefined);
+    const title = <Text style={styles.title} numberOfLines={1}>{headerText.title}</Text>;
+
     return (
         <View testID="user-action-prompt-card" style={[styles.container, chrome === 'inline' ? styles.containerInline : null]}>
-            {props.inRow && headerText.normalizedToolName === 'AskUserQuestion' ? (
+            {props.inRow && isQuestion ? (
                 // The question itself says what it continues with; that an answer is awaited is said here.
                 props.request.questionV1?.mode === 'wait' && props.request.currentHandler?.kind !== 'session' && !answerWaits ? (
                     <Text testID="user-action-prompt-card.waits.phrase" style={styles.rowState}>{t('tools.askUserQuestion.trayWaits')}</Text>
@@ -85,29 +102,30 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
             ) : <View style={styles.header}>
                 <View style={styles.icon}>
                     {/* A waiting question needs the person: its one mark of state is the attention ink. */}
-                    <Icon name="chat-circle-dots" size={16} color={answerWaits ? theme.colors.text.secondary : theme.colors.state.attention.foreground} />
+                    <Icon name="chat-circle-dots" size={17} color={answerWaits ? theme.colors.text.secondary : theme.colors.state.attention.foreground} />
                 </View>
                 <View style={styles.headerText}>
-                    <Text style={styles.title} numberOfLines={1}>
-                        {headerText.title}
-                    </Text>
+                    {waits?.wrapTitle ? waits.wrapTitle(title) : title}
                     {/* A question's body states its title and prompt in full: the subline only says who waits on it. */}
-                    {props.waits && !answerWaits ? (
-                        // Short of room the name shortens; that an answer is awaited stays whole.
+                    {waits && !answerWaits ? (
+                        // Short of room the words go on below the name.
                         <View testID="user-action-prompt-card.waits" style={styles.waits}>
-                            {props.waits.askerName ? (
-                                <Text testID="user-action-prompt-card.waits.asker" style={[styles.subtitle, styles.waitsAsker]} numberOfLines={1}>
-                                    {props.waits.askerName}
+                            {waits.askerName ? (
+                                <Text testID="user-action-prompt-card.waits.asker" style={[styles.subtitle, styles.waitsAsker]} numberOfLines={1}
+                                    {...(waits.onOpen ? { onPress: waits.onOpen, accessibilityRole: 'link' as const,
+                                        accessibilityLabel: t('inbox.openSession', { session: waits.askerName }) } : {})}>
+                                    {waits.askerName}
                                 </Text>
                             ) : null}
                             <Text testID="user-action-prompt-card.waits.phrase" style={[styles.subtitle, styles.waitsPhrase]} numberOfLines={1}>
-                                {props.waits.askerName
+                                {waits.askerName
                                     ? t('tools.askUserQuestion.trayAsks', { name: '' }).trimStart()
                                     : t('tools.askUserQuestion.trayWaits')}
                             </Text>
                         </View>
                     ) : null}
                 </View>
+                {waits?.trailing}
                 {canOpenToolRoute ? (
                     <Pressable
                         testID="user-action-prompt-view-tool"
@@ -166,18 +184,23 @@ export const UserActionPromptCard = React.memo(function UserActionPromptCard(pro
 });
 
 const styles = StyleSheet.create((theme) => ({
+    // The card every group of rows stands on (`ResultSheet`), with the room of a card that is read.
     container: {
-        borderRadius: 12,
+        borderRadius: theme.borderRadius.lg,
         borderWidth: 1,
         borderColor: theme.colors.border.default,
-        backgroundColor: glassContentFill(theme.colors.surface.elevated, theme.colors),
+        backgroundColor: theme.colors.edge.cardFill,
         overflow: 'hidden',
+        paddingHorizontal: { xs: theme.space.s2, md: theme.space.s6 },
+        paddingTop: { xs: 0, md: theme.space.s2 },
     },
     containerInline: {
         borderRadius: 0,
         borderWidth: 0,
         borderColor: 'transparent',
         backgroundColor: 'transparent',
+        paddingHorizontal: 0,
+        paddingTop: 0,
     },
     rowState: {
         ...Typography.variant('meta', 'semiBold'),
@@ -188,10 +211,10 @@ const styles = StyleSheet.create((theme) => ({
     header: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.space.s10,
+        gap: 11,
         paddingHorizontal: theme.space.s12,
         paddingTop: theme.space.s12,
-        paddingBottom: theme.space.s10,
+        paddingBottom: theme.space.s8,
     },
     icon: {
         width: 18,
@@ -202,19 +225,19 @@ const styles = StyleSheet.create((theme) => ({
     headerText: {
         flex: 1,
         minWidth: 0,
-        gap: theme.space.s2,
     },
     title: {
         ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.primary,
     },
     subtitle: {
-        ...Typography.variant('meta'),
+        ...Typography.variant('body'),
         color: theme.colors.text.secondary,
     },
     waits: {
         flexDirection: 'row',
-        gap: theme.space.s4,
+        flexWrap: 'wrap',
+        columnGap: theme.space.s4,
     },
     waitsAsker: {
         flexShrink: 1,

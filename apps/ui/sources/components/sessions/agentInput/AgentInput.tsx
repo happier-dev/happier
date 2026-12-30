@@ -2195,11 +2195,22 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         if (!canReplyFromComposer) return subscribeWithoutQuestion();
         const unsubscribeText = textSource.subscribe(listener);
         // Controlled text publishes each edit. The binding also clears independently when Send settles.
-        const unsubscribeDraft = composerQuestionDraft.subscribe((draft) => { if (!draft) listener(); });
+        const unsubscribeDraft = composerQuestionDraft.subscribe((draft) => { if (!draft || draft.text === readText()) listener(); });
         return () => { unsubscribeText(); unsubscribeDraft(); };
-    }, [canReplyFromComposer, composerQuestionDraft, textSource]);
+    }, [canReplyFromComposer, composerQuestionDraft, readText, textSource]);
     const readComposerReplyMode = () => readComposerQuestionDraft(readText(), structuredInputMentions.length > 0) !== null;
     const composerRepliesToQuestion = React.useSyncExternalStore(subscribeToComposerReply, readComposerReplyMode, readComposerReplyMode);
+    // "Other" in the question above the field: its words are written here, a draft that already stands included.
+    const writeComposerAnswer = React.useCallback(() => {
+        const id = readComposerReplyId();
+        const text = readText();
+        if (id && props.sessionId && text.trim()) composerQuestionDraft.setState({ sessionId: props.sessionId, id, text }, true);
+        requestComposerFocus();
+    }, [composerQuestionDraft, props.sessionId, readComposerReplyId, readText, requestComposerFocus]);
+    const sendComposerAnswer = useEventCallback(() => { handleSend(); });
+    const composerAnswer = React.useMemo(() => canReplyFromComposer && questionReplyId && structuredInputMentions.length === 0
+        ? { typed: composerRepliesToQuestion, write: writeComposerAnswer, send: sendComposerAnswer } : undefined,
+    [canReplyFromComposer, composerRepliesToQuestion, questionReplyId, sendComposerAnswer, structuredInputMentions.length, writeComposerAnswer]);
     const structuredInputMentionsRef = React.useRef<readonly ComposerStructuredInputMention[]>(structuredInputMentions);
     const applyingReferenceEdit = React.useRef(false);
     const historyAppliedInputStateRef = React.useRef<ProgrammaticHistoryInputState | null>(null);
@@ -3134,6 +3145,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             permissionRequests: composerPermissionRequests,
             questionRequests: props.questionRequests,
             onComposerQuestionReplyChange: props.questionReplyEnabled ? setQuestionReply : undefined,
+            composerAnswer,
             approvalRequests: composerApprovalRequests,
             confidentialSendInProgress,
             onConfidentialSend,
@@ -3161,6 +3173,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         composerApprovalRequests,
         composerPermissionRequests,
         confidentialSendInProgress,
+        composerAnswer,
         onConfidentialSend,
         hasComposerAttentionRequests,
         permissionRequestsFades,

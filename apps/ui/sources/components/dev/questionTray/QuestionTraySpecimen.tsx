@@ -20,7 +20,7 @@ const noSuggestions = async () => [];
 const answerNowhere = async () => {};
 const NO_KINDS = Object.freeze([]);
 
-export const QUESTION_TRAY_SCENES = ['recommended', 'note', 'set', 'freeText', 'secret', 'replacement', 'closed', 'loading', 'waiting', 'waitingSet', 'taken', 'refused', 'asleep', 'asleepStays'] as const;
+export const QUESTION_TRAY_SCENES = ['recommended', 'ownWords', 'note', 'set', 'freeText', 'secret', 'replacement', 'closed', 'loading', 'waiting', 'waitingSet', 'taken', 'refused', 'asleep', 'asleepStays'] as const;
 export type QuestionTrayScene = (typeof QUESTION_TRAY_SCENES)[number];
 
 const question = (
@@ -80,6 +80,13 @@ const SCENES: Record<
       'dev-turn-1',
       { recommendation: 'Internal track' },
       INSTALL,
+    ),
+  },
+  ownWords: {
+    'dev-question-install': question(
+      'dev-turn-1',
+      { recommendation: 'Internal track' },
+      [{ ...INSTALL[0], freeform: {} }],
     ),
   },
   note: {
@@ -152,7 +159,7 @@ type AnswerQuestion = NonNullable<ReturnType<typeof createReadOnlySessionTranscr
 
 /**
  * Dev-only: the composer's question tray drawn by the real tray, prompt card and question form. `recommended` marks the
- * choice the agent recommends, `note` shows a recommendation that names no choice, `set` is two waiting questions sent
+ * choice the agent recommends, `ownWords` also takes the person's own answer, `note` shows a recommendation that names no choice, `set` is two waiting questions sent
  * with one Send, `loading` a kept answer that can't be read yet, `waiting` an answer the Home keeps until the computer is on (`waitingSet`: one of two questions),
  * `taken` that answer once the agent has it and `refused` once the agent did not accept it, `asleep` and `asleepStays` an open question whose
  * computer sleeps and is or isn't woken by the answer. It docks on the real composer, or stands alone in a fixed room. Narrow windows page the tray as a phone

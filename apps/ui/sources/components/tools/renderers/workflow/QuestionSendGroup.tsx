@@ -192,8 +192,16 @@ function createReadyQuestionGroup() {
 type ReadyQuestionGroup = ReturnType<typeof createReadyQuestionGroup>;
 export type ComposerQuestionReply = Pick<ReadyQuestionGroup, 'readComposerReplyId' | 'sendComposerReply' | 'clearComposerReplyFailure' | 'subscribe'>;
 
-const QuestionGroup = React.createContext<Readonly<{ group: ReadyQuestionGroup; single: boolean }> | null>(null);
+const QuestionGroup = React.createContext<Readonly<{ group: ReadyQuestionGroup; single: boolean; composer?: ComposerOwnAnswer }> | null>(null);
 export const QuestionGroupAsker = React.createContext<string | null>(null);
+
+/** The message field as the place where the one question's own words are written. */
+export type ComposerOwnAnswer = Readonly<{
+    /** What stands in the message field answers this question. */
+    typed: boolean;
+    write(): void;
+    send(): void;
+}>;
 
 export function useQuestionSendGroup() {
     return React.useContext(QuestionGroup);
@@ -245,6 +253,12 @@ export function WaitingQuestionEntry() {
  */
 export type QuestionSendGroupChrome = 'card' | 'inline';
 
+/** One question of a group that stands on its own: it goes out with its own Submit, not with the group's Send. */
+export function UngroupedQuestion({ alone, children }: React.PropsWithChildren<Readonly<{ alone: boolean }>>) {
+    const group = React.useContext(QuestionGroup);
+    return <QuestionGroup.Provider value={alone ? null : group}>{children}</QuestionGroup.Provider>;
+}
+
 export function QuestionSendGroup({ children }: React.PropsWithChildren) {
     const [group] = React.useState(createReadyQuestionGroup);
     React.useEffect(() => () => group.dispose(), [group]);
@@ -279,11 +293,12 @@ export function useQuestionGroupSending(group: ReadyQuestionGroup | null): boole
 export function InlineQuestionSet(props: React.PropsWithChildren<Readonly<{
     group: ReadyQuestionGroup;
     single: boolean;
+    composer?: ComposerOwnAnswer;
     /** The outcomes land at the end of the set, which the host may have scrolled away from its foot's Send. */
     onResults: (allSent: boolean) => void;
 }>>) {
-    const { group, single } = props;
-    const value = React.useMemo(() => ({ group, single }), [group, single]);
+    const { group, single, composer } = props;
+    const value = React.useMemo(() => ({ group, single, composer: single ? composer : undefined }), [composer, group, single]);
     return (
         <QuestionGroup.Provider value={value}>
             {props.children}
@@ -306,12 +321,13 @@ function QuestionSendFrame({ chrome, testID, onLayout, children }: React.PropsWi
  * group's questions are answered, then the one primary. In Work it arrives with the first answer; the tray's foot stands
  * from the start, so answering never moves the questions.
  */
-export function QuestionSendBar({ group, chrome, questionCount = 0, single = false }: Readonly<{
+export function QuestionSendBar({ group, chrome, questionCount = 0, single = false, composer }: Readonly<{
     group: ReadyQuestionGroup;
     chrome: QuestionSendGroupChrome;
     /** How many questions the host shows: their forms load after the foot, so the group alone would first count none. */
     questionCount?: number;
     single?: boolean;
+    composer?: ComposerOwnAnswer;
 }>) {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
@@ -326,6 +342,8 @@ export function QuestionSendBar({ group, chrome, questionCount = 0, single = fal
     })), [answered, total, theme.colors.accent.blue, theme.colors.border.default]);
     if (answered === 0 && (chrome === 'card' || waiting > 0 && total === 0)) return null;
     const sending = sendingCount > 0;
+    // Without a picked answer the words in the message field are the answer.
+    const sendsComposer = single && answered === 0 && composer?.typed === true;
     return (
         <QuestionSendFrame chrome={chrome}>
             <View style={[styles.sendBar, chrome === 'inline' ? styles.sendBarInline : null]}>
@@ -339,7 +357,7 @@ export function QuestionSendBar({ group, chrome, questionCount = 0, single = fal
                 )}
                 <RoundButton testID={single ? 'ask-user-question.submit' : 'question-group-send'} size="small" display="default" loading={sending}
                     title={single ? t('tools.askUserQuestion.submit') : t('sessionWork.questions.send', { count: answered })}
-                    disabled={sending || answered === 0} onPress={() => { void group.send(); }} />
+                    disabled={sending || (answered === 0 && !sendsComposer)} onPress={() => { if (sendsComposer) composer.send(); else void group.send(); }} />
             </View>
         </QuestionSendFrame>
     );

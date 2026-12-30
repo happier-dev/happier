@@ -321,7 +321,7 @@ describe('Session Overview groups', () => {
                 arguments: { questions: [{ question, header: 'Branch', multiSelect: false, options: [
                     { label: 'Keep', description: 'Keep this branch' },
                     { label: 'Switch', description: 'Use a different branch' },
-                ] }] } },
+                ], freeform: {} }] } },
         } } });
         state.applySessions([session(leadId), helper, session('second-helper', {
             manager: { sessionId: helper.id },
@@ -349,10 +349,12 @@ describe('Session Overview groups', () => {
             await vi.waitFor(() => expect(screen.findByTestId('session-work-needs-you:session:second-helper')).toBeNull());
             await vi.dynamicImportSettled();
             await vi.waitFor(() => expect(screen.getTextContent(helperCard)).toContain(question));
-            await screen.pressByTestIdAsync('ask-user-question.option:0:0');
-            await screen.pressByTestIdAsync('question-group-send');
+            // Own words have their field beside Submit; leaving the question is in its menu.
+            expect(screen.findByTestId('ask-user-question.dismiss')).toBeNull();
+            await act(async () => { screen.changeTextByTestId('ask-user-question.freeform:0', 'Start a new one'); });
+            await screen.pressByTestIdAsync('ask-user-question.submit');
             await vi.waitFor(() => expect(answers).toEqual([{ targetId: 'question-helper', input: expect.objectContaining({
-                id: 'helperQuestion', answers: { [question]: ['Keep'] },
+                id: 'helperQuestion', answers: { [question]: ['Start a new one'] },
             }) }]));
         } finally { await screen.unmount(); }
     });

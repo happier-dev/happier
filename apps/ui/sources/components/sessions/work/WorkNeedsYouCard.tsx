@@ -10,7 +10,10 @@ import {
 
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
-import { QuestionGroupAsker } from '@/components/tools/renderers/workflow/QuestionSendGroup';
+import { ResultSheet } from '@/components/results/WhatCameBack';
+import { isComposerTrayQuestion } from '@/components/tools/renderers/workflow/askUserQuestionCardState';
+import { QuestionGroupAsker, UngroupedQuestion } from '@/components/tools/renderers/workflow/QuestionSendGroup';
+import type { QuestionWaits } from '@/components/tools/shell/userActions/UserActionPromptCard';
 import { Icon } from '@/components/ui/icons/Icon';
 import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { Text } from '@/components/ui/text/Text';
@@ -68,11 +71,14 @@ export function describeWorkerAsks(
   );
 }
 
+const renderHeadAlone = ({ children }: Readonly<{ children: React.ReactNode }>) => children;
+
 /**
  * A helper that needs the person, above its lead's message field (`SessionWorkerQuestion`): its mark and
  * name, what it asks ("1 question · 1 permission") and the way to its chat, then each waiting request
  * answered in place through the worker's own approval custody (the same prompt owners the composer, the
- * peek and the Inbox use). Pressing the name folds it to one line, so the conversation can be read.
+ * peek and the Inbox use). Pressing the name folds it to one line, so the conversation can be read. One question alone
+ * is its own card (lab agents-at-work, stories 2 and 6): its head names the helper, and no heading stands above it.
  *
  * It reads the worker's requests only while mounted, and is mounted only while the worker needs the person.
  */
@@ -105,6 +111,41 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
   // Everything answered already: the cards below show the answers, and the heading asks for nothing.
   const asks = unanswered ? describeWorkerAsks(unanswered) : prompts ? null : item.status.word;
   const open = React.useCallback(() => onOpen(item), [item, onOpen]);
+  const title = item.title;
+  const alone = !folded && prompts?.permissions.length === 0 && prompts.userActions.length === 1
+    && isComposerTrayQuestion(prompts.userActions[0]!);
+  const fold = React.useCallback(() => setChosenFold(!folded), [folded]);
+  const next = pager ? (
+    <HappierPressable
+      testID="session-work-needs-you-next"
+      accessibilityLabel={joinHappierFacts(t('common.next'), t('sessionWork.progress', { completed: pager.position, total: pager.total }))}
+      hitSlop={8}
+      onPress={pager.onNext}
+      style={({ hovered }) => [styles.open, hovered ? styles.openHovered : null]}
+    >
+      <Text numberOfLines={1} style={styles.openText}>
+        {t('sessionWork.progress', { completed: pager.position, total: pager.total })}
+      </Text>
+      <Icon name="caret-right" size={12} color={theme.colors.text.secondary} />
+    </HappierPressable>
+  ) : null;
+  const waits: QuestionWaits | undefined = alone ? {
+    askerName: title,
+    onOpen: open,
+    trailing: next,
+    wrapTitle: (words) => (
+      <HappierPressable
+        testID={`session-work-needs-you-fold:${item.key}`}
+        accessibilityLabel={joinHappierFacts(title, asks || item.status.word)}
+        expanded
+        onPress={fold}
+        style={styles.name}
+      >
+        {words}
+        <DisclosureCaret expanded />
+      </HappierPressable>
+    ),
+  } : undefined;
   const mark =
     item.agentId && hasAgentIconMark(item.agentId, theme) ? (
       <AgentIcon
@@ -118,94 +159,98 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
         color={theme.colors.text.secondary}
       />
     );
-  return (
-      <HappierWorkUpdateCard
-        testID={`session-work-needs-you:${item.key}`}
-        tone="neutral"
-        theme={workTheme}
-        host={WORK_HOST}
-        renderSurface={renderWorkUpdateCardSurface}
-        mark={mark}
-        title={
-          <HappierPressable
-            testID={`session-work-needs-you-fold:${item.key}`}
-            accessibilityLabel={joinHappierFacts(item.title, asks || item.status.word)}
-            expanded={!folded}
-            onPress={() => setChosenFold(!folded)}
-            style={styles.heading}
-          >
-            <View style={styles.name}>
-              <Text numberOfLines={1} style={styles.title}>
-                {item.title}
-              </Text>
-              <DisclosureCaret expanded={!folded} />
-            </View>
-            {asks === null ? null : (
-              <Text numberOfLines={1} style={styles.asks}>
-                {asks || item.status.word}
-              </Text>
-            )}
-          </HappierPressable>
-        }
-        meta={
-          <View style={styles.actions}>
-          {pager ? (
+  const content = (
+    <>
+      {alone ? null : (
+        <HappierWorkUpdateCard
+          testID={`session-work-needs-you-head:${item.key}`}
+          tone="neutral"
+          theme={workTheme}
+          host={WORK_HOST}
+          renderSurface={renderHeadAlone}
+          mark={mark}
+          title={
             <HappierPressable
-              testID="session-work-needs-you-next"
-              accessibilityLabel={joinHappierFacts(t('common.next'), t('sessionWork.progress', { completed: pager.position, total: pager.total }))}
-              hitSlop={8}
-              onPress={pager.onNext}
-              style={({ hovered }) => [styles.open, hovered ? styles.openHovered : null]}
+              testID={`session-work-needs-you-fold:${item.key}`}
+              accessibilityLabel={joinHappierFacts(item.title, asks || item.status.word)}
+              expanded={!folded}
+              onPress={fold}
+              style={styles.heading}
             >
-              <Text numberOfLines={1} style={styles.openText}>
-                {t('sessionWork.progress', { completed: pager.position, total: pager.total })}
-              </Text>
-              <Icon name="caret-right" size={12} color={theme.colors.text.secondary} />
+              <View style={styles.name}>
+                <Text numberOfLines={1} style={styles.title}>
+                  {item.title}
+                </Text>
+                <DisclosureCaret expanded={!folded} />
+              </View>
+              {asks === null ? null : (
+                <Text numberOfLines={1} style={styles.asks}>
+                  {asks || item.status.word}
+                </Text>
+              )}
             </HappierPressable>
-          ) : null}
-          <HappierPressable
-            testID={`session-work-needs-you-open:${item.key}`}
-            accessibilityRole="link"
-            accessibilityLabel={t('sessionWork.needsYou.showInChat')}
-            hitSlop={8}
-            onPress={open}
-            style={({ hovered }) => [
-              styles.open,
-              hovered ? styles.openHovered : null,
-            ]}
-          >
-            {phone ? null : (
-              <Text numberOfLines={1} style={styles.openText}>
-                {t('sessionWork.needsYou.showInChat')}
-              </Text>
-            )}
-            <Icon
-              name="arrow-up-right"
-              size={phone ? 16 : 12}
-              color={theme.colors.text.secondary}
-            />
-          </HappierPressable>
-          </View>
-        }
-      >
+          }
+          meta={
+            <View style={styles.actions}>
+            {next}
+            <HappierPressable
+              testID={`session-work-needs-you-open:${item.key}`}
+              accessibilityRole="link"
+              accessibilityLabel={t('sessionWork.needsYou.showInChat')}
+              hitSlop={8}
+              onPress={open}
+              style={({ hovered }) => [
+                styles.open,
+                hovered ? styles.openHovered : null,
+              ]}
+            >
+              {phone ? null : (
+                <Text numberOfLines={1} style={styles.openText}>
+                  {t('sessionWork.needsYou.showInChat')}
+                </Text>
+              )}
+              <Icon
+                name="arrow-up-right"
+                size={phone ? 16 : 12}
+                color={theme.colors.text.secondary}
+              />
+            </HappierPressable>
+            </View>
+          }
+        />
+      )}
         {session && prompts ? (
           // Folded keeps the prompts mounted: an answer begun in them is still there when it opens again.
-          <ScrollView scrollEnabled={!props.onPage} style={{ maxHeight: props.onPage ? undefined : maxPromptsHeight, display: folded ? 'none' : 'flex' }} keyboardShouldPersistTaps="handled">
+          <ScrollView scrollEnabled={!props.onPage} style={{ maxHeight: props.onPage ? undefined : maxPromptsHeight, display: folded ? 'none' : 'flex' }}
+            contentContainerStyle={alone ? props.onPage ? styles.pageQuestion : null : styles.prompts} keyboardShouldPersistTaps="handled">
           <QuestionGroupAsker.Provider value={item.title}>
+            <UngroupedQuestion alone={alone}>
             <WorkerPendingPrompts
               testID={`session-work-needs-you-prompts:${item.key}`}
               address={address}
               session={session}
               prompts={prompts}
+              questionWaits={waits}
+              questionAnswersInFoot={alone && props.onPage}
             />
+            </UngroupedQuestion>
           </QuestionGroupAsker.Provider>
           </ScrollView>
         ) : null}
-      </HappierWorkUpdateCard>
+    </>
   );
+  const testID = `session-work-needs-you:${item.key}`;
+  // On a page it stands on the page's own card; above the message field it keeps the field's tone.
+  return props.onPage ? <ResultSheet testID={testID}>{content}</ResultSheet>
+    : renderWorkUpdateCardSurface({ testID, toneStyle: styles.fieldTone, children: content });
 });
 
 const styles = StyleSheet.create((theme) => ({
+  // The tray's, so a helper's question and the Session's own look the same above the field.
+  fieldTone: { backgroundColor: theme.colors.surface.tray },
+  prompts: { paddingHorizontal: theme.space.s16 },
+  // With the inline prompt's own 12 these are the card's edges.
+  pageQuestion: { paddingHorizontal: { xs: theme.space.s2, md: theme.space.s6 }, paddingTop: { xs: 0, md: theme.space.s2 } },
   actions: {
     flexDirection: 'row',
     alignItems: 'center',

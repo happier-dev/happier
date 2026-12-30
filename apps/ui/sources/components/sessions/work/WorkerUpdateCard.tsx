@@ -202,7 +202,7 @@ export function WorkerPendingPrompts(props: Readonly<{
     address: SessionAddress;
     session: NonNullable<ReturnType<typeof useSessionPendingPrompts>['session']>;
     prompts: NonNullable<ReturnType<typeof useSessionPendingPrompts>['prompts']>;
-}>) {
+}> & Pick<React.ComponentProps<typeof SessionPendingPromptCards>, 'questionWaits' | 'questionAnswersInFoot'>) {
     return (
         <AppSessionTranscriptSourceProvider sessionId={props.address.sessionId} serverId={props.address.serverId}>
             <SessionPendingPromptCards
@@ -212,6 +212,8 @@ export function WorkerPendingPrompts(props: Readonly<{
                 session={props.session}
                 permissions={props.prompts.permissions}
                 userActions={props.prompts.userActions}
+                questionWaits={props.questionWaits}
+                questionAnswersInFoot={props.questionAnswersInFoot}
                 chrome="inline"
             />
         </AppSessionTranscriptSourceProvider>

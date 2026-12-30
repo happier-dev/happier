@@ -78,6 +78,12 @@ export function toggleQuestionOption(form: QuestionFormState, questionIndex: num
     return { ...form, selections, freeformAnswers };
 }
 
+/** "Other" is chosen: its words take the place of the picked answer. */
+export function clearQuestionSelection(form: QuestionFormState, questionIndex: number): QuestionFormState {
+    const selections = new Map(form.selections);
+    return selections.delete(questionIndex) ? { ...form, selections } : form;
+}
+
 export function editFreeformAnswer(form: QuestionFormState, question: Question, index: number, text: string): QuestionFormState {
     const selections = new Map(form.selections);
     const freeformAnswers = new Map(form.freeformAnswers).set(index, text);

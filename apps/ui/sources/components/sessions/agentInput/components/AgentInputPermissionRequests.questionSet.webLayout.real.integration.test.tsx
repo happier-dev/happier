@@ -141,6 +141,25 @@ describe('one waiting question in the composer tray', () => {
         expect(host!.textContent?.split('Test device')).toHaveLength(2);
     });
 
+    it('takes "Other" to the message field and sends its words with the tray\'s Submit', async () => {
+        const answerUserAction = vi.fn(async () => {});
+        const { input, onSend } = await renderComposer(answerUserAction, 'ownWords');
+        const option = (id: string) => host!.querySelector<HTMLElement>(`[data-testid="ask-user-question.option:0:${id}"]`)!;
+        await act(async () => { option('0').click(); });
+        await act(async () => { option('other').click(); });
+        expect(option('0').getAttribute('aria-checked')).toBe('false');
+        expect(option('other').getAttribute('aria-checked')).toBe('true');
+        expect(host!.querySelector('[data-testid="ask-user-question.freeform:0"]')).toBeNull();
+        await vi.waitFor(() => expect(input.contains(document.activeElement)).toBe(true));
+        await typeComposer(input, 'Neither, ask me tomorrow');
+        await act(async () => { host!.querySelector<HTMLElement>('[data-testid="ask-user-question.submit"]')!.click(); });
+        expect(answerUserAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            answers: { 'Check 7 needs a fresh install. Use the internal-track build, or sideload the APK?': ['Neither, ask me tomorrow'] },
+        }));
+        expect(onSend).not.toHaveBeenCalled();
+        expect(input.textContent).toBe('');
+    });
+
     it('keeps the same draft available to retry when the question answer fails', async () => {
         const answerUserAction = vi.fn(async () => {}).mockRejectedValueOnce(new HappyError('Rejected', false));
         const { input, onSend, getSend } = await renderComposer(answerUserAction);

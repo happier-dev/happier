@@ -192,6 +192,8 @@ function tellLeadDispositionKey(family: string, key: string): string {
 export const PresentedQuestionRequest = React.createContext<Readonly<{
     request: QuestionFormRequest;
     presentation: QuestionPresentation;
+    /** The foot holds a field for the person's own words; dismissing stands in the question's menu. */
+    answersInFoot?: boolean;
 }> | null>(null);
 
 export function matchesQuestionFormRequest(current: QuestionFormRequest, expected: QuestionFormRequest): boolean {

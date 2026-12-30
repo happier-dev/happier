@@ -13,7 +13,7 @@ import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
-import { InlineQuestionSet, QuestionSendBar, useInlineQuestionSendGroup, useQuestionGroupSending, type ComposerQuestionReply } from '@/components/tools/renderers/workflow/QuestionSendGroup';
+import { InlineQuestionSet, QuestionSendBar, useInlineQuestionSendGroup, useQuestionGroupSending, type ComposerQuestionReply, type ComposerOwnAnswer } from '@/components/tools/renderers/workflow/QuestionSendGroup';
 import { normalizeAskUserQuestionInput } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import { useHoldInComposerTray } from '@/components/tools/shell/permissions/composerTrayHolds';
 const LazyApprovalPromptCard = React.lazy(() =>
@@ -146,6 +146,8 @@ type AgentInputPermissionRequestsProps = Readonly<{
     permissionRequests: readonly PendingPermissionRequest[];
     questionRequests?: readonly PendingPermissionRequest[];
     onComposerQuestionReplyChange?: (reply: ComposerQuestionReply | null) => void;
+    /** The message field takes the one question's own words. */
+    composerAnswer?: ComposerOwnAnswer;
     approvalRequests?: readonly OpenApprovalAttentionArtifactForSession[];
     confidentialSendInProgress?: boolean;
     onConfidentialSend?: (request: OpenApprovalAttentionArtifactForSession, phase: 'sending' | 'settled' | 'dismissed') => void;
@@ -432,7 +434,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
             ) : null}
             {item.kind === 'questions' ? questionSendGroup && (
                 // One Send for the set, in the tray's foot (lab bots-next-1126 Questions Q1); each answer still goes to its own request.
-                <InlineQuestionSet group={questionSendGroup} single={!showsQuestionSet} onResults={revealQuestionResults}>
+                <InlineQuestionSet group={questionSendGroup} single={!showsQuestionSet} composer={props.composerAnswer} onResults={revealQuestionResults}>
                     {item.requests.map((request, index) => (
                         <View key={request.id} ref={request.id === landedQuestionId ? landedQuestion : undefined} collapsable={false}>
                             {index > 0 ? <View style={styles.divider} /> : null}
@@ -555,7 +557,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                 {/* The set's Send and the pager sit at the tray foot, which stays put while the requests scroll and page above it. */}
                 {questionSendGroup ? (
                     <View testID="agentInput.permissionRequests.questionSend" onLayout={onQuestionSendLayout}>
-                        <QuestionSendBar group={questionSendGroup} chrome="inline" questionCount={questionSet?.requests.length} single={!showsQuestionSet} />
+                        <QuestionSendBar group={questionSendGroup} chrome="inline" questionCount={questionSet?.requests.length} single={!showsQuestionSet} composer={props.composerAnswer} />
                     </View>
                 ) : null}
                 {oneAtATime ? (
