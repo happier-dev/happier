@@ -111,9 +111,10 @@ it('does not send a Run input twice when its reoffered claim arrives after provi
     let claims = 0;
     const sessionSocket = createApiSessionSocketStub({ emitWithAck: async event => {
         if (event === SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2) {
+            const { inputAdmissionReceipt: _receipt, ...message } = makeMessage(localId);
             return { v: 2, recipient, sidechainId, result: {
                 ok: true, didResolve: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 2,
-                message: { ...makeMessage(localId), id: 'committed-replacement', seq: 1 },
+                message: { ...message, id: 'committed-replacement', seq: 1 },
             } };
         }
         if (event !== SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2) return { ok: true };

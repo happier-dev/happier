@@ -450,6 +450,7 @@ export type ExecutionRunPendingInputPort = SessionProviderInputConsumerSession &
     runPendingInputWithAdmission: <T>(signal: AbortSignal, operation: () => Promise<T>, canContinueWhilePaused?: () => boolean) => Promise<T | undefined>;
     /** Lets go of a claimed message the Agent never got. The Home hands it to this Run's next binding first. */
     releaseUndeliveredInput: (localId: string) => void;
+    returnInputForPreparation: (localId: string, claimUpdatedAt: number, signal: AbortSignal) => Promise<void>;
     dispose: () => void;
 }>;
 
@@ -7017,6 +7018,14 @@ export class ApiSessionClient extends EventEmitter {
         };
         this.executionRunPendingBindings.set(runId, binding);
         const ownsLocalId = (localId: string): boolean => this.executionRunPendingCustody.get(localId) === binding;
+        const releaseUndeliveredInput = (localId: string): void => {
+            if (!ownsLocalId(localId)) return;
+            this.deletePendingProviderInputLocalState(localId);
+            this.executionRunPendingCustody.delete(localId);
+        };
+        const waitForHomeConnection = (signal: AbortSignal) => this.waitForSessionSocketOnlineForAckWrite(
+            'execution-run-pending-look', signal, () => this.socket?.connected === true,
+        );
         return {
             getMetadataSnapshot: options.getMetadataSnapshot,
             getPendingMessageEditHoldIds: () => this.getPendingMessageEditHoldIds(),
@@ -7055,15 +7064,21 @@ export class ApiSessionClient extends EventEmitter {
             readDurableProviderInputAcceptanceV1: (localId) => binding.isCurrent()
                 ? this.readDurableProviderInputAcceptanceV1(localId, runId) : Promise.resolve('unknown'),
             readHomeConnection: () => this.socket?.connected === true ? this.sessionConnectionEpoch : null,
-            waitForHomeConnection: (signal) => this.waitForSessionSocketOnlineForAckWrite(
-                'execution-run-pending-look', signal, () => this.socket?.connected === true,
-            ),
+            waitForHomeConnection,
             runPendingInputWithAdmission: (signal, operation, canContinueWhilePaused) =>
                 this.rpcHandlerManager.runExecutionRunPendingInput(signal, operation, canContinueWhilePaused),
-            releaseUndeliveredInput: (localId) => {
-                if (!ownsLocalId(localId)) return;
-                this.deletePendingProviderInputLocalState(localId);
-                this.executionRunPendingCustody.delete(localId);
+            releaseUndeliveredInput,
+            returnInputForPreparation: async (localId, claimUpdatedAt, signal) => {
+                try {
+                    await waitForHomeConnection(signal);
+                    if (!binding.isCurrent() || !ownsLocalId(localId)) return;
+                    await blockPendingExecutionRunDelivery({
+                        signal, socket: this.socket, sessionId: this.sessionId, recipient: binding.recipient,
+                        localId, reason: 'preparation_pending', claimUpdatedAt,
+                    });
+                } finally {
+                    releaseUndeliveredInput(localId);
+                }
             },
             dispose: () => {
                 disposed = true;

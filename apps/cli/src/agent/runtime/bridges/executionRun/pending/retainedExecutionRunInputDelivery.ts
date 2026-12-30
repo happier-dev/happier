@@ -24,6 +24,10 @@ import {
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/admitSessionStructuredInputV1';
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
+import {
+    isStructuredInputPreparationPending,
+    readStructuredInputPreparationFailure,
+} from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import { projectExecutionRunWorkflowInputAcceptance, projectExecutionRunWorkflowTurnStart } from '../executionRunWorkflowObservation';
 import type { ExecutionRunState, PrepareBoundedExecutionRunInput } from '../executionRunTypes';
 import type { ExecutionRunHostRuntimeEvent } from '../executionRunHostRuntime';
@@ -521,12 +525,17 @@ export function createRetainedExecutionRunInputDelivery(
                 attachments: readSessionAttachmentDescriptorsV1(input.meta),
                 ...(media.status === 'admitted' ? { sessionMedia: media.media } : {}),
             });
-        } catch {
+        } catch (error) {
+            if (isStructuredInputPreparationPending(error)) throw error;
+            const preparation = readStructuredInputPreparationFailure(error);
             return {
                 status: 'rejected_before_effect',
                 reason: 'provider_unavailable_before_acceptance',
-                diagnostic: { code: 'session_structured_input_resolution_unavailable', severity: 'error' },
-                retryable: true,
+                diagnostic: {
+                    code: preparation?.code ?? 'session_structured_input_resolution_unavailable',
+                    severity: 'error',
+                },
+                retryable: preparation?.retryable ?? true,
             };
         }
         try {

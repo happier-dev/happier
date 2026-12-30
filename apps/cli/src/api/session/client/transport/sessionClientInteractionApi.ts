@@ -97,6 +97,7 @@ export type ExecutionRunAdmittedPendingInputV1 = {
     inputAdmissionReceipt: PendingQueueMaterializedMessage['inputAdmissionReceipt'] | null;
     pendingProviderAction: PendingQueueMaterializedMessage['providerAction'] | null;
     pendingRequestedAction?: PendingQueueMaterializedMessage['requestedAction'];
+    pendingClaimUpdatedAt?: number;
     isTogetherRunTurnCurrent?: () => boolean;
 }>;
 
@@ -1073,6 +1074,7 @@ export function createSessionClientInteractionApi(
                 inputAdmissionReceipt: materializedMessage?.inputAdmissionReceipt ?? null,
                 pendingProviderAction: materializedMessage?.providerAction ?? null,
                 pendingRequestedAction: materializedMessage?.requestedAction,
+                pendingClaimUpdatedAt: materializedMessage?.updatedAt ?? undefined,
                 ...(togetherRunOpeningLocalId && materializedMessage?.providerAction === 'steer'
                     && materializedMessage.requestedAction.kind === 'enqueue' ? {
                         isTogetherRunTurnCurrent: () => target.isCurrent()

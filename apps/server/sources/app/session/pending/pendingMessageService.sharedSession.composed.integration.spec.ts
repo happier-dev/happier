@@ -2706,6 +2706,41 @@ describe("pendingMessageService (shared sessions)", () => {
             .toMatchObject({ deliveryState: 'blocked', deliveryFailure: { code } });
     });
 
+    it('returns a Run claim for preparation and leaves a later claim and withdrawal to their owners', async () => {
+        const owner = await createAccount('run-preparation-owner');
+        const session = await createSession(owner.id);
+        const publisherAuthority = await createCurrentPendingPublisher({
+            accountId: owner.id, sessionId: session.id, installationId: 'run-preparation-installation',
+        });
+        await db.machine.update({ where: { id: publisherAuthority.machineId }, data: {
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+            operationProtocolCapabilitiesRevision: 2,
+        } });
+        const target = { actorUserId: owner.id, sessionId: session.id, targetExecutionRunId: 'run-a' };
+        const localId = 'preparing';
+        const claim = () => materializeNextPendingMessage({ ...target, publisherAuthority, expectedSidechainId: 'sidechain-a' });
+        const withdraw = () => deletePendingMessage({ ...target, localId, withdraw: true });
+        await expect(enqueuePendingMessage({
+            ...target, localId, targetMachineId: publisherAuthority.machineId, content: { t: 'encrypted', c: 'attachment-input' },
+        })).resolves.toMatchObject({ ok: true, didWrite: true });
+
+        const first = await claim();
+        if (!first.ok || !first.didMaterialize) throw new Error('Expected the original claim');
+        const returnClaim = (updatedAt: Date) => blockPendingDelivery({
+            ...target, localId, publisherAuthority, reason: 'preparation_pending', claimUpdatedAt: updatedAt.getTime(),
+        });
+        expect(await withdraw()).toMatchObject({ ok: true, outcome: 'delivery_unknown' });
+        expect(await returnClaim(first.message.updatedAt)).toMatchObject({ ok: true, didUpdate: true });
+        const second = await claim();
+        if (!second.ok || !second.didMaterialize) throw new Error('Expected the message to be claimed again');
+        expect(second.message.localId).toBe(localId);
+        expect(await returnClaim(first.message.updatedAt)).toEqual({ ok: false, error: 'delivery-settlement-conflict' });
+        expect(await withdraw()).toMatchObject({ ok: true, outcome: 'delivery_unknown' });
+        expect(await returnClaim(second.message.updatedAt)).toMatchObject({ ok: true, didUpdate: true });
+        expect(await withdraw()).toMatchObject({ ok: true, outcome: 'removed' });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: false });
+    });
+
     it("distinguishes unavailable exact targets from unsupported capabilities before enqueue", async () => {
         const owner = await createAccount("target-capability-preflight-owner");
         const session = await createSession(owner.id);

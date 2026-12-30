@@ -1133,6 +1133,9 @@ async function materializePendingTargetInTx(
                 }
 
                 const deliveringFields = pendingDeliveryStatusToPersistence({ status: "delivering" });
+                const claimUpdatedAt = params.targetExecutionRunId
+                    ? new Date(Math.max(Date.now(), nextPending.updatedAt.getTime() + 1))
+                    : undefined;
                 const claimed = await tx.sessionPendingMessage.updateMany({
                     where: {
                         sessionId,
@@ -1147,6 +1150,7 @@ async function materializePendingTargetInTx(
                         deliveryBlockedReason: deliveringFields.deliveryBlockedReason,
                         discardedReason: deliveringFields.discardedReason,
                         providerAction,
+                        ...(claimUpdatedAt ? { updatedAt: claimUpdatedAt } : {}),
                     },
                 });
                 if (claimed.count === 0) {
@@ -1229,7 +1233,7 @@ async function materializePendingTargetInTx(
                         inputAdmissionReceipt: readPendingInputAdmissionReceipt(nextPending.inputAdmissionReceipt),
                         ...(wasRefusedInputSentAgain(nextPending.requestedAction) ? { sentAgainAfterRefusal: true as const } : {}),
                         createdAt: nextPending.createdAt,
-                        updatedAt: nextPending.updatedAt,
+                        updatedAt: claimUpdatedAt ?? nextPending.updatedAt,
                     },
                     recipientCursorsMessage: [] as SessionRecipientPublication[],
                     recipientCursorsPending,

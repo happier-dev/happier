@@ -3384,6 +3384,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     position: true,
                     predecessorLocalId: true,
                     requestEqualityEvidenceV1: true,
+                    updatedAt: true,
                     // Under the Session lock nothing else writes this row: domain validation and the
                     // reply check below read these facts from this one read.
                     ...SETTLEMENT_ORIGINAL_PROJECTION,
@@ -3719,8 +3720,9 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 if (!equality) return { ok: false, error: "conflict" } as const;
                 await tx.sessionPendingMessage.update({
                     where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId: existing.targetExecutionRunId, deliveryState: "delivering" },
+                    // Preparing a Run claim can change the envelope without changing its delivery revision.
                     data: { content: finalContent, usageTimingV1: decision.usageTimingV1 ?? getActivePrismaRuntime().DbNull,
-                        requestEqualityEvidenceV1: equality },
+                        requestEqualityEvidenceV1: equality, updatedAt: existing.updatedAt },
                 });
                 const state = await applyPendingSessionStateChange({ tx, sessionId });
                 return { ok: true, result: { status: "accepted", localId }, ...state, recipientCursorsPending: state.recipientCursors, recipientCursorsMessage: [] } as const;
@@ -5723,7 +5725,8 @@ export async function blockPendingDelivery(params: {
     targetExecutionRunId?: string | null;
     publisherAuthority?: CurrentSessionPublisherAuthority | HomeSessionPublisherAuthority;
     localId: string;
-    reason: PendingDeliveryBlockedReason;
+    reason: PendingDeliveryBlockedReason | 'preparation_pending';
+    claimUpdatedAt?: number;
     runtimeIssueV1?: SessionRuntimeIssueV1;
     onlyIfUnclaimed?: true;
     onlyIfUndispatched?: true;
@@ -5734,9 +5737,12 @@ export async function blockPendingDelivery(params: {
     if (!target.ok) return target;
     const { targetExecutionRunId } = target;
     const localId = readPendingLocalId(params.localId) ?? "";
-    const reason = normalizePendingDeliveryBlockedReason(params.reason);
+    const reason = params.reason === 'preparation_pending' ? params.reason : normalizePendingDeliveryBlockedReason(params.reason);
 
     if (!actorUserId || !sessionId || !localId || !reason) return { ok: false, error: "invalid-params" };
+    if (reason === 'preparation_pending' && (targetExecutionRunId === null || params.claimUpdatedAt === undefined)) {
+        return { ok: false, error: "invalid-params" };
+    }
 
     const publisher = params.publisherAuthority;
     const homePublisher = publisher && 'kind' in publisher;
@@ -5803,15 +5809,15 @@ export async function blockPendingDelivery(params: {
                     // uncertainty (or a terminal disposition) into replay proof.
                     return { ok: false, error: "delivery-settlement-conflict" } as const;
                 }
-                if (reason === RETURNED_CONDITIONAL_STEER_REASON) {
+                if (reason === RETURNED_CONDITIONAL_STEER_REASON || reason === 'preparation_pending') {
                     const requestedAction = PendingRequestedActionV1StoredSchema.safeParse(existing.requestedAction);
+                    const preparationPending = reason === 'preparation_pending';
                     if (
                         existing.status === "queued"
                         && existing.deliveryState === null
-                        && existing.deliveryBlockedReason === reason
                         && existing.providerAction === null
-                        && requestedAction.success
-                        && isConditionalPendingSteerClaim({ requestedAction: requestedAction.data, providerAction: 'steer' })
+                        && (preparationPending || existing.deliveryBlockedReason === reason && requestedAction.success
+                            && isConditionalPendingSteerClaim({ requestedAction: requestedAction.data, providerAction: 'steer' }))
                     ) {
                         return {
                             ok: true,
@@ -5822,11 +5828,11 @@ export async function blockPendingDelivery(params: {
                     if (
                         existing.status !== "queued"
                         || existing.deliveryState !== "delivering"
-                        || !requestedAction.success
-                        || !isConditionalPendingSteerClaim({
-                            requestedAction: requestedAction.data,
-                            providerAction: existing.providerAction,
-                        })
+                        || (preparationPending ? existing.updatedAt.getTime() !== params.claimUpdatedAt
+                            : !requestedAction.success || !isConditionalPendingSteerClaim({
+                                requestedAction: requestedAction.data,
+                                providerAction: existing.providerAction,
+                            }))
                     ) {
                         return { ok: false, error: "delivery-settlement-conflict" } as const;
                     }
@@ -5837,13 +5843,14 @@ export async function blockPendingDelivery(params: {
                             localId,
                             status: "queued",
                             deliveryState: "delivering",
+                            targetExecutionRunId,
                             deliveryBlockedReason: existing.deliveryBlockedReason,
-                            providerAction: "steer",
+                            providerAction: existing.providerAction,
                             updatedAt: existing.updatedAt,
                         },
                         data: {
                             deliveryState: null,
-                            deliveryBlockedReason: reason,
+                            deliveryBlockedReason: preparationPending ? null : reason,
                             providerAction: null,
                             updatedAt: nextUpdatedAt,
                         },

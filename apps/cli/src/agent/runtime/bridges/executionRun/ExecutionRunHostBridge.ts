@@ -33,6 +33,11 @@ import { EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1 } from '@happier-dev/proto
 import { SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND } from '@happier-dev/protocol/runtime/input/imageInputV1';
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import {
+  bindSessionComposerAttachmentDispatchResolver,
+  isStructuredInputPreparationPending,
+  readStructuredInputPreparationFailure,
+} from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
+import {
   HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1,
   hasRawSessionAttachmentSelectionV1,
   readAdmittedHappierStructuredInputV1FromMeta,
@@ -1474,12 +1479,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ? {
             composerAttachments: {
               scope: { kind: 'session' as const, sessionId: host.session.sessionId },
-              resolve: async (input) => {
-                const { projectSessionComposerAttachmentDispatchInput } = await import('@/agent/runtime/runPermissionModePromptLoop');
-                return host.resolveComposerAttachmentForDispatch!(
-                  projectSessionComposerAttachmentDispatchInput(input, host.session.sessionId),
-                );
-              },
+              resolve: bindSessionComposerAttachmentDispatchResolver(
+                host.resolveComposerAttachmentForDispatch, host.session.sessionId,
+              ),
               signal,
             },
           }
@@ -5404,6 +5406,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               if (error instanceof SessionStructuredInputAdmissionError && error.code === 'session_structured_input_session_attachment_invalid') {
                 return EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1;
               }
+              if (pending && isStructuredInputPreparationPending(error)) throw error;
+              const preparation = readStructuredInputPreparationFailure(error);
+              if (pending && preparation) return { ok: false, errorCode: preparation.code, error: preparation.message };
               const refusal = projectExecutionRunError(error, { runId, requestId: params.actionRequestId ?? requester?.requestRef });
               return { ok: false, errorCode: refusal.code, error: refusal.message,
                 ...(refusal.failureCause ? { failureCause: refusal.failureCause } : {}) };
@@ -5843,6 +5848,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     runId: string,
     absentFromRegistry: boolean,
     options?: Readonly<{ returnLostClaims?: boolean }>,
+    releasePreparationBinding?: () => boolean,
   ): Promise<void> {
     const returningWaitingInputs = options !== undefined;
     const host = this.sessionInteractionHost?.session;
@@ -5854,7 +5860,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const statuses = await host.listExecutionRunPendingDeliveryStatuses(runId);
     const queued = statuses.filter((entry) => entry.status === 'queued'
       || options?.returnLostClaims === true && entry.status === 'delivering' && host.hasPendingProviderInput?.(entry.localId) === false);
-    if (queued.length === 0) return;
+    if (queued.length === 0) {
+      releasePreparationBinding?.();
+      return;
+    }
     const target = this.runs.get(runId);
     // Start registers the Run here before returning. Home's public Run row can arrive later.
     if (target ? target.sessionId !== host.sessionId : absentFromRegistry && !this.controllers.has(runId)) {
@@ -5911,11 +5920,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             if (entry.status === 'queued' && !isExplicitRecovery(entry)
                 && !(returnAction.kind === 'recover_execution_run' && isLateReturn(entry))) await block(entry.localId);
           }
+          if (releasePreparationBinding && !releasePreparationBinding()) return;
           this.attachBoundedRunRecoveryInput(runId, recovery, pendingRun.sidechainId);
           return;
         }
       }
-      if (this.boundedRecoveryInputs.has(runId)) return;
+      if ((releasePreparationBinding && !releasePreparationBinding()) || this.boundedRecoveryInputs.has(runId)) return;
       // An unconfirmed exit keeps the previous controller registered and only its recoveries waiting.
       waitingForNativeExit = returnAction.kind === 'recovering';
     }
@@ -6018,6 +6028,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       refuseInput: (input) => this.refuseInputOutsideTokenLimits(runId, input),
       onClaimRefused: refuseRecoveryInput,
       onInputRefused: (outcome) => refuseRecoveryInput(outcome.localId, outcome.diagnostic.code),
+      rejoinAfterPreparationWait: async (stillWaiting) => {
+        // Keep this binding visible to Stop until the current Home queue can be handed over.
+        await this.reconcileExecutionRunPendingDeliveries(runId, false, undefined, () => {
+          if (!stillWaiting()) return false;
+          retireRecoveryInput();
+          return true;
+        }).catch(error => {
+          logger.debug('[EXECUTION RUN] Could not rejoin Pending after preparation wait', { runId, error });
+        });
+      },
       delivery: {
         subscribeProviderInputOutcomes: handler => { observe = handler; return () => { observe = () => {}; }; },
         deliver: async (input, signal) => {
@@ -6048,7 +6068,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           const acceptance = consumer.awaitAcceptedUserAnchor(localId);
           // Begin observation only after this input is claimed. A queued row
           // correctly reads not_accepted and must not retire its binding early.
-          void acceptance.then(retireRecoveryInput);
+          void acceptance.then(outcome => {
+            if (outcome !== 'unknown') retireRecoveryInput();
+          });
           const admittedAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
           const causalPermissionAuthority = admittedAuthority && withWorkSource(admittedAuthority, reporting?.launch?.workPermissionAuthority?.sourceAuthority);
           const result = await this.takeTurn(runId, { message: input.content.text, localInputId: localId, resume: true, signal,
@@ -6274,8 +6296,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       const alreadyFinishedReturn = intent === 'explicit_stop' && this.runs.get(runId)?.status === 'succeeded'
         && recoveryInput?.startedWorkReturnAdmitted === true;
       if (!alreadyFinishedReturn) {
-        this.boundedRecoveryInputs.delete(runId);
         await recoveryInput?.consumer?.dispose();
+        const session = this.sessionInteractionHost?.session;
+        if (recoveryInput && intent === 'explicit_stop' && session?.blockExecutionRunPendingDelivery) {
+          // Keep the retired binding until the Home has handled its input, including across a reconnect.
+          const block = async () => { await session.blockExecutionRunPendingDelivery!(runId, recoveryInput.localId); };
+          void (session.repeatUntilHomeAnswers?.(`execution-run-stop:${runId}:${recoveryInput.localId}`, block) ?? block())
+            .catch(() => undefined)
+            .finally(() => {
+              if (this.boundedRecoveryInputs.get(runId) === recoveryInput) this.boundedRecoveryInputs.delete(runId);
+            });
+        } else {
+          this.boundedRecoveryInputs.delete(runId);
+        }
       }
       const controller = this.controllers.get(runId);
       if (controller?.kind === 'backend' && controller.delegatedTurn && !this.terminalMarkerWritePromises.has(runId)) {

@@ -2254,7 +2254,7 @@ export function sessionUpdateHandler(
                     operation: (publisherAuthority) => blockPendingDelivery({
                         authentication: readSessionAccessAuthenticationFromSocket(socket),
                         actorUserId: userId, sessionId, localId, reason, runtimeIssueV1: parsed.data.runtimeIssueV1,
-                        targetExecutionRunId: recipient.runId, publisherAuthority,
+                        claimUpdatedAt: parsed.data.claimUpdatedAt, targetExecutionRunId: recipient.runId, publisherAuthority,
                     }),
                 });
                 if (!result) { respond({ ok: false, error: "forbidden" }); return; }

@@ -67,6 +67,30 @@ export function projectSessionComposerAttachmentDispatchInput(
   });
 }
 
+export function bindSessionComposerAttachmentDispatchResolver(
+  attachmentResolver: ComposerAttachmentDispatchResolver,
+  sessionId: string,
+): StructuredInputComposerAttachmentResolver['resolve'] {
+  return async (request: Parameters<StructuredInputComposerAttachmentResolver['resolve']>[0]) => {
+    try {
+      return await attachmentResolver(projectSessionComposerAttachmentDispatchInput(request, sessionId));
+    } catch (cause) {
+      const error = projectNativeAgentSessionHostServiceError(cause);
+      if (isAbortLikeError(error) || error instanceof StructuredInputComposerAttachmentResolutionError) throw error;
+      throw new StructuredInputComposerAttachmentResolutionError(
+        'composer_attachment_resolution_failed',
+        isPluginError(error) && error.retryable,
+        'Composer attachment resolver failed before provider dispatch',
+        readComposerPreparationCause(error),
+      );
+    }
+  };
+}
+
+export function isStructuredInputPreparationPending(error: unknown): boolean {
+  return error !== null && typeof error === 'object' && 'status' in error && error.status === 'preparation_pending';
+}
+
 const designMixAttachmentKey = buildQualifiedPluginContributionKey({
   pluginId: DESIGN_PLUGIN_ID,
   localId: DESIGN_MIX_ATTACHMENT_ID,
@@ -180,22 +204,8 @@ export async function resolveSessionInputForProviderDispatch(input: Readonly<{
       scope: { kind: 'session' as const, sessionId },
       localId: input.localId,
       signal: input.signal,
-      resolve: async (request: Parameters<StructuredInputComposerAttachmentResolver['resolve']>[0]) => {
-        try {
-          const dispatchInput = projectSessionComposerAttachmentDispatchInput(request, sessionId);
-          const resolved = await attachmentResolver(dispatchInput);
-          return await attachAutomaticFixRounds(dispatchInput, resolved, services?.readAutomaticFixRounds);
-        } catch (cause) {
-          const error = projectNativeAgentSessionHostServiceError(cause);
-          if (isAbortLikeError(error) || error instanceof StructuredInputComposerAttachmentResolutionError) throw error;
-          throw new StructuredInputComposerAttachmentResolutionError(
-            'composer_attachment_resolution_failed',
-            isPluginError(error) && error.retryable,
-            'Composer attachment resolver failed before provider dispatch',
-            readComposerPreparationCause(error),
-          );
-        }
-      },
+      resolve: bindSessionComposerAttachmentDispatchResolver(async dispatchInput =>
+        attachAutomaticFixRounds(dispatchInput, await attachmentResolver(dispatchInput), services?.readAutomaticFixRounds), sessionId),
     } } : {}),
   });
 }

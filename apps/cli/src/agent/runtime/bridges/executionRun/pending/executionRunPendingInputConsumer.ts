@@ -14,7 +14,9 @@ import type {
 } from '@happier-dev/agent-session-host/providerInputOutcome';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type { AgentSessionSendResult } from '@happier-dev/plugin-sdk/agents/runtime';
-import { waitForSessionMetadataRetryBackoff } from '@/agent/runtime/session/metadataWaitRetryBackoff';
+import { waitForInputPreparationRecovery, waitForSessionMetadataRetryBackoff } from '@/agent/runtime/session/metadataWaitRetryBackoff';
+import { isStructuredInputPreparationPending } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
+import { resolveOfflineReconnectionBackoffDelayMs } from '@/api/offline/serverConnectionErrors';
 import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 import { logger } from '@/ui/logger';
 
@@ -34,6 +36,7 @@ export type ExecutionRunPendingInputPortLike = SessionProviderInputConsumerSessi
     runPendingInputWithAdmission?: <T>(signal: AbortSignal, operation: () => Promise<T>, canContinueWhilePaused?: () => boolean) => Promise<T | undefined>;
     /** Lets go of a claimed message the Agent never got. The Home hands it to this Run's next binding first. */
     releaseUndeliveredInput: (localId: string) => void;
+    returnInputForPreparation?: (localId: string, claimUpdatedAt: number, signal: AbortSignal) => Promise<void>;
     dispose: () => void;
 }>;
 
@@ -86,6 +89,8 @@ export type ExecutionRunPendingInputConsumerOptions = Readonly<{
     refuseInput?: (input: ExecutionRunAdmittedPendingInputV1) => SessionProviderInputRejectedBeforeEffectReason | null;
     /** A message was refused for good; its queue row shows the diagnostic's code. */
     onInputRefused?: (outcome: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }>) => void;
+    /** A one-input reopen rejoins through the Run's Pending target after the preparation wait. */
+    rejoinAfterPreparationWait?: (isCurrent: () => boolean) => Promise<void>;
     delivery: ExecutionRunPendingInputDelivery;
     /** Aborted once the Home refused this computer for good: it won't confirm a message any more. */
     homeRefused?: AbortSignal;
@@ -309,7 +314,20 @@ export function createExecutionRunPendingInputConsumer(
         });
     });
 
-    const deliverOne = async (input: ExecutionRunAdmittedPendingInputV1, localId: string): Promise<void> => {
+    const waitForInputChange = async (signal: AbortSignal): Promise<boolean> => await new Promise<boolean>((resolve) => {
+        const onWake = () => finish(true);
+        const onAbort = () => finish(false);
+        const finish = (changed: boolean) => {
+            wakeWaiters.delete(onWake);
+            signal.removeEventListener('abort', onAbort);
+            resolve(changed);
+        };
+        wakeWaiters.add(onWake);
+        signal.addEventListener('abort', onAbort, { once: true });
+        if (signal.aborted) onAbort();
+    });
+
+    const deliverOne = async (input: ExecutionRunAdmittedPendingInputV1, localId: string): Promise<string | void> => {
         if (disposed || !options.isCurrent()) {
             // The Run ended between the claim and the Agent, so its sender gets this message back.
             await settleAcceptance(localId, {
@@ -329,6 +347,34 @@ export function createExecutionRunPendingInputConsumer(
         try {
             outcome = await options.delivery.deliver(input, abortController.signal);
         } catch (error) {
+            if (isStructuredInputPreparationPending(error) && port.returnInputForPreparation
+                && input.pendingClaimUpdatedAt !== undefined) {
+                try {
+                    await port.returnInputForPreparation(localId, input.pendingClaimUpdatedAt, abortController.signal);
+                } catch {
+                    // There was no native effect. The next claim rejoins the Home's decision if the answer was lost.
+                    logger.debug('[executionRunPendingInput] preparation return was not confirmed', {
+                        runId: options.recipient.runId, localId,
+                    });
+                }
+                admitted.delete(localId);
+                finishHandover(localId);
+                await waitForInputPreparationRecovery({
+                    waitForQueueChange: waitForInputChange,
+                    waitForMetadataUpdate: port.waitForMetadataUpdate,
+                    abortSignal: abortController.signal,
+                    preparationRetryDelayMs: resolveOfflineReconnectionBackoffDelayMs(1),
+                });
+                if (!disposed && options.isCurrent()) {
+                    if (options.rejoinAfterPreparationWait) {
+                        await options.rejoinAfterPreparationWait(() => !disposed && options.isCurrent());
+                    } else {
+                        returned += 1;
+                        wake();
+                    }
+                }
+                return localId;
+            }
             // An unobserved delivery failure cannot be reported as a refusal:
             // the provider effect may already have occurred.
             logger.debug('[executionRunPendingInput] delivery threw; leaving row delivering', {
@@ -369,16 +415,17 @@ export function createExecutionRunPendingInputConsumer(
     };
 
     /** Hands over in order. Once the Agent has a message, a late answer to its command holds nothing that comes after it. */
-    const deliverClaimed = async (): Promise<void> => {
+    const deliverClaimed = async (): Promise<string | void> => {
         while (claimed.length > 0) {
             const { localId, input, admission } = claimed.shift()!;
             handingOver = localId;
             try {
-                await Promise.race([deliverOne(input, localId), new Promise<void>((resolve) => {
+                const waitingForPreparation = await Promise.race([deliverOne(input, localId), new Promise<void>((resolve) => {
                     void admission.promise.then((acceptance) => {
                         if (acceptance === 'accepted' || (acceptance === 'unknown' && input.pendingProviderAction === 'steer')) resolve();
                     });
                 })]);
+                if (waitingForPreparation !== undefined) return waitingForPreparation;
             } finally {
                 finishHandover(localId);
             }
@@ -404,21 +451,13 @@ export function createExecutionRunPendingInputConsumer(
         () => options.readRuntimeActivity().turnInFlight || options.reopeningInput?.isPending() === true)
             ?? { materialized: 0, stoppedReason: 'aborted' as const } } : {}),
         afterDrain: async () => {
-            await deliverClaimed();
-            for (const localId of pendingAdmissions.keys()) await settleAcceptance(localId, null);
+            const waitingForPreparation = await deliverClaimed();
+            for (const localId of pendingAdmissions.keys()) {
+                // A returned input is still awaiting admission, even though its queued row proves no effect yet.
+                if (localId !== waitingForPreparation) await settleAcceptance(localId, null);
+            }
         },
-        waitForInputChange: async (signal) => await new Promise<boolean>((resolve) => {
-            const onWake = () => finish(true);
-            const onAbort = () => finish(false);
-            const finish = (changed: boolean) => {
-                wakeWaiters.delete(onWake);
-                signal.removeEventListener('abort', onAbort);
-                resolve(changed);
-            };
-            wakeWaiters.add(onWake);
-            signal.addEventListener('abort', onAbort, { once: true });
-            if (signal.aborted) onAbort();
-        }),
+        waitForInputChange,
     });
     pumping = drainAdapter.pumpPendingWhileActive({
         abortSignal: abortController.signal,

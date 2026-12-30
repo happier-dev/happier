@@ -152,9 +152,12 @@ export const SessionPendingExecutionRunBlockRequestV2Schema = lazyZodSchema(() =
   sessionId: asProtocolZod(SessionIdSchema),
   recipient: ParticipantExecutionRunRecipientRoutingIdentityV1Schema,
   localId: PendingLocalIdSchema,
-  reason: PendingDeliveryBlockedReasonSchema,
+  reason: z.union([PendingDeliveryBlockedReasonSchema, z.literal('preparation_pending')]),
+  claimUpdatedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
-}));
+}).check(z.refine(request => request.reason === 'preparation_pending'
+  ? request.claimUpdatedAt !== undefined && request.runtimeIssueV1 === undefined
+  : request.claimUpdatedAt === undefined)));
 export type SessionPendingExecutionRunBlockRequestV2 = z.infer<typeof SessionPendingExecutionRunBlockRequestV2Schema>;
 export const SessionPendingExecutionRunBlockResponseV2Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2),

@@ -77,10 +77,7 @@ import type {
   MessageBatch,
   SessionProviderInputConsumer,
 } from '@/agent/runtime/session/input/_types';
-import {
-  DEFAULT_SESSION_METADATA_WAIT_RETRY_BACKOFF_MS,
-  waitForSessionMetadataRetryBackoff,
-} from '@/agent/runtime/session/metadataWaitRetryBackoff';
+import { waitForInputPreparationRecovery } from '@/agent/runtime/session/metadataWaitRetryBackoff';
 import {
   beginAssistantTextSnapshotTurnScope,
   completeAssistantTextSnapshotTurnScope,
@@ -88,7 +85,7 @@ import {
   type AssistantTextSnapshotTurnScope,
 } from '@/agent/runtime/turns/assistantTextSnapshotTurnScope';
 import { StructuredInputComposerAttachmentResolutionError, type StructuredInputCatalogReaders, type StructuredInputComposerReferenceResolver } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
-import { prepareSessionInputForProviderDispatch, renderSessionInputProviderPrompt, resolveSessionInputForProviderDispatch, readStructuredInputPreparationFailure, type ComposerAttachmentDispatchResolver } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
+import { prepareSessionInputForProviderDispatch, renderSessionInputProviderPrompt, resolveSessionInputForProviderDispatch, readStructuredInputPreparationFailure, isStructuredInputPreparationPending, type ComposerAttachmentDispatchResolver } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import { logger } from '@/ui/logger';
 import { projectProviderFailureSourceLocations } from '@/providers/diagnostics';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
@@ -201,63 +198,19 @@ class StrictInitialResumeError extends Error {
   }
 }
 
-/**
- * Retain prompt custody until recovery. Wakes are the queue growing
- * beyond the depth captured before the failed attempt (new input
- * seeking admission), the incumbent Session metadata/reconnect wake, an optional
- * paced preparation retry, or shutdown. The queue is
- * never consumed: already-queued input stays queued as the single custody holder for the normal
- * pop path, and each wake grants one new preparation/admission attempt.
- *
- * Already-queued input cannot spin this wait. Only transient prompt preparation
- * requests paced retries; replay-seed retirement remains event-driven.
- */
-async function parkUntilPromptRecovery(params: Readonly<{
+function parkUntilPromptRecovery(params: Readonly<{
   messageQueue: MessageQueue2<QueuedPermissionModeMessage['mode'], PermissionModeQueuedPrompt>;
   session: ApiSessionClient;
   queuedDepthBeforeAttempt: number;
   abortSignal: AbortSignal;
   preparationRetryDelayMs?: number;
 }>): Promise<void> {
-  const controller = new AbortController();
-  const onAbort = () => controller.abort(params.abortSignal.reason);
-  params.abortSignal.addEventListener('abort', onAbort, { once: true });
-  if (params.abortSignal.aborted) controller.abort(params.abortSignal.reason);
-
-  try {
-    const preparationRetry = params.preparationRetryDelayMs === undefined ? null
-      : waitForSessionMetadataRetryBackoff({
-        abortSignal: controller.signal,
-        backoffMs: params.preparationRetryDelayMs,
-      });
-    const winner = await Promise.race([
-      params.messageQueue
-        .waitForQueueGrowthBeyond(params.queuedDepthBeforeAttempt, controller.signal)
-        .then(() => 'queue' as const),
-      params.session
-        .waitForMetadataUpdate(controller.signal)
-        .then(async (ok) => {
-          // A closed metadata subscription must not shorten Home outage pacing.
-          // Queue growth still races this wait and can wake preparation early.
-          if (!ok && preparationRetry) {
-            await preparationRetry;
-            return 'preparation-retry' as const;
-          }
-          return ok ? 'metadata' as const : 'metadata-unavailable' as const;
-        }),
-      ...(preparationRetry ? [preparationRetry.then(() => 'preparation-retry' as const)] : []),
-    ]);
-    controller.abort('prompt-recovery-park-wake');
-    if (winner === 'metadata-unavailable' && !params.abortSignal.aborted) {
-      await waitForSessionMetadataRetryBackoff({
-        abortSignal: params.abortSignal,
-        backoffMs: DEFAULT_SESSION_METADATA_WAIT_RETRY_BACKOFF_MS,
-      });
-    }
-  } finally {
-    params.abortSignal.removeEventListener('abort', onAbort);
-    controller.abort('prompt-recovery-park-dispose');
-  }
+  const { messageQueue, session, queuedDepthBeforeAttempt, ...recovery } = params;
+  return waitForInputPreparationRecovery({
+    ...recovery,
+    waitForQueueChange: signal => messageQueue.waitForQueueGrowthBeyond(queuedDepthBeforeAttempt, signal),
+    waitForMetadataUpdate: signal => session.waitForMetadataUpdate(signal),
+  });
 }
 
 function readCheckpointRuntimeMessage(runtimeEvent: RuntimeTurnMessage): CheckpointRuntimeMessage | null {
@@ -2211,8 +2164,7 @@ export async function runPermissionModePromptLoop(opts: {
           diagnostic: { code: 'session_team_credential_binding_rejected', severity: 'error' as const,
             details: { source: 'team_credential', failureCause: withdrawalCause } } }
         : failureBeforeEffect;
-      if (awaitingPool || (preTurnFailure?.retryable && error !== null && typeof error === 'object'
-        && 'status' in error && error.status === 'preparation_pending')) {
+      if (awaitingPool || (preTurnFailure?.retryable && isStructuredInputPreparationPending(error))) {
         await releaseReplaySeedBeforeProviderDispatch().catch(() => undefined);
         // No native effect occurred. Keep this exact input in the existing loop
         // custody instead of durably blocking it and publishing a failed turn.
