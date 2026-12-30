@@ -146,6 +146,8 @@ export function buildWidgetMoveActions(input: Readonly<{
  * surface: Edit inputs… repeating the current binding, then Rename.
  */
 export function buildWidgetInstanceActions(input: Readonly<{
+    /** The frame's bell, where a finger can't bring it up by hovering. */
+    bell?: Readonly<{ label: string; onPress: () => void }> | undefined;
     editInputs?: Readonly<{ onPress: () => void; binding: string | null }> | undefined;
     onRename?: (() => void) | undefined;
     onMention?: (() => void) | undefined;
@@ -153,6 +155,7 @@ export function buildWidgetInstanceActions(input: Readonly<{
     onNetwork?: (() => void) | undefined;
 }>): ItemAction[] {
     return [
+        ...(input.bell ? [{ id: 'tellMeWhen', title: input.bell.label, icon: 'bell' as const, onPress: input.bell.onPress }] : []),
         ...(input.onMention ? [{ id: 'mentionInComposer', title: t('entityDragDrop.composer.mentionInComposer'), icon: 'at' as const, onPress: input.onMention }] : []),
         ...(input.editInputs ? [{
             id: 'editInputs',

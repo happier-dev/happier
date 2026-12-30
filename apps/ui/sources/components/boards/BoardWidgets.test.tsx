@@ -457,6 +457,28 @@ describe('WorkBoard widgets', () => {
         expect(b.board().widgets?.map(widget => widget.instance.id)).toEqual(['c1']);
     });
 
+    it('offers "Tell me when…" on a saved Data View’s widget, and on no other', async () => {
+        const { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_WIDGET_ID } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
+        const { Modal } = await import('@/modal');
+        // The window loads with the first press; here it is loaded before, so the press alone is timed.
+        await import('@/components/workflows/checks/ViewCheckSheet');
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('check');
+        onTestFinished(() => show.mockRestore());
+        const ORDERS: WidgetCandidate = { ...NOTES, surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID },
+            key: `${ANALYTICS_VIEWS_PLUGIN_ID}/${ANALYTICS_VIEW_WIDGET_ID}`, title: 'Data View' };
+        const orders = placement({ ...copy('orders', ORDERS), displayName: 'Orders', bindings: { artifactId: { kind: 'value', value: 'daily-orders' } } });
+        const notes = placement(copy('notes', NOTES));
+        const b = boardStore(boardWith([orders, notes]));
+        await b.store.refresh();
+        const screen = await renderScreen(<>
+            <BoardWidgetCard boardId="b1" placement={orders} scope={surface} descriptor={ORDERS} size={orders.size} index={0} count={2} dispatch={b.store.queue.dispatch} active={false} testID="board-widget:orders" />
+            <BoardWidgetCard boardId="b1" placement={notes} scope={surface} descriptor={NOTES} size={notes.size} index={1} count={2} dispatch={b.store.queue.dispatch} active={false} testID="board-widget:notes" />
+        </>, { wrapper: Wrapper });
+        expect(screen.findHostByTestId('board-widget:notes.bell')).toBeNull();
+        await screen.pressByTestIdAsync('board-widget:orders.bell');
+        await vi.waitFor(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: { artifactId: 'daily-orders', name: 'Orders' } })));
+    });
+
     it('edits one copy from its ⋯ — two cards wide, then removed — leaving its sibling and the work card', async () => {
         const first = placement(copy('c1', CHECKS, 'main'));
         const second = placement(copy('c2', CHECKS, 'web'));
