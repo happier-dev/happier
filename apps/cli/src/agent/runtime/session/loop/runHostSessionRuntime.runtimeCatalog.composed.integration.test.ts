@@ -5967,6 +5967,7 @@ describe('runHostSessionRuntime', () => {
 
   it.each([
     { name: 'the same person sets the goal and types', setter: 'owner', sender: 'owner', setAfterInput: false, allowed: true },
+    { name: 'the owner releases a guest’s held Goal', setter: 'collaborator', sender: 'collaborator', setAfterInput: true, allowed: true, hold: true },
     { name: 'a collaborator sets the goal before the owner types', setter: 'collaborator', sender: 'owner', setAfterInput: false, allowed: false },
     { name: 'a collaborator sets the goal after the owner types', setter: 'collaborator', sender: 'owner', setAfterInput: true, allowed: false },
     { name: 'the owner sets the goal after a collaborator types', setter: 'owner', sender: 'collaborator', setAfterInput: true, allowed: false },
@@ -5986,6 +5987,9 @@ describe('runHostSessionRuntime', () => {
     let nativeTurnId = '';
     const source = 'source' in row ? row.source : undefined;
     const native = 'native' in row ? row.native : undefined;
+    const hold = 'hold' in row;
+    const { applyAcpSessionModeIntentSessionMetadata } = await import('@happier-dev/agents/session/state/metadataWriters');
+    const { resolveSessionModeKind } = await import('@happier-dev/agents/sessionModes');
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
     const { deriveSessionInputActionRequestAttributionV1 } = await import('@happier-dev/protocol/actions/actionRequestAttributionV1');
@@ -6097,7 +6101,7 @@ describe('runHostSessionRuntime', () => {
       let controls: SessionRuntimeControls | null = null;
       harness.session.setSessionRuntimeControls = (next: SessionRuntimeControls | null) => { controls = next; };
       let observedAutonomousTurn = false;
-      const autonomousTurnId = 'codex-goal-autonomous-turn';
+      let autonomousTurnId = 'codex-goal-autonomous-turn';
       harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
         const rpc = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', encryptionMode: 'plain', logger: () => {} });
         registerSessionControlHandlers(rpc, {
@@ -6149,7 +6153,9 @@ describe('runHostSessionRuntime', () => {
         });
         expect(params.messageQueue.size()).toBe(1);
         if (setter && setAfterInput) await setGoal(setter);
-        const tryAutonomousAction = async () => {
+        const tryAutonomousAction = async (mayAct: boolean, turnId = autonomousTurnId) => {
+          autonomousTurnId = turnId;
+          observedAutonomousTurn = false;
           const typedTurns = fixture.requests.filter(({ method }) => method === 'turn/start');
           expect(typedTurns).toHaveLength(1);
           const threadId = typedTurns[0]?.params.threadId;
@@ -6177,7 +6183,7 @@ describe('runHostSessionRuntime', () => {
             const block = Array.isArray(response.content) ? response.content.find(value => value.type === 'text') : undefined;
             if (block?.type !== 'text') throw new Error('MCP Action returned no text result');
             const parsed = JSON.parse(block.text);
-            if (allowed) {
+            if (mayAct) {
               expect(parsed).toMatchObject({ sessions: [] });
               expect(daemon.actionRequestCount).toBe(1);
               if (sender === 'collaborator') expect(actionAccountId).toBe(accountId('collaborator'));
@@ -6241,7 +6247,19 @@ describe('runHostSessionRuntime', () => {
           return;
         }
         await params.runtime.waitForTurnCompletion();
-        await tryAutonomousAction();
+        if (hold) {
+          // Deliver the person's mode intent through the Session metadata boundary.
+          const holdAt = Date.now();
+          await harness.session.updateMetadata((metadata: Metadata) =>
+            applyAcpSessionModeIntentSessionMetadata(metadata, { v: 1, modeId: 'plan', updatedAt: holdAt }));
+          expect(resolveSessionModeKind(harness.session.getMetadataSnapshot())).toBe('plan');
+          await tryAutonomousAction(false, 'codex-goal-held-turn');
+          await params.runtime.waitForTurnCompletion();
+          await harness.session.updateMetadata((metadata: Metadata) =>
+            applyAcpSessionModeIntentSessionMetadata(metadata, { v: 1, modeId: null, updatedAt: holdAt + 1 }));
+          expect(resolveSessionModeKind(harness.session.getMetadataSnapshot())).toBeNull();
+        }
+        await tryAutonomousAction(allowed, 'codex-goal-autonomous-turn');
       };
       await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
     }, {

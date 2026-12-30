@@ -83,6 +83,7 @@ export type HappyMcpSessionClient = {
     getCurrentResolvedRoles?(): import('@happier-dev/protocol').ResolvedRolesSnapshotV1;
     readRoleSources?: import('@/session/roles/roleSources').RoleSourceReader;
     getCurrentWorkspaceWrites?(): 'allow' | 'deny' | undefined;
+    applySessionPlanConfinement?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['applySessionPlanConfinement'];
     prepareWorkspaceWritesPolicy?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['prepareWorkspaceWritesPolicy'];
     sessionId: string;
     /** The Account this Session belongs to. */
@@ -90,6 +91,8 @@ export type HappyMcpSessionClient = {
     getServerBinding(): SessionClientServerBinding;
     /** False when another person started this Session without a sign-in on this Machine. */
     hasOwnerMetadataAuthority?: import('@/api/session/sessionClient').ApiSessionClient['hasOwnerMetadataAuthority'];
+    canWriteOwnerMetadata?: import('@/api/session/sessionClient').ApiSessionClient['canWriteOwnerMetadata'];
+    updateMetadataAsCurrentPublisher?: import('@/api/session/sessionClient').ApiSessionClient['updateMetadataAsCurrentPublisher'];
     getMachineAdmissionTransport?: import('@/api/session/sessionClient').ApiSessionClient['getMachineAdmissionTransport'];
     mutateSessionMessageReply?: import('@/api/session/sessionClient').ApiSessionClient['mutateSessionMessageReply'];
     publishSessionMessageReply?: import('@/api/session/sessionClient').ApiSessionClient['publishSessionMessageReply'];

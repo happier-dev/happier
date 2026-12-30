@@ -15,7 +15,8 @@ import {
     type NativeAgentToolExecutionLifecycleObserver,
 } from '@happier-dev/agent-session-host/nativeSessionOperations';
 import { isProviderAttachTerminalHost } from '@happier-dev/agents';
-import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { areSameAgentRoutingIdentity, resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { applyRunnerMcpSessionContext, type RunnerMcpSessionWithContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/cli-common/path';
 import { agentSessionMcpStreamableHttp } from '@happier-dev/plugin-sdk/agents/runtime';
 import { resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
@@ -102,7 +103,7 @@ import { readAcpConfigOptionIntentFromMetadata, readAcpSessionModeIntentFromMeta
 import { getAgentSessionModeDescriptor, resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 import { resolveCanonicalToolNameAliasV2 } from '@happier-dev/protocol/tools/v2/aliases';
 import { projectAgentSessionConfigurationFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
-import { computePendingSessionModeOverrideApplication } from '@/agent/runtime/permissions/modeFromMetadata';
+import { computePendingSessionModeOverrideApplication, requiresReadOnlyPlanWorkspace } from '@/agent/runtime/permissions/modeFromMetadata';
 import { createDaemonRuntimeAuthRefreshService, type RuntimeAuthRefreshViaDaemon } from '@/plugins/runtime/context/runtimeAuthRefresh';
 import type {
     HostTerminalLaunchRequest,
@@ -294,7 +295,7 @@ import { consumeRuntimeTranscriptSourceFact } from '@/agent/runtime/session/tran
 import { publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import { createExternalSessionTerminalFollowProjector } from '@/session/external/terminalFollowProjection';
 import { publishNativeAgentTerminalHostBinding } from '@/agent/runtime/session/terminal/terminalHostBinding';
-import { appendSessionRollbackRanges, applySessionActivityHeadlines, applySessionPermissionModeIntent, applySessionTerminalRetirement, resetDiscardedSessionReasoningEffort, createPermissionModeIntentFact, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { appendSessionRollbackRanges, applySessionActivityHeadlines, applySessionPermissionModeIntent, applySessionTerminalRetirement, releaseSessionModeIntent, resetDiscardedSessionReasoningEffort, createPermissionModeIntentFact, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
 import { normalizeUnsetEnvKeys } from '@/utils/processEnv/buildScopedProcessEnv';
 import { readSessionRuntimeFailureCause, projectSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
@@ -1320,7 +1321,8 @@ function buildNativeAgentSessionOpenInputs(
     const admittedBinding = providerBindingHandoff?.providerBinding;
     const admittedProviderModel = admittedBinding?.model ?? providerBindingHandoff?.sessionBindingMetadata?.model;
     const providerModelOptions = admittedProviderModel ? admittedProviderModel.modelOptions ?? null : undefined;
-    const workspaceWrites = getWorkspaceWrites ? getWorkspaceWrites() : readSessionWorkspaceWritesV1(metadata);
+    const workspaceWrites = requiresReadOnlyPlanWorkspace(agentId, metadata as Metadata)
+        ? 'deny' : getWorkspaceWrites ? getWorkspaceWrites() : readSessionWorkspaceWritesV1(metadata);
     const controllerToolPolicy = readSessionTargetWorkspacePlacement(sessionProcessEnvironment())?.controllerWorkspace?.toolPolicy;
     const configuration = projectAgentSessionConfigurationFromMetadataSnapshot({
         metadata,
@@ -3031,9 +3033,15 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     await session.updateMetadataAsCurrentPublisher(current => {
                         if (!identity.isCurrent()) return current;
                         const currentPermission = resolvePermissionIntentFromSessionMetadata(current);
+                        if (currentPermission?.updatedAt !== permission?.updatedAt) return current;
+                        const modeKind = resolveSessionModeKind(current);
+                        if (modeId === null && modeKind === 'plan') {
+                            if (!mode?.modeId || mode.modeId !== clearIfModeId) return current;
+                            return releaseSessionModeIntent(current, { modeId: mode.modeId, updatedAt: mode.updatedAt }, observedAt);
+                        }
                         const currentMode = readAcpSessionModeIntentFromMetadata(current);
-                        if (currentPermission?.updatedAt !== permission?.updatedAt || currentMode?.updatedAt !== mode?.updatedAt
-                            || currentMode?.modeId === modeId || resolveSessionModeKind(current) === 'ask-first') return current;
+                        if (currentMode?.modeId !== mode?.modeId || currentMode?.updatedAt !== mode?.updatedAt
+                            || currentMode?.modeId === modeId || modeKind === 'ask-first') return current;
                         if (modeId === null) return currentMode?.modeId === clearIfModeId
                             ? clearAcpSessionModeIntentSessionMetadata(current) : current;
                         return applyAcpSessionModeIntentSessionMetadata(current, {
@@ -4069,6 +4077,23 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             const rollbackControl = resolveAgentSessionRollbackControl(
                 session.conversationRollback, sessionCapabilities.conversationRollback,
             );
+            const backendMode = session.runtimeDescriptorV1?.agent.backendMode;
+            const appliesNativePlanOnNextTurn = (areSameAgentRoutingIdentity(identity.agentId, 'codex') && backendMode === 'appServer')
+                || (areSameAgentRoutingIdentity(identity.agentId, 'opencode')
+                    && session.runtimeCapabilities?.localControl?.attachStrategy === 'provider_attach');
+            const appliesNativePlanLive = areSameAgentRoutingIdentity(identity.agentId, 'claude');
+            const runnerSession: RunnerMcpSessionWithContext<typeof hostRuntimeParams.session> = hostRuntimeParams.session;
+            applyRunnerMcpSessionContext(hostRuntimeParams.session, {
+                async applySessionPlanConfinement(modeId) {
+                    if (signal.aborted || !identity.isCurrent()) return false;
+                    if (!appliesNativePlanLive && !appliesNativePlanOnNextTurn) return false;
+                    const continuation = appliesNativePlanOnNextTurn ? runnerSession.prepareSessionPlanContinuation?.() : undefined;
+                    if (appliesNativePlanOnNextTurn && !continuation) return false;
+                    const outcome = await operations.updateSessionRuntimeConfig({ modeId });
+                    if ((outcome.status !== 'applied' && outcome.status !== 'deferred') || signal.aborted || !identity.isCurrent()) return false;
+                    return continuation ?? true;
+                },
+            });
             const enqueueSessionTurnMutation = hostRuntimeParams.session.enqueueSessionTurnMutation?.bind(hostRuntimeParams.session);
             const resumesCloudTurn = openRequest.runtimeDescriptorV1?.agent.source === 'cloud' && session.takeUpCloudTurn;
             const retainedProjection = resumeId && (rollbackControl || resumesCloudTurn)

@@ -24,6 +24,8 @@ export type RunnerMcpSessionContextAccessors = Readonly<{
   getCurrentResolvedRoles?: () => ResolvedRolesSnapshotV1;
   readRoleSources?: RoleSourceReader;
   getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
+  applySessionPlanConfinement?: (modeId: string) => Promise<boolean | (() => void)>;
+  prepareSessionPlanContinuation?: () => (() => void) | undefined;
   prepareWorkspaceWritesPolicy?: WorkspaceWritesPolicyPreparation;
   getPermissionMode?: (() => PermissionMode | null | undefined) | null;
   getActiveTurnPermissionWitness?: (() => RuntimeActiveTurnPermissionWitness | null | undefined) | null;
@@ -53,6 +55,8 @@ export type RunnerMcpSessionWithContext<TSession> = TSession & {
   getCurrentResolvedRoles?: () => ResolvedRolesSnapshotV1;
   readRoleSources?: RoleSourceReader;
   getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
+  prepareSessionPlanContinuation?: RunnerMcpSessionContextAccessors['prepareSessionPlanContinuation'];
+
   prepareWorkspaceWritesPolicy?: WorkspaceWritesPolicyPreparation;
   getMetadataSnapshot?: () => Metadata | null;
   getPermissionMode?: () => PermissionMode | null | undefined;
@@ -87,6 +91,8 @@ export function applyRunnerMcpSessionContext<TSession extends object>(
   if (accessors.getCurrentResolvedRoles) target.getCurrentResolvedRoles = accessors.getCurrentResolvedRoles;
   if (accessors.readRoleSources) target.readRoleSources = accessors.readRoleSources;
   if (accessors.getCurrentWorkspaceWrites) target.getCurrentWorkspaceWrites = accessors.getCurrentWorkspaceWrites;
+  if (accessors.applySessionPlanConfinement) target.applySessionPlanConfinement = accessors.applySessionPlanConfinement;
+  if (accessors.prepareSessionPlanContinuation) target.prepareSessionPlanContinuation = accessors.prepareSessionPlanContinuation;
   if (accessors.prepareWorkspaceWritesPolicy) target.prepareWorkspaceWritesPolicy = accessors.prepareWorkspaceWritesPolicy;
   if (accessors.getPermissionMode) {
     target.getPermissionMode = accessors.getPermissionMode;

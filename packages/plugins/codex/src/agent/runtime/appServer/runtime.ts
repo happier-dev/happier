@@ -103,7 +103,7 @@ import {
   readCodexAppServerRealtimeStartTimeoutMs,
   readCodexAppServerResumeRecoveryTimeoutMs,
 } from './client/timeout.js';
-import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, buildCodexPromptProfileConfig, buildCodexUserMcpServerDisableConfig, resolveCodexHostFunctionNamespace, listCodexAppServerMcpServerNames } from './config/overrides.js';
+import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, buildCodexNativeHelperConfig, buildCodexPromptProfileConfig, buildCodexUserMcpServerDisableConfig, resolveCodexHostFunctionNamespace, listCodexAppServerMcpServerNames } from './config/overrides.js';
 import { mustProveCodexToolRestriction } from './client/toolRestriction.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
 import { isFirstPartyHappierMcpBridgeServerName } from '../../mcp/serverKeys.js';
@@ -3012,6 +3012,7 @@ export function createCodexAppServerRuntime(
       const { processOverrides, processConfig, mcpConfig } = buildCodexAppServerConfigOverrides(mcpServers, {
         processEnv,
         ...params.toolRestriction,
+        workspaceWrites: currentWorkspaceWrites,
         ...params.codeModePreference,
         functionTools: params.functionTools,
         promptProfile: params.promptProfile,
@@ -3020,13 +3021,15 @@ export function createCodexAppServerRuntime(
       });
       // The restricted server and its model probe need process-level confinement.
       // MCP values are thread-scoped even for that process. An existing daemon
-      // proxy retains its own configuration.
+      // proxy retains its own MCP configuration.
       const bindsOverridesPerThread = params.toolRestriction?.unlistedTools !== 'deny'
         && params.appServerTransport !== 'daemonProxy';
-      clientThreadConfig = params.appServerTransport === 'daemonProxy' ? {} : {
-        ...(bindsOverridesPerThread ? { ...buildCodexUserMcpServerDisableConfig(processEnv), ...processConfig } : {}),
-        ...mcpConfig,
-      };
+      clientThreadConfig = params.appServerTransport === 'daemonProxy'
+        ? buildCodexNativeHelperConfig({ workspaceWrites: currentWorkspaceWrites })
+        : {
+          ...(bindsOverridesPerThread ? { ...buildCodexUserMcpServerDisableConfig(processEnv), ...processConfig } : {}),
+          ...mcpConfig,
+        };
       clientPromise = params.host.createClient({
         cwd: params.directory,
         processEnv,

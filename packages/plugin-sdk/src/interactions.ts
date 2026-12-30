@@ -73,6 +73,8 @@ export type ApprovalInteractionOptions = InteractionOptions & Readonly<{
     buildNativeChoices?: SessionPermissionChoicesProducerV1;
     /** Require a current answer even if host policy would normally approve the tool. */
     requireExplicitApproval?: SessionPermissionDecisionRequestV1['requireExplicitApproval'];
+    /** The native runtime confines this helper to its live Plan mode. */
+    nativeSubagentInheritsPlan?: true;
 }>;
 
 export type UiWidget = Readonly<{

@@ -1747,6 +1747,30 @@ it.each([
     } finally { await session.dispose(); }
   }, true, 'app_only', false, true, undefined, undefined, statusRows));
 
+it('releases captured Claude Plan when several Shift+Tab presses first report Accept edits', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'Plan the change');
+    const readModeId = () => readAcpSessionModeIntentFromMetadata(session.readMetadata()!)?.modeId;
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.finishTurn();
+      await session.outcome();
+      await vendor.pressShiftTab();
+      await vendor.pressShiftTab();
+      await vendor.observeStatusline();
+      await vi.waitFor(() => expect(readModeId()).toBe('plan'));
+
+      // Claude can repaint once after cycling through Auto and the default mode.
+      await vendor.pressShiftTab();
+      await vendor.pressShiftTab();
+      await vendor.pressShiftTab();
+      expect(vendor.readPermissionMode()).toBe('acceptEdits');
+      await vendor.observeStatusline();
+      await vi.waitFor(() => expect(readModeId()).toBe('acceptEdits'));
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true));
+
 it.each([
   { choice: 'Plan', permission: null, target: 'plan', heldMode: 'acceptEdits', savedMode: 'plan' },
   { choice: 'Read only', permission: 'read-only', target: 'plan', heldMode: 'acceptEdits', savedMode: null },
@@ -1795,7 +1819,7 @@ it.each([
     }
   }, true, 'app_only', false, true));
 
-it('applies a permission choice after the terminal leaves an observed Plan', () =>
+it('releases Plan on the idle statusline after terminal Shift+Tab', () =>
   withTerminal(async engine => {
     const { vendor } = engine;
     const session = await openSession(engine, 'Start');
@@ -1805,11 +1829,11 @@ it('applies a permission choice after the terminal leaves an observed Plan', () 
       await session.outcome();
       await vendor.pressShiftTab();
       await vendor.pressShiftTab();
-      await vendor.repaintAfterCompaction();
+      await vendor.observeStatusline();
       await vi.waitFor(() => expect(readAcpSessionModeIntentFromMetadata(session.readMetadata()!)?.modeId).toBe('plan'));
       await vendor.pressShiftTab();
-      await vendor.pressShiftTab();
-      await vendor.repaintAfterCompaction();
+      expect(vendor.readPermissionMode()).toBe('auto');
+      await vendor.observeStatusline();
       await vi.waitFor(() => expect(readAcpSessionModeIntentFromMetadata(session.readMetadata()!)?.modeId ?? null).toBeNull());
       await session.updateConfiguration({ permissionMode: 'safe-yolo' });
       expect(vendor.readPermissionMode()).toBe('auto');

@@ -3195,6 +3195,49 @@ describe('createHappierMcpServer', () => {
     }, { getPermissionMode: () => 'plan' });
   });
 
+  it('keeps a held Session in Plan when its Agent tries to leave or start work', async () => {
+    const sessionId = 'c111111111111111111111116';
+    let metadata = createTestMetadata({ flavor: 'codex' });
+    const { releaseSessionModeIntent } = await import('@/agent/runtime/identity/metadata/ownerRuntimeFacts');
+    await withTitleHost(sessionId, () => accountSettingsParse({}), async fixture => {
+      const call = (actionId: string, input: unknown) => fixture.runtime.executeTool({
+        toolName: 'action_execute', args: { actionId, input },
+      });
+      expect(await call('session.title.set', { title: 'Before Plan' })).toMatchObject({ ok: true });
+      expect(await call('session.mode.set', { modeId: 'plan' })).toMatchObject({ ok: true });
+      const hold = metadata.sessionModeOverrideV1;
+      expect(hold?.modeId).toBe('plan');
+      const operationsBefore = fixture.daemonOperations().length;
+      for (const [actionId, input] of [
+        ['session.mode.set', { modeId: 'default' }],
+        ['session.goal.set', { objective: 'Implement it' }],
+        ['session.spawn_new', { prompt: 'Implement it' }],
+        ['execution.run.start', { prompt: 'Implement it' }],
+      ] as const) {
+        expect.soft(await call(actionId, input), actionId).toMatchObject({
+          ok: false, errorCode: 'permission_exceeds_ceiling', error: expect.stringContaining('wait for the person'),
+        });
+      }
+      expect(fixture.daemonOperations()).toHaveLength(operationsBefore);
+      if (!hold?.modeId) throw new Error('Expected the Session owner to store its hold');
+      metadata = releaseSessionModeIntent(metadata, { modeId: hold.modeId, updatedAt: hold.updatedAt }, hold.updatedAt + 1);
+      expect(await call('session.title.set', { title: 'After Plan' })).toMatchObject({ ok: true });
+    }, { getMetadataSnapshot: () => metadata, applySessionPlanConfinement: async () => true,
+      updateMetadataAsCurrentPublisher: async (update: (current: typeof metadata) => typeof metadata) => { metadata = update(metadata); },
+    });
+  });
+
+  it('refuses Plan entry for an Agent the host cannot confine', async () => {
+    const metadata = createTestMetadata({ flavor: 'pi' });
+    await withTitleHost('c111111111111111111111117', () => accountSettingsParse({}), async fixture => {
+      expect(await fixture.runtime.executeTool({ toolName: 'action_execute', args: {
+        actionId: 'session.mode.set', input: { modeId: 'plan' },
+      } })).toMatchObject({ ok: false, errorCode: 'session_plan_confinement_unavailable', error: expect.stringContaining('wait for the person') });
+      expect(fixture.daemonOperations()).toHaveLength(0);
+      expect(metadata.sessionModeOverrideV1).toBeUndefined();
+    }, { getMetadataSnapshot: () => metadata });
+  });
+
   it('uses account action settings for in-session MCP approval policy when provided', async () => {
     const settings = accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {
       'session.title.set': { approvalRequiredSurfaces: ['agent'] },

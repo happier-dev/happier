@@ -261,6 +261,7 @@ async function presentBoundPermissionRequest(
                     ? { causalPermissionAuthority: permissionContext.causalPermissionAuthority }
                     : {}),
                 ...(requireExplicitApproval ? { requireExplicitApproval } : {}),
+                ...(permissionContext?.nativeSubagentInheritsPlan ? { nativeSubagentInheritsPlan: true as const } : {}),
                 ...(permissionContext?.followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
                 ...(permissionContext?.callerPermissionMode !== undefined
                     ? { callerPermissionMode: permissionContext.callerPermissionMode } : {}),

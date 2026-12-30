@@ -362,6 +362,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                 actorAccountId?: string;
                 narrower?: 'read-only';
                 automation?: true;
+                apiToken?: string;
                 messageMeta?: Record<string, unknown>;
                 requestedAction?: PendingRequestedActionV1;
             }) => {
@@ -378,15 +379,16 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     : { t: 'plain' as const, v: payload };
                 if (enqueueViaAccountHttp) {
                     // A paired terminal has Machine reach to enqueue its automation input.
-                    const enqueueToken = options?.automation && terminalBinding && actorUserId === account.id
+                    const enqueueToken = options?.apiToken ?? (options?.automation && terminalBinding && actorUserId === account.id
                         ? token
                         : await auth.createToken(actorUserId, undefined,
-                            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' }));
                     await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
                         const response = await injectJson(app, { method: 'POST', url: `/v2/sessions/${sessionId}/pending`,
                             headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: `Bearer ${enqueueToken}`,
                                 ...(options?.automation ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) },
-                            payload: { localId: inputId, targetMachineId: machineId, messageRole: 'user', requestedAction, content },
+                            payload: { localId: inputId, ...(!options?.apiToken ? { targetMachineId: machineId } : {}),
+                                messageRole: 'user', requestedAction, content },
                         });
                         expect(response.statusCode, response.body).toBe(200);
                         expect(response.json()).toMatchObject({ didWrite: true, pending: { localId: inputId } });
@@ -643,6 +645,14 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                 async stopAndSendOwnerInput(inputId: string) {
                     await setRequestedAction(inputId, 'send_now');
                     await publishPendingChanged();
+                },
+                async enqueueApiTokenInput(inputText: string, apiToken: string) {
+                    if (!enqueueViaAccountHttp) throw new Error('API token input requires HTTP authentication');
+                    const inputId = randomUUID();
+                    await enqueue(inputId, inputText, { apiToken });
+                    const row = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId: inputId } } });
+                    await publishPendingChanged();
+                    return row.inputAdmissionReceipt;
                 },
                 async enqueueOwnerAutomationInput(inputText: string) {
                     const inputId = randomUUID();

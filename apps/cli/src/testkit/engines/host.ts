@@ -404,6 +404,7 @@ const MCP_TOOLS: McpToolPolicyContext = {
 type EngineSessionConversation = EngineConversation & {
   send(text: string, requestedPermission?: PermissionMode): Promise<void>;
   readMetadata(): Metadata | null;
+  readSessionClient(): import('@/mcp/startHappyServer').HappyMcpSessionClient;
   readMetadataWrites(): readonly (Metadata | null)[];
   endRuntime(): Promise<void>;
   readTranscriptSources: EngineConversation['readAppTranscriptSources'];
@@ -432,6 +433,7 @@ export async function openSession(
     beforeInputMetadataRefresh?(): Promise<void>;
     managedSession?: boolean;
     hasSessionManager?(): boolean;
+    fixtureSessionId?: string;
   },
   text: string | null,
   stored?: Metadata,
@@ -448,7 +450,8 @@ export async function openSession(
   // After a change of Agent there is no conversation with the new vendor yet; the hand-over is stored instead.
   if (stored && !resume && !readReplaySeedV1FromMetadata(stored)) throw new Error('The vendor conversation was not stored with the Session');
   const credentials = homeSession?.credentials ?? { token: `header.${Buffer.from(JSON.stringify({ sub: 'engine-account' })).toString('base64url')}.signature`, encryption: null };
-  const rpc = new ServerBoundPermissionRpcHandlerManager('engine-session');
+  const fixtureSessionId = engine.fixtureSessionId ?? 'engine-session';
+  const rpc = new ServerBoundPermissionRpcHandlerManager(fixtureSessionId);
   const written: unknown[] = [];
   const drafts = new Map<string, unknown>();
   let receive: ((message: UserMessage) => void) | undefined;
@@ -488,7 +491,6 @@ export async function openSession(
     turnOpen = false;
     outcomes.push({ status, reason: status === 'failed' ? lastMessage : '' });
   };
-  const fixtureSessionId = 'engine-session';
   const launchMetadata = engine.acpSessionModeId ? createSessionMetadata({
     flavor: agent.id, machineId: ENGINE_MACHINE_ID, directory: engine.cwd, startedBy: 'daemon',
     permissionMode, permissionModeUpdatedAt: 0, sessionModeId: engine.acpSessionModeId, sessionModeUpdatedAt: 1,
@@ -785,6 +787,12 @@ export async function openSession(
     shown: () => JSON.stringify(written.filter(row => !(row instanceof EngineAppInputRow))),
     readOutcomes: () => outcomes.slice(),
     readMetadata: () => session.getMetadataSnapshot(),
+    readSessionClient: () => Object.assign(session, {
+      getActiveTurnAdmissionWitness: () => {
+        const witness = operations.readActiveTurnAdmissionWitness?.();
+        return witness ? { ...witness, agentStartCaller: { kind: 'session' as const, sessionId: session.sessionId, starterDepth: 0, turnDepth: 0 } } : null;
+      },
+    }) as import('@/mcp/startHappyServer').HappyMcpSessionClient,
     readMetadataWrites: () => metadataWrites.slice(),
     endRuntime: () => close({ kind: 'exit', code: 0 }),
     readRefusals: () => [...refused.values()],

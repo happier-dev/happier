@@ -107,7 +107,7 @@ describe('Happier Action ingress in native Plan', () => {
       .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
   });
 
-  it('forwards ordinary reads and only the three caller-Session controls', async () => {
+  it('forwards ordinary reads and refuses even the caller’s own mode and Goal controls', async () => {
     const ingress = createHappierActionIngressExecutor({
       executor: { execute: async () => targetResult },
       callerSession,
@@ -117,7 +117,8 @@ describe('Happier Action ingress in native Plan', () => {
 
     expect(await ingress.execute('session.transcript.get', { limit: 10 }, context)).toEqual(targetResult);
     for (const [actionId, input] of ownSessionControls) {
-      expect(await ingress.execute(actionId, input, context)).toEqual(targetResult);
+      expect(await ingress.execute(actionId, input, context))
+        .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling', error: expect.stringContaining('wait for the person') });
       expect(await ingress.execute(actionId, { ...input, sessionId: 'other-session' }, context))
         .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
     }

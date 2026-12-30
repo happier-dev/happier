@@ -1,4 +1,4 @@
-import { appendFile, mkdir } from 'node:fs/promises';
+import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createPiAgentRuntime } from '../../../../../packages/plugins/pi/src/agent/runtime/engine';
 import { hostBoundaries } from '../../../../../packages/plugins/pi/src/agent/runtime/nativeProcess.test-support';
@@ -91,6 +91,10 @@ export const withPiEngine = (
     const fixture = hostBoundaries();
     let native: LiveProcess = fixture;
     const args = spec.launch.args ?? [];
+    const toolsConfigIndex = args.indexOf('--happier-tools-config');
+    const config = toolsConfigIndex < 0 ? null
+      : JSON.parse(await readFile(args[toolsConfigIndex + 1]!, 'utf8')) as { nativeTools: string[] | null };
+    const readOnlyWorkspace = config?.nativeTools?.join(',') === 'read,grep,find,ls';
     const resumed = args.includes('--session') ? args[args.indexOf('--session') + 1]! : null;
     const sessionId = resumed ?? `pi-native-${++conversations}`;
     let model = CATALOG[0]!;
@@ -126,7 +130,7 @@ export const withPiEngine = (
         return native.emit({ type: 'response', id: command.id!, command: command.type, success: false, error });
       }
       if (command.type === 'prompt') {
-        const prompt = { text: command.message!, model: `${model.provider}/${model.id}`, effort, conversation: sessionId, resumed };
+        const prompt = { text: command.message!, model: `${model.provider}/${model.id}`, effort, conversation: sessionId, resumed, readOnlyWorkspace };
         if (answerLost) { answerLost = false; prompts.push(prompt); native.finish(exited({ kind: 'signal', signal: 'SIGKILL' })); return; }
         live = native;
         conversationProcess = native;

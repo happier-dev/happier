@@ -158,7 +158,7 @@ export function isNativeSessionAnswerRecorded(
 export function resolveNativePermissionImmediateDecision<T extends PermissionResult>(
     decision: T | null,
     nativeChoices: NativePermissionChoicesV1 | undefined,
-    policyOwner?: ResolvedMcpToolIdentityV1 | Extract<HappierActionPermissionDecision, { actionId: string }> | 'managed_mcp_transport' | 'tool_list' | 'session_grant' | 'execution_run' | 'workspace_read' | null,
+    policyOwner?: ResolvedMcpToolIdentityV1 | Extract<HappierActionPermissionDecision, { actionId: string }> | 'managed_mcp_transport' | 'tool_list' | 'session_grant' | 'execution_run' | 'workspace_read' | 'native_plan_subagent' | null,
 ): PermissionResult | null {
     if (!nativeChoices || !decision || decision.nativeChoice) return decision;
     if (decision.decision === 'denied' || decision.decision === 'abort') {
@@ -182,7 +182,7 @@ export function resolveNativePermissionImmediateDecision<T extends PermissionRes
     const selected = answer && resolveNativePermissionChoice(nativeChoices, answer);
     if (!selected) return null;
     // A once label must never carry a reusable rule or a mode change.
-    if (policyOwner === 'tool_list' || policyOwner === 'workspace_read') {
+    if (policyOwner === 'tool_list' || policyOwner === 'workspace_read' || policyOwner === 'native_plan_subagent') {
         const { scope, decision, response } = selected.choice;
         if (scope !== 'once' || decision !== 'approved' || !response.approved
             || !evaluatePermissionResponseAuthorityV1({ response }).allowed) return null;

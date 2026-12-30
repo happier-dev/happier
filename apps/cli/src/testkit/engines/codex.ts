@@ -162,7 +162,10 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
           return requests.flatMap(({ method, params }): VendorPrompt[] => {
             if (method === 'thread/resume') resumed = String(params.threadId);
             return method !== 'turn/start' ? [] : [{ text: readText(params.input), model: params.model as string ?? null,
-              effort: params.effort as string ?? (connectedAccount ? null : DEFAULT_EFFORT), conversation: String(params.threadId), resumed }];
+              effort: params.effort as string ?? (connectedAccount ? null : DEFAULT_EFFORT), conversation: String(params.threadId), resumed,
+              mode: (params.collaborationMode as { mode?: string } | undefined)?.mode,
+              readOnlyWorkspace: params.permissions === ':read-only'
+                || (params.sandboxPolicy as { type?: string } | undefined)?.type === 'readOnly' }];
           });
         },
         get steers() { return sent('turn/steer').map(params => readText(params.input)); },

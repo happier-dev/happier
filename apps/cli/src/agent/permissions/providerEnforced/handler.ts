@@ -293,7 +293,9 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     const sessionAnswer = resolveSessionAnswer({ toolName, toolInput: input, context, facts,
       recorded: this.getAllowedToolIdentifiersForOwner(owner, facts.askFirstModeVersion) });
     if (sessionAnswer) return sessionAnswer;
-    if (mcpTool?.decision.approval !== 'ask' && this.isAllowedBySessionToolPolicy(toolName, input)) {
+    if (mcpTool?.decision.approval !== 'ask'
+      && (facts.sessionModeKind !== 'plan' || sessionGrantCountsNow(facts, toolName, input))
+      && this.isAllowedBySessionToolPolicy(toolName, input)) {
       // Recording a birth-list approval as a session grant would replay it as a grant after reopen.
       return nativeDecision({ decision: 'approved' });
     }

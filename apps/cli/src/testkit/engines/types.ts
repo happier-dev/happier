@@ -15,6 +15,8 @@ export type VendorPrompt = Readonly<{
   conversation: string;
   /** The active ACP mode when the vendor received the prompt, when offered. */
   mode?: string;
+  /** Whether the vendor's turn or process policy admitted native writes, when observed. */
+  readOnlyWorkspace?: boolean;
   /** The vendor conversation this process was told to continue; null when it started a new one. */
   resumed: string | null;
 }>;

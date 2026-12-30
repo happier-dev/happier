@@ -162,13 +162,16 @@ export function createPluginInteractionsService(params: InvocationInteractionPar
         const signal = options?.signal;
         const activeTurnPermissionContext = readActiveTurnPermissionContext(params, currentSession?.readObservedActiveTurnId);
         const requireExplicitApproval = options?.requireExplicitApproval === true;
+        const nativeSubagentInheritsPlan = options?.nativeSubagentInheritsPlan === true;
         const permissionContext = params.permissionOwner || activeTurnPermissionContext !== undefined
-            || options?.lifetime !== undefined || options?.toolCallId !== undefined || requireExplicitApproval
+            || options?.lifetime !== undefined || options?.toolCallId !== undefined
+            || requireExplicitApproval || nativeSubagentInheritsPlan
             ? Object.freeze({
                 ...(params.permissionOwner ? { owner: params.permissionOwner } : {}),
                 ...(options?.lifetime ? { lifetime: options.lifetime } : {}),
                 ...(options?.toolCallId ? { toolCallId: options.toolCallId } : {}),
                 ...(requireExplicitApproval ? { requireExplicitApproval: 'provider' as const } : {}),
+                ...(nativeSubagentInheritsPlan ? { nativeSubagentInheritsPlan: true as const } : {}),
                 ...(activeTurnPermissionContext !== undefined
                     ? {
                         turnId: activeTurnPermissionContext.turnId,

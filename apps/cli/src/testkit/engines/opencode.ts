@@ -17,8 +17,9 @@ import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
 
 type Row = Record<string, unknown>;
 type Message = { info: Row & { id: string }; parts: Row[] };
-type PromptBody = Readonly<{ id?: string; model?: { providerID: string; modelID: string }; variant?: string; parts: readonly (Row & { type: string; text?: string })[] }>;
+type PromptBody = Readonly<{ id?: string; agent?: string; model?: { providerID: string; modelID: string }; variant?: string; parts: readonly (Row & { type: string; text?: string })[] }>;
 type V2Model = { id: string; providerID: string; variant?: string };
+type V1SessionPermission = { permission: string; pattern: string; action: string };
 type V2SessionUpdate = { permissions?: readonly { action: string; resource: string; effect: 'allow' | 'deny' | 'ask' }[] };
 type PermissionAnswer = { request: Row; reply(decision: string, message?: string): void };
 type Server = { emit(type: string, properties: Row): void; created: Set<string>; stop(): void; stopped: Promise<never> };
@@ -131,6 +132,7 @@ export const withOpenCodeEngine = (
   const childModelRequests = new Map<string, { parentId: string; abort: AbortController; interruptible: boolean; receivedInterrupt: boolean; settlement?: Promise<void> }>();
   const heldCancellationReports = new Set<string>();
   let holdCancellationReports = false;
+  const v1Permissions = new Map<string, readonly V1SessionPermission[]>();
   const v2Permissions = new Map<string, NonNullable<V2SessionUpdate['permissions']>>();
   const answers = new Map<string, PermissionAnswer>();
   const formReplies = new Map<string, (answer: Record<string, unknown>) => void>();
@@ -301,7 +303,10 @@ export const withOpenCodeEngine = (
         if (beforeAssistant) void beforeAssistant.then(begin);
         else begin();
       }
-      prompts.push({ text, model: `${choice.providerID}/${choice.modelID}`, effort, conversation: sessionID, resumed: server.created.has(sessionID) ? null : sessionID });
+      const permissions = v1Permissions.get(sessionID);
+      prompts.push({ text, model: `${choice.providerID}/${choice.modelID}`, effort, conversation: sessionID,
+        resumed: server.created.has(sessionID) ? null : sessionID, mode: body.agent,
+        ...(permissions ? { readOnlyWorkspace: permissions.findLast(rule => rule.permission === 'edit' || rule.permission === '*')?.action === 'deny' } : {}) });
     });
     if (answerLost) { answerLost = false; server.stop(); }
     if (refusal !== null) endTurn({ error: apiError(refusal, 403) });
@@ -421,7 +426,11 @@ export const withOpenCodeEngine = (
         const sessionID = nextId('ses');
         conversations.set(sessionID, []);
         server.created.add(sessionID);
-        if (!v2) return answer({ id: sessionID, directory: cwd });
+        if (!v2) {
+          const { permission } = read<{ permission?: readonly V1SessionPermission[] }>();
+          if (permission) v1Permissions.set(sessionID, permission);
+          return answer({ id: sessionID, directory: cwd, permission });
+        }
         const { permissions } = read<V2SessionUpdate>();
         if (permissions !== undefined) v2Permissions.set(sessionID, permissions);
         return answer({ data: { id: sessionID, location, permissions } });
@@ -578,7 +587,17 @@ export const withOpenCodeEngine = (
         onTodoRead?.();
         return answer([]);
       }
-      if (area === 'session' && !action) return answer({ id, directory: cwd });
+      if (area === 'session' && !action && id) {
+        let permission = v1Permissions.get(id);
+        if (method === 'PATCH') {
+          const update = read<{ permission?: readonly V1SessionPermission[] }>().permission;
+          if (update) {
+            permission = [...(permission ?? []), ...update];
+            v1Permissions.set(id, permission);
+          }
+        }
+        return answer({ id, directory: cwd, permission });
+      }
       if (area === 'permission' && action === 'reply') {
         // OpenCode 1 selects the instance before looking up its pending request.
         const directory = new URL(pathAndQuery, baseUrl).searchParams.get('directory');

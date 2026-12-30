@@ -355,6 +355,7 @@ export type CliActionDepsParams = Readonly<{
   }> | null;
   getCurrentSessionBackendTarget?: (() => PersistedBackendTargetRefV2 | null | undefined) | null;
   getCurrentSessionMetadata?: () => Readonly<Record<string, unknown>> | null;
+  enterCurrentSessionPlan?: (modeId: string) => Promise<unknown>;
   getCurrentSessionProjectKey?: () => string | null | undefined;
   /** The choices of the current Session's Project, Team and Home, read with its own sign-in. */
   readCurrentSessionManagedDefaults?: () => Promise<import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext | undefined>;

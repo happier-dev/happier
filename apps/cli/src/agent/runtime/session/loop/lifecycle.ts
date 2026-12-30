@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createHelperQuietDeadline, DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS, formatHelperQuietForLead } from '../activity/helperQuietDeadline';
+import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
+import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import { isFromAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -1576,6 +1578,31 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     ]).then(([, outcome]) => outcome);
     return { permissions, completed };
   };
+  applyRunnerMcpSessionContext(params.session, {
+    prepareSessionPlanContinuation() {
+      const turnId = activeRuntimeTranscriptTurnId;
+      if (!turnId || shouldExit || runtimeForPromptLoop.explicitTurnCancellationSupported === false) return;
+      const witness = hookRuntimeForCallbacks.readActiveTurnAdmissionWitness?.();
+      const actionRequestAttributionV1 = readClosingRowRequester(turnId) ?? witness?.actionRequestAttributionV1;
+      const causalPermissionAuthority = witness?.causalPermissionAuthority;
+      const permissionMode = params.permissionModeState.getCurrentPermissionMode() ?? params.opts.permissionMode ?? 'default';
+      return () => {
+        void cancelCurrentTurn('foreground', 'runtimeRecovery').completed.then(() => {
+          if (shouldExit || resolveSessionModeKind(params.session.getMetadataSnapshot()) !== 'plan') return;
+          params.permissionModeState.messageQueue.pushIsolate({
+            text: 'Continue the previous request in Plan mode. Show the plan and wait for the person before implementing it.',
+            localId: randomUUID(),
+            nobodyTyped: true,
+            ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+            ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
+          }, {
+            permissionMode, suppressUserEcho: true, providerPromptAlreadyResolved: true,
+            ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
+          });
+        }).catch(() => logger.infoFile('[session-turn] Plan continuation could not interrupt the current turn'));
+      };
+    },
+  });
   const handleAbort = async (replacementInputIds?: readonly string[]) => {
     const stoppedTurnId = activeRuntimeTranscriptTurnId;
     const stoppedAt = Date.now();

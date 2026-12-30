@@ -8,6 +8,7 @@ import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt } f
 import type { StoredSender } from '@/session/services/transcript/typedSender';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 
 const askedBy = (accountId: string, requestRef: string): ActionRequestAttributionV1 => ({ requestRef,
   requester: { serverId: 'srv_turn_requester', accountId }, persona: { serverId: 'srv_turn_requester', sessionId: 'session-1' }, origin: null });
@@ -22,6 +23,8 @@ function openSession(readLastTypedSender: () => Promise<StoredSender | null> = a
   const state = createPermissionModeQueueState({ session, agentTargetKey: 'agent:happier.agent.codex/codex', initialPermissionMode: 'default' });
   const send = (localId: string, message: Partial<UserMessage>) => receive!({ role: 'user', localId, content: { type: 'text', text: localId }, ...message } as UserMessage);
   return { stored,
+    chooseMode: (modeId: string | null, updatedAt: number) => session.updateMetadata(metadata =>
+      applyAcpSessionModeIntentSessionMetadata(metadata, { v: 1, modeId, updatedAt })),
     typed: (accountId: string, localId: string) => send(localId, { actionRequestAttributionV1: askedBy(accountId, localId), meta: {},
       inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: accountId === 'owner' ? 'owner' : 'sharedEditor' } }),
     send,
@@ -40,6 +43,18 @@ function openSession(readLastTypedSender: () => Promise<StoredSender | null> = a
       return (await state.turnRequester.resolve(prompt))?.requester?.accountId ?? 'the Session\u2019s own Account';
     } };
 }
+
+it('holds a Goal continuation through a typed answer and lets separately admitted work continue', async () => {
+  const session = openSession();
+  session.typedInTerminal('typed-turn');
+  expect(session.goesOnFor(undefined, 'owner')).toEqual({ person: undefined });
+  await session.chooseMode('plan', 1);
+  session.typed('owner', 'ordinary-answer');
+  expect.soft(session.goesOnFor(undefined, 'owner')).toBeNull();
+  expect(session.goesOnFor(askedBy('guest', 'already-admitted'))).toEqual({ person: askedBy('guest', 'already-admitted') });
+  await session.chooseMode(null, 2);
+  expect(session.goesOnFor(undefined, 'owner')).toEqual({ person: undefined });
+});
 
 it('uses the owner’s terminal input, then the other person whose Agent sent the next Session input', () => {
   const session = openSession();

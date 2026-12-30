@@ -39,7 +39,7 @@ import {
 import {
   initializePermissionModeStateSync,
 } from '@/agent/runtime/permissions/modeStateSync';
-import type { AdmittedPermissionModeMetadata } from '@/agent/runtime/permissions/modeFromMetadata';
+import { requiresReadOnlyPlanWorkspace, type AdmittedPermissionModeMetadata } from '@/agent/runtime/permissions/modeFromMetadata';
 import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtime/waitForNextPermissionModeMessage';
 import type { MessageBuffer } from '@/ui/ink/messageBuffer';
 import type {
@@ -279,8 +279,9 @@ function readCheckpointTurnId(message: CheckpointRuntimeMessage): string | null 
   return typeof message.id === 'string' && message.id.trim().length > 0 ? message.id : null;
 }
 
-function readRuntimeRestartModeHash(mode: QueuedPermissionModeMessage['mode']): string {
+function readRuntimeRestartModeHash(mode: QueuedPermissionModeMessage['mode'], readOnlyPlanWorkspace: boolean): string {
   return JSON.stringify({
+    readOnlyPlanWorkspace,
     appendSystemPrompt: mode.appendSystemPrompt ?? null,
   });
 }
@@ -1245,9 +1246,12 @@ export async function runPermissionModePromptLoop(opts: {
       continue;
     }
 
-    opts.permissionHandler.setPermissionMode(message.mode.permissionMode);
+    const readOnlyPlanWorkspace = requiresReadOnlyPlanWorkspace(opts.agentMessageType, opts.session.getMetadataSnapshot());
+    // Plan confines the provider without replacing the permission mode admitted for this input.
+    const runtimePermissionMode = readOnlyPlanWorkspace ? 'read-only' : message.mode.permissionMode;
+    opts.permissionHandler.setPermissionMode(runtimePermissionMode);
 
-    const runtimeRestartModeHash = readRuntimeRestartModeHash(message.mode);
+    const runtimeRestartModeHash = readRuntimeRestartModeHash(message.mode, readOnlyPlanWorkspace);
     const restartSettingsChanged = currentRuntimeRestartModeHash !== null
       && runtimeRestartModeHash !== currentRuntimeRestartModeHash;
     let permissionModeRequiresRestart = false;
@@ -1264,14 +1268,14 @@ export async function runPermissionModePromptLoop(opts: {
     // Once a replacement was opened in the admitted mode, dispatch verifies its configuration.
     const freshConversationNeedsMode = sessionIsFresh
       && (causalAuthority || openedPermissionMode !== undefined)
-      && openedPermissionMode !== message.mode.permissionMode;
+      && openedPermissionMode !== runtimePermissionMode;
     if (!refusedPreparation && (wasStarted || freshConversationNeedsMode) && !restartSettingsChanged && !reopensRuntimeForRecovery()
-      && runtimePermissionModeApplied !== message.mode.permissionMode) {
+      && runtimePermissionModeApplied !== runtimePermissionMode) {
       try {
-        const outcome = await opts.runtime.updateSessionRuntimeConfig({ permissionMode: message.mode.permissionMode });
+        const outcome = await opts.runtime.updateSessionRuntimeConfig({ permissionMode: runtimePermissionMode });
         // Legacy Agents may return void while preparing their first prompt, including on resume.
         if ((outcome || sessionIsFresh || currentRuntimeRestartModeHash === null) && isRuntimeConfigUpdateOutcomeApplied(outcome)) {
-          runtimePermissionModeApplied = message.mode.permissionMode;
+          runtimePermissionModeApplied = runtimePermissionMode;
         } else {
           permissionModeRequiresRestart = true;
         }
@@ -1292,7 +1296,7 @@ export async function runPermissionModePromptLoop(opts: {
       resetAssistantTextSnapshotTurnScope(opts.session, 'mode_change');
       await opts.permissionHandler.reset({ scope: 'agent_restart' });
       try {
-        await replaceRuntimeForPrompt({ ...nextSessionOpenIntent, admittedPermissionMode: message.mode.permissionMode });
+        await replaceRuntimeForPrompt({ ...nextSessionOpenIntent, admittedPermissionMode: runtimePermissionMode });
       } catch (error) {
         refusedPreparation = { error };
       }
@@ -1355,7 +1359,7 @@ export async function runPermissionModePromptLoop(opts: {
       resetAssistantTextSnapshotTurnScope(opts.session, 'clear');
       await opts.permissionHandler.reset();
       try {
-        await replaceRuntimeForPrompt({ kind: 'create', admittedPermissionMode: message.mode.permissionMode });
+        await replaceRuntimeForPrompt({ kind: 'create', admittedPermissionMode: runtimePermissionMode });
       } catch (error) {
         refusedPreparation = { error, localCommand: true };
       }
@@ -1440,7 +1444,7 @@ export async function runPermissionModePromptLoop(opts: {
       if (reopensRuntimeForRecovery()) {
         // A failed replacement can leave the previous native lifetime closed.
         // Reopen for the new input with current startup instructions and Provider binding admission.
-        await reopenRuntimeForRecovery(message.mode.permissionMode);
+        await reopenRuntimeForRecovery(runtimePermissionMode);
         pendingSessionSystemPromptDelivery = null;
       }
       inputAbortSignal.throwIfAborted();
@@ -1482,9 +1486,9 @@ export async function runPermissionModePromptLoop(opts: {
         ).status;
       };
       const applyMessagePermissionMode = async (): Promise<void> => {
-        opts.permissionHandler.setPermissionMode(message.mode.permissionMode);
-        if (runtimePermissionModeApplied !== message.mode.permissionMode) {
-          const outcome = await opts.runtime.updateSessionRuntimeConfig({ permissionMode: message.mode.permissionMode });
+        opts.permissionHandler.setPermissionMode(runtimePermissionMode);
+        if (runtimePermissionModeApplied !== runtimePermissionMode) {
+          const outcome = await opts.runtime.updateSessionRuntimeConfig({ permissionMode: runtimePermissionMode });
           if (causalAuthority && !isRuntimeConfigUpdateOutcomeApplied(outcome)) {
             throw new PreTurnPromptFailure({
               code: 'permission_mode_not_granted', message: 'permission_mode_not_granted', retryable: false,
@@ -1492,7 +1496,7 @@ export async function runPermissionModePromptLoop(opts: {
               ...(outcome?.diagnostic ? { diagnostic: outcome.diagnostic } : {}),
             });
           }
-          runtimePermissionModeApplied = message.mode.permissionMode;
+          runtimePermissionModeApplied = runtimePermissionMode;
         }
       };
       const transitionAndDispatchProviderInput = async (
@@ -1545,7 +1549,7 @@ export async function runPermissionModePromptLoop(opts: {
             resetAssistantTextSnapshotTurnScope(opts.session, 'mode_change');
             await opts.permissionHandler.reset({ scope: 'agent_restart' });
             try {
-              await replaceRuntimeForPrompt({ ...intent, admittedPermissionMode: message.mode.permissionMode });
+              await replaceRuntimeForPrompt({ ...intent, admittedPermissionMode: runtimePermissionMode });
             } catch (error) {
               refusedReopen = error;
               throw error;
@@ -1795,7 +1799,7 @@ export async function runPermissionModePromptLoop(opts: {
           // incarnation and reopen the same conversation through its canonical factory.
           opts.resolveFreshSessionSystemPrompt?.assertPreparedPlanCurrent?.();
           await replaceRuntimeForPrompt({
-            ...readReopenIntent(), startupInstructions, admittedPermissionMode: message.mode.permissionMode,
+            ...readReopenIntent(), startupInstructions, admittedPermissionMode: runtimePermissionMode,
           }, 'session_closed');
           if (startupInstructions) {
             nativeSessionPlanRevision = startupInstructions.revision;
@@ -2145,7 +2149,7 @@ export async function runPermissionModePromptLoop(opts: {
           stopActiveTurnPendingPump();
           beganTurn = false;
           inputAbortSignal.throwIfAborted();
-          await reopenRuntimeForRecovery(message.mode.permissionMode, opts.runtime.readSessionStartupInstructions?.());
+          await reopenRuntimeForRecovery(runtimePermissionMode, opts.runtime.readSessionStartupInstructions?.());
           inputAbortSignal.throwIfAborted();
           await applyMessagePermissionMode();
           opts.runtime.beginTurnLifecycle();

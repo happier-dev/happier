@@ -2238,7 +2238,15 @@ export function createClaudeAgentSdkTurnOperations(
         if (!transformedInput) {
             return deniedToolInterception('Tool interception returned invalid input.');
         }
-        return resolvePermissionAfterInterception(toolName, transformedInput, options);
+        // Claude's ordinary helpers inherit Plan. A named or explicit teammate can have a different mode.
+        const nativeSubagentInheritsPlan = isGenericSubagentToolName(toolName) && !options.agentId
+            && sessionContext?.agentRuntime.adoptsHeldAgent !== true
+            && synchronizedNativePermissionMode === 'plan' && livePermissionModeFor(currentPermission) === 'plan'
+            && !Object.hasOwn(transformedInput, 'name') && !Object.hasOwn(transformedInput, 'team_name');
+        return resolvePermissionAfterInterception(toolName, transformedInput, {
+            ...options,
+            ...(nativeSubagentInheritsPlan ? { nativeSubagentInheritsPlan: true } : {}),
+        });
     }
 
     async function resolvePermissionAfterInterception(

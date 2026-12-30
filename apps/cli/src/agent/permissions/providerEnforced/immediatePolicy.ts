@@ -8,6 +8,7 @@ import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools
 import type { AgentSessionConfigurationSnapshotV1 } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE, PLAN_WRITE_REFUSED_REASON_V1, READ_ONLY_WRITE_REFUSED_REASON_V1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 
 import type { AcpPermissionCallContext, AcpPermissionCausalAuthority } from '@/agent/acp/permissions/acpPermissionHandler';
 import type { ExecutionRunPermissionInteractionMode, ExecutionRunPermissionInteractionRequestKind } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
@@ -19,6 +20,7 @@ import { applyAllowedToolsToAllowlist } from '../applyPermissionAllowlistUpdates
 import type { PermissionResult } from '../BasePermissionHandler';
 import { applySessionModePermissionCeiling } from '@happier-dev/agents/sessionModes';
 import { resolveCausalPermissionMode } from '../causalPermissionMode';
+import { PLAN_HOLD_AGENT_GUIDANCE } from '../happierActionPermission';
 import { filterAutomaticPermissionDecision, isNativeSessionAnswerRecorded, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
 import { isNativePlanExit } from '../nativePlanExit';
 import { isToolAllowedForSession } from '../permissionToolIdentifier';
@@ -201,6 +203,9 @@ export function resolveImmediateToolPermission(input: Readonly<{
   if (isPlanExitInReadOnly(facts.nativePlanExit, mode, run ? run.permissionMode : facts.sessionModeKind, context)) {
     return native({ decision: 'denied', rationale: READ_ONLY_PLAN_EXIT_ANSWER });
   }
+  const planning = facts.sessionModeKind === 'plan';
+  const refusePlanEffect = () => ({ ...denyWithReasonCode('permission_exceeds_ceiling', PLAN_HOLD_AGENT_GUIDANCE),
+    storedRefusalReason: PLAN_WRITE_REFUSED_REASON_V1 });
   const selectedTool = context?.mcpToolPolicy?.selectedTool;
   const { mcpTool, mcpContext } = facts;
   if (facts.managedTransport) {
@@ -223,14 +228,14 @@ export function resolveImmediateToolPermission(input: Readonly<{
   }
   if (session?.isTitleDenied()) return native(deny('session_title_updates_disabled'));
   if (hostWorkspaceEffect && deniesHostMediatedFsWrites(mode)) {
-    return native({ ...deny('permission_exceeds_ceiling'), storedRefusalReason: workspaceWriteRefusalReason(mode) });
+    return native(planning ? refusePlanEffect() : { ...deny('permission_exceeds_ceiling'), storedRefusalReason: workspaceWriteRefusalReason(mode) });
   }
 
   const action = resolveProviderPermissionForHappierAction({
-    toolName, input: toolInput, permissionMode: mode,
+    toolName, input: toolInput, permissionMode: mode, sessionModeKind: facts.sessionModeKind,
     readCallerSession: session?.readCallerSession,
     callerIsSession: session !== undefined && run === undefined,
-    reviewVerification: detachedRun?.reviewVerification
+    reviewVerification: planning ? undefined : detachedRun?.reviewVerification
       ?? (context?.causalPermissionAuthority?.kind === 'admittedSessionInputV1'
         ? context.causalPermissionAuthority.reviewVerification : undefined),
   });
@@ -259,10 +264,17 @@ export function resolveImmediateToolPermission(input: Readonly<{
 
   if (mcpTool) {
     if (mcpTool.decision.approval === 'deny') {
+      if (planning && mcpTool.decision.source === 'permission_mode') return native(refusePlanEffect(), mcpTool);
       return native(deny(mcpTool.decision.exposed ? 'permission_exceeds_ceiling' : 'permission_denied'), mcpTool);
     }
     // A configured tool list admits eligibility. Only the occurrence owner can supply a prior grant.
     return native(mcpTool.decision.approval === 'allow' ? { decision: 'approved' } : null, mcpTool);
+  }
+
+  if (planning && isGenericSubAgentToolName(toolName.trim())) {
+    return context?.nativeSubagentInheritsPlan && context.nativeChoices
+      ? native({ decision: 'approved' }, 'native_plan_subagent')
+      : native(refusePlanEffect());
   }
 
   // ACP providers ask about their native edit when required. Their host file write
@@ -276,6 +288,8 @@ export function resolveImmediateToolPermission(input: Readonly<{
   if (deniesHostMediatedFsWrites(mode)) {
     // Loading a native skill does not write to the workspace, but its own tool permissions can matter.
     if (!run && isNativeSkillPermissionToolName(toolName)) return null;
+    // The effect of an unclassified external MCP tool is unknown. Plan needs a fresh answer.
+    if (planning && lower.startsWith('mcp__')) return null;
     // Native plan approval and unclassified external MCP offers keep their existing interaction.
     if (!run && (resolveAgentRequestKind(toolName) === 'user_action' || lower.startsWith('mcp__'))) {
       return session?.isAlwaysAutoApproved() ? native({ decision: 'approved' }) : null;
@@ -289,6 +303,7 @@ export function resolveImmediateToolPermission(input: Readonly<{
       return native({ decision: 'approved' }, 'workspace_read');
     }
     if (!lower || isPermissionGuardToolName(lower) || isSharedPermissionWriteLikeToolName(lower)) {
+      if (planning) return native(refusePlanEffect());
       return native({
         decision: 'denied',
         storedRefusalReason: workspaceWriteRefusalReason(mode),

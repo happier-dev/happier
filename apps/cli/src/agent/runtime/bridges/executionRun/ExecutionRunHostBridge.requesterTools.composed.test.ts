@@ -27,6 +27,7 @@ import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/mach
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionExecutor, readReviewStartActionResultV1 } from '@happier-dev/protocol/actions';
+import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -164,7 +165,11 @@ const openSessionAgent = async ({ session, directory, credentials, agentIdentity
 };
 
 /** Every Run's Agent does this with the tools it was given, then finishes. */
-const serveRunAgents = (fixture: Fixture, work: (tools: Client, opened: AgentSessionOpenRequest, context: AgentSessionRuntimeContext) => Promise<void>) => {
+const serveRunAgents = (
+  fixture: Fixture,
+  work: (tools: Client, opened: AgentSessionOpenRequest, context: AgentSessionRuntimeContext) => Promise<void>,
+  answer: object = { summary: 'Done.', deliverables: [] },
+) => {
   const failures: unknown[] = [];
   fixture.nativeOpen.mockImplementation(async (opened, context) => {
     let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
@@ -186,7 +191,7 @@ const serveRunAgents = (fixture: Fixture, work: (tools: Client, opened: AgentSes
           try { await work(tools.client, opened, context); }
           finally { await tools.close(); }
         })().catch(error => { failures.push(error); }).finally(() => {
-          emit({ kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify({ summary: 'Done.', deliverables: [] }) });
+          emit({ kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify(answer) });
           emit({ kind: 'turn-complete', turnId });
         });
         return { status: 'admitted' };
@@ -265,6 +270,51 @@ it.each([
     } finally { await parent.close(); }
   } });
 }, 60_000);
+
+it('runs a read-only planning helper, returns its plan, and refuses writes or another launch', { timeout: 60_000 }, async () => {
+  const parentMetadata = applyAcpSessionModeIntentSessionMetadata(
+    createTestMetadata({ machineId: 'admitted-machine', flavor: 'claude' }), { v: 1, modeId: 'plan', updatedAt: 1 },
+  );
+  await withAdmittedSessionRun({ resume: true, tools: accountTools, parentMetadata, registerHomeRoutes,
+    async run(fixture) {
+      const parent = await openSessionAgent(fixture, 'alice');
+      const start = {
+        backendTargetKeys: [buildBackendTargetKeyV2({ kind: 'agent', identity: fixture.agentIdentity })],
+        instructions: 'Inspect the workspace and propose a plan.',
+        permissionMode: 'read_only',
+      };
+      const childAnswers: Awaited<ReturnType<typeof call>>[] = [];
+      const failures = serveRunAgents(fixture, async (tools, opened, context) => {
+        expect(opened.configuration?.workspaceWrites).toBe('deny');
+        childAnswers.push(await call(tools, 'subagents.plan.start', start));
+        await expect(context.services.interactions.requestApproval({
+          kind: 'approval', title: 'Start a native helper',
+          subject: { kind: 'tool', name: 'Agent', toolCallId: 'native-helper', input: { prompt: 'Start another helper' } },
+        })).resolves.toMatchObject({ status: 'unavailable' });
+      }, { summary: 'Inspect before editing', sections: [] });
+      try {
+        const refused = await call(parent.client, 'subagents.plan.start', { ...start, permissionMode: 'workspace_write' });
+        expect(refused).toMatchObject({ isError: true, text: expect.stringContaining('permission_exceeds_ceiling') });
+        const started = await call(parent.client, 'subagents.plan.start', start);
+        expect(started, started.text).toMatchObject({ isError: false });
+        const output = JSON.parse(started.text);
+        expect(output).toMatchObject({ results: [{ ok: true, result: { runId: expect.any(String) } }] });
+        const { runId } = ExecutionRunStartResponseSchema.parse(output.results[0].result);
+        await vi.waitFor(async () => {
+          expect(await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId, includeStructured: true },
+            { verifiedPeerAuthority: 'present_user' })).toMatchObject({
+              run: { status: 'succeeded' },
+              structuredMeta: { kind: 'plan_output.v1', payload: { summary: 'Inspect before editing' } },
+            });
+        }, { timeout: 15_000 });
+        expect(failures).toEqual([]);
+        expect(childAnswers).toMatchObject([{ isError: true, text: expect.stringContaining('permission_exceeds_ceiling') }]);
+      } finally {
+        await parent.close();
+      }
+    },
+  });
+});
 
 it('limits the Agent of a colleague’s Run just like the Agent answering their message', async () => {
   await withAdmittedSessionRun({ resume: true, agentNativeHome: true, tools: accountTools,

@@ -198,6 +198,7 @@ export async function requestClaudeNativePermissionDecision(
     ...(allowSessionPersistence ? { allowSessionPersistence: true } : {}),
   }, { ...(options.signal ? { signal: options.signal } : {}),
     ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
+    ...(options.nativeSubagentInheritsPlan ? { nativeSubagentInheritsPlan: true } : {}),
     buildNativeChoices,
   });
   const selected = result.nativeChoice

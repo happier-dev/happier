@@ -1,6 +1,6 @@
 import { z } from 'zod/mini';
 
-import { SessionOwnerModeCatalogV2Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionModesMetadata, SessionOwnerModeCatalogV2Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { applySessionRuntimeModes } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
 import { applySessionControlsMetadata } from '@/agent/runtime/controls/publishSessionControlsMetadataBestEffort';
 import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -268,9 +268,20 @@ export function applySessionPermissionModeIntent(
     v: 1, permissionMode: fact.permissionMode, updatedAt: fact.updatedAt,
   });
   if (!fact.completedMode || (fact.permissionMode !== undefined && next === metadata)) return next;
+  return releaseSessionModeIntent(next, fact.completedMode, fact.updatedAt);
+}
+
+/** Release only the Mode selection the person answered. Run inside the Session owner update. */
+export function releaseSessionModeIntent(
+  metadata: Metadata,
+  expected: Readonly<{ modeId: string; updatedAt: number }>,
+  updatedAt: number,
+): Metadata {
   const mode = readAcpSessionModeIntentFromMetadata(metadata);
-  if (mode?.modeId !== fact.completedMode.modeId || mode.updatedAt !== fact.completedMode.updatedAt) return next;
-  return applyAcpSessionModeIntentSessionMetadata(next, { v: 1, modeId: null, updatedAt: fact.updatedAt });
+  if (mode?.modeId !== expected.modeId || mode.updatedAt !== expected.updatedAt) return metadata;
+  return applyAcpSessionModeIntentSessionMetadata(metadata, {
+    v: 1, modeId: null, updatedAt: Math.max(updatedAt, readSessionModesMetadata(metadata)?.updatedAt ?? 0),
+  });
 }
 
 /** One merge for a clean exit, run by the runner when it holds the owner key and by its daemon otherwise. */

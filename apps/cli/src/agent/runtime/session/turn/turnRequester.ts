@@ -2,6 +2,7 @@ import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessio
 import { readCurrentSessionGoalItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { isFromAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { UserMessage } from '@/api/types';
@@ -97,9 +98,10 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
   };
   // Stored history still serves ordinary continuations. Only input admitted here can authorize a Goal turn.
   let hasLocallyAdmittedInput = false;
+  const isPlanning = () => resolveSessionModeKind(session.getMetadataSnapshot?.()) === 'plan';
   const limit: TurnRequester['limit'] = (startedBy, goalSetterAccountId) => {
     if (goalSetterAccountId !== undefined) {
-      if (!hasLocallyAdmittedInput) return null;
+      if (!hasLocallyAdmittedInput || isPlanning()) return null;
       const person = relayed ?? lastTyped?.person ?? undefined;
       const accountId = person ? person.requester?.accountId : session.ownAccountId;
       return accountId === goalSetterAccountId ? { person } : null;
@@ -189,7 +191,7 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
         if (allowed === undefined) ownerGoalAccess = undefined;
         if (!allowed || !mayClaim()) return null;
         const currentGoal = readActiveGoal(session);
-        if (!currentGoal || !isOpeningGoal(currentGoal)) return null;
+        if (!currentGoal || !isOpeningGoal(currentGoal) || isPlanning()) return null;
       }
       return ownAccount(turnId);
     },

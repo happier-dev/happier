@@ -297,6 +297,7 @@ export function isSessionSpawnHomeDefaultsReadEffectV1(rootActionId: string, eff
 }
 export const SESSION_PERMISSION_RESPOND_ACTION_ID_V1 = 'session.permission.respond' as const;
 export const SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 = 'session.permission_mode.set' as const;
+export const SESSION_MODE_SET_ACTION_ID_V1 = 'session.mode.set' as const;
 export function isAgentCurrentSessionPermissionActionIdV1(actionId: string): boolean {
   return actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1
     || actionId === SESSION_PERMISSION_MODE_SET_ACTION_ID_V1
