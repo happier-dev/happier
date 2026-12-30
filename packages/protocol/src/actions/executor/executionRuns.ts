@@ -201,12 +201,12 @@ async function prepareExecutionRunPresetV1(
   const admitted = ExecutionRunStartActionRequestSchema.safeParse({
     ...authored,
     launchProfileId: presetId,
+    permissionMode: selected.permissionMode ?? defaultExecutionRunPermissionMode(authored.intent),
     ...(role ? { roleId: role.roleId } : {}),
     ...selected.secrets,
     ...selected.options,
     ...(fields ? {
       backendTarget: authored.backendTarget ?? fields.agentTarget,
-      permissionMode: selected.permissionMode,
       ...selected.model,
       ...(selected.agentDefault ? { childSelection: 'agentDefault' as const } : {}),
       ...(selected.connectedServices ? { connectedServices: selected.connectedServices } : {}),

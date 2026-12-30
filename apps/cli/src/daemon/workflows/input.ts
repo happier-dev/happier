@@ -158,7 +158,7 @@ export type WorkflowValueResolutionRuntime = Readonly<{
     producer: WorkflowAuthoredProducerRef,
   ) => Promise<Readonly<{ directory: string; checkoutRootPath: string }>>;
   resolveProducerSession?: (producer: WorkflowAuthoredProducerRef) => Promise<Readonly<{ serverId: string; sessionId: string }>>;
-  resolveProducerInput?: (producer: WorkflowAuthoredProducerRef) => Promise<readonly WorkflowJsonValue[]>;
+  resolveProducerGoalRevision?: (producer: WorkflowAuthoredProducerRef) => Promise<string | null | undefined>;
   resolveLoopTrailingCount?: (
     reference: Extract<WorkflowValueReference, { kind: 'loop_trailing_count' }>,
   ) => Promise<number>;
@@ -258,12 +258,9 @@ export async function resolveWorkflowValueReference(
     }
     case 'session_context_field': {
       if (reference.field === 'goal.revision') {
-        if (!runtime.resolveProducerInput) throw new WorkflowInputResolutionError('invalid_reference_scope');
-        for (const value of await runtime.resolveProducerInput(reference.producer)) {
-          const context = WorkflowSessionContextV1Schema.safeParse(value);
-          if (context.success) return context.data.goal?.revision ?? null;
-        }
-        throw new WorkflowInputResolutionError('invalid_reference_scope');
+        const revision = await runtime.resolveProducerGoalRevision?.(reference.producer);
+        if (revision === undefined) throw new WorkflowInputResolutionError('invalid_reference_scope');
+        return revision;
       }
       if (!runtime.resolveSessionContextField) throw new WorkflowInputResolutionError('invalid_reference_scope');
       return await runtime.resolveSessionContextField(reference.field);

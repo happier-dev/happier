@@ -500,18 +500,18 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       reason: PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1 };
     const unhealthy = { ...healthy, status: 'actionNeeded', reason: 'probe_failed' };
     const backup = { kind: 'backups', owner: 'deploymentBackups', environmentId: 'env', status: 'actionNeeded', reason: 'no_verified_backup_yet' };
-    const healthyRun = await run([{ ...project, status: 'ready', facts: [healthy] }, []], {}, null);
+    const healthyRun = await run([{ ...project, status: 'ready', facts: [healthy] }, [], []], {}, null);
     expect(healthyRun).toMatchObject({ outcome: 'no_work', findings: '' });
-    const unhealthyRun = await run([{ ...project, status: 'actionNeeded', facts: [unhealthy] }, []], {}, null);
+    const unhealthyRun = await run([{ ...project, status: 'actionNeeded', facts: [unhealthy] }, [], []], {}, null);
     expect(unhealthyRun).toMatchObject({ outcome: 'continue', findings: JSON.stringify([unhealthy]) });
-    const unverifiedRun = await run([{ ...project, status: 'actionNeeded', facts: [healthy, backup] }, []], {}, null);
+    const unverifiedRun = await run([{ ...project, status: 'actionNeeded', facts: [healthy, backup] }, [], []], {}, null);
     expect(unverifiedRun).toMatchObject({ outcome: 'continue', findings: JSON.stringify([backup]) });
     expect(new Set([healthyRun.fingerprint, unhealthyRun.fingerprint, unverifiedRun.fingerprint]).size).toBe(3);
     await expect(run([], {}, { health: { status: 'healthy' } })).rejects.toMatchObject({ code: 'source_unavailable' });
     await expect(run([{ ...project, status: 'ready', facts: [{ ...healthy, reason: 'health_checks_configured',
       healthCoverage: { sourceRevision: 'current', observerMachineId: 'controller', checkCount: 1, domains: [] },
-    }] }, []], {}, null)).rejects.toMatchObject({ code: 'source_unavailable' });
-    await expect(run([{ ...project, status: 'unavailable', facts: [{ ...healthy, status: 'unavailable' }] }, []], {}, null))
+    }] }, [], []], {}, null)).rejects.toMatchObject({ code: 'source_unavailable' });
+    await expect(run([{ ...project, status: 'unavailable', facts: [{ ...healthy, status: 'unavailable' }] }, [], []], {}, null))
       .rejects.toMatchObject({ code: 'source_unavailable' });
   });
 
@@ -540,10 +540,11 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       { kind: 'backups', status: 'ready' }] };
     const occurrence = { triggerId: 'schedule', dueAt: 1_800_000_000_000, lastRunAt: null };
     const scheduleResult = (missedSchedules: unknown[]) => [{ index: 0, status: 'completed', results: {
+      other: { sets: [{ automationId: 'other-backup', health: 'available', missedSchedules: [occurrence] }] },
       [read.id]: { sets: [{ automationId: 'backup', health: 'available', missedSchedules }] },
     } }];
-    expect(await run([healthy, scheduleResult([])], {}, null)).toMatchObject({ outcome: 'no_work' });
-    const missed = await run([healthy, scheduleResult([occurrence])], {}, null);
+    expect(await run([healthy, scheduleResult([]), ['backup']], {}, null)).toMatchObject({ outcome: 'no_work' });
+    const missed = await run([healthy, scheduleResult([occurrence]), ['backup']], {}, null);
     expect(missed).toMatchObject({ outcome: 'continue' });
     expect(JSON.parse(String(missed.findings))).toContainEqual({ kind: 'backups', reason: 'backup_schedule_missed',
       automationId: 'backup', ...occurrence });

@@ -361,6 +361,50 @@ describe('occurrence-seeded workflow execution', () => {
     expect(store.list().filter(row => row.blockKind === 'step').map(row => row.blockId)).toEqual(['second']);
   });
 
+  it.each([
+    { input: 'pin without source', index: 2, pinned: true, seeded: false, values: ['pinned:first:1'] },
+    { input: 'recorded result without source', index: 2, pinned: false, seeded: false, values: ['first:1'] },
+    { input: 'pin with source', index: 2, pinned: true, seeded: true, values: ['pinned:first:1'] },
+    { input: 'recorded result with source', index: 2, pinned: false, seeded: true, values: ['first:1'] },
+    { input: 'pin in the first round', index: 0, pinned: true, seeded: false, values: [] },
+  ])('binds the previous iteration for a Test Step with $input', async ({ index, pinned, seeded, values }) => {
+    const loop = { kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 3 } },
+      body: [step('first'), step('second', [{
+        ...previous, producer: { blockId: 'first', scope: { kind: 'previous_iteration', loopBlockId: 'rounds' } }, optional: true,
+      }])],
+    } satisfies WorkflowDefinitionV1['blocks'][number];
+    const workflow = definition([{
+      kind: 'parallel', id: 'work', failurePolicy: 'collect_outcomes',
+      branches: [{ id: 'rounds-branch', blocks: [loop] }, { id: 'other-branch', blocks: [step('other')] }],
+    }]);
+    const source = await sourceFacts(workflow, {});
+    const fromOccurrencePath = { blockId: 'second', scope: [
+      { kind: 'branch', blockId: 'work', branchId: 'rounds-branch' },
+      { kind: 'iteration', blockId: 'rounds', index },
+    ] } satisfies WorkflowInvocationPathV1;
+    const sourceAttemptId = source.facts.find(({ progress }) => progress.invocationPath.blockId === 'second'
+      && progress.invocationPath.scope.some(part => part.kind === 'iteration' && part.index === index))!.index.id;
+    const mockOutputs = seeded && !pinned ? [] : source.facts.flatMap(({ progress }) => {
+      const occurrencePath = progress.invocationPath;
+      const round = occurrencePath.scope.at(-1);
+      if (occurrencePath.blockId !== 'first' || round?.kind !== 'iteration' || round.index > index
+        || progress.result === undefined) return [];
+      return [{ occurrencePath, output: pinned ? `pinned:${progress.result}` : progress.result }];
+    });
+
+    const calls: unknown[] = [];
+    const target = coordinator(undefined, async ({ step, input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push([step.id, input.values]);
+      return { kind: 'completed', result: 'new' };
+    });
+    const result = await target.run({ runId: targetRunId, definition: workflow, inputs: {},
+      executionSeed: { kind: 'test_step', fromOccurrencePath, mockOutputs,
+        ...(seeded ? { source: { ...source, sourceAttemptId } } : {}) },
+    });
+    expect({ result, calls }).toEqual({ result: { state: 'succeeded' }, calls: [['second', values]] });
+  });
+
   it.each([undefined, true] as const)('uses the exact pinned loop item for a new Test Step (optional: %s)', async optional => {
     const loop = { kind: 'loop', id: 'choices', body: [step('first')], repetition: {
       kind: 'items', items: { kind: 'literal', value: ['Alpha', 'Beta'] }, execution: 'sequential', failurePolicy: 'fail_stop',

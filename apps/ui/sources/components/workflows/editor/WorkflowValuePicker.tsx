@@ -91,6 +91,7 @@ export function WorkflowValuePicker(props: Readonly<{
     draft: WorkflowEditorDraft;
     consumerBlockId: WorkflowReferenceConsumerTarget;
     continuation?: boolean;
+    allowStructuredTriggerEvent?: boolean;
     /** `null`: nothing is chosen yet. */
     reference: WorkflowValueReference | null;
     label: string;
@@ -111,10 +112,12 @@ export function WorkflowValuePicker(props: Readonly<{
     const triggerSetupNote = useWorkflowTriggerSetupNote();
     const [open, setOpen] = React.useState(false);
     const [pathOpen, setPathOpen] = React.useState(false);
-    const { draft, consumerBlockId, continuation, reference, fixedOnly, resultOnly } = props;
+    const { draft, consumerBlockId, continuation, reference, fixedOnly, resultOnly, allowStructuredTriggerEvent } = props;
     const options = React.useMemo(() => fixedOnly === true ? [] : listWorkflowConditionValueOptions(draft, consumerBlockId,
-        continuation === true ? { continuation: true } : undefined, valueContext)
-        .filter(option => resultOnly !== true || option.reference.kind === 'result'), [consumerBlockId, continuation, draft, fixedOnly, resultOnly, valueContext]);
+        continuation === true ? { continuation: true } : undefined,
+        allowStructuredTriggerEvent === true ? { ...valueContext, allowStructuredTriggerEvent } : valueContext)
+        .filter(option => resultOnly !== true || option.reference.kind === 'result'),
+    [allowStructuredTriggerEvent, consumerBlockId, continuation, draft, fixedOnly, resultOnly, valueContext]);
     const fixed = reference?.kind === 'literal' && props.onChooseFixedValue !== undefined;
     const selectedId = reference === null ? null : fixed ? FIXED_VALUE : JSON.stringify(reference);
     const label = reference === null ? t('workflows.condition.chooseValue')

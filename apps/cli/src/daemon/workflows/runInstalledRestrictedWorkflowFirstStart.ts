@@ -35,7 +35,7 @@ import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { invalidateActiveAutomationRun, type ActiveAutomationRun } from '../automation/automationRunInvalidation';
 import { startAutomationLeaseHeartbeat } from '../automation/automationLeaseHeartbeat';
 import {
-  openAutomationKeptStartMaterialV1, readRestrictedWorkflowRunClaimPlaintext, useArmedWorkflowRunClaimV1,
+  deriveKeptWorkflowObservationKeyV1, openAutomationKeptStartMaterialV1, readRestrictedWorkflowRunClaimPlaintext, useArmedWorkflowRunClaimV1,
   type KeptWorkflowSessionV1, type RestrictedWorkflowFirstStart,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { WorkflowClaimForCoordination } from './worker';
@@ -330,16 +330,20 @@ export async function coordinateInstalledKeptWorkflowClaim(
         signIns: signIns && readKeptSignInsForStart(signIns, Date.now(), accountId === custodianAccountId) } });
     }
     if (!seed) return unavailable;
+    const { material } = opened;
+    const keptClaim = workflow.automationCause?.kind === 'trigger'
+      ? { ...workflow, deriveObservationReservationKey: () => deriveKeptWorkflowObservationKeyV1(material) }
+      : workflow;
     const makeRandomBytes = (length: number) => new Uint8Array(randomBytes(length));
-    return await useArmedWorkflowRunClaimV1({ material: opened.material, runId: run.id, accountCurrentness, randomBytes: makeRandomBytes,
+    return await useArmedWorkflowRunClaimV1({ material, runId: run.id, accountCurrentness, randomBytes: makeRandomBytes,
       use: async start => {
         workflow.signal?.throwIfAborted();
         const signIns = start.signIns && readKeptSignInsForStart(start.signIns, Date.now(), accountId === custodianAccountId);
         const prepared = { ...start, signIns: await sealKeptRunStartEnvironments(signIns, seed,
           { homeId, accountId, runId: run.id, installationId }, makeRandomBytes) };
-        return await coordinate(workflow.acceptedEnvelope === undefined
-          ? { ...workflow, restrictedFirstStart: { ...prepared, keptStart: true } } : workflow,
-        { machineAdmission, birth: null, kept: { mode: 'e2ee', homeId, start: prepared, namedSessions: opened.material.namedSessions } });
+        return await coordinate(keptClaim.acceptedEnvelope === undefined
+          ? { ...keptClaim, restrictedFirstStart: { ...prepared, keptStart: true } } : keptClaim,
+        { machineAdmission, birth: null, kept: { mode: 'e2ee', homeId, start: prepared, namedSessions: material.namedSessions } });
       },
     }) ?? rearmRequired;
   } finally { seed?.fill(0); }

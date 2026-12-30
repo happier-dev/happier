@@ -25,6 +25,7 @@ import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFolderArrivalEventSourceAdapter, FOLDER_FILE_ARRIVED_EVENT, FolderFileArrivedPayloadV1Schema } from "../../../../../packages/plugins/machine-services/src/folderArrivalEvents";
+import { projectMachineServiceObservationForSource, projectNativeEventObservationAdmissionInput } from "../../../../../packages/plugins/machine-services/src/machineOutcomeEvents";
 import { MACHINE_SERVICES_PLUGIN_ID } from "../../../../../packages/plugins/machine-services/src/healthSetup";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
@@ -5399,6 +5400,174 @@ describe("Automation Event admission", () => {
                 eventLocalId: eventRef.localId, subjectKind: "environment" } });
             expect(JSON.parse(retained.definitionEnvelope!)).toMatchObject({ t: "plain", v: { definition: { subject } } });
         } finally { await app.close(); }
+    });
+
+    it.each(["plain", "e2ee"] as const)("reopens History with distinct Project and filter exclusions (%s)", async mode => {
+        const eventRef = { pluginId: MACHINE_SERVICES_PLUGIN_ID, localId: "project-script-failed" };
+        const { createAdoptedDefinitionSet } = await loadCurrentAutomationAdmissionSources();
+        const manifest = readStoredPluginManifestV2(readIndexedBundledDeclarationManifest(new URL(
+            "../../../../cli/assets/bundled-plugin-manifests/machine-services.json", import.meta.url,
+        )), eventRef.pluginId);
+        if (!manifest) throw new Error("Missing the Machine services declaration");
+        const event = manifest.contributes.events?.find(candidate => candidate.id === eventRef.localId);
+        if (!event) throw new Error("Missing the Project script failure declaration");
+        const setupId = `${eventRef.localId}/setup`;
+        const base = releaseFacts({ eventRef });
+        const release = normalizePluginReleaseFactsV1({ ...base, normalizedManifest: {
+            ...base.normalizedManifest, contributes: {
+                actions: manifest.contributes.actions?.filter(action => action.id === setupId), events: [event],
+            },
+        } });
+        await seed({ eventRef });
+        await db.accountPluginRelease.update({
+            where: { accountId_pluginId_version: { accountId: ACCOUNT_ID, pluginId: eventRef.pluginId, version: PLUGIN_VERSION } },
+            data: { normalizedManifest: release.normalizedManifest },
+        });
+        const keyPair = tweetnacl.sign.keyPair();
+        await db.machine.update({ where: { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } },
+            data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+
+        const selectedProject = "private-selected-project";
+        const otherProject = "private-other-project";
+        const otherProjectOperation = "private-other-project-operation";
+        const matchingOperation = "private-matching-operation";
+        const source = { eventRef, sourceContractVersion: 1, sourceInstanceId: "selected-machine-project-events",
+            sourceConfig: { v: 1, serverId: SERVER_IDENTITY_ID, machineId: MACHINE_ID } } as const;
+        const selector = { automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, triggerRevision: 1, sourceSelectorId: SOURCE_SELECTOR_ID };
+        const e2ee = mode === "e2ee" ? await configureE2eeAccount() : undefined;
+        const storage = e2ee ? {
+            mode: "e2ee" as const, material: e2ee.snapshot.material,
+            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: e2ee.accountScopedWriteV2At }),
+            randomBytes: tweetnacl.randomBytes,
+        } : { mode: "plain" as const };
+        await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: {
+            definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                ...storage,
+                binding: { v: 1, ...selector, triggerKind: "pluginEvent", eventRef },
+                definition: {
+                    v: 1, sourceInstanceId: source.sourceInstanceId, sourceConfig: source.sourceConfig, displayLabel: "Selected Project",
+                    subject: { kind: "project", serverId: SERVER_IDENTITY_ID, projectKey: selectedProject },
+                    filter: { v: 1, all: [{ op: "in", field: "/operationId", values: [otherProjectOperation, matchingOperation] }] },
+                    maximumObservationAgeMs: null,
+                },
+            })),
+        } });
+        const workflow = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Investigate failure" });
+        if (workflow.workflow.t !== "plain") throw new Error("Expected a plain Workflow fixture");
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(storage.mode === "e2ee" ? {
+            ...workflow, workflow: { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                ...storage, kind: "automation_template_payload", payload: workflow.workflow.v,
+            }) },
+        } : workflow);
+        if (recipe.kind !== "available") throw new Error("Invalid Workflow recipe");
+        await db.automation.update({ where: { id: AUTOMATION_ID }, data: { templateCiphertext: recipe.serialized, targetType: null } });
+
+        const materialization = { pluginId: eventRef.pluginId, machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID };
+        const actionCaller = { pluginId: eventRef.pluginId, occurrenceId: caller.occurrenceId, sourceCustody: caller.sourceCustody, materialization };
+        const app = createAuthenticatedTestApp();
+        registerAutomationEventRoutes(app as never);
+        registerWorkflowRunStorageRoutes(app);
+        const headers = { "x-test-user-id": ACCOUNT_ID };
+        const injectSigned = async (path: string, body: unknown) => {
+            const response = await app.inject({ method: "POST", url: path, headers: {
+                ...headers, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPublisherHeader({ body, keyPair, path }),
+            }, payload: body });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+        };
+        const emitUpdate = vi.spyOn(eventRouter, "emitUpdate").mockImplementation(() => {});
+        try {
+            const adopted = createAdoptedDefinitionSet({
+                credentials: { token: "test-token", encryption: e2ee?.snapshot.material ?? { type: "legacy", secret: new Uint8Array(32) } },
+                caller: materialization,
+                occurrenceId: caller.occurrenceId,
+                sourceCustody: caller.sourceCustody,
+                transport: { kind: "checkpointedPull" },
+                occurrenceSignal: new AbortController().signal,
+                isOccurrenceCurrent: () => true,
+                revalidateCallerMaterialization: async () => true,
+                revalidateCallerOccurrence: async () => true,
+                readStoredDefinitions: async ({ input, caller }: DynamicRecord) => injectSigned(
+                    AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1,
+                    AutomationEventStoredDefinitionsReadHttpRequestV1Schema.parse({ v: 1, caller, input }),
+                ),
+                resolveAccountEncryptionCurrentness: async (): Promise<AccountEncryptionCurrentnessResponse> => {
+                    const account = await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID },
+                        select: { seq: true, updatedAt: true } });
+                    return { mode, version: account.seq, updatedAt: account.updatedAt.getTime(),
+                        signingKeyFingerprint: null, contentKeyFingerprint: e2ee?.accountCurrentness.contentKeyFingerprint ?? null,
+                        accountScopedWriteV2At: e2ee?.accountScopedWriteV2At ?? null, recipientEnvelopeReadiness: { status: "available" } };
+                },
+                resolveAccountEncryptionMaterial: async () => e2ee?.snapshot ?? null,
+            });
+            await expect(adopted.refresh()).resolves.toMatchObject({ kind: "adopted" });
+            const deliver = async (projectId: string, operationId: string) => {
+                const occurredAt = 1_795_779_223_421;
+                const observation = projectMachineServiceObservationForSource({
+                    kind: "projectScriptFailed", serverId: SERVER_IDENTITY_ID, machineId: MACHINE_ID, occurredAt,
+                    settlement: { project: { serverId: SERVER_IDENTITY_ID, projectId }, operationId,
+                        errorCode: "project_command_step_failed" },
+                }, source, occurredAt + 1);
+                if (!observation) throw new Error("Expected the real Project script failure observation");
+                const requests = await adopted.prepareAdmission({
+                    accountId: ACCOUNT_ID, caller: actionCaller, randomBytes: tweetnacl.randomBytes,
+                    input: { ...projectNativeEventObservationAdmissionInput(observation), definitions: [selector] },
+                });
+                if (!requests) throw new Error("Expected a prepared Event admission");
+                const results = [];
+                for await (const request of requests) {
+                    const body = AutomationEventActionHttpRequestSchemasV1["automation.event.admit"].parse(request);
+                    if (mode === "e2ee") {
+                        expect(body).not.toHaveProperty("input");
+                        for (const privateValue of [projectId, operationId, selectedProject, otherProjectOperation, matchingOperation, "project_command_step_failed"]) {
+                            expect(JSON.stringify(body)).not.toContain(privateValue);
+                        }
+                    }
+                    const response = await injectSigned(AutomationEventActionHttpPathsV1["automation.event.admit"], body);
+                    results.push(...AutomationEventAdmitHttpResultV1Schema.parse(response).results);
+                }
+                return results;
+            };
+            const readHistory = async () => {
+                const response = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers, payload: {
+                    operation: "list",
+                    request: { automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, includeTriggerDispositions: true },
+                    pageByteLimit: 1_000_000,
+                } });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            const skipped = { kind: "skipped", reason: "filtered", checkpointSafe: true };
+            await expect(deliver(otherProject, otherProjectOperation)).resolves.toEqual([skipped]);
+            await expect(deliver(otherProject, otherProjectOperation)).resolves.toEqual([{ kind: "observed", checkpointSafe: true }]);
+            await expect(deliver(selectedProject, "private-rejected-operation")).resolves.toEqual([skipped]);
+            await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).resolves.toBe(0);
+            const executionWakes = () => emitUpdate.mock.calls.filter(([update]) => update.payload.body.t === "automation-run-updated"
+                && update.recipientFilter?.type === "machine-only");
+            expect(executionWakes()).toHaveLength(0);
+            const first = await readHistory();
+            expect(first.triggerDispositions).toHaveLength(2);
+            expect(first.triggerDispositions).toEqual(expect.arrayContaining([
+                expect.objectContaining({ disposition: "no_matching_event", reasonCode: "filtered", contentLocked: mode === "e2ee" }),
+                expect.objectContaining({ disposition: "filter_rejected", reasonCode: "filtered", contentLocked: mode === "e2ee" }),
+            ]));
+            if (mode === "e2ee") {
+                for (const disposition of first.triggerDispositions) expect(disposition).not.toHaveProperty("filterRuleIndex");
+            }
+
+            const admitted = await deliver(selectedProject, matchingOperation);
+            expect(admitted).toHaveLength(1);
+            const [matched] = admitted;
+            if (matched?.kind !== "admitted") throw new Error("Expected the matching Project Event to be admitted");
+            expect(matched.checkpointSafe).toBe(true);
+            expect(executionWakes()).toHaveLength(1);
+            const reopened = await readHistory();
+            expect(reopened.runs).toEqual([expect.objectContaining({ id: matched.runId, state: "queued" })]);
+            expect(reopened.triggerDispositions).toEqual(first.triggerDispositions);
+        } finally {
+            emitUpdate.mockRestore();
+            await app.close();
+        }
     });
 
     it("rejoins the post-creation deployment Run and skips the older receipt on reconnect", async () => {

@@ -1,5 +1,5 @@
 import { isJsonObject, type JsonValue } from '../json/strictJsonValue.js';
-import type { PluginJsonSchemaV2 } from '../plugins/contributions/jsonSchema.js';
+import type { PluginJsonSchemaV2, PluginJsonValueV2 } from '../plugins/contributions/jsonSchema.js';
 import { resolveWorkflowDecisionModeResultContractV1, type WorkflowBlock, type WorkflowResultContract, type WorkflowStep } from './workflowV1.js';
 
 /**
@@ -26,23 +26,88 @@ const workflowCodeResultReservedFields = [
   { name: 'summary', types: ['string', 'null'], description: 'a string or null' },
 ] as const;
 
+function readCodeResultValueType(value: unknown): string {
+  return value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+}
+
+function codeResultAllowsType(allowed: readonly string[], type: string): boolean {
+  return allowed.includes(type === 'integer' ? 'number' : type);
+}
+
 export function findInvalidWorkflowCodeResultFields(readType: (field: string) => string | undefined) {
   return workflowCodeResultReservedFields.filter(({ name, types }) => {
     const fieldType = readType(name);
-    return fieldType !== undefined && !types.some(type => type === fieldType);
+    return fieldType !== undefined && !codeResultAllowsType(types, fieldType);
   });
 }
 
 export function readWorkflowCodeResultValueError(value: unknown): string | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (readCodeResultValueType(value) !== 'object') {
     return 'Code step output must be a JSON object.';
   }
   const record = value as Record<string, unknown>;
   const [invalid] = findInvalidWorkflowCodeResultFields(name => {
     const field = record[name];
-    return field === undefined ? undefined : field === null ? 'null' : typeof field;
+    return field === undefined ? undefined : readCodeResultValueType(field);
   });
   return invalid && `Code step output field "${invalid.name}" must be ${invalid.description} when present.`;
+}
+
+/** Proves exclusions from local constraints and alternatives. Other schema relationships stay with runtime validation. */
+function schemaExcludesCodeResult(
+  schema: PluginJsonSchemaV2,
+  excludes: (schema: PluginJsonSchemaV2) => boolean,
+): boolean {
+  if (schema.$ref !== undefined) return false;
+  const branchExcludes = (branch: PluginJsonSchemaV2) => schemaExcludesCodeResult(branch, excludes);
+  return excludes(schema)
+    || schema.allOf?.some(branchExcludes) === true
+    || schema.anyOf?.every(branchExcludes) === true
+    || schema.oneOf?.every(branchExcludes) === true;
+}
+
+function schemaKeywordsExcludeCodeResult(
+  schema: PluginJsonSchemaV2,
+  allowedTypes: readonly string[],
+  rejectsLiteral: (value: PluginJsonValueV2) => boolean,
+): boolean {
+  return (schema.type !== undefined && !codeResultAllowsType(allowedTypes, schema.type))
+    || (schema.const !== undefined && rejectsLiteral(schema.const))
+    || schema.enum?.every(rejectsLiteral) === true;
+}
+
+function requiredCodeResultFieldIsIncompatible(
+  schema: PluginJsonSchemaV2,
+  { name, types }: (typeof workflowCodeResultReservedFields)[number],
+): boolean {
+  const property = schema.properties?.[name];
+  return schema.$ref === undefined && property !== undefined && schema.required?.includes(name) === true
+    && schemaExcludesCodeResult(property, branch => schemaKeywordsExcludeCodeResult(
+      branch, types, value => !codeResultAllowsType(types, readCodeResultValueType(value)),
+    ));
+}
+
+export function findInvalidWorkflowCodeResultDeclaration(
+  schema: PluginJsonSchemaV2,
+): readonly Readonly<{ path: readonly string[]; message: string }>[] {
+  const invalidFields = workflowCodeResultReservedFields.filter(field => {
+    const type = schema.properties?.[field.name]?.type;
+    return (type !== undefined && !codeResultAllowsType(field.types, type))
+      || requiredCodeResultFieldIsIncompatible(schema, field);
+  });
+  if (invalidFields.length > 0) {
+    return invalidFields.map(({ name, description }) => ({
+      path: ['properties', name],
+      message: `Code step output field "${name}" must be ${description} when present.`,
+    }));
+  }
+  if (schemaExcludesCodeResult(schema, branch => (
+    schemaKeywordsExcludeCodeResult(branch, ['object'], value => readWorkflowCodeResultValueError(value) !== undefined)
+    || (branch !== schema && workflowCodeResultReservedFields.some(field => requiredCodeResultFieldIsIncompatible(branch, field)))
+  ))) {
+    return [{ path: [], message: 'Code step output schema must allow a JSON object with valid Code result fields.' }];
+  }
+  return [];
 }
 
 const DEFAULT_WORKFLOW_CODE_RESULT_CONTRACT = {

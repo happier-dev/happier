@@ -1044,9 +1044,13 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 continue;
             }
             if (definition.outcome.kind === "skipped") {
-                assignGroupResult(results, group, skipped(definition.outcome.reason));
-                if (definition.outcome.reason === "filtered") {
-                    collectFilteredEventDisposition({ trigger, group, occurrenceKey: definition.occurrenceKey, evaluated, filteredGroups, entries });
+                const { reason } = definition.outcome;
+                const subjectMismatch = reason === "subjectMismatch";
+                assignGroupResult(results, group, skipped(subjectMismatch ? "filtered" : reason));
+                if (reason === "filtered" || subjectMismatch) {
+                    collectFilteredEventDisposition({
+                        trigger, group, occurrenceKey: definition.occurrenceKey, evaluated, filteredGroups, entries, subjectMismatch,
+                    });
                 }
                 continue;
             }

@@ -218,8 +218,12 @@ export function projectLocalServiceMachineSummaryV1(snapshot: Readonly<{
   generatedAt: number;
   refreshState: string;
   entries: readonly (Parameters<typeof localServiceListenerGroupKey>[0] & Parameters<typeof isLocalServiceInventoryTargetV1>[0]
-    & Readonly<{ state: string }>)[];
-  backgroundPrograms?: readonly Readonly<{ id: string; status: string; ports?: readonly unknown[] }>[];
+    & Readonly<{ id: string; state: string }>)[];
+  backgroundPrograms?: readonly Readonly<{
+    id: string;
+    status: string;
+    ports?: readonly Pick<SessionBackgroundProgramPortV1, 'inventoryId'>[];
+  }>[];
   diagnostics: readonly unknown[];
 }>): LocalServiceMachineSummaryV1 {
   const codes = snapshot.diagnostics.flatMap(diagnostic => diagnostic && typeof diagnostic === 'object'
@@ -227,14 +231,20 @@ export function projectLocalServiceMachineSummaryV1(snapshot: Readonly<{
   if (snapshot.refreshState === 'error') return { v: 1, state: codes.includes('local_services_inventory_probe_failed') ? 'unknown' : 'error' };
   if (codes.some(code => code.startsWith('local_services_inventory_'))) return { v: 1, state: 'disabled' };
   if (snapshot.generatedAt === 0) return { v: 1, state: 'unknown' };
-  const listeners = new Set(snapshot.entries.filter(entry => entry.state === 'listening' && isLocalServiceInventoryTargetV1(entry))
-    .map(localServiceListenerGroupKey));
-  const nonListeningBackgroundIds = new Set(
+  const listeners = new Set<string>();
+  const countedListenerIds = new Set<string>();
+  for (const entry of snapshot.entries) {
+    if (entry.state === 'listening' && isLocalServiceInventoryTargetV1(entry)) {
+      listeners.add(localServiceListenerGroupKey(entry));
+      countedListenerIds.add(entry.id);
+    }
+  }
+  const uncountedProgramIds = new Set(
     (snapshot.backgroundPrograms ?? [])
-      .filter(program => program.status === 'running' && (program.ports?.length ?? 0) === 0)
+      .filter(program => program.status === 'running' && !program.ports?.some(port => countedListenerIds.has(port.inventoryId)))
       .map(program => program.id),
   );
-  return { v: 1, state: 'ready', runningCount: listeners.size + nonListeningBackgroundIds.size };
+  return { v: 1, state: 'ready', runningCount: listeners.size + uncountedProgramIds.size };
 }
 
 export const LocalServiceInventoryCountResponseV1Schema = lazyZodSchema(() => z.strictObject({

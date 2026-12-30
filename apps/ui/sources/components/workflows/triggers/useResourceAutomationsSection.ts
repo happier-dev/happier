@@ -216,8 +216,13 @@ function useResourceAutomationSelection(props: Pick<ResourceSectionInput,
 /**
  * A preview reads the selected attachment page. Only previews that name what runs need Workflow titles and, for an
  * automation holding its own steps, the Session's sets that its Automations page reads too.
+ * An exact total needs all attachment pages while the preview is presented.
  */
-export function useResourceAutomationPreview(subject: AutomationSubjectV1, readTitles = true) {
+export function useResourceAutomationPreview(subject: AutomationSubjectV1, options: Readonly<{
+    readTitles?: boolean;
+    readAllPages?: boolean;
+}> = {}) {
+    const { readTitles = true, readAllPages = false } = options;
     const { read, accountLifetime, demanded } = useResourceAutomationSelection({ subject });
     const titles = useTriggerThenOptions({ libraryEnabled: false, accountLifetime,
         ...(demanded && readTitles ? { sets: read.sets, attachedPage: read.attachedPage } : {}) });
@@ -227,10 +232,15 @@ export function useResourceAutomationPreview(subject: AutomationSubjectV1, readT
         accountLifetime, { demanded });
     const selectedRows = useSelectedAutomationRows(namesOwnSteps ? sessionRead.sets : read.sets, read.attachedPage,
         accountLifetime?.scope.accountId, titles, namesOwnSteps && sessionRead.status === 'loading');
+    const loadMore = demanded && read.status === 'ready' && read.attachedPage?.nextCursor ? read.loadMore : undefined;
+    const loadNextRequiredPage = readAllPages ? loadMore : undefined;
+    React.useEffect(() => {
+        loadNextRequiredPage?.();
+    }, [loadNextRequiredPage]);
     return {
         selectedRows, status: read.status, isComplete: read.attachedPage?.nextCursor === null,
         ...(demanded && read.status === 'failed' && read.retryable !== false ? { retry: read.retry } : {}),
-        ...(demanded && read.status === 'ready' && read.attachedPage?.nextCursor ? { loadMore: read.loadMore } : {}),
+        ...(loadMore ? { loadMore } : {}),
     };
 }
 

@@ -772,7 +772,7 @@ it('shows which Machine must return and when its webhook grant expires', async (
   expect(warning).not.toContain('Other computer');
 });
 
-it('tests a saved Folder filter from empty History without starting a Run', async () => {
+it('keeps Test with sample through the first unmatched Folder arrival until a Run exists', async () => {
   const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationListFixture } =
     await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
   const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
@@ -805,22 +805,62 @@ it('tests a saved Folder filter from empty History without starting a Run', asyn
 
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
   const sampleId = 'session-work-trigger-history:hourly-test-sample';
+  const noMatchId = 'session-work-trigger-history:hourly-disposition:unmatched-file';
   await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('workflows.empty.runsTitle')));
-  const historyReads = home.requestsFor(route).length;
   expect(home.requestsFor(exactRoute)).toHaveLength(0);
-  expect(screen.findByTestId(sampleId)).not.toBeNull();
   const { Modal } = await import('@/modal');
   const alert = vi.spyOn(Modal, 'alert').mockResolvedValue(undefined);
-  try {
-    await screen.pressByTestIdAsync(sampleId);
+  onTestFinished(() => { alert.mockRestore(); });
+
+  const testSample = async (stage: string) => {
+    const historyReads = home.requestsFor(route).length;
+    const resultId = sampleId + '-result';
+    expect(screen.findByTestId(sampleId), stage).not.toBeNull();
+    act(() => screen.pressByTestId(sampleId));
+    expect(screen.findByTestId(resultId)).toBeNull();
     await waitForHomeGovernance(() => {
       expect(alert).not.toHaveBeenCalled();
-      expect(screen.findByTestId(`${sampleId}-result`)).not.toBeNull();
+      expect(screen.findByTestId(resultId)?.props.children).toBe(t('workflows.triggers.activity.noMatch'));
     });
-  } finally { alert.mockRestore(); }
-  expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.noMatch'));
+    expect(home.requestsFor(route)).toHaveLength(historyReads);
+  };
+  await testSample('empty History');
   expect(home.requestsFor(exactRoute)).toHaveLength(1);
-  expect(home.requestsFor(route)).toHaveLength(historyReads);
+
+  const unmatched: AutomationTriggerDispositionEntryV1 = {
+    v: 1, id: 'unmatched-file', triggerId, automationId: 'hourly', disposition: 'no_matching_event',
+    observedAt: 9_000, contentLocked: true,
+  };
+  const publishHistory = async () => {
+    await act(async () => publishHomeAccountChange(serverId, [buildAutomationTriggerDispositionChangeEntityIdV1(triggerId)], { changeKinds: ['automation'] }));
+  };
+  answerDispositions([unmatched]);
+  await publishHistory();
+  await waitForHomeGovernance(() => expect(screen.findByTestId(noMatchId)).not.toBeNull());
+  expect(screen.getTextContent()).not.toContain(t('workflows.empty.runsTitle'));
+  await screen.pressByTestIdAsync(noMatchId + '-toggle');
+  expect(screen.findByTestId(noMatchId + '-chain')).not.toBeNull();
+  expect(screen.findByTestId(noMatchId + '-open-run')).toBeNull();
+  await testSample('after the first unmatched arrival');
+
+  const run = createWorkflowRunSummaryFixture({
+    id: 'first-folder-run', ownerAccountId: 'account-a',
+    state: 'succeeded', origin: { kind: 'automation', automationId: 'hourly' },
+  });
+  const firstRunId = 'session-work-trigger-history:hourly-disposition:first-matched-file';
+  answerDispositions([{
+    v: 1, id: 'first-matched-file', triggerId, automationId: 'hourly', disposition: 'admitted_ran',
+    observedAt: 10_000, runId: run.id, contentLocked: true,
+  }, unmatched], [run]);
+  await publishHistory();
+  await waitForHomeGovernance(() => expect(screen.findByTestId(firstRunId)).not.toBeNull());
+  expect(screen.findByTestId(sampleId)).toBeNull();
+  expect(screen.findByTestId(noMatchId + '-chain')).not.toBeNull();
+  await screen.pressByTestIdAsync(firstRunId + '-toggle');
+  await screen.pressByTestIdAsync(firstRunId + '-open-run');
+  expect(routerPush).toHaveBeenCalledExactlyOnceWith(
+    createWorkflowRunRoute({ kind: 'occurrence', automationId: 'hourly', runId: run.id }, serverId),
+  );
   expect(home.requestsFor('/v3/automations/hourly/runs')).toHaveLength(0);
 });
 

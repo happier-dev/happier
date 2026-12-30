@@ -3282,6 +3282,139 @@ describe("workflowRunService (integration)", () => {
         }
     });
 
+    it.each(["plain", "e2ee"] as const)("runs each accepted repository revision once for an unchanged Schedule reading (%s)", async mode => {
+        const [{ createProductionWorkflowRunCoordinator }, { createActionExecutor }, { createUnavailableActionTransportDeps },
+            { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 }, { getActionSpec },
+            { sealAccountScopedBlobCiphertext }] = await Promise.all([
+            import("../../../../cli/src/daemon/workflows/production"),
+            import("@happier-dev/protocol/actions/actionExecutor"),
+            import("../../../../cli/src/testkit/actionTransportDeps"),
+            import("@happier-dev/protocol/actions/actionCatalog"),
+            import("@happier-dev/protocol/actions/actionSpecs"),
+            import("@happier-dev/protocol/crypto/accountScopedCipher"),
+        ]);
+        const privateAccount = mode === "e2ee" ? await createEnrolledE2eeFixtureAccount() : null;
+        const { accountId } = privateAccount ? { accountId: privateAccount.id } : await seed();
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const keyPair = tweetnacl.sign.keyPair();
+        await createTrustedMachineInstallation({ accountId, machineId, installationId, keyPair });
+        await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date(),
+            ...(privateAccount ? { metadata: "encrypted-machine-metadata", dataEncryptionKey: null } : {}) } });
+
+        const witness = await accountCurrentness(accountId);
+        const writePolicy = admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: Date.now() });
+        const resolveAccountEncryption = async (): Promise<ValidatedAutomationAccountEncryptionV1> => {
+            if (witness.mode === "plain") return { kind: "available", witness };
+            if (!privateAccount) throw new Error("Missing enrolled Account");
+            return { kind: "available", witness, writePolicy,
+                material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: "e2ee",
+                    material: privateAccount.cliEncryption, dataKeyPublicKey: privateAccount.content.publicKey }) };
+        };
+        const recipient = privateAccount
+            ? (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId)?.recipient
+            : null;
+        if (privateAccount && !recipient) throw new Error("Missing enrolled Workflow owner recipient");
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Work" });
+        if (recipe.workflow.t !== "plain") throw new Error("Expected an unsealed Schedule template");
+        const scheduled = await createAutomation({ accountId, input: {
+            automationId: randomUUID(), name: "Repository observation", enabled: true,
+            executionRecipe: privateAccount ? { ...recipe, workflow: { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                kind: "automation_template_payload", material: privateAccount.cliEncryption, writePolicy,
+                payload: recipe.workflow.v, randomBytes: tweetnacl.randomBytes,
+            }) } } : recipe,
+            assignments: [{ machineId }],
+            triggers: [{ triggerId, trigger: { kind: "schedule", enabled: true,
+                schedule: { kind: "interval", everyMs: 60_000, scheduleExpr: null, timezone: null } } }],
+        } });
+        const { app, headers } = await createReviewStorageApp(accountId);
+        const path = "/v3/automations/runs/workflow-storage";
+        const storage = {
+            execute: async (operation: import("../../../../cli/src/daemon/workflows/workflowRunStorageClient").WorkflowRunStorageOperation) => {
+                const body = { ...operation, publisherMachineId: machineId };
+                const response = await app.inject({ method: "POST", url: path, payload: body, headers: { ...headers,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        keyPair, machineId, installationId, path, body }) } });
+                if (response.statusCode !== 200) throw Object.assign(new Error(response.body), {
+                    response: { status: response.statusCode, data: response.json() },
+                });
+                return response.json();
+            },
+        };
+        let calls = 0;
+        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), machinesList: async () => {
+            calls++;
+            return { items: [] };
+        } });
+        const token = "unused";
+        const coordinate = createProductionWorkflowRunCoordinator({ accountId, machineId, token, storage, resolveAccountEncryption,
+            isAcceptedAuthorizationCurrent: async () => true,
+            resolveControllerContext: async () => ({ surface: "cli", authority: "account_automation" }),
+            workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => "available" },
+            execution: { credentials: { token, encryption: privateAccount?.cliEncryption ?? null }, serverId: "server-1",
+                machineAdmissionTransport: async () => { throw new Error("Unexpected native input"); },
+                resolveExistingSessionConversation: async () => null,
+                detachedRun: { actionExecutor: executor, buildActionContext: () => ({ surface: "cli", authority: "account_automation" }) },
+                action: { executor, buildContext: async () => ({ surface: "cli", authority: "account_automation" }),
+                    observeRun: async () => { throw new Error("Unexpected native Run"); } } },
+        });
+        const scheduledFrom = Date.now() - 3 * 60_000;
+        const start = async (version: "a" | "b", tick: number) => {
+            const at = scheduledFrom + tick * 60_000;
+            const cause = AutomationRunCauseSchema.parse({ kind: "trigger", triggerId,
+                triggerRevision: scheduled.triggers[0]!.revision, triggerKind: "schedule",
+                occurrenceKey: Buffer.alloc(32, tick).toString("base64url"), occurredAt: at, evidence: { scheduledFor: at } });
+            const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: scheduled.id, now: new Date(at), cause }));
+            if (admitted.kind !== "admitted") throw new Error("Expected an admitted Schedule occurrence");
+            const runId = admitted.run.id;
+            const claimed = toAutomationV3WorkerClaimResponse(await claimAutomationRun({
+                accountId, machineId, scope: "workflow", leaseDurationMs: 60_000,
+                claimRequest: { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) },
+            }));
+            const { run, accountCurrentness: claimWitness } = claimed;
+            if (run?.id !== runId || !claimWitness) throw new Error("Expected the admitted Schedule claim");
+            const action = { kind: "action" as const, id: `work-${version}`, actionId: "machines.list", input: {} };
+            const workspace = { machineId, directory: "/repo", checkoutRootPath: "/repo" };
+            const snapshot = await materializeWorkflowAcceptedSnapshotFixture({
+                definition: { version: 1, inputs: [], defaults: {}, blocks: [action],
+                    observationFingerprint: { kind: "literal", value: "same-reading" } },
+                context: { source: { kind: "repo", workflow: "repo:.happier/workflows/observe.yaml", digest: version.repeat(64) },
+                    inputs: {}, machineId, executionTarget: { kind: "session" }, workspaceTarget: { project: workspace },
+                    authorization: { principal: { kind: "host" } }, origin: { kind: "direct" } },
+                effects: { readActionContract: async () =>
+                    freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(action.actionId))) },
+            });
+            const runDataKey = privateAccount ? tweetnacl.randomBytes(32) : undefined;
+            const sealed = sealWorkflowRunAcceptedEnvelopesV1({ accountId, runId, acceptedSnapshot: snapshot,
+                ...(runDataKey ? { mode: "e2ee", runDataKey, randomBytes: tweetnacl.randomBytes } : { mode: "plain" }) });
+            const accepted = await resolveAutomationWorkflowAcceptedSnapshotOwner({ accountId, machineId, runId, automationId: scheduled.id,
+                accountCurrentness: claimWitness, expectedAttempt: run.attempt, expectedRevision: run.revision,
+                definitionEnvelope: run.executionInputEnvelope, ...sealed,
+                ...(privateAccount && recipient && runDataKey ? { recipientKeyEnvelopes: [{
+                    recipientAccountId: accountId, recipientContentPublicKeyFingerprint: recipient.bindingFingerprint,
+                    encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                        suite: "self", purpose: "workflow-run", contentRoot: privateAccount.cliEncryption.contentRoot,
+                        dataKey: runDataKey, randomBytes: tweetnacl.randomBytes,
+                    })),
+                }] } : {}) });
+            return await coordinate({ runId, attempt: run.attempt, expectedRevision: accepted.run.revision,
+                acceptedEnvelope: accepted.acceptedEnvelope, accountCurrentness: claimWitness,
+                automationCause: run.cause, lastSucceededRun: run.lastSucceededRun });
+        };
+        try {
+            await expect(start("a", 0)).resolves.toMatchObject({ state: "succeeded" });
+            expect(calls).toBe(1);
+            await expect(start("a", 1)).resolves.toMatchObject({ state: "skipped", reason: "unchanged" });
+            expect(calls).toBe(1);
+            await expect(start("b", 2)).resolves.toMatchObject({ state: "succeeded" });
+            expect(calls).toBe(2);
+            await expect(start("b", 3)).resolves.toMatchObject({ state: "skipped", reason: "unchanged" });
+            expect(calls).toBe(2);
+        } finally { await app.close(); }
+    });
+
+
     it("reopens a scheduled December notice after the desktop answer while January still waits", async () => {
         const seeded = await seed();
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());

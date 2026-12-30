@@ -12,7 +12,7 @@ import type { SessionApprovalProfilePolicyV1 } from '../actions/approvalProfileA
 import type { AccountSettings } from '../account/settings/accountSettings.js';
 import { HostedWorkerSecretPinV1Schema } from '../account/settings/savedSecretResourceContentV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
-import { deriveArmedActionKeyV1, deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1 } from '../crypto/keyDerivation.js';
+import { deriveArmedActionKeyV1, deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1, deriveKey } from '../crypto/keyDerivation.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import type { AccountPqCurrentBindingProof } from '../crypto/accountPqCurrentBinding.js';
@@ -897,6 +897,14 @@ export function readRestrictedWorkflowRunClaimPlaintext(
 }
 
 type ArmedRunTrigger = Awaited<ReturnType<typeof openAutomationRunTriggerEvidenceForInstallationV1>>;
+
+/** Derive a reusable observation key only from a Machine-bound kept arm opened by that installation. */
+export function deriveKeptWorkflowObservationKeyV1(material: RetainedArmedWorkflowV1): Uint8Array {
+  const { homeId, accountId, automationId } = material.scope;
+  const seed = decodeBase64(material.runKeySeed);
+  try { return deriveKey(seed, 'Happier Automation Kept Workflow Observation v1', [homeId, accountId, automationId]); }
+  finally { seed.fill(0); }
+}
 
 /**
  * The one form an armed Workflow starts a Run with, whoever starts it. It makes the Run's key, seals it for the

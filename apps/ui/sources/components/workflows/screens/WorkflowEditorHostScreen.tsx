@@ -684,10 +684,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const createOwnerTeamId = createOwner?.teamId;
     const createOwnerOverride = sourceKind === 'new' && saved === null && createOwnerTeamId !== teamCreation?.teamId
         ? createOwnerTeamId ?? null : undefined;
-    // The first Save assigns an Artifact identity to this exact accepted draft.
-    // Its URL promotion is not a new document or Account initialization boundary.
-    const firstSavePromotion = sourceKind === 'saved'
-        && initializedKey.startsWith('new\u0000')
+    // A first Save or Copy assigns an Artifact identity to the accepted draft.
+    // Keep that draft mounted when the route catches up to its new identity.
+    const savedRoutePromotion = sourceKind === 'saved'
         && saved !== null && sourceDefinitionId === saved.definitionId
         && savedRouteId === sourceDefinitionId
         && contentScopeKey === accountScopeKey
@@ -867,11 +866,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
      * next paint already shows the new source — Account-private Artifact content
      * is retired before another Account's same opaque id can resolve.
      */
-    if (firstSavePromotion && initializedKey !== initializationKey) {
+    if (savedRoutePromotion && initializedKey !== initializationKey) {
         setInitializedKey(initializationKey);
         setSavedRouteId(null);
     }
-    if (initializedKey !== initializationKey && !firstSavePromotion) {
+    if (initializedKey !== initializationKey && !savedRoutePromotion) {
         // A withdrawn private seed has no bytes to re-adopt; it must not fall
         // back to an empty draft that looks like the reviewed copy opened fine.
         const withdrawn = privateSeedWithdrawn;
@@ -1308,6 +1307,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         visibleTeamId?: string,
         directory?: string,
         testSelection?: WorkflowTestSelectionRequestV1,
+        resolvedTestStep?: Parameters<WorkflowRunComposerModalProps['onRun']>[5],
     ): Promise<void> => {
         const authoredDraft = draftStore.get();
         if (planPendingRef.current || authoredDraft === null) return;
@@ -1353,7 +1353,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             // Test step uses this device’s mock outputs and runs privately.
             ...(visibleTeamId === undefined || reviewIsTestStep ? {} : { visibleTeamId }),
             definition: toWorkflowRunDefinition(normalizedDefinition),
-            ...(testStep === null ? {} : { testStep: projectWorkflowTestStepCut(testStep) }),
+            ...(testStep === null ? {} : { testStep: projectWorkflowTestStepCut({ ...testStep, ...resolvedTestStep }) }),
         });
         if (source === null) return;
         const runId = pendingRunId ?? (!testingDraft && planReview && reviewedRunSeed
@@ -1464,6 +1464,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             const admittedTestStep = source.kind === 'inline' ? source.testStep : undefined;
             const submittedInputs = retained === null ? inputs : retained.input.inputs;
             const sourceInputs = submittedInputs ?? testStep?.sourceInputs;
+            const lastResults = resolvedTestStep?.lastResults ?? testStep?.lastResults;
             setTestRun({
                 runId: admitted.run.id,
                 definition: normalizedDefinition,
@@ -1471,7 +1472,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     fromOccurrencePath: admittedTestStep.fromOccurrencePath,
                     ...(admittedTestStep.seed === undefined ? {} : { seed: admittedTestStep.seed }),
                     ...(sourceInputs === undefined ? {} : { sourceInputs }),
-                    ...(testStep?.lastResults === undefined ? {} : { lastResults: testStep.lastResults }),
+                    ...(lastResults === undefined ? {} : { lastResults }),
                     ...(testStepProject === undefined ? {} : { sourceProject: testStepProject }),
                 },
             });
@@ -1652,6 +1653,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         draftIssue: reviewedDraft?.draftIssue,
         sourceArtifactId: saved?.definitionId ?? null,
         privateTestStep: reviewIsTestStep,
+        testStep: testStep ?? undefined,
         ...(saved?.definitionId ? { optionsConsumer: { kind: 'workflow' as const, workflow: saved.definitionId } } : {}),
         inputs: retainedDefinition?.inputs ?? runReviewDraft.inputs,
         retainedRequest: runRetained,
@@ -1713,7 +1715,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             presentation="selects" onChange={changeReviewedEngine}
             testIDPrefix="workflow-run-inputs-review-engine" /> } : {}),
         choosingTests,
-        onRun: (inputs, roleOverrides, visibleTeamId, directory, testSelection) => { void startRun(inputs, roleOverrides, visibleTeamId, directory, testSelection); },
+        onRun: (inputs, roleOverrides, visibleTeamId, directory, testSelection, resolvedTestStep) => {
+            void startRun(inputs, roleOverrides, visibleTeamId, directory, testSelection, resolvedTestStep);
+        },
         onCancel: dismissInputSheet,
         pending: planPending || runNow.isPending(pendingRunId ?? ''),
         pendingApproval: runNow.pendingApproval,
@@ -1954,6 +1958,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         savedProjectTargetRef.current = project;
                         setSaveTime({ kind: 'workflow', atMs: Date.now() });
                     }
+                    setSavedRouteId(persisted.definitionId);
                     // Copy saves the portable definition and personal placement;
                     // it does not duplicate or retarget the original trigger set.
                     return { status: 'applied' };
@@ -2007,7 +2012,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         return { status: 'refused', reason: 'trigger_retarget_failed' };
                     }
                 }
-                if (sourceKind === 'new' && typeof triggerOutcome !== 'object') {
+                if (persisted.definitionId !== sourceDefinitionId && typeof triggerOutcome !== 'object') {
                     setSavedRouteId(persisted.definitionId);
                 }
                 if (typeof triggerOutcome === 'object') return { status: 'refused', reason: triggerOutcome.code ?? 'trigger_save_failed' };
@@ -2061,7 +2066,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 }
             }
         })();
-    }, [accountLifetime, canEditDefinition, canManagePersonalTriggers, captureSourceGeneration, clearDeviceDraft, createOwner, deviceDraftKey, moveDeviceDraft, persistDeviceDraft, definitionHasChanges, definitionDraftDirty, descriptionDraftDirty, description, saved, saveConflict, savePending, sourceKind, persistSnapshot, triggerRecoveryIssue, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, editableDefinitionId, rememberedProject, retargetFailed, onStoreCopySaved]);
+    }, [accountLifetime, canEditDefinition, canManagePersonalTriggers, captureSourceGeneration, clearDeviceDraft, createOwner, deviceDraftKey, moveDeviceDraft, persistDeviceDraft, definitionHasChanges, definitionDraftDirty, descriptionDraftDirty, description, saved, saveConflict, savePending, sourceDefinitionId, sourceKind, persistSnapshot, triggerRecoveryIssue, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, editableDefinitionId, rememberedProject, retargetFailed, onStoreCopySaved]);
 
     const presentSaveResult = React.useCallback((asCopy: boolean) => {
         const draftId = snapshotRef.current?.draft.draftId;
@@ -2493,6 +2498,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         current !== null && saved?.definitionId === current.definitionId
         && contentScopeKey === accountScopeKey && definitionAccess === current.access
         && pluginJsonValuesEqual(saved.revision, current.revision));
+    const hasExactAgentOpening = initialAgentRevision !== null || agentSeedId !== null;
     const hydrationWasPresented = React.useRef(presented);
     React.useEffect(() => {
         const resumed = presented && !hydrationWasPresented.current;
@@ -2511,7 +2517,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             controller = attempt;
             void (async () => {
                 try {
-                    if (checkAcceptedRevision && agentRevision === null && agentSeedId === null) {
+                    if (checkAcceptedRevision && !hasExactAgentOpening) {
                         const current = await readWorkflowDefinitionRevision({
                             definitionId: sourceDefinitionId, accountLifetime: lifetime, signal: attempt.signal,
                         });
@@ -2527,7 +2533,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     setDefinitionAccess(result.access);
                     // Exact reviewed Agent snapshots retain their bytes until a conflict with the saved version
                     // is discarded; otherwise this read supplies access only.
-                    if (!conflictDiscarded && (agentRevision !== null || agentSeedId !== null)) return;
+                    if (!conflictDiscarded && hasExactAgentOpening) return;
                     acceptSavedRevision(result);
                 } catch (error) {
                     if (cancelled || attempt.signal.aborted || !lifetime.isCurrent()) return;
@@ -2537,7 +2543,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             })();
         };
         hydrationRefreshRef.current = refresh;
-        if (!accepted || agentRevision !== null || agentSeedId !== null || resumed) refresh(accepted && resumed);
+        if (!accepted || hasExactAgentOpening || resumed) refresh(accepted && resumed);
         const unsubscribe = subscribeHomeAccountChange(event => {
             if (!accepted && (event.source !== 'connected' || controller !== null)) return;
             if (affectsSelectedWorkflowDefinition(event, lifetime, sourceDefinitionId)) {
@@ -2555,7 +2561,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             unsubscribe();
             if (hydrationRefreshRef.current === refresh) hydrationRefreshRef.current = null;
         };
-    }, [accountLifetime, accountScopeKey, agentRevision, agentSeedId, contentScopeKey, presented, saved?.definitionId, sourceDefinitionId, sourceKind]);
+    }, [accountLifetime, accountScopeKey, contentScopeKey, hasExactAgentOpening, presented, saved?.definitionId, sourceDefinitionId, sourceKind]);
     React.useEffect(() => {
         if (!agentRevision || !activeAccountScope || agentRevision.definitionId !== editableDefinitionId) return;
         const key = `${accountScopeKey}:${agentRevision.definitionId}:${agentRevision.revision.headerVersion}:${agentRevision.revision.bodyVersion}`;
@@ -3068,18 +3074,21 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     React.useEffect(() => {
         // The guard must receive the accepted draft and trigger snapshot before
         // replacement. Edits made during Save stay here until they are saved.
-        if (savedRouteId === null || sourceKind !== 'new' || savePending) return;
+        if (savedRouteId === null || sourceDefinitionId === savedRouteId || savePending) return;
         if (routeDraftDirty) {
             // Later edits did not join this accepted Save. Only a subsequent
             // clean Save may authorize its in-place route promotion.
             setSavedRouteId(null);
             return;
         }
-        // Create and saved URLs share one dynamic native screen. Change its
-        // parameter, not its screen key, so the accepted editor stays mounted.
-        if (nativeEditorRoute) router.setParams({ id: savedRouteId });
-        else router.replace(createWorkflowDefinitionRoute(savedRouteId, props.accountLifetime?.scope.serverId) as never);
-    }, [nativeEditorRoute, routeDraftDirty, router, savePending, savedRouteId, sourceKind, accountLifetime]);
+        // Create and saved URLs share one dynamic native screen. Update its
+        // parameters in place and retire any entry intent or seed for the previous document.
+        if (nativeEditorRoute) {
+            router.setParams({ id: savedRouteId, intent: undefined, agentRevisionSeedId: undefined, debugRunSeedId: undefined });
+        } else {
+            router.replace(createWorkflowDefinitionRoute(savedRouteId, props.accountLifetime?.scope.serverId) as never);
+        }
+    }, [nativeEditorRoute, routeDraftDirty, router, savePending, savedRouteId, sourceDefinitionId, accountLifetime]);
     const handleCopyTo: PageHeaderMenuAction['onSelect'] = React.useCallback((intent) => {
         const lifetime = accountLifetime;
         if (saved === null || !accessResolved || savePending || !lifetime?.isCurrent()) return;

@@ -135,8 +135,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     const pendingPullRequestCalls = new Map<string, NonNullable<ReturnType<typeof readToolCallPullRequestEvidence>>>();
     let committed = false;
     const pendingCommitCalls = new Map<string, NonNullable<ReturnType<typeof readToolCallCommitEvidence>>>();
-    /** The last attributable test outcome of the turn decides. */
-    let failedTestCommand: string | undefined;
+    const failedTestCommands = new Set<string>();
     const pendingTestRunCalls = new Map<string, NonNullable<ReturnType<typeof readTestRunCallEvidence>>>();
     const readAutomationLifecycleFacts = (turnEnded: boolean) => {
         const metadata = params.session.getMetadataSnapshot?.();
@@ -146,7 +145,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             ...(turnEnded && contextUsagePercent !== undefined ? { contextUsagePercent } : {}),
             ...(turnEnded ? projectPullRequestFacts(pullRequestObservations) : {}),
             ...(turnEnded && committed ? { committed: true as const } : {}),
-            ...(turnEnded && failedTestCommand !== undefined ? { testsFailed: true as const } : {}),
+            ...(turnEnded && failedTestCommands.size > 0 ? { testsFailed: true as const } : {}),
         };
         return Object.keys(facts).length > 0 ? facts : undefined;
     };
@@ -443,7 +442,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     pendingPullRequestCalls.clear();
                     committed = false;
                     pendingCommitCalls.clear();
-                    failedTestCommand = undefined;
+                    failedTestCommands.clear();
                     pendingTestRunCalls.clear();
                 }
                 activeTurnId = event.turnId;
@@ -503,7 +502,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     && event.servers.some(server => server.toolCallCount > 0))
             )) toolsRan = true;
 
-            if (activeTurnId !== null && event.kind === 'tool-call' && (event.turnId === undefined || event.turnId === activeTurnId)) {
+            const isForegroundTurn = isForegroundTurnRuntimeTranscriptEvent(event) && event.turnId === activeTurnId;
+            if (isForegroundTurn && event.kind === 'tool-call') {
                 const evidence = readToolCallPullRequestEvidence(event.toolName, event.input);
                 if (evidence) pendingPullRequestCalls.set(event.toolCallId, evidence);
                 if (!committed) {
@@ -513,7 +513,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 const testRun = readTestRunCallEvidence(event.input);
                 if (testRun) pendingTestRunCalls.set(event.toolCallId, testRun);
             }
-            if (event.kind === 'tool-result') {
+            if (isForegroundTurn && event.kind === 'tool-result') {
                 const evidence = pendingPullRequestCalls.get(event.toolCallId);
                 if (evidence) {
                     pullRequestObservations.push(...resolvePullRequestCallResult(evidence, event.output, event.isError === true));
@@ -521,16 +521,24 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 const commit = pendingCommitCalls.get(event.toolCallId);
                 if (commit) {
                     pendingCommitCalls.delete(event.toolCallId);
-                    if (activeTurnId !== null && (event.turnId === undefined || event.turnId === activeTurnId)
-                        && resolveCommitCallResult(commit, event.output, event.isError === true)) {
+                    if (resolveCommitCallResult(commit, event.output, event.isError === true)) {
                         committed = true;
                         pendingCommitCalls.clear();
                     }
                 }
                 const testRun = pendingTestRunCalls.get(event.toolCallId);
                 if (testRun) {
-                    const failed = resolveTestRunCallResult(testRun, event.output, event.isError === true, failedTestCommand);
-                    if (failed !== undefined) failedTestCommand = failed ? testRun.command : undefined;
+                    const { invocationKey } = testRun;
+                    const goPackagePrefix = invocationKey.endsWith('\u0000go test ./...') ? invocationKey.slice(0, -3) : undefined;
+                    const coveredFailures = [...failedTestCommands].filter(key =>
+                        key === invocationKey || key.startsWith(`${invocationKey} `)
+                        || (goPackagePrefix !== undefined && key.startsWith(goPackagePrefix)
+                            && /^[\w-]+(?:\/[\w-]+)*(?: |$)/.test(key.slice(goPackagePrefix.length))));
+                    const failed = resolveTestRunCallResult(testRun, event.output, event.isError === true, coveredFailures.length > 0);
+                    if (failed === true) failedTestCommands.add(invocationKey);
+                    if (failed === false) {
+                        for (const key of coveredFailures) failedTestCommands.delete(key);
+                    }
                 }
             }
 
@@ -542,7 +550,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             if (event.kind === 'usage-observed' && activeTurnId !== null && event.turnId === activeTurnId
                 && event.scope === 'turn_delta' && (event.tokens?.output ?? 0) > 0) providerAnswered = true;
 
-            if (isForegroundTurnRuntimeTranscriptEvent(event) && event.turnId === activeTurnId) {
+            if (isForegroundTurn) {
                 const hasContent = event.kind === 'message-delta'
                     ? event.text.length > 0
                     : event.kind === 'transcript-message-committed'

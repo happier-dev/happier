@@ -3,8 +3,9 @@ import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { readUnexpectedActionErrorDiagnosticV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readWorkflowCodeResultValueError } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
-import { WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1, WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1, WORKFLOW_CODE_TIMEOUT_PHASE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
@@ -434,10 +435,24 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
 
     const settleTerminated = () => {
       if (terminationReason === 'timeout') {
+        const possibleReply = broker.calls.some(call => {
+          if (call.operation !== 'call') return false;
+          // External or unrecognized tools may already have sent a reply.
+          if ((call.source ?? 'happier') !== 'happier') return true;
+          const effect = findActionSpec(call.tool ?? '')?.sideEffectClass;
+          return effect !== 'none' && effect !== 'read';
+        });
         finish({
           ok: false,
           errorCode: 'code_step_timeout',
           error: `Code step timed out after ${timeoutMs}ms.`,
+          failureCause: {
+            phase: WORKFLOW_CODE_TIMEOUT_PHASE_V1,
+            errorClass: 'Error',
+            errorCode: 'code_step_timeout',
+            httpStatus: null,
+            ...(possibleReply ? {} : { nativeErrorReason: WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1 }),
+          },
           calls: broker.calls,
           logs: getLogs(),
         });

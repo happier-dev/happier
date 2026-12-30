@@ -11,9 +11,10 @@ import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automatio
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { isAcceptedCommandExitCodeV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
 import { projectWorkflowBlockResultFields } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
@@ -1390,6 +1391,89 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     },
   );
 
+  it.each(['east', 'checks'] as const)('quiets unchanged occurrences before follow-up for parallel observation %s', async (producerId) => {
+    const triggerId = AutomationTriggerIdSchema.parse('7dc5735c-2924-4a63-ae9a-bd025ab40fdd');
+    const workflowRevision = { headerVersion: 1, bodyVersion: 1 };
+    const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+    const step = (id: string) => ({
+      kind: 'step' as const, id, document: { text: id, references: [], attachments: [] },
+      input: [], result: { kind: 'text' as const },
+    });
+    const definition: WorkflowDefinitionV1 = {
+      version: 1, inputs: [], defaults: { agentTarget },
+      observationFingerprint: { kind: 'result', producer: { blockId: producerId, scope: { kind: 'current' } }, path: [] },
+      blocks: [
+        { kind: 'parallel', id: 'checks', failurePolicy: 'fail_stop', branches: [
+          { id: 'east', blocks: [step('inspect')] },
+          { id: 'west', blocks: [step('scan')] },
+        ] },
+        { ...step('follow-up'), input: [
+          { kind: 'result', producer: { blockId: 'east', scope: { kind: 'current' } }, path: ['inspect'] },
+        ] },
+      ],
+    };
+    let lastReading: JsonValue | undefined;
+    const runOccurrence = async (scheduledFor: number, eastReading: string, interrupt = false) => {
+      const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } });
+      const cause = { kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0, occurrenceKey,
+        occurredAt: scheduledFor, evidence: { scheduledFor } } as const;
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+        context: { source: { kind: 'automation', automationId: 'branch-check', definitionId: 'check-branches',
+          revision: workflowRevision, savedBy: null }, inputs: {}, machineId: workspace.machineId,
+          executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
+          authorization: { principal: { kind: 'host' } } },
+        effects: { resolveTargetAvailability: async () => true },
+        admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => ({ ok: true, stamped: { workDepth: 0 } }) },
+      });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const readings: JsonValue[] = [];
+      const started: string[] = [];
+      const run = (withInterruption = false) => createTestWorkflowCoordinator({
+        store: withInterruption ? { ...store, commitFrontier: async (frontier) => {
+          await store.commitFrontier(frontier);
+          if (frontier.nextBlockOrdinal === 1) throw new WorkflowRuntimeInterruption();
+        } } : store,
+        resolveWorkspace: async () => ({ ok: true, workspace }),
+        executeStep: async ({ step, input, beforeInputAdmission }) => {
+          await beforeInputAdmission();
+          started.push(step.id);
+          const result = step.id === 'inspect' ? eastReading : step.id === 'scan' ? 'west-reading' : String(input.values[0]);
+          return { kind: 'completed', result };
+        },
+      }).run({ ...accepted.snapshot, runId: occurrenceKey, automationCause: cause, workflowRevision,
+        reserveObservation: async reading => {
+          readings.push(reading);
+          return !sameStrictJsonValue(reading, lastReading);
+        },
+      });
+
+      if (interrupt) {
+        await expect(run(true)).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+        expect(readings).toEqual([]);
+      }
+      const result = await run();
+      if (result.state === 'succeeded') lastReading = result.observationFingerprint;
+      return { result, readings, started: started.sort(), followup: store.list().find(row => row.blockId === 'follow-up') };
+    };
+
+    const first = await runOccurrence(1000, 'original');
+    expect(first.result).toMatchObject({ state: 'succeeded' });
+    expect(first.followup).toMatchObject({ lifecycle: 'completed', result: 'original' });
+    for (const [scheduledFor, interrupt] of [[2000, false], [3000, true]] as const) {
+      const repeat = await runOccurrence(scheduledFor, 'original', interrupt);
+      expect(repeat.result).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+      expect(repeat.readings).toEqual([first.result.observationFingerprint]);
+      expect(repeat.started).toEqual(['inspect', 'scan']);
+      expect(repeat.followup).toBeUndefined();
+    }
+    const changed = await runOccurrence(4000, 'changed');
+    expect(changed.result).toMatchObject({ state: 'succeeded' });
+    expect(changed.readings).toEqual([changed.result.observationFingerprint]);
+    expect(changed.result.observationFingerprint).not.toEqual(first.result.observationFingerprint);
+    expect(changed.followup).toMatchObject({ lifecycle: 'completed', result: 'changed' });
+  });
+
   it.each(['fresh', 'reclaimed'] as const)('compares a workspace observation after its producer (%s)', async (mode) => {
     const workspace = { machineId: 'machine-1', directory: '/worktrees/review/subdir', checkoutRootPath: '/worktrees/review' };
     const definition = WorkflowDefinitionV1Schema.parse({
@@ -2563,6 +2647,77 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     lastAccepted = 'A';
     await expect(run('repeated-a')).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
     expect(handoffs).toEqual(['returning-a']);
+  });
+
+  it('seals an Event used only to select the observed loop item and reuses it on Run again', async () => {
+    const event = { pluginId: 'example.events', localId: 'review-requested' };
+    const position = { kind: 'trigger_event', event, path: ['position'] } as const;
+    const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      inputs: [],
+      defaults: { agentTarget },
+      observationFingerprint: { kind: 'result', path: [],
+        producer: { blockId: 'check', scope: { kind: 'item', loopBlockId: 'checks', index: position } } },
+      blocks: [
+        { kind: 'loop', id: 'checks',
+          repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'fail_stop',
+            items: { kind: 'literal', value: ['blue', 'green'] } },
+          body: [{ kind: 'step', id: 'check', document: { text: 'Read observation', references: [], attachments: [] },
+            input: [{ kind: 'item', field: 'value' }], result: { kind: 'text' } }] },
+        { kind: 'step', id: 'follow-up', document: { text: 'Use new reading', references: [], attachments: [] },
+          input: [], result: { kind: 'text' } },
+      ],
+    });
+    const materialization = {
+      definition,
+      context: { source: { kind: 'inline' as const }, inputs: {}, machineId: workspace.machineId,
+        executionTarget: { kind: 'session' as const }, workspaceTarget: { project: workspace },
+        authorization: { principal: { kind: 'host' as const } } },
+      effects: { resolveTargetAvailability: async () => true },
+    };
+    const accept = async (payload: JsonValue) => {
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ ...materialization, admission: {
+        kind: 'trigger', workDepth: 0, eventOccurrence: { event, payload },
+        admitLeaf: async () => ({ ok: true, stamped: { workDepth: 0 } }),
+      } });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      return WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(accepted.snapshot)));
+    };
+    const followUps: string[] = [];
+    const run = (
+      runId: string,
+      snapshot: Awaited<ReturnType<typeof accept>>,
+      previousObservationFingerprint?: { fingerprint: JsonValue },
+      bypassObservationDedupe?: boolean,
+    ) => createTestWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async ({ step, input, beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        if (step.id === 'follow-up') followUps.push(step.id);
+        return { kind: 'completed', result: String(input.values[0] ?? 'reviewed') };
+      },
+    }).run({ ...snapshot, runId, previousObservationFingerprint, bypassObservationDedupe });
+
+    const original = await accept({ position: 1, unselected: 'outside the reference' });
+    await expect(run('event-item-first', original)).resolves.toMatchObject({ state: 'succeeded', observationFingerprint: 'green' });
+    expect(original.triggerEventValues).toEqual([{ event, path: ['position'], value: 1 }]);
+
+    const previous = { fingerprint: 'green' };
+    const repeated = await accept({ position: 1 });
+    await expect(run('event-item-repeat', repeated, previous)).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    const absent = await accept({ unselected: 'outside the reference' });
+    await expect(run('event-item-absent', absent, previous)).resolves.toMatchObject({ state: 'failed', reason: 'missing_reference' });
+    expect(followUps).toEqual(['follow-up']);
+
+    const replay = await materializeWorkflowAcceptedSnapshotV1({ ...materialization, admission: { kind: 'user' },
+      replay: { snapshot: original } });
+    if (!replay.ok) throw new Error(JSON.stringify(replay.error));
+    await expect(run('event-item-replay', replay.snapshot, previous, true)).resolves.toMatchObject({
+      state: 'succeeded', observationFingerprint: 'green',
+    });
+    expect(followUps).toEqual(['follow-up', 'follow-up']);
   });
 
   it.each([true, false])('uses a root-only Event fingerprint for the selected Event (%s)', async (matching) => {

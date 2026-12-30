@@ -371,7 +371,9 @@ function projectActionStart(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineI
       permissionMode: request.facts.permissionMode ?? 'default',
     };
     const target = facts.agentTarget;
-    if ((!target || target.kind === 'unresolved') && !deferAuthorityErrors) throw new WorkflowMaterializationFailureV1({ code: 'target_unavailable', reason: 'selection_unavailable', blockId: leaf.blockId });
+    if ((!target || target.kind === 'unresolved') && !deferAuthorityErrors && !(requested.ok && requested.deferredTarget)) {
+      throw new WorkflowMaterializationFailureV1({ code: 'target_unavailable', reason: 'selection_unavailable', blockId: leaf.blockId });
+    }
     const model = facts.modelSelection;
     const modelRef = model && !('kind' in model) ? ('ref' in model ? model.ref : model) : undefined;
     return [{ sourceKey: leaf.sourceKey, blockId: leaf.blockId, kind: 'action', actionId: leaf.actionId,

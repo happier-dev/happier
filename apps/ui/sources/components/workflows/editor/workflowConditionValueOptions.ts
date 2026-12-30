@@ -1,7 +1,6 @@
 import { declaresWorkflowReadingReportV1, WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
-import { readWorkflowMetricSeriesValueTypeV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import { WORKFLOW_STEP_FAILURE_FIELDS, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, resolveWorkflowDraftResultPathTarget, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, readWorkflowAuthoredComparisonField, resolveWorkflowDraftResultPathTarget, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import {
   projectWorkflowBlockResultFields,
@@ -55,8 +54,12 @@ const NUMBER: WorkflowConditionValueFacts = { type: 'number' };
 export type WorkflowValueContext = Readonly<{ triggerEvents?: readonly WorkflowValueEventDeclaration[] }>;
 
 type EventFieldEntry = Readonly<{ path: string[]; schema: PluginJsonSchemaV2 }>;
-type IndexedEventFields = Readonly<{ list: readonly EventFieldEntry[]; byPathKey: ReadonlyMap<string, EventFieldEntry> }>;
-const EMPTY_INDEXED_EVENT_FIELDS: IndexedEventFields = { list: [], byPathKey: new Map() };
+type IndexedEventField = EventFieldEntry & Readonly<{ scalar: boolean }>;
+type IndexedEventFields = Readonly<{
+  fields: readonly IndexedEventField[];
+  scalarFieldsByPathKey: ReadonlyMap<string, EventFieldEntry>;
+}>;
+const EMPTY_INDEXED_EVENT_FIELDS: IndexedEventFields = { fields: [], scalarFieldsByPathKey: new Map() };
 const eventFieldsByPayloadSchema = new WeakMap<PluginJsonSchemaV2, IndexedEventFields>();
 
 function encodePathKey(path: readonly (string | number)[]): string {
@@ -69,7 +72,7 @@ function encodePathKey(path: readonly (string | number)[]): string {
   return key;
 }
 
-/** Enumerate authored property names; the Event schema owner decides which are scalar operands. */
+/** The Event schema owner decides which authored paths exist and which can also be used as scalars. */
 function indexEventFields(payloadSchema: PluginJsonSchemaV2 | null): IndexedEventFields {
   if (payloadSchema === null) return EMPTY_INDEXED_EVENT_FIELDS;
   const cached = eventFieldsByPayloadSchema.get(payloadSchema);
@@ -86,29 +89,34 @@ function indexEventFields(payloadSchema: PluginJsonSchemaV2 | null): IndexedEven
     if (schema.oneOf !== undefined) for (const branch of schema.oneOf) visit(branch, path);
   };
   visit(payloadSchema, []);
-  const list: EventFieldEntry[] = [];
-  const byPathKey = new Map<string, EventFieldEntry>();
+  const indexedFields: IndexedEventField[] = [];
+  const scalarFieldsByPathKey = new Map<string, EventFieldEntry>();
   for (const [key, field] of fields) {
-    if (resolveAutomationEventFilterScalarLeafV1(payloadSchema,
-      '/' + field.path.map(segment => segment.replace(/~/g, '~0').replace(/\//g, '~1')).join('/')).kind === 'declared') {
-      list.push(field);
-      byPathKey.set(key, field);
-    }
+    const resolution = resolveAutomationEventFilterScalarLeafV1(payloadSchema,
+      '/' + field.path.map(segment => segment.replace(/~/g, '~0').replace(/\//g, '~1')).join('/'));
+    if (resolution.kind === 'notDeclared') continue;
+    const scalar = resolution.kind === 'declared';
+    indexedFields.push({ ...field, scalar });
+    if (scalar) scalarFieldsByPathKey.set(key, field);
   }
-  const indexed: IndexedEventFields = { list, byPathKey };
+  const indexed: IndexedEventFields = { fields: indexedFields, scalarFieldsByPathKey };
   eventFieldsByPayloadSchema.set(payloadSchema, indexed);
   return indexed;
 }
 
-export function listWorkflowEventPayloadFields(payloadSchema: PluginJsonSchemaV2 | null) {
-  return indexEventFields(payloadSchema).list.map(field => {
-    const facts = eventFieldFacts(field.schema);
-    return {
+export function listWorkflowEventPayloadFields(
+  payloadSchema: PluginJsonSchemaV2 | null,
+  allowStructuredTriggerEvent = false,
+) {
+  return indexEventFields(payloadSchema).fields.flatMap(field => {
+    if (!field.scalar && !allowStructuredTriggerEvent) return [];
+    const facts = field.scalar ? eventFieldFacts(field.schema) : UNKNOWN;
+    return [{
       path: field.path,
       title: field.schema.title ?? field.path.map(part => formatWorkflowFieldLabel(part)).join(' · '),
       facts,
       typeLabel: typeLabelFor(facts),
-    };
+    }];
   });
 }
 
@@ -139,7 +147,7 @@ function factsForInput(
 }
 
 function factsForField(
-  field: WorkflowResultField,
+  field: Pick<WorkflowResultField, 'type' | 'choices'>,
 ): WorkflowConditionValueFacts {
   return field.type === 'choice'
     ? { type: 'choice', choices: field.choices ?? [] }
@@ -192,22 +200,20 @@ export function resolveWorkflowConditionValueFacts(
       );
       return input === undefined ? UNKNOWN : factsForInput(input);
     }
+    case 'loop_trailing_count': {
+      const field = readWorkflowAuthoredComparisonField(reference);
+      return field === undefined ? UNKNOWN : factsForField(field);
+    }
     case 'result': {
       const target = resolveWorkflowDraftResultPathTarget(draft, reference.producer.blockId, reference.path);
       if (!target) return UNKNOWN;
       const { block, pathIndex } = target;
-      const path = reference.path.slice(pathIndex);
-      const metricType = block.kind === 'action'
-        ? readWorkflowMetricSeriesValueTypeV1(block.actionId, path) : undefined;
-      if (metricType !== undefined) return { type: metricType };
       const projection = projectWorkflowBlockResultFields(block);
-      if (path.length === 0) return factsForWholeResult(projection, block.kind);
-      if (projection === null) return UNKNOWN;
-      if (sameStrictJsonValue(path, projection.valuePath)) return factsForResultAnswer(projection);
-      const field = projection.kind === 'fields'
-        ? projection.fields.find((candidate) => sameStrictJsonValue(candidate.path, path))
-        : undefined;
-      return field === undefined ? UNKNOWN : factsForField(field);
+      if (pathIndex === reference.path.length) return factsForWholeResult(projection, block.kind);
+      const field = readWorkflowAuthoredComparisonField(reference, target, projection);
+      if (field !== undefined) return factsForField(field);
+      return projection !== null && sameStrictJsonValue(reference.path.slice(pathIndex), projection.valuePath)
+        ? factsForResultAnswer(projection) : UNKNOWN;
     }
     case 'step_failure':
       return reference.field === 'errorCode' ? TEXT : UNKNOWN;
@@ -219,7 +225,7 @@ export function resolveWorkflowConditionValueFacts(
       const targetKey = encodePathKey(reference.path);
       for (const candidate of triggerEvents) {
         if (!sameStrictJsonValue(candidate.event, reference.event)) continue;
-        const field = indexEventFields(candidate.payloadSchema).byPathKey.get(targetKey);
+        const field = indexEventFields(candidate.payloadSchema).scalarFieldsByPathKey.get(targetKey);
         if (field !== undefined) return eventFieldFacts(field.schema);
       }
       return UNKNOWN;
@@ -277,6 +283,7 @@ export function listWorkflowConditionValueOptions(
   presentation?: Readonly<{
     includeUnavailable?: boolean;
     includeAuthoredItemResults?: boolean;
+    allowStructuredTriggerEvent?: boolean;
     recordedTriggerEvents?: Readonly<{ definition: WorkflowDefinitionV1; values: readonly WorkflowTriggerEventValueV1[] }>;
   }> & WorkflowValueContext,
 ): readonly WorkflowConditionValueOption[] {
@@ -348,7 +355,7 @@ export function listWorkflowConditionValueOptions(
     }
   } else {
     for (const declaration of presentation?.triggerEvents ?? []) {
-      for (const field of listWorkflowEventPayloadFields(declaration.payloadSchema)) {
+      for (const field of listWorkflowEventPayloadFields(declaration.payloadSchema, presentation?.allowStructuredTriggerEvent)) {
         pushEvent({ kind: 'trigger_event', event: declaration.event, path: field.path }, field.title, field.facts, field.typeLabel, declaration.title);
       }
     }

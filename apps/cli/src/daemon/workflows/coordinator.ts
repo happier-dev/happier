@@ -45,6 +45,7 @@ import { createHash } from 'node:crypto';
 import { decideWorkflowMetricAlertObservation, formatWorkflowMetricAlertPeriod } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { findWorkflowResultPathProducer, resolveWorkflowResultPathTarget } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { readWorkflowJudgedGoalRevisionV1 } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
 import { listWorkflowMetricSeriesSeasonalities } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { isDeepStrictEqual } from 'node:util';
@@ -188,6 +189,7 @@ export type WorkflowCoordinatorInvocation = Readonly<{
   previousAttemptRecordId?: string;
   recovery?: WorkflowProgressEnvelopeV1['recovery'];
   input?: WorkflowAuthoredInputV1;
+  judgedGoalRevision?: string | null;
   discussionReplyTo?: WorkflowProgressEnvelopeV1['discussionReplyTo'];
   resultContract?: WorkflowProgressEnvelopeV1['resultContract'];
   wait?: WorkflowProgressEnvelopeV1['wait'];
@@ -903,7 +905,7 @@ function createResolutionRuntime(
   store = seed?.results ?? store;
   const runId = frame.scopeRunId;
   const binding = createWorkflowProducerBinding({ runId, frame, store,
-    ...(seed?.kind === 'test_step' ? { readItemMock: seed.readMock } : {}),
+    ...(seed?.kind === 'test_step' ? { readLoopMock: seed.readMock } : {}),
     resolveIndex: reference => resolveWorkflowValueReference(reference, runtime) });
   const requireResultProducer = (record: WorkflowCoordinatorInvocation | undefined) => {
     if (record?.lifecycle === 'skipped' || (frame.readsPriorOutcomes && !record)) {
@@ -924,10 +926,10 @@ function createResolutionRuntime(
     ...(frame.item ? { item: frame.item } : {}),
     ...(frame.iteration ? { iteration: frame.iteration } : {}),
     resolveResult: async (producer) => await resultOf(await readResultProducer(producer)),
-    resolveProducerInput: async (producer) => {
+    resolveProducerGoalRevision: async (producer) => {
       const row = await readResultProducer(producer);
       if (row?.lifecycle !== 'completed') throw new WorkflowInputResolutionError('invalid_reference_scope');
-      return row.input?.input ?? [];
+      return row.judgedGoalRevision === undefined ? readWorkflowJudgedGoalRevisionV1(row.input?.input) : row.judgedGoalRevision;
     },
     resolveResultSource: async (producer, path) => {
       const record = await readResultProducer(producer);

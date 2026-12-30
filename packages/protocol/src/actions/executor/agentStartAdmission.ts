@@ -770,6 +770,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
     ok: true;
     requests: readonly AgentStartRequestV1[];
     effectiveInput: Readonly<Record<string, unknown>>;
+    deferredTarget?: true;
 }> | Readonly<{
     ok: false;
     errorCode: 'target_unavailable' | 'invalid_parameters';
@@ -1024,9 +1025,12 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
     const intent = actionId === 'execution.run.start' ? ExecutionRunIntentSchema.safeParse(request.intent) : null;
     const roleSuppliesRunTarget = actionId === 'execution.run.start' && selectedInput.backendTarget === undefined
         && typeof request.roleId === 'string';
+    // Workflow projection carries the named Preset to native admission, which opens it as the requester.
+    const presetSuppliesRunTarget = actionId === EXECUTION_RUN_START_ACTION_ID_V1 && selected !== undefined
+        && selectedInput.backendTarget === undefined && readNonEmptyString(request.presetId) !== undefined;
     const requests: AgentStartRequestV1[] = [];
     for (const [index, target] of targets.entries()) {
-        if (!target && !roleSuppliesRunTarget) continue;
+        if (!target && !roleSuppliesRunTarget && !presetSuppliesRunTarget) continue;
         const key = Array.isArray(targetValues) ? targetValues[index] : undefined;
         const connected = typeof key === 'string' && perTargetConnectedServices && typeof perTargetConnectedServices === 'object'
             && !Array.isArray(perTargetConnectedServices) ? Reflect.get(perTargetConnectedServices, key) : undefined;
@@ -1038,11 +1042,11 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             intent: intent?.success ? intent.data
                 : action.intent ?? 'voice_agent',
             ...(typeof request.roleId === 'string' ? { roleId: request.roleId } : {}),
-            facts: selectedFacts(executionRunStartFactsV1(effective, target ?? undefined, context, baseline)),
+            facts: selectedFacts(executionRunStartFactsV1(effective, target ?? (presetSuppliesRunTarget ? unresolved : undefined), context, baseline)),
             backendTargets: target ? [target] : [],
         });
     }
-    if (!roleSuppliesRunTarget && targets.some(target => !target))
+    if (!roleSuppliesRunTarget && !presetSuppliesRunTarget && targets.some(target => !target))
         return { ok: false, errorCode: 'target_unavailable', knownRequests: requests,
             knownFacts: selectedFacts(executionRunStartFactsV1(startInput, unresolved, context, baseline)),
         };
@@ -1085,7 +1089,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
     }
     if (projectedConnectedServices)
         effectiveInput.connectedServicesByBackendTargetKey = projectedConnectedServices;
-    return { ok: true, requests, effectiveInput };
+    return { ok: true, requests, effectiveInput, ...(presetSuppliesRunTarget ? { deferredTarget: true } : {}) };
 }
 function readExecutionRunStartTargetV1(value: unknown): PersistedBackendTargetRefV2 | null {
     if (typeof value !== 'string') return null;

@@ -764,6 +764,8 @@ export type WorkflowReasonDetailsV1 = z.infer<typeof WorkflowReasonDetailsV1Sche
 
 /** Managed Code runtime discovery failed before worker launch. */
 export const WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1 = 'workflow.code.runtime_probe';
+export const WORKFLOW_CODE_TIMEOUT_PHASE_V1 = 'workflow.code.timeout';
+export const WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1 = 'before_possible_reply';
 
 export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('happier.workflow-progress.v1'),

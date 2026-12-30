@@ -11226,8 +11226,21 @@ class Sync {
      */
     public async refreshAutomationDefinitionDetail(
         automationId: string,
-        options: Readonly<{ afterTriggerMutation?: boolean }> = {},
+        options: Readonly<{ afterTriggerMutation?: boolean; accountLifetime?: ServerAccountScopeLifetime; signal?: AbortSignal }> = {},
     ): Promise<AutomationDefinition | null> {
+        if (options.accountLifetime) {
+            const execution = await this.prepareAutomationRouteExecution(options);
+            try {
+                const detail = await getAutomationDefinition(execution.credentials, automationId, {
+                    ...execution.requestContext,
+                    accountLifetime: options.accountLifetime,
+                    invocationSignal: options.signal,
+                });
+                return !options.signal?.aborted && execution.shouldContinue() ? createAutomationDefinitionFromDetail(detail) : null;
+            } finally {
+                execution.dispose();
+            }
+        }
         if (!this.credentials) {
             throw new Error('Not authenticated');
         }

@@ -51,9 +51,11 @@ import {
   type WorkflowValueReference,
 } from './workflowReferenceV1.js';
 import { readWorkflowWorkspaceProducerRef } from './workflowWorkspaceV1.js';
-import { readWorkflowMetricSeriesValueTypeV1 } from './workflowMetricSeriesV1.js';
-import { createWorkflowResultFieldLocator, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, walkWorkflowBlocks } from './workflowDefinitionEditV1.js';
-import { findInvalidWorkflowCodeResultFields, projectWorkflowBlockResultFields, readWorkflowClosedResultFieldNames } from './workflowResultFieldsV1.js';
+import {
+  createWorkflowResultFieldLocator, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex,
+  readWorkflowAuthoredComparisonField, resolveWorkflowDraftResultPathTarget, walkWorkflowBlocks,
+} from './workflowDefinitionEditV1.js';
+import { findInvalidWorkflowCodeResultDeclaration, projectWorkflowBlockResultFields, readWorkflowClosedResultFieldNames } from './workflowResultFieldsV1.js';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { WorkflowRoleV1Schema } from '../prompts/roles/rolesV1.js';
 import { MENTION_KIND_V1 } from '../runtime/input/mentionRefV1.js';
@@ -671,7 +673,7 @@ function isDeclaredNumberOperand(state: WalkState, reference: WorkflowValueRefer
     case 'literal':
       return typeof reference.value === 'number';
     case 'loop_trailing_count':
-      return true;
+      return readWorkflowAuthoredComparisonField(reference)?.type === 'number';
     case 'session_context_field':
       return reference.field !== 'goal.revision';
     case 'input': {
@@ -690,16 +692,8 @@ function isDeclaredNumberOperand(state: WalkState, reference: WorkflowValueRefer
         candidate.some(part => part.type === 'number' || part.type === 'integer'));
     }
     case 'result': {
-      const location = state.locateResultField(reference);
-      if (location === null || location.outsideAnswer) return false;
-      const producer = getWorkflowDraftBlockIndex(state.definition).blocksById.get(location.producerBlockId);
-      if (!producer) return false;
-      if (producer.kind === 'action' && readWorkflowMetricSeriesValueTypeV1(producer.actionId, reference.path.slice(location.pathIndex))) {
-        return true;
-      }
-      if (location.pathIndex !== reference.path.length - 1) return false;
-      const result = projectWorkflowBlockResultFields(producer);
-      return result?.kind === 'fields' && result.fields.some(field => field.name === location.field && field.type === 'number');
+      const target = resolveWorkflowDraftResultPathTarget(state.definition, reference.producer.blockId, reference.path);
+      return target !== null && readWorkflowAuthoredComparisonField(reference, target)?.type === 'number';
     }
     default:
       return false;
@@ -734,9 +728,11 @@ function validateCondition(
     } else if (current.kind === 'compare' && current.operator !== 'eq' && current.operator !== 'neq') {
       const left = current.left;
       const right = current.right;
-      const operandType = (reference: WorkflowValueReference) => reference.kind === 'loop_trailing_count' || reference.kind === 'session_context_field'
-        ? 'number'
-        : reference.kind === 'literal' ? typeof reference.value : undefined;
+      const operandType = (reference: WorkflowValueReference) => {
+        if (reference.kind === 'loop_trailing_count') return readWorkflowAuthoredComparisonField(reference)?.type;
+        if (reference.kind === 'session_context_field') return 'number';
+        return reference.kind === 'literal' ? typeof reference.value : undefined;
+      };
       const leftType = operandType(left);
       const rightType = operandType(right);
       if (leftType !== undefined && rightType !== undefined) {
@@ -1283,14 +1279,8 @@ function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPa
       case 'code': {
         validateStepExecution(state, block, blockPath);
         if (block.output?.kind === 'json') {
-          const properties = block.output.schema.properties;
-          const invalidFields = findInvalidWorkflowCodeResultFields(name => {
-            const type = properties?.[name]?.type;
-            return type === 'integer' ? 'number' : type;
-          });
-          for (const { name, description } of invalidFields) {
-            state.issues.push(issue('invalid_result_contract', joinPath(blockPath, 'output', 'schema', 'properties', name),
-              `Code step output field "${name}" must be ${description} when present.`, block.id));
+          for (const { path, message } of findInvalidWorkflowCodeResultDeclaration(block.output.schema)) {
+            state.issues.push(issue('invalid_result_contract', joinPath(blockPath, 'output', 'schema', ...path), message, block.id));
           }
         }
         if (block.onlyWhen !== undefined) {

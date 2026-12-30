@@ -2749,9 +2749,14 @@ instead carries `testStep` with its tested occurrence and, when seeded, the
 original source Run and attempt. The editor uses that address to repeat the test
 after reopening. Source facts and previous mock values stay in the accepted
 snapshot. Reused quiet stops carry any resolved explanation in their existing
-seed reason. Seeds without a message still open. Earlier strict development
-readers need the matching 0.3 Action host and daemon to open seeds with a
-message. Ordinary Runs omit both projections.
+seed reason. An edited replay or seeded Test Step also carries the judged Goal
+revision from each reused Agent input that recorded Session context. The seed
+carries only the revision or `null` when the captured context has no revision.
+Seeds without these optional facts still open. A Goal revision reference
+requires captured context, so a reused occurrence in an older seed without
+that fact still fails with `invalid_reference_scope`. Earlier strict
+development readers need the matching 0.3 Action host and daemon to open seeds
+with either field. Ordinary Runs omit both projections.
 
 ## Workflow trigger Event references (unreleased 0.3)
 

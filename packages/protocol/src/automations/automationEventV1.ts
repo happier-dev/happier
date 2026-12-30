@@ -951,6 +951,7 @@ export const AutomationEventAdmitEncryptedDefinitionOutcomeV1Schema = lazyZodSch
     kind: z.literal('skipped'),
     reason: z.enum([
       'filtered',
+      'subjectMismatch',
       'beforeObservationStart',
       'outsideFreshness',
       'definitionRetired',

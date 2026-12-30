@@ -120,7 +120,12 @@ function visitWorkflowTriggerEventReferencesV1(
     });
   };
   for (const block of workflowDefinitionInvocationBlocksV1(definition)) visit(block);
-  if (definition.observationFingerprint?.kind === 'trigger_event') consume(definition.observationFingerprint, true);
+  const observation = definition.observationFingerprint;
+  let reference = observation;
+  while (reference && 'producer' in reference && reference.producer.scope.kind === 'item') {
+    reference = reference.producer.scope.index;
+  }
+  if (reference?.kind === 'trigger_event') consume(reference, reference === observation);
 }
 
 /** Uses the definition owner's reference map, including nested control-flow operands. */

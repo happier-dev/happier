@@ -1,4 +1,6 @@
 import {
+  findWorkflowBlock,
+  findWorkflowStepFailureOwnerId,
   getWorkflowDraftBlockIndex,
   removeWorkflowBlock,
   rewriteWorkflowBlockReferences,
@@ -9,13 +11,15 @@ import {
   createWorkflowAuthoredOccurrenceLocatorV1,
   resolveWorkflowExecutionSeedTargetV1,
 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
-import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { readWorkflowWorkspaceReferenceDescriptorV1, type WorkflowInvocationPathV1, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { WorkflowAuthoredProducerRef, WorkflowAuthoredResultReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { readWorkflowValuePathV1, type WorkflowAuthoredProducerRef, type WorkflowAuthoredResultReference, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { walkWorkflowBlocks, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { firstBlockingWorkflowIssue, resolveWorkflowIssueBlockId, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import type { WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
+import { findWorkflowPinnedOutput, type WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
 import type { WorkflowTestStepRequest } from './WorkflowStepIoOverlay';
 
 /** Only this cut and its inputs cross into a private Test step start. */
@@ -134,6 +138,111 @@ export function resolveWorkflowProducerOccurrencePath(
   return { blockId: producer.blockId, scope };
 }
 
+function readLoopRepetitionInput(draft: WorkflowEditorDraft, blockId: string): Readonly<{
+  kind: 'items' | 'count';
+  reference: WorkflowValueReference;
+}> | undefined {
+  const loop = findWorkflowBlock(draft, blockId);
+  if (loop?.kind !== 'loop') return undefined;
+  const { repetition } = loop;
+  if (repetition.kind === 'items') return { kind: 'items', reference: repetition.items };
+  if (repetition.kind === 'count') return { kind: 'count', reference: repetition.count };
+  return { kind: 'count', reference: typeof repetition.maxIterations === 'number'
+    ? { kind: 'literal', value: repetition.maxIterations }
+    : repetition.maxIterations };
+}
+
+/**
+ * Project a value at this occurrence. The caller supplies recorded or submitted inputs and
+ * the result and progress belonging to that same context.
+ */
+export function readWorkflowOccurrenceValue(params: Readonly<{
+  draft: WorkflowEditorDraft;
+  reference: WorkflowValueReference;
+  consumerOccurrencePath: WorkflowInvocationPathV1;
+  inputs?: Readonly<Record<string, JsonValue>> | undefined;
+  triggerEventValues?: WorkflowRunGetResultV1['triggerEventValues'];
+  readProducerProgress?: (path: WorkflowInvocationPathV1) => WorkflowProgressEnvelopeV1 | undefined;
+  pins?: readonly WorkflowPinnedOutput[];
+  readResult?: (path: WorkflowInvocationPathV1, reference: WorkflowAuthoredResultReference) => JsonValue | undefined;
+}>): JsonValue | undefined {
+  const { draft, reference, consumerOccurrencePath, inputs, triggerEventValues, pins, readProducerProgress, readResult } = params;
+  switch (reference.kind) {
+    case 'literal':
+      return reference.value;
+    case 'trigger_event':
+      return readWorkflowTriggerEventValueV1(triggerEventValues, reference);
+    case 'input': {
+      const value = inputs?.[reference.name];
+      if (value === undefined) return undefined;
+      return reference.path && reference.path.length > 0
+        ? readWorkflowValuePathV1(value, reference.path)
+        : value;
+    }
+    case 'result': {
+      const { scope } = reference.producer;
+      const selectedItemIndex = scope.kind === 'item' ? readWorkflowOccurrenceValue({ ...params, reference: scope.index }) : undefined;
+      const producerPath = resolveWorkflowProducerOccurrencePath(
+        draft,
+        reference.producer,
+        consumerOccurrencePath,
+        selectedItemIndex,
+      );
+      if (producerPath === null) return undefined;
+      const pin = pins === undefined ? null : findWorkflowPinnedOutput(pins, producerPath);
+      const base = readResult !== undefined ? readResult(producerPath, reference)
+        : pin !== null ? pin.output : readProducerProgress?.(producerPath)?.result;
+      if (base === undefined) return undefined;
+      return reference.path.length > 0 ? readWorkflowValuePathV1(base, reference.path) : base;
+    }
+    case 'item':
+    case 'iteration': {
+      const { scope } = consumerOccurrencePath;
+      for (let index = scope.length - 1; index >= 0; index--) {
+        const marker = scope[index];
+        if (marker?.kind !== 'iteration') continue;
+        let repetition = reference.kind === 'item' ? readLoopRepetitionInput(draft, marker.blockId) : undefined;
+        // A count or evaluator loop keeps the item from the nearest enclosing For each.
+        if (reference.kind === 'item' && repetition?.kind !== 'items') continue;
+        if (reference.field === 'index') return marker.index;
+        if (reference.field === 'position') return marker.index + 1;
+        if (reference.field === 'stopReason') return null;
+        repetition ??= readLoopRepetitionInput(draft, marker.blockId);
+        if (!repetition) return undefined;
+        const input = readWorkflowOccurrenceValue({
+          ...params,
+          reference: repetition.reference,
+          consumerOccurrencePath: { blockId: marker.blockId, scope: scope.slice(0, index) },
+        });
+        if (repetition.kind === 'count') return typeof input === 'number' ? input : undefined;
+        if (!Array.isArray(input)) return undefined;
+        if (reference.field !== 'value') return input.length;
+        const value = input[marker.index];
+        if (value === undefined) return undefined;
+        return reference.path && reference.path.length > 0 ? readWorkflowValuePathV1(value, reference.path) : value;
+      }
+      return undefined;
+    }
+    case 'workspace': {
+      const producerPath = resolveWorkflowProducerOccurrencePath(draft, reference.producer, consumerOccurrencePath);
+      if (producerPath === null) return undefined;
+      const descriptor = readWorkflowWorkspaceReferenceDescriptorV1(readProducerProgress?.(producerPath));
+      return descriptor?.[reference.field];
+    }
+    case 'step_failure': {
+      const blockId = findWorkflowStepFailureOwnerId(draft, consumerOccurrencePath.blockId);
+      const failedPath = blockId === undefined ? null
+        : resolveWorkflowProducerOccurrencePath(draft, { blockId, scope: { kind: 'current' } }, consumerOccurrencePath);
+      const reason = failedPath === null ? undefined : readProducerProgress?.(failedPath)?.reason;
+      if (reason === undefined) return undefined;
+      const cause = reason.failureCause ?? { errorCode: reason.code };
+      return reference.field === 'cause' ? cause : cause.errorCode ?? reason.code;
+    }
+    default:
+      return undefined;
+  }
+}
+
 function draftAsStructuralDefinition(draft: WorkflowEditorDraft): WorkflowDefinitionV1 {
   return {
     version: 1,
@@ -199,14 +308,19 @@ function visitTestStepReads(draft: WorkflowEditorDraft, blockId: string, visit: 
   producer: (producer: WorkflowAuthoredProducerRef) => void;
 }>): void {
   const { blocksById } = getWorkflowDraftBlockIndex(draft);
+  const visitProducer = (producer: WorkflowAuthoredProducerRef): WorkflowAuthoredProducerRef => {
+    visit.producer(producer);
+    if (producer.scope.kind === 'item' && 'producer' in producer.scope.index) visitProducer(producer.scope.index.producer);
+    return producer;
+  };
   const read = (block: WorkflowBlock): void => {
     rewriteWorkflowBlockReferences(block, {
       reference: (reference) => {
         if (reference.kind === 'result') visit.result(reference);
-        if ('producer' in reference) visit.producer(reference.producer);
+        if ('producer' in reference) visitProducer(reference.producer);
         return reference;
       },
-      producer: (producer) => { visit.producer(producer); return producer; },
+      producer: visitProducer,
       inputName: (name) => name,
       child: (child) => child,
     });
@@ -227,33 +341,61 @@ export type WorkflowTestStepResultRead = Readonly<{
   optional?: true;
 }>;
 
-/** The earlier results a Test step reads, with required references taking precedence for the same occurrence. */
+type ReadTestStepResult = (occurrencePath: WorkflowInvocationPathV1) => JsonValue | undefined;
+
+export type WorkflowTestStepResultPlan = Readonly<{
+  reads: readonly WorkflowTestStepResultRead[];
+  unresolvedSelectors: readonly string[];
+}>;
+
+export function createWorkflowTestStepResultPlanner(draft: WorkflowEditorDraft, fromOccurrencePath: WorkflowInvocationPathV1) {
+  const references = new Set<WorkflowAuthoredResultReference>();
+  visitTestStepReads(draft, fromOccurrencePath.blockId, {
+    result: reference => references.add(reference),
+    producer: () => {},
+  });
+  const dynamic = [...references].some(({ producer: { scope } }) => scope.kind === 'item' && scope.index.kind !== 'literal');
+  const locate = createWorkflowAuthoredOccurrenceLocatorV1(draftAsStructuralDefinition(draft), {});
+  const target = locate(fromOccurrencePath);
+
+  return {
+    dynamic,
+    plan(inputs?: Readonly<Record<string, JsonValue>>, knownResult?: ReadTestStepResult): WorkflowTestStepResultPlan {
+      const paths = new Map<string, WorkflowTestStepResultRead>();
+      const unresolvedSelectors = new Set<string>();
+      for (const reference of references) {
+        const { producer: { blockId, scope }, optional } = reference;
+        const readResult = (occurrencePath: WorkflowInvocationPathV1, result: WorkflowAuthoredResultReference): JsonValue | undefined => {
+          const producer = locate(occurrencePath);
+          if (producer === undefined || target === undefined
+            || compareWorkflowAuthoredOccurrenceOrderV1(producer.order, target.order) !== 'before') return undefined;
+          const key = JSON.stringify(occurrencePath);
+          const previous = paths.get(key);
+          const optionalRead = (optional === true || result.optional === true) && (previous === undefined || previous.optional === true);
+          const requireCompletedLoop = result.producer.scope.kind === 'item' || previous?.requireCompletedLoop === true;
+          paths.set(key, { occurrencePath, ...(optionalRead ? { optional: true } : {}),
+            ...(requireCompletedLoop ? { requireCompletedLoop: true } : {}) });
+          return knownResult?.(occurrencePath);
+        };
+        const index = scope.kind === 'item' && scope.index.kind !== 'literal' && knownResult !== undefined
+          ? readWorkflowOccurrenceValue({
+            draft, reference: scope.index, consumerOccurrencePath: fromOccurrencePath, inputs, readResult,
+          }) : undefined;
+        const path = resolveWorkflowProducerOccurrencePath(draft, reference.producer, fromOccurrencePath, index);
+        if (path !== null) readResult(path, reference);
+        else if (scope.kind === 'item' && optional !== true) unresolvedSelectors.add(blockId);
+      }
+      return { reads: [...paths.values()], unresolvedSelectors: [...unresolvedSelectors] };
+    },
+  };
+}
+
+/** The earlier results independent of the submitted Test inputs. */
 export function listWorkflowTestStepResultReads(
   draft: WorkflowEditorDraft,
   fromOccurrencePath: WorkflowInvocationPathV1,
 ): readonly WorkflowTestStepResultRead[] {
-  const paths = new Map<string, WorkflowTestStepResultRead>();
-  visitTestStepReads(draft, fromOccurrencePath.blockId, {
-    result: (reference) => {
-      const path = resolveWorkflowProducerOccurrencePath(draft, reference.producer, fromOccurrencePath);
-      if (path === null) return;
-      const key = JSON.stringify(path);
-      const previous = paths.get(key);
-      const optional = reference.optional === true && (previous === undefined || previous.optional === true);
-      const requireCompletedLoop = reference.producer.scope.kind === 'item' || previous?.requireCompletedLoop === true;
-      paths.set(key, { occurrencePath: path, ...(optional ? { optional: true } : {}),
-        ...(requireCompletedLoop ? { requireCompletedLoop: true } : {}) });
-    },
-    producer: () => {},
-  });
-  if (paths.size === 0) return [];
-  const locate = createWorkflowAuthoredOccurrenceLocatorV1(draftAsStructuralDefinition(draft), {});
-  const target = locate(fromOccurrencePath);
-  if (target === undefined) return [];
-  return [...paths.values()].filter(({ occurrencePath }) => {
-    const producer = locate(occurrencePath);
-    return producer !== undefined && compareWorkflowAuthoredOccurrenceOrderV1(producer.order, target.order) === 'before';
-  });
+  return createWorkflowTestStepResultPlanner(draft, fromOccurrencePath).plan().reads;
 }
 
 /**

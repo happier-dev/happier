@@ -4523,6 +4523,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     if (observationTriggerId !== undefined && accepted.definition.observationFingerprint !== undefined) {
       if (accepted.source.kind === 'catalog') {
         observationSourceScope = ['catalog', accepted.source.ref, accepted.source.version];
+      } else if (accepted.source.kind === 'repo') {
+        observationSourceScope = ['repo', accepted.source.workflow, accepted.source.digest];
       } else if ((accepted.source.kind === 'saved' || accepted.source.kind === 'automation')
         && accepted.source.definitionId !== undefined && workflowRevision !== undefined) {
         observationSourceScope = ['saved', accepted.source.definitionId, workflowRevision.headerVersion, workflowRevision.bodyVersion];
@@ -4533,8 +4535,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     }
 
     let previousObservationFingerprint: Readonly<{ fingerprint: JsonValue; workflowRevision?: WorkflowArtifactRevisionV1 }> | undefined;
-    // Old checkpoints carry Artifact versions only. Resolve inline and catalog
-    // observations through the source-scoped reservation on the accepted Run.
+    // Old checkpoints carry Artifact versions only. Resolve other accepted
+    // sources through the source-scoped reservation on the accepted Run.
     if (observationSourceScope === undefined && accepted.definition.observationFingerprint !== undefined && claim.lastSucceededRun) {
       try {
         const previous = claim.lastSucceededRun;
@@ -4564,8 +4566,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     }
     const bypassObservationDedupe = claim.automationCause?.kind === 'manual';
     const observationMaterial = accountEncryption?.material?.material;
+    const deriveObservationReservationKey = observationMaterial === undefined ? claim.deriveObservationReservationKey
+      : () => observationMaterial.type === 'contentRoot'
+        ? observationMaterial.contentRoot.slice()
+        : resolveAccountContentSecretKey(observationMaterial);
     if (observationTriggerId !== undefined && accepted.definition.observationFingerprint !== undefined
-      && accountWitness.mode === 'e2ee' && observationMaterial === undefined) {
+      && accountWitness.mode === 'e2ee' && deriveObservationReservationKey === undefined) {
       return { state: 'failed', reason: 'content_unavailable' };
     }
     const reserveObservation = observationTriggerId === undefined || accepted.definition.observationFingerprint === undefined
@@ -4577,12 +4583,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             workflowRevision?.headerVersion ?? null, workflowRevision?.bodyVersion ?? null, fingerprint]
           : ['happier:workflow-observation-reservation:v2', observationTriggerId, observationSourceScope, fingerprint]);
         let key: string;
-        if (observationMaterial === undefined) {
+        if (deriveObservationReservationKey === undefined) {
           key = createHash('sha256').update(scope).digest('base64url');
         } else {
-          const secret = observationMaterial.type === 'contentRoot'
-            ? observationMaterial.contentRoot.slice()
-            : resolveAccountContentSecretKey(observationMaterial);
+          const secret = deriveObservationReservationKey();
           try { key = createHmac('sha256', secret).update(scope).digest('base64url'); }
           finally { secret.fill(0); }
         }

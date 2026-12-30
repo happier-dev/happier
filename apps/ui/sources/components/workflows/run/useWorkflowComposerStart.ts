@@ -32,7 +32,7 @@ type PendingStart = Readonly<{
     entry: Readonly<{ definition: WorkflowPluginSourceV1['definition']; title: string; description: string; source: WorkflowRunStartRequestV1['source'] }>;
     lifetime: ActiveServerAccountScopeLifetime;
     testRun?: true;
-    testStep?: WorkflowTestStepSource;
+    testStep?: WorkflowTestStepRequest;
     subject?: WorkflowRunNowRequest['subject'];
     taskInputs?: Readonly<Record<string, JsonValue>>;
     reviewedInputs: WorkflowPluginSourceV1['definition']['inputs'];
@@ -88,16 +88,20 @@ export function useWorkflowComposerStart(params: Readonly<{
         roleOverrides?: readonly RoleOverrideV1[],
         visibleTeamId?: string,
         testSelection?: WorkflowTestSelectionRequestV1,
+        resolvedTestStep?: Parameters<WorkflowRunComposerModalProps['onRun']>[5],
     ) => {
         const isCurrent = () => mounted.current && selected.lifetime.isCurrent() && pendingRef.current === selected;
         if (!isCurrent() || params.project === null) return;
         const { entry } = selected;
+        const testStep = selected.testStep === undefined ? undefined : { ...selected.testStep, ...resolvedTestStep };
+        const source = entry.source.kind !== 'inline' || resolvedTestStep === undefined || testStep === undefined ? entry.source
+            : { ...entry.source, testStep: projectWorkflowTestStepCut(testStep) };
         const inputs = selected.taskInputs === undefined ? reviewedInputs : { ...reviewedInputs, ...selected.taskInputs };
         const runId = params.intentKey === undefined ? pendingRunIdRef.current ?? randomUUID() : undefined;
         if (runId !== undefined) pendingRunIdRef.current = runId;
         const submittedDraft = selected.mainInputName === null ? null : inputs?.[selected.mainInputName];
         const prepared: WorkflowRunNowRequest = {
-            source: withWorkflowStartVisibility(entry.source, visibleTeamId),
+            source: withWorkflowStartVisibility(source, visibleTeamId),
             reviewedDefinition: entry.definition,
             subject: selected.subject,
             metadata: { title: entry.title },
@@ -126,14 +130,18 @@ export function useWorkflowComposerStart(params: Readonly<{
         if (admitted === null || !isCurrent()) return;
         pendingRunIdRef.current = null;
         setPending(null);
-        onStartedRef.current(admitted, selected.lifetime.scope.serverId, entry.definition, selected.testStep === undefined ? undefined : {
-            ...selected.testStep, ...(inputs === undefined ? {} : { sourceInputs: { ...inputs } }),
+        onStartedRef.current(admitted, selected.lifetime.scope.serverId, entry.definition, testStep === undefined ? undefined : {
+            fromOccurrencePath: testStep.fromOccurrencePath,
+            ...(testStep.seed === undefined ? {} : { seed: testStep.seed }),
+            ...(testStep.sourceProject === undefined ? {} : { sourceProject: testStep.sourceProject }),
+            ...(testStep.lastResults === undefined ? {} : { lastResults: testStep.lastResults }),
+            ...(testStep.sourceInputs === undefined ? {} : { sourceInputs: testStep.sourceInputs }), ...(inputs === undefined ? {} : { sourceInputs: { ...inputs } }),
         });
     }, [mounted, params.intentKey, params.project, runNow]);
 
     const start = React.useCallback((
         workflow: string | WorkflowPluginSourceV1 | WorkflowStartSelection | InlineStartSelection,
-        options?: Readonly<{ retainedDraft?: string; reuseInputs?: boolean; originSession?: PendingStart['originSession']; project?: WorkflowTriggerProjectV1; testStep?: WorkflowTestStepSource }>,
+        options?: Readonly<{ retainedDraft?: string; reuseInputs?: boolean; originSession?: PendingStart['originSession']; project?: WorkflowTriggerProjectV1; testStep?: WorkflowTestStepRequest }>,
     ) => {
         const existingRunId = params.intentKey === undefined ? pendingRunIdRef.current : runNow.pendingRunId;
         if (pendingRef.current !== null && options?.reuseInputs && existingRunId !== null
@@ -250,6 +258,7 @@ export function useWorkflowComposerStart(params: Readonly<{
         workflowName: pending.entry.title,
         testRun: pending.testRun,
         privateTestStep: pending.entry.source.kind === 'inline' && pending.entry.source.testStep !== undefined,
+        testStep: pending.testStep,
         preview: pending.entry.description,
         machineId: pending.project?.machineId,
         directory: pending.project?.directory,
@@ -257,9 +266,10 @@ export function useWorkflowComposerStart(params: Readonly<{
         originSession: pending.originSession ? { serverId: pending.originSession.serverId ?? pending.lifetime.scope.serverId,
             sessionId: pending.originSession.sessionId } : undefined,
         onRun: (inputs: Readonly<Record<string, JsonValue>> | undefined, roleOverrides?: readonly RoleOverrideV1[], visibleTeamId?: string,
-            _directory?: string, testSelection?: WorkflowTestSelectionRequestV1) => {
+            _directory?: string, testSelection?: WorkflowTestSelectionRequestV1,
+            resolvedTestStep?: Parameters<WorkflowRunComposerModalProps['onRun']>[5]) => {
             const selected = pendingRef.current;
-            if (selected) void admit(selected, inputs, roleOverrides, visibleTeamId, testSelection);
+            if (selected) void admit(selected, inputs, roleOverrides, visibleTeamId, testSelection, resolvedTestStep);
         },
         onCancel: cancel,
         retainedRequest,

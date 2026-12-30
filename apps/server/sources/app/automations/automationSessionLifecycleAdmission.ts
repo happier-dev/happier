@@ -35,6 +35,14 @@ export { buildLifecycleCause } from './automationSessionLifecycleCause';
 export type SessionLifecyclePoolTransport = MachineDaemonPresenceSource;
 export type SessionLifecyclePoolSelections = ReadonlyMap<string, ReadonlyMap<string, AutomationPresetPoolSelection>>;
 
+function buildSessionLifecyclePoolRequest(
+    row: Pick<SessionLifecycleCandidateRow, 'id' | 'automationId'>,
+    sessionId: string,
+    event: AutomationSessionLifecycleEvent,
+) {
+    return { automationId: row.automationId, requestKey: `${row.id}:${sessionId}:${event}` };
+}
+
 /** Prepare possible existing trigger targets outside the Session write transaction. Membership stays authoritative in that transaction. */
 export async function prepareSessionLifecyclePoolSelections(params: Readonly<{
     sessionId: string;
@@ -51,7 +59,7 @@ export async function prepareSessionLifecyclePoolSelections(params: Readonly<{
     const byAccount = new Map<string, Array<{ automationId: string; requestKey: string }>>();
     for (const row of candidates) {
         const requests = byAccount.get(row.automation.accountId) ?? [];
-        requests.push({ automationId: row.automationId, requestKey: `${row.id}:${params.sessionId}:${params.event}` });
+        requests.push(buildSessionLifecyclePoolRequest(row, params.sessionId, params.event));
         byAccount.set(row.automation.accountId, requests);
     }
     const selections = new Map<string, ReadonlyMap<string, AutomationPresetPoolSelection>>();
@@ -217,6 +225,7 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
     recipientAccountIds: readonly string[];
     presetPoolSelections?: SessionLifecyclePoolSelections;
     onUnpreparedPool?: () => never;
+    recipientPoolTransport?: SessionLifecyclePoolTransport;
     providerLimited?: boolean;
 } & SessionLifecycleAdmissionSource>): Promise<ReadonlyArray<SessionLifecycleAdmissionResult>> {
     const occurrence = AutomationSessionLifecycleOccurrenceEvidenceV1Schema.parse(
@@ -290,7 +299,18 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
                     : resolvedOriginRunId,
             )
             : null;
-        const admitForAccount = async (tx: Tx, accountId: string, accountRows: readonly SessionLifecycleCandidateRow[]) => {
+        const admitForAccount = async (
+            tx: Tx,
+            accountId: string,
+            accountRows: readonly SessionLifecycleCandidateRow[],
+            placement: {
+                presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
+                onUnpreparedPool?: () => never;
+            } = {
+                presetPoolSelections: params.presetPoolSelections?.get(accountId),
+                onUnpreparedPool: params.onUnpreparedPool,
+            },
+        ) => {
             if (causeChain === null) return [];
             // What a turn specifically did must be considered before its
             // general terminal event can expire a current-turn trigger.
@@ -299,16 +319,14 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
                 const signalRows = signal.rows.filter(row => row.automation.accountId === accountId);
                 if (signalRows.length === 0) continue;
                 signalAdmissions.push(...await admitSessionLifecycleCandidatesTx({
-                    ...params, tx, accountId, occurrence: signal.occurrence, rows: signalRows,
+                    ...placement, tx, accountId, occurrence: signal.occurrence, rows: signalRows,
                     sourceProjectId: params.sourceSession.projectKey,
                     causeChain,
                 }));
             }
             if (!admitPrimary) return signalAdmissions;
             const primaryAdmissions = await admitSessionLifecycleCandidatesTx({
-                ...params, tx, accountId, occurrence, causeChain, rows: accountRows,
-                // Only the publisher's write transaction can replay its placement preflight.
-                onUnpreparedPool: tx === params.tx ? params.onUnpreparedPool : undefined,
+                ...placement, tx, accountId, occurrence, causeChain, rows: accountRows,
                 sourceProjectId: params.sourceSession.projectKey,
             });
             return [...signalAdmissions, ...primaryAdmissions];
@@ -318,8 +336,11 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
         rowsByAccount.delete(params.accountId);
         if (rowsByAccount.size > 0) {
             const recipients = new Set(params.recipientAccountIds);
+            const transport = params.recipientPoolTransport;
             afterTx(params.tx, () => {
                 void (async () => { for (const [accountId, accountRows] of rowsByAccount) {
+                    let refreshPlacement = false;
+                    let refreshedSelections: ReadonlyMap<string, AutomationPresetPoolSelection> | undefined;
                     await inTx(async tx => {
                         if (!recipients.has(accountId)) {
                             const access = await resolveSessionAccessForOperation(tx, {
@@ -328,8 +349,30 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
                             });
                             if (access.status !== 'allowed') return;
                         }
-                        await admitForAccount(tx, accountId, accountRows);
-                    });
+                        // An Idle admission updates the attempt's trigger budget view. Keep the captured
+                        // rows intact so a rolled-back placement attempt can use the same occurrence.
+                        const attemptRows = transport ? accountRows.map(row => ({ ...row })) : accountRows;
+                        await admitForAccount(tx, accountId, attemptRows, {
+                            presetPoolSelections: refreshedSelections ?? params.presetPoolSelections?.get(accountId),
+                            onUnpreparedPool: transport && refreshedSelections === undefined ? () => {
+                                // The source is already committed. Replay only this recipient's writer.
+                                refreshPlacement = true;
+                                throw new TransactionReplayRequiredError('automation-idle-pool-placement-changed');
+                            } : undefined,
+                        });
+                    }, transport ? {
+                        prepare: async () => {
+                            if (refreshPlacement) {
+                                refreshedSelections ??= await resolveAutomationPresetPoolSelections({
+                                    accountId,
+                                    requests: accountRows.map(row =>
+                                        buildSessionLifecyclePoolRequest(row, occurrence.sourceSessionId, occurrence.event)),
+                                    ...transport,
+                                });
+                            }
+                            return async () => {};
+                        },
+                    } : undefined);
                 } })().catch(error => log({ module: 'automation-session-lifecycle', level: 'error' },
                     'Session lifecycle recipient admission failed after source commit', error));
             });
@@ -405,7 +448,7 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
     sourceProjectId?: string | null;
     causeChain: AutomationRunCauseChain;
     rows: readonly SessionLifecycleCandidateRow[];
-    presetPoolSelections?: SessionLifecyclePoolSelections;
+    presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
     onUnpreparedPool?: () => never;
 }>): Promise<ReadonlyArray<SessionLifecycleAdmissionResult>> {
     const { occurrence, rows } = params;
@@ -659,7 +702,7 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
         accountId: params.accountId,
         alreadyLockedScopedTriggerIds: new Set(lockedScopedById.keys()),
         admissions,
-        presetPoolSelections: params.presetPoolSelections?.get(params.accountId),
+        presetPoolSelections: params.presetPoolSelections,
         onUnpreparedPool: params.onUnpreparedPool,
     });
 

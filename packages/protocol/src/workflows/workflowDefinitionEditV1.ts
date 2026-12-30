@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -12,7 +13,8 @@ import {
 } from './workflowV1.js';
 import type { WorkflowCondition, WorkflowAuthoredProducerRef, WorkflowValueReference } from './workflowReferenceV1.js';
 import type { WorkflowActionLeafV1 } from './workflowLeafV1.js';
-import { buildWorkflowResultFieldsContract, findInvalidWorkflowResultFieldName, isWorkflowResultFieldNameValid, projectWorkflowResultFields, workflowBlockResultValuePath, WORKFLOW_IMAGE_RESULT_COUNT_FIELD } from './workflowResultFieldsV1.js';
+import { readWorkflowMetricSeriesValueTypeV1 } from './workflowMetricSeriesV1.js';
+import { buildWorkflowResultFieldsContract, findInvalidWorkflowResultFieldName, isWorkflowResultFieldNameValid, projectWorkflowBlockResultFields, projectWorkflowResultFields, workflowBlockResultValuePath, WORKFLOW_IMAGE_RESULT_COUNT_FIELD, type WorkflowResultField } from './workflowResultFieldsV1.js';
 import type {
   WorkflowBlock,
   WorkflowDefinitionV1,
@@ -715,6 +717,28 @@ export function resolveWorkflowDraftResultPathTarget(
 ): ReturnType<typeof resolveWorkflowResultPathTarget> {
   const { blocksById, branchesById } = getWorkflowDraftBlockIndex(draft);
   return resolveWorkflowResultPathTarget(blocksById.get(producerId) ?? branchesById.get(producerId), path);
+}
+
+/** Type an authored comparison operand that reads a result or counts a run of matching results. */
+export function readWorkflowAuthoredComparisonField(
+  reference: WorkflowResultPathReference,
+  target?: NonNullable<ReturnType<typeof resolveWorkflowResultPathTarget>>,
+  projection = target === undefined ? null : projectWorkflowBlockResultFields(target.block),
+): Pick<WorkflowResultField, 'type' | 'choices'> | undefined {
+  if (reference.kind === 'loop_trailing_count') return { type: 'number' };
+  if (target === undefined) return undefined;
+  const { block, pathIndex } = target;
+  const path = reference.path.slice(pathIndex);
+  if (path.length === 1 && path[0] === WORKFLOW_IMAGE_RESULT_COUNT_FIELD && workflowBlockResultValuePath(block).length > 0) {
+    return { type: 'number' };
+  }
+  if (block.kind === 'action') {
+    const type = readWorkflowMetricSeriesValueTypeV1(block.actionId, path);
+    if (type !== undefined) return { type };
+  }
+  return projection?.kind === 'fields'
+    ? projection.fields.find(field => sameStrictJsonValue(field.path, path))
+    : undefined;
 }
 
 /** Resolve an authored result path through container outputs to its leaf field. */

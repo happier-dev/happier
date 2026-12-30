@@ -83,7 +83,7 @@ import { AUTOMATION_RUN_TERMINAL_STATES, isReleasedAutomationRunState } from "@/
 import { readAutomationRunsWithoutMachineInTx } from "@/app/automations/automationRunMachineLoss";
 import { setRunWaitForPresetComputerInTx } from "@/app/automations/automationRunClaimEligibility";
 import { emitAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
-import { automationRunCauseSelect, automationRunWithoutExecutionWhere, latestObservedTriggerRunQuery } from "@/app/automations/automationPersistenceSelect";
+import { automationRunCauseSelect, automationRunWithoutExecutionWhere, latestObservedTriggerRunQuery, releasedObservationReservationKey } from "@/app/automations/automationPersistenceSelect";
 import { decodeAutomationRunCause, isAutomationCauseRow } from "@/app/automations/automationRunCauseCodec";
 import { automationRunCancellationSelect, cancelAutomationRunRowTx } from "@/app/automations/automationRunCancellation";
 import { cancelCloudAutomationRunInTx } from "@/app/automations/automationCloudClaimService";
@@ -3911,7 +3911,7 @@ export async function reserveWorkflowRunObservation(params: Readonly<{
         const triggerId = run.triggerId;
         const incumbent = await tx.automationRun.findUnique({
             where: { triggerId_observationReservationKey: { triggerId, observationReservationKey: params.key } },
-            select: { id: true, state: true },
+            select: { id: true, state: true, errorCode: true },
         });
         if (incumbent) {
             if (!isReleasedAutomationRunState(incumbent.state)) return { reserved: false, runId: incumbent.id };
@@ -3924,10 +3924,9 @@ export async function reserveWorkflowRunObservation(params: Readonly<{
                 });
                 if (latest?.id === incumbent.id) return { reserved: false, runId: incumbent.id };
             }
-            // Interrupted Runs, failed handoffs, and superseded readings release their key.
             await tx.automationRun.updateMany({
                 where: { id: incumbent.id, accountId: params.accountId, observationReservationKey: params.key },
-                data: { observationReservationKey: null },
+                data: { observationReservationKey: releasedObservationReservationKey(incumbent) },
             });
         }
         try {

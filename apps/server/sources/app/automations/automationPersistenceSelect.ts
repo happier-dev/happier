@@ -229,6 +229,15 @@ export function latestSucceededTriggerRunQuery(run: TriggerRunScope) {
     return { ...query, where: { ...query.where, state: "succeeded" } } satisfies Prisma.AutomationRunFindFirstArgs;
 }
 
+const quietObservationOutcome = { state: "skipped", errorCode: "no_work" } as const;
+
+export function releasedObservationReservationKey(run: Pick<AutomationRun, "id" | "state" | "errorCode">): string | null {
+    if (run.state !== quietObservationOutcome.state || run.errorCode !== quietObservationOutcome.errorCode) return null;
+    // The reservation accepts only base64url keys. Keep the confirmed reading visible
+    // without holding the key that the next admitted Run needs.
+    return `confirmed:${run.id}`;
+}
+
 /** A quiet Run that reserved a reading can supersede an earlier finding. */
 export function latestObservedTriggerRunQuery(run: TriggerRunScope) {
     const query = latestTriggerRunQuery(run);
@@ -237,7 +246,7 @@ export function latestObservedTriggerRunQuery(run: TriggerRunScope) {
         where: {
             ...query.where,
             observationReservationKey: { not: null },
-            OR: [{ state: "succeeded" }, { state: "skipped", errorCode: "no_work" }],
+            OR: [{ state: "succeeded" }, quietObservationOutcome],
         },
     } satisfies Prisma.AutomationRunFindFirstArgs;
 }

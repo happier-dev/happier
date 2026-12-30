@@ -114,7 +114,7 @@ describe('createLocalServiceInventoryRoutes', () => {
         } finally { abort.abort(); await pending; }
     });
 
-    it('counts only the ports a guest can open and keeps the rest as running work', async () => {
+    it('counts workers with excluded listeners without exposing their ports to guests', async () => {
         const registry = createLocalServiceInventoryRegistry();
         const base = snapshotAt(1_000).entries[0]!;
         const program = (id: string, pid: number, port: number) => ({
@@ -126,7 +126,8 @@ describe('createLocalServiceInventoryRoutes', () => {
             classification: { kind, displayName: kind, confidence: 'high' as const, lowSignal, signals: [] },
         });
         const database = classified(5432, 'system', true);
-        registry.replaceSnapshot({ ...snapshotAt(1_000), entries: [database], backgroundPrograms: [program('database', 10, 5432)] });
+        const databaseWorker = program('database', 10, 5432);
+        registry.replaceSnapshot({ ...snapshotAt(1_000), entries: [database], backgroundPrograms: [databaseWorker] });
         const routes = createLocalServiceInventoryRoutes({ registry, accountId: 'owner', machineId: 'machine-a' });
         const read = async (guest: boolean) => {
             const result = await routes.watchSessionProgramSummary({ sessionId: 'session-a' }, guest ? {
@@ -141,10 +142,22 @@ describe('createLocalServiceInventoryRoutes', () => {
 
         expect(await read(true)).toEqual({ runningCount: 1, ports: [] });
         expect(await read(false)).toEqual({ runningCount: 1, ports: [5432] });
+        await expect(routes.getSummary()).resolves.toEqual({ v: 1, state: 'ready', runningCount: 1 });
 
-        registry.replaceSnapshot({ ...snapshotAt(2_000), entries: [database, classified(5173, 'vite', false)],
-            backgroundPrograms: [program('database', 10, 5432), program('web', 11, 5173)] });
+        const web = classified(5173, 'vite', false);
+        const webWorker = program('web', 11, 5173);
+        registry.replaceSnapshot({ ...snapshotAt(2_000), entries: [database, web],
+            backgroundPrograms: [databaseWorker, webWorker] });
         expect(await read(true)).toEqual({ runningCount: 2, ports: [5173] });
+        await expect(routes.getSummary()).resolves.toEqual({ v: 1, state: 'ready', runningCount: 2 });
+
+        const onBothPorts = {
+            ...databaseWorker,
+            ports: [...databaseWorker.ports, ...webWorker.ports],
+        };
+        registry.replaceSnapshot({ ...snapshotAt(3_000), entries: [database, web], backgroundPrograms: [onBothPorts] });
+        expect(await read(true)).toEqual({ runningCount: 1, ports: [5173] });
+        await expect(routes.getSummary()).resolves.toEqual({ v: 1, state: 'ready', runningCount: 1 });
     });
 
     afterEach(() => {

@@ -156,6 +156,21 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
   });
 
 
+  it.each([false, true])('shows an absent Workflow input before accepted inputs are available (selected Run: %s)', async selectedRun => {
+    const { t } = await import('@/text');
+    const definition = createWorkflowDefinitionFixture({
+      inputs: [{ name: 'repo', valueType: 'string', required: true }],
+      blocks: [{ kind: 'code', id: 'consumer', code: 'return input;', input: [] }],
+    });
+    const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId, name: 'Draft inputs', definition }));
+    const screen = await renderScreen(<WorkflowStepIoInputPane draftStore={draftStore} blockId="consumer" pins={[]}
+      runId={selectedRun ? runId : null} runDefinition={selectedRun ? definition : null} testIDPrefix="editor-step-io" />);
+    await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
+    const inputId = `editor-step-io-input-option-${JSON.stringify({ kind: 'input', name: 'repo' })}`;
+    const detail = selectedRun ? t('workflows.run.stepIo.notRecordedInRun') : t('workflows.run.stepIo.noRunValue');
+    expect(screen.findAllByType(Item).find(row => row.props.testID === inputId)?.props.detail).toBe(detail);
+  });
+
   it.each(['step added after Run', 'definition loading'] as const)('keeps Values tabs usable for %s and restores draft inputs in Schema', async state => {
     const consumer = { kind: 'code' as const, id: 'consumer', code: 'return input;', input: [] };
     const definition = createWorkflowDefinitionFixture({ inputs: [{ name: 'repo', valueType: 'string', required: true }], blocks: [consumer] });
@@ -297,6 +312,90 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     const reopened = buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId,
       name: store.get().name, definition: JSON.parse(JSON.stringify(saved)) });
     expect(reopened.blocks).toMatchObject([{ ...block, input: [replacement, second] }]);
+  });
+
+  it('restores the CI starter checks object in its original Code argument after save and reopen', async () => {
+    const { getWorkflowStarterExamplesV1 } = await import('@happier-dev/protocol/workflows/builtins/examples');
+    const { validateWorkflowDefinition } = await import('@happier-dev/protocol/workflows/workflowValidationV1');
+    const { readWorkflowTriggerEventValueV1, sealWorkflowTriggerEventValuesV1 } = await import('@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1');
+    const { GITHUB_AUTOMATION_EVENT_CATALOG, normalizeGithubAutomationEvent } = await import('../../../../../../../packages/plugins/scm-github/src/githubAutomationEvents');
+    const { WorkflowEventValueContext } = await import('../WorkflowEventValueContext');
+    const { listWorkflowConditionValueOptions } = await import('../workflowConditionValueOptions');
+
+    const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'check-first-ci-failure');
+    const block = starter?.definition.blocks[0];
+    if (!starter?.eventSeed || block?.kind !== 'code') throw new Error('Expected the CI starter Code step');
+    const event = starter.eventSeed.eventRef;
+    const declaration = GITHUB_AUTOMATION_EVENT_CATALOG.find(contribution => contribution.localId === event.localId);
+    if (!declaration) throw new Error('Expected the GitHub checks event declaration');
+    const valueContext = { triggerEvents: [{ event, payloadSchema: declaration.payloadSchema }] };
+    const repository = { kind: 'trigger_event' as const, event, path: ['repository', 'nameWithOwner'] };
+    const checks = { kind: 'trigger_event' as const, event, path: ['checks'] };
+    const state = { kind: 'trigger_event' as const, event, path: ['checks', 'state'] };
+    expect(block.input).toEqual([repository, checks]);
+
+    onTestFinished(withPopoverWebGlobals());
+    const makeDraft = (definition: typeof starter.definition) => buildWorkflowEditorDraftFromDefinition({
+      draftId: sourceArtifactId, name: 'CI starter', definition,
+    });
+    const mount = (store: ReturnType<typeof createWorkflowEditorReadable<ReturnType<typeof makeDraft>>>) => renderScreen(
+      <WorkflowEventValueContext.Provider value={valueContext}>
+        <WorkflowStepIoOverlay draftStore={store} blockId={block.id}
+          editable compact initialTab="input" anchorRef={{ current: null }} onChange={store.set} onClose={() => {}}
+          onInsertPromptValue={() => {}} renderStepTab={() => null} settings={null} valueContext={valueContext}
+          runId={null} runChoices={[]} onSelectRun={() => {}} runDefinition={null} runDetail={null}
+          runHistory={{ pending: false, failure: null, attempt: 1, retry: () => {}, reportFailure: () => {} }}
+          runLifetime={null} canSeedRun={false} pinScope={null} testIDPrefix="ci-starter" />
+      </WorkflowEventValueContext.Provider>, {
+        createNodeMock: element => element.type === 'View'
+          ? { measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) =>
+              receive(24, 40, 160, 32) }
+          : null,
+      });
+    const chooseSecondArgument = async (screen: Awaited<ReturnType<typeof mount>>, reference: typeof checks) => {
+      const field = 'ci-starter-step-io-code-input-1-value';
+      await screen.pressByTestIdAsync(`${field}-trigger`);
+      await flushHookEffects({ frames: 1 });
+      await act(async () => { reportPopoverContentLayout(screen, { width: 260, height: 240 }); });
+      await flushHookEffects({ cycles: 2, frames: 1 });
+      await screen.pressByTestIdAsync(`${field}-option-${JSON.stringify(reference)}`);
+    };
+    const save = (draft: ReturnType<typeof makeDraft>) => {
+      const serialized = JSON.stringify(buildWorkflowDefinitionCandidate(draft));
+      const result = validateWorkflowDefinition(JSON.parse(serialized), valueContext);
+      if (!result.valid || !result.normalizedDefinition) throw new Error(JSON.stringify(result.issues));
+      return result.normalizedDefinition;
+    };
+
+    const initial = createWorkflowEditorReadable(makeDraft(starter.definition));
+    const editor = await mount(initial);
+    await chooseSecondArgument(editor, state);
+    const edited = save(initial.get());
+    expect(edited.blocks[0]).toMatchObject({ input: [repository, state] });
+    await editor.unmount();
+
+    const reopened = createWorkflowEditorReadable(makeDraft(edited));
+    const reopenedEditor = await mount(reopened);
+    const checksRowId = `ci-starter-step-io-input-option-${JSON.stringify(checks)}`;
+    expect(reopenedEditor.findAllByType(Item).find(row => row.props.testID === checksRowId)?.props.onPress).toBeDefined();
+    await chooseSecondArgument(reopenedEditor, checks);
+    const restored = save(reopened.get());
+    const restoredBlock = restored.blocks[0];
+    if (restoredBlock?.kind !== 'code') throw new Error('Expected the restored Code step');
+    expect(restoredBlock.input).toEqual([repository, checks]);
+
+    const conditionOptions = listWorkflowConditionValueOptions(reopened.get(), block.id, undefined, valueContext);
+    expect(conditionOptions.map(option => option.reference)).toContainEqual(state);
+    expect(conditionOptions.map(option => option.reference)).not.toContainEqual(checks);
+
+    const head = 'a'.repeat(40);
+    const snapshot = { pullRequestNumber: 7, headSha: head, currentHeadSha: head, selection: 'all' as const,
+      state: 'failed' as const, complete: true, passed: false };
+    const occurrence = normalizeGithubAutomationEvent({ kind: 'checksCompleted', checks: snapshot,
+      repository: { repositoryId: '77', nameWithOwner: 'acme/widgets' } });
+    const sealed = sealWorkflowTriggerEventValuesV1([restored], { event: occurrence.eventRef, payload: occurrence.payload });
+    expect(restoredBlock.input.map(reference => reference.kind === 'trigger_event'
+      ? readWorkflowTriggerEventValueV1(sealed, reference) : undefined)).toEqual(['acme/widgets', snapshot]);
   });
 
   it('marks a Group body result in Always without marking the previous Always step', async () => {

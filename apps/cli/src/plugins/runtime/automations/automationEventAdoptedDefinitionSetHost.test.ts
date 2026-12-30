@@ -516,13 +516,13 @@ describe('Automation Event adopted-definition host factory', () => {
     if ('input' in request) throw new Error('Expected encrypted admission');
     const priorRequest = beforeEnrichment[0]!;
     if ('input' in priorRequest) throw new Error('Expected encrypted admission before enrichment');
-    expect(priorRequest.hostEvidence.definitions[0]!.outcome).toEqual({ kind: 'skipped', reason: 'filtered' });
+    expect(priorRequest.hostEvidence.definitions[0]!.outcome).toEqual({ kind: 'skipped', reason: 'subjectMismatch' });
     expect(request.hostEvidence.definitions[0]!.occurrenceKey)
       .toBe(priorRequest.hostEvidence.definitions[0]!.occurrenceKey);
     expect(request.hostEvidence.definitions[0]!.occurrenceEvidenceEqualityTag)
       .toBe(priorRequest.hostEvidence.definitions[0]!.occurrenceEvidenceEqualityTag);
     expect(request.hostEvidence.definitions[0]!.outcome).toEqual(testCase.matched
-      ? { kind: 'matched' } : { kind: 'skipped', reason: 'filtered' });
+      ? { kind: 'matched' } : { kind: 'skipped', reason: 'subjectMismatch' });
     if (testCase.matched) {
       expect(openAccountScopedBlobCiphertext({
         kind: AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1, material: snapshot.material,

@@ -1622,7 +1622,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           };
 
           const sealSkipped = (
-            reason: 'beforeObservationStart' | 'outsideFreshness' | 'occurrenceRejected' | 'filtered',
+            reason: Extract<AutomationEventAdmitEncryptedDefinitionEvidenceV1['outcome'], { kind: 'skipped' }>['reason'],
           ): AutomationEventAdmitEncryptedDefinitionEvidenceV1 => ({
             ...baseWithoutEnvelope,
             triggerEvidenceEnvelope: sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
@@ -1653,8 +1653,10 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           if (!isPayloadValid(selectedDefinition.payloadValidator!) || !projectedSubjects.ok) {
             return sealSkipped('occurrenceRejected');
           }
-          if (!automationSubjectMatchesV1(definition.subject, subjectContexts)
-            || !evaluateAutomationEventFilterV1(definition.filter, admissionInput.payload)) {
+          if (!automationSubjectMatchesV1(definition.subject, subjectContexts)) {
+            return sealSkipped('subjectMismatch');
+          }
+          if (!evaluateAutomationEventFilterV1(definition.filter, admissionInput.payload)) {
             return sealSkipped('filtered');
           }
 

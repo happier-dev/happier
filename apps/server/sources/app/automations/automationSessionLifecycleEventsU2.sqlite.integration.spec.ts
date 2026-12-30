@@ -107,7 +107,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
     async function createLifecycleTrigger(params: Awaited<ReturnType<typeof createSourceSession>> & Readonly<{
         events: AutomationSessionLifecycleEvent[];
         filter?: AutomationSessionLifecycleTrigger["filter"];
-        subject?: AutomationSessionLifecycleTrigger["subject"];
+        subject?: AutomationSessionLifecycleTrigger["subject"] | null;
         policy?: AutomationSessionLifecycleTrigger["policy"];
     }>) {
         const recipe = serializeAutomationStoredDefinitionExecutionRecipeV1({
@@ -145,7 +145,9 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         });
         const definition: AutomationSessionLifecycleTrigger = {
             kind: "sessionLifecycle",
-            subject: params.subject ?? { kind: "session", serverId, sessionId: params.sessionId },
+            ...(params.subject === null ? {} : {
+                subject: params.subject ?? { kind: "session", serverId, sessionId: params.sessionId },
+            }),
             events: params.events,
             policy: params.policy ?? { kind: "everyMatch" },
             ...(params.filter === undefined ? {} : { filter: params.filter }),
@@ -564,12 +566,18 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
 
             const failedTurnId = "turn-failed-tests";
             await writeFile(join(directory, "build.cjs"), 'console.log("build complete");\n');
-            await runTurn(failedTurnId, [[`echo lint-ok && ${runner}`, 1], [`false && ${runner}; echo done`, 0], ["node --version --test", 0], ["node build.cjs --test", 0]]);
+            await runTurn(failedTurnId, [[`echo lint-ok; ${runner}`, 1], [`false && ${runner}; echo done`, 0], ["node --version --test", 0], ["node build.cjs --test", 0]]);
             expect.soft(await readFiredTurnIds(trigger.id)).toEqual([failedTurnId]);
 
             await writeFile(join(directory, "passing.test.cjs"),
                 'require("node:test")("sample", () => { console.log("1 failed"); });\n');
-            await runTurn("turn-repaired-tests", [[runner, 1], ["node --test passing.test.cjs", 0]]);
+            await runTurn("turn-passing-other-tests", [[runner, 1], ["node --test passing.test.cjs", 0]]);
+            const repairSample = () => writeFile(join(directory, "sample.test.cjs"),
+                'require("node:test")("sample", () => {});');
+            const breakSample = () => writeFile(join(directory, "sample.test.cjs"),
+                'require("node:test")("sample", () => { throw new Error("failed check"); });');
+            await runTurn("turn-repaired-tests", [[runner, 1], [`echo lint-ok; ${runner}`, 0, repairSample]]);
+            await breakSample();
             await runTurn("turn-passing-diagnostic", [["node --test passing.test.cjs", 0]]);
 
             await writeFile(join(directory, "package.json"), JSON.stringify({ scripts: { build: "node build.cjs" } }));
@@ -589,7 +597,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
 
             await runTurn("turn-repaired-before-build-fails", [
                 [`${runner} && npm run build`, 1],
-                ["node --test passing.test.cjs && npm run build", 1],
+                [`${runner} && npm run build`, 1, repairSample],
             ]);
             await writeFile(join(directory, "quiet-reporter.cjs"), [
                 'module.exports = async function* (events) {',
@@ -613,11 +621,64 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
                 [unrelatedStatus, 0, writeFailingTest], [unrelatedStatus, 0, repairTest],
             ]);
             expect(await readFiredTurnIds(trigger.id)).toEqual([
-                failedTurnId, "turn-test-before-build", "turn-quiet-rerun-with-unrelated-status",
+                failedTurnId, "turn-passing-other-tests", "turn-test-before-build", "turn-quiet-rerun-with-unrelated-status",
             ]);
         } finally {
             lifecycle.dispose();
             await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it("admits Runs for foreground tool facts while ignoring native child results", async () => {
+        const current = await createSourceSession();
+        const test = await createLifecycleTrigger({ ...current, events: ["turnTestsFailed"] });
+        const pr = await createLifecycleTrigger({ ...current, events: ["sessionPrUpdated"] });
+        const commit = await createLifecycleTrigger({ ...current, events: ["turnCommitted"] });
+        const lifecycle = createSessionTurnLifecycle({
+            classifyTurnFailure: () => { throw new Error("Unexpected turn failure"); },
+            session: {
+                sessionId: current.sessionId,
+                enqueueSessionTurnMutation: async (mutation) => {
+                    if (mutation.action === "begin" && mutation.turnId === current.turnId) return;
+                    const result = await applySessionTurnMutation({ actorUserId: current.accountId, authentication, mutation });
+                    expect.soft(result.ok).toBe(true);
+                },
+            },
+        });
+        let sequence = 0;
+        function observe(event: Record<string, unknown>) {
+            lifecycle.observeRuntimeEvent(AgentSessionRuntimeEventV1Schema.parse({
+                sessionId: current.sessionId, sequence: ++sequence, emittedAtMs: Date.now(), ...event,
+            }));
+        }
+        function run(scope: { turnId: string } | { sidechainId: string }, command: string, stdout: string, exitCode: number) {
+            const toolCallId = `tool-${sequence}`;
+            observe({ ...scope, kind: "tool-call", toolName: "Bash", toolCallId, input: { command } });
+            observe({ ...scope, kind: "tool-result", toolCallId, output: { stdout, exitCode }, isError: exitCode !== 0 });
+        }
+
+        try {
+            const child = { sidechainId: "native-child" };
+            observe({ kind: "turn-start", turnId: current.turnId, startedBy: "host" });
+            run(child, "pytest", "1 failed in 0.02s", 1);
+            run(child, "gh pr create --fill", "https://github.com/team/repo/pull/42", 0);
+            run(child, "git commit -m work", "[main 456abcd] work", 0);
+            observe({ kind: "turn-complete", turnId: current.turnId });
+
+            const foreground = { turnId: "foreground-results" };
+            observe({ ...foreground, kind: "turn-start", startedBy: "host" });
+            run(foreground, "pytest", "1 failed in 0.02s", 1);
+            run(child, "pytest", "1 passed in 0.02s", 0);
+            run(foreground, "gh pr create --fill", "https://github.com/team/repo/pull/43", 0);
+            run(foreground, "git commit -m work", "[main 234abcd] work", 0);
+            observe({ ...foreground, kind: "turn-complete" });
+            await lifecycle.drainAcceptedLifecycle();
+
+            expect.soft(await readFiredTurnIds(test.id)).toEqual([foreground.turnId]);
+            expect.soft(await readFiredTurnIds(pr.id)).toEqual([foreground.turnId]);
+            expect.soft(await readFiredTurnIds(commit.id)).toEqual([foreground.turnId]);
+        } finally {
+            lifecycle.dispose();
         }
     });
 
@@ -914,22 +975,46 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
     });
 
     it.each([
-        { usePool: false, existingDemand: false },
-        { usePool: true, existingDemand: false },
-        { usePool: true, existingDemand: true },
-    ])("admits a Session idle trigger enabled after placement preflight and before expiry ($usePool, $existingDemand)", async ({ usePool, existingDemand }) => {
+        { usePool: false, existingDemand: false, sharedRecipient: false },
+        { usePool: true, existingDemand: false, sharedRecipient: false },
+        { usePool: true, existingDemand: true, sharedRecipient: false },
+        { usePool: true, existingDemand: true, sharedRecipient: true },
+    ])("admits a Session idle trigger enabled after placement preflight and before expiry ($usePool, $existingDemand, $sharedRecipient)", async ({ usePool, existingDemand, sharedRecipient }) => {
         await db.automationTrigger.updateMany({
             where: { kind: "sessionLifecycle", sessionLifecycleEventsJson: { contains: JSON.stringify("sessionIdle") } },
             data: { enabled: false },
         });
         const source = await createSourceSession();
-        const trigger = await createLifecycleTrigger({ ...source, events: ["sessionIdle"], policy: { kind: "firstMatch" } });
+        const requester = sharedRecipient ? await db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: "plain" },
+        }) : { id: source.accountId };
+        if (sharedRecipient) {
+            await db.sessionGrant.create({
+                data: { principalKind: "account", sessionId: source.sessionId, accountId: requester.id,
+                    createdByAccountId: source.accountId, accessLevel: "view" },
+            });
+        }
+        const trigger = await createLifecycleTrigger({
+            ...source, accountId: requester.id, events: ["sessionIdle"], policy: { kind: "firstMatch" },
+            ...(sharedRecipient ? { subject: null } : {}),
+        });
         const existingTrigger = existingDemand ? await createLifecycleTrigger({ ...source, events: ["sessionIdle"] }) : undefined;
+        const installedMachine = existingTrigger ? await db.automationAssignment.findFirstOrThrow({
+            where: { automationId: existingTrigger.automationId },
+            select: { machineId: true },
+        }) : undefined;
+        const installationId = randomUUID();
+        if (sharedRecipient && installedMachine) {
+            await db.machine.update({
+                where: { id: installedMachine.machineId },
+                data: { installationId },
+            });
+        }
         const machineId = randomUUID();
         if (usePool) {
-            await db.machine.create({ data: { id: machineId, accountId: source.accountId, installationId: randomUUID(),
+            await db.machine.create({ data: { id: machineId, accountId: requester.id, installationId: randomUUID(),
                 active: true, metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")) } });
-            const pool = await db.machinePool.create({ data: { id: randomUUID(), accountId: source.accountId, name: "Idle Pool",
+            const pool = await db.machinePool.create({ data: { id: randomUUID(), accountId: requester.id, name: "Idle Pool",
                 members: { create: { machineId, priorityTier: 0 } } } });
             const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
                 ...createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "~", prompt: "Check idle Session" }),
@@ -943,12 +1028,20 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         const observedFence = new Date(Date.now() - 15 * 60_000);
         await db.session.update({
             where: { id: source.sessionId },
-            data: { active: true, lastActiveAt: observedFence },
+            data: {
+                active: true, lastActiveAt: observedFence,
+                ...(sharedRecipient && installedMachine ? {
+                    runtimeMachineTarget: { homeId: serverId, machineId: installedMachine.machineId, installationId },
+                } : {}),
+            },
         });
 
         const pause = pauseSqliteRequest(({ model, action }) => model === "AutomationTrigger"
             && action === (existingDemand ? "findMany" : "findFirst"), "after");
-        const readMachinePresence = vi.fn(async () => ({ state: "known" as const, machineIds: new Set([machineId]) }));
+        const readMachinePresence = vi.fn(async ({ accountId }: { accountId: string }) => ({
+            state: "known" as const,
+            machineIds: new Set(accountId === requester.id ? [machineId] : []),
+        }));
         const expiry = expireSessionPublisherCandidates({
             candidates: [{ sessionId: source.sessionId, observedFence }],
             poolTransport: { readMachinePresence },
@@ -956,26 +1049,37 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         try {
             await Promise.race([pause.reached, expiry.then(() => { throw new Error("Expiry skipped placement preflight"); })]);
             const updated = await updateAutomationTrigger({
-                accountId: source.accountId, automationId: trigger.automationId, triggerId: trigger.id,
+                accountId: requester.id, automationId: trigger.automationId, triggerId: trigger.id,
                 expectedRevision: trigger.revision, enabled: true,
             });
             expect(updated?.triggers[0]?.enabled).toBe(true);
         } finally {
             pause.restore();
-            await expiry;
+            await expect(expiry).resolves.toMatchObject([{ status: "expired", sessionId: source.sessionId }]);
         }
 
+        if (existingTrigger && installedMachine) {
+            await expect(db.automationRun.findMany({
+                where: { triggerId: existingTrigger.id },
+                select: { accountId: true, state: true, errorCode: true, assignments: { select: { machineId: true } } },
+            })).resolves.toEqual([{
+                accountId: source.accountId, state: "queued", errorCode: null, assignments: [installedMachine],
+            }]);
+        }
+        if (sharedRecipient) {
+            await vi.waitFor(async () => expect(await db.automationRun.count({ where: { triggerId: trigger.id } })).toBe(1));
+        }
         const runs = await db.automationRun.findMany({ where: { triggerId: trigger.id }, select: {
-            ...automationRunCauseSelect, state: true, errorCode: true, assignments: { select: { machineId: true } },
+            ...automationRunCauseSelect, accountId: true, state: true, errorCode: true, assignments: { select: { machineId: true } },
         } });
         expect(runs.map(decodeAutomationRunCause)).toMatchObject([{
             kind: "trigger", triggerId: trigger.id, triggerKind: "sessionLifecycle",
             evidence: { event: "sessionIdle", sourceSessionId: source.sessionId, sourceTurnId: source.turnId },
         }]);
-        expect(runs).toMatchObject([{ state: "queued", errorCode: null }]);
+        expect(runs).toMatchObject([{ accountId: requester.id, state: "queued", errorCode: null }]);
         if (usePool) {
             expect(runs[0]?.assignments).toEqual([{ machineId }]);
-            expect(readMachinePresence).toHaveBeenCalledOnce();
+            expect(readMachinePresence).toHaveBeenCalledExactlyOnceWith({ accountId: requester.id, machineIds: [machineId] });
         }
         expect(await db.automationTrigger.findUnique({ where: { id: trigger.id } }))
             .toMatchObject({ remainingOccurrences: 0 });

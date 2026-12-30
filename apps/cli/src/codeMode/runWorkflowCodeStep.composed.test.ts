@@ -1,3 +1,4 @@
+import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,24 +14,103 @@ import { SESSION_MCP_CONTEXT_FILE_ENV } from '@/mcp/runtime/sessionMcpLocalConte
 import { connectSessionToolScript } from '@/cli/commands/toolsSessionMcp';
 import type { ScriptToolConnection } from './runCodeModeBroker';
 import { extractCodeModeToolReferences } from './extractCodeModeToolReferences';
-import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
+import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { resolveWorkflowCodeResultContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { WorkflowDefinitionV1Schema, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { runWorkflowCodeStep } from './runWorkflowCodeStep';
 
+function parseCodeDefinition(code: string, output?: WorkflowResultContract) {
+  return WorkflowDefinitionV1Schema.parse({
+    version: 1, inputs: [], defaults: {},
+    blocks: [{ kind: 'code', id: 'check', code, input: [], output }],
+  });
+}
+
+const noToolsConnection: ScriptToolConnection = {
+  execute: async () => ({ ok: true, result: null }),
+  close: () => undefined,
+};
+
 describe('runWorkflowCodeStep', () => {
-  it('identifies authored reserved result types the production Code worker cannot return', async () => {
-    const code = 'return { outcome: true };';
-    const definition = WorkflowDefinitionV1Schema.parse({
-      version: 1, inputs: [], defaults: {},
-      blocks: [{ kind: 'code', id: 'check', code, input: [],
-        output: { kind: 'json', schema: { type: 'object', properties: { outcome: { type: 'boolean' } } } } }],
-    });
-    const connection = { execute: async () => ({ ok: true as const, result: null }), close: () => undefined };
-    await expect(runWorkflowCodeStep({ code, placement: 'machine', connection }))
+  it.each<{
+    name: string;
+    schema: PluginJsonSchemaV2;
+    value: Parameters<typeof validateExecutionRunProfileResult>[0];
+    path: string;
+  }>([
+    { name: 'a string root', schema: { type: 'string' }, value: 'ready', path: '' },
+    { name: 'an array root', schema: { type: 'array', items: { type: 'integer' } }, value: [1], path: '' },
+    { name: 'a string constant root', schema: { const: 'ready' }, value: 'ready', path: '' },
+    {
+      name: 'the previously rejected explicit reserved type',
+      schema: { type: 'object', properties: { outcome: { type: 'boolean' } } },
+      value: { outcome: true }, path: '/properties/outcome',
+    },
+    {
+      name: 'a required Boolean outcome enumeration',
+      schema: { type: 'object', required: ['outcome'], properties: { outcome: { enum: [true, false] } } },
+      value: { outcome: true }, path: '/properties/outcome',
+    },
+    {
+      name: 'a required numeric summary constant',
+      schema: { type: 'object', required: ['summary'], properties: { summary: { const: 1 } } },
+      value: { summary: 1 }, path: '/properties/summary',
+    },
+    {
+      name: 'a required summary with only numeric or Boolean alternatives',
+      schema: { type: 'object', required: ['summary'], properties: { summary: { anyOf: [{ type: 'number' }, { type: 'boolean' }] } } },
+      value: { summary: false }, path: '/properties/summary',
+    },
+  ])('refuses $name at workflow validation', async ({ schema, value, path }) => {
+    const code = `return ${JSON.stringify(value)};`;
+    const output = { kind: 'json', schema } as const;
+    expect(validateExecutionRunProfileResult(value, output).ok).toBe(true);
+    await expect(runWorkflowCodeStep({ code, placement: 'machine', connection: noToolsConnection }))
       .resolves.toMatchObject({ ok: false, errorCode: 'invalid_code_step_output' });
-    expect(validateWorkflowDefinition(definition).issues).toContainEqual(expect.objectContaining({
-      code: 'invalid_result_contract', path: '/blocks/0/output/schema/properties/outcome',
+    expect(validateWorkflowDefinition(parseCodeDefinition(code, output)).issues).toContainEqual(expect.objectContaining({
+      code: 'invalid_result_contract', path: `/blocks/0/output/schema${path}`,
     }));
+  });
+
+  it.each<{
+    name: string;
+    output?: WorkflowResultContract;
+    value: Record<string, string | number | boolean | null>;
+  }>([
+    { name: 'omitted output', value: { ready: true } },
+    { name: 'legacy Text output', output: { kind: 'text' }, value: { ready: true } },
+    { name: 'Decision output', output: { kind: 'decision', decisions: ['continue', 'stop'] }, value: { decision: 'continue' } },
+    {
+      name: 'an object alternative and a mixed enum with a viable decision',
+      output: { kind: 'json', schema: { anyOf: [
+        { type: 'string' },
+        {
+          type: 'object',
+          required: ['decision', 'fingerprint', 'summary'],
+          properties: {
+            decision: { enum: [true, 'continue'] },
+            outcome: { enum: [true, false] },
+            fingerprint: { type: 'integer' },
+            summary: { anyOf: [{ type: 'number' }, { type: 'null' }] },
+          },
+        },
+      ] } },
+      value: { decision: 'continue', fingerprint: 1, summary: null, ready: true },
+    },
+  ])('accepts $name through the Code worker and declared result contract', async ({ output, value }) => {
+    const code = `return ${JSON.stringify(value)};`;
+    const definition = parseCodeDefinition(code, output);
+    expect(validateWorkflowDefinition(definition).valid).toBe(true);
+    const block = definition.blocks[0];
+    if (block?.kind !== 'code') throw new Error('Expected parsed Code step');
+    const result = await runWorkflowCodeStep({ code: block.code, placement: 'machine', connection: noToolsConnection });
+    expect(result).toMatchObject({ ok: true, output: value });
+    if (!result.ok) throw new Error(result.error);
+    expect(validateExecutionRunProfileResult(StrictJsonValueSchema.parse(result.output), resolveWorkflowCodeResultContract(block).effective))
+      .toEqual({ ok: true, value });
   });
 
   it('can finish with a duration longer than the platform timer limit', async () => {
@@ -216,8 +296,38 @@ describe('runWorkflowCodeStep', () => {
     expect(result).toMatchObject({
       ok: false,
       errorCode: 'code_step_timeout',
+      failureCause: {
+        phase: 'workflow.code.timeout',
+        errorClass: 'Error',
+        errorCode: 'code_step_timeout',
+        nativeErrorReason: 'before_possible_reply',
+      },
     });
     expect(elapsedMs).toBeLessThan(5_000);
+  });
+
+  it.each([
+    { tool: 'session.status.get', call: 'happier.session.status.get({})', beforePossibleReply: true },
+    { tool: 'session.user_action.answer', call: 'happier.session.user_action.answer({})', beforePossibleReply: false },
+    { tool: 'reply', call: 'mcp.external.reply({})', beforePossibleReply: false },
+  ])('reports whether the timeout preceded a possible reply after $call', async ({ tool, call, beforePossibleReply }) => {
+    const result = await runWorkflowCodeStep({
+      code: `await ${call}; while (true) {}`,
+      placement: 'machine',
+      connection: { execute: async () => ({ ok: true, result: null }), close: vi.fn() },
+      timeoutMs: 1_000,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      errorCode: 'code_step_timeout',
+      calls: [{ operation: 'call', tool, ok: true }],
+      failureCause: { phase: 'workflow.code.timeout', errorClass: 'Error', errorCode: 'code_step_timeout' },
+    });
+    if (result.ok) throw new Error('Expected the Code worker to time out');
+    const cause = ActionFailureCauseV1Schema.parse(result.failureCause);
+    expect('nativeErrorReason' in cause ? cause.nativeErrorReason : undefined)
+      .toBe(beforePossibleReply ? 'before_possible_reply' : undefined);
   });
 
   it.each([

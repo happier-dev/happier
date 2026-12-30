@@ -183,7 +183,7 @@ let workflowInventory = WorkflowDefinitionListResultV1Schema.parse({ definitions
 let runListInputs: unknown[] = [];
 let subjectQueries: unknown[] = [];
 const contextAttachmentsBySession = new Map<string, WorkflowAttachedTriggerV1[]>();
-let attachmentContinuation: { cursor: string; rows: WorkflowAttachedTriggerV1[] } | null = null;
+let attachmentContinuation: { cursor: string; rows: WorkflowAttachedTriggerV1[]; respondAfter?: Promise<void> } | null = null;
 
 /** The Home returns direct Session attachments and inherited all-Session Account habits. */
 function attachedTo(sessionId: string) {
@@ -207,6 +207,7 @@ const automationHttp = vi.fn(async (url: URL, init?: RequestInit): Promise<Respo
     subjectQueries.push(body.subject);
     const continuation = attachmentContinuation && body.cursor === attachmentContinuation.cursor
       ? attachmentContinuation : null;
+    await continuation?.respondAfter;
     return Response.json(AutomationDefinitionListResponseSchema.parse({ automations: [],
       attached: continuation ? continuation.rows
         : [...attachedTo(body.subject.sessionId), ...(contextAttachmentsBySession.get(body.subject.sessionId) ?? [])],
@@ -635,7 +636,7 @@ describe('the Session Info page Automations section', () => {
     }));
   });
 
-  it('withholds the Info and Automations totals from an incomplete attachment page', async () => {
+  it.each(['Info', 'Automations'] as const)('shows the complete %s total after a cold attachment read', async surface => {
     const attachment = {
       automationId: 'shared-set', workflowDefinitionId: null, relation: 'context', enabled: true, revision: 1,
       summary: { kind: 'sessionLifecycle', events: ['parentTurnCompleted'] },
@@ -648,20 +649,52 @@ describe('the Session Info page Automations section', () => {
         workflowCustodyState: null, attentionRequired: true, failureUnseen: true, invocationAttentionRequired: false,
       } }),
     ]);
+    const continuation = createDeferred<void>();
     attachmentContinuation = { cursor: 'next-page', rows: [
       WorkflowAttachedTriggerV1Schema.parse({ ...attachment, triggerId: 'second-page' }),
-    ] };
-    const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
-      <AppPaneProvider><ItemList>
-        <SessionHabitsSection sessionId="session-1" serverId={home.serverId} onOpenEditor={() => {}} />
-      </ItemList></AppPaneProvider>
-    </InjectedAuthProvider>);
-    await vi.waitFor(() => expect(screen.findByTestId('session-info-automations-summary')).not.toBeNull());
-    expect(screen.findAllByProps({ testID: 'session-info-automations-summary' })
-      .find(node => typeof node.props.detail === 'string')?.props.detail).toBeUndefined();
-    await screen.unmount();
+      WorkflowAttachedTriggerV1Schema.parse({ ...attachment, triggerId: 'disabled', enabled: false }),
+    ], ...(surface === 'Info' ? { respondAfter: continuation.promise } : {}) };
+    if (surface === 'Info') {
+      const { SessionInfoBody } = await import('@/components/sessions/info/SessionInfoBody');
+      const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
+      const { CurrentUiContextProvider } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+      const info = (presented: boolean) => <InjectedAuthProvider credentials={workflowHttp.credentials}>
+        <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+          <PluginSurfaceFocusEligibilityProvider active={presented}>
+            <SessionInfoBody address={{ sessionId: 'session-1', serverId: home.serverId }}
+              presentation="pane" onRequestClose={() => {}} />
+          </PluginSurfaceFocusEligibilityProvider>
+        </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+      </InjectedAuthProvider>;
+      const requestedCursors = () => automationHttp.mock.calls.flatMap(([url, init]) => {
+        if (url.pathname !== '/v3/automations/query') return [];
+        const query = JSON.parse(String(init?.body));
+        return query.subject?.sessionId === 'session-1' ? [query.cursor] : [];
+      });
+      const screen = await renderScreen(info(false));
+      try {
+        await flushHookEffects();
+        expect(requestedCursors()).toEqual([]);
+        await screen.update(info(true));
+        await vi.waitFor(() => expect(screen.findByTestId('session-info-automations-summary')).not.toBeNull());
+        const summaryDetail = () => screen.findAllByProps({ testID: 'session-info-automations-summary' })
+          .find(node => typeof node.props.detail === 'string')?.props.detail;
+        expect(summaryDetail()).toBeUndefined();
+        await vi.waitFor(() => expect(requestedCursors()).toEqual([undefined, 'next-page']));
+        expect(summaryDetail()).toBeUndefined();
+        await act(async () => continuation.resolve());
+        await vi.waitFor(() => {
+          expect(summaryDetail()).toContain('sessionWork.comingUp.enabledCount(count=2)');
+          expect(summaryDetail()).toContain('sessionWork.comingUp.failedCount(count=1)');
+        });
+        expect(requestedCursors()).toEqual([undefined, 'next-page']);
+      } finally {
+        continuation.resolve();
+        await screen.unmount();
+      }
+      return;
+    }
 
-    // The pane's header gives the same total: none until "Show more" has read the last page.
     const pane = await renderScreen(<PaneHeaderSlotProvider>
       <AutomationsPaneHeaderLine />
       <PaneHeaderSlotScope slotKey="automations"><SessionAutomationsTestPane /></PaneHeaderSlotScope>
@@ -669,7 +702,7 @@ describe('the Session Info page Automations section', () => {
     await vi.waitFor(() => expect(pane.findByTestId('subject-triggers-more')).not.toBeNull());
     expect(pane.getTextContent()).not.toContain('sessionWork.comingUp.enabledCount');
     await pane.pressByTestIdAsync('subject-triggers-more');
-    await vi.waitFor(() => expect(pane.getTextContent()).toContain('sessionWork.comingUp.enabledCount'));
+    await vi.waitFor(() => expect(pane.getTextContent()).toContain('sessionWork.comingUp.enabledCount(count=2)'));
   });
 
   it('shares the admitted failures with Work even when inherited triggers group into one editor row', async () => {

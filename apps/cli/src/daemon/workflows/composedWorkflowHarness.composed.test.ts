@@ -1,3 +1,6 @@
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createBrowserDaemonRuntimeActionExecutor } from '@/daemon/browser/actions/runtimeActionExecutor';
@@ -5480,7 +5483,7 @@ async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWr
   };
 }
 
-it.each(['shared', 'private', 'withdrawn'] as const)('starts a Workflow Run with the requester’s %s Preset', async access => {
+it.each(['shared', 'private', 'default', 'withdrawn'] as const)('starts a Workflow Run with the requester’s %s Preset', async access => {
   const runId = randomUUID();
   const directory = await projectDirectory();
   const requesterAccountId = 'preset-member';
@@ -5489,20 +5492,18 @@ it.each(['shared', 'private', 'withdrawn'] as const)('starts a Workflow Run with
   const targetKey = 'agent:happier.agent.codex/codex';
   const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'release-preset',
     name: 'Release Preset', createdAt: 1, updatedAt: 1, preferredAgentTargetKey: targetKey,
-    preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: targetKey, modelId: 'preset-model' } },
-    defaultPermissionModeByTargetKey: { [targetKey]: 'read-only' } });
+    ...(access === 'default' ? {} : {
+      preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: targetKey, modelId: 'preset-model' } },
+      defaultPermissionModeByTargetKey: { [targetKey]: 'read-only' },
+    }) });
   const input = {
-    sessionId: null, cwd: directory, intent: 'agent', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, instructions: 'Check the release', presetId: preset.id,
+    cwd: directory, intent: 'agent', instructions: 'Check the release', presetId: preset.id,
     retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
   };
   const workflowInput = { ...input, ...(access === 'shared' ? { waitForCompletion: true } : {}) };
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action',
     id: 'start-agent', actionId: EXECUTION_RUN_START_ACTION_ID_V1, input: Object.fromEntries(Object.entries(workflowInput)
       .map(([key, value]) => [key, { kind: 'literal', value }])) }] };
-  const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory, runCrypto, accountId: requesterAccountId,
-    authenticatedStarterV1: { requestRef: 'preset-workflow-request', requester: { serverId: 'server-1', accountId: requesterAccountId } } });
-  const storage = createWorkflowRunStorageTestkit({ runId, machineId, accountId: requesterAccountId,
-    origin: { kind: 'direct' }, acceptedEnvelope, keyCensus });
   const starts: unknown[] = [];
   const presetRefusal = { executionRunStart: { runCreation: 'noRunCreated',
     refusal: { code: 'profile_unavailable', phase: 'agent_start_context' } } };
@@ -5519,7 +5520,7 @@ it.each(['shared', 'private', 'withdrawn'] as const)('starts a Workflow Run with
       expect(request).toMatchObject({ actionId: 'launch_profiles.read', input: { id: preset.id } });
       return { ok: true, result: withdrawn ? { status: 'unavailable', reason: 'not_found' } : {
         status: 'present', profile: preset,
-        location: { kind: 'artifact', artifactId: preset.id, headerVersion: 1, bodyVersion: 1, access: access === 'private' ? 'owner' : 'view' },
+        location: { kind: 'artifact', artifactId: preset.id, headerVersion: 1, bodyVersion: 1, access: access === 'private' || access === 'default' ? 'owner' : 'view' },
       } };
     },
     executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: machineId }),
@@ -5545,9 +5546,15 @@ it.each(['shared', 'private', 'withdrawn'] as const)('starts a Workflow Run with
     externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } },
   });
   const direct = await directly();
-  expect(direct).toMatchObject({ ok: true });
+  expect(direct, JSON.stringify(direct)).toMatchObject({ ok: true });
+  const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory, runCrypto, accountId: requesterAccountId,
+    authenticatedStarterV1: { requestRef: 'preset-workflow-request', requester: { serverId: 'server-1', accountId: requesterAccountId } } });
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, accountId: requesterAccountId,
+    origin: { kind: 'direct' }, acceptedEnvelope, keyCensus });
   const selectedPreset = { launchProfileId: preset.id, permissionMode: 'read_only',
-    modelSelection: { agentTargetKey: targetKey, modelId: 'preset-model' } };
+    backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    ...(access === 'default' ? { childSelection: 'agentDefault' }
+      : { modelSelection: { agentTargetKey: targetKey, modelId: 'preset-model' } }) };
   expect(starts).toMatchObject([selectedPreset]);
   starts.length = 0;
   withdrawn = access === 'withdrawn';
@@ -5559,6 +5566,10 @@ it.each(['shared', 'private', 'withdrawn'] as const)('starts a Workflow Run with
     action: { executor, buildContext: async execution => ({
       ...buildWorkflowActionContext(execution), serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: requesterAccountId,
       externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } },
+      sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      agentStartContext: { caller: { kind: 'originless', runId: execution.runId, runDepth: execution.workDepth },
+        baseline: { machineId, directory }, roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4,
+        callerPermissionCeiling: execution.authorization.admittedPermissionCeiling },
     }), observeRun: async () => { throw new Error('An immediate Run start does not observe the child'); } },
   });
   const result = await coordinate({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: encryption.witness, acceptedEnvelope });
@@ -9564,4 +9575,119 @@ describe('W1 wrapped suite outcomes', () => {
         .toEqual(['before-second', 'test-second', 'after-second']);
     }
   });
+});
+
+it.each([
+  { mode: 'edited replay', initialRevision: 'v1' },
+  { mode: 'seeded Test Step', initialRevision: 'v1' },
+  { mode: 'seeded Test Step without a Goal', initialRevision: null },
+] as const)('uses the judged Goal revision in $mode', async ({ mode, initialRevision }) => {
+  const directory = await projectDirectory();
+  const sourceArtifactId = 'def-1';
+  const stores = new Map<string, WorkflowRunStorageTestkit>();
+  const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo', defaultSessionId: sessionId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+  const setGoalRevision = (revision: string | null) => {
+    freshSessionRecords.set(sessionId, createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain', machineId,
+      metadata: JSON.stringify({ machineId, path: directory, claudeSessionId: 'native-session',
+        runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
+        ...(revision === null ? {} : { sessionWorkStateV1: { v: 1, backendId: 'claude', updatedAt: 10, primaryItemId: 'goal',
+          items: [{ id: 'goal', kind: 'goal', origin: 'happier', status: 'active', title: 'Ship', revision, updatedAt: 10, createdAt: 1 }] } }),
+      }),
+    }));
+  };
+  const revisionReference = { kind: 'session_context_field', field: 'goal.revision',
+    producer: { blockId: 'judge', scope: { kind: 'current' } } } as const;
+  const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
+  const label = 'Goal revision';
+  const token = formatInlineReferenceTokenV1({ label, ref });
+  const message = initialRevision === null ? {
+    kind: 'text' as const,
+    document: { text: `Judged revision: ${token}`, references: [{ kind: MENTION_KIND_V1.workflowInput, label, ref, token }] },
+    input: [revisionReference],
+  } : revisionReference;
+  const makeDefinition = (title: string): WorkflowDefinitionV1 => ({
+    version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [
+      step('judge', { input: [{ kind: 'session_context', recentTurns: 0 }] }),
+      { kind: 'action', id: 'notify', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, input: {
+        title: { kind: 'literal', value: title },
+        message,
+      } },
+    ],
+  });
+  const originalDefinition = makeDefinition('Original notice');
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId,
+    storage: { execute: (operation, options) => stores.get(operation.runId)!.execute(operation, options) },
+    definitions: { get: async () => ({ definitionId: sourceArtifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+      definition: originalDefinition, metadata: { title: 'Goal revision' } }) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: {
+      resolveTargetAvailability: async () => true,
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+    } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+  });
+  const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true,
+    definitions: unexpectedWorkflowDefinitions(), runs: owner });
+  const run = async (definition: WorkflowDefinitionV1, prior?: WorkflowRunStorageTestkit, reclaim?: boolean) => {
+    const runId = randomUUID();
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct', originSessionId: sessionId } });
+    stores.set(runId, storage);
+    const attempt = prior ? rowFor(prior, 'notify')! : undefined;
+    if (attempt) expect(attempt.lifecycle).toBe('completed');
+    const fromOccurrencePath = prior && attempt ? openRowProgress(prior, attempt).invocationPath : undefined;
+    const selected = prior && attempt && fromOccurrencePath ? mode === 'edited replay'
+      ? { replay: { intent: 'from_occurrence', runId: prior.run().id, sourceAttemptId: attempt.id, fromOccurrencePath } }
+      : { testStep: { fromOccurrencePath, seed: { seededFromRunId: prior.run().id, sourceAttemptId: attempt.id } } }
+      : undefined;
+    const source = { kind: 'inline' as const, sourceArtifactId, definition, ...selected };
+    await expect(actions({ actionId: 'workflow.run.start', input: { runId, source }, context }))
+      .resolves.toMatchObject({ admission: 'created' });
+    const sessionInput = sessionInputBoundary();
+    const delivered: Array<{ title?: string; message: string }> = [];
+    const coordinate = (transport: Pick<WorkflowRunStorageTestkit, 'execute'>) => workflowDaemonProcess({
+      storage: transport, sessionInput, directory, action: {
+        executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), notificationsNotifyMe: async ({ title, message }) => {
+          delivered.push({ title, message });
+          return { attemptedChannels: 1, deliveredChannels: 1 };
+          },
+        }),
+        buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+        observeRun: async () => { throw new Error('A notification does not launch a Run'); },
+      }
+    })({ runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: currentness,
+      acceptedEnvelope: storage.acceptedEnvelope()! });
+    if (reclaim) {
+      const disconnected = new Error('initialize receipt lost during daemon exit');
+      await expect(coordinate({ execute: async (operation, options) => {
+        const response = await storage.execute(operation, options);
+        if (operation.operation === 'initialize') throw disconnected;
+        return response;
+      } })).rejects.toThrow(disconnected.message);
+      expect(storage.run().state).toBe('running');
+      expect(rowFor(storage, 'notify')).toBeUndefined();
+    }
+    const result = await coordinate(storage);
+    return { storage, result, delivered, prompts: sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)) };
+  };
+
+  const expectedMessage = initialRevision ?? 'Judged revision: null';
+  setGoalRevision(initialRevision);
+  const original = await run(originalDefinition);
+  expect(original.result).toMatchObject({ state: 'succeeded' });
+  expect(original.prompts).toEqual(['judge']);
+  expect(original.delivered).toEqual([{ title: 'Original notice', message: expectedMessage }]);
+
+  setGoalRevision('v2');
+  const edited = await run(makeDefinition('Edited notice'), original.storage, mode === 'edited replay');
+  expect(edited.result, JSON.stringify(edited.result)).toMatchObject({ state: 'succeeded' });
+  expect(edited.prompts).toEqual([]);
+  expect(edited.delivered).toEqual([{ title: 'Edited notice', message: expectedMessage }]);
+  if (mode === 'edited replay') {
+    const replayed = await run(makeDefinition('Second edit'), edited.storage);
+    expect(replayed.result).toMatchObject({ state: 'succeeded' });
+    expect(replayed.prompts).toEqual([]);
+    expect(replayed.delivered).toEqual([{ title: 'Second edit', message: 'v1' }]);
+  }
 });

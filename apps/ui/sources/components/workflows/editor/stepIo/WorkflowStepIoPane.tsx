@@ -2,8 +2,12 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { t } from '@/text';
+
+import { formatWorkflowProblemMessage } from '../../presentation/workflowProblemPresentation';
 
 /** The heading every Step I/O column opens with: its name, then the column's one control at the line's end. */
 export function WorkflowStepIoPaneHeading(props: Readonly<{ title: string; action?: React.ReactNode }>) {
@@ -22,6 +26,17 @@ export function WorkflowStepIoPaneNote(props: Readonly<{ title?: string; note: s
       {props.title === undefined ? null : <WorkflowStepIoPaneHeading title={props.title} />}
       <View style={styles.note}><Text style={styles.noteText}>{props.note}</Text></View>
     </View>
+  );
+}
+
+export function WorkflowStepIoReadFailure(props: Readonly<{ failure: unknown; retry: () => void }>) {
+  return (
+    <SurfaceStateCard
+      kind="error"
+      size="line"
+      title={formatWorkflowProblemMessage(props.failure)}
+      action={{ label: t('common.retry'), onPress: props.retry }}
+    />
   );
 }
 

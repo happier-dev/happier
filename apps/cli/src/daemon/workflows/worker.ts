@@ -62,6 +62,8 @@ export type WorkflowClaimForCoordination = Readonly<{
   endsRun?: (error: unknown) => boolean;
   /** Restricted computer, start already accepted: beginning the Run still needs the sealed start. */
   restrictedRunGrant?: AutomationV3WorkerClaimRequest['restrictedRunGrant'];
+  /** Opens a fresh observation key from the verified local kept start. Keep it off the wire and out of Run custody. */
+  deriveObservationReservationKey?: () => Uint8Array;
   /** Automation origin carries sealed trigger context; direct origin carries an accepted snapshot. */
   definitionEnvelope?: string;
   /** A frozen v1 Action materialized by the Automation worker before moving into Workflow custody. */

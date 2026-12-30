@@ -264,7 +264,7 @@ type SavedResponse = Readonly<{ automationId: string; triggerId: string; on: boo
 function useMachineDownAutomations(input: Readonly<{ serverId: string; machineId: string; checks: readonly ManagedConfiguredCheckRow[];
     lifetime: ServerAccountScopeLifetime | null }>) {
     const { serverId, machineId, checks, lifetime } = input;
-    const { selectedRows, status } = useResourceAutomationPreview({ kind: 'machine', serverId, machineId }, false);
+    const { selectedRows, status } = useResourceAutomationPreview({ kind: 'machine', serverId, machineId }, { readTitles: false });
     const saved = React.useMemo<readonly SavedResponse[]>(() => [
         ...selectedRows.flatMap(({ attachment, automationId, triggerId, off, yours }) => attachment?.summary.kind === 'pluginEvent' && yours && triggerId
             && attachment.summary.eventRef.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 && DOWN_EVENTS.has(attachment.summary.eventRef.localId)

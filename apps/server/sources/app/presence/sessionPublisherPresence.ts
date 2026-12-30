@@ -490,6 +490,7 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
                     await admitSessionLifecycleAutomationRunsTx({
                         tx, accountId: session.accountId, sourceSession: session, recipientAccountIds,
                         presetPoolSelections: stalledPoolSelections?.get(session.id),
+                        recipientPoolTransport: transport,
                         // One fresh preparation; a Pool it doesn't cover is refused as before.
                         onUnpreparedPool: transport && !poolSelectionsReplayed ? replayWithPoolSelections : undefined,
                         occurrence: {

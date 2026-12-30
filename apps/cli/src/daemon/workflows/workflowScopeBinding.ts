@@ -71,16 +71,19 @@ export async function readWorkflowProducerAtLocation<T extends ProducerInvocatio
   return await store.readCurrent(location);
 }
 
-/** Read the authored member at its exact slot in this frame. */
-async function readWorkflowProducerAtOrdinal<T extends ProducerInvocation>(params: Readonly<{
-  runId: string;
-  store: ProducerStore<T>;
-  frame: WorkflowScopeFrame;
-  ordinal: number;
-}>): Promise<T | undefined> {
-  const { runId, store, frame, ordinal } = params;
-  return await readWorkflowProducerAtLocation(store, { runId, blockId: readWorkflowSequenceMemberV1(frame.blocks, ordinal)!.id, scope: frame.scope,
-    ...(frame.structuralKey ? { parentKey: frame.structuralKey } : {}), memberOrdinal: String(ordinal) });
+/** Locate a named producer's sequence member and optional exported branch. */
+function findWorkflowProducerSlot(
+  blocks: readonly WorkflowBlock[],
+  blockId: string,
+): { ordinal: number; branchOrdinal?: number } | undefined {
+  const ordinal = blocks.findIndex(block => block.id === blockId);
+  if (ordinal >= 0) return { ordinal };
+  for (const [index, block] of blocks.entries()) {
+    if (block.kind !== 'parallel') continue;
+    const branchOrdinal = block.branches.findIndex(branch => branch.id === blockId);
+    if (branchOrdinal >= 0) return { ordinal: index, branchOrdinal };
+  }
+  return undefined;
 }
 
 /** Read one named structural slot, including a branch's exported body frame. */
@@ -91,21 +94,14 @@ export async function resolveWorkflowProducerInFrame<T extends ProducerInvocatio
   blockId: string;
 }>): Promise<T | undefined> {
   const { frame, store, runId, blockId } = params;
-  const ordinal = frame.blocks.findIndex((block) => block.id === blockId);
-  if (ordinal >= 0) {
-    return await readWorkflowProducerAtOrdinal({ runId, store, frame, ordinal });
-  }
-  for (let index = 0; index < frame.blocks.length; index += 1) {
-    const block = readWorkflowSequenceMemberV1(frame.blocks, index)!;
-    if (block.kind !== 'parallel') continue;
-    const branchOrdinal = block.branches.findIndex((branch) => branch.id === blockId);
-    if (branchOrdinal < 0) continue;
-    const owner = await readWorkflowProducerAtOrdinal({ runId, store, frame, ordinal: index });
-    if (!owner) return undefined;
-    return await store.readCurrent({ runId, blockId: block.id, scope: frame.scope,
-      parentKey: owner.key, memberOrdinal: String(branchOrdinal) });
-  }
-  return undefined;
+  const slot = findWorkflowProducerSlot(frame.blocks, blockId);
+  if (!slot) return undefined;
+  const memberId = readWorkflowSequenceMemberV1(frame.blocks, slot.ordinal)!.id;
+  const owner = await readWorkflowProducerAtLocation(store, { runId, blockId: memberId, scope: frame.scope,
+    ...(frame.structuralKey ? { parentKey: frame.structuralKey } : {}), memberOrdinal: String(slot.ordinal) });
+  if (!owner || slot.branchOrdinal === undefined) return owner;
+  return await store.readCurrent({ runId, blockId: memberId, scope: frame.scope,
+    parentKey: owner.key, memberOrdinal: String(slot.branchOrdinal) });
 }
 
 /** Load only the immediately named body slot of the same exact loop occurrence. */
@@ -137,7 +133,7 @@ export function findWorkflowRootReferenceCompletionIndex(
       completionIndex = Math.max(completionIndex, blocks.indexOf(selection.loop));
       reference = producer.scope.index;
     } else {
-      return Math.max(completionIndex, blocks.findIndex(block => block.id === producer.blockId));
+      return Math.max(completionIndex, findWorkflowProducerSlot(blocks, producer.blockId)?.ordinal ?? -1);
     }
   }
   return completionIndex;
@@ -148,7 +144,8 @@ export function createWorkflowProducerBinding<T extends ProducerInvocation>(para
   store: ProducerStore<T>;
   frame: WorkflowScopeFrame;
   inputs?: WorkflowResolvedInputsV1;
-  readItemMock?: (path: WorkflowCoordinatorInvocation['path']) => T | undefined;
+  /** Test Step can supply an exact loop result even without historical frame rows. */
+  readLoopMock?: (path: WorkflowCoordinatorInvocation['path']) => T | undefined;
   resolveIndex?: (reference: WorkflowValueReference) => Promise<unknown>;
 }>): WorkflowProducerBinding<T> & Readonly<{
   resolveWithBlock: (producer: WorkflowAuthoredProducerRef) => Promise<{ row: T | undefined; block: WorkflowBlock | WorkflowParallelBranch | undefined }>;
@@ -161,7 +158,14 @@ export function createWorkflowProducerBinding<T extends ProducerInvocation>(para
     const selectedFrame = levels[selection.levelIndex]!;
     let frame: WorkflowScopeFrame | undefined = selectedFrame;
     if (selection.kind === 'previous_iteration') {
-      frame = await readWorkflowLoopBodyFrame({ ...params, frame, index: frame.loop!.index - 1 });
+      const index = selectedFrame.loop!.index - 1;
+      if (index < 0) return project(undefined);
+      const mock = params.readLoopMock?.({
+        blockId: producer.blockId,
+        scope: [...selectedFrame.parent!.scope, { kind: 'iteration', blockId: selection.loopBlockId, index }],
+      });
+      if (mock !== undefined) return project(mock, selectedFrame.blocks);
+      frame = await readWorkflowLoopBodyFrame({ ...params, frame, index });
     }
     if (selection.kind === 'item' && producer.scope.kind === 'item') {
       const missing = () => { throw new WorkflowInputResolutionError('missing_reference'); };
@@ -176,8 +180,7 @@ export function createWorkflowProducerBinding<T extends ProducerInvocation>(para
         throw error;
       }
       if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return project(undefined);
-      // A Test Step can supply this exact result without any historical loop rows.
-      const mock = params.readItemMock?.({
+      const mock = params.readLoopMock?.({
         blockId: producer.blockId,
         scope: [...selectedFrame.scope, { kind: 'iteration', blockId: selection.loop.id, index }],
       });

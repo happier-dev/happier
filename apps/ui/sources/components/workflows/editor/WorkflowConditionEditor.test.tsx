@@ -2,6 +2,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { parseWorkflowDocumentIngressV1, parseWorkflowDocumentJsonV1, serializeWorkflowDocumentJsonV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
+import { storeWorkflowStepResult } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import type { WorkflowCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { WorkflowStepSchema, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -46,6 +48,7 @@ const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'd', name: 'W', 
     blocks: [check, consumer],
     inputs: [{ name: 'branch', valueType: 'string', required: true }],
 }) });
+const testAgentDefaults = { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } as const;
 const passed = { kind: 'result' as const, producer: { blockId: 'check', scope: { kind: 'current' as const } }, path: ['passed'] };
 
 afterEach(standardCleanup);
@@ -107,6 +110,99 @@ describe('building a condition as one sentence', () => {
             consumerBlockId={gate.id} onChange={changed} testIDPrefix="cond" />);
         await act(async () => screen.changeTextByTestId('cond-right-literal', '5'));
         expect(changed.mock.lastCall?.[0]).toMatchObject({ left, right: { kind: 'literal', value: 5 } });
+    });
+
+    it.each([
+        { path: ['consumedImageCount'], edited: 0, count: 0 },
+        { path: ['consumedImageCount'], edited: 1, count: 1 },
+        { path: ['value', 'consumedImageCount'], edited: '0', count: 1 },
+    ])('edits an image receipt comparison at $path using its own type ($edited)', async ({ path, edited, count }) => {
+        const source = WorkflowStepSchema.parse({
+            kind: 'step', id: 'prepare', document: { text: 'Prepare an image', references: [], attachments: [] },
+        });
+        const inspect = WorkflowStepSchema.parse({
+            ...check, id: 'inspect',
+            imageInputs: [{ kind: 'result', producer: { blockId: source.id, scope: { kind: 'current' } }, path: ['picture'], optional: true }],
+            result: { kind: 'json', schema: { type: 'object', additionalProperties: false,
+                required: ['consumedImageCount'], properties: { consumedImageCount: { type: 'string' } } } },
+        });
+        const outer = { kind: 'group', id: 'outer', body: [source, inspect] } satisfies WorkflowBlock;
+        const left = { ...passed, producer: { ...passed.producer, blockId: outer.id }, path: [inspect.id, ...path] };
+        const condition: WorkflowCondition = { kind: 'compare', operator: 'eq', left,
+            right: { kind: 'literal', value: typeof edited === 'number' ? 2 : '2' } };
+        const document = (when: WorkflowCondition) => ({
+            kind: 'happier.workflow', version: 1,
+            definition: createWorkflowDefinitionFixture({ defaults: testAgentDefaults, blocks: [outer, { ...consumer, when }] }),
+        });
+        const reopen = (when: WorkflowCondition) => parseWorkflowDocumentJsonV1(serializeWorkflowDocumentJsonV1(document(when)));
+        const saved = buildWorkflowEditorDraftFromDefinition({ draftId: 'image-receipt', name: 'Images', definition: reopen(condition).definition });
+        const savedGate = saved.blocks[1];
+        if (savedGate?.kind !== 'if') throw new Error('The saved comparison did not reopen');
+        const changed = vi.fn<(next: WorkflowCondition | undefined) => void>();
+        const screen = await renderScreen(<WorkflowConditionEditor label="If" condition={savedGate.when} draft={saved}
+            consumerBlockId={savedGate.id} onChange={changed} testIDPrefix="cond" />);
+        await act(async () => screen.changeTextByTestId('cond-right-literal', String(edited)));
+        const next = changed.mock.lastCall?.[0];
+        if (next === undefined) throw new Error('The comparison did not change');
+        const gate = reopen(next).definition.blocks[1];
+        if (gate?.kind !== 'if') throw new Error('The comparison did not reopen');
+        const runtime = {
+            inputs: {},
+            resolveResult: async () => ({ [inspect.id]: storeWorkflowStepResult(inspect, { consumedImageCount: '0' }, count) }),
+            resolveWorkspace: async (): Promise<never> => { throw new Error('Unexpected Workspace'); },
+        };
+        await expect(evaluateWorkflowCondition(gate.when, runtime)).resolves.toBe(true);
+        if (typeof edited === 'number') {
+            const stale: WorkflowCondition = { ...condition, right: { kind: 'literal', value: String(edited) } };
+            expect(parseWorkflowDocumentIngressV1(document(stale))).toMatchObject({
+                ok: false, issues: expect.arrayContaining([expect.objectContaining({ code: 'invalid_condition' })]),
+            });
+            await expect(evaluateWorkflowCondition(stale, runtime)).resolves.toBe(false);
+        }
+    });
+
+    it.each(['saved number', 'input reference'] as const)('saves an Until trailing count after editing a %s', async (kind) => {
+        const left = { kind: 'loop_trailing_count' as const, producer: passed.producer, path: ['verdict'], equals: 'hold' };
+        const condition: WorkflowCondition = { kind: 'compare', operator: 'gte', left,
+            right: kind === 'saved number' ? { kind: 'literal', value: 1 } : { kind: 'input', name: 'rounds' } };
+        const loop = { kind: 'loop', id: 'repeat', body: [check],
+            repetition: { kind: 'until', maxIterations: 4, stopWhen: condition },
+        } satisfies WorkflowBlock;
+        const reopen = (stopWhen: WorkflowCondition) => parseWorkflowDocumentJsonV1(serializeWorkflowDocumentJsonV1({
+            kind: 'happier.workflow', version: 1, definition: createWorkflowDefinitionFixture({
+                defaults: testAgentDefaults,
+                inputs: [{ name: 'rounds', valueType: 'number', required: true }],
+                blocks: [{ ...loop, repetition: { ...loop.repetition, stopWhen } }],
+            }),
+        })).definition;
+        const saved = buildWorkflowEditorDraftFromDefinition({ draftId: 'until-count', name: 'Wait twice', definition: reopen(condition) });
+        const savedLoop = saved.blocks[0];
+        if (savedLoop?.kind !== 'loop' || savedLoop.repetition.kind !== 'until') throw new Error('The saved Until rule did not reopen');
+        const savedCondition = savedLoop.repetition.stopWhen;
+        let edited = savedCondition;
+        function Until() {
+            const [current, setCurrent] = React.useState(savedCondition);
+            return <WorkflowConditionEditor label="Until" condition={current} draft={saved} consumerBlockId={loop.id}
+                continuation required onChange={(next) => {
+                    if (next !== undefined) { edited = next; setCurrent(next); }
+                }} testIDPrefix="cond" />;
+        }
+        const screen = await renderScreen(<Until />);
+        if (kind === 'input reference') {
+            const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'cond-right-reference');
+            await act(async () => menu!.props.onSelect('$fixed'));
+        }
+        await act(async () => screen.changeTextByTestId('cond-right-literal', '2'));
+        const block = reopen(edited).blocks[0];
+        if (block?.kind !== 'loop' || block.repetition.kind !== 'until') throw new Error('The Until rule did not reopen');
+        const runtime = (count: number) => ({
+            inputs: {},
+            resolveLoopTrailingCount: async () => count,
+            resolveResult: async (): Promise<never> => { throw new Error('Unexpected result'); },
+            resolveWorkspace: async (): Promise<never> => { throw new Error('Unexpected Workspace'); },
+        });
+        await expect(evaluateWorkflowCondition(block.repetition.stopWhen, runtime(1))).resolves.toBe(false);
+        await expect(evaluateWorkflowCondition(block.repetition.stopWhen, runtime(2))).resolves.toBe(true);
     });
 
     it('adds an anomaly condition once its series is chosen, starting from the usual score', async () => {

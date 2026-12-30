@@ -72,7 +72,11 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
         run: async (opened, held) => {
           const material = opened.restrictedFirstStart;
           if (material && !('runDataKey' in material)) throw new Error('Expected the encrypted first start');
-          return { runKey: material && encodeBase64(material.runDataKey), opened, held };
+          const observationKey = opened.deriveObservationReservationKey?.();
+          try {
+            return { runKey: material && encodeBase64(material.runDataKey), opened, held,
+              observationKey: observationKey && encodeBase64(observationKey) };
+          } finally { observationKey?.fill(0); }
         } });
 
     const first = await start();
@@ -105,6 +109,8 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
     if (!('held' in continued)) throw new Error('The accepted Run did not continue');
     expect(continued.opened.restrictedFirstStart).toBeUndefined();
     expect(continued.held.heldWorkflowRun).toEqual(first.held.heldWorkflowRun);
+    expect(continued.observationKey).toEqual(expect.any(String));
+    expect(continued.observationKey).toBe(first.observationKey);
 
     const nextRun = await start({ runId: 'a64b55a0-33b9-4fdd-b878-c46459a57988' });
     if (!('held' in nextRun) || nextRun.runKey === undefined) throw new Error('The next Run did not open its Run key');

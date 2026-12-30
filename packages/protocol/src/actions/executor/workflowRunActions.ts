@@ -53,6 +53,7 @@ import { deriveWorkflowDestinationsV1, WorkflowDiscussionOriginV1Schema, type Wo
 import { listWorkflowAcceptedLeafSelectionsV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowStepSelectionV1,
   workflowSelectionChoosesEngineV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { workflowBlockOrdinalV1 } from '../../workflows/workflowStepLabel.js';
+import { readWorkflowJudgedGoalRevisionV1 } from '../../workflows/workflowSessionContextV1.js';
 import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
 import { isWorkflowDecisionPromptStatic, workflowChildLists, workflowDefinitionInvocationBlocksV1, workflowWaitAsksForAnswerV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowInvocationPathV1 } from '../../workflows/workflowProgressV1.js';
@@ -60,7 +61,7 @@ import { WorkflowRunAddressedSummariesResultV1Schema, WorkflowRunRepositorySumma
   type WorkflowSuiteMemberResultV1 } from '../../workflows/actionsV1.js';
 import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1, openAutomationRunFailureDetailStoredEnvelopeV1,
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
-import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
+import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema,
   WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
@@ -2155,6 +2156,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const prior = isCurrent && (position === 'before' || position === 'enclosing');
         if (!prior && !lineage.has(index.id) && !(isCurrent && invocationPath.blockId === '$root')) continue;
         const openedContainer = prior ? openSeedContainer(container, position) : undefined;
+        const reuseCompleted = position === 'before' && prior && index.lifecycle === 'completed';
+        const authoredInput = reuseCompleted && blockKind === 'step' && progress.input !== undefined
+          ? WorkflowAuthoredInputV1Schema.safeParse(progress.input) : undefined;
+        const judgedGoalRevision = authoredInput?.success ? readWorkflowJudgedGoalRevisionV1(authoredInput.data.input) : undefined;
         const quietOccurrence = blockKind === 'finish' || index.lifecycle === 'skipped';
         const openedReason = position === 'before' && prior && reason && (quietOccurrence || index.lifecycle !== 'completed')
           ? { code: reason.code, ...(quietOccurrence && reason.message !== undefined ? { message: reason.message } : {}) }
@@ -2167,6 +2172,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             ...(frame === undefined ? {} : { frame }),
             ...(openedContainer === undefined ? {} : { container: openedContainer }),
             ...openSeedOutput(progress, index.lifecycle, prior ? position : undefined),
+            ...(judgedGoalRevision === undefined ? {} : { judgedGoalRevision }),
             ...(openedReason === undefined ? {} : { reason: openedReason }) },
         });
       }
@@ -2190,6 +2196,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
         for (const { fact: { index, progress }, location, position } of inheritedEntries) {
           const openedContainer = openSeedContainer(progress.container, position);
+          const reuseCompleted = position === 'before' && index.lifecycle === 'completed';
+          const judgedGoalRevision = reuseCompleted && progress.blockKind === 'step' ? progress.judgedGoalRevision : undefined;
           facts.push({
             index: {
               ...index,
@@ -2202,6 +2210,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               ...(progress.frame === undefined ? {} : { frame: progress.frame }),
               ...(openedContainer === undefined ? {} : { container: openedContainer }),
               ...openSeedOutput(progress, index.lifecycle, position),
+              ...(judgedGoalRevision === undefined ? {} : { judgedGoalRevision }),
               ...(position !== 'before' || !progress.reason ? {} : { reason: progress.reason }),
             },
           });

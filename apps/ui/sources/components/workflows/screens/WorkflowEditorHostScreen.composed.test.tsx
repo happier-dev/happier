@@ -3386,7 +3386,8 @@ describe('WorkflowEditorHostScreen composition', () => {
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
         // The card owns the settings; its long tail expands in place and Roles opens its own editor.
         expect(screen.findByTestId('workflowEditor-companion:settings')).toBeNull();
-        await screen.pressByTestIdAsync('workflow-editor-how-where-toggle');
+        // On a phone a card that still needs a place stays open and folds its other settings into one line.
+        await screen.pressByTestIdAsync(phone ? 'workflow-editor-how-where-rest-toggle' : 'workflow-editor-how-where-toggle');
         await screen.pressByTestIdAsync('workflow-editor-more-settings-toggle');
         expect(screen.findByTestId('workflow-editor-more-settings-description')).not.toBeNull();
         await screen.pressByTestIdAsync('workflow-editor-more-settings-roles');
@@ -3712,6 +3713,84 @@ describe('WorkflowEditorHostScreen composition', () => {
         await waitForHomeGovernance(() => expect(readBodyProps()!.draftStore.get()!.defaults.permissionMode).toBe('read-only'));
         expect(readBodyProps()!.draftStore.get()!.draftId).toBe(draft!.draftId);
         expect(boundary.updates).toHaveLength(1);
+    });
+
+    it('reopens the copied Workflow by its new address after a peer edit, Discard, and Save', async () => {
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        const boundary = await serveMountedDraftActionHome(createCompleteWorkflowDefinitionFixture(), true, undefined, undefined, 'plain',
+            [], [], undefined, undefined, undefined, undefined, artifacts);
+        artifacts.replaceStoredRow(boundary.artifact);
+        getStorage().setState({ settings: { ...settingsDefaults, experiments: true,
+            featureToggles: { ...settingsDefaults.featureToggles, automations: true } } });
+        const { getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        let href = `/workflows/${SAVED_TRIGGER_WORKFLOW_ID}`;
+        function EditorAtBrowserAddress() {
+            const [address, setAddress] = React.useState(href);
+            routerSpy.replace.mockImplementation(destination => {
+                void runGuardedNavigation(() => {
+                    href = destination;
+                    setAddress(destination);
+                });
+            });
+            const url = new URL(address, 'https://app.test');
+            nativeRouteBoundary.pathname = url.pathname;
+            nativeRouteBoundary.params = { ...Object.fromEntries(url.searchParams), id: url.pathname.split('/').at(-1) };
+            return <WorkflowEditorRoute />;
+        }
+        const editTitle = (name: string) => act(async () => {
+            const editor = readBodyProps()!;
+            editor.onChange({ ...editor.draftStore.get()!, name });
+        });
+        const peerEdit = async (definitionId: string, title: string) => {
+            const current = await getWorkflowDefinition({ definitionId });
+            return await updateWorkflowDefinition({ definitionId, expectedRevision: current.revision,
+                definition: current.definition, metadata: { ...current.metadata, title } });
+        };
+
+        const screen = await renderRunEditor(<EditorAtBrowserAddress />);
+        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get()?.name).toBe('Saved workflow'));
+        await editTitle('B local changes');
+        const original = await peerEdit(SAVED_TRIGGER_WORKFLOW_ID, 'A saved elsewhere');
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(readBodyProps()?.saveConflict?.currentDraft?.name).toBe('A saved elsewhere'));
+        const copy = screen.findAllByType(WorkflowEditorBody)[0]!.findAll(node =>
+            typeof node.props.testID === 'string' && node.props.testID.endsWith('-save-as-copy')
+            && typeof node.props.onPress === 'function')[0];
+        expect(copy).toBeDefined();
+        await act(async () => { await invokeTestInstanceHandler(copy!, 'onPress'); });
+        await vi.waitFor(() => expect(readBodyProps()?.savePending).toBe(false));
+        expect(artifacts.list()).toHaveLength(2);
+        const copyId = artifacts.list().find(row => row.id !== original.definitionId)!.id;
+        expect(href).toBe(`/workflows/${copyId}`);
+        expect(readBodyProps()?.draftStore.get()?.name).toBe('B local changes');
+
+        await editTitle('Uncommitted B edit');
+        const peer = await peerEdit(copyId, 'B2 saved elsewhere');
+        await act(async () => publishHomeAccountChange(boundary.scope.serverId, [copyId], { changeKinds: ['artifact'] }));
+        await vi.waitFor(() => expect(readBodyProps()?.saveConflict, screen.getTextContent()).toMatchObject({
+            currentRevision: peer.revision, currentDraft: { name: 'B2 saved elsewhere' },
+        }));
+        expect(readBodyProps()?.draftStore.get()?.name).toBe('Uncommitted B edit');
+        await act(async () => readBodyProps()!.menuActions?.find(action => action.id === 'discardChanges')?.onSelect());
+        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get()?.name).toBe('B2 saved elsewhere'));
+        await flushHookEffects();
+        expect(readBodyProps()?.saveConflict).toBeNull();
+
+        await editTitle('B3 saved here');
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+        expect(await getWorkflowDefinition({ definitionId: copyId })).toMatchObject({
+            metadata: { title: 'B3 saved here' }, revision: { headerVersion: 3, bodyVersion: 3 },
+        });
+        expect(await getWorkflowDefinition({ definitionId: original.definitionId })).toMatchObject({
+            metadata: original.metadata, revision: original.revision, definition: original.definition,
+        });
+        await screen.unmount();
+
+        const reloaded = await renderRunEditor(<EditorAtBrowserAddress />);
+        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get()?.name).toBe('B3 saved here'));
+        await reloaded.unmount();
     });
 
     it.each(['UI', 'CLI'] as const)('Copy resolves the conflict, targets Test run, and keeps both recovery drafts separate (%s)', async surface => {
@@ -6762,10 +6841,11 @@ describe('WorkflowEditorHostScreen composition', () => {
     });
 
     it.each([
-        { pushFirst: false, fromHistory: false },
-        { pushFirst: true, fromHistory: false },
-        { pushFirst: false, fromHistory: true },
-    ])('adopts a serialized MCP edit receipt (Home push first=$pushFirst, reopened from history=$fromHistory)', async ({ pushFirst, fromHistory }) => {
+        { pushFirst: false, fromHistory: false, peerRefresh: false },
+        { pushFirst: true, fromHistory: false, peerRefresh: false },
+        { pushFirst: false, fromHistory: true, peerRefresh: false },
+        { pushFirst: true, fromHistory: false, peerRefresh: true },
+    ])('adopts a serialized MCP edit receipt (Home push first=$pushFirst, reopened from history=$fromHistory, then peer refresh=$peerRefresh)', async ({ pushFirst, fromHistory, peerRefresh }) => {
         const boundary = await serveMountedDraftActionHome();
         const [{ registerHappierMcpBuiltInTools }, { createActionToolExecutorBridge },
             { createActionExecutor, createWorkflowDefinitionActions, createWorkflowActionExecutor, createRoleSourceReaderV1 },
@@ -6788,8 +6868,15 @@ describe('WorkflowEditorHostScreen composition', () => {
         const sessionRef = { serverId: boundary.scope.serverId, sessionId };
         const record = { kind: 'workflow', id: SAVED_TRIGGER_WORKFLOW_ID } as const;
         if (pushFirst) presentation.open(sessionRef, record);
-        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved',
-            definitionId: SAVED_TRIGGER_WORKFLOW_ID, agentRevisionSeedId }} />, presentation);
+        const editor = <WorkflowEditorHostScreen source={{ kind: 'saved',
+            definitionId: SAVED_TRIGGER_WORKFLOW_ID, agentRevisionSeedId }} />;
+        const pathname = `/workflows/${SAVED_TRIGGER_WORKFLOW_ID}`;
+        const destination = (visible: boolean) => <DestinationInstanceHost tabId="authoring-saved-editor"
+            ref={{ kind: 'workflows', params: { workspacePathname: pathname } }} pathname={pathname} focused={visible} visible={visible}
+            navigation={{ push: routerSpy.push, replace: routerSpy.replace, back: routerSpy.back, canGoBack: routerSpy.canGoBack }}>
+            {editor}
+        </DestinationInstanceHost>;
+        const screen = await renderRunEditor(peerRefresh ? destination(true) : editor, presentation);
         if (fromHistory) {
             await act(async () => {
                 presentation.open(sessionRef, record);
@@ -6898,11 +6985,52 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readBodyProps()!.draftStore.get()).toEqual(original);
         // Undo stays local; saving it uses the agent's acknowledged revision rather than stale CAS.
         expect(boundary.updates).toHaveLength(1);
-        await saveDirectlyFromUi();
-        expect(boundary.updates[1]).toMatchObject({ expectedHeaderVersion: saved.revision.headerVersion,
-            expectedBodyVersion: saved.revision.bodyVersion });
-        expect((await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID })).revision)
-            .toEqual({ headerVersion: 3, bodyVersion: 3 });
+        if (peerRefresh) {
+            await act(async () => readBodyProps()!.history!.redo());
+            expect(readBodyProps()!.saveStatus?.kind).toBe('saved');
+            const { updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+            const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+            let revision = saved.revision;
+            const peerSave = async (version: number) => {
+                const updated = await updateWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID, expectedRevision: revision,
+                    definition: saved.definition, metadata: { ...saved.metadata, title: `Peer revision ${version}` } });
+                revision = updated.revision;
+                expect(revision).toEqual({ headerVersion: version, bodyVersion: version });
+            };
+
+            await screen.update(destination(false));
+            for (const version of [3, 4, 5, 6]) await peerSave(version);
+            await screen.update(destination(true));
+            await vi.waitFor(() => expect(readBodyProps()!.draftStore.get()!.name).toBe('Peer revision 6'));
+            expect(readBodyProps()!.highlightedBlockIds).toEqual([]);
+            expect(readBodyProps()!.saveStatus).not.toMatchObject({ byAgent: true });
+
+            await peerSave(7);
+            await act(async () => publishHomeAccountChange(boundary.scope.serverId, [SAVED_TRIGGER_WORKFLOW_ID], { changeKinds: ['artifact'] }));
+            await vi.waitFor(() => expect(readBodyProps()!.draftStore.get()!.name).toBe('Peer revision 7'));
+
+            await peerSave(8);
+            await act(async () => publishHomeAccountChange(boundary.scope.serverId, undefined, { source: 'connected', changesCatchUp: true }));
+            await vi.waitFor(() => expect(readBodyProps()!.draftStore.get()!.name).toBe('Peer revision 8'));
+
+            await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get()!, name: 'Local edit' }));
+            await peerSave(9);
+            boundary.setReadUnavailable(true);
+            await act(async () => publishHomeAccountChange(boundary.scope.serverId, [SAVED_TRIGGER_WORKFLOW_ID], { changeKinds: ['artifact'] }));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-editor-error-action')).not.toBeNull());
+            boundary.setReadUnavailable(false);
+            await screen.pressByTestIdAsync('workflow-editor-error-action');
+            await vi.waitFor(() => expect(readBodyProps()!.saveConflict).toMatchObject({
+                currentRevision: { headerVersion: 9, bodyVersion: 9 }, currentDraft: { name: 'Peer revision 9' },
+            }));
+            expect(readBodyProps()!.draftStore.get()!.name).toBe('Local edit');
+        } else {
+            await saveDirectlyFromUi();
+            expect(boundary.updates[1]).toMatchObject({ expectedHeaderVersion: saved.revision.headerVersion,
+                expectedBodyVersion: saved.revision.bodyVersion });
+            expect((await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID })).revision)
+                .toEqual({ headerVersion: 3, bodyVersion: 3 });
+        }
         account.dispose();
         await screen.unmount();
     });

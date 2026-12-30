@@ -14,30 +14,54 @@ export type PullRequestObservation = Readonly<{
 }>;
 
 function maskShellArguments(command: string): string {
+    // Keep offsets so repeated runs can be compared using the original command and arguments.
     const withoutHereDocuments = command.replace(
-        /<<-?\s*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n[\s\S]*?(?:\n\s*\2(?=\s|\)|$)|$)/g, '$3');
-    return withoutHereDocuments.replace(/\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g, argument => {
-        if (argument.startsWith('\\')) return '\u0001';
-        const value = argument.slice(1, -1);
-        if (/^[-\w.:/+%=,@]+$/.test(value)) return value;
-        return /^[-\w .:/]+$/.test(value) ? '\u0002' : '\u0001';
-    });
+        /<<-?\s*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n[\s\S]*?(?:\n\s*\2(?=\s|\)|$)|$)/g,
+        (match: string, _quote: string, _delimiter: string, trailing: string) =>
+            trailing.padStart(match.indexOf('\n'), ' ').padEnd(match.length, ' '));
+    return withoutHereDocuments.replace(
+        /(?<![^\s;&|])((?:[A-Za-z]:)?(?:[\w.-]*\\)+[\w.-]+\.(?:exe|cmd))(?=$|[\s;&|])|\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"/gi,
+        (argument: string, windowsPath: string | undefined) => {
+            if (windowsPath) return windowsPath;
+            let masked = '\u0001';
+            if (!argument.startsWith('\\')) {
+                const value = argument.slice(1, -1);
+                if (/^(?:[a-z]:)?(?:[-\w. ()]*[\\/])+[-\w. ()]+\.(?:exe|cmd)$/i.test(value)) {
+                    masked = value.replace(/[ ()]/g, '\u0002');
+                } else if (/^[-\w.:/+%=,@]+$/.test(value)) {
+                    masked = value;
+                } else if (/^[-\w .:/]+$/.test(value)) {
+                    masked = '\u0002';
+                }
+            }
+            return masked.padEnd(argument.length, '\u0000');
+        });
 }
 
-type ShellCommandPart = Readonly<{ words: readonly string[]; followedBy: string | undefined }>;
+type ShellCommandPart = Readonly<{
+    source: string;
+    words: readonly string[];
+    followedBy: string | undefined;
+}>;
 
 function readShellCommandParts(command: string): ShellCommandPart[] {
-    const shell = maskShellArguments(command).trim().replace(/;\s*$/, '').replace(/\d*[<>]&\d+/g, ' ')
-        .replace(/(&&|\|&?)[ \t]*\r?\n\s*/g, '$1 ');
+    const source = command.trim();
+    const shell = maskShellArguments(source).replace(/;\s*$/, match => ' '.repeat(match.length))
+        .replace(/\d*[<>]&\d+/g, match => ' '.repeat(match.length))
+        .replace(/(&&|\|&?)[ \t]*\r?\n\s*/g, (match: string, operator: string) => operator.padEnd(match.length, ' '));
     // A shell result cannot establish an outcome inside an alternative, background job or control block.
     if (/[(){}`]|\|\||(?<![<|&])&(?![>&])|(?:^|[\s;&|])#/.test(shell)) return [];
     const tokens = shell.split(/(&&|\|&?|[;\n]+)/);
     const parts: ShellCommandPart[] = [];
+    let offset = 0;
     for (let index = 0; index < tokens.length; index += 2) {
-        const words = (tokens[index] ?? '').trim().split(/\s+/).filter(Boolean);
+        const token = tokens[index] ?? '';
+        const followedBy = tokens[index + 1];
+        const words = token.replace(/\u0000/g, '').trim().split(/\s+/).filter(Boolean);
         while (words[0] !== undefined && /^[A-Za-z_]\w*=/.test(words[0])) words.shift();
         if (words[0] && /^(?:if|case|for|while|until|select|function|exit|return|exec|set|source|eval|\.)$/.test(words[0])) return [];
-        parts.push({ words, followedBy: tokens[index + 1] });
+        parts.push({ source: source.slice(offset, offset + token.length).trim().replace(/;$/, ''), words, followedBy });
+        offset += token.length + (followedBy?.length ?? 0);
     }
     return parts;
 }
@@ -221,7 +245,7 @@ function isGitCommit(words: readonly string[]): boolean {
 }
 
 type CommitCallEvidence = Readonly<
-    | { kind: 'shell'; command: string; hasOwnStatus: boolean }
+    | { kind: 'shell'; summaryCommand: string | undefined; hasOwnStatus: boolean }
     | { kind: 'action'; input: unknown }
 >;
 
@@ -235,7 +259,13 @@ export function readToolCallCommitEvidence(toolName: string, input: unknown): Co
     const parts = readShellCommandParts(command);
     const lastCommit = parts.map(({ words }) => isGitCommit(words)).lastIndexOf(true);
     if (lastCommit < 0) return null;
-    return { kind: 'shell', command, hasOwnStatus: lastCommit >= firstCommandWithOwnSuccess(parts) };
+    const owner = readOutputOwner(parts, /^(?:cd\s|git add(?:\s|$))/, line =>
+        isPlainShellMessage(line) || /^git (?:status(?:\s|$)|push(?:\s|$)|log -1 [\w./][\w./-]*$)/.test(line));
+    return {
+        kind: 'shell',
+        summaryCommand: owner === lastCommit ? command : undefined,
+        hasOwnStatus: lastCommit >= firstCommandWithOwnSuccess(parts),
+    };
 }
 
 export function resolveCommitCallResult(evidence: CommitCallEvidence, output: unknown, isError: boolean): boolean {
@@ -244,11 +274,12 @@ export function resolveCommitCallResult(evidence: CommitCallEvidence, output: un
             isRecord(candidate) && candidate.ok === true && isRecord(candidate.result) && candidate.result.success === true);
     }
     if (evidence.hasOwnStatus && toolSucceeded(output, isError)) return true;
+    if (evidence.summaryCommand === undefined) return false;
     const stdout = readToolStdout(output);
     if (stdout === undefined) return false;
     // A later command can mask the commit's exit status. Git's summary still identifies the completed commit.
     for (const [summary] of stdout.matchAll(/^\[(?:\S+|detached HEAD)(?: \(root-commit\))? [a-f0-9]{4,}\](?: [^\r\n]*)?$/gm)) {
-        if (!evidence.command.includes(summary.trimEnd())) return true;
+        if (!evidence.summaryCommand.includes(summary.trimEnd())) return true;
     }
     return false;
 }
@@ -257,7 +288,10 @@ function isTestRun(words: readonly string[]): boolean {
     if (isHelp(words) || words.includes('--version')) return false;
     let index = 0;
     while (index < words.length) {
-        const command = words[index]!;
+        const word = words[index]!;
+        const executable = word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1);
+        const windowsLauncher = /\.(?:exe|cmd)$/i.test(executable);
+        const command = windowsLauncher ? executable.slice(0, -4).toLowerCase() : word;
         switch (command) {
             case 'env': case 'cross-env':
                 index = command === 'env' ? afterOptions(words, index + 1, envOptionsWithValue) : index + 1;
@@ -307,8 +341,7 @@ function isTestRun(words: readonly string[]): boolean {
             }
         }
 
-        const executable = command.slice(Math.max(command.lastIndexOf('/'), command.lastIndexOf('\\')) + 1);
-        switch (executable) {
+        switch (windowsLauncher ? command : executable) {
             case 'node': {
                 const flag = afterOptions(words, index + 1, nodeOptionsWithValue, '--test');
                 return words[flag] === '--test' && words[flag - 1] !== '--';
@@ -332,6 +365,7 @@ function isTestRun(words: readonly string[]): boolean {
 
 type TestRunCallEvidence = Readonly<{
     command: string;
+    invocationKey: string;
     status: 'runner' | 'success-only' | 'unrelated';
     output: 'runner' | 'runner-summary';
 }>;
@@ -356,22 +390,34 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
     const command = extractShellCommand(input);
     if (!command) return null;
     const parts = readShellCommandParts(command);
-    const runners = parts.map(({ words }) => isTestRun(words));
-    const runner = runners.lastIndexOf(true);
+    const runners = parts.map(({ source, words }) =>
+        // Go's verbose flag changes the output, while keeping the same set of tests.
+        isTestRun(words) ? source.replace(/^(go\s+test)\s+-v(?=\s|$)/, '$1') : undefined);
+    const runner = runners.reduce((last, key, index) => key === undefined ? last : index, -1);
     if (runner < 0) return null;
     const firstWithSuccess = firstCommandWithOwnSuccess(parts);
     const status = runner < firstWithSuccess ? 'unrelated'
         : runner === parts.length - 1 ? 'runner' : 'success-only';
     // In an all-test chain, even the runner that stopped the chain owns its output.
     const runnerChain = firstWithSuccess === 0 && runners.every(Boolean);
+    const invocation = runners[runner]!;
+    const prelude = parts.slice(0, runner);
+    const directoryChanges = prelude.filter(({ words }) => words[0] === 'cd');
+    const mixedChain = prelude.some((_, index) =>
+        runners[index] !== undefined && (directoryChanges.length > 0 || runners[index] !== invocation));
+    // Match mixed chains exactly. For single-scope runs, put the directory identity before the invocation
+    // so comparing invocation prefixes cannot cross directories.
+    const invocationKey = mixedChain ? `${JSON.stringify(command)}\u0000`
+        : `${JSON.stringify(directoryChanges.map(({ source, followedBy }) => [source, followedBy]))}\u0000${invocation}`;
     const ownsOutput = runnerChain || runner === readOutputOwner(parts, /^cd\s/);
     // Other commands can share the runner's output on either side. Generic
     // diagnostics could be theirs, so only a runner summary counts there.
     const output = ownsOutput ? 'runner'
-        : parts.slice(0, runner).every(({ words, followedBy }) => followedBy === '&&' && canShareTestOutput(words.join(' ')))
+        : prelude.every(({ words, followedBy }, index) =>
+            !followedBy?.startsWith('|') && (runners[index] === invocation || canShareTestOutput(words.join(' '))))
             && readOutputOwner(parts.slice(runner), /^$/, canShareTestOutput) === 0
             ? 'runner-summary' : undefined;
-    return output ? { command, status, output } : null;
+    return output ? { command, invocationKey, status, output } : null;
 }
 
 /** Reports the runner's failure or success. An ambiguous result leaves the previous fact alone. */
@@ -379,7 +425,7 @@ export function resolveTestRunCallResult(
     { command, output: outputEvidence, status }: TestRunCallEvidence,
     output: unknown,
     isError: boolean,
-    failedTestCommand: string | undefined,
+    retryingFailure: boolean,
 ): boolean | undefined {
     const exitCode = readToolExitCode(output);
     const failed = isError || (exitCode !== undefined && exitCode !== 0);
@@ -407,7 +453,7 @@ export function resolveTestRunCallResult(
         } else if (groups?.goTest !== undefined) {
             // Go can report a failed package before another package passes.
             reportedFailure = reportedFailure === true || !groups.goTest.startsWith('--- PASS:');
-        } else if (groups?.goPackage !== undefined && reportedFailure === undefined && command === failedTestCommand) {
+        } else if (groups?.goPackage !== undefined && reportedFailure === undefined && retryingFailure) {
             // Non-verbose Go reports only a package result, which listing can also print.
             reportedFailure = false;
         }
@@ -423,8 +469,8 @@ export function resolveTestRunCallResult(
         && (/\b[1-9]\d*\s+(?:tests?\s+)?(?:failed|failing|failures?)\b(?=\s*(?:[,;|("]|in\b|$))/im.test(text)
             || /\bfail(?:ed|ures):\s*[1-9]/i.test(text)
             || /^[^\w\n]*(?:fail [1-9]\d*|failing tests:)$/m.test(text))) return true;
-    // A repeat of the failed command can pass without reporting a summary.
-    if (passed && status !== 'unrelated' && command === failedTestCommand) return false;
+    // A run covering a failed command can pass without reporting a summary.
+    if (passed && status !== 'unrelated' && retryingFailure) return false;
     if (failed || outputEvidence !== 'runner') return undefined;
     return /\b[1-9]\d*\s+(?:tests?\s+)?passed\b(?=\s*(?:[,;|("]|in\b|$))/im.test(text)
         ? false : undefined;

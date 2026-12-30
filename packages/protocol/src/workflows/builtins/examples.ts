@@ -497,16 +497,19 @@ const deploymentBackupSchedules = readSelectedBackupSchedulesBlock();
 const deploymentHealthCheck = createCheckFirstStarterWorkflowV1({
   inputs: [projectReadinessScopeInput, backupAutomationIdsInput],
   checkName: 'Check deployment health',
-  checkInput: [result(deploymentReadiness.id), result(deploymentBackupSchedules.id)],
+  checkInput: [result(deploymentReadiness.id), result(deploymentBackupSchedules.id), input(backupAutomationIdsInput.name)],
   checkCode: `
-const [report, schedules] = Array.isArray(input) ? input : [];
+const [report, schedules, backupAutomationIds] = Array.isArray(input) ? input : [];
 if (!Array.isArray(report?.facts)) throw Object.assign(new Error('Project readiness facts are required'), { code: 'source_unavailable' });
 if (!Array.isArray(schedules)) throw Object.assign(new Error('Backup schedule results are required'), { code: 'source_unavailable' });
 const health = report.facts.filter(fact => fact.kind === 'health' || fact.kind === 'backups');
 const missed = [];
 let schedulesUnavailable = false;
 for (const row of schedules) {
-  const set = row.results?.[${JSON.stringify(deploymentBackupSchedules.body[0]!.id)}]?.sets?.[0];
+  // Loop results are keyed by the authored IDs, which can change when inserting the recipe.
+  const automationId = backupAutomationIds[row.index];
+  const set = Object.values(row.results ?? {}).flatMap(result => result?.sets ?? [])
+    .find(set => set.automationId === automationId);
   if (set?.health !== 'available' || !Array.isArray(set.missedSchedules)) {
     schedulesUnavailable = true;
     continue;

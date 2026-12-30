@@ -1147,7 +1147,7 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
   });
 
   it('requires an explicit side-effect opt-in to admit a Code retry', async () => {
-    const block = { kind: 'code', id: 'check', code: 'return true;', output: { kind: 'json', schema: { type: 'boolean' } } };
+    const block = { kind: 'code', id: 'check', code: 'return { passed: true };', output: { kind: 'json', schema: { type: 'object' } } };
     await expect(materialize({ definition: { version: 1, blocks: [{ ...block, retry: { maxAttempts: 2 } }] } }))
       .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'check' } });
     await expect(materialize({ definition: { version: 1, blocks: [

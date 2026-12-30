@@ -175,6 +175,64 @@ afterEach(async () => {
     restoreWebGlobals?.();
 });
 
+it.each([false, true])('reads the inserted Deployment health backup schedule after saving and reopening (collision: %s)', async collision => {
+    const { materializeWorkflowStarterExample, WORKFLOW_STARTER_EXAMPLES_V1 } =
+        await import('@happier-dev/protocol/workflows/builtins/examples');
+    const { PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1 } = await import('@happier-dev/protocol/projects/readinessV1');
+    const { resolveWorkflowValueReference } = await import('../../../../../cli/src/daemon/workflows/input');
+    const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } =
+        await import('@/sync/domains/workflows/workflowAuthoring');
+    const { createWorkflowEditorDraft, insertWorkflowStarterExample } = await import('@/sync/domains/workflows/workflowEditorDraft');
+
+    const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'check-first-deployment-health')!;
+    const selected = materializeWorkflowStarterExample(starter);
+    const originalSchedule = starter.definition.blocks.find(block => block.kind === 'loop')?.body[0];
+    if (selected.status !== 'ready' || originalSchedule?.kind !== 'action') throw new Error('Expected the Deployment health recipe');
+    const draft = createWorkflowEditorDraft({ draftId: SECOND_DEFINITION_ID, name: 'Deployment health',
+        defaults: savedDefinition().definition.defaults,
+        blocks: collision ? [{ ...originalSchedule, input: { automationId: { kind: 'literal', value: 'old-backup' } } }] : [] });
+    const insertion = insertWorkflowStarterExample(draft, selected.example);
+    await createWorkflowDefinition({ definitionId: draft.draftId, metadata: { title: draft.name },
+        definition: buildWorkflowDefinitionCandidate(insertion.draft) });
+
+    const saved = await getWorkflowDefinition({ definitionId: draft.draftId });
+    const reopened = buildWorkflowEditorDraftFromDefinition({ draftId: saved.definitionId, name: saved.metadata.title,
+        definition: saved.definition });
+    const inserted = reopened.blocks.filter(block => insertion.rootIds.includes(block.id));
+    const readiness = inserted.find(block => block.kind === 'action');
+    const schedules = inserted.find(block => block.kind === 'loop');
+    const schedule = schedules?.body.find(block => block.kind === 'action');
+    const decision = inserted.find(block => block.kind === 'code');
+    if (!readiness || !schedules || !schedule || !decision) throw new Error('Expected the saved Deployment health blocks');
+    expect(schedule.id === originalSchedule.id).toBe(!collision);
+
+    // Give the selected Backup Automation a missed occurrence while the old one is healthy.
+    const selectedBackup = 'selected-backup';
+    const occurrence = { triggerId: 'selected-schedule', dueAt: 1_800_000_000_000, lastRunAt: null };
+    const selectedResult = { sets: [{ automationId: selectedBackup, health: 'available', missedSchedules: [occurrence] }] };
+    const resolveInput = (reference: typeof decision.input[number]) => resolveWorkflowValueReference(reference, {
+        inputs: { backupAutomationIds: [selectedBackup] },
+        resolveResult: async ({ blockId }) => {
+            if (blockId === readiness.id) return { facts: [{ kind: 'health', status: 'ready',
+                reason: PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1 }, { kind: 'backups', status: 'ready' }] };
+            if (blockId === schedules.id) return [{ index: 0, status: 'completed', results: { [schedule.id]: selectedResult } }];
+            if (collision && blockId === originalSchedule.id) return { sets: [{ automationId: 'old-backup', health: 'available', missedSchedules: [] }] };
+            throw new Error('Unexpected starter result producer: ' + blockId);
+        },
+        resolveWorkspace: async () => { throw new Error('Unexpected Workspace binding'); },
+    });
+    const input = await Promise.all(decision.input.map(resolveInput));
+    const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (
+        ...args: string[]
+    ) => (input: unknown, steps: Record<string, unknown>, trigger: unknown) => Promise<Record<string, unknown>>;
+    const run = new AsyncFunction('input', 'steps', 'trigger', '"use strict";\n' + decision.code);
+    await expect(run(input, {}, null)).resolves.toMatchObject({
+        outcome: 'continue',
+        findings: JSON.stringify([{ kind: 'backups', reason: 'backup_schedule_missed', automationId: selectedBackup, ...occurrence }]),
+    });
+});
+
 it('expands a sentence with no verb into the editable empty draft', async () => {
     const { useWorkflowSentenceDraft } = await import('../authoring/useWorkflowSentenceDraft');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');

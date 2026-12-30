@@ -18,3 +18,12 @@ export const WorkflowSessionContextV1Schema = lazyZodSchema(() => z.strictObject
   truncated: z.boolean(),
 }));
 export type WorkflowSessionContextV1 = z.infer<typeof WorkflowSessionContextV1Schema>;
+
+/** The first recorded Session context owns the judged revision. Null means it had no revision. */
+export function readWorkflowJudgedGoalRevisionV1(input: readonly unknown[] | undefined): string | null | undefined {
+  for (const value of input ?? []) {
+    const context = WorkflowSessionContextV1Schema.safeParse(value);
+    if (context.success) return context.data.goal?.revision ?? null;
+  }
+  return undefined;
+}

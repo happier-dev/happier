@@ -151,6 +151,14 @@ export interface PermissionResponse {
     automationAttribution?: import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').SessionPermissionAutomationAttributionV1;
 }
 
+function matchesPermissionResponseOccurrence(
+    response: PermissionResponse,
+    context: PermissionRequestCoordinatorContext,
+): boolean {
+    return (response.turnId === undefined || response.turnId === context.turnId)
+        && (response.requestCreatedAt === undefined || response.requestCreatedAt === context.createdAt);
+}
+
 /**
  * Pending permission request stored while awaiting user response.
  */
@@ -3906,6 +3914,8 @@ export abstract class BasePermissionHandler {
         const admit = async (): Promise<PermissionResponseRoutingResult> => {
             const actor = options?.permissionDecisionActorV1;
             const context = this.requestCoordinator.getResponseContext(response.id);
+            // Establish which request the reply answers before interpreting its choices.
+            if (context && !matchesPermissionResponseOccurrence(response, context)) return { status: 'not_found' };
             if (options?.pendingNativeOnly && (
                 (context && !this.isPendingNativeResponseContext(response, context))
                 || (!context && options.expectedRequestKind === 'user_action')
@@ -4063,13 +4073,8 @@ export abstract class BasePermissionHandler {
             );
             return { status: 'not_found' };
         }
+        if (!matchesPermissionResponseOccurrence(response, context)) return { status: 'not_found' };
         const responseTurnId = response.turnId;
-        if (responseTurnId !== undefined && responseTurnId !== context.turnId) {
-            return { status: 'not_found' };
-        }
-        if (response.requestCreatedAt !== undefined && response.requestCreatedAt !== context.createdAt) {
-            return { status: 'not_found' };
-        }
         const expectedQuestionOccurrence = isAgentStructuredQuestionRequest(context) ? context : undefined;
         const isCurrent = responseTurnId !== undefined || response.nativeChoice !== undefined
             ? () => {

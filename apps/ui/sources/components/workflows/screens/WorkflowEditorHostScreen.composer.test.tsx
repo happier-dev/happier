@@ -5,7 +5,7 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { Alert, Pressable, StyleSheet, View } from 'react-native';
 import type { WebViewMessageEvent } from 'react-native-webview';
-import { invokeTestInstanceHandler, renderScreen as renderTestScreen } from '@/dev/testkit/render/renderScreen';
+import { invokeTestInstanceHandler, pressTestInstanceAsync, renderScreen as renderTestScreen } from '@/dev/testkit/render/renderScreen';
 import { reportPopoverContentLayout } from '@/dev/testkit/harness/popoverHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -1548,6 +1548,158 @@ describe('editor workflow composer', () => {
             await screen.unmount();
         }
     });
+
+    it.each(['submitted input', 'preceding result'] as const)('uses the repository Test step item index from a %s', async selector => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
+        const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { pinWorkflowOutput, unpinWorkflowOutput } = await import('@/sync/domains/workflows/workflowPinnedOutputs');
+        const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const project = { machineId: 'machine-1', directory: '/repo' };
+        const path = '.happier/workflows/choose-item.yaml';
+        const workflow = `repo:${path}`;
+        const digest = 'a'.repeat(64);
+        const inputs = [{ name: 'selected', valueType: 'json', required: true }] as const;
+        const fromResult = selector === 'preceding result';
+        const definition = createWorkflowDefinitionFixture({ inputs: [...inputs], blocks: [
+            ...(fromResult ? [{ kind: 'code' as const, id: 'choose-index', code: 'return 1;', input: [] }] : []),
+            { kind: 'loop', id: 'choices', repetition: { kind: 'items', items: { kind: 'literal', value: [0, 1] },
+                execution: 'sequential', failurePolicy: 'fail_stop' }, body: [
+                { kind: 'code', id: 'choice', code: 'return input[0];', input: [{ kind: 'item', field: 'index' }] },
+            ] },
+            { kind: 'code', id: 'inspect', code: 'return input[0];', input: [
+                { kind: 'result', path: [], producer: { blockId: 'choice', scope: { kind: 'item', loopBlockId: 'choices',
+                    index: fromResult ? { kind: 'result', producer: { blockId: 'choose-index', scope: { kind: 'current' } }, path: [] }
+                        : { kind: 'input', name: 'selected', path: ['index'] } } } },
+            ] },
+        ] });
+        const runOrigin = new URL(appliedHome.serverUrl).origin;
+        const start = runBoundaries.get(runOrigin);
+        if (!start) throw new Error('Expected the Run start boundary');
+        const read = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
+            execute: () => ({ workflow, path, digest, consent: 'trusted',
+                document: { kind: 'happier.workflow', version: 1, title: 'Choose item', definition }, yaml: 'kind: happier.workflow' }),
+        });
+        runBoundaries.set(runOrigin, { ...read,
+            async handle(url, init) { return await read.handle(url, init) ?? start.handle(url, init); } });
+        const run = createWorkflowRunSummaryFixture({ id: '8fab3a81-5e64-4000-8000-000000000323', state: 'succeeded',
+            workflowCustodyState: 'settled', origin: { kind: 'direct' } });
+        const accepted = await acceptedStorage({ run, definition, authoredDefinition: definition, callerAccess: { canEdit: true },
+            checkpoint: null, acceptedContext: { startedBy: 'user', source: { kind: 'repo', workflow, digest },
+                inputs: { selected: { index: 1 } }, machineId: project.machineId, executionTarget: { kind: 'session' },
+                origin: { kind: 'direct' }, materializedLeaves: [], frozenChildren: {},
+                workspaceTarget: { project: { ...project, checkoutRootPath: project.directory } },
+            } });
+        const root = createWorkflowInvocationIndexFixture({ id: 'root', runId: run.id, lifecycle: 'completed', contentRevision: '1' });
+        const member = (id: string, parent: typeof root, sequence: number, ordinal: number) =>
+            createWorkflowInvocationIndexFixture({ ...root, id, parentRecordId: parent.id, sequence: String(sequence), memberOrdinal: String(ordinal) });
+        const choose = member('choose-index', root, 1, 0);
+        const loop = member('loop', root, 2, fromResult ? 1 : 0);
+        const target = member('target', root, 7, fromResult ? 2 : 1);
+        const fromOccurrencePath = { blockId: 'inspect', scope: [] };
+        const recorded = [0, 1].map(item => {
+            const frame = member(`item-${item}`, loop, 3 + item * 2, item);
+            const index = member(`choice-${item}`, frame, 4 + item * 2, 0);
+            const occurrencePath = { blockId: 'choice', scope: [{ kind: 'iteration' as const, blockId: 'choices', index: item }] };
+            return { frame, index, occurrencePath, output: `Recorded choice ${item}` };
+        });
+        const chooser = { occurrencePath: { blockId: 'choose-index', scope: [] }, output: 1 };
+        const invocations = [root, ...(fromResult ? [choose] : []), loop, ...recorded.flatMap(({ frame, index }) => [frame, index]), target];
+        const rows = [...(fromResult ? [{ ...chooser, index: choose }] : []), ...recorded,
+            { index: target, occurrencePath: fromOccurrencePath, output: 'Previously inspected' }];
+        const progress = Object.fromEntries(rows.map(({ index, occurrencePath, output }) => [index.id, storedProgress({
+            index, parentRevision: 1, progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+                blockKind: 'code', invocationPath: occurrencePath, logicalInvocationRecordId: index.id, attempt: index.attempt, result: output }),
+        }, lifetime.scope.accountId)]));
+        home.answer(appliedHome.serverId, storageRoute, { select: raw => {
+            const { operation, runId, progressEnvelopes, invocationIds, invocationId } = raw as Readonly<{
+                operation: string; runId?: string; progressEnvelopes?: boolean; invocationIds?: readonly string[]; invocationId?: string;
+            }>;
+            if (operation === 'list') return { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } };
+            if (runId !== run.id) return { status: 404, body: { error: 'run_not_found' } };
+            if (operation === 'get') return { body: accepted };
+            if (operation === 'run-key.census') return { body: accepted.keyCensus };
+            if (operation !== 'invocations.list') throw new Error(`Unexpected repository Test storage request: ${operation}`);
+            const ids = invocationIds ?? (invocationId === undefined ? undefined : [invocationId]);
+            const requested = ids === undefined ? invocations : invocations.filter(index => ids.includes(index.id));
+            return { body: { invocations: requested, parentRevision: 1, keyCensus: accepted.keyCensus,
+                ...(progressEnvelopes === true ? { progressEnvelopesByInvocationId: Object.fromEntries(
+                    requested.flatMap(index => progress[index.id] === undefined ? [] : [[index.id, progress[index.id]]]),
+                ) } : {}),
+            } };
+        } });
+        runStart.mockImplementation(async request => ({ admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId }) }));
+        const openEditor = () => {
+            const seedId = storeRepositoryWorkflowTargetSeed({ workflow, project,
+                debugRun: { runId: run.id, sourceAttemptId: target.id, fromOccurrencePath } }, lifetime);
+            return renderScreen(<AppPaneProvider><WorkflowRepositoryEditorRoute seedId={seedId} lifetime={lifetime} /></AppPaneProvider>, {
+                createNodeMock: () => ({
+                    addEventListener() {}, removeEventListener() {},
+                    measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40),
+                }),
+            });
+        };
+        const restorePopover = withPopoverWebGlobals();
+        let screen = await openEditor();
+        try {
+            const trigger = 'workflow-repository-editor-step-io-test-step';
+            const submit = 'workflow-run-inputs-run';
+            const selected = 'workflow-run-inputs-selected';
+            const openTest = async (item: number) => {
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId(trigger)?.props.disabled).toBe(false));
+                await screen.pressByTestIdAsync(trigger);
+                await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+                const inputsChip = 'workflow-run-inputs-inputs-chip';
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId(inputsChip)).not.toBeNull());
+                await screen.pressByTestIdAsync(inputsChip);
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId(selected)).not.toBeNull());
+                await act(async () => screen.changeTextByTestId(selected, JSON.stringify({ index: item })));
+            };
+            const submitTest = async (requestCount: number, item: number, output: string, selectedItem = item) => {
+                await openTest(item);
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId(submit)?.props.disabled).toBe(false));
+                await screen.pressByTestIdAsync(submit);
+                await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(requestCount));
+                const request = startRequests()[requestCount - 1]!;
+                expect(request.inputs).toEqual({ selected: { index: item } });
+                expect(request.source.kind === 'inline' ? request.source.testStep : undefined).toEqual({
+                    fromOccurrencePath, mockOutputs: [
+                        ...(fromResult ? [chooser] : []), { occurrencePath: recorded[selectedItem]!.occurrencePath, output },
+                    ],
+                });
+                await screen.unmount();
+                screen = await openEditor();
+            };
+            if (fromResult) {
+                await submitTest(1, 0, 'Recorded choice 1', 1);
+                return;
+            }
+            await submitTest(1, 0, 'Recorded choice 0');
+            await submitTest(2, 1, 'Recorded choice 1');
+            const pinId = JSON.stringify([project.machineId, project.directory, workflow]);
+            const pin = { occurrencePath: recorded[0]!.occurrencePath, output: 'Pinned choice 0' };
+            try {
+                await act(async () => { pinWorkflowOutput(lifetime.scope, pinId, pin); });
+                await submitTest(3, 0, pin.output);
+            } finally {
+                await act(async () => { unpinWorkflowOutput(lifetime.scope, pinId, pin.occurrencePath); });
+            }
+            await submitTest(4, 0, 'Recorded choice 0');
+            await openTest(2);
+            await waitForHomeGovernance(() => {
+                expect(screen.findHostByTestId(submit)?.props.disabled).toBe(true);
+                expect(screen.getTextContent()).toContain('workflows.run.stepIo.testNeedsResult');
+            });
+            expect(startRequests()).toHaveLength(4);
+        } finally {
+            await screen.unmount();
+            restorePopover();
+        }
+    });
+
 
     it.each(['repository', 'quick sentence', 'first repository Test from recorded inputs'] as const)('reuses submitted inputs for the next Test Step in %s', async editor => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
@@ -3206,7 +3358,7 @@ describe('editor workflow composer', () => {
 
     it.each(['debug replay', 'Last run inputs', 'Earlier run with Debug open', 'nested Earlier run with a Review edit',
         'Earlier run with a cleared Boolean', 'reopened private test', 'compact Result fields', 'Earlier run with failed history',
-        'Earlier run after a private Test'] as const)(
+        'Earlier run after a private Test', 'compact Input after a failed Run detail read'] as const)(
         'uses the selected step occurrence for %s', async (scenario) => {
         const useDebug = scenario === 'debug replay' || scenario === 'Earlier run with Debug open';
         const nested = scenario === 'nested Earlier run with a Review edit';
@@ -3214,8 +3366,10 @@ describe('editor workflow composer', () => {
         const failedHistory = scenario === 'Earlier run with failed history';
         const retainedRun = scenario === 'Earlier run after a private Test';
         let rejectEarlierHistory = failedHistory;
+        const failedDetail = scenario === 'compact Input after a failed Run detail read';
+        let rejectEarlierDetail = failedDetail;
         const reopened = scenario === 'reopened private test';
-        if (scenario === 'compact Result fields') viewport.width = 390;
+        if (scenario === 'compact Result fields' || failedDetail) viewport.width = 390;
         const endpoint = runBoundaries.get(new URL(appliedHome.serverUrl).origin);
         if (!endpoint) throw new Error('Missing Workflow start fixture');
         const machine = endpoint.machine;
@@ -3294,6 +3448,9 @@ describe('editor workflow composer', () => {
             if (!input || typeof input !== 'object' || !('operation' in input)) throw new Error('Expected a storage request');
             const { operation, progressEnvelopes, pageByteLimit: _budget, retainedHistory: _history, ...fields } = input as Record<string, unknown>;
             if (operation === 'get' && (fields.runId === sourceRunId || historyRuns.some(runId => runId === fields.runId) || startRequests().some(request => request.runId === fields.runId))) {
+                if (fields.runId === earlierRunId && rejectEarlierDetail) {
+                    return { status: 503, body: { error: 'target_unavailable' } };
+                }
                 if (scenario === 'Earlier run with Debug open' && fields.runId === earlierRunId) {
                     earlierDetailRequested.resolve();
                     await releaseEarlierDetail.promise;
@@ -3372,7 +3529,7 @@ describe('editor workflow composer', () => {
                     await act(async () => invokeTestInstanceHandler(input, 'onChangeText', 'my-next-branch'));
                     await dismissReview();
                 }
-                if (scenario === 'compact Result fields') {
+                if (scenario === 'compact Result fields' || failedDetail) {
                     await screen.pressByTestIdAsync('workflow-editor-wait-review-open');
                 } else {
                     await screen.pressByTestIdAsync('workflow-editor-wait-review-summary-prompt');
@@ -3393,6 +3550,37 @@ describe('editor workflow composer', () => {
                 await vi.waitFor(() => expect(screen.getTextContent()).toContain(`Result for ${latestRunId}`));
                 expect(bodyReads).toEqual([expect.objectContaining({ runId: latestRunId, invocationId: `test-review-${latestRunId}` })]);
                 return;
+            }
+            if (failedDetail) {
+                const io = 'workflow-editor-step-io';
+                const testStep = `${io}-test-step`;
+                const findRetry = () => screen.root.findAll(node => typeof node.type === 'string'
+                    && node.props.accessibilityLabel === 'common.retry' && typeof node.props.onPress === 'function');
+                await screen.pressByTestIdAsync(`${io}-tabs:output`);
+                await screen.pressByTestIdAsync(`${io}-select-run`);
+                const earlierOption = `dropdown-option-${earlierRunId}`;
+                await vi.waitFor(() => expect(screen.findHostByTestId(earlierOption)).not.toBeNull());
+                await screen.pressByTestIdAsync(earlierOption);
+                await waitForHomeGovernance(() => {
+                    expect(home.requestsFor(storageRoute).map(request => request.input)).toEqual(expect.arrayContaining([
+                        expect.objectContaining({ operation: 'get', runId: earlierRunId }),
+                        expect.objectContaining({ operation: 'invocations.list', runId: earlierRunId, cursor: 'review-result' }),
+                    ]));
+                    expect(findRetry()).toHaveLength(1);
+                });
+                await screen.pressByTestIdAsync(`${io}-tabs:input`);
+                expect(screen.findByTestId(testStep)?.props.disabled).toBe(true);
+                expect(startRequests()).toEqual([]);
+                expect(findRetry(), 'the selected Run failed to load while Inputs is open').toHaveLength(1);
+                await screen.pressByTestIdAsync(`${io}-input-mode:values`);
+                const retry = findRetry();
+                expect(retry, 'Inputs Values uses the same Run recovery').toHaveLength(1);
+                rejectEarlierDetail = false;
+                await pressTestInstanceAsync(retry[0]);
+                await vi.waitFor(() => {
+                    expect(findRetry()).toHaveLength(0);
+                    expect(screen.findByTestId(testStep)?.props.disabled).toBe(false);
+                });
             }
             if (scenario === 'Earlier run with Debug open' || nested || cleared || failedHistory) {
                 const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');

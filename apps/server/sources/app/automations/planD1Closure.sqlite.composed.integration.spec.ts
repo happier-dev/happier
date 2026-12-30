@@ -299,11 +299,29 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         })).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
     });
 
-    it.each(['up', 'unavailable'] as const)('starts a new deployment investigation after a healthy reading (%s)', async (between) => {
+    it.each([
+        { name: 'confirmed health', readings: ['down', 'down', 'up', 'down', 'down'],
+            outcomes: ['succeeded', 'skipped/unchanged', 'skipped/no_work', 'succeeded', 'skipped/unchanged'],
+            starts: [1, 0, 0, 1, 0], failAfterReservation: false },
+        { name: 'unavailable reading', readings: ['down', 'down', 'unavailable', 'down', 'down'],
+            outcomes: ['succeeded', 'skipped/unchanged', 'failed/source_unavailable', 'skipped/unchanged', 'skipped/unchanged'],
+            starts: [1, 0, 0, 0, 0], failAfterReservation: false },
+        { name: 'failed repeat after reservation', readings: ['down', 'up', 'up', 'down', 'down'],
+            outcomes: ['succeeded', 'skipped/no_work', 'failed/source_unavailable', 'succeeded', 'skipped/unchanged'],
+            starts: [1, 0, 0, 1, 0], failAfterReservation: true },
+    ] as const)('uses the last confirmed deployment reading ($name)', async scenario => {
         const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'check-first-deployment-health');
         if (!starter) throw new Error('Missing Deployment Health starter');
         const definition = withoutWorkflowStepRole({
             ...starter.definition, defaults: observationDefinition.defaults,
+            ...(scenario.failAfterReservation ? {
+                inputs: [...(starter.definition.inputs ?? []), { name: 'failAfterReading', valueType: 'boolean', required: true }],
+                blocks: starter.definition.blocks.flatMap(block => block.id === 'check' ? [block, {
+                    kind: 'code' as const, id: 'confirm-reading',
+                    input: [{ kind: 'input' as const, name: 'failAfterReading' }],
+                    code: "if (input) throw Object.assign(new Error('Could not confirm reading'), { code: 'source_unavailable' }); return {};",
+                }] : [block]),
+            } : {}),
         }, 'diagnose-deploy');
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const dueAt = new Date('2026-12-09T12:00:00.000Z');
@@ -332,7 +350,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         });
         const starts: number[] = [];
         const outcomes: string[] = [];
-        for (const [tick, status] of (['down', 'down', between, 'down', 'down'] as const).entries()) {
+        for (const [tick, status] of scenario.readings.entries()) {
             const now = new Date(dueAt.getTime() + tick * 60_000);
             await runAutomationScheduleWorkerPass({ now });
             const { run, accountCurrentness } = await claimAutomationRun({
@@ -374,6 +392,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                     readinessScope: { serverId: 'home', machineId: MACHINE_ID, projectId: 'project',
                         environments: [{ environmentId: 'production', expectedRevision: 1 }] },
                     backupAutomationIds: [],
+                    ...(scenario.failAfterReservation ? { failAfterReading: tick === 2 } : {}),
                 }, executionTarget: { kind: 'session' }, automationCause: decodeAutomationRunCause(run),
                 authorization: { principal: { kind: 'host' } },
                 reserveObservation: async reading => (await reserveWorkflowRunObservation({
@@ -402,10 +421,8 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
             outcomes.push(settled.state === 'succeeded' ? settled.state : `${settled.state}/${settled.errorCode}`);
             starts.push(agentStarts);
         }
-        expect.soft(outcomes).toEqual(['succeeded', 'skipped/unchanged',
-            between === 'up' ? 'skipped/no_work' : 'failed/source_unavailable',
-            between === 'up' ? 'succeeded' : 'skipped/unchanged', 'skipped/unchanged']);
-        expect(starts).toEqual([1, 0, 0, between === 'up' ? 1 : 0, 0]);
+        expect.soft(outcomes).toEqual(scenario.outcomes);
+        expect(starts).toEqual(scenario.starts);
     });
 
     it.each([

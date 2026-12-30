@@ -4,10 +4,9 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { findWorkflowBlock, findWorkflowStepFailureOwnerId } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import { readWorkflowWorkspaceReferenceDescriptorV1, type WorkflowInvocationPathV1, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { readWorkflowValuePathV1, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import type { WorkflowInvocationPathV1, WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { SessionAuthoringFieldSelectTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringFieldSelectTrigger';
@@ -24,12 +23,8 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
-import {
-  findWorkflowPinnedOutput,
-  type WorkflowPinnedOutput,
-} from '@/sync/domains/workflows/workflowPinnedOutputs';
+import type { WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
 import { t } from '@/text';
-import { formatWorkflowProblemMessage } from '../../presentation/workflowProblemPresentation';
 
 import {
   formatWorkflowValueOptionLabel,
@@ -45,9 +40,9 @@ import {
 import { WorkflowValueReferenceEditor } from '../WorkflowStepDataEditor';
 import { useWorkflowTriggerSetupNote } from '../WorkflowEventValueContext';
 import { useWorkflowInputProducerProgress } from '../useWorkflowTestRunPresentation';
-import { WorkflowStepIoPaneHeading, WorkflowStepIoPaneNote } from './WorkflowStepIoPane';
+import { WorkflowStepIoPaneHeading, WorkflowStepIoPaneNote, WorkflowStepIoReadFailure } from './WorkflowStepIoPane';
 import {
-  resolveWorkflowProducerOccurrencePath,
+  readWorkflowOccurrenceValue,
   resolveWorkflowStepOccurrencePath,
 } from './workflowStepOccurrence';
 
@@ -60,109 +55,6 @@ export function sameWorkflowCodeInputReference(left: WorkflowValueReference, rig
     return left.name === right.name;
   }
   return sameStrictJsonValue(left, right);
-}
-
-function readLoopRepetitionInput(draft: WorkflowEditorDraft, blockId: string): Readonly<{
-  kind: 'items' | 'count';
-  reference: WorkflowValueReference;
-}> | undefined {
-  const loop = findWorkflowBlock(draft, blockId);
-  if (loop?.kind !== 'loop') return undefined;
-  const { repetition } = loop;
-  if (repetition.kind === 'items') return { kind: 'items', reference: repetition.items };
-  if (repetition.kind === 'count') return { kind: 'count', reference: repetition.count };
-  return { kind: 'count', reference: typeof repetition.maxIterations === 'number'
-    ? { kind: 'literal', value: repetition.maxIterations }
-    : repetition.maxIterations };
-}
-
-/**
- * Resolve an input value for the inspected occurrence: explicit device pins override upstream
- * producer results for testing; otherwise captured Run inputs and Event fields, workspace,
- * loop item/iteration, and lazily hydrated producer outputs supply the real observed values.
- */
-function readInputValue(params: Readonly<{
-  draft: WorkflowEditorDraft;
-  reference: WorkflowValueReference;
-  consumerOccurrencePath: WorkflowInvocationPathV1;
-  pins: readonly WorkflowPinnedOutput[];
-  readProducerProgress: (path: WorkflowInvocationPathV1) => WorkflowProgressEnvelopeV1 | undefined;
-  runDetail: WorkflowRunGetResultV1 | null;
-}>): JsonValue | undefined {
-  const { draft, reference, consumerOccurrencePath, pins, readProducerProgress, runDetail } = params;
-  switch (reference.kind) {
-    case 'literal':
-      return reference.value;
-    case 'trigger_event':
-      return readWorkflowTriggerEventValueV1(runDetail?.triggerEventValues, reference);
-    case 'input': {
-      const value = runDetail?.acceptedContext.inputs[reference.name];
-      if (value === undefined) return undefined;
-      return reference.path && reference.path.length > 0
-        ? readWorkflowValuePathV1(value, reference.path)
-        : value;
-    }
-    case 'result': {
-      const { scope } = reference.producer;
-      const selectedItemIndex = scope.kind === 'item' ? readInputValue({ ...params, reference: scope.index }) : undefined;
-      const producerPath = resolveWorkflowProducerOccurrencePath(
-        draft,
-        reference.producer,
-        consumerOccurrencePath,
-        selectedItemIndex,
-      );
-      if (producerPath === null) return undefined;
-      const pin = findWorkflowPinnedOutput(pins, producerPath);
-      const base = pin !== null ? pin.output : readProducerProgress(producerPath)?.result;
-      if (base === undefined) return undefined;
-      return reference.path.length > 0 ? readWorkflowValuePathV1(base, reference.path) : base;
-    }
-    case 'item':
-    case 'iteration': {
-      const { scope } = consumerOccurrencePath;
-      for (let index = scope.length - 1; index >= 0; index--) {
-        const marker = scope[index];
-        if (marker?.kind !== 'iteration') continue;
-        let repetition = reference.kind === 'item' ? readLoopRepetitionInput(draft, marker.blockId) : undefined;
-        // A count or evaluator loop keeps the item from the nearest enclosing For each.
-        if (reference.kind === 'item' && repetition?.kind !== 'items') continue;
-        if (reference.field === 'index') return marker.index;
-        if (reference.field === 'position') return marker.index + 1;
-        if (reference.field === 'stopReason') return null;
-        repetition ??= readLoopRepetitionInput(draft, marker.blockId);
-        if (!repetition) return undefined;
-        const input = readInputValue({
-          ...params,
-          reference: repetition.reference,
-          consumerOccurrencePath: { blockId: marker.blockId, scope: scope.slice(0, index) },
-        });
-        if (repetition.kind === 'count') return typeof input === 'number' ? input : undefined;
-        if (!Array.isArray(input)) return undefined;
-        if (reference.field !== 'value') return input.length;
-        const value = input[marker.index];
-        if (value === undefined) return undefined;
-        return reference.path && reference.path.length > 0 ? readWorkflowValuePathV1(value, reference.path) : value;
-      }
-      return undefined;
-    }
-    case 'workspace': {
-      const producerPath = resolveWorkflowProducerOccurrencePath(draft, reference.producer, consumerOccurrencePath);
-      if (producerPath === null) return undefined;
-      const descriptor = readWorkflowWorkspaceReferenceDescriptorV1(readProducerProgress(producerPath));
-      return descriptor?.[reference.field];
-    }
-    case 'step_failure': {
-      const blockId = findWorkflowStepFailureOwnerId(draft, consumerOccurrencePath.blockId);
-      const failedPath = blockId === undefined ? null
-        : resolveWorkflowProducerOccurrencePath(draft, { blockId, scope: { kind: 'current' } }, consumerOccurrencePath);
-      const reason = failedPath === null ? undefined : readProducerProgress(failedPath)?.reason;
-      if (reason === undefined) return undefined;
-      const cause = reason.failureCause ?? { errorCode: reason.code };
-      return reference.field === 'cause' ? cause : cause.errorCode ?? reason.code;
-    }
-    default:
-      return undefined;
-  }
 }
 
 function formatValue(value: JsonValue | undefined, selectedRun = false): string {
@@ -187,6 +79,8 @@ export function WorkflowStepIoInputPane(
     runDefinition?: WorkflowDefinitionV1 | null;
     runDetail?: WorkflowRunGetResultV1 | null;
     runHistory?: WorkflowRunInvocationHistoryRead;
+    /** The compact frame has already surfaced this Run read failure. */
+    runReadFailureShown?: boolean;
     runLifetime?: ServerAccountScopeLifetime | null;
     occurrencePath?: WorkflowInvocationPathV1;
     /** An editable block's input action. */
@@ -199,6 +93,7 @@ export function WorkflowStepIoInputPane(
   const draft = useWorkflowReferenceDraft(props.draftStore);
   const block = findWorkflowBlock(draft, props.blockId);
   const codeInputs = block?.kind === 'code' ? block.input : undefined;
+  const allowStructuredTriggerEvent = codeInputs !== undefined;
   const [mode, setMode] = React.useState<InputMode>('schema');
   const selectedRun = props.runId != null;
   const recordedDraft = React.useMemo(() => !selectedRun || props.runDefinition == null ? null
@@ -212,7 +107,8 @@ export function WorkflowStepIoInputPane(
   const draftOptions = React.useMemo(() => listWorkflowConditionValueOptions(draft, props.blockId, undefined, {
     ...props.valueContext,
     includeUnavailable: true,
-  }).filter(option => !option.opensPath), [draft, props.blockId, props.valueContext]);
+    allowStructuredTriggerEvent,
+  }).filter(option => !option.opensPath), [allowStructuredTriggerEvent, draft, props.blockId, props.valueContext]);
   const draftOptionIds = React.useMemo(() => new Set(draftOptions.flatMap(option =>
     option.unavailableReason === undefined ? [option.id] : [])), [draftOptions]);
   const optionsDraft = mode === 'values' ? valuesDraft : draft;
@@ -277,8 +173,8 @@ export function WorkflowStepIoInputPane(
       // Values search can match the body of a row in a folded group.
       if (!searchingValues && folded.has(title)) continue;
       // Use the same occurrence and pin rules when requesting and displaying a value.
-      readInputValue({
-        draft: valuesDraft, reference, consumerOccurrencePath, pins, readProducerProgress, runDetail,
+      readWorkflowOccurrenceValue({
+        draft: valuesDraft, reference, consumerOccurrencePath, pins, readProducerProgress, inputs: runDetail?.acceptedContext.inputs, triggerEventValues: runDetail?.triggerEventValues,
       });
     }
   }, [consumerOccurrencePath, folded, mode, pins, runDetail, scopedOptions, searchingValues, valuesDraft]);
@@ -290,8 +186,8 @@ export function WorkflowStepIoInputPane(
     lifetime: props.runLifetime,
     visitProducerPaths,
   });
-  const readValue = (reference: WorkflowValueReference) => valuesDraft === null ? undefined : readInputValue({
-    draft: valuesDraft, reference, consumerOccurrencePath, pins, runDetail,
+  const readValue = (reference: WorkflowValueReference) => valuesDraft === null ? undefined : readWorkflowOccurrenceValue({
+    draft: valuesDraft, reference, consumerOccurrencePath, pins, inputs: runDetail?.acceptedContext.inputs, triggerEventValues: runDetail?.triggerEventValues,
     readProducerProgress: path => producerProgress.get(JSON.stringify(path)),
   });
   const matchingValues = searchingValues ? new Map<string, string>() : null;
@@ -346,6 +242,7 @@ export function WorkflowStepIoInputPane(
           <Text style={styles.noteText}>{label}</Text>
           <WorkflowValueReferenceEditor reference={reference} index={index} label={label}
             draft={draft} stepId={props.blockId} testIDPrefix={`${testIDPrefix}-code`}
+            allowStructuredTriggerEvent
             onChange={value => props.onEditCodeInput?.(index, value)}
             onRemove={() => props.onEditCodeInput?.(index)} />
         </View>;
@@ -391,8 +288,9 @@ export function WorkflowStepIoInputPane(
       </View>
       {mode === 'values' && selectedRun && recordedDraft === null ? (
         props.runHistory && props.runHistory.failure !== null ? (
-          <SurfaceStateCard kind="error" size="line" title={formatWorkflowProblemMessage(props.runHistory.failure)}
-            action={{ label: t('common.retry'), onPress: props.runHistory.retry }} />
+          props.runReadFailureShown ? null : (
+            <WorkflowStepIoReadFailure failure={props.runHistory.failure} retry={props.runHistory.retry} />
+          )
         ) : <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />
       ) : visible.length === 0 ? (
         <View style={styles.note}>

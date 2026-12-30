@@ -44,6 +44,7 @@ import { resolvePermissionPrivilegeOrdinal } from '../actions/permissionPrivileg
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { AutomationIdV1Schema } from '../automations/automationIdV1.js';
 import { SessionInputSourceAuthorityV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { SessionWorkStateIdentifierV1Schema } from '../sessions/work/state/sessionWorkStateV1.js';
 import { WorkflowBlockIdSchema, WorkflowInputNameSchema, WorkflowResolvedInputsV1Schema, WorkflowTriggerEventReferenceV1Schema } from './workflowReferenceV1.js';
 export { WorkflowResolvedInputsV1Schema, type WorkflowResolvedInputsV1 } from './workflowReferenceV1.js';
 export { WorkflowDefinitionContentUnavailableReasonV1Schema, type WorkflowDefinitionContentUnavailableReasonV1 } from './workflowDefinitionRefV1.js';
@@ -280,6 +281,8 @@ const WorkflowRunOpenedSeedV1Schema = lazyZodSchema(() => {
     facts: z.array(z.strictObject({
       index: WorkflowRunInvocationIndexV1Schema,
       progress: z.strictObject({ invocationPath, attempt, blockKind, frame, container, result, reading,
+        /** Captured Goal revision from the completed Agent step's input. */
+        judgedGoalRevision: z.optional(z.nullable(SessionWorkStateIdentifierV1Schema)),
         /** The reason code and, for quiet stops, the resolved explanation. */
         reason: z.optional(z.pick(reason._zod.def.innerType, { code: true, message: true })) }),
     })),

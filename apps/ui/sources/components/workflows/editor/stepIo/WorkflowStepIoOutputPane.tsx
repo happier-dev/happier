@@ -28,7 +28,7 @@ import { t } from '@/text';
 import { WorkflowAgentDetail } from '../../presentation/WorkflowAgentDetail';
 import { WorkflowLifecycleStatus } from '../../presentation/WorkflowLifecycleStatus';
 import { describeWorkflowInvocationAttempt } from '../../presentation/workflowLifecyclePresentation';
-import { describeKnownWorkflowRunFailure, describeWorkflowResultContractFailure, formatWorkflowProblemMessage } from '../../presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, describeWorkflowResultContractFailure } from '../../presentation/workflowProblemPresentation';
 import { formatWorkflowUsageLabel } from '../../presentation/workflowUsagePresentation';
 import { serializeWorkflowReviewValue, WorkflowReviewValue } from '../../run/WorkflowReviewCard';
 import { useWorkflowRunStepOutput } from '../useWorkflowTestRunPresentation';
@@ -40,7 +40,7 @@ import {
 import { WorkflowFinalOutputEditor } from '../WorkflowFinalOutputEditor';
 import { WorkflowOutputPinControl } from '../WorkflowOutputPinControl';
 import { WorkflowResultFieldsEditor } from '../WorkflowResultFieldsEditor';
-import { WorkflowStepIoPaneHeading } from './WorkflowStepIoPane';
+import { WorkflowStepIoPaneHeading, WorkflowStepIoReadFailure } from './WorkflowStepIoPane';
 
 type Block = WorkflowEditorDraft['blocks'][number];
 
@@ -392,12 +392,7 @@ export function WorkflowStepIoOutputPane(
               title={t('workflows.run.stepIo.outputLoading')}
             />
           ) : run.state === 'failed' ? (
-            <SurfaceStateCard
-              kind="error"
-              size="line"
-              title={formatWorkflowProblemMessage(run.failure)}
-              action={{ label: t('common.retry'), onPress: run.retry }}
-            />
+            <WorkflowStepIoReadFailure failure={run.failure} retry={run.retry} />
           ) : endedLifecycle !== null || (props.runId === null && props.runSelectionIncomplete) ? null : (
             <Text style={styles.note} testID={`${testIDPrefix}-output-empty`}>
               {t('workflows.run.stepIo.noOutput')}

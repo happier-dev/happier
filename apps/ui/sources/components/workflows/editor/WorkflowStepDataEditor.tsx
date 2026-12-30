@@ -566,6 +566,7 @@ export function WorkflowValueReferenceEditor(props: Readonly<{
     initialLiteral?: JsonValue;
     /** True for a loop's after-each-round consumer (`stopWhen`), which resolves inside the body. */
     continuation?: boolean;
+    allowStructuredTriggerEvent?: boolean;
     /** The consuming field's canonical contract accepts authored literals only. */
     literalOnly?: boolean;
     onChange: (value: WorkflowValueReference) => void;
@@ -607,6 +608,7 @@ export function WorkflowValueReferenceEditor(props: Readonly<{
                 draft={props.draft}
                 consumerBlockId={props.stepId}
                 {...(props.continuation === true ? { continuation: true } : {})}
+                {...(props.allowStructuredTriggerEvent === true ? { allowStructuredTriggerEvent: true } : {})}
                 {...(props.literalOnly === true ? { fixedOnly: true } : {})}
                 reference={reference}
                 label={t('workflows.input.valueKindGroup')}

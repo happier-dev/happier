@@ -14,7 +14,8 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useWorkflowRunWindow, type WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { AutomationDefinition } from '@/sync/domains/automations/automationTypes';
 import { t } from '@/text';
 import { WorkflowRunWindowRow } from '../library/WorkflowRunWindowRow';
 import { Item } from '@/components/ui/lists/Item';
@@ -25,7 +26,7 @@ import { isSpentOnceSchedule, presentSpentOnceSchedule, type OnceScheduleSource 
 
 import { useReportTriggerHistoryRuns } from './SessionTriggerHistoryScope';
 import { AutomationHistoryGapRecoveryAction } from '@/components/automations/screens/AutomationHistoryGapRecoveryAction';
-import { useAutomation, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useAutomation, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { sync } from '@/sync/sync';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -658,10 +659,36 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         });
     });
 
-    const sourceScope = (read.accountLifetime ?? props.accountLifetime)?.scope;
+    const accountLifetime = read.accountLifetime ?? props.accountLifetime;
+    const sourceScope = accountLifetime?.scope;
     const sourceHomeId = sourceScope?.serverId;
     const { available: mcpSettingsAvailable } = useSkillsDestination(sourceScope);
     const automation = useAutomation(props.automationId, { serverId: sourceHomeId });
+    const activeScope = useActiveServerAccountScope(sourceHomeId);
+    const addressedLifetime = accountLifetime && !areServerAccountScopesEqual(sourceScope, activeScope)
+        ? accountLifetime : null;
+    const addressedEventLifetime = props.trigger === undefined || props.trigger.kind === 'pluginEvent'
+        ? addressedLifetime : null;
+    const [addressedRecovery, setAddressedRecovery] = React.useState<Readonly<{
+        lifetime: ServerAccountScopeLifetime;
+        definition: AutomationDefinition;
+    }> | null>(null);
+    const readAddressedRecovery = React.useCallback(async (lifetime: ServerAccountScopeLifetime, signal?: AbortSignal) => {
+        const definition = await sync.refreshAutomationDefinitionDetail(props.automationId, { accountLifetime: lifetime, signal });
+        if (definition && !signal?.aborted && lifetime.isCurrent()) setAddressedRecovery({ lifetime, definition });
+    }, [props.automationId]);
+    React.useEffect(() => {
+        if (!addressedEventLifetime?.isCurrent()) return;
+        const controller = new AbortController();
+        void readAddressedRecovery(addressedEventLifetime, controller.signal).catch(() => {
+            // The addressed History can still show its Runs if the definition cannot be read.
+        });
+        return () => controller.abort();
+    }, [addressedEventLifetime, readAddressedRecovery]);
+    const recoveryAutomation = addressedLifetime
+        ? (addressedRecovery && addressedRecovery.lifetime === addressedEventLifetime && addressedRecovery.definition.id === props.automationId
+            ? addressedRecovery.definition : null)
+        : automation;
     const savedTrigger = automation?.triggers.find(trigger => trigger.id === props.triggerId);
     const eventTrigger = savedTrigger?.kind === 'pluginEvent' ? savedTrigger : undefined;
     const observation = eventTrigger?.observation;
@@ -698,10 +725,14 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
             ? [t('settingsPlugins.eventAutomationComposer.sourceStatusState.attention'),
                 formatAutomationSourceStatusCode(MCP_EVENT_SOURCE_UNAVAILABLE)].join(' · ')
             : formatAutomationTriggerObservationWarning(savedTrigger, automation?.enabled, renewalMachineId ? machineNames[renewalMachineId] : undefined);
-    const isCurrentRoute = useEventCallback(() => read.accountLifetime?.isCurrent() === true);
-    const rereadAutomationStatus = React.useCallback(async () => {
-        await sync.refreshAutomationDefinitionDetail(props.automationId, { afterTriggerMutation: true });
-    }, [props.automationId]);
+    const isCurrentRoute = useEventCallback(() => accountLifetime?.isCurrent() === true);
+    const rereadAutomationStatus = React.useCallback(async (signal: AbortSignal) => {
+        if (addressedEventLifetime) {
+            await readAddressedRecovery(addressedEventLifetime, signal);
+        } else {
+            await sync.refreshAutomationDefinitionDetail(props.automationId, { afterTriggerMutation: true });
+        }
+    }, [addressedEventLifetime, props.automationId, readAddressedRecovery]);
     const serverId = read.serverId;
     const nextRunAt = props.nextRunAt ?? null;
     const readNextRefresh = React.useCallback((nowMs: number) => readNextScheduledRunRefreshAtMs(nextRunAt, nowMs), [nextRunAt]);
@@ -740,8 +771,9 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     });
     return <View testID={`session-work-trigger-history:${props.automationId}`}
         onLayout={event => { if (event.nativeEvent.layout.width > 0) setOwnWidth(event.nativeEvent.layout.width); }}>
-        {automation ? <AutomationHistoryGapRecoveryAction automation={automation} triggerId={props.triggerId}
-            isCurrentRoute={isCurrentRoute} rereadAutomationStatus={rereadAutomationStatus} /> : null}
+        {recoveryAutomation && accountLifetime ? <AutomationHistoryGapRecoveryAction
+            automation={recoveryAutomation} triggerId={props.triggerId} accountLifetime={accountLifetime}
+            addressed={addressedLifetime !== null} isCurrentRoute={isCurrentRoute} rereadAutomationStatus={rereadAutomationStatus} /> : null}
         {observationWarning ? <SurfaceFreshnessLine testID={`session-work-trigger-history:${props.automationId}-observation`}
             tone="warning" reason={observationWarning} action={offersMcpSettings && mcpSource && otherMcpHomeId ? {
                 label: t('capabilities.notice.openMcp'),
@@ -776,7 +808,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
             title={read.status === 'loading' ? t('common.loading') : emptyWithNext
                 ? t('workflows.destination.history.triggerEmpty', { when: formatNextScheduledRunTime(nextRunAt, true, nowMs) })
                 : t('workflows.empty.runsTitle')} /> : null}
-        {empty && read.status !== 'loading' && savedTrigger?.kind === 'pluginEvent' && read.accountLifetime
+        {listedRunIds.length === 0 && read.status === 'loaded' && savedTrigger?.kind === 'pluginEvent' && read.accountLifetime
             ? <TriggerEventDiagnostic kind="savedSample" testID={`session-work-trigger-history:${props.automationId}-test-sample`}
                 serverId={sourceHomeId ?? null} accountLifetime={read.accountLifetime}
                 automationId={props.automationId} triggerId={savedTrigger.id} triggerRevision={savedTrigger.revision} /> : null}
