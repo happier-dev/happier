@@ -114,7 +114,8 @@ describe('realtimeClientTools action projection', () => {
     const { installSessionActionFixture } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
     installSessionActionFixture({ homes, storage: getStorage(), serverId: homeId, session: { id: 's1', active: true, encryptionMode: 'plain',
       agentState: { requests: {
-        req_question: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {} },
+        req_question: { tool: 'AskUserQuestion', kind: 'user_action', createdAt: 10,
+          arguments: { questions: [{ question: 'Continue?', options: [{ label: 'Yes' }] }] } },
         req_permission: { tool: 'Bash', kind: 'permission', arguments: {} },
       } },
     } });
