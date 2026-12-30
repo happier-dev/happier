@@ -26,6 +26,10 @@ import { reconcileBillingForRef } from '@/app/billing/reconcileBilling';
 import type { PolarClient } from '@/app/billing/polarClient';
 import { startRetentionWorker } from '@/app/retention/runtime/startRetentionWorker';
 
+// Replace only the external SMTP transport. The sweep still resolves and renders the notices.
+const { sendMail } = vi.hoisted(() => ({ sendMail: vi.fn(async (_mail: { to: string }) => {}) }));
+vi.mock('nodemailer', () => ({ createTransport: () => ({ sendMail }) }));
+
 const GB = 1_000_000_000;
 const accountId = '91af2c4a-0fda-4a80-b770-1d42289634c0';
 const otherId = 'c12345678901234567891';
@@ -68,8 +72,10 @@ describe('Backup Vault B2 admission', () => {
         Object.assign(process.env, env);
         await db.simpleCache.deleteMany({ where: { key: { in: [
             `billing.polar-backup-vault.v1:${accountId}`,
+            `billing.polar-backup-vault.v1:${otherId}`,
             `backup-vault.b2-attached.v1:${accountId}`,
-            `backup-vault.lapsed-at.v1:${accountId}`,
+            backupVaultLapseKey(accountId),
+            backupVaultLapseKey(otherId),
             `backup-vault.lapse-purchase.v1:${accountId}`,
             `backup-vault.deleting.v1:${accountId}`,
         ] } } });
@@ -77,8 +83,9 @@ describe('Backup Vault B2 admission', () => {
         await db.simpleCache.deleteMany({ where: { key: { startsWith: `backup-vault.retired.v1:${accountId}:` } } });
         await db.simpleCache.deleteMany({ where: { key: { startsWith: `backup-vault.notice.v1:${accountId}:` } } });
         await db.accountPushToken.deleteMany({ where: { accountId } });
-        await db.accountChange.deleteMany({ where: { accountId } });
-        await db.artifact.deleteMany({ where: { accountId } });
+        await db.simpleCache.deleteMany({ where: { key: { startsWith: `backup-vault.notice.v1:${otherId}:` } } });
+        await db.accountChange.deleteMany({ where: { accountId: { in: [accountId, otherId] } } });
+        await db.artifact.deleteMany({ where: { accountId: { in: [accountId, otherId] } } });
         await db.account.deleteMany({ where: { id: { in: [accountId, otherId] } } });
         await db.account.create({ data: { id: accountId, publicKey: null, encryptionMode: 'plain' } });
         await db.account.create({ data: { id: otherId, publicKey: null, encryptionMode: 'plain' } });
@@ -772,6 +779,51 @@ describe('Backup Vault B2 admission', () => {
             expect(await db.artifact.count({ where: { accountId } })).toBe(2);
             expect(await eraseExpiredBackupVaults(process.env, new Date(now.getTime() + 7 * 86_400_000), polar)).toBe(1);
         } finally { vi.useRealTimers(); }
+    });
+
+    it.each([1, 2])('protects the newly verified Vault when mailbox reads fail (%i) and still sweeps the next Account', async (failures) => {
+        await db.accountEmail.deleteMany({ where: { accountId } });
+        const lapse = Date.parse('2026-03-01T00:00:00.000Z');
+        const day = (offset: number) => new Date(lapse + offset * 86_400_000);
+        const lapsedAt = day(0).toISOString();
+        await db.simpleCache.createMany({ data: [accountId, otherId].map(id => ({
+            key: backupVaultLapseKey(id), value: lapsedAt,
+        })) });
+        const polar: PolarClient = { listSubscriptionsForRef: async () => [], listOrdersForRef: async () => [] };
+        const sweep = async (now: Date) => {
+            vi.useFakeTimers({ toFake: ['Date'], now });
+            try { return await eraseExpiredBackupVaults(process.env, now, polar); }
+            finally { vi.useRealTimers(); }
+        };
+        sendMail.mockClear();
+        process.env.HAPPIER_AUTH_EMAIL_SMTP_HOST = 'smtp.example.test';
+        process.env.HAPPIER_AUTH_EMAIL_FROM_ADDRESS = 'vault@example.test';
+        expect(await sweep(day(23))).toBe(0);
+        expect(sendMail).not.toHaveBeenCalled();
+        const address = 'verified-after-warning@example.test';
+        await db.accountEmail.create({ data: { accountId, address, normalizedEmail: address } });
+
+        let failed = 0;
+        const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+            const where = (args as { where?: { accountId?: string } } | undefined)?.where;
+            if (model === 'AccountEmail' && action === 'findFirst' && where?.accountId === accountId && failed < failures) {
+                failed++;
+                throw new Error('test mailbox database read failed');
+            }
+        } });
+        try {
+            expect(await sweep(day(30))).toBe(1);
+        } finally { stop(); }
+        expect(failed).toBe(failures);
+        expect(sendMail).not.toHaveBeenCalled();
+        expect(await db.simpleCache.findUnique({ where: { key: backupVaultLapseKey(accountId) } })).not.toBeNull();
+        expect(await db.simpleCache.findUnique({ where: { key: backupVaultLapseKey(otherId) } })).toBeNull();
+
+        expect(await sweep(day(31))).toBe(0);
+        expect(sendMail.mock.calls.map(([mail]) => mail.to)).toEqual([address, address]);
+        expect(await sweep(new Date(day(38).getTime() - 1))).toBe(0);
+        expect(await sweep(day(38))).toBe(1);
+        expect(await db.simpleCache.findUnique({ where: { key: backupVaultLapseKey(accountId) } })).toBeNull();
     });
 
     it('retries both emails when an address appears after the in-app warning', async () => {

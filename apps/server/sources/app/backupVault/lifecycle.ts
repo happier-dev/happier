@@ -367,7 +367,11 @@ export async function eraseExpiredBackupVaults(env: NodeJS.ProcessEnv, now = new
     }
     let erased = 0;
     for (const accountId of expired) {
-        if (await eraseExpiredBackupVaultForAccount(accountId, env, now, polar) === true) erased++;
+        try {
+            if (await eraseExpiredBackupVaultForAccount(accountId, env, now, polar) === true) erased++;
+        } catch {
+            warn({ module: 'backup-vault', reason: 'cleanup_claim_failed' }, 'Expired Vault cleanup pending');
+        }
     }
     return erased;
 }

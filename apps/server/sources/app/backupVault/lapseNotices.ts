@@ -56,8 +56,13 @@ export async function readBackupVaultDeletionDeadlineInTx(tx: Tx, accountId: str
         select: { key: true, value: true, createdAt: true },
     });
     const byKey = new Map(receipts.map(row => [row.key, row]));
-    const warningAt = readWarningSentAt(byKey.get(warningInbox), byKey.get(warningEmail));
-    if (!byKey.has(startInbox) || !byKey.has(startEmail) || warningAt === undefined) return null;
+    const startEmailReceipt = byKey.get(startEmail);
+    const warningEmailReceipt = byKey.get(warningEmail);
+    const warningAt = readWarningSentAt(byKey.get(warningInbox), warningEmailReceipt);
+    if (!byKey.has(startInbox) || !startEmailReceipt || warningAt === undefined) return null;
+    // A verified mailbox reopens email delivery even when the delivery sweep could not read it.
+    if ((startEmailReceipt.value === noAddress || warningEmailReceipt?.value === noAddress)
+        && await readAccountVerifiedMailboxInTx(tx, accountId)) return null;
     return backupVaultDeletionDeadline(Date.parse(lapsedAt), warningAt);
 }
 
