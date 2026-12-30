@@ -21503,6 +21503,8 @@ describe('startDaemonSessionControlRuntime', () => {
         const vendor = vi.fn<(accountId: string, message: string) => void>();
         const stopInput = new AbortController();
         const peerPending = blockedPeer ? [{ message: 'blocked prompt', status: 'blocked' as const }] : [];
+        let foregroundBoundary: Promise<boolean> | null = null;
+        let replacing: unknown = null;
         const startRunner = (blocked = false) => {
             const queue = new MessageQueue2<{ mode: string }, string>(() => 'fixture-hash');
             const consumer = createSessionProviderInputConsumer({
@@ -21513,6 +21515,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     materializeNextPendingMessageSafely: async () => {
                         // Home will not claim a blocked head entry without an explicit user decision.
                         if (blocked) return { type: 'no_pending' };
+                        // Nor does it offer the next turn to a runner that leaves after its answer.
+                        if (replacing === consumer) return { type: 'no_pending' };
                         const next = pending.shift();
                         if (!next) return { type: 'no_pending' };
                         queue.pushImmediate(next, { mode: 'default' });
@@ -21597,7 +21601,6 @@ describe('startDaemonSessionControlRuntime', () => {
             registerSessionControlHandlers({ registerHandler: (method, handler) => { codexRpc.set(method, handler); } },
                 { sessionRuntimeControls: adaptAgentSessionRuntimeAuthControl(codex.runtimeAuth) });
         }
-        let onRestartHold: (() => Promise<void>) | undefined;
         const terminalReceipt = Promise.withResolvers<void>();
         let runnerWaitingForReceipt = false;
         let terminalReceiptReturned = false;
@@ -21606,6 +21609,17 @@ describe('startDaemonSessionControlRuntime', () => {
                 const action = Reflect.get(request as object, 'action');
                 // Native process activity and restart custody terminate at the runner boundary.
                 if (action === 'activity_read') return { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', nativeRuntimeActivity: 'settled' };
+                // The running process can lose the hold before it is ready to leave.
+                if (action === 'restart_prepare' && staleRestart) return { status: 'unavailable' };
+                if (action === 'restart_prepare' && backgroundRun) {
+                    foregroundBoundary = predecessor.consumer.observeForegroundInputBoundary(signal!);
+                    if (foregroundBoundary) replacing = predecessor.consumer;
+                    return { status: foregroundBoundary ? 'busy' : 'ready' };
+                }
+                if (action === 'restart_prepare_at_boundary' && backgroundRun) {
+                    deferred.resolve('turn boundary');
+                    return { status: await foregroundBoundary ? 'ready' : 'released' };
+                }
                 if (action === 'restart_prepare') return { status: manualAtBoundary ? 'busy' : 'ready' };
                 if (action === 'restart_prepare_at_boundary' && manualAtBoundary) {
                     runnerWaitingForReceipt = true;
@@ -21618,13 +21632,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     return { status: 'released' };
                 }
                 const recipient = method.startsWith(`${peerSessionId}:`) ? blockedRunner! : runner;
-                const result = await recipient.handleAdmission(request);
-                if (staleRestart && action === 'enforce') {
-                    // Input arrives after the runner has accepted the hold and
-                    // before the daemon completes the final restart check.
-                    await onRestartHold?.();
-                }
-                return result;
+                return await recipient.handleAdmission(request);
             }
             const codexHandler = [...codexRpc].find(([rpcMethod]) => method.endsWith(rpcMethod))?.[1];
             if (codexHandler) return await codexHandler(request);
@@ -21980,13 +21988,6 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             const lifecycle = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0].handleConnectedServiceTurnLifecycle!;
             const inFlight = { sessionId, turnId: 'preceding-turn' };
-            if (staleRestart) onRestartHold = async () => {
-                const { applyTrackedSessionTurnLifecycle } = await import('../sessions/applyTrackedSessionTurnLifecycle');
-                expect(await applyTrackedSessionTurnLifecycle({
-                    trackedSessions: trackedSessions.values(), sessionId,
-                    turnId: 'turn-at-the-restart-fence', event: 'task_started',
-                })).toMatchObject({ status: 'recorded' });
-            };
             let readClaudeVendorAccount: (() => Promise<string>) | undefined;
             if (sharedClaudeHome) {
                 const { readCurrentCatalogHook } = await import('@/agent/catalog/runtimeEntry');
@@ -22198,6 +22199,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         expect(await lifecycle({ ...turn, event: 'assistant_message_end', terminalStatus: 'completed' }))
                             .toMatchObject({ status: 'continue' });
                         vendor(accountA, message);
+                        predecessor.consumer.releaseInputBatch();
                     };
                 };
                 const finishInitialAnswer = overlappingRun ? await readInputOnPredecessor('alder', 1) : null;
