@@ -777,8 +777,12 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
         const { getActiveServerSnapshot } = await import('./domains/server/serverRuntime');
         const { readSessionListLatestMessage, replaceSessionListLatestMessageViewport } = await import('./runtime/sessionListLatestMessage');
         const raw = await import('@happier-dev/session-core/raw');
-        const normalize = vi.spyOn(raw, 'normalizeRawMessage');
-        const normalizeInSequence = vi.spyOn(raw, 'normalizeRawMessageInSequence');
+        const normalizers = [
+            vi.spyOn(raw, 'normalizeRawMessage'),
+            vi.spyOn(raw, 'normalizeRawMessageInSequence'),
+            vi.spyOn(raw, 'normalizeAdmittedRawMessage'),
+            vi.spyOn(raw, 'normalizeAdmittedRawMessageInSequence'),
+        ];
         const appliedServer = getActiveServerSnapshot();
         const { serverId } = appliedServer;
         storage.getState().activateProfileScope({ serverId, accountId: 'account-a' });
@@ -815,19 +819,17 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
                 serverId, credentials: { token: 'hdr.eyJzdWIiOiJhY2NvdW50LWEifQ.sig' }, encryption: null, isCurrent: () => true,
                 update: { id: `preview-${seq}`, seq, createdAt: seq, body },
             });
-        const normalizationCount = () => normalize.mock.calls.length + normalizeInSequence.mock.calls.length;
+        const normalizationCount = () => normalizers.reduce((count, normalizer) => count + normalizer.mock.calls.length, 0);
         try {
             await syncForTest.handleUpdate({ id: 'preview-21', seq: 21, createdAt: 21,
                 body: { t: 'new-message', sid: SESSION_ID, delivery: 'full', message: revision('Hello', 21) } });
             expect(readSessionListLatestMessage(address)).toBe('Hello');
             expect.soft(normalizationCount()).toBe(1);
-            normalize.mockClear();
-            normalizeInSequence.mockClear();
+            for (const normalizer of normalizers) normalizer.mockClear();
             await deliver({ t: 'message-updated', sid: SESSION_ID, delivery: 'full', message: revision('Hello,', 22) }, 22);
             expect(readSessionListLatestMessage(address)).toBe('Hello,');
             expect.soft(normalizationCount()).toBe(1);
-            normalize.mockClear();
-            normalizeInSequence.mockClear();
+            for (const normalizer of normalizers) normalizer.mockClear();
             await deliver({ t: 'message-updated', sid: SESSION_ID, delivery: 'delta', base: { updatedAt: 22, length: 6 },
                 message: revision(' world', 23, 6) }, 23);
             expect(readStoredTranscriptText('mm21')).toBe('Hello, world');
@@ -835,8 +837,7 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
             expect(normalizationCount()).toBe(1);
             expect(requestMock).not.toHaveBeenCalled();
         } finally {
-            normalize.mockRestore();
-            normalizeInSequence.mockRestore();
+            for (const normalizer of normalizers) normalizer.mockRestore();
             replaceSessionListLatestMessageViewport(viewport, []);
             markSessionSurfaceHidden(SESSION_ID, serverId);
             sync.resetMessageTransport();
