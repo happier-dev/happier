@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createMockChrome } from './extension.testkit';
 import { createExtensionBridgeActionHandler } from './extensionBridgeActionHandler';
 import { createExtensionCdpControlTransport } from './extensionCdpControlTransport';
-import { createExtensionBridgeControlAdapter } from './extensionBridgeBrokerAdapter';
+import { createExtensionBridgeControlAdapter, redactExtensionBridgeCapturePayload } from './extensionBridgeBrokerAdapter';
 import { createBrowserDaemonControlBroker } from '../control/broker';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -1152,7 +1152,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       const bridge = createExtensionCdpControlTransport();
       try {
         bridge.subscribeCaptures(capture => {
-          const context = captureBrowserContext(capture);
+          const context = captureBrowserContext(redactExtensionBridgeCapturePayload(capture));
           const portable = buildBrowserCaptureComposerAttachment(context, 'console-test', 'Browser capture');
           expect(portable.value).toMatchObject({ contexts: expect.arrayContaining([
             expect.objectContaining({ kind: 'browserConsoleSummary', truncated }),

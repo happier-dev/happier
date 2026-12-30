@@ -3,7 +3,7 @@ import type { LoopbackWebSocketJsonClientV1 } from '../../../../plugins/runtime/
 
 import { createBrowserSidecarCdpControlAdapter } from '../../sidecar/controlAdapter';
 import { createBrowserSidecarCdpTransport } from '../../sidecar/cdpTransport';
-import { createSnapshotCaptureTestRoutes, snapshotReadBoundaryFixture } from '../../context/cdp/snapshotMasking.testkit';
+import { createSnapshotCaptureTestRoutes, createSnapshotMaskingFixture } from '../../context/cdp/snapshotMasking.testkit';
 import { executeBrowserAutomationAction } from '../actions';
 import { createBrowserAutomationCdpAdapter } from './cdp';
 import { createControlAdapterAutomationTransport } from './controlBridge';
@@ -14,7 +14,7 @@ const view = { browserSessionId: 'browser', viewId: 'draft' } as const;
  * A managed page whose DOM is the test's own jsdom document. Only the CDP peer and layout are substituted;
  * the controller, page binding, input adapter, redaction and result envelope are the production path.
  */
-export async function createReviewedFormPage() {
+export async function createReviewedFormPage(snapshotFields?: Parameters<typeof createSnapshotMaskingFixture>[0]) {
   type PageElement = { isConnected: boolean; closest(selector: string): unknown; click(): void; dispatchEvent(event: unknown): boolean;
     form?: { requestSubmit(): void } | null; tagName: string; type?: string };
   // jsdom has no layout: a connected element that is not inside a hidden one is on screen, each at a place of its own.
@@ -57,7 +57,8 @@ export async function createReviewedFormPage() {
         : method === 'Page.createIsolatedWorld' ? { executionContextId: 7 }
         : method === 'Page.getNavigationHistory' ? { currentIndex: 0, entries: [{ url: 'https://mail.example.test/', title: 'Mail' }] }
         : method === 'Runtime.evaluate' ? { result: { value: (0, eval)(String(params?.expression)) as unknown } }
-        : snapshotReadBoundaryFixture({ method }) ?? {};
+        : method === 'DOMSnapshot.captureSnapshot' ? createSnapshotMaskingFixture(snapshotFields)
+        : {};
       const pending = beforeReply?.(method);
       if (pending) await pending;
       await emit({ id, result });

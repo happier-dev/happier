@@ -131,10 +131,11 @@ describe('browser sidecar CDP control adapter', () => {
         try {
             expect(await adapter.dispatchCommand(open, { signal: lifetime.signal })).toMatchObject({ status: 'dispatched' });
             let settled = false;
-            const navigating = adapter.dispatchCommand(navigate, { signal: lifetime.signal }).then(result => {
+            const navigating = (async () => {
+                const result = await adapter.dispatchCommand(navigate, { signal: lifetime.signal });
                 settled = true;
                 return result;
-            });
+            })();
             await new Promise<void>(resolve => setImmediate(resolve));
             expect(settled).toBe(false);
             if (outcome === 'closed') {

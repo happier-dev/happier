@@ -39,11 +39,9 @@ import {
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 async function readNdjsonStream(
-  response: Response,
+  reader: ReadableStreamDefaultReader<Uint8Array>,
   onFrame: (frame: Record<string, unknown>) => void | Promise<void>,
 ): Promise<void> {
-  const reader = response.body?.getReader();
-  if (!reader) return;
   const decoder = new TextDecoder();
   let buffer = '';
   try {
@@ -317,7 +315,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       extensionBridge,
     });
 
-    const streamAbort = new AbortController();
+    let bridgeReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
       // 1. browser.bridge.status — a fresh Machine can distinguish no host from waiting for Chrome.
       expect(
@@ -379,14 +377,15 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       });
       const eventsResponse = await fetch(`${baseUrl}${EXTENSION_BRIDGE_EVENTS_PATH}`, {
         headers: { 'x-happier-daemon-token': controlToken },
-        signal: streamAbort.signal,
       });
+      bridgeReader = eventsResponse.body?.getReader();
+      if (!bridgeReader) throw new Error('Expected the extension bridge event stream');
       const authHeaders = {
         'x-happier-daemon-token': controlToken,
         'content-type': 'application/json',
         [EXTENSION_BRIDGE_CONNECTION_HEADER]: eventsResponse.headers.get(EXTENSION_BRIDGE_CONNECTION_HEADER)!,
       };
-      const streamTask = readNdjsonStream(eventsResponse, async (frame) => {
+      const streamTask = readNdjsonStream(bridgeReader, async (frame) => {
         if (frame.kind === 'bridge_ready') {
           resolveReady();
           return;
@@ -564,10 +563,10 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       expect(JSON.stringify(acceptedCaptures[0]?.payload)).not.toContain('secret-jwt');
       expect(JSON.stringify(acceptedCaptures[0]?.payload)).toContain('[REDACTED]');
 
-      streamAbort.abort();
+      await bridgeReader.cancel();
       await streamTask;
     } finally {
-      streamAbort.abort();
+      await bridgeReader?.cancel().catch(() => undefined);
       handler.dispose();
       extensionBridge.dispose();
       await controlServer.stop();

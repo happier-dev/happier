@@ -45,7 +45,7 @@ describe('installed managed browser snapshots', () => {
             if (!runtime.ok || !runtime.contextCapture) throw new Error('Managed browser runtime unavailable');
             const capture = runtime.contextCapture;
             const view = { browserSessionId: 'snapshot-session', viewId: 'snapshot-view' };
-            const navigation = Promise.withResolvers<{ loadingState: 'ready' | 'failed'; navigationGeneration: number }>();
+            const navigation = Promise.withResolvers<{ loadingState: 'ready' | 'failed'; navigationGeneration: number | undefined }>();
             unsubscribeNavigation = capture.subscribeBrowserEvents?.(event => {
                 if (event.kind === 'navigationStateChanged' && event.browserSessionId === view.browserSessionId
                     && event.viewId === view.viewId && (event.loadingState === 'ready' || event.loadingState === 'failed')) {
@@ -58,6 +58,8 @@ describe('installed managed browser snapshots', () => {
             })).toMatchObject({ status: 'dispatched' });
             const ready = await navigation.promise;
             expect(ready.loadingState).toBe('ready');
+            const navigationGeneration = ready.navigationGeneration;
+            if (navigationGeneration === undefined) throw new Error('Expected the terminal navigation to include its generation');
             const context = createBrowserContextRoutes({ ownerAccountId: 'snapshot_machine',
                 source: createSidecarCdpBrowserContextSource({ contextCapture: capture, workingDirectory: root,
                     screenshotMediaStorage: 'daemon', pathAllowanceRegistry: createTransferPathAllowanceRegistry() }),
@@ -70,7 +72,7 @@ describe('installed managed browser snapshots', () => {
             let request = 0;
             const action = (actionKind: BrowserAutomationActionRequestV1['actionKind'], payload = {}) => automation.execute({
                 v: 1, ...view, automationRequestId: `snapshot:${++request}`, actionKind, payload,
-                navigationGeneration: ready.navigationGeneration,
+                navigationGeneration,
                 requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'snapshot-fixture' }, timeoutMs: 60_000,
             });
             expect(await action('waitFor', { selector: '#public' })).toMatchObject({ status: 'succeeded' });

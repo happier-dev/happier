@@ -1,9 +1,24 @@
 /// <reference lib="dom" />
 // @vitest-environment jsdom
 import { buildInjectedBrowserDiagnosticsRuntimeScript } from '@happier-dev/peer-mediation/browser/collector/build';
-import type { BrowserAutomationActionKindV1 } from '@happier-dev/protocol/browser/automation/v1';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/actions/actionInvokeInput';
+import { BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { BrowserAutomationActionResultV1Schema, type BrowserAutomationActionKindV1 } from '@happier-dev/protocol/browser/automation/v1';
+import { BrowserContextSnapshotInteractiveElementV1Schema } from '@happier-dev/protocol/browser/context/v1';
+import { Client } from '@modelcontextprotocol/client';
 import { afterEach, expect, it } from 'vitest';
 
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
+import { InMemoryTransport, McpServer } from '@/mcp/sdk/server';
+import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+
+import { createBrowserDaemonRuntimeActionExecutor } from '../../actions/runtimeActionExecutor';
+import { createBrowserDaemonFeatureGate } from '../../featureGate';
+import { createBrowserAutomationRoutes } from '../routes';
+import { createBrowserAutomationDaemonService } from '../service';
 import { createReviewedFormPage } from './reviewedForm.testkit';
 
 const disposals: Array<() => void> = [];
@@ -46,6 +61,85 @@ async function openPage(html: string) {
   };
   return { managed, linked };
 }
+
+it('delivers masked contextual selectors over Agent MCP and uses the returned selector after a sort', async () => {
+  const secret = 'fixture-password-56xZ';
+  const page = await createReviewedFormPage([{ type: 'password', value: secret }]);
+  disposals.push(page.dispose);
+  document.body.innerHTML = `<table><tbody>
+    <tr id="anna"><th scope="row">Anna</th><td><label>Reason <input id="slot-a" value="first" disabled></label></td></tr>
+    <tr id="lucia"><th scope="row">Lucia</th><td><label>Reason <input id="slot-b" value="second"></label></td></tr>
+    </tbody></table>
+    <input type="password" value="${secret}">
+    <button id="masked-control" aria-label="${secret}"></button>`;
+
+  const service = createBrowserAutomationDaemonService({ adapter: page.adapter });
+  disposals.push(() => service.dispose());
+  const featureGate = createBrowserDaemonFeatureGate({
+    env: {},
+    resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {
+      browser: { enabled: true, viewTargets: { enabled: true }, internal: { enabled: true }, automation: { enabled: true } },
+    } }) }),
+  });
+  await featureGate.refresh();
+  const executor = createActionExecutor({
+    ...createUnavailableActionTransportDeps(),
+    runtimeActionExecute: createBrowserDaemonRuntimeActionExecutor({ automation: createBrowserAutomationRoutes({ service }), featureGate }),
+  });
+  const bridge = createActionToolExecutorBridge({ surface: 'agent', executor });
+  const server = new McpServer({ name: 'browser-snapshot', version: '1' });
+  registerHappierMcpBuiltInTools(server, { sessionId: page.browserSessionId, surface: 'agent',
+    deps: { ...bridge, changeTitle: async () => ({ success: true }) } });
+  const client = new Client({ name: 'browser-agent', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+  try {
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const navigationGeneration = page.readGeneration();
+    const result = await client.callTool({ name: ACTION_EXECUTE_TOOL_NAME, arguments: {
+      actionId: BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1,
+      input: {
+        v: 1, browserSessionId: page.browserSessionId, viewId: page.viewId, navigationGeneration,
+        automationRequestId: 'snapshot', requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'fixture' },
+        actionKind: 'semanticSnapshot', payload: {}, timeoutMs: 2000,
+      },
+    } });
+    const block = Array.isArray(result.content) ? result.content[0] : undefined;
+    if (block?.type !== 'text') throw new Error('Expected the serialized Browser Action result');
+    expect(result.isError, block.text).toBe(false);
+    expect(block.text).not.toContain(secret);
+    const { status, resultSummary } = BrowserAutomationActionResultV1Schema.parse(JSON.parse(block.text));
+    expect(status).toBe('succeeded');
+    expect(resultSummary).not.toHaveProperty('interactiveElements');
+    const { elements } = resultSummary;
+    if (!Array.isArray(elements)) throw new Error('Expected the model to receive Browser elements');
+    const controls = elements.map(element => BrowserContextSnapshotInteractiveElementV1Schema.parse(element));
+    expect(controls).toContainEqual(expect.objectContaining({ name: '[MASKED]', selector: expect.stringMatching(/^read-only=/u) }));
+    expect(controls).toContainEqual(expect.objectContaining({
+      name: 'Reason', context: 'Anna', disabled: true, selector: 'role=textbox[name="Reason"][context="Anna"]',
+    }));
+    const lucia = controls.find(control => control.name === 'Reason' && control.context === 'Lucia');
+    expect(lucia).toMatchObject({ disabled: false, selector: 'role=textbox[name="Reason"][context="Lucia"]' });
+
+    const anna = document.querySelector<HTMLInputElement>('#slot-a')!;
+    const luciaInput = document.querySelector<HTMLInputElement>('#slot-b')!;
+    anna.disabled = false;
+    anna.closest('tr')!.before(luciaInput.closest('tr')!);
+    luciaInput.id = 'slot-a';
+    anna.id = 'slot-b';
+    const write = await page.execute({
+      v: 1, browserSessionId: page.browserSessionId, viewId: page.viewId, navigationGeneration,
+      automationRequestId: 'write', requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'fixture' },
+      actionKind: 'setValue', payload: { locator: lucia!.selector, value: 'updated' }, timeoutMs: 2000,
+    });
+    expect(write).toMatchObject({ status: 'succeeded', navigationGenerationAfter: navigationGeneration });
+    expect([anna.value, luciaInput.value]).toEqual(['first', 'updated']);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
 
 it.each(['id', 'data-testid'])('uses the returned row reference across a sort with a slot-based %s', async slotAttribute => {
   const { managed, linked } = await openPage(`<table><tbody>
