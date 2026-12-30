@@ -27,6 +27,7 @@ import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolve
 import { ConnectedServiceQuotaGetResultV1Schema, ProviderAccountUsagePageProjectionWriteV1Schema, QualifiedProviderAccountUsageHistoryRequestV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
+import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { ChartDatum, IntervalTimeline } from '@happier-dev/plugin-ui/presentation';
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
@@ -1155,6 +1156,7 @@ function pooledLimitsSlice(
   meters: Readonly<Record<string, Readonly<{ used: number; limit: number | null; label?: string; resetAfterMs?: number }>>>,
   selectionResult?: ReturnType<typeof selectConnectedServiceAuthGroupCandidate>,
   timing?: Readonly<{ staleAfterMs: number; resetAfterMs: number }>,
+  pooled = true,
 ) {
   const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
   const query = normalizeUsageQuery({});
@@ -1184,7 +1186,7 @@ function pooledLimitsSlice(
     }),
   } : { status: 'pending' as const };
   const slice = resolveUsagePageAggregation({ queries: [query], nowMs: now, quota: { status: 'available', value: quota },
-    pools: [{ query, value: [{ group, memberAccountIds: ['max', 'pro'], activeAccountId: 'max', selection }] }],
+    pools: [{ query, value: pooled ? [{ group, memberAccountIds: ['max', 'pro'], activeAccountId: 'max', selection }] : [] }],
   }, bundledUsageModelPriceCatalog).results[0]!;
   const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
     freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
@@ -1212,6 +1214,7 @@ async function renderPooledLimits(fixture: ReturnType<typeof pooledLimitsSlice>,
 
 it('fits equal Limits rows in severity and remaining-quota order and unfolds all 20 accounts', async () => {
   const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const { UsagePageCaptionHost } = await import('./usageBodyKit');
   const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
   const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
   const fixture = pooledLimitsSlice(Object.fromEntries(Array.from({ length: 20 }, (_, index) => {
@@ -1225,16 +1228,13 @@ it('fits equal Limits rows in severity and remaining-quota order and unfolds all
   const screen = await renderMountedCurrentUiContext(
     <WidgetFrameBodyRowsContext.Provider value={4}>
       <WidgetPresentationProvider value={{ size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' } }}>
-        <UsageCapacityWidget id="usage_capacity" {...fixture} serverId={server.id} testID="capacity" />
+        <UsagePageCaptionHost metric={null} basisSaid={false} layoutId="overview">
+          <UsageCapacityWidget id="usage_capacity" {...fixture} serverId={server.id} testID="capacity" />
+        </UsagePageCaptionHost>
       </WidgetPresentationProvider>
     </WidgetFrameBodyRowsContext.Provider>
   );
   const first = screen.getTextContent();
-  // The card leads with the shared summary, like every Home card (plan 07 M1), and each account is one line.
-  const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
-  expect(screen.findAllByType(WidgetSummary).map(summary => summary.props.figure)).toEqual([expect.stringMatching(/%$/)]);
-  // Every plan is fresh and each row says its own reset: the summary says nothing more (review 9.2).
-  expect(screen.findByType(WidgetSummary).props.sentence).toBeUndefined();
   expect(screen.findHostByTestId('capacity.account.plan-20')?.props.accessibilityLabel).toMatch(/^Plan 20.*0% left/);
   expect(screen.findHostByTestId('capacity.account.plan-20.reset')).not.toBeNull();
   expect(screen.findHostByTestId('capacity.account.plan-20')).not.toBeNull();
@@ -1252,6 +1252,44 @@ it('fits equal Limits rows in severity and remaining-quota order and unfolds all
   } finally {
     await act(async () => { storage.getState().applyLocalSettings({ uiFontScale }, { source: 'ui' }); });
   }
+});
+
+it('fits a Home Limits card to its size and says how many accounts it leaves out (lab r3 limits3)', async () => {
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+  const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
+  // Plan 8 has 4% left, then every other plan more than half.
+  const fixture = pooledLimitsSlice(Object.fromEntries(Array.from({ length: 8 }, (_, index) =>
+    [`plan-${index + 1}`, { used: index === 7 ? 96 : 5 * (index + 1), limit: 100, label: `Plan ${index + 1}` }])), undefined, undefined, false);
+  const card = async (size: 'small' | 'wide' | 'medium' | 'full', width: number, bodyAllowance: number) => {
+    const footprint = getWidgetSizeFootprintV1('home', size)!;
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+      <WidgetFrameBodyRowsContext.Provider value={footprint.rowSpan * 2}>
+        <WidgetPresentationProvider value={{ size, footprint, bodyAllowance, geometry: { width, height: bodyAllowance } }}>
+          <UsageCapacityWidget id="usage_capacity" {...fixture} serverId="home" testID="capacity" />
+        </WidgetPresentationProvider>
+      </WidgetFrameBodyRowsContext.Provider>
+    </InjectedAuthProvider>);
+    const summary = screen.findByType(WidgetSummary).props;
+    const shown = Array.from({ length: 8 }, (_, index) => index + 1)
+      .filter(number => screen.findHostByTestId(`capacity.account.plan-${number}`) !== null).length;
+    const more = screen.findHostByTestId('capacity.accounts.more')?.props.children;
+    expect(screen.findHostByTestId('capacity.accounts.overflow.toggle')).toBeNull();
+    const lead = screen.findHostByTestId('capacity.account.plan-8') !== null;
+    await screen.unmount();
+    // Every plan is fresh and each row says its own reset: the summary says nothing more (review 9.2).
+    expect([summary.figure, summary.sentence, lead], size).toEqual(['4%', undefined, true]);
+    return { shown, aside: summary.aside, more };
+  };
+  const more = (count: number) => t('homeWidgets.yourHomeMore', { count });
+  expect(await card('small', 477, 89)).toEqual({ shown: 1, aside: more(7), more: undefined });
+  expect(await card('wide', 998, 89)).toEqual({ shown: 2, aside: more(6), more: undefined });
+  const medium = await card('medium', 477, 243);
+  expect(medium.aside).toBeUndefined();
+  expect(medium.shown).toBeGreaterThan(3);
+  expect(medium.more).toBe(t('usage.board.plans.limitsMoreAboveHalf', { count: 8 - medium.shown }));
+  // Two columns hold all eight.
+  expect(await card('full', 998, 243)).toEqual({ shown: 8, aside: undefined, more: undefined });
 });
 
 it('says a limit already reset instead of a bare time that reads as still to come', async () => {
@@ -1417,6 +1455,37 @@ it('leads with the next reset and limits Medium to one week of Usage daybreaks w
   expect(screen.findAllByType(IntervalTimeline)).toEqual([]);
   await screen.update(render('full'));
   expect(screen.findByType(IntervalTimeline).props.intervals).toMatchObject([{ start: now + 2 * day }, { start: now + 8 * day }]);
+});
+
+it('gathers a full Home calendar into one lane per service and lights the next reset alone (lab r2 lanesPic)', async () => {
+  const { UsageResetPlannerWidget } = await import('./UsageResetPlannerWidget');
+  const day = 86_400_000;
+  const now = new Date(2026, 9, 8).getTime() + 3_600_000;
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  const render = (resets: readonly number[]) => {
+    const fixture = pooledLimitsSlice(Object.fromEntries(resets.map((days, index) =>
+      [`plan-${index}`, { used: 30, limit: 100, label: `Plan ${index}`, resetAfterMs: days * day }])));
+    return renderScreen(<InjectedAuthProvider credentials={null}>
+      <WidgetPresentationProvider value={{ size: 'full', footprint: getWidgetSizeFootprintV1('home', 'full')!, geometry: { width: 998, height: 243 } }}>
+        <UsageResetPlannerWidget id="usage_resets" {...fixture} serverId="home" testID="reset" />
+      </WidgetPresentationProvider>
+    </InjectedAuthProvider>);
+  };
+  const screen = await render([2, 1, 4, 9]);
+  const timeline = screen.findByType(IntervalTimeline).props;
+  // One lane, counted; what lies past the week is said at its end and stays among the exact values.
+  expect(new Set(timeline.intervals.map(interval => interval.lane)).size).toBe(1);
+  expect(timeline.intervals).toHaveLength(4);
+  expect(timeline.intervals[0]).toMatchObject({ laneMeta: '4', laneAfter: expect.stringMatching(/→$/) });
+  expect(timeline.domain.end).toBe(new Date(2026, 9, 15).getTime());
+  // A mark names its plan in its reading.
+  expect(timeline.intervals.map(interval => interval.datum?.label).sort()).toEqual(['Plan 0', 'Plan 1', 'Plan 2', 'Plan 3']);
+  const lit = timeline.intervals.filter(interval => (timeline.renderMarker!(interval) as React.ReactElement<{ lit?: boolean }>).props.lit);
+  expect(lit.map(interval => interval.start)).toEqual([now + day]);
+  await screen.unmount();
+  // Three plans keep a lane each.
+  const few = await render([2, 1, 9]);
+  expect(new Set(few.findByType(IntervalTimeline).props.intervals.map(interval => interval.lane)).size).toBe(3);
 });
 
 it('lists the resets after the one its summary leads with when the card has no room for lanes', async () => {

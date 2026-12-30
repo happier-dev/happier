@@ -177,6 +177,29 @@ describe('a lanes timeline naming each lane beside its marks', () => {
   });
 });
 
+describe('a lane of many moments', () => {
+  // Home Resets at Full: a lane per service, its plans counted, and what falls past the week said at the lane's end.
+  it('says how many share the lane and what lies past the domain, and keeps a lane that holds only later moments', () => {
+    const shared = { kind: 'point' as const, laneGlyph: <i data-testid="mark" />, end: null };
+    const mount = mountThroughReactNativeWeb(
+      <IntervalTimeline theme={theme} label="Resets" layout="lanes" size="full" domain={{ start: 0, end: 7 }} testID="week"
+        geometry={{ width: 900, height: 200 }} renderMarker={() => <b />}
+        intervals={[
+          { ...shared, id: 'a', label: 'A', lane: 'Claude', laneTitle: 'Claude', laneMeta: '2', laneAfter: 'Fri 9 →', start: 2 },
+          { ...shared, id: 'b', label: 'B', lane: 'Claude', laneTitle: 'Claude', laneMeta: '2', laneAfter: 'Fri 9 →', start: 9 },
+          { ...shared, id: 'c', label: 'C', lane: 'Cursor', laneTitle: 'Cursor', laneMeta: '1', laneAfter: 'Sat 8 →', start: 8 },
+        ]} />,
+    );
+    try {
+      expect(query(mount.container, 'week-lane-0')!.textContent).toBe('Claude2Fri 9 →');
+      expect(query(mount.container, 'week-lane-1')!.textContent).toBe('Cursor1Sat 8 →');
+      expect(mount.container.querySelectorAll('[data-testid="mark"]')).toHaveLength(2);
+      expect(query(mount.container, 'week-interval-a')).not.toBeNull();
+      expect(query(mount.container, 'week-interval-b')).toBeNull();
+    } finally { mount.unmount(); }
+  });
+});
+
 describe('a tile rows timeline', () => {
   // Usage lab fidelity D11: a 6 s span read "7 min · 7 min · 6 s" because its end labelled the same as its start.
   it('says a span\'s end only when it reads differently from its start', () => {

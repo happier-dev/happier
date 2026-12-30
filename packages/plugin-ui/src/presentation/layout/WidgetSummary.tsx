@@ -42,6 +42,12 @@ export type HappierWidgetSummaryProps = Readonly<{
   unitWraps?: boolean;
   /** One sentence: the state that needs the person, or the quiet fact behind the figure. */
   sentence?: string;
+  /** The sentence takes a second line instead of an ellipsis: a short card's words beside its picture. */
+  sentenceWraps?: boolean;
+  /** The sentence stands on the figure's line, for a short card with the width for both. */
+  sentenceBeside?: boolean;
+  /** A quiet closing word at the end of the figure's line: what a short card has no row left for ("7 more"). */
+  aside?: string;
   /** The sentence speaks: a dot in the state's colour; its words stay quiet. */
   tone?: 'warning' | 'danger';
   /** The first line under the hairline: a Collection row's title by default. */
@@ -121,7 +127,7 @@ export function HappierWidgetSummary(props: HappierWidgetSummaryProps) {
   const bodyWidthPx = useWidgetPresentation()?.geometry?.width;
   const layout = resolveWidgetSummaryLayout({
     unit: Boolean(props.unit),
-    sentence: Boolean(props.sentence),
+    sentence: Boolean(props.sentence) && !props.sentenceBeside,
     pending: props.pending === true,
     widthPx: props.widthPx ?? bodyWidthPx,
     textScale,
@@ -155,7 +161,8 @@ export function HappierWidgetSummary(props: HappierWidgetSummaryProps) {
   const toneColor = props.tone ? colors[props.tone] : null;
   const reading = props.pending
     ? props.figure
-    : [props.figure, props.unit, props.sentence].filter(Boolean).join(' ');
+    : [props.figure, props.unit, props.sentence].filter(Boolean).join(' ')
+      + (props.aside ? `, ${props.aside}` : '');
   const { geometry } = layout;
   const hairline = props.hairline === false ? null : (
     <View
@@ -209,8 +216,22 @@ export function HappierWidgetSummary(props: HappierWidgetSummaryProps) {
               {props.unit}
             </HappierText>
           ) : null}
+          {props.sentence && props.sentenceBeside ? (
+            <HappierText style={{ ...sentenceStyle, flexShrink: 1, minWidth: 0 }} numberOfLines={1}>
+              {props.sentence}
+            </HappierText>
+          ) : null}
+          {props.aside ? (
+            <HappierText
+              {...(props.testID ? { testID: `${props.testID}.aside` } : {})}
+              style={{ ...sentenceStyle, flexShrink: 0, marginLeft: layout.unitStacked ? 0 : 'auto' }}
+              numberOfLines={1}
+            >
+              {props.aside}
+            </HappierText>
+          ) : null}
         </View>
-        {props.sentence ? (
+        {props.sentence && !props.sentenceBeside ? (
           <View
             style={{
               marginTop: SENTENCE_GAP_PX,
@@ -222,7 +243,7 @@ export function HappierWidgetSummary(props: HappierWidgetSummaryProps) {
             {toneColor ? <HappierStatusDot color={toneColor} /> : null}
             <HappierText
               style={{ ...sentenceStyle, flexShrink: 1 }}
-              numberOfLines={1}
+              numberOfLines={props.sentenceWraps ? 2 : 1}
             >
               {props.sentence}
             </HappierText>

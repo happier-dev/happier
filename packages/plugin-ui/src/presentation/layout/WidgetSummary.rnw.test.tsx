@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { SURFACE_THEME_FIXTURE } from '../../surfaceFixture.testSupport.js';
-import { HappierWidgetSummary } from './WidgetSummary.js';
+import { HappierWidgetSummary, resolveHappierWidgetSummaryHeightPx } from './WidgetSummary.js';
 
 const byId = (root: HTMLElement, id: string) => root.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
@@ -28,6 +28,21 @@ describe('a widget summary still being read', () => {
       expect(view.container.textContent).toContain('1.42 s');
       expect(view.container.querySelector('[aria-busy="true"]')).toBeNull();
     } finally { view.unmount(); }
+  });
+});
+
+describe('a widget summary on a short card', () => {
+  it('stands the sentence and the closing word on the figure\'s one line, and reads them all', () => {
+    const view = mountThroughReactNativeWeb(
+      <HappierWidgetSummary theme={SURFACE_THEME_FIXTURE} testID="summary" widthPx={998} figure="4%" unit="left on Lab" sentence="As of 9:00" sentenceBeside aside="6 more" />,
+    );
+    try {
+      const line = byId(view.container, 'summary.aside')!.parentElement!;
+      expect(line.textContent).toBe('4%left on LabAs of 9:006 more');
+      expect(view.container.querySelector('[aria-label="4% left on Lab As of 9:00, 6 more"]')).not.toBeNull();
+    } finally { view.unmount(); }
+    const room = { unit: true, widthPx: 998 };
+    expect(resolveHappierWidgetSummaryHeightPx({ ...room, sentence: false })).toBeLessThan(resolveHappierWidgetSummaryHeightPx({ ...room, sentence: true }));
   });
 });
 

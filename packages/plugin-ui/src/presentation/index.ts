@@ -26,6 +26,10 @@ export { resolveHappierIconBesideLabelPx, resolveHappierRowTextGrowth, useHappie
 // Host-only: core list rows draw their tree guides with the map's stroke, ink and corner.
 export { resolveHappierTreeConnector } from './collection/treeConnector.js';
 export * from './index.public.js';
+// Host-only: Home's Today, the day so far and what is still scheduled.
+export {
+  UsageDayHorizon, UsageLaterHorizon, usageDayHorizonCapacity, usageLaterHorizonCapacity, type UsageDayHorizonRow, type UsageDayHours,
+} from './usage/charts/UsageDayHorizon.js';
 // Host-only: the Work view's Agent → Project → outcome bands, drawn from the Project ledger's own sums.
 export { UsageWorkFlow, type UsageWorkFlowLabels } from './usage/charts/UsageWorkFlow.js';
 export type { UsageWorkFlowCell, UsageWorkFlowEntry, UsageWorkFlowModel } from './usage/charts/usageWorkFlowLayout.js';

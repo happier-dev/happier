@@ -57,6 +57,12 @@ export type IntervalTimelineInterval = Readonly<{
    */
   laneTitle?: string;
   laneDetail?: string;
+  /** `layout="lanes"`: the mark before the lane's name, drawn as given (a service's logo). */
+  laneGlyph?: ReactNode;
+  /** `layout="lanes"`: a quiet figure at the end of the lane's label (how many plans share it). */
+  laneMeta?: string;
+  /** `layout="lanes"`: what the lane holds past the domain, said at its end ("Fri 9:00 →"). The lane stays drawn for it. */
+  laneAfter?: string;
   /** `layout="lanes"`: intervals sharing a track id (one run's busy spans and waits) stay on one line. */
   track?: string;
   /**
@@ -115,7 +121,7 @@ export type IntervalTimelineProps = Readonly<{
 const validDomainFor = (domain: Readonly<{ start: number; end: number }>) =>
   Number.isFinite(domain.start) && Number.isFinite(domain.end) && domain.start < domain.end;
 
-type PackedLane = Readonly<{ label: string; title?: string; detail?: string; tracks: readonly (readonly IntervalTimelineInterval[])[] }>;
+type PackedLane = Readonly<{ label: string; title?: string; detail?: string; glyph?: ReactNode; meta?: string; after?: string; tracks: readonly (readonly IntervalTimelineInterval[])[] }>;
 
 type IntervalMarks = Readonly<{
   /** The original start's and end's positions, only where they fall inside the domain. */
@@ -190,7 +196,8 @@ function packIntervalLanes(intervals: readonly IntervalTimelineInterval[], markO
     }
     spans.sort((a, b) => a.start - b.start);
     const spanCount = spans.length;
-    if (spanCount === 0) continue;
+    const first = runs.values().next().value?.[0];
+    if (spanCount === 0 && !first?.laneAfter) continue;
     // Leftmost-fit iterative min-segment-tree over track end coordinates: exact same
     // track assignment as linear tracks.find(c => c.end + gap <= span.start) in O(S log T).
     let treeCap = 1;
@@ -222,12 +229,15 @@ function packIntervalLanes(intervals: readonly IntervalTimelineInterval[], markO
         minEndTree[parent] = leftVal <= rightVal ? leftVal : rightVal;
       }
     }
-    const first = runs.values().next().value?.[0];
+    if (spanCount === 0) trackMembers.push([]);
     // Texture last, so a wait reads on top of the run it interrupts.
     packed.push({
       label,
       ...(first?.laneTitle ? { title: first.laneTitle } : {}),
       ...(first?.laneDetail ? { detail: first.laneDetail } : {}),
+      ...(first?.laneGlyph ? { glyph: first.laneGlyph } : {}),
+      ...(first?.laneMeta ? { meta: first.laneMeta } : {}),
+      ...(first?.laneAfter ? { after: first.laneAfter } : {}),
       tracks: trackMembers.map((members) => {
         const solid: IntervalTimelineInterval[] = [];
         const hatched: IntervalTimelineInterval[] = [];
@@ -411,7 +421,8 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
   // run under the finger (press and drag), so packed runs never share overlapping targets; its hit area
   // reaches half the gap to the next track, never a taller track (DESIGN.md → touch targets are hit areas).
   // A track holding words beside its marks is a caption line tall, so neighbouring tracks' words never touch.
-  const labelled = lanesLayout && (intervalSummary.hasPointMarkLabel || besideLabels);
+  // So is a lane of the consumer's own point marks, which stand on the lane's rule.
+  const labelled = lanesLayout && (intervalSummary.hasPointMarkLabel || besideLabels || props.renderMarker !== undefined && !hasIntervals);
   const trackHeight = labelled ? Math.max(HAPPIER_DATA_METRICS.laneBarHeightPx, captionLine) : HAPPIER_DATA_METRICS.laneBarHeightPx;
   const trackGap = HAPPIER_DATA_METRICS.laneTrackGapPx;
   // A labelled point holds its mark and its word: after the mark, or before it where the word would pass the plot's end.
@@ -509,7 +520,11 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
         style={labelColumn ? { flexDirection: 'row', alignItems: 'flex-start', gap: HAPPIER_DATA_METRICS.blockGapPx } : besideLabels ? undefined : { gap: HAPPIER_DATA_METRICS.axisGapPx }}>
         {besideLabels ? null : <View aria-hidden importantForAccessibility="no-hide-descendants" style={sideLabels ? { width: laneLabelWidth,
           marginTop: (trackHeight - captionLine) / 2 } : undefined}>
-          <HappierText style={text.caption} numberOfLines={1}>{lane.title ?? lane.label}</HappierText>
+          {lane.glyph || lane.meta ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: HAPPIER_DATA_METRICS.axisGapPx * 2 }}>
+            {lane.glyph}
+            <HappierText style={{ ...text.caption, color: props.theme.colors.text, flex: 1, minWidth: 0 }} numberOfLines={1}>{lane.title ?? lane.label}</HappierText>
+            {lane.meta ? <HappierText style={{ ...text.caption, flexShrink: 0 }} tabularNumbers>{lane.meta}</HappierText> : null}
+          </View> : <HappierText style={text.caption} numberOfLines={1}>{lane.title ?? lane.label}</HappierText>}
           {lane.detail ? <HappierText style={{ ...text.caption, color: props.theme.colors.mutedText }} numberOfLines={1}>{lane.detail}</HappierText> : null}
         </View>}
         <View style={{ flex: labelColumn ? 1 : undefined, minWidth: 0, gap: trackGap }}>
@@ -548,6 +563,9 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
             {/* A lane of moments is a quiet rule they stand on (lab p2sheet-D), so a mark far along still belongs to its name. */}
             {labelled ? <View aria-hidden importantForAccessibility="no-hide-descendants" style={{ position: 'absolute', pointerEvents: 'none', left: 0, right: 0,
               top: trackHeight / 2, height: StyleSheet.hairlineWidth, backgroundColor: props.theme.colors.divider }} /> : null}
+            {lane.after && trackIndex === 0 ? <HappierText testID={props.testID ? `${props.testID}-lane-after-${laneIndex}` : undefined} aria-hidden
+              importantForAccessibility="no-hide-descendants" numberOfLines={1} tabularNumbers
+              style={{ ...text.caption, color: props.theme.colors.mutedText, position: 'absolute', right: 0, top: (trackHeight - captionLine) / 2 }}>{lane.after}</HappierText> : null}
             {beside && trackIndex === 0 ? <HappierText testID={props.testID ? `${props.testID}-lane-label-${laneIndex}` : undefined} aria-hidden
               importantForAccessibility="no-hide-descendants" numberOfLines={1}
               style={{ ...text.caption, position: 'absolute', top: (trackHeight - captionLine) / 2, maxWidth: beside.maxWidth,

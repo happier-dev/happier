@@ -526,6 +526,7 @@ describe('author package boundary', () => {
         ] : []),
         { from: './index.public.js', names: '*', typeOnly: false },
         ...(specifier === './presentation' ? [
+          { from: './usage/charts/UsageDayHorizon.js', names: ['UsageDayHorizon', 'UsageLaterHorizon', 'usageDayHorizonCapacity', 'usageLaterHorizonCapacity', 'UsageDayHorizonRow', 'UsageDayHours'], typeOnly: false },
           { from: './usage/charts/UsageWorkFlow.js', names: ['UsageWorkFlow', 'UsageWorkFlowLabels'], typeOnly: false },
           { from: './usage/charts/usageWorkFlowLayout.js', names: ['UsageWorkFlowCell', 'UsageWorkFlowEntry', 'UsageWorkFlowModel'], typeOnly: true },
           { from: './capabilities/StoreListingCard.js', names: ['HappierStoreListingCard', 'HappierStoreListingCardProps'], typeOnly: false },

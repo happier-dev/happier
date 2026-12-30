@@ -16764,6 +16764,8 @@ settingsSession: {
             disabledCount: ({ count }: { count: string | number }) => `${count} 項檢查已關閉`,
             summary_unused_mcp_binding_observed: "已包含的 MCP 連線未被使用",
         }, plans: {
+            limitsMoreAboveHalf: ({ count }: { count: number }) => `另有 ${count} 個，都在一半以上`,
+            limitsMoreLowest: ({ count, percent }: { count: number; percent: string }) => `另有 ${count} 個，最低 ${percent}`,
             planEnded: ({ time }: { time: string | number }) => `已於 ${time} 結束`,
             alertPaceTitle: "額度可能在重設前用完",
             alertPaceSubtitle: "如果按目前用量推算額度會在重設前用完，請通知我。",
@@ -16800,6 +16802,10 @@ settingsSession: {
             endedUnusedPartial: '目前僅顯示已傳回的歷史記錄頁面；還有更多歷史記錄可供查看。',
         }, howYouWork: {
             laterToday: '今天稍後',
+            workingNowCount: ({ count }: { count: number }) => `${count} 個正在工作。`,
+            peakAround: ({ count, time }: { count: number; time: string }) => `${time} 左右同時 ${count} 個。`,
+            finishedAt: ({ time }: { time: string }) => `${time} 完成`,
+            laterCount: ({ count }: { count: number }) => `稍後 ${count} 個`,
             completedWaitChild: ({ duration }: { duration: string }) => `已等候子代理 ${duration}`,
             completedWaitApproval: ({ duration }: { duration: string }) => `已等候你的核准 ${duration}`,
             completedWaitReply: ({ duration }: { duration: string }) => `已等候你的回覆 ${duration}`,

@@ -25,7 +25,7 @@ import { usageCostKindPhrase } from '../usageCostPresentation';
 import { Dimensions } from 'react-native';
 import { router } from 'expo-router';
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
-import { ChartDatum, HappierDataTable, HappierDataMetric, HappierDataRows, HappierProgress, IntervalTimeline, OutcomeFunnel, OutcomeScatter, RankedRows, StackedSeriesChart, UsageWorkFlow } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, HappierDataTable, HappierDataMetric, HappierDataRows, HappierProgress, IntervalTimeline, OutcomeFunnel, OutcomeScatter, RankedRows, StackedSeriesChart, UsageDayHorizon, UsageWorkFlow } from '@happier-dev/plugin-ui/presentation';
 import { DEFAULT_USAGE_COACH_PREFERENCES_V1 } from '@happier-dev/protocol/account/settings/usageCoachPreferencesV1';
 import {
   getUsageQueryKey,
@@ -656,7 +656,7 @@ describe('Work and Coach widget bodies', () => {
     } finally { setScreenSharingPrivacyActive(false); await screen.unmount(); storage.setState(previous, true); }
   });
 
-  it('leads the Today card with agent work and draws one labelled bar per Session, latest start on top', async () => {
+  it('leads the Today card with agent work and draws one named bar per Session on one horizon', async () => {
     const previous = storage.getState();
     const server = actionHome!.homes.work!;
     storage.getState().applyServerScopedSessionListRows(server.id, [
@@ -680,36 +680,12 @@ describe('Work and Coach widget bodies', () => {
       await act(async () => {});
       expect(screen.findAllByType(WidgetSummary).map(summary => summary.props)).toEqual([expect.objectContaining({
         figure: '1 h 30 min', unit: t('usage.board.howYouWork.agentWorkToday') })]);
-      const timeline = screen.findAllByType(IntervalTimeline)[0]!.props;
-      expect(timeline.layout).toBe('lanes');
-      expect([...new Set(timeline.intervals.map((interval: { lane?: string }) => interval.lane))]).toEqual(['Fix the redirect', 'Morning summary']);
+      expect(screen.findAllByType(IntervalTimeline)).toHaveLength(0);
+      // The earliest stands at the foot.
+      expect(screen.findByType(UsageDayHorizon).props.rows).toMatchObject([
+        { name: 'Morning summary', live: false, spans: [{ from: 5 + 10 / 60, to: 5 + 40 / 60 }] },
+        { name: 'Fix the redirect', live: false, spans: [{ from: 6, to: 7 }] }]);
       expect(screen.findAllByType(HappierDataMetric).filter(metric => metric.props.size === 'stat')).toHaveLength(0);
-    } finally { await screen.unmount(); storage.setState(previous, true); }
-  });
-
-  it('fits as many Session bars as a six-row Today card holds before its fold', async () => {
-    const previous = storage.getState();
-    const server = actionHome!.homes.work!;
-    const minute = 60_000;
-    const period = { startMs: 5 * 60 * minute, endMs: 9 * 60 * minute };
-    const timelineQuery = normalizeUsageQuery({ ...query, period, timeZoneOffsetMinutes: 0 });
-    const facts = Array.from({ length: 16 }, (_, index) => ({ workId: JSON.stringify([`s${index}`, 't']), evidenceId: `s${index}-t`,
-      agentId: 'claude', machineId: 'machine', kind: 'busy' as const,
-      startMs: (5 * 60 + index * 10) * minute, endMs: (5 * 60 + index * 10 + 8) * minute }));
-    const howYouWork = resolveUsageHowYouWork({ period, timeZoneOffsetMinutes: 0, nowMs: 8 * 60 * minute, detail: { status: 'available', facts } });
-    const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
-    const screen = await renderScreen(<WidgetFrameBodyRowsContext.Provider value={6}>
-      <UsageParallelWidget {...props} serverId={server.id} slice={{ ...slice, shownQuery: timelineQuery, howYouWork }}
-        presentation={{ style: 'timeline' }} id="usage_parallel" testID="today" />
-    </WidgetFrameBodyRowsContext.Provider>);
-    try {
-      await act(async () => {});
-      const lanes = new Set(screen.findAllByType(IntervalTimeline)[0]!.props.intervals.map((interval: { lane?: string }) => interval.lane));
-      // Untitled Sessions keep a bar each (review 10.4), and a bar is a caption line, not a list row: six rows hold more
-      // bars than one per row (3 after the summary and the fold).
-      expect([...lanes].every(lane => String(lane).startsWith(t('usage.board.howYouWork.unnamedRun')))).toBe(true);
-      expect(lanes.size).toBeGreaterThan(3);
-      expect(lanes.size).toBeLessThan(16);
     } finally { await screen.unmount(); storage.setState(previous, true); }
   });
 
