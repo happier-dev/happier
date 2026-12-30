@@ -8190,9 +8190,14 @@ const zhHant: typeof en = {
         },
     },
     attachments: {
+        group: '附件',
         uploads: {
             title: '附件',
             description: '傳送檔案和圖片給工作階段中的代理。',
+        },
+        homeSessionPictures: {
+            title: 'Home 工作階段中的圖片',
+            description: '在透過這個 Home 收發訊息的工作階段中向代理程式傳送圖片。',
         },
     },
     sharing: {

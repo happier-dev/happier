@@ -8305,9 +8305,14 @@ const fr: typeof en = {
         },
     },
     attachments: {
+        group: 'Pièces jointes',
         uploads: {
             title: 'Pièces jointes',
             description: 'Envoie des fichiers et des images aux agents d’une session.',
+        },
+        homeSessionPictures: {
+            title: 'Images dans les sessions du Home',
+            description: 'Envoie des images aux agents des sessions qui utilisent ce Home pour les messages.',
         },
     },
     sharing: {

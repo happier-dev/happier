@@ -8281,9 +8281,14 @@ const de: typeof en = {
         },
     },
     attachments: {
+        group: 'Anhänge',
         uploads: {
             title: 'Anhänge',
             description: 'Sende Dateien und Bilder an Agenten in einer Session.',
+        },
+        homeSessionPictures: {
+            title: 'Bilder in Home-Sessions',
+            description: 'Sende Bilder an Agenten in Sessions, die Nachrichten über dieses Home austauschen.',
         },
     },
     sharing: {

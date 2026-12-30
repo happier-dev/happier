@@ -8272,9 +8272,14 @@ const ca: typeof en = {
         },
     },
     attachments: {
+        group: 'Adjunts',
         uploads: {
             title: 'Adjunts',
             description: 'Envia fitxers i imatges als agents d’una sessió.',
+        },
+        homeSessionPictures: {
+            title: 'Imatges en sessions del Home',
+            description: 'Envia imatges als agents de les sessions que fan servir aquest Home per als missatges.',
         },
     },
     sharing: {

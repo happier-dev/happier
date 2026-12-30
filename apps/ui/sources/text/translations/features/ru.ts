@@ -8304,9 +8304,14 @@ const ru: typeof en = {
         },
     },
     attachments: {
+        group: 'Вложения',
         uploads: {
             title: 'Вложения',
             description: 'Отправляйте файлы и изображения агентам в сессии.',
+        },
+        homeSessionPictures: {
+            title: 'Изображения в сессиях Home',
+            description: 'Отправляйте изображения агентам в сессиях, где сообщения передаются через этот Home.',
         },
     },
     sharing: {

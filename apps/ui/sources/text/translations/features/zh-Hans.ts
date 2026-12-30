@@ -8169,9 +8169,14 @@ const zhHans: typeof en = {
         },
     },
     attachments: {
+        group: '附件',
         uploads: {
             title: '附件',
             description: '向会话中的代理发送文件和图片。',
+        },
+        homeSessionPictures: {
+            title: 'Home 会话中的图片',
+            description: '在通过此 Home 收发消息的会话中向代理发送图片。',
         },
     },
     sharing: {

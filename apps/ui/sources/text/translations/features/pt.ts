@@ -8266,9 +8266,14 @@ const pt: typeof en = {
         },
     },
     attachments: {
+        group: 'Anexos',
         uploads: {
             title: 'Anexos',
             description: 'Envie ficheiros e imagens aos agentes de uma sessão.',
+        },
+        homeSessionPictures: {
+            title: 'Imagens em sessões do Home',
+            description: 'Envie imagens para agentes em sessões que usam este Home para trocar mensagens.',
         },
     },
     sharing: {

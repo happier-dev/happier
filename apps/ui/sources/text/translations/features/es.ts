@@ -8167,9 +8167,14 @@ const es: typeof en = {
         },
     },
     attachments: {
+        group: 'Adjuntos',
         uploads: {
             title: 'Adjuntos',
             description: 'Envía archivos e imágenes a los agentes de una sesión.',
+        },
+        homeSessionPictures: {
+            title: 'Imágenes en sesiones del Home',
+            description: 'Envía imágenes a los agentes de las sesiones que usan este Home para los mensajes.',
         },
     },
     sharing: {

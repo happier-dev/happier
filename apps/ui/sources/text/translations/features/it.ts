@@ -8280,9 +8280,14 @@ const it: typeof en = {
         },
     },
     attachments: {
+        group: 'Allegati',
         uploads: {
             title: 'Allegati',
             description: 'Invia file e immagini agli agenti di una sessione.',
+        },
+        homeSessionPictures: {
+            title: 'Immagini nelle sessioni dell’Home',
+            description: 'Invia immagini agli agenti nelle sessioni che usano questo Home per i messaggi.',
         },
     },
     sharing: {

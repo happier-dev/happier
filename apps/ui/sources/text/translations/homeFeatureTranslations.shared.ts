@@ -117,9 +117,14 @@ export const en = {
         },
     },
     attachments: {
+        group: 'Attachments',
         uploads: {
             title: 'Attachments',
             description: 'Send files and images to agents in a session.',
+        },
+        homeSessionPictures: {
+            title: 'Pictures in Home sessions',
+            description: 'Send pictures to agents in sessions that use this Home for messages.',
         },
     },
     sharing: {

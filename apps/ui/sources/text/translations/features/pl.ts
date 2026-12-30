@@ -8296,9 +8296,14 @@ const pl: typeof en = {
         },
     },
     attachments: {
+        group: 'Załączniki',
         uploads: {
             title: 'Załączniki',
             description: 'Wysyłaj pliki i obrazy agentom w sesji.',
+        },
+        homeSessionPictures: {
+            title: 'Obrazy w sesjach Home',
+            description: 'Wysyłaj obrazy do agentów w sesjach, które przesyłają wiadomości przez ten Home.',
         },
     },
     sharing: {

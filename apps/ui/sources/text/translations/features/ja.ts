@@ -8229,9 +8229,14 @@ const ja: typeof en = {
         },
     },
     attachments: {
+        group: '添付ファイル',
         uploads: {
             title: '添付ファイル',
             description: 'セッション内のエージェントにファイルや画像を送ります。',
+        },
+        homeSessionPictures: {
+            title: 'Home セッションの画像',
+            description: 'この Home を経由してメッセージをやり取りするセッションで、エージェントに画像を送ります。',
         },
     },
     sharing: {
