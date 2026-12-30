@@ -1,3 +1,5 @@
+import { StoredWebhookEventPermissionV1Schema } from '../../broker/brokerPermissionReferenceV1.js';
+import { brokerDigestSchemaV1, SignedBrokerEntryV1Schema } from '../../broker/brokerEntryV1.js';
 import { PLUGIN_WEBHOOK_ACTION_IDS_V1, PLUGIN_WEBHOOK_PLUGIN_SURFACE_ACTION_IDS_V1 } from './endpointActionIdsV1.js';
 export { PLUGIN_WEBHOOK_ACTION_IDS_V1, PLUGIN_WEBHOOK_PLUGIN_SURFACE_ACTION_IDS_V1 } from './endpointActionIdsV1.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
@@ -12,7 +14,7 @@ import { SERVER_IDENTITY_ID_PATTERN } from '../../features/payload/capabilities/
 import { PluginMachineMaterializationMachineIdV1Schema, PluginMachineMaterializationRefV1Schema } from '../availability/materializationRefV1.js';
 import type { PluginJsonSchemaV2 } from '../contributions/publicTypes.js';
 import { PluginContributionIdentityV1Schema } from '../contributionIdentity.js';
-import { PLUGIN_WEBHOOK_SENDER_POLICY_KINDS_V1 } from '../contributions/webhooks.js';
+import { PLUGIN_WEBHOOK_SENDER_POLICY_KINDS_V1, PluginWebhookSignedVerifierKindV1Schema } from '../contributions/webhooks.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../actions/internalProtocolZodAdapter.js';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../actions/protocolComposableSchema.js';
 import type { ProtocolComposableSchema } from '../actions/protocolComposableSchema.js';
@@ -340,6 +342,7 @@ export const PluginWebhookEndpointEnsureResultV1Schema = lazyZodSchema(() => z.s
 
 export const PluginWebhookEndpointReadInputV1Schema = lazyZodSchema(() => z.strictObject({
   webhookEndpointId: PluginWebhookEndpointIdV1Schema,
+  includeBrokerVerifier: z.optional(z.literal(true)),
 }));
 
 /** Host-only finite read; deliberately carries neither endpoint content nor its secret URL. */
@@ -393,6 +396,16 @@ export type PluginWebhookHeartbeatReceiptHintV1 = z.infer<typeof PluginWebhookHe
 export const PluginWebhookHeartbeatReceiptEphemeralV1Schema = lazyZodSchema(() => z.extend(PluginWebhookHeartbeatReceiptHintV1Schema,
   { type: z.literal('health-check-heartbeat-received') }));
 
+const BrokerWebhookVerifierConfigurationV1Schema = lazyZodSchema(() => z.strictObject({
+  routeId: DeploymentIdentifierV1Schema,
+  kind: PluginWebhookSignedVerifierKindV1Schema,
+  current: z.optional(z.strictObject({
+    entryDigest: brokerDigestSchemaV1,
+    signedEntry: z.optional(SignedBrokerEntryV1Schema),
+    eventPermissions: z.optional(z.array(StoredWebhookEventPermissionV1Schema)),
+  })),
+}));
+
 export const PluginWebhookEndpointReadResultV1Schema = lazyZodSchema(() => z.strictObject({
   webhookEndpointId: PluginWebhookEndpointIdV1Schema,
   revision: PluginWebhookRevisionV1Schema,
@@ -403,6 +416,7 @@ export const PluginWebhookEndpointReadResultV1Schema = lazyZodSchema(() => z.str
   routing: z.enum(['accountEndpoint', 'providerInstallation']),
   readiness: PluginWebhookEndpointReadinessV1Schema,
   routingPolicy: z.optional(PluginWebhookRoutingPolicyV1Schema),
+  brokerVerifier: z.optional(BrokerWebhookVerifierConfigurationV1Schema),
   /** The sender allow-list this endpoint admits through, present even before any sender is stored. */
   senderPolicyKind: z.optional(z.enum(PLUGIN_WEBHOOK_SENDER_POLICY_KINDS_V1)),
   publicUrl: PluginWebhookPublicUrlV1Schema,

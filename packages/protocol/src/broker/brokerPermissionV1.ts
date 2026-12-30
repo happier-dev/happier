@@ -1,6 +1,6 @@
 import { AutomationScheduleSchema } from '../automations/automationSchedule.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../automations/automationTriggerIdentity.js';
-import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65WireSizes.js';
+import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65WireSizes.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { DeploymentTimestampV1Schema } from '../deployments/deploymentIdentifiersV1.js';
@@ -13,6 +13,12 @@ import {
     BrokerJobV1Schema, BrokerPermissionRefV1Schema, BrokerPressV1Schema, BrokerRentalRoutingV1Schema, BrokerScopedAddressV1Schema, BrokerSealedSecretV1Schema,
     computeBrokerSealedSecretDigestV1, type BrokerPermissionRefV1, type BrokerPressV1, type BrokerSealedSecretV1,
 } from './brokerJobV1.js';
+import {
+    BrokerEventWorkflowTriggerV1Schema, BrokerPermissionPublicKeyV1Schema, BrokerWebhookVerifierEndpointV1Schema,
+} from './brokerPermissionReferenceV1.js';
+export {
+    BrokerEventWorkflowTriggerV1Schema, BrokerPermissionPublicKeyV1Schema, type BrokerEventWorkflowTriggerV1,
+} from './brokerPermissionReferenceV1.js';
 
 export const BROKER_PERMISSIONS_PATH_V1 = '/v1/private/broker/permissions';
 export const BROKER_WITHDRAW_PERMISSION_PATH_V1 = '/v1/private/broker/permissions/withdraw';
@@ -20,8 +26,6 @@ export const HOME_BROKER_PERMISSIONS_PATH_V1 = '/v1/broker/permissions';
 export const HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1 = '/v1/broker/permissions/withdraw';
 
 const fixedBytes = (size: number) => z.string().check(z.refine(value => decodeCanonicalBase64UrlFixedLength(value, size) !== null));
-const publicKey = () => fixedBytes(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
-export const BrokerPermissionPublicKeyV1Schema = lazyZodSchema(publicKey);
 const signature = () => fixedBytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
 const scope = () => z.pick(BrokerPressV1Schema, { v: true, brokerId: true, homeId: true });
 const timestamp = DeploymentTimestampV1Schema;
@@ -47,7 +51,7 @@ const personSubject = () => z.strictObject({
     teamId: TeamIdSchema,
     resourceId: z.string().check(z.minLength(1)),
     accountId: BrokerPressV1Schema.shape.requester.shape.accountId,
-    signingPublicKey: publicKey(),
+    signingPublicKey: BrokerPermissionPublicKeyV1Schema,
 });
 
 export type BrokerScheduledPermissionSubjectV1 = z.output<ReturnType<typeof scheduledSubject>>;
@@ -61,8 +65,8 @@ const permissionFields = () => ({
     replaces: z.optional(BrokerPermissionRefV1Schema),
     issuedAt: timestamp,
     startsAt: timestamp,
-    withdrawalPublicKey: publicKey(),
-    receiptPublicKey: publicKey(),
+    withdrawalPublicKey: BrokerPermissionPublicKeyV1Schema,
+    receiptPublicKey: BrokerPermissionPublicKeyV1Schema,
     sealedDelegateDigest: BrokerPressV1Schema.shape.inputDigest,
 });
 
@@ -75,7 +79,7 @@ const scheduledPermission = () => z.strictObject({
     })).check(z.minLength(1), z.refine(actions => actions.every((action, index) =>
         index === 0 || actions[index - 1]!.actionId < action.actionId))),
     /** The exact acquire action digest binds the signed computer request. */
-    computer: z.optional(z.strictObject({ renterSigningPublicKey: publicKey() })),
+    computer: z.optional(z.strictObject({ renterSigningPublicKey: BrokerPermissionPublicKeyV1Schema })),
     endsAt: timestamp,
     /** The enrolling caller owns withdrawal of this scheduled permission's predecessor. */
     withdrawsPredecessor: z.optional(z.literal(true)),
@@ -91,19 +95,50 @@ export const BrokerPermissionV1Schema = lazyZodSchema(() => z.union([
     && permission.withdrawalPublicKey !== permission.receiptPublicKey)));
 export type BrokerPermissionV1 = z.output<typeof BrokerPermissionV1Schema>;
 
+export const BrokerEventPermissionV1Schema = lazyZodSchema(() => z.strictObject({
+    ...permissionFields(),
+    endsAt: z.optional(timestamp),
+    subject: z.strictObject({
+        kind: z.literal('event'),
+        requester: BrokerPressV1Schema.shape.requester,
+        verifierEntryDigest: BrokerPressV1Schema.shape.inputDigest,
+        endpoint: BrokerWebhookVerifierEndpointV1Schema,
+        events: z.array(z.string().check(z.minLength(1))).check(z.minLength(1), z.refine(events =>
+            events.every((event, index) => index === 0 || events[index - 1]! < event))),
+        filter: z.record(z.string(), StrictJsonValueSchema),
+        trigger: z.optional(BrokerEventWorkflowTriggerV1Schema),
+    }),
+    actions: z.tuple([z.strictObject({
+        actionId: BrokerPressV1Schema.shape.actionId,
+        rule: z.strictObject({ kind: z.literal('event'), targetDigest: BrokerPressV1Schema.shape.inputDigest }),
+    })]),
+}).check(z.refine(permission => permission.issuedAt <= permission.startsAt
+    && (permission.endsAt === undefined ? permission.subject.trigger !== undefined : permission.startsAt < permission.endsAt)
+    && permission.permissionId !== permission.replaces?.permissionId
+    && permission.withdrawalPublicKey !== permission.receiptPublicKey), z.refine(({ entries, subject }) =>
+    entries.some(entry => entry.entryDigest === subject.verifierEntryDigest))));
+export type BrokerEventPermissionV1 = z.output<typeof BrokerEventPermissionV1Schema>;
+export type BrokerStandingPermissionV1 = BrokerPermissionV1 | BrokerEventPermissionV1;
+
+export function isBrokerEventPermissionV1(permission: BrokerStandingPermissionV1): permission is BrokerEventPermissionV1 {
+    return permission.subject.kind === 'event';
+}
+
 export const SignedBrokerPermissionV1Schema = lazyZodSchema(() => z.strictObject({
     permission: BrokerPermissionV1Schema, signature: signature(),
 }));
 export type SignedBrokerPermissionV1 = z.output<typeof SignedBrokerPermissionV1Schema>;
 
 export const BrokerPermissionEnrollmentV1Schema = lazyZodSchema(() =>
-    z.extend(SignedBrokerPermissionV1Schema, { sealedDelegate: BrokerSealedSecretV1Schema }));
+    z.extend(SignedBrokerPermissionV1Schema, {
+        permission: z.union([BrokerPermissionV1Schema, BrokerEventPermissionV1Schema]), sealedDelegate: BrokerSealedSecretV1Schema,
+    }));
 export type BrokerPermissionEnrollmentV1 = z.output<typeof BrokerPermissionEnrollmentV1Schema>;
 
 export const BrokerScopedPermissionV1Schema = lazyZodSchema(() => z.extend(BrokerScopedAddressV1Schema, {
     permissionId: z.uuid(),
     entryDigest: BrokerPressV1Schema.shape.inputDigest,
-    signingPublicKey: publicKey(),
+    signingPublicKey: BrokerPermissionPublicKeyV1Schema,
     actions: z.array(BrokerPressV1Schema.shape.actionId).check(z.minLength(1), z.refine(actions =>
         actions.every((action, index) => index === 0 || actions[index - 1]! < action))),
 }));
@@ -200,15 +235,15 @@ export function createBrokerPersonInputContextV1(request: BrokerPressV1, keyId: 
     return canonicalBytes({ domain: 'happier:broker:person-operand:v1', operationId, actionId, inputDigest, keyId });
 }
 
-export function createBrokerPermissionSigningInputV1(permission: BrokerPermissionV1 | BrokerScopedPermissionV1): Uint8Array {
+export function createBrokerPermissionSigningInputV1(permission: BrokerStandingPermissionV1 | BrokerScopedPermissionV1): Uint8Array {
     return canonicalBytes({ domain: 'happier:broker:permission:v1', permission });
 }
 
-export function computeBrokerPermissionDigestV1(permission: BrokerPermissionV1 | BrokerScopedPermissionV1): string {
+export function computeBrokerPermissionDigestV1(permission: BrokerStandingPermissionV1 | BrokerScopedPermissionV1): string {
     return computeCanonicalDomainSeparatedDigest('happier:broker:permission-digest:v1', [createBrokerPermissionSigningInputV1(permission)]);
 }
 
-export function createBrokerPermissionDelegateContextV1(permission: Omit<BrokerPermissionV1, 'sealedDelegateDigest'>, keyId: string): Uint8Array {
+export function createBrokerPermissionDelegateContextV1(permission: Omit<BrokerStandingPermissionV1, 'sealedDelegateDigest'>, keyId: string): Uint8Array {
     return canonicalBytes({ domain: 'happier:broker:permission-delegate:v1', permission, keyId });
 }
 

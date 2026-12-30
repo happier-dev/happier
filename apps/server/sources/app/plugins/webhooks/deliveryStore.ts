@@ -1,6 +1,6 @@
 import { isManagedPowerAsleepV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { StoredPrivateWebhookBindingV1Schema, type PrivateWebhookBrokerReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+import { StoredPrivateWebhookBindingV1Schema, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import type { Prisma } from "@prisma/client";
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { PluginWebhookTelegramStatusNoticeBindingV1Schema, type PluginWebhookDeliveryMovePendingResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -267,6 +267,7 @@ function resolveVerifiedWebhookCredential(params: Readonly<{
     endpoint: {
         accountId: string;
         id: string;
+        revision: number;
         route: {
             privateBrokerCredential: unknown;
             currentCredential: { credentialVersionId: string } | null;
@@ -275,15 +276,16 @@ function resolveVerifiedWebhookCredential(params: Readonly<{
     };
     verifierKind: PluginWebhookVerifierV1['kind'];
     credentialVersionId?: string;
-    privateCredential?: PrivateWebhookBrokerReferenceV1;
+    privateCredential?: StoredPrivateWebhookReferenceV1;
     now: Date;
 }>): Readonly<{ current: boolean }> | null {
     const { endpoint, credentialVersionId, privateCredential } = params;
     const { privateBrokerCredential, currentCredential, previousCredential } = endpoint.route;
     if (privateBrokerCredential !== null) {
         const stored = StoredPrivateWebhookBindingV1Schema.safeParse(privateBrokerCredential);
-        if (!stored.success || !stored.data.active || !privateCredential
-            || privateCredential.accountId !== endpoint.accountId || privateCredential.endpointId !== endpoint.id
+        const pin = privateCredential && ('endpoint' in privateCredential ? privateCredential.endpoint : privateCredential);
+        if (!stored.success || !stored.data.active || !privateCredential || !pin
+            || privateCredential.accountId !== endpoint.accountId || pin.endpointId !== endpoint.id
             || createCanonicalJsonSigningInput(privateCredential) !== createCanonicalJsonSigningInput(stored.data.reference)) return null;
         return { current: true };
     }
@@ -355,7 +357,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
     verifierKind: PluginWebhookVerifierV1['kind'];
     /** The exact credential version whose secret verified this delivery. */
     credentialVersionId?: string;
-    privateCredential?: PrivateWebhookBrokerReferenceV1;
+    privateCredential?: StoredPrivateWebhookReferenceV1;
     githubHookId?: string;
     providerDeliveryId?: string;
     /** The rule this delivery's pairing code earns its sender; stored with the delivery or not at all. */

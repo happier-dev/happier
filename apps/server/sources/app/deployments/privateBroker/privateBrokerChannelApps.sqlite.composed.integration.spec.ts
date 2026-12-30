@@ -1,3 +1,4 @@
+import { resolveHomeSlackInstallationRoute } from '@/app/plugins/webhooks/homeSlackWebhookInstallation';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { z } from 'zod/mini';
@@ -325,11 +326,20 @@ it('delivers an installed Discord guild message through the Home and confines th
         expect.soft(brokerEntries).toBe(entriesBefore);
         await db.account.update({ where: { id: accountId }, data: { plan: 'pro' } });
 
+        const oldSlackRoute = await resolveHomeSlackInstallationRoute({
+            HAPPIER_ALWAYS_ON_SLACK_WEBHOOK_ROUTE_ID: 'broker-slack-ingress',
+            HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET: 'previous-home-signing-key',
+        }, 'initialize');
+        if (!oldSlackRoute) throw new Error('Legacy Slack route was not initialized');
+        expect(await db.pluginWebhookCredential.count({ where: { routeId: oldSlackRoute.id } })).toBe(1);
         const slack = await enroll(slackService, 'https://slack.com', {});
         expect(slack.answer.json().installation).toEqual({
             teamId: 'T001', appId: 'A001', installerUserId: 'U001', installationAuthorizationRef: expect.any(String),
         });
         expect(slack.answer.body).not.toContain('xoxb-custodied');
+        const slackRoute = await db.pluginWebhookRoute.findUniqueOrThrow({ where: { opaqueRouteId: 'broker-slack-ingress' } });
+        expect(slackRoute).toMatchObject({ id: oldSlackRoute.id, currentCredentialId: null, previousCredentialId: null });
+        expect(await db.pluginWebhookCredential.findMany({ where: { routeId: slackRoute.id } })).toEqual([]);
         const installed = await enroll(DISCORD_HOME_GATEWAY_CONTRIBUTION, 'https://discord.com', { target: guildTarget });
         const { installerUserId, ...binding } = installed.answer.json().installation;
         expect(installerUserId).toBe(installer);

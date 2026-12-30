@@ -1,5 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { registerPrivateWebhookBroker } from './privateWebhookBroker';
+import type { createPrivateDeploymentPress } from './privateDeploymentJobs';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { BrokerSocialMediaSource } from '@happier-dev/plugins-social/scheduled-posts';
 import { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/http';
@@ -146,6 +148,8 @@ type BrokerJobSettings = Readonly<{
     analyticsEnv?: NodeJS.ProcessEnv;
     databaseEnv?: NodeJS.ProcessEnv;
     hostedContributions: readonly HostedBrokerContribution[];
+    webhook?: Pick<ReturnType<typeof createPrivateDeploymentPress>, 'dispatchWebhook' | 'supportsWebhookEvent' | 'drainWebhookEffects'>;
+    slackWebhook?: Readonly<{ opaqueRouteId: string; signingSecret: string }>;
     runBuiltInPress?: (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) => Promise<unknown> | undefined;
     runBuiltInScheduled?: (job: BrokerScheduledJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) => Promise<unknown> | undefined;
 }> & BrokerEntryKeyring & HostedBrokerOperatorOptions;
@@ -244,6 +248,15 @@ export function registerPrivateBrokerJobRoutes(
     const closing = new AbortController();
     app.addHook('preClose', done => { closing.abort(); done(); });
     app.addHook('onClose', () => outbound.close());
+    if (settings.webhook) {
+        const run = settings.webhook.dispatchWebhook;
+        const webhook = settings.webhook;
+        app.addHook('preClose', async () => { await webhook.drainWebhookEffects(); });
+        registerPrivateWebhookBroker(app, store, {
+            ...settings, dispatchEvent: (reference, permission, event, evidence, receivedAt) =>
+                run(reference, permission, event, evidence, receivedAt, closing.signal, outbound.fetch),
+        });
+    }
     const http = createFetchPluginHttpRuntime(outbound.fetch);
     const materialize = createBrokerEntryRenewal(store, settings, http);
     const { supportsWrite, readAction, isOAuth: readOAuthMode, readOAuth, readSignIn, readStream, readCredentialLifecycle, operatorAppFacts } =
@@ -398,6 +411,7 @@ export function registerPrivateBrokerJobRoutes(
     registerPrivateBrokerPermissionRoutes(app, store, {
         ...settings, supportsScopedAction: async actionId => (await readAction(actionId))?.operation.allowsScopedOwner === true
             || Boolean(oauth && await readSignIn(actionId)),
+        supportsEvent: settings.webhook?.supportsWebhookEvent,
         async supportsAction(actionId, kind) {
             if (actionId === HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1) return true;
             if (actionId === MANAGED_ACQUIRE_ACTION_ID_V1) return settings.runBuiltInScheduled !== undefined;

@@ -36,6 +36,7 @@ export const english = {
         revoke: 'Revoke endpoint',
         revokeTitle: 'Revoke webhook endpoint?',
         revokeBody: 'New deliveries to this endpoint will be rejected. Existing delivery metadata remains available according to retention policy.',
+        revokeMissingSignerBody: 'Happier cannot end this signing credential without its original key. Remove the webhook or rotate the signing secret at its provider. Revoke this endpoint in Happier now?',
         operationFailed: 'The webhook operation did not complete. Refresh current status before trying again.',
         targetChanged: 'The delivery target changed. Refresh webhook status before resuming the move.',
         targetIncompatible: 'This target can’t accept these webhook deliveries. Choose a compatible target before trying again.',

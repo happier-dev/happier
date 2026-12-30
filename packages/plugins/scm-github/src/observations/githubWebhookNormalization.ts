@@ -355,6 +355,19 @@ function normalizeAutomationEvent(
   });
 }
 
+/** GitHub authenticates only the body. Project only shapes this contribution consumes. */
+function readSignedEventType(payload: JsonObject): string {
+  if (typeof payload.ref === 'string' && typeof payload.before === 'string' && typeof payload.after === 'string') return 'push';
+  if ('issue' in payload && 'comment' in payload) return 'issue_comment';
+  if ('pull_request' in payload && !('review' in payload || 'comment' in payload || 'thread' in payload)) return 'pull_request';
+  if ('issue' in payload) return 'issues';
+  if ('workflow_run' in payload) {
+    if (payload.action === 'approved' || payload.action === 'rejected' || 'since' in payload) return 'deployment_review';
+    return 'workflow_run';
+  }
+  return 'unhandled';
+}
+
 /**
  * This is the single raw-body parser used by the provider webhook Action. The
  * generic webhook owner has already authenticated, bounded, and durably
@@ -369,13 +382,14 @@ function normalizeAutomationEvent(
  */
 export function normalizeGithubWebhookDelivery(input: Readonly<{
   rawBody: Uint8Array;
-  eventType: string | undefined;
+  /** Ingress metadata only. The event type is projected from the signed body. */
+  eventType?: string;
   providerDeliveryId: string;
   receivedAtMs: number;
   consumesIssueComments?: boolean;
   parseJson?: GithubWebhookJsonParser;
 }>): GithubNormalizedWebhookDeliveryV1 {
-  if (!input.eventType || !input.providerDeliveryId) {
+  if (!input.providerDeliveryId) {
     throw new GithubWebhookPayloadError('GitHub webhook delivery is missing verified event identity');
   }
   let parsed: unknown;
@@ -387,9 +401,10 @@ export function normalizeGithubWebhookDelivery(input: Readonly<{
     );
   }
   const payload = readObject(parsed, 'payload');
-  const automationEvent = normalizeAutomationEvent(payload, input.eventType, input.providerDeliveryId, input.receivedAtMs);
+  const eventType = readSignedEventType(payload);
+  const automationEvent = normalizeAutomationEvent(payload, eventType, input.providerDeliveryId, input.receivedAtMs);
   const automationEvents = automationEvent === null ? [] : [automationEvent];
-  if (input.eventType === 'pull_request') {
+  if (eventType === 'pull_request') {
     const pullRequest = normalizeGithubPullRequestLifecycle(payload.pull_request, payload.action);
     if (pullRequest !== null) {
       const rawPullRequest = readObject(payload.pull_request, 'pull_request');
@@ -404,8 +419,8 @@ export function normalizeGithubWebhookDelivery(input: Readonly<{
     }
   }
   let deploymentRun: GithubDeploymentWebhookRunV1 | undefined;
-  if ((input.eventType === 'deployment_review' && ['requested', 'approved', 'rejected'].includes(String(payload.action)))
-    || (input.eventType === 'workflow_run' && ['requested', 'in_progress', 'completed'].includes(String(payload.action)))) {
+  if ((eventType === 'deployment_review' && ['requested', 'approved', 'rejected'].includes(String(payload.action)))
+    || (eventType === 'workflow_run' && ['requested', 'in_progress', 'completed'].includes(String(payload.action)))) {
     // GitHub's deployment_review contract explicitly permits a null run.
     if (payload.workflow_run !== null) {
       const repository = readRepository(payload.repository);
@@ -416,9 +431,9 @@ export function normalizeGithubWebhookDelivery(input: Readonly<{
   }
   return Object.freeze({
     providerDeliveryId: input.providerDeliveryId,
-    eventType: input.eventType,
+    eventType,
     ...(deploymentRun === undefined ? {} : { deploymentRun }),
-    comment: input.eventType === 'issue_comment' && input.consumesIssueComments !== false
+    comment: eventType === 'issue_comment' && input.consumesIssueComments !== false
       ? normalizeIssueComment(payload)
       : null,
     automationEvent,

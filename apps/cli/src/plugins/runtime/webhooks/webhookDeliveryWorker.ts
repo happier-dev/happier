@@ -1,3 +1,4 @@
+import { PluginWebhookBrokerSealedContentV2Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { PluginWebhookActionInputV1Schema, PluginWebhookActionResultV1Schema, PluginWebhookDeliveryContentV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -7,6 +8,7 @@ import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDeriva
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { openXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { BrokerEventWorkflowTriggerV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import type { PluginWebhookActionInputV1, PluginWebhookActionResultV1, PluginWebhookAutomationAdmissionUnresolvedV1, PluginWebhookClaimResultV1, PluginWebhookSettleResultV1 } from '@happier-dev/protocol';
 
 import { withResourceContentRoot } from '@/api/encryption/resourceDataKey';
@@ -91,22 +93,22 @@ async function openSealedContentV1(envelope: Exclude<DeliveryClaimV1['envelope']
 async function openContentV1(claim: DeliveryClaimV1, credentials: StoredCredentials) {
   if (claim.envelope.t === 'plain') {
     const parsed = StoredDeliveryContentV1Schema.safeParse(claim.envelope.v);
-    return parsed.success ? parsed.data : null;
+    return parsed.success ? { delivery: parsed.data } : null;
   }
   const plaintext = await openSealedContentV1(claim.envelope, credentials);
   if (!plaintext) return null;
   try {
-    return StoredDeliveryContentV1Schema.parse(JSON.parse(
-      UTF8_FATAL_DECODER.decode(plaintext),
-    ));
+    const value: unknown = JSON.parse(UTF8_FATAL_DECODER.decode(plaintext));
+    const retained = StoredDeliveryContentV1Schema.safeParse(value);
+    return retained.success ? { delivery: retained.data } : PluginWebhookBrokerSealedContentV2Schema.parse(value);
   } catch {
     return null;
   }
 }
 
-async function buildActionInputV1(claim: DeliveryClaimV1, credentials: StoredCredentials): Promise<PluginWebhookActionInputV1 | null> {
-  const content = await openContentV1(claim, credentials);
-  if (!content) return null;
+function buildActionInputV1(
+  claim: DeliveryClaimV1, content: ReturnType<typeof StoredDeliveryContentV1Schema.parse>,
+): PluginWebhookActionInputV1 {
   return PluginWebhookActionInputV1Schema.parse({
     v: 1,
     endpoint: {
@@ -158,8 +160,8 @@ export async function processClaimedPluginWebhookDeliveryV1(params: Readonly<{
   // lease transition below addresses that same target.
   const target = params.claim.target;
   if (params.signal?.aborted) return daemonStopped();
-  const input = await buildActionInputV1(params.claim, params.credentials);
-  if (!input) {
+  const content = await openContentV1(params.claim, params.credentials);
+  if (!content) {
     if (params.signal?.aborted) return daemonStopped();
     return await params.transport.fail({
       deliveryId: params.claim.deliveryId,
@@ -169,6 +171,9 @@ export async function processClaimedPluginWebhookDeliveryV1(params: Readonly<{
       ...(params.signal ? { signal: params.signal } : {}),
     });
   }
+  const input = buildActionInputV1(params.claim, content.delivery);
+  const brokerWorkflowTriggers: readonly BrokerEventWorkflowTriggerV1[] | undefined =
+    'brokerWorkflowTriggers' in content ? content.brokerWorkflowTriggers : undefined;
   let lease = {
     leaseId: params.claim.lease.leaseId,
     revision: params.claim.lease.revision,
@@ -296,6 +301,7 @@ export async function processClaimedPluginWebhookDeliveryV1(params: Readonly<{
         target,
       },
       readLease: () => custodyFailure || !executionStarted ? null : { leaseId: lease.leaseId, revision: lease.revision },
+      ...(brokerWorkflowTriggers === undefined ? {} : { brokerWorkflowTriggers }),
       signal: handlerSignal,
     }, async () => {
       const actionResult = PluginWebhookActionResultV1Schema.parse(await params.execute(

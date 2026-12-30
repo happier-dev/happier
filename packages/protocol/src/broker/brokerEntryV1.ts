@@ -98,7 +98,7 @@ export const BrokerEntryV1Schema = lazyZodSchema(() => z.strictObject({
     ...entryHeaderFields(),
     sealedSecretDigest: digest,
     completion: z.optional(z.strictObject({ stateDigest: digest, callbackUrl: z.url() })),
-}).check(z.refine(entry => hasValidSavedSecretEntry(entry) && (entry.replaces === undefined || entry.completion !== undefined))));
+}).check(z.refine(hasValidSavedSecretEntry)));
 export type BrokerEntryV1 = z.output<typeof BrokerEntryV1Schema>;
 export const SignedBrokerEntryV1Schema = lazyZodSchema(() => z.strictObject({
     entry: BrokerEntryV1Schema, signature: z.string().check(base64url),

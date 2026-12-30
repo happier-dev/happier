@@ -2,9 +2,9 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import {
     BROKER_PERSON_JOB_ANSWER_KIND_V1, BrokerPersonJobV1Schema, BrokerPersonJobSealedAnswerV1Schema,
     createBrokerPersonPressSigningInputV1, createBrokerPersonInputContextV1,
-    BrokerPermissionEnrollmentV1Schema, BrokerPermissionV1Schema, BrokerPermissionWithdrawalReceiptV1Schema, BrokerPermissionWithdrawalV1Schema,
+    BrokerEventPermissionV1Schema, BrokerPermissionEnrollmentV1Schema, BrokerPermissionV1Schema, BrokerPermissionWithdrawalReceiptV1Schema, BrokerPermissionWithdrawalV1Schema,
     SignedBrokerPermissionV1Schema, type SignedBrokerPermissionV1,
-    type BrokerPermissionEnrollmentV1,
+    type BrokerEventPermissionV1, type BrokerPermissionEnrollmentV1,
     computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1, createBrokerPermissionDelegateContextV1,
     createBrokerPermissionSigningInputV1, createBrokerPermissionWithdrawalReceiptSigningInputV1,
     createBrokerPermissionWithdrawalSigningInputV1, type BrokerPermissionRefV1, type BrokerPermissionV1,
@@ -50,14 +50,25 @@ type PreparePermission = Readonly<{
     sessionId?: BrokerScheduledPermissionSubjectV1['requester']['sessionId'];
 }> | Readonly<{
     subject: Omit<BrokerPersonPermissionSubjectV1, 'rule'>;
+}> | Readonly<{
+    event: Omit<BrokerEventPermissionV1['subject'], 'requester' | 'kind'>;
+    actionId: BrokerPressV1['actionId'];
+    target: JsonValue;
 }>);
 
 export async function prepareInstalledBrokerPermission(authority: InstalledBrokerJobAuthority, input: PreparePermission) {
     const { keyId, publicKey } = input.wrappingKey;
     const recipientPublicKey = decodeCanonicalBase64UrlFixedLength(publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
-    const computer = 'actionId' in input ? input.computer : undefined;
+    const computer = 'actionId' in input && !('event' in input) ? input.computer : undefined;
     if (!recipientPublicKey || (computer && 'actionId' in input && input.actionId !== MANAGED_ACQUIRE_ACTION_ID_V1)) return null;
     const terms = (() => {
+        if ('event' in input) {
+            return {
+                subject: { ...input.event, kind: 'event' as const, requester: { accountId: authority.accountId, sessionId: null } },
+                actions: [{ actionId: input.actionId, rule: { kind: 'event' as const,
+                    targetDigest: computeActionInputApprovalDigestV1(input.actionId, input.target) } }],
+            };
+        }
         if (!('actionId' in input)) {
             return { subject: { ...input.subject, rule: 'entry_hosted_operations' as const } };
         }
@@ -85,23 +96,25 @@ export async function prepareInstalledBrokerPermission(authority: InstalledBroke
         if (!verified.length || verified.some(entry => entry === null)) return null;
         const digests = [...new Set(verified.flatMap(entry => entry ? [entry.entryDigest] : []))].sort();
         const receiptSeed = getRandomBytes(32);
-        const withdrawalSeed = getRandomBytes(32);
+        const withdrawalSeed = !computer && !('event' in input) ? getRandomBytes(32) : undefined;
         try {
-            const issuedAt = Date.now();
+            const issuedAt = 'event' in input ? Math.floor(Date.now() / 1000) * 1000 : Date.now();
             const header = {
                 v: 1 as const, brokerId, homeId, permissionId: computer?.permissionId ?? ('actionId' in input ? input.permissionId : undefined) ?? randomUUID(), ownerAccountId: accountId,
                 entries: digests.map(entryDigest => ({ entryDigest })),
                 ...terms,
                 ...(input.replaces ? { replaces: input.replaces } : {}),
                 ...(computer ? { computer: { renterSigningPublicKey: accountPublicKey } } : {}),
-                issuedAt, startsAt: computer?.startsAt ?? ('actionId' in input ? input.startsAt : undefined) ?? issuedAt,
-                withdrawalPublicKey: computer?.withdrawalPublicKey
-                    ?? encodeBase64(await deriveAccountMlDsa65PublicKey(withdrawalSeed), 'base64url'),
+                issuedAt, startsAt: computer?.startsAt ?? ('startsAt' in input ? input.startsAt : undefined) ?? issuedAt,
+                withdrawalPublicKey: withdrawalSeed
+                    ? encodeBase64(await deriveAccountMlDsa65PublicKey(withdrawalSeed), 'base64url')
+                    : computer?.withdrawalPublicKey ?? accountPublicKey,
                 receiptPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(receiptSeed), 'base64url'),
             };
             const kem = await loadXWingDraft11();
             const plaintext = new TextEncoder().encode(createCanonicalJsonSigningInput({
                 receiptSeed: encodeBase64(receiptSeed, 'base64url'),
+                ...('event' in input ? { target: input.target } : {}),
             }));
             let ciphertext: string;
             try {
@@ -111,7 +124,7 @@ export async function prepareInstalledBrokerPermission(authority: InstalledBroke
                 plaintext.fill(0);
             }
             const sealedDelegate = { keyId, ciphertext };
-            const permissionResult = BrokerPermissionV1Schema.safeParse({
+            const permissionResult = ('event' in input ? BrokerEventPermissionV1Schema : BrokerPermissionV1Schema).safeParse({
                 ...header, sealedDelegateDigest: computeBrokerPermissionDelegateDigestV1(sealedDelegate),
             });
             if (!permissionResult.success) return null;
@@ -124,11 +137,11 @@ export async function prepareInstalledBrokerPermission(authority: InstalledBroke
                 enrollment: parsed.data,
                 ref: { permissionId: permission.permissionId, permissionDigest: computeBrokerPermissionDigestV1(permission) },
                 receiptPublicKey: permission.receiptPublicKey,
-                ...(!computer ? { withdrawalSeed: encodeBase64(withdrawalSeed, 'base64url') } : {}),
+                ...(withdrawalSeed ? { withdrawalSeed: encodeBase64(withdrawalSeed, 'base64url') } : {}),
             };
         } finally {
             receiptSeed.fill(0);
-            withdrawalSeed.fill(0);
+            withdrawalSeed?.fill(0);
         }
     });
 }

@@ -1,3 +1,4 @@
+import type { BrokerEventWorkflowTriggerV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { PluginWebhookAutomationAdmissionUnresolvedV1Schema } from '@happier-dev/protocol/plugins/webhooks/statusV1';
@@ -15,6 +16,7 @@ type AutomationAdmissionUnresolvedCollectorV1 = {
 
 type PluginWebhookInvocationScopeV1 = Readonly<{
   referenceWithoutLease: Omit<PluginWebhookInvocationReferenceV1, 'lease'>;
+  brokerWorkflowTriggers?: readonly BrokerEventWorkflowTriggerV1[];
   readLease(): PluginWebhookInvocationReferenceV1['lease'] | null;
   signal: AbortSignal;
 }>;
@@ -30,6 +32,10 @@ function readActiveScopeV1(): ActivePluginWebhookInvocationScopeV1 | null {
   const scope = invocationStorage.getStore();
   if (!scope?.active || scope.signal.aborted || !scope.readLease()) return null;
   return scope;
+}
+
+export function readCurrentBrokerWebhookWorkflowTriggers(): readonly BrokerEventWorkflowTriggerV1[] | undefined {
+  return readActiveScopeV1()?.brokerWorkflowTriggers;
 }
 
 export function readCurrentPluginWebhookInvocationReferenceV1(): PluginWebhookInvocationReferenceV1 | null {

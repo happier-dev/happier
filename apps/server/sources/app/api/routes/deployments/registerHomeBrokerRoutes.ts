@@ -36,6 +36,7 @@ import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1, DEPLOYMENT_ENVIRONM
 import { HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { z } from 'zod/mini';
+import { PluginWebhookEndpointIdV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import type { FastifyRequest } from 'fastify';
 import type { Fastify } from '@/app/api/types';
@@ -51,7 +52,6 @@ import { admitTeamCredentialPrivateBrokerPress } from '@/app/teams/credentials/p
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { isDurableBrokerDeploymentAction } from '@/app/deployments/hostedDeploymentOperationContract';
-import { admitHomeChannelAppInstallation, completeHomeChannelAppInstallation } from '@/app/plugins/webhooks/completeHomeChannelAppInstallation';
 import { admitHomeBrokerRental, projectHomeBrokerRentalControl } from '@/app/deployments/privateBroker/admitHomeBrokerRental';
 import { BrokerRentalAbandonmentV1Schema } from '@/app/deployments/privateBroker/privateBrokerRentalWire';
 import { brokerFailure, brokerUnavailable } from '@/app/deployments/privateBroker/runPrivateBrokerOperation';
@@ -61,6 +61,9 @@ import { submitPrivateBrokerRequestWithStatus, submitPrivateBrokerStreamBodyWith
 import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
 import { readHomeComputeProviders } from '@/app/sandboxes/homeComputeSettings';
 
+import { admitHomeWebhookVerifierEnrollment, completeHomeWebhookEventEnrollment, completeHomeWebhookEventWithdrawal, completeHomeWebhookVerifierEnrollment } from '@/app/plugins/webhooks/privateWebhookCredential';
+import { admitHomeChannelAppInstallation, completeHomeChannelAppInstallation } from '@/app/plugins/webhooks/completeHomeChannelAppInstallation';
+
 function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.ZodMiniType>(
     app: Fastify,
     route: {
@@ -69,6 +72,7 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
         body: TBody;
         answer: TAnswer;
         accountId?: (body: z.output<TBody>) => string | undefined;
+        privateBody?: (body: z.output<TBody>) => unknown;
         project?: (body: z.output<TBody>, response: { status: number; body: unknown }, actorAccountId: string) => Promise<{ status: number; body: unknown }>;
         admit?: (body: z.output<TBody>, request: FastifyRequest) =>
             Promise<{ status: 403 | 503; body: ReturnType<typeof brokerFailure> } | undefined>;
@@ -98,7 +102,7 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
         if (refusal) return reply.code(refusal.status).send(refusal.body);
         const signal = createRequestAbortSignal(reply);
         const response = await submitPrivateBrokerRequestWithStatus(
-            route.privatePath, body, route.answer, signal,
+            route.privatePath, route.privateBody ? route.privateBody(body) : body, route.answer, signal,
         );
         if (response.cacheControl) reply.header('Cache-Control', response.cacheControl);
         const projected = route.project ? await route.project(body, response, request.userId) : response;
@@ -206,11 +210,13 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
             const failure = 'read' in body ? await admitScopedBrokerOwner(body.read, request)
                 : 'pin' in body ? await admitScopedBrokerOwner(body.pin, request)
                 : 'owner' in body.entry ? await admitScopedBrokerOwner(body.entry, request, body.entry.ownerSigningPublicKey)
-                    : await admitHomeChannelAppInstallation({ ...body, entry: body.entry });
+                    : await admitHomeWebhookVerifierEnrollment({ ...body, entry: body.entry })
+                        ?? await admitHomeChannelAppInstallation({ ...body, entry: body.entry });
             if (failure) return { status: 403, body: failure };
         },
-        project: (body, response) => 'entry' in body && 'accountId' in body.entry
-            ? completeHomeChannelAppInstallation({ ...body, entry: body.entry }, response) : Promise.resolve(response),
+        project: async (body, response) => 'entry' in body && 'accountId' in body.entry
+            ? completeHomeChannelAppInstallation({ ...body, entry: body.entry },
+                await completeHomeWebhookVerifierEnrollment({ ...body, entry: body.entry }, response)) : response,
     });
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_JOBS_PATH_V1,
@@ -282,13 +288,18 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
                 if (failure) return { status: 403, body: failure };
             }
         },
+        project: (body, response) => 'permission' in body
+            ? completeHomeWebhookEventEnrollment(body, response) : Promise.resolve(response),
     });
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1,
         privatePath: BROKER_WITHDRAW_PERMISSION_PATH_V1,
-        body: SignedBrokerPermissionWithdrawalV1Schema,
+        body: z.extend(SignedBrokerPermissionWithdrawalV1Schema, { webhookEndpointId: z.optional(PluginWebhookEndpointIdV1Schema) }),
         answer: BrokerPermissionWithdrawalReceiptV1Schema,
         accountId: body => body.request.ownerAccountId,
+        privateBody: ({ request, signature }) => ({ request, signature }),
+        project: ({ request, webhookEndpointId }, response) => webhookEndpointId === undefined
+            ? Promise.resolve(response) : completeHomeWebhookEventWithdrawal(webhookEndpointId, request, response),
     });
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,

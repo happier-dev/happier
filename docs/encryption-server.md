@@ -335,3 +335,9 @@ reviewed Source and pinned repository to match the package.
    seed offline while a supported database backup can still contain ciphertext
    sealed to it. Verify a restore with the replacement before retiring the old
    key from the supported recovery set.
+
+**Development.** Re-enroll event permissions after a restore to resume their
+follow-ups. For providers that sign a delivery timestamp, the Broker refuses
+events signed before the permission was re-enrolled. GitHub signs the request
+body without a delivery timestamp, so a first-seen copy from before
+re-enrollment can still trigger the enrolled follow-up.

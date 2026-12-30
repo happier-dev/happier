@@ -1,3 +1,6 @@
+import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+
+import { reconcileInstalledBrokerWebhookPermissions } from './actionBrokerWebhookPermission';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { Platform } from 'react-native';
@@ -237,6 +240,7 @@ export type UiWorkflowAction = WorkflowActionExecute
     prepareSessionInitialTriggers: (input: Omit<Parameters<ReturnType<typeof createAccountWorkflowTriggerActions>['prepareSessionInitialTriggers']>[0], 'caller' | 'project'>, signal?: AbortSignal) =>
         ReturnType<ReturnType<typeof createAccountWorkflowTriggerActions>['prepareSessionInitialTriggers']>;
     openOwnActionTriggers: ReturnType<typeof createAccountWorkflowTriggerActions>['openOwnActionTriggers'];
+    reconcileWebhookEndpointPermissions: ReturnType<typeof createAccountWorkflowTriggerActions>['reconcileWebhookEndpointPermissions'];
     prepareTriggerMutation: NonNullable<WorkflowActionExecute['prepareTriggerMutation']>;
     checkRetryApproval: NonNullable<WorkflowActionExecute['checkRetryApproval']>;
     /** The start's effective target, including a Project inherited from the origin Session. */
@@ -283,8 +287,10 @@ export function createUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflo
     const resolveStartContext: UiWorkflowAction['resolveStartContext'] = args => read().resolveStartContext(args);
     const openOwnActionTriggers: UiWorkflowAction['openOwnActionTriggers'] = references => read().openOwnActionTriggers(references);
     const turnOffPrivateProvisionWorkflows: UiWorkflowAction['turnOffPrivateProvisionWorkflows'] = signal => read().turnOffPrivateProvisionWorkflows(signal);
+    const reconcileWebhookEndpointPermissions: UiWorkflowAction['reconcileWebhookEndpointPermissions'] =
+        (webhookEndpointId, signal) => read().reconcileWebhookEndpointPermissions(webhookEndpointId, signal);
     const prepareSessionInitialTriggers: UiWorkflowAction['prepareSessionInitialTriggers'] = (input, signal) => read().prepareSessionInitialTriggers(input, signal);
-    return Object.assign(execute, { actionAutomationChecks, openOwnActionTriggers, prepareTriggerMutation, prepareSessionInitialTriggers, checkRetryApproval, resolveStartContext, turnOffPrivateProvisionWorkflows });
+    return Object.assign(execute, { actionAutomationChecks, openOwnActionTriggers, prepareTriggerMutation, prepareSessionInitialTriggers, checkRetryApproval, resolveStartContext, turnOffPrivateProvisionWorkflows, reconcileWebhookEndpointPermissions });
 }
 
 function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction {
@@ -763,6 +769,10 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     const turnOffPrivateProvisionWorkflows = (signal?: AbortSignal) => triggers.turnOffPrivateProvisionWorkflows(signal ? { signal } : undefined);
     const renewsTrigger = params.workflowTriggerArmingPreset !== undefined && 'renewal' in params.workflowTriggerArmingPreset;
     const triggers: ReturnType<typeof createAccountWorkflowTriggerActions> = createAccountWorkflowTriggerActions({
+        reconcileWebhookPermissions: async (change, signal) => {
+            const binding = bindUiBrokerAccount(account, signal);
+            if (binding.kind === 'bound') await reconcileInstalledBrokerWebhookPermissions(binding.broker, change);
+        },
         preparePrivateGscSchedule: async (draft, signal) => {
             const { prepareHostedSearchConsoleSchedule } = await import('@/sync/domains/workflows/hostedSearchConsoleBroker');
             return prepareHostedSearchConsoleSchedule(account, draft, signal);
@@ -1432,6 +1442,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         },
     };
     return Object.assign(execute, { actionAutomationChecks, openOwnActionTriggers: triggers.openOwnActionTriggers, turnOffPrivateProvisionWorkflows,
+        reconcileWebhookEndpointPermissions: triggers.reconcileWebhookEndpointPermissions,
         prepareSessionInitialTriggers: async (input: Parameters<UiWorkflowAction['prepareSessionInitialTriggers']>[0], signal?: AbortSignal) => {
             account.assertCurrent();
             if (!ordinaryAccountCredential || !account.serverIdentityId) targetUnavailable();

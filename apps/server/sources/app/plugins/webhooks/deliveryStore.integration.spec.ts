@@ -6,13 +6,17 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
-import { createPrivateWebhookSigningInputV1, HOME_PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, SignedPrivateWebhookCredentialV1Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
-
+import {
+    createPrivateWebhookSigningInputV1,
+    HOME_PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1,
+    SignedPrivateWebhookCredentialV1Schema,
+} from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1 } from "@happier-dev/protocol/plugins/webhooks/statusV1";
-
 import { createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
-import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from '@/app/deployments/privateBroker/privateDeploymentBroker';
-
+import {
+    createPrivateDeploymentBroker,
+    registerPrivateBrokerCredential,
+} from '@/app/deployments/privateBroker/privateDeploymentBroker';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
@@ -22,19 +26,27 @@ import { updateAutomationTrigger } from '@/app/automations/automationCrudService
 import { removeAdmittedDeploymentEnvironmentInTx } from '@/app/deployments/deploymentDispositionService';
 import { sourceFromRow } from '@/app/projects/sources/projectSourceService';
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
-import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
+import {
+    GITHUB_EVENT_SETUP_ACTIONS_V1,
+    GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1,
+} from '@happier-dev/protocol/automations/event-setup-result';
 import { createHmac } from "node:crypto";
 import { createFetchPluginHttpRuntime } from "@happier-dev/cli-common/plugins/http";
 import type { JsonValue, PluginInvocationContext } from "@happier-dev/plugin-sdk";
 import { createPluginTestkit } from "@happier-dev/plugin-sdk/testing";
 import * as emailPlugin from "@happier-dev/plugins-channel-email";
-import { EMAIL_CHANNEL_ACTION_IDS, EMAIL_RESEND_WEBHOOK_ID } from "../../../../../../packages/plugins/channel-email/src/constants";
-import { CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1, conversationConnectionWebhookSourceInstanceIdV1 } from "../../../../../../packages/channels-protocol/src/v1";
+import {
+    EMAIL_CHANNEL_ACTION_IDS,
+    EMAIL_RESEND_WEBHOOK_ID,
+} from "../../../../../../packages/plugins/channel-email/src/constants";
+import {
+    CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
+    conversationConnectionWebhookSourceInstanceIdV1,
+} from "../../../../../../packages/channels-protocol/src/v1";
 import { mutateQualifiedConnectedServiceCredential } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository";
 import { registerSavedSecretResourceRoutes } from "@/app/api/routes/account/registerSavedSecretResourceRoutes";
 import { HAPPIER_CLOUD_TERMS_VERSION } from "@happier-dev/protocol/auth/hostedTermsAcceptance";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
-
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import Fastify from "fastify";
 import tweetnacl from "tweetnacl";
@@ -43,11 +55,17 @@ import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webh
 import { registerDiscordSharedInstallationOAuthRoutes } from "@/app/api/routes/plugins/webhooks/registerDiscordSharedInstallationOAuthRoutes";
 import { registerPluginWebhookEndpointRoutes } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookEndpointRoutes";
 import { registerSlackSharedInstallationOAuthRoutes } from "@/app/api/routes/plugins/webhooks/registerSlackSharedInstallationOAuthRoutes";
-import { createHomeGitHubAppRegistration, updateHomeGitHubAppRegistration } from "@/app/integrations/github/githubManagedAppLifecycle";
-import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1, SLACK_APP_WEBHOOK_CONTRIBUTION_V1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
+import {
+    createHomeGitHubAppRegistration,
+    updateHomeGitHubAppRegistration,
+} from "@/app/integrations/github/githubManagedAppLifecycle";
+import {
+    GITHUB_APP_WEBHOOK_CONTRIBUTION_V1,
+    SLACK_APP_WEBHOOK_CONTRIBUTION_V1,
+} from "@happier-dev/protocol/plugins/contributions/webhooks";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { readManagedWakeTargets } from "@/app/machines/managed/managedWake";
-import { HOME_CHANNEL_APP_RETURN_PARAMS_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { HOME_CHANNEL_APP_RETURN_PARAMS_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { DiscordHomeBotInstallationV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import {
     PluginWebhookActionHttpPathsV1,
@@ -58,13 +76,10 @@ import {
 import type { HttpService, PluginWebSocketConnection } from '@happier-dev/cli-common/plugins/http';
 import { PLUGIN_MANIFEST as DISCORD_MANIFEST } from '@happier-dev/plugins-channel-discord/manifest';
 import { DISCORD_HOME_GATEWAY_CONTRIBUTION } from '@happier-dev/plugins-channel-discord/home-gateway';
-
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { readDiscordChannelEndpointId } from "../../../../../../packages/plugins/channel-discord/src/discordPluginConstants";
-
 import {
     decodeBase64,
-    normalizePluginReleaseFactsV1,
     openBoxBundle,
     PluginWebhookDeliveryContentV1Schema,
     signAccountContentKeyBindingV1,
@@ -79,11 +94,7 @@ import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readAccountSealRecipientInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
-
-import {
-    admitPluginWebhookDeliveryV1,
-    movePendingPluginWebhookDeliveriesV1,
-} from "./deliveryStore";
+import { admitPluginWebhookDeliveryV1, movePendingPluginWebhookDeliveriesV1 } from "./deliveryStore";
 import { createPluginWebhookDeliveryIdentityDigestV1 } from "./deliveryIdentity";
 import { ingestPluginWebhookV1, type PluginWebhookIngestDependenciesV1 } from "./ingest";
 import { slackProviderInstallationIdV1 } from "./routingKind";
@@ -96,11 +107,11 @@ import { emitPluginWebhookDeliveryCommittedWakeV1 } from "./wake";
 import { createInitialPluginWebhookCredentialV1, rotatePluginWebhookCredentialV1 } from "./credentialStore";
 import { claimPluginWebhookDeliveryV1 } from "./claimStore";
 import { discardPluginWebhookDeliveryV1, purgeExpiredPluginWebhookDeliveriesV1 } from "./retention";
+import { RELEASE_FACTS, seedCurrentTarget, SERVER_IDENTITY_ID } from './deliveryStore.testkit';
 
 const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
 
 const NOW = new Date("2026-08-10T00:00:00.000Z");
-const SERVER_IDENTITY_ID = "srv_webhookDeliveryStore1";
 const CONTENT: PluginWebhookDeliveryContentV1 = {
     v: 1,
     receivedAtMs: NOW.getTime(),
@@ -125,49 +136,13 @@ async function plainStoredEnvelope() {
     return stored;
 }
 const PLAIN_STORED = await plainStoredEnvelope();
-const RELEASE_FACTS = normalizePluginReleaseFactsV1({
-    ref: { pluginId: "acme.github", version: "1.0.0" },
-    archiveDigestSha256: `sha256:${"a".repeat(64)}`,
-    normalizedManifest: {
-        schemaVersion: 2,
-        id: "acme.github",
-        version: "1.0.0",
-        displayName: "GitHub",
-        engines: { happier: "^1.0.0" },
-        runtime: { apiVersion: 1 },
-        entrypoints: { daemon: "./dist/index.js" },
-        contributes: {
-            actions: [{
-                id: "handle-webhook",
-                title: "Handle webhook",
-                scopes: ["global"],
-                surfaces: ["plugin"],
-                dangerLevel: "safe",
-                execution: { target: "daemon" },
-            }],
-            webhooks: [{
-                id: "github-events",
-                title: "GitHub events",
-                verifier: { kind: "github_hmac_sha256_v1", routing: "accountEndpoint" },
-                handlerAction: { localId: "handle-webhook" },
-            }],
-        },
-    },
-    collectionContracts: [],
-    uiSlots: [],
-    packageAssetArchive: {
-        archiveDigestSha256: `sha256:${"d".repeat(64)}`,
-        resources: [],
-    },
-});
-
 describe("plugin webhook durable delivery admission", () => {
     let harness: LightSqliteHarness | undefined;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-plugin-webhook-delivery-store-",
-            initAuth: false,
+            initAuth: true,
             initEncrypt: true,
             sqliteConnectionLimit: 2,
             env: { HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID },
@@ -202,124 +177,6 @@ describe("plugin webhook durable delivery admission", () => {
             () => db.account.deleteMany(),
         ]);
     });
-
-    async function seedCurrentTarget(
-        verifierKind: PluginWebhookVerifierV1['kind'] = "github_hmac_sha256_v1",
-        email = false,
-    ) {
-        const pluginId = email ? "happier.channel.email" : "acme.github";
-        const contributionId = email ? EMAIL_RESEND_WEBHOOK_ID : "github-events";
-        const handlerActionId = email ? EMAIL_CHANNEL_ACTION_IDS.resendWebhook : "handle-webhook";
-        const account = await db.account.create({
-            data: { id: "account-delivery", publicKey: null, encryptionMode: "plain" },
-        });
-        await db.accountPluginIntent.create({
-            data: {
-                accountId: account.id,
-                pluginId,
-                desiredVersion: "1.0.0",
-                enabled: true,
-                writableCollections: [],
-            },
-        });
-        await db.accountPluginRelease.create({
-            data: {
-                accountId: account.id,
-                pluginId,
-                version: "1.0.0",
-                archiveDigestSha256: RELEASE_FACTS.archiveDigestSha256,
-                normalizedManifest: {
-                    ...RELEASE_FACTS.normalizedManifest,
-                    id: pluginId,
-                    contributes: {
-                        ...RELEASE_FACTS.normalizedManifest.contributes,
-                        webhooks: [{
-                            id: contributionId, title: "Provider events",
-                            verifier: { kind: verifierKind, routing: "accountEndpoint" },
-                            handlerAction: { localId: handlerActionId },
-                        }],
-                    },
-                },
-                collectionContracts: RELEASE_FACTS.collectionContracts,
-                uiSlots: RELEASE_FACTS.uiSlots,
-                packageAssetArchive: RELEASE_FACTS.packageAssetArchive,
-            },
-        });
-        await db.machine.create({
-            data: {
-                id: "machine-1",
-                accountId: account.id,
-                metadata: "{}",
-                installationId: "installation-1",
-                pluginMaterializationRevision: 1n,
-                operationProtocolCapabilities: {
-                    pluginWebhookClaim: { protocolVersions: [1] },
-                },
-                operationProtocolCapabilitiesRevision: 1,
-            },
-        });
-        await db.pluginMachineMaterialization.create({
-            data: {
-                accountId: account.id,
-                serverIdentityId: SERVER_IDENTITY_ID,
-                machineId: "machine-1",
-                materializationId: "materialization-1",
-                pluginId,
-                version: "1.0.0",
-                sourceClass: "registryPackage",
-                portableRelease: true,
-                archiveDigestSha256: RELEASE_FACTS.archiveDigestSha256,
-                uiArtifacts: [],
-                enabled: true,
-                trustState: "trusted",
-                observedAt: NOW,
-            },
-        });
-        const route = await db.pluginWebhookRoute.create({
-            data: {
-                id: "route-delivery",
-                opaqueRouteId: "opaque-delivery",
-                verifierKind,
-                routingKind: "accountEndpoint",
-            },
-        });
-        // Durable admission rechecks that the verified request's credential is
-        // still one this route accepts, so the fixture must own the credential
-        // version `admissionParams()` presents.
-        const currentCredential = await db.pluginWebhookCredential.create({
-            data: {
-                routeId: route.id,
-                credentialVersionId: "credential-1",
-                verifierKind,
-                encryptedSecret: new Uint8Array([1]),
-                state: "current",
-            },
-        });
-        const endpoint = await db.pluginWebhookEndpoint.create({
-            data: {
-                id: "wh_ep_AAECAwQFBgcICQoLDA0ODw",
-                accountId: account.id,
-                pluginId,
-                webhookContributionId: contributionId,
-                handlerActionId,
-                sourceInstanceId: "source-1",
-                ensureIdempotencyKey: "idempotency-delivery-0001",
-                ensureRequestFingerprint: "a".repeat(64),
-                setupKind: "accountEndpointV1",
-                routeId: route.id,
-                routingKind: "accountEndpoint",
-                targetMachineId: "machine-1",
-                targetMachineInstallationId: "installation-1",
-                targetMaterializationId: "materialization-1",
-                targetPluginVersion: "1.0.0",
-            },
-        });
-        await db.pluginWebhookRoute.update({
-            where: { id: route.id },
-            data: { accountEndpointId: endpoint.id, currentCredentialId: currentCredential.id },
-        });
-        return { account, route, endpoint };
-    }
 
     async function seedStoppedWakeTarget(accountId: string, wakeEnabled = true, power: "stopped" | "suspended" = "stopped") {
         const controller = { machineId: "machine-controller", installationId: "installation-controller" };

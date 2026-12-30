@@ -17,6 +17,7 @@ import { decodeStoredText } from "@/storage/storedContent";
 import { ageOverduePluginWebhookDeliveriesV1, recoverExpiredPluginWebhookClaimsV1 } from "./claimStore";
 import { projectPluginWebhookEndpointReadinessV1 } from "./endpointReadiness";
 import { formatPluginWebhookEndpointPublicUrlV1 } from "./endpointStore";
+import { projectBrokerWebhookVerifier } from "./privateWebhookCredential";
 import { usesProviderWebhookSigningSecretV1 } from "./verifiers/catalog";
 import { readHostedTelegramNoticeReceipt } from "./hostedTelegramStatusNotice";
 import { validatePluginWebhookStoredEnvelopeForAccountCurrentnessV1 } from "./storedEnvelope";
@@ -163,6 +164,7 @@ export async function readPluginWebhookAccountStatusV1(
                 enabled: true,
                 revokedAt: true,
                 releasedAt: true,
+                providerRepositoryHookId: true,
                 providerConfirmedAt: true,
                 handlerActionId: true,
                 createdAt: true,
@@ -172,6 +174,7 @@ export async function readPluginWebhookAccountStatusV1(
                 targetPluginVersion: true,
                 route: {
                     select: {
+                        id: true,
                         opaqueRouteId: publicBaseUrl !== null,
                         enabled: true,
                         revokedAt: true,
@@ -316,13 +319,19 @@ export async function readPluginWebhookAccountStatusV1(
             const privateBinding = StoredPrivateWebhookBindingV1Schema.safeParse(row.route.privateBrokerCredential);
             const canEnroll = row.enabled && !row.revokedAt && !row.releasedAt && row.route.enabled && !row.route.revokedAt
                 && row.routingKind === 'accountEndpoint' && row.route.verifierKind === 'github_hmac_sha256_v1';
-            const privateCredential = privateBinding.data?.active
-                ? { status: 'enrolled' as const, resourceRevision: privateBinding.data.reference.resourceRevision }
+            const installed = privateBinding.data;
+            const ordinaryPrivate = installed?.active && 'endpoint' in installed.reference ? installed.reference : null;
+            const legacyPrivate = installed?.active && 'resourceRevision' in installed.reference ? installed.reference : null;
+            const brokerVerifier = input.includeBrokerVerifier && row.routingKind === 'accountEndpoint'
+                ? projectBrokerWebhookVerifier(row.route, row.providerRepositoryHookId) : undefined;
+            const privateCredential = ordinaryPrivate ? undefined : legacyPrivate
+                ? { status: 'enrolled' as const, resourceRevision: legacyPrivate.resourceRevision }
                 : canEnroll && (privateBinding.success || row.route.privateBrokerCredential === null)
                     ? { status: 'available' as const, ...(privateBinding.success ? { reEnrollment: true as const } : {}) }
                     : row.route.privateBrokerCredential !== null ? { status: 'withdrawn' as const } : undefined;
             endpoints.push({
                 ...(privateCredential ? { privateCredential } : {}),
+                ...(brokerVerifier ? { brokerVerifier: brokerVerifier.current ? 'enrolled' as const : 'available' as const } : {}),
                 webhookEndpointId: row.id,
                 revision: row.revision,
                 contribution: { pluginId: row.pluginId, localId: row.webhookContributionId },

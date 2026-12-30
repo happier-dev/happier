@@ -93,6 +93,7 @@ export const PluginWebhookDeliveryWakeReadResultV1Schema = lazyZodSchema(() => z
 export type PluginWebhookDeliveryWakeReadResultV1 = z.infer<typeof PluginWebhookDeliveryWakeReadResultV1Schema>;
 
 export const PluginWebhookAccountStatusRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  includeBrokerVerifier: z.optional(z.literal(true)),
   endpointCursor: z.optional(PluginWebhookEndpointIdV1Schema),
   pageSize: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(100)), 50),
   deadLetterPageSize: z._default(z.number().check(z.int(), z.minimum(0), z.maximum(100)), 50),
@@ -126,6 +127,7 @@ const PluginWebhookEndpointSafeStatusV1Schema = lazyZodSchema(() => z.strictObje
   pendingTargetTransfer: z.optional(z.strictObject({
     eligibleDeliveryCount: CountSchema,
   })),
+  brokerVerifier: z.optional(z.enum(['available', 'enrolled'])),
   privateCredential: z.optional(z.discriminatedUnion('status', [
     z.strictObject({ status: z.literal('available'), reEnrollment: z.optional(z.literal(true)) }),
     z.strictObject({ status: z.literal('enrolled'), resourceRevision: RevisionSchema }),

@@ -920,6 +920,23 @@ development Action producers, SDK and App readers because earlier strict
 Definition-delete readers reject receipts carrying the new field. Current
 readers accept earlier receipts without the field. No stored format changes.
 
+For Broker-backed webhooks, load matching 0.3 App, Home, Broker and daemon
+builds. An earlier Home may reject a verifier metadata request from the current
+App. Current Homes include that metadata only when a client requests it. A
+Broker-selected SEP-3415 Workflow trigger is carried with the delivery in a
+version 2 sealed payload. Current daemons still open version 1. The claim version
+covers the outer handshake. An earlier daemon can claim a version 2 delivery and
+dead-letter it as `content_unavailable`; update the daemon and replay the retained
+delivery while its endpoint is active. First verifier setup signs permissions
+for enabled Workflows on that endpoint. Entry rotation retains the Workflow's
+signed permission. If the Broker accepts an edited permission before the Home
+records it, the App retries the same signed replacement. A Slack request that
+confirms cutover to the Broker retires the Home copy of the verifier, including
+when Slack keeps the existing installation. On a private Home, the existing SEP-3415 subscription setup,
+Home-owned Discord requests and Telegram webhook setup and ingress return typed
+unavailability. These paths keep their existing behavior on a Home without the
+private Broker.
+
 ## Machine grant access classes (unreleased 0.3)
 
 Class-aware access-list responses include optional `machineAccessClass`, the

@@ -1,6 +1,7 @@
 import { randomBytes as nodeRandomBytes } from "node:crypto";
 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeWebhookSigningSecretV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 
 const defaultRandomBytes = (length: number): Uint8Array => Uint8Array.from(nodeRandomBytes(length));
 
@@ -18,14 +19,5 @@ export function createGeneratedPluginWebhookCredentialMaterialV1(params?: Readon
 }>): Readonly<{ credentialVersionId: string; secret: string }> {
     const randomBytes = params?.randomBytes ?? defaultRandomBytes;
     const credentialVersionId = createPluginWebhookCredentialVersionIdV1(randomBytes);
-    const secretBytes = randomBytes(32);
-    if (secretBytes.byteLength !== 32) {
-        throw new TypeError("Plugin webhook signing secret requires exactly 32 bytes");
-    }
-    return {
-        credentialVersionId,
-        secret: params?.verifierKind === "standard_webhooks_v1"
-            ? `whsec_${encodeBase64(secretBytes, "base64")}`
-            : encodeBase64(secretBytes, "base64url"),
-    };
+    return { credentialVersionId, secret: encodeWebhookSigningSecretV1(params?.verifierKind, randomBytes(32)) };
 }

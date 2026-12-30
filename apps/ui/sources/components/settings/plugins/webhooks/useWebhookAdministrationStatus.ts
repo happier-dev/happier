@@ -28,7 +28,10 @@ export function useWebhookAdministrationStatus(
     client: PluginWebhookAdministrationHttpClient,
     scope: ServerAccountScope | null,
     enabled: boolean,
+    includeBrokerVerifier = false,
 ) {
+    const brokerVerifier = React.useMemo(() => includeBrokerVerifier ? { includeBrokerVerifier: true as const } : {},
+        [includeBrokerVerifier]);
     const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : null;
     const [status, setStatus] = React.useState<AccountStatusObservation | null>(null);
     const [loading, setLoading] = React.useState(true);
@@ -62,13 +65,13 @@ export function useWebhookAdministrationStatus(
         setLoading(true);
         setLoadingMore(false);
         try {
-            const first = await client.readStatus({ pageSize: 100, deadLetterPageSize: 100 });
+            const first = await client.readStatus({ ...brokerVerifier, pageSize: 100, deadLetterPageSize: 100 });
             const endpoints = [...first.endpoints];
             let cursor = first.nextEndpointCursor;
             // Refresh only the pages explicitly requested by the person.
             for (let page = 1; page < loadedPages.current && cursor; page += 1) {
                 if (activeRead.current !== request) return;
-                const next = await client.readStatus({ endpointCursor: cursor, pageSize: 100, deadLetterPageSize: 0 });
+                const next = await client.readStatus({ ...brokerVerifier, endpointCursor: cursor, pageSize: 100, deadLetterPageSize: 0 });
                 endpoints.push(...next.endpoints);
                 cursor = next.nextEndpointCursor;
             }
@@ -81,7 +84,7 @@ export function useWebhookAdministrationStatus(
         } finally {
             if (activeRead.current === request) setLoading(false);
         }
-    }, [client, scopeKey]);
+    }, [brokerVerifier, client, scopeKey]);
 
     const loadMore = React.useCallback(async () => {
         if (loading || loadingMore || !status?.nextEndpointCursor) return;
@@ -90,7 +93,7 @@ export function useWebhookAdministrationStatus(
         setLoadingMore(true);
         try {
             const next = await client.readStatus({
-                endpointCursor: status.nextEndpointCursor, pageSize: 100, deadLetterPageSize: 0,
+                ...brokerVerifier, endpointCursor: status.nextEndpointCursor, pageSize: 100, deadLetterPageSize: 0,
             });
             if (activeRead.current !== request) return;
             const endpoints = [...status.endpoints, ...next.endpoints];
@@ -105,7 +108,7 @@ export function useWebhookAdministrationStatus(
         } finally {
             if (activeRead.current === request) setLoadingMore(false);
         }
-    }, [client, loading, loadingMore, status]);
+    }, [brokerVerifier, client, loading, loadingMore, status]);
 
     React.useEffect(() => {
         if (!enabled) return;

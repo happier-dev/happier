@@ -86,6 +86,7 @@ type WorkerBrokerSettings = Readonly<{
     rentalReceiptSeed?: Uint8Array;
     hostedContributions?: readonly HostedBrokerContribution[];
     operatorApps?: HostedBrokerOperatorOptions['operatorApps'];
+    slackWebhook?: Readonly<{ opaqueRouteId: string; signingSecret: string }>;
     openOperatorWebSocket?: HostedBrokerOperatorOptions['openOperatorWebSocket'];
     analyticsEnv?: NodeJS.ProcessEnv;
     databaseEnv?: NodeJS.ProcessEnv;
@@ -174,7 +175,6 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
     const authenticatedHome = (request: FastifyRequest) => authenticatedHomes.get(request);
     const grant = createPrivateDeploymentGrant(store, settings);
     registerBrokerRentalClosePreview(app, store, settings.brokerId, authenticatedHome);
-    registerPrivateWebhookBroker(app, store, { ...settings, authenticatedHome });
     registerPrivateBrokerDataViewRoutes(app, store, { ...settings, authenticatedHome });
     try {
         const { proofLifetimeMs } = settings;
@@ -190,7 +190,7 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
             });
             const rentalAdministration = createBrokerRentalAdministration(store, { ...settings, proofLifetimeMs, authenticatedHome });
             const savedSecretWithdrawal = createPrivateBrokerSavedSecretWithdrawal(store, { ...settings, proofLifetimeMs, authenticatedHome });
-            entriesOfHomeChanged = registerPrivateBrokerJobRoutes(app, store, { ...settings, proofLifetimeMs, authenticatedHome,
+            entriesOfHomeChanged = registerPrivateBrokerJobRoutes(app, store, { ...settings, proofLifetimeMs, authenticatedHome, webhook: deployments,
                 runBuiltInPress: (job, request, reply, fetchProvider) => savedSecretWithdrawal(job, request, reply)
                     ?? deployments.press(job, request, reply, fetchProvider)
                     ?? rentalAdministration(job, request, reply, fetchProvider)
@@ -198,6 +198,8 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
                 runBuiltInScheduled: rentals.scheduled,
                 hostedContributions: [createWorkosHostedBrokerContribution(), ...(settings.hostedContributions ?? [])],
             });
+        } else {
+            registerPrivateWebhookBroker(app, store, { ...settings, authenticatedHome });
         }
         const provisionStore = await connectPrivateProvisionBrokerStore(store.pool);
         registerPrivateProvisionBrokerRoutes(app, { ...settings, store: provisionStore, authenticatedHome });

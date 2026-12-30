@@ -1,3 +1,4 @@
+import type { BrokerEventWorkflowTriggerV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { buildSep3415EventDedupeKeyV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, type AutomationEventAdmitHostEvidenceV1, type AutomationEventTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/event';
 import { AutomationEventAdmitHttpResultV1Schema, type AutomationEventAdmitContinuationV1, type AutomationEventAdmitHttpInputV1, type AutomationEventAdmitItemResultV1, type AutomationEventAdmitHttpResultV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -1200,6 +1201,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
 
 export type VerifiedSep3415WebhookEventInputV1 = Readonly<{
     endpointId: string;
+    brokerTriggers?: readonly BrokerEventWorkflowTriggerV1[];
     sourceMachineId?: string;
     sourceIdentity: string;
     routingSourceInstanceId: string;
@@ -1242,6 +1244,9 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
     if (!event.endpointId) return { kind: "noMatchingTrigger" };
     const where = {
         webhookEndpointId: event.endpointId,
+        ...(event.brokerTriggers ? { OR: event.brokerTriggers.map(({ automationId, triggerId, triggerRevision }) => ({
+            automationId, id: triggerId, revision: triggerRevision,
+        })) } : {}),
         kind: "pluginEvent",
         observationTransport: "durablePush",
         enabled: true,

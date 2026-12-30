@@ -396,7 +396,6 @@ async function handleGithubWebhookActionV1(
     }
     normalized = normalizeGithubWebhookDelivery({
       rawBody: decodePluginWebhookActionRawBody(input),
-      eventType: input.verified.eventType,
       providerDeliveryId: input.delivery.providerDeliveryId,
       receivedAtMs: input.delivery.receivedAtMs,
       consumesIssueComments: connectionId !== null,

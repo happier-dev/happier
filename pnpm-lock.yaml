@@ -1263,6 +1263,9 @@ importers:
       '@happier-dev/plugins-review-deepsec':
         specifier: 0.0.0
         version: link:../../packages/plugins/review-deepsec
+      '@happier-dev/plugins-scm-github':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/scm-github
       '@happier-dev/plugins-seo':
         specifier: 0.0.0
         version: link:../../packages/plugins/seo

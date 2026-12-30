@@ -14,7 +14,7 @@ import { log } from '@/utils/logging/log';
 
 import type { PrivateBrokerCredentialBindingV1, PrivateBrokerCredentialEnvelopeV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import type { PrivateBrokerDataViewArmV1, PrivateBrokerDataViewPinV1, PrivateBrokerDataViewRequestV1 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
-import type { PrivateWebhookBrokerPin } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+import { BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1, type PrivateWebhookBrokerPin } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import type { PrivateBrokerOperationRequestV1, PrivateBrokerTargetPinV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 import { admitBrokerAccount, brokerAccountClosureSchema, inBrokerTransaction, lockBrokerAccount } from './privateBrokerAccountStore';
@@ -123,7 +123,9 @@ type BrokerCloudStart = BrokerCloudStartScope & Readonly<{ retryOf?: string; ret
 const resolvedBrokerEntry = (standingRental = false) => `FROM broker_credential_binding AS pin
     JOIN broker_credential_binding AS live ON live.entry_digest = ${standingRental
         ? 'COALESCE(pin.replaced_by_digest, pin.entry_digest)'
-        : "CASE WHEN pin.target->>'oauth' = 'replaced' THEN COALESCE(pin.replaced_by_digest, pin.entry_digest) ELSE pin.entry_digest END"}`;
+        : `CASE WHEN pin.target->>'oauth' = 'replaced'
+            OR pin.scope->>'authenticationModeId' = '${BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1}'
+            THEN COALESCE(pin.replaced_by_digest, pin.entry_digest) ELSE pin.entry_digest END`}`;
 
 const credentialFailure = `CASE
     WHEN live.withdrawn AND live.target ? 'replacementEntryDigest' THEN 'broker_credential_replaced'
@@ -283,7 +285,27 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                     WHERE entry_digest = $1 AND NOT withdrawn`, [digest]);
                 return current.rowCount === 1;
             };
-            return (await admitEntry(pool, header, insert)) === true;
+            return (await admitEntry(pool, header, async client => {
+                if ('owner' in header || !header.replaces
+                    || header.authenticationModeId !== BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1) return insert(client);
+                const existing = await client.query(`SELECT 1 FROM broker_credential_binding
+                    WHERE entry_digest = $1 AND replaced_by_digest IS NULL AND NOT withdrawn AND envelope IS NOT NULL`, [digest]);
+                if (existing.rowCount) return true;
+                const current = await client.query<{ entry_digest: string }>(`SELECT live.entry_digest
+                    ${resolvedBrokerEntry()}
+                    WHERE pin.entry_digest = $1 AND NOT live.withdrawn AND live.envelope IS NOT NULL
+                      AND live.target->>'kind' = 'entry' AND NOT (live.target ? 'oauth')
+                      AND live.scope @> $2::jsonb FOR UPDATE OF live`, [header.replaces, {
+                    homeId: header.homeId, brokerId: header.brokerId, accountId: header.accountId,
+                    ownerSigningPublicKey: header.ownerSigningPublicKey, ref: header.ref,
+                    authenticationModeId: header.authenticationModeId, destination: header.destination,
+                }]);
+                const predecessor = current.rows[0];
+                if (!predecessor || !await insert(client)) return false;
+                await client.query(`UPDATE broker_credential_binding SET envelope = NULL, replaced_by_digest = $2
+                    WHERE entry_digest = $1 OR replaced_by_digest = $1`, [predecessor.entry_digest, digest]);
+                return true;
+            })) === true;
         },
         checkScopedReplacement: (header: BrokerScopedEntryHeaderV1) => admitScopedReplacement(pool, header),
         async readScopedEntryDigest(scope: BrokerScopedEntryWithdrawalV1): Promise<string | undefined> {

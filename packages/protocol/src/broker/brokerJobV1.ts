@@ -9,6 +9,8 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { QualifiedPluginActionIdSchema } from '../plugins/actions/qualifiedActionId.js';
 import { z } from '../zodRuntimePolicy.js';
+import { BrokerPermissionRefV1Schema } from './brokerPermissionReferenceV1.js';
+export { BrokerPermissionRefV1Schema, type BrokerPermissionRefV1 } from './brokerPermissionReferenceV1.js';
 import {
     brokerBase64UrlSchemaV1 as base64url, brokerCanonicalBytesV1 as canonicalBytes, brokerDigestSchemaV1 as digest,
     brokerIdentifierSchemaV1 as id, brokerScopeFieldsV1 as fields,
@@ -47,12 +49,6 @@ export function encodeBrokerBinaryHeaderV1(value: unknown): readonly [Uint8Array
 }
 
 const time = () => ({ issuedAt: DeploymentTimestampV1Schema, expiresAt: DeploymentTimestampV1Schema });
-
-export const BrokerPermissionRefV1Schema = lazyZodSchema(() => z.strictObject({
-    permissionId: z.uuid(),
-    permissionDigest: digest,
-}));
-export type BrokerPermissionRefV1 = z.output<typeof BrokerPermissionRefV1Schema>;
 
 const BrokerEntryPinV1Schema = lazyZodSchema(() => z.strictObject({ entryDigest: digest }));
 export const BrokerPressV1Schema = lazyZodSchema(() => z.strictObject({

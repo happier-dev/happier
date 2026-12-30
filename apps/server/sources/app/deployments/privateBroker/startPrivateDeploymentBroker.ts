@@ -8,7 +8,7 @@ import { DeploymentBrokerEnrollmentPackageV1Schema } from '@happier-dev/protocol
 import { PrivateWebhookEnrollmentPackageV1Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { PrivateBrokerDataViewEnrollmentPackageV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
-import { readHostedBrokerOperatorApps } from '@/app/plugins/webhooks/readHostedBrokerOperatorApps';
+import { readHostedBrokerOperatorApps, readHostedBrokerSlackWebhook } from '@/app/plugins/webhooks/readHostedBrokerOperatorApps';
 import { awaitShutdown, onShutdown } from '@/utils/process/shutdown';
 import { readPinnedBrokerReceiptSeed } from './privateBrokerReceiptSigning';
 import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from './privateDeploymentBroker';
@@ -115,7 +115,7 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
                 HAPPIER_COMPUTE_PROVIDERS: env.HAPPIER_COMPUTE_PROVIDERS,
                 HAPPIER_COMPUTE_PROVIDER_KEYS: env.HAPPIER_COMPUTE_PROVIDER_KEYS,
             },
-            operatorApps, oauthCallbackUrl, oauthAppCallbackUrl,
+            operatorApps, oauthCallbackUrl, oauthAppCallbackUrl, slackWebhook: readHostedBrokerSlackWebhook(env),
             restoredAt, proofLifetimeMs, rentalOperatorSigningPublicKey, rentalReceiptSeed,
         });
         try {

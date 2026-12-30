@@ -1,3 +1,6 @@
+import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import type { BrokerEventWorkflowTriggerV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { parseSep3415WebhookPayload } from './sep3415WebhookPayload';
 import { randomUUID } from "node:crypto";
 import {
     buildSep3415EventSourceIdentityV1 as buildCanonicalSep3415EventSourceIdentityV1,
@@ -6,7 +9,6 @@ import {
     createMcp2026RequestMetadataV1,
     HAPPIER_REMOTE_MCP_CLIENT_INFO_V1,
     MCP_RESULT_TYPE_COMPLETE,
-    McpEventEnvelopeV1Schema,
     McpEventsSubscribeRequestSchema,
     McpEventsSubscribeResultSchema,
     readMcpHttpEventStream,
@@ -18,7 +20,7 @@ import {
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
 import type { ManagedSep3415SubscriptionV1, Sep3415HomeRenewalV1 } from "@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1";
-import { AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1, type AutomationWebhookTerminationReasonV1 } from "@happier-dev/protocol/automations/automationTriggerProjectionV1";
+import { AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1 } from "@happier-dev/protocol/automations/automationTriggerProjectionV1";
 
 import { emitAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
 import { MCP_EVENT_CALLBACK_ENDPOINT_ERROR } from "@/app/events/mcpEventNotice";
@@ -63,7 +65,6 @@ import {
 export type { Sep3415StoredSubscriptionMetadataV1 } from "./sep3415SubscriptionMetadata";
 
 export { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from "@happier-dev/protocol/mcp/protocol2026V1";
-const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 function parseEventOccurredAtMs(timestamp: string, fallback: Date): number {
     const parsed = Date.parse(timestamp);
@@ -112,48 +113,6 @@ export function wrapSep3415UntrustedExternalEventV1(params: Readonly<{
     };
 }
 
-// The SEP-3415 terminal errors with a recovery message shared by poll, stream and webhook.
-const terminationReasons: Readonly<Partial<Record<number, AutomationWebhookTerminationReasonV1>>> = {
-    [-32024]: "access_denied",
-    [-32023]: "definitionStale",
-    [-32026]: "sourceContractIncompatible",
-};
-
-function parseSep3415WebhookPayload(rawBody: Uint8Array):
-    | Readonly<{ kind: "challenge"; challenge: string }>
-    | Readonly<{ kind: "event"; event: McpEventEnvelopeV1 }>
-    | Sep3415WebhookControl
-    | null {
-    let decodedJson: unknown;
-    try {
-        decodedJson = JSON.parse(UTF8_DECODER.decode(rawBody));
-    } catch {
-        return null;
-    }
-    if (!decodedJson || typeof decodedJson !== "object" || Array.isArray(decodedJson)) {
-        return null;
-    }
-    const record = decodedJson as Record<string, unknown>;
-    if (
-        (record.type === "verification" || record.type === "webhook.verification")
-        && typeof record.challenge === "string"
-        && record.challenge.length > 0
-    ) {
-        return { kind: "challenge", challenge: record.challenge };
-    }
-    if (record.type === "gap") {
-        return typeof record.cursor === "string" ? { kind: "gap", cursor: record.cursor } : null;
-    }
-    if (record.type === "terminated") {
-        const error = record.error;
-        if (!error || typeof error !== "object" || !("code" in error) || typeof error.code !== "number"
-            || !Number.isInteger(error.code) || !("message" in error) || typeof error.message !== "string") return null;
-        return { kind: "terminated", reason: terminationReasons[error.code] };
-    }
-    const parsedEvent = McpEventEnvelopeV1Schema.safeParse(decodedJson);
-    return parsedEvent.success ? { kind: "event", event: parsedEvent.data } : null;
-}
-
 /**
  * Admits an already-verified `standard_webhooks_v1` HTTP delivery for a SEP-3415
  * MCP event endpoint directly through Home's canonical `automationEventAdmissionService`
@@ -163,6 +122,7 @@ function parseSep3415WebhookPayload(rawBody: Uint8Array):
 export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
     endpoint: ActivePluginWebhookEndpointV1;
     rawBody: Uint8Array;
+    brokerTriggers?: readonly BrokerEventWorkflowTriggerV1[];
     now?: Date;
     io?: MachineDaemonPresenceSocketServer;
 }>): Promise<Sep3415WebhookEndpointResult> {
@@ -176,12 +136,14 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
         return { kind: "rejected", statusCode: 400, code: "invalid_payload" };
     }
     if (payload.kind !== "event") return { kind: "control", control: payload };
+    if (params.brokerTriggers?.length === 0) return { kind: "receiptAccepted" };
     const parsedEvent = payload.event;
     const cursor = parsedEvent.cursor;
     if (params.endpoint.sep3415EncryptedAccount) {
         return {
             kind: "sealForMachine",
             eventId: parsedEvent.eventId,
+            ...(params.brokerTriggers === undefined ? {} : { brokerWorkflowTriggers: params.brokerTriggers }),
             ...(typeof cursor === "string" ? { cursor } : {}),
         };
     }
@@ -205,6 +167,7 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
             accountId: params.endpoint.accountId,
             event: {
                 endpointId: params.endpoint.endpointId,
+                brokerTriggers: params.brokerTriggers,
                 sourceMachineId: params.endpoint.targetMaterialization.machineId || undefined,
                 sourceIdentity: untrustedEvent.sourceIdentity,
                 routingSourceInstanceId: params.endpoint.sourceInstanceId,
@@ -225,9 +188,11 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
 }
 
 type Sep3415WebhookEndpointResult =
+    | Readonly<{ kind: "receiptAccepted" }>
     | Readonly<{ kind: "challenge"; challenge: string }>
     | Readonly<{ kind: "control"; control: Sep3415WebhookControl }>
-    | Readonly<{ kind: "sealForMachine"; eventId: string; cursor?: string }>
+    | Readonly<{ kind: "sealForMachine"; eventId: string; cursor?: string;
+        brokerWorkflowTriggers?: readonly BrokerEventWorkflowTriggerV1[] }>
     | Readonly<{ kind: "accepted"; deliveryId: string; duplicate: boolean }>
     | Readonly<{ kind: "rejected"; statusCode: 400 | 404 | 503; code: "invalid_payload" | "not_found" | "unavailable" }>
     | Readonly<{ kind: "rejected"; statusCode: 429; code: "quotaExceeded" }>;
@@ -719,6 +684,7 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
     sourceIdentity: string;
     observation: ReturnType<typeof beginSep3415WebhookObservation>;
 }>> {
+    if (readPrivateDeploymentBrokerOrigin()) throw new Sep3415WebhookSetupError('broker_operation_unavailable');
     const plainSource = params.mode !== 'e2ee' ? {
         serverId: params.serverId,
         eventName: params.eventName,

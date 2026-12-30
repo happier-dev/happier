@@ -25,7 +25,7 @@ import { ACCOUNT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accou
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import {
     BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
-    computeBrokerSealedSecretDigestV1, createBrokerWithdrawalSigningInputV1,
+    computeBrokerEntryDigestV1, computeBrokerSealedSecretDigestV1, createBrokerWithdrawalSigningInputV1,
     createBrokerEntrySealContextV1, createBrokerEntrySigningInputV1, createBrokerPressSigningInputV1,
     BrokerJobSuccessV1Schema, type BrokerEntryHeaderV1, type BrokerPressV1, type BrokerWithdrawalV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -69,6 +69,7 @@ import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
+import { connectPrivateBrokerStore } from './privateBrokerStore';
 import { BROKER_RENTAL_HOME_PATH_V1, brokerRentalOperandContext, type BrokerRentalStartV1 } from './privateBrokerRentalWire';
 import { sealBrokerEntrySecret } from './privateBrokerEntrySecret';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
@@ -714,7 +715,8 @@ it('lets a different encrypted Account rent on operator entries by press and by 
         const extend = await signed(MANAGED_RETENTION_UPDATE_ACTION_ID_V1, { kind: 'rental-control', command: 'extend',
             managedIds: [second.managedId], storageMs: maxStorageMs }, [entryDigest]);
         expect((await send(HOME_BROKER_JOBS_PATH_V1, extend, renter.bearer)).json()).toMatchObject({ ok: true });
-        const replacement = await enroll(2, 'key-of-replacement');
+        const rotatedOffer = await enrollEntry(2, 'key-of-replacement');
+        const replacement = rotatedOffer.entryDigest;
         const close = await toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, { operation: 'account.close', homeId, accountId: renter.accountId });
         expect(close.status, await close.clone().text()).toBe(200);
         expect(await close.json()).toMatchObject({ ok: true, rentalCleanupPending: true });
@@ -988,6 +990,25 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             expect(await due.json()).toMatchObject({ ok: true, result: { rentals: [{ managedId: leavingRental.managedId, availability: 'absent' }] } });
         } finally { afterOwnerEnd.mockRestore(); }
         expect(deletionKeys.slice(beforeOwnerDeletion)).toEqual(['Bearer key-of-leaving-owner']);
+
+        // Exercise the existing rental rotation writer, then replay the original signed start.
+        const store = await connectPrivateBrokerStore(storage.url);
+        try {
+            const scope = await store.readWithdrawalScope(rotatedOffer.entryDigest);
+            if (!scope) throw new Error('Expected the rental credential to rotate');
+            const successor = { ...scope, entryVersion: scope.entryVersion + 1 };
+            const sealed = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(successor, key.keyId),
+                { credentialValues: { token: 'key-of-rotated-operator' }, configurationValues: {} });
+            const successorDigest = computeBrokerEntryDigestV1({
+                ...successor, sealedSecretDigest: computeBrokerSealedSecretDigestV1(sealed),
+            });
+            expect(await store.saveRentalEntry(successor, sealed, successorDigest, rotatedOffer.entryDigest)).toBe(true);
+        } finally { await store.close(); }
+        const callsBeforeReplay = provider.calls.length;
+        const rotatedReplay = await sendRoutedJob(crash.payload);
+        expect(rotatedReplay.statusCode, rotatedReplay.body).toBe(200);
+        expect(rotatedReplay.json()).toEqual(recovered.json());
+        expect(provider.calls).toHaveLength(callsBeforeReplay);
     } finally {
         for (const close of closing.reverse()) await close();
     }

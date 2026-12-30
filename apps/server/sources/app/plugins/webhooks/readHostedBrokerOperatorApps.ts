@@ -6,6 +6,12 @@ import { HOME_CHANNEL_APP_PLUGIN_IDS_V1 } from '@happier-dev/protocol/plugins/co
 import { readOperatorDiscordAppConfiguration } from './homeDiscordApp';
 import { readOperatorSlackAppConfiguration } from './homeSlackApp';
 
+export function readHostedBrokerSlackWebhook(env: NodeJS.ProcessEnv) {
+    const opaqueRouteId = env.HAPPIER_ALWAYS_ON_SLACK_WEBHOOK_ROUTE_ID?.trim();
+    const signingSecret = env.HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET?.trim();
+    if (opaqueRouteId && signingSecret) return { opaqueRouteId, signingSecret };
+}
+
 export function readHostedBrokerOperatorApps(env: NodeJS.ProcessEnv) {
     const slack = readOperatorSlackAppConfiguration(env);
     const discord = readOperatorDiscordAppConfiguration(env);

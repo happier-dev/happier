@@ -34,7 +34,7 @@ const installationProofs: Readonly<Record<string, () => InstallationProof | Prom
             const { teamId, appId, installerUserId } = facts.data;
             const binding = PluginWebhookEndpointBindingV1Schema.safeParse({ kind: 'slackSharedInstallationV1', teamId, appId });
             if (!binding.success) return;
-            const route = await resolveHomeSlackInstallationRoute(env, 'initialize');
+            const route = await resolveHomeSlackInstallationRoute(env, 'brokerInstallation');
             if (!route) return;
             const installationAuthorizationRef = await inTx(tx => authorizeHomeSlackInstallationInTx(tx, {
                 accountId, routeId: route.id, providerInstallationId: slackProviderInstallationIdV1(teamId, appId), installerUserId,

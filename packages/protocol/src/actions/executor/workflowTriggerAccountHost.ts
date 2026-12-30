@@ -169,7 +169,20 @@ function bindSavedHealthTransitionHome<T extends AutomationTriggerDefinition>(tr
   };
 }
 
+export type WorkflowWebhookPermissionChange = Readonly<{
+  previous: Pick<AutomationDefinitionListItem, 'id' | 'enabled' | 'triggers'> | null;
+  next: AutomationDefinitionDetail | null;
+  webhookEndpointId?: string;
+  openEvent: (row: AutomationDefinitionDetail, triggerId: string) =>
+    Promise<ReturnType<typeof readAccountStoredPluginEventTriggerV1>['definition']>;
+}>;
+
+type AccountWorkflowTriggerActions = WorkflowTriggerActions & Readonly<{
+  reconcileWebhookEndpointPermissions: (webhookEndpointId: string, signal?: AbortSignal) => Promise<void>;
+}>;
+
 export type WorkflowTriggerAccountHostParams = Readonly<{
+  reconcileWebhookPermissions?: (change: WorkflowWebhookPermissionChange, signal?: AbortSignal) => Promise<void>;
   workflowRequesterCustody?: WorkflowAccountRunActionDeps['workflowRequesterCustody'];
   /** The host's Account Automation HTTP transport; the host adds no trigger semantics. */
   automations: WorkflowTriggerAutomationOperations;
@@ -541,6 +554,10 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     open: (history?: RecoverySelectedResealHistory) => T) => openRetainedAccountDefinition(readHistory, current, open);
   const storedEvent = (row: AutomationDefinitionDetail, triggerId: string, current: AvailableAutomationAccountEncryptionV1) =>
     openRetained(current, history => readAccountStoredPluginEventTriggerV1(row, triggerId, current, history));
+  const reconcileWebhookPermissions = (previous: WorkflowWebhookPermissionChange['previous'], next: AutomationDefinitionDetail | null,
+    signal?: AbortSignal, webhookEndpointId?: string) =>
+    params.reconcileWebhookPermissions?.({ previous, next, webhookEndpointId, openEvent: async (row, triggerId) =>
+      (await storedEvent(row, triggerId, await resolveReadEncryption())).definition }, signal);
   const storedAccountAction = (row: AutomationDefinitionDetail, triggerId: string, current: AvailableAutomationAccountEncryptionV1) =>
     openRetained(current, history => readAccountStoredActionTriggerV1(row, triggerId, current, history));
   const workflowContent = async (workflowId: string) => {
@@ -1296,7 +1313,7 @@ if (trigger.kind === 'sessionLifecycle') {
     return armedWorkflow ? { ...committed, savedArmedWorkflow: armedWorkflow } : committed;
   };
   const pause = params.automations.pause;
-  return createWorkflowTriggerActions({
+  const actions = createWorkflowTriggerActions({
     readAccountMode: async () => {
       const current = await resolveReadEncryption();
       if (current.kind !== 'available') unavailable('content_unavailable');
@@ -1365,21 +1382,28 @@ if (trigger.kind === 'sessionLifecycle') {
           }] });
         }
         if (existing && (existing.enabled || requested?.enabled === false)) {
-          if (!existing.enabled || !savedHealthCheck || !environment) return existing;
+          if (!existing.enabled || !savedHealthCheck || !environment) {
+            await reconcileWebhookPermissions(null, existing, signal);
+            return existing;
+          }
           const scopes = requesterScopes(existing);
-          return commitRequesterScopes(scopes, scopes, async () => existing, undefined, signal);
+          const committed = await commitRequesterScopes(scopes, scopes, async () => existing, undefined, signal);
+          await reconcileWebhookPermissions(null, committed, signal);
+          return committed;
         }
         if (existing) {
           const nextScopes = requesterScopes({ ...existing, enabled: true });
-          return commitRequesterScopes(requesterScopes(existing), nextScopes, async (armedWorkflow, keptGrant) => materializePrivateDetail(
+          const committed = await commitRequesterScopes(requesterScopes(existing), nextScopes, async (armedWorkflow, keptGrant) =>
             await params.automations.reconcile(existing.id, await sealReconcilePrivateDisplay({
               expectedTemplateVersion: existing.templateVersion, name: existing.name, description: existing.description,
               enabled: true, assignments: [], removedTriggers: [], ...(keptGrant ? { restrictedArmingGrant: keptGrant } : {}),
               triggers: existing.triggers.map(trigger => ({
                 kind: 'existing' as const, triggerId: trigger.id, expectedRevision: trigger.revision,
               })),
-            }, existing, false, armedWorkflow), existing, undefined, signal, caller)), beforeWrite, signal, { ...existing, recipe: existing.executionRecipe,
+            }, existing, false, armedWorkflow), existing, undefined, signal, caller), beforeWrite, signal, { ...existing, recipe: existing.executionRecipe,
             templateVersion: existing.templateVersion + 1, triggers: existing.triggers.map(definition => ({ id: definition.id, enabled: definition.enabled, definition })) });
+          await reconcileWebhookPermissions(existing, committed, signal);
+          return materializePrivateDetail(committed);
         }
         const nextTriggers = triggers.map(({ triggerId, trigger }) => ({ id: triggerId, enabled: trigger.enabled, definition: trigger }));
         const nextScopes = projectWorkflowRequesterScopeTargets({ ...input, id: input.automationId, triggers: nextTriggers });
@@ -1387,7 +1411,7 @@ if (trigger.kind === 'sessionLifecycle') {
         const privateTriggers = await Promise.all(triggers.map(async item => current ? { ...item,
           trigger: await preparePrivateTrigger(input.automationId, item.triggerId, 0, item.trigger, current, undefined,
             input.workflowDefinitionId, deploymentPreview) } : item));
-        return commitRequesterScopes([], nextScopes, async (armedWorkflow, keptGrant) => {
+        const committed = await commitRequesterScopes([], nextScopes, async (armedWorkflow, keptGrant) => {
           const written = bindArmedPresetController(await sealCreatePrivateDisplay({ ...input, triggers: privateTriggers,
             ...(keptGrant ? { restrictedArmingGrant: keptGrant } : {}) }, armedWorkflow));
           let committed: AutomationDefinitionDetail;
@@ -1412,10 +1436,12 @@ if (trigger.kind === 'sessionLifecycle') {
             }
             throw Object.assign(new Error('storage_unavailable', { cause: error }), { code: 'storage_unavailable' });
           }
-          return materializePrivateDetail(committed);
+          return committed;
         }, beforeWrite, signal, { recipe: input.executionRecipe, triggers: nextTriggers, templateVersion: input.executionRecipe?.templateVersion ?? 1,
           workflowDefinitionId: input.workflowDefinitionId ?? null, scopeSessionId: input.scopeSessionId ?? null,
           fixedMachineId: fixedMachine(input.assignments ?? []) });
+        await reconcileWebhookPermissions(null, committed, signal);
+        return materializePrivateDetail(committed);
       },
       reconcile: async (automationId, request, row, beforeWrite, signal, caller, preserveExistingCustody) => {
         if (!row || row.id !== automationId || row.templateVersion !== request.expectedTemplateVersion) unavailable('currentness_conflict');
@@ -1558,20 +1584,23 @@ if (trigger.kind === 'sessionLifecycle') {
         const plainMessageScope = fixedMachineId && !scopeSessionId && input.enabled && row.triggers.length === 0 && nextTriggers.length === 0
           ? { scopeId: automationId, machineId: fixedMachineId, automationId } : undefined;
         const reconciled: AutomationDefinitionReconcileRequest = { ...input, triggers };
-        return commitRequesterScopes(requesterScopes(row), nextScopes, async (armedWorkflow, keptGrant) => materializePrivateDetail(
+        const committed = await commitRequesterScopes(requesterScopes(row), nextScopes, async (armedWorkflow, keptGrant) =>
           await params.automations.reconcile(automationId,
             bindArmedPresetController(await sealReconcilePrivateDisplay({ ...reconciled,
               ...(keptGrant ? { restrictedArmingGrant: keptGrant } : {}) }, row, observationDisplayStored, armedWorkflow), row), row, undefined, signal, caller),
-        ), beforeWrite, signal, { recipe: input.executionRecipe ?? row.executionRecipe, triggers: nextTriggers,
+        beforeWrite, signal, { recipe: input.executionRecipe ?? row.executionRecipe, triggers: nextTriggers,
           templateVersion: input.executionRecipe?.templateVersion ?? row.templateVersion + 1,
           workflowDefinitionId: input.workflowDefinitionId === undefined ? row.workflowDefinitionId : input.workflowDefinitionId,
           scopeSessionId, fixedMachineId, plainMessageScope }, preserveExistingCustody);
+        await reconcileWebhookPermissions(row, committed, signal);
+        return materializePrivateDetail(committed);
       },
       delete: async (automationId, current, signal) => {
-        if (!params.workflowRequesterCustody) return params.automations.delete(automationId);
+        if (!params.workflowRequesterCustody && !params.reconcileWebhookPermissions) return params.automations.delete(automationId);
         const previous = current ?? await params.automations.get(automationId);
+        if (previous) await reconcileWebhookPermissions(previous, null, signal);
         const result = await params.automations.delete(automationId);
-        if (previous) await retireRequesterScopes(requesterScopes(previous), [], signal);
+        if (previous && params.workflowRequesterCustody) await retireRequesterScopes(requesterScopes(previous), [], signal);
         return result;
       },
       ...(params.automations.runNow ? { runNow: params.automations.runNow } : {}),
@@ -1673,6 +1702,21 @@ if (trigger.kind === 'sessionLifecycle') {
       return legacyContext(converted.definition, converted.project);
     },
   });
+  return Object.assign(actions, {
+    async reconcileWebhookEndpointPermissions(webhookEndpointId: string, signal?: AbortSignal) {
+      if (!params.reconcileWebhookPermissions) return;
+      let cursor: string | null = null;
+      do {
+        signal?.throwIfAborted();
+        const page = await listDefinitionDetails(cursor ? { cursor } : {});
+        for (const row of page.automations) {
+          signal?.throwIfAborted();
+          if (row.enabled) await reconcileWebhookPermissions(null, row, signal, webhookEndpointId);
+        }
+        cursor = page.nextCursor;
+      } while (cursor);
+    },
+  });
 }
 
 type HealthCheckSourceReaderParams = Readonly<{
@@ -1760,11 +1804,11 @@ export function createAccountHealthCheckSourceReaderV1(params: HealthCheckSource
   return async (sourceInstanceId: string) => (await read([sourceInstanceId])).get(sourceInstanceId) ?? null;
 }
 
-export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccountHostParams): WorkflowTriggerActions {
-  const withOperationHistory = <Result>(run: (owner: WorkflowTriggerActions) => Promise<Result>, scopedParams = params) =>
+export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccountHostParams): AccountWorkflowTriggerActions {
+  const withOperationHistory = <Result>(run: (owner: AccountWorkflowTriggerActions) => Promise<Result>, scopedParams = params) =>
     withRetainedAccountHistory(readHistory => run(createAccountWorkflowTriggerActionOwner(scopedParams, readHistory)));
   const withAccountWitness = async <Result>(
-    run: (owner: WorkflowTriggerActions) => Promise<Result>,
+    run: (owner: AccountWorkflowTriggerActions) => Promise<Result>,
     readOnly: boolean,
   ) => {
     let writeEncryption: Promise<AdmittedAutomationAccountEncryptionV1> | undefined;
@@ -1785,7 +1829,7 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
     });
     return { result, encryption };
   };
-  const readWithAccountWitness = async <Result>(read: (owner: WorkflowTriggerActions) => Promise<Result>) => {
+  const readWithAccountWitness = async <Result>(read: (owner: AccountWorkflowTriggerActions) => Promise<Result>) => {
     // Borrow the connection witness for opening; a fresh read still fences disclosure.
     const { result, encryption } = await withAccountWitness(read, true);
     if (encryption) {
@@ -1795,9 +1839,11 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
     }
     return result;
   };
-  const writeWithAccountWitness = async <Result>(write: (owner: WorkflowTriggerActions) => Promise<Result>) =>
+  const writeWithAccountWitness = async <Result>(write: (owner: AccountWorkflowTriggerActions) => Promise<Result>) =>
     (await withAccountWitness(write, false)).result;
   return {
+    reconcileWebhookEndpointPermissions: (webhookEndpointId, signal) =>
+      writeWithAccountWitness(owner => owner.reconcileWebhookEndpointPermissions(webhookEndpointId, signal)),
     prepareMutation: input => withOperationHistory(owner => owner.prepareMutation(input)),
     readActorConsent: (input, caller) => withOperationHistory(owner => owner.readActorConsent(input, caller)),
     saveActorConsent: (input, caller) => withOperationHistory(owner => owner.saveActorConsent(input, caller)),

@@ -1,6 +1,12 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
 
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { derivePrivateBrokerOccurrenceIdV1 } from '@happier-dev/protocol/deployments/privateBrokerOccurrenceIdV1';
+import type { BrokerWebhookVerifierReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import {
@@ -16,7 +22,7 @@ import {
     computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1,
     createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1,
     createBrokerPermissionWithdrawalReceiptSigningInputV1, createBrokerPermissionWithdrawalSigningInputV1,
-    type BrokerPermissionRefV1, type BrokerPermissionV1, type BrokerScheduledPermissionSubjectV1, type BrokerPermissionWithdrawalReceiptV1, type BrokerScheduledJobV1,
+    isBrokerEventPermissionV1, type BrokerEventPermissionV1, type BrokerPermissionRefV1, type BrokerStandingPermissionV1, type BrokerScheduledPermissionSubjectV1, type BrokerPermissionWithdrawalReceiptV1, type BrokerScheduledJobV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
@@ -25,6 +31,7 @@ import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/bro
 import { admitBrokerAccount } from './privateBrokerAccountStore';
 import { openBrokerEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import { readPinnedBrokerReceiptSeed, signBrokerReceipt } from './privateBrokerReceiptSigning';
+import { readPrivateWebhookVerifierEntry } from './privateWebhookBroker';
 import { isPrivateBrokerDueOccurrence } from './privateBrokerSchedule';
 import type { connectPrivateBrokerStore } from './privateBrokerStore';
 import { brokerFailure, brokerUnavailable } from './runPrivateBrokerOperation';
@@ -35,7 +42,7 @@ type Store = Awaited<ReturnType<typeof connectPrivateBrokerStore>>;
 type PermissionRow = Readonly<{
     scope: { homeId: string; accountId: string; brokerId: string };
     target: {
-        permission: BrokerPermissionV1;
+        permission: BrokerStandingPermissionV1;
         digest: string;
         receipt?: BrokerPermissionWithdrawalReceiptV1;
         occurrenceOperationId?: string | ScheduleOccurrenceIdentity;
@@ -50,9 +57,10 @@ const signerUnavailable = () => brokerFailure('broker_signer_unavailable');
 const withdrawn = () => brokerFailure('broker_credential_withdrawn');
 const permissionResourceId = (id: string) => `permission:${id}`;
 const delegate = z.strictObject({ receiptSeed: z.string() });
+const eventDelegate = z.extend(delegate, { target: StrictJsonValueSchema });
 
 function scheduledOperationId(
-    permission: Extract<BrokerPermissionV1, { endsAt: number }>, scheduledFor: number,
+    permission: Extract<BrokerStandingPermissionV1, { endsAt: number }>, scheduledFor: number,
     actionId: BrokerPressV1['actionId'], origin?: ScheduleOccurrenceIdentity,
 ): string {
     const { subject, homeId, brokerId } = permission;
@@ -69,7 +77,7 @@ export async function admitPrivateBrokerSchedulePress(store: Store, press: Broke
     const row = await readPermission(store, ref.permissionId);
     if (!matchesPermission(row, ref, { ...press, ownerAccountId: press.requester.accountId })) return undefined;
     const { permission } = row.target;
-    if (!('endsAt' in permission) || permission.subject.schedule.kind !== 'once' || permission.actions[0]?.actionId !== press.actionId
+    if (isBrokerEventPermissionV1(permission) || !('endsAt' in permission) || permission.subject.schedule.kind !== 'once' || permission.actions[0]?.actionId !== press.actionId
         || permission.subject.requester.sessionId !== press.requester.sessionId
         || !press.entries.every(entry => permission.entries.some(pin => pin.entryDigest === entry.entryDigest))) return undefined;
     return permissionResourceId(ref.permissionId);
@@ -90,13 +98,38 @@ function matchesPermission(row: PermissionRow | undefined, ref: BrokerPermission
         && row.scope.homeId === homeId && row.scope.brokerId === brokerId && row.scope.accountId === ownerAccountId;
 }
 
-async function openReceiptSeed(permission: BrokerPermissionV1, envelope: BrokerSealedSecretV1 | null, keyring: BrokerEntryKeyring) {
+async function openPermissionDelegate<T extends z.ZodMiniType>(
+    permission: BrokerStandingPermissionV1, envelope: BrokerSealedSecretV1 | null, keyring: BrokerEntryKeyring, schema: T,
+) {
     if (!envelope || computeBrokerPermissionDelegateDigestV1(envelope) !== permission.sealedDelegateDigest) return null;
     const key = readBrokerEntryWrappingKey(keyring, envelope.keyId);
     if (!key) return null;
     const { sealedDelegateDigest: _digest, ...header } = permission;
-    const opened = await openBrokerEntrySecret(key, createBrokerPermissionDelegateContextV1(header, envelope.keyId), envelope, delegate);
+    return openBrokerEntrySecret(key, createBrokerPermissionDelegateContextV1(header, envelope.keyId), envelope, schema);
+}
+
+async function openReceiptSeed(permission: BrokerStandingPermissionV1, envelope: BrokerSealedSecretV1 | null, keyring: BrokerEntryKeyring) {
+    const opened = await openPermissionDelegate(permission, envelope, keyring, isBrokerEventPermissionV1(permission) ? eventDelegate : delegate);
     return opened ? readPinnedBrokerReceiptSeed(opened.receiptSeed, permission.receiptPublicKey) : null;
+}
+
+function readVerifierReference(permission: BrokerEventPermissionV1): BrokerWebhookVerifierReferenceV1 {
+    const { v, brokerId, homeId, ownerAccountId: accountId, subject: { endpoint, verifierEntryDigest } } = permission;
+    return { v, brokerId, homeId, accountId, endpoint, verifierEntryDigest };
+}
+
+function supportsWorkflowEvent(permission: BrokerEventPermissionV1, target: unknown): boolean {
+    const { actions: [{ actionId }], subject: { trigger, requester }, ownerAccountId } = permission;
+    return actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !!trigger
+        && requester.accountId === ownerAccountId && requester.sessionId === null
+        && createCanonicalJsonSigningInput(trigger) === createCanonicalJsonSigningInput(target);
+}
+
+async function openEventTarget(permission: BrokerEventPermissionV1, envelope: BrokerSealedSecretV1 | null, keyring: BrokerEntryKeyring) {
+    const opened = await openPermissionDelegate(permission, envelope, keyring, eventDelegate);
+    const [{ actionId, rule }] = permission.actions;
+    if (!opened || computeActionInputApprovalDigestV1(actionId, opened.target) !== rule.targetDigest) return null;
+    return opened;
 }
 
 export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, store: Store, settings: BrokerPressTimeSettings & Readonly<{
@@ -104,6 +137,7 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
     authenticatedHome: (request: FastifyRequest) => string | undefined;
     supportsAction: (actionId: BrokerPressV1['actionId'], kind: BrokerScheduledPermissionSubjectV1['schedule']['kind']) => boolean | Promise<boolean>;
     supportsScopedAction: (actionId: BrokerPressV1['actionId']) => Promise<boolean>;
+    supportsEvent?: (permission: BrokerEventPermissionV1, projected: unknown) => boolean;
 }> & BrokerEntryKeyring) {
     const matchesHome = (input: Pick<BrokerPressV1, 'homeId' | 'brokerId'>, request: FastifyRequest) =>
         input.brokerId === settings.brokerId && input.homeId === settings.authenticatedHome(request);
@@ -144,20 +178,20 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
 
         const now = Date.now();
         if (!hasValidBrokerPressTime({ issuedAt, expiresAt: issuedAt + settings.proofLifetimeMs }, now, settings)
-            || ('endsAt' in permission && (
-                subject.kind !== 'schedule'
-                || subject.requester.accountId !== accountId
-                || permission.endsAt <= now
-                || (subject.schedule.kind === 'once'
-                    && (subject.schedule.scheduledAt < permission.startsAt || subject.schedule.scheduledAt >= permission.endsAt))
-                || permission.actions.length !== 1 || !await settings.supportsAction(permission.actions[0]!.actionId, subject.schedule.kind)
+            || (subject.kind !== 'person' && subject.requester.accountId !== accountId)
+            || ('endsAt' in permission && permission.endsAt !== undefined && permission.endsAt <= now)
+            || (!isBrokerEventPermissionV1(permission) && 'endsAt' in permission && (
+                (permission.subject.schedule.kind === 'once'
+                    && (permission.subject.schedule.scheduledAt < permission.startsAt || permission.subject.schedule.scheduledAt >= permission.endsAt))
+                || permission.actions.length !== 1
+                || !await settings.supportsAction(permission.actions[0]!.actionId, permission.subject.schedule.kind)
             ))) {
             return reply.code(403).send(brokerUnavailable());
         }
         const digests = entries.map(pin => pin.entryDigest);
         const pins = await store.readEntries(digests);
-        const computer = 'endsAt' in permission ? permission.computer : undefined;
-        const scheduledActionId = 'endsAt' in permission ? permission.actions[0]!.actionId : undefined;
+        const computer = !isBrokerEventPermissionV1(permission) && 'endsAt' in permission ? permission.computer : undefined;
+        const scheduledActionId = !isBrokerEventPermissionV1(permission) && 'endsAt' in permission ? permission.actions[0]!.actionId : undefined;
         if (Boolean(computer) !== (scheduledActionId === MANAGED_ACQUIRE_ACTION_ID_V1)) return reply.code(403).send(brokerUnavailable());
         const ownerKey = computer?.renterSigningPublicKey ?? pins[0]?.scope.ownerSigningPublicKey;
         if (!ownerKey || pins.length !== digests.length
@@ -167,12 +201,26 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             return reply.code(403).send(signerUnavailable());
         }
         if (pins.some(pin => pin.withdrawn)) return reply.code(403).send(withdrawn());
-        const receiptSeed = await openReceiptSeed(permission, sealedDelegate, settings);
+        let receiptSeed;
+        if (isBrokerEventPermissionV1(permission)) {
+            const credential = await readPrivateWebhookVerifierEntry(store, readVerifierReference(permission));
+            const opened = await openEventTarget(permission, sealedDelegate, settings);
+            const ref = credential?.row.scope.ref;
+            const sep3415 = ref && 'service' in ref && ref.service.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1
+                && ref.service.localId === SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1;
+            if (!opened || !(sep3415 ? supportsWorkflowEvent(permission, opened.target)
+                : credential?.verifier.projectEvent && settings.supportsEvent?.(permission, opened.target))) {
+                return reply.code(403).send(brokerUnavailable());
+            }
+            receiptSeed = await readPinnedBrokerReceiptSeed(opened.receiptSeed, permission.receiptPublicKey);
+        } else {
+            receiptSeed = await openReceiptSeed(permission, sealedDelegate, settings);
+        }
         if (!receiptSeed) return reply.code(403).send(brokerUnavailable());
         receiptSeed.fill(0);
 
         const scope = { homeId, accountId, brokerId };
-        const stagedReplacement = 'endsAt' in permission && permission.withdrawsPredecessor ? permission : undefined;
+        const stagedReplacement = 'withdrawsPredecessor' in permission && permission.withdrawsPredecessor ? permission : undefined;
         let occurrenceOperationId: PermissionRow['target']['occurrenceOperationId'];
         if (stagedReplacement && replaces) {
             const { actionId } = stagedReplacement.actions[0]!;
@@ -180,7 +228,7 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             const predecessor = await readPermission(store, replaces.permissionId);
             if (!matchesPermission(predecessor, replaces, permission)) return reply.code(403).send(brokerUnavailable());
             const prior = predecessor.target.permission;
-            if (!('endsAt' in prior)) return reply.code(403).send(brokerUnavailable());
+            if (isBrokerEventPermissionV1(prior) || !('endsAt' in prior)) return reply.code(403).send(brokerUnavailable());
             const previous = prior.subject;
             if (prior.actions[0]?.actionId !== actionId || previous.schedule.kind !== schedule.schedule.kind
                 || previous.automationId !== schedule.automationId || previous.triggerId !== schedule.triggerId
@@ -208,10 +256,18 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
                 ORDER BY revision DESC, (target #>> '{permission,issuedAt}')::bigint DESC, resource_id DESC
                 LIMIT 1
             ), predecessor AS (
-                SELECT resource_id FROM broker_credential_binding
+                SELECT resource_id, target FROM broker_credential_binding
                 WHERE resource_id = $6 AND scope = $2::jsonb AND target->>'kind' = 'permission'
                   AND target->>'digest' = $7 AND target #>> '{permission,subject,kind}' = $8
                   AND ($8 <> 'person' OR resource_id IN (SELECT resource_id FROM person_permissions))
+                  AND ($8 <> 'event' OR signing_public_key = $4)
+            ), event_successor AS (
+                SELECT successor.target FROM broker_credential_binding AS successor
+                JOIN predecessor ON successor.target #>> '{permission,replaces,permissionId}' = predecessor.target #>> '{permission,permissionId}'
+                WHERE $8 = 'event' AND successor.scope = $2::jsonb AND successor.signing_public_key = $4
+                  AND successor.target->>'kind' = 'permission' AND successor.target #>> '{permission,subject,kind}' = 'event'
+                  AND successor.target #>> '{permission,replaces,permissionDigest}' = $7
+                LIMIT 1
             ), key_change AS (
                 SELECT * FROM latest_person WHERE member_key <> $11
             ), enrolled AS (
@@ -219,6 +275,7 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
                 SELECT $1, COALESCE((SELECT revision + 1 FROM latest_person), 1), $2::jsonb, $3::jsonb, $4, $5::jsonb
                 WHERE ($6::text IS NULL OR EXISTS (SELECT 1 FROM predecessor))
                   AND NOT EXISTS (SELECT 1 FROM key_change WHERE resource_id NOT IN (SELECT resource_id FROM predecessor))
+                  AND NOT EXISTS (SELECT 1 FROM event_successor)
                 ON CONFLICT (resource_id) DO NOTHING RETURNING resource_id
             ), replaced AS (
                 UPDATE broker_credential_binding SET withdrawn = true
@@ -230,7 +287,8 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             UNION ALL
             SELECT NULL::text, jsonb_build_object(
                 'permissionId', target #>> '{permission,permissionId}', 'permissionDigest', target->>'digest'
-            ) FROM key_change WHERE NOT EXISTS (SELECT 1 FROM enrolled)
+            ) FROM (SELECT target FROM key_change UNION ALL SELECT target FROM event_successor) AS refusal
+            WHERE NOT EXISTS (SELECT 1 FROM enrolled)
         `, [permissionResourceId(permissionId), scope, { kind: 'permission', permission, digest: permissionDigest,
             ...(occurrenceOperationId ? { occurrenceOperationId } : {}) },
             ownerKey, sealedDelegate, replaces ? permissionResourceId(replaces.permissionId) : null, replaces?.permissionDigest ?? null,
@@ -337,7 +395,7 @@ export async function admitPrivateBrokerPersonPermission(
 async function readScheduledManualOperationIds(store: Store, { scope, target }: PermissionRow): Promise<string[]> {
     const { permission, manualOperations } = target;
     const ownOperationIds = Object.values(manualOperations ?? {});
-    if (!('endsAt' in permission) || !permission.withdrawsPredecessor || !permission.replaces) return [...new Set(ownOperationIds)];
+    if (isBrokerEventPermissionV1(permission) || !('endsAt' in permission) || !permission.withdrawsPredecessor || !permission.replaces) return [...new Set(ownOperationIds)];
 
     // Staged predecessors keep their receipts after withdrawal, including presses that finish after enrollment.
     const { rows } = await store.pool.query<{ operation_id: string }>(`
@@ -370,7 +428,7 @@ export async function admitPrivateBrokerScheduledJob(
     if (!matchesPermission(row, occurrence.permission, occurrence)) return brokerUnavailable();
     if (row.withdrawn && computer) return withdrawn();
     const { permission } = row.target;
-    if (!('endsAt' in permission)) return signerUnavailable();
+    if (isBrokerEventPermissionV1(permission) || !('endsAt' in permission)) return signerUnavailable();
     if (permission.computer?.renterSigningPublicKey !== computer?.renterSigningPublicKey) return signerUnavailable();
     const { subject, startsAt, endsAt, issuedAt } = permission;
     if (subject.kind !== 'schedule' || (subject.requester.sessionId !== null && !allowsSessionRequester)) return signerUnavailable();
@@ -406,4 +464,38 @@ export async function admitPrivateBrokerScheduledJob(
         issuedAt, operandId: permission.permissionId,
         manualOperationIds,
     };
+}
+
+export async function admitPrivateBrokerWebhookEvent(
+    store: Store, reference: BrokerWebhookVerifierReferenceV1, ref: BrokerPermissionRefV1,
+    evidence: Readonly<{ occurrenceId: string; signedAt?: number }>,
+    event: Readonly<{ kind: string; facts: Readonly<Record<string, unknown>> }>,
+    now: number, settings: BrokerEntryKeyring & Pick<BrokerPressTimeSettings, 'restoredAt'>,
+) {
+    const row = await readPermission(store, ref.permissionId);
+    if (!matchesPermission(row, ref, { ...reference, ownerAccountId: reference.accountId }) || row.withdrawn) return;
+    const { permission } = row.target;
+    if (!isBrokerEventPermissionV1(permission)) return;
+    const pinned = readVerifierReference(permission);
+    if (pinned.endpoint.routeId !== reference.endpoint.routeId || pinned.endpoint.endpointId !== reference.endpoint.endpointId) return;
+    const entries = await store.readEntries([pinned.verifierEntryDigest, reference.verifierEntryDigest]);
+    if (entries.length === 0 || entries.some(entry => entry.withdrawn || entry.entry_digest !== entries[0]!.entry_digest)
+        || (pinned.verifierEntryDigest !== reference.verifierEntryDigest && entries.length !== 2)) return;
+    const { issuedAt, startsAt, endsAt, subject, actions: [{ actionId }] } = permission;
+    if (!isAfterBrokerRestore(issuedAt, settings.restoredAt) || now < startsAt || (endsAt !== undefined && now >= endsAt)
+        || (evidence.signedAt !== undefined && evidence.signedAt < issuedAt)
+        || !subject.events.includes(event.kind)
+        || Object.entries(subject.filter).some(([key, value]) => !Object.hasOwn(event.facts, key)
+            || createCanonicalJsonSigningInput(event.facts[key]) !== createCanonicalJsonSigningInput(value))) return;
+    const opened = await openEventTarget(permission, row.envelope, settings);
+    if (!opened) return;
+    const source = createCanonicalJsonSigningInput([permission.permissionId, subject.trigger ?? null, evidence.occurrenceId]);
+    const operationId = derivePrivateBrokerOccurrenceIdV1('happier:broker:webhook-event:v1', permission.homeId,
+        permission.ownerAccountId, source, 0);
+    const digest = computeCanonicalDomainSeparatedDigest('happier:broker:webhook-event-body:v1', [
+        ref.permissionDigest, actionId, evidence.occurrenceId,
+    ]);
+    return { permission, target: opened.target, operationId, digest,
+        digests: permission.entries.map(entry => entry.entryDigest),
+        permissionResourceId: permissionResourceId(permission.permissionId) };
 }

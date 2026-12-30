@@ -51,7 +51,7 @@ export function digestBrokerRentalPresetLaunchV1(launch: BrokerRentalPresetLaunc
     return computeCanonicalDomainSeparatedDigest('happier:broker:rental-preset-launch:v1', [createCanonicalJsonSigningInput(launch)]);
 }
 
-export const BrokerRentalStartV1Schema = z.strictObject({
+export const BrokerRentalStartV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('rental-start'),
     entries: z.array(z.strictObject({
         entryDigest: BrokerEntrySuccessV1Schema.shape.entryDigest,
@@ -72,7 +72,7 @@ export const BrokerRentalStartV1Schema = z.strictObject({
     z.refine(start => start.workflow === undefined || start.retention.kind === 'run'),
     z.refine(start => !start.entries.some(entry => entry.presetLaunchDigest !== undefined)
         || (start.retention.kind !== 'scheduled-run' && start.region === undefined)),
-);
+));
 export type BrokerRentalStartV1 = z.output<typeof BrokerRentalStartV1Schema>;
 
 export function brokerRentalOperandContext(operationId: string, keyId: string): Uint8Array {

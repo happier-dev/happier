@@ -1,3 +1,5 @@
+import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { projectBrokerWebhookVerifier } from "./privateWebhookCredential";
 import { randomBytes as nodeRandomBytes, randomUUID } from "node:crypto";
 
 import { PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointIdV1Schema, PluginWebhookEndpointReadResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRevokeResultV1Schema, PluginWebhookPublicUrlV1Schema, PluginWebhookRoutingPolicyV1Schema, formatPluginWebhookEndpointIdV1, type PluginWebhookEndpointEnsureInputV1, type PluginWebhookEndpointEnsureResultV1, type PluginWebhookEndpointReadResultV1, type PluginWebhookEndpointRetargetResultV1, type PluginWebhookEndpointRevokeResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -162,7 +164,7 @@ type AuthorizeSharedInstallationV1 = (params: Readonly<{
 
 export type PluginWebhookEndpointStoreV1 = Readonly<{
     ensure(input: PluginWebhookEndpointEnsureInputV1 & Readonly<{ accountId: string }>): Promise<PluginWebhookEndpointEnsureResultV1>;
-    read(input: Readonly<{ accountId: string; webhookEndpointId: string }>): Promise<PluginWebhookEndpointReadResultV1>;
+    read(input: Readonly<{ accountId: string; webhookEndpointId: string; includeBrokerVerifier?: true }>): Promise<PluginWebhookEndpointReadResultV1>;
     revoke(input: Readonly<{
         accountId: string;
         webhookEndpointId: string;
@@ -652,6 +654,7 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
 export async function readPluginWebhookEndpointV1(params: Readonly<{
     accountId: string;
     webhookEndpointId: string;
+    includeBrokerVerifier?: true;
     publicBaseUrl: string;
     /**
      * Read resolves claimable-target currentness itself. Without it the one
@@ -678,12 +681,13 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
             providerConfirmedAt: true,
             handlerActionId: true,
             routingPolicy: true,
+            providerRepositoryHookId: true,
             createdAt: true,
             targetMachineId: true,
             targetMachineInstallationId: true,
             targetMaterializationId: true,
             targetPluginVersion: true,
-            route: { select: { opaqueRouteId: true, enabled: true, revokedAt: true, verifierKind: true } },
+            route: { select: { id: true, opaqueRouteId: true, enabled: true, revokedAt: true, verifierKind: true, privateBrokerCredential: true } },
         },
     });
     if (
@@ -720,7 +724,10 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
         : "unavailable" as const;
     const senderPolicyKind = readPluginWebhookSenderPolicyKindV1(endpoint.route.verifierKind);
     const routingPolicy = readPublicWebhookRoutingPolicyV1(endpoint.pluginId, endpoint.webhookContributionId, endpoint.routingPolicy);
+    const brokerVerifier = params.includeBrokerVerifier && endpoint.routingKind === 'accountEndpoint'
+        ? projectBrokerWebhookVerifier(endpoint.route, endpoint.providerRepositoryHookId) : undefined;
     return PluginWebhookEndpointReadResultV1Schema.parse({
+        ...(brokerVerifier ? { brokerVerifier } : {}),
         webhookEndpointId: endpoint.id,
         revision: endpoint.revision,
         contribution: { pluginId: endpoint.pluginId, localId: endpoint.webhookContributionId },
@@ -1199,6 +1206,10 @@ export function createPluginWebhookEndpointStoreV1(options: Readonly<{
                 }> | null;
             } = { value: null };
             const { accountId, ...actionInput } = input;
+            if (input.webhookContribution.pluginId === TELEGRAM_CHANNEL_PLUGIN_ID
+                && input.webhookContribution.localId === TELEGRAM_UPDATES_WEBHOOK_ID && readPrivateDeploymentBrokerOrigin()) {
+                throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
+            }
             const resolveEnsureTarget = async (tx: Tx) => {
                 const target = await options.resolveTarget({
                     tx, accountId, target: input.targetMaterialization,

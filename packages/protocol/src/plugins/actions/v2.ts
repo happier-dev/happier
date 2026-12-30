@@ -291,13 +291,11 @@ export type PluginActionConfirmationWhenV2 = z.infer<typeof PluginActionConfirma
 // Other typed choices still carry strict JSON through the neutral value owner.
 const PluginActionStaticOptionValueV2Schema = lazyZodSchema(() => InputOptionValueSchema.check(z.refine(value => !QualifiedConnectedAccountRefSchema.safeParse(value).success, { message: 'Static Connected Account choices require the purpose-derived field capability.' })));
 
-const PluginActionInputHintsSchemasV2 = createActionInputHintsSchemasWithoutOptionsSource(
+/** Plugin authors have no arbitrary option-source selector. */
+export const PluginActionInputHintsV2Schema = lazyZodSchema(() => createActionInputHintsSchemasWithoutOptionsSource(
   PluginLocalizedStringV2Schema,
   PluginActionStaticOptionValueV2Schema,
-);
-
-/** Plugin authors have no arbitrary option-source selector. */
-export const PluginActionInputHintsV2Schema = PluginActionInputHintsSchemasV2.hintsSchema;
+).hintsSchema);
 export type PluginActionInputHintsV2 = z.infer<typeof PluginActionInputHintsV2Schema>;
 
 function widgetMatchesInputLeaf(
