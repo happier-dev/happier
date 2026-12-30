@@ -54,11 +54,11 @@ it('offers direct assignments and preserves their identity through return and la
     });
     const initial = draft(input);
     expect(initial).toEqual({ sourceId: 'run:run-oldest', parts: [
-        { key: 'run:run-oldest', title: 'oldest', group: 'working', work: { state: 'working', attempt: { sessionId: 'lead', runId: 'run-oldest' } } },
-        { key: 'agent:waiting', title: 'waiting', group: 'needs_you', work: { state: 'working', attempt: { sessionId: 'lead' } } },
-        { key: 'session:working', title: 'working', group: 'working', work: { state: 'working', attempt: { sessionId: 'working' } } },
-        { key: 'run:run-failed', title: 'retry', group: 'can_start' },
-        { key: 'run:assigned-workflow', title: 'Assigned Work', group: 'working',
+        { key: 'run:run-oldest', workerKey: 'agent:oldest', title: 'oldest', group: 'working', work: { state: 'working', attempt: { sessionId: 'lead', runId: 'run-oldest' } } },
+        { key: 'agent:waiting', workerKey: 'agent:waiting', title: 'waiting', group: 'needs_you', work: { state: 'working', attempt: { sessionId: 'lead' } } },
+        { key: 'session:working', workerKey: 'session:working', title: 'working', group: 'working', work: { state: 'working', attempt: { sessionId: 'working' } } },
+        { key: 'run:run-failed', workerKey: 'agent:retry', title: 'retry', group: 'can_start' },
+        { key: 'run:assigned-workflow', workerKey: 'run:assigned-workflow', title: 'Assigned Work', group: 'working',
             work: { state: 'working', attempt: { sessionId: 'lead', runId: 'assigned-workflow' } } },
     ] });
 
@@ -75,7 +75,7 @@ it('offers direct assignments and preserves their identity through return and la
     }, [returned]);
     expect(otherDevice.sourceId).toBe(initial.sourceId);
     expect(otherDevice.parts[0]).toEqual({
-        key: 'run:run-oldest', title: 'oldest', group: 'ready_for_review',
+        key: 'run:run-oldest', workerKey: 'agent:other-device-entry', title: 'oldest', group: 'ready_for_review',
         work: { state: 'returned', attempt: { sessionId: 'lead', runId: 'run-oldest' }, report: 'Checks passed.',
             results: [{ artifactId: 'checks', bodyVersion: 4 }] },
     });

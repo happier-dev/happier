@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { Pressable } from 'react-native';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { INTERNAL_TASK_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     InternalTaskPlanCreateAppliedSchema,
+    type InternalTaskSnapshotSchema,
     InternalTaskPlanCreateInputSchema,
 } from '@happier-dev/protocol/actions/internalTaskActions';
 
@@ -24,7 +26,7 @@ import { t } from '@/text';
 import { useSaveWorkAsTasks } from './useSaveWorkAsTasks';
 import { projectWork, type WorkProjection, type WorkProjectionInput } from './workProjection';
 
-const { write, read } = vi.hoisted(() => ({ write: vi.fn(), read: vi.fn() }));
+const { write, read, list } = vi.hoisted(() => ({ write: vi.fn(), read: vi.fn(), list: vi.fn() }));
 
 // The Task Action endpoint is the boundary. Keep the front door, mounted
 // Account admission, Work projection, save hook and rendered line real.
@@ -34,6 +36,7 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
         ...original,
         createFrontDoorActionExecute: (executor, options) => original.createFrontDoorActionExecute(executor ?? {
             execute: (id, input, context) => {
+                if (id === INTERNAL_TASK_LIST_ACTION_ID_V1) return list(input, context?.expectedAccountId, context?.serverId);
                 if (id !== 'tasks.internal.read') throw new Error(`Unexpected Action read: ${id}`);
                 return read(input, context?.expectedAccountId);
             },
@@ -49,6 +52,7 @@ installDisconnectedServerSocketBoundary();
 beforeEach(() => {
     write.mockReset();
     read.mockReset();
+    list.mockReset();
 });
 afterEach(standardCleanup);
 
@@ -127,6 +131,10 @@ async function setup() {
             }),
         };
     };
+    const listed = (todos: readonly TaskSnapshot[] = [], accountId = 'owner', resolvedHome = serverId): ActionExecuteResult => ({
+        ok: true, result: { status: 'ok', scope: { serverId: resolvedHome, accountId }, todos, undoneOrder: [], completedOrder: [] },
+    });
+    list.mockImplementation((_input, accountId, resolvedHome) => listed([], accountId, resolvedHome));
     write.mockImplementation(success);
     const mount = async (initialProjection = work(lead.id), waitingForSaveBinding = false) => {
         const screen = await renderScreen(<WorkPane session={lead} projection={initialProjection} waitingForSaveBinding={waitingForSaveBinding} />);
@@ -142,7 +150,7 @@ async function setup() {
             save: () => screen.pressByTestIdAsync(SAVE),
         });
     };
-    return { home, lead, next, mount, success };
+    return { home, lead, next, mount, success, listed };
 }
 
 function savedText(counts: { count: number; needsYou: number; review: number; working: number; open: number }) {
@@ -182,15 +190,19 @@ it('writes all Work parts as they stand and shows the counts, including the wait
 });
 
 it('checks a lost reply using the original offer without writing a second time', async () => {
-    const { mount, success } = await setup();
+    const { mount, success, listed } = await setup();
+    list.mockResolvedValueOnce(listed([task('outside-task', {
+        state: 'started', claimedAt: 2, attemptBinding: { sessionId: 'checks' },
+    })]));
     write.mockImplementationOnce(async input => {
         const committed = success(input);
         read.mockResolvedValueOnce(committed);
         throw new TypeError('Connection lost after the Task Action committed');
     });
-    const screen = await mount();
+    const screen = await mount(work('lead', { reportSessions: TWO_HELPERS }));
     await screen.save();
     await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.saveUnsure')));
+    expect(InternalTaskPlanCreateInputSchema.parse(write.mock.calls[0]?.[0]).plan.tasks.map(({ id }) => id)).toEqual(['session:build']);
     expect(screen.findHostByTestId(CLOSE)).toBeNull();
     expect(screen.findHostByTestId(CHECK)).toBeTruthy();
 
@@ -201,6 +213,7 @@ it('checks a lost reply using the original offer without writing a second time',
     await screen.pressByTestIdAsync(CHECK);
     await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 1, needsYou: 0, review: 0, working: 1, open: 0 })));
     expect(read.mock.calls).toEqual([write.mock.calls[0]]);
+    expect(list).toHaveBeenCalledTimes(1);
     expect(write).toHaveBeenCalledTimes(1);
     expect(screen.findHostByTestId(CLOSE)).toBeTruthy();
 });
@@ -318,4 +331,108 @@ it('offers neither the action nor the line for Work outside the viewer’s own S
     expect(screen.findHostByTestId(SAVE)).toBeNull();
     expect(screen.findHostByTestId(LINE)).toBeNull();
     expect(write).toHaveBeenCalledTimes(1);
+});
+
+type TaskSnapshot = ReturnType<typeof InternalTaskSnapshotSchema.parse>;
+
+function task(id: string, facts: Partial<TaskSnapshot>): TaskSnapshot {
+    return { id, title: id, done: false, state: 'unstarted', createdAt: 1, updatedAt: 2, ...facts };
+}
+
+const TWO_HELPERS = [report('build', 'Build', 'in_progress', 1), report('checks', 'Checks', 'in_progress', 2)];
+
+it.each(['unloaded', 'stale'] as const)('reads current Tasks on press when Work’s list is %s', async mode => {
+    const { lead, mount, listed } = await setup();
+    const earlier = { ref: { kind: 'task', ownerAccountId: 'owner', taskId: 'outside-task' },
+        title: 'Checks', classification: { state: 'unstarted' }, assignedKey: 'session:checks' } as const;
+    const screen = await mount(work(lead.id, { reportSessions: TWO_HELPERS,
+        pieceSources: mode === 'stale' ? [earlier] : undefined }));
+    const current = createDeferred<ActionExecuteResult>();
+    list.mockReturnValueOnce(current.promise);
+    expect(list).not.toHaveBeenCalled();
+
+    await screen.save();
+    expect(screen.lineText()).toContain(t('session.planOutput.savingTasks', { count: 2 }));
+    await screen.save();
+    expect(list.mock.calls).toEqual([[{}, 'owner', lead.serverId]]);
+    expect(write).not.toHaveBeenCalled();
+    await act(async () => {
+        current.resolve(listed([
+            task('outside-task', { state: 'started', claimedAt: 2, attemptBinding: { sessionId: 'checks' } }),
+            task('assignment-only', { assignee: { kind: 'session', sessionId: 'build' } }),
+        ]));
+        await current.promise;
+    });
+
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 1, needsYou: 0, review: 0, working: 1, open: 0 })));
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(InternalTaskPlanCreateInputSchema.parse(write.mock.calls[0]?.[0]).plan.tasks.map(({ id }) => id)).toEqual(['session:build']);
+});
+
+it.each(['failed', 'refused'] as const)('refuses to write after a %s Task read and reads again on retry', async failure => {
+    const { mount } = await setup();
+    if (failure === 'failed') {
+        list.mockRejectedValueOnce(new TypeError('Connection lost reading Tasks'));
+    } else {
+        list.mockResolvedValueOnce({ ok: true, result: { status: 'refused', reason: 'action_denied' } });
+    }
+    const screen = await mount();
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.saveRefused')));
+    expect(write).not.toHaveBeenCalled();
+    expect(screen.findHostByTestId(CLOSE)).toBeTruthy();
+
+    await screen.pressByTestIdAsync(AGAIN);
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 1, needsYou: 0, review: 0, working: 1, open: 0 })));
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledTimes(1);
+});
+
+it('shows that nothing was added when all pressed helpers already stand on Tasks', async () => {
+    const { mount, listed } = await setup();
+    list.mockResolvedValueOnce(listed([
+        task('earlier-work', { state: 'ready_for_review', lastReturned: { by: { sessionId: 'build' }, version: 2 } }),
+        task('current-work', { state: 'started', claimedAt: 2, attemptBinding: { sessionId: 'checks' },
+            lastReturned: { by: { sessionId: 'unrelated' }, version: 1 } }),
+    ]));
+    const screen = await mount(work('lead', { reportSessions: TWO_HELPERS }));
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.workAlreadySaved')));
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(write).not.toHaveBeenCalled();
+    expect(screen.findHostByTestId(CLOSE)).toBeTruthy();
+});
+
+
+it('saves once when the Task list contains an unreadable Task', async () => {
+    const { lead, mount } = await setup();
+    list.mockResolvedValueOnce({ ok: true, result: {
+        status: 'ok', scope: { serverId: lead.serverId, accountId: 'owner' }, todos: [], undoneOrder: [], completedOrder: [],
+        unavailableTasks: [{
+            ownerAccountId: 'colleague', taskId: 'outside-task', error: 'task_content_unavailable', reason: 'recipient_key_pending',
+        }],
+    } });
+    const screen = await mount();
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 1, needsYou: 0, review: 0, working: 1, open: 0 })));
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(InternalTaskPlanCreateInputSchema.parse(write.mock.calls[0]?.[0]).plan.tasks.map(({ id }) => id)).toEqual(['session:build']);
+});
+
+it('drops the line and skips the write when the Account changes during the Task read', async () => {
+    const { home, mount, listed } = await setup();
+    const current = createDeferred<ActionExecuteResult>();
+    list.mockReturnValueOnce(current.promise);
+    const screen = await mount();
+    await screen.save();
+    expect(screen.lineText()).toContain(t('session.planOutput.savingTasks', { count: 1 }));
+    await act(async () => { await home.switchAccount('home', 'colleague'); });
+    await vi.waitFor(() => {
+        expect(screen.findHostByTestId(LINE)).toBeNull();
+        expect(screen.findHostByTestId(SAVE)).toBeTruthy();
+    });
+    await act(async () => { current.resolve(listed()); await current.promise; });
+    expect(write).not.toHaveBeenCalled();
+    expect(screen.findHostByTestId(LINE)).toBeNull();
 });

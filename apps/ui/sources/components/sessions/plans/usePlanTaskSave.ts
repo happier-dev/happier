@@ -7,6 +7,7 @@ import {
     type InternalTaskPlanCreateAppliedSchema,
     type InternalTaskPlanCreateInputSchema,
 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { INTERNAL_TASK_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { buildTriageEntryPageV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -22,12 +23,15 @@ import { canSavePlanTasks, type PlanTaskSaveState, type PlanVersionChange } from
 import { takePlanTasks, taskFailure } from './planTaskTakes';
 
 type PlanInput = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan'];
+type ListedTasks = Extract<ReturnType<typeof InternalTaskListOutputSchema.parse>, { status: 'ok' }>;
 type OfferedPlan = Readonly<Omit<PlanInput, 'compare' | 'copy' | 'joins' | 'revision' | 'tasks'> & {
     serverId?: string | null;
     tasks: Readonly<PlanInput['tasks']>;
     visible: boolean;
     /** The plan was answered. Another card or device may have saved its Tasks just before. */
     answered?: boolean;
+    /** A Work save selects from its pressed offer using the current Task list. */
+    selectTasksBeforeSave?: (list: ListedTasks) => readonly PlanInput['tasks'][number][];
 }>;
 type SavedPlanTasks = Pick<ReturnType<typeof InternalTaskPlanCreateAppliedSchema.parse>, 'jobTaskId' | 'tasks' | 'alreadySaved'>;
 type ActionReply = ReturnType<typeof InternalTaskCreateOutputSchema.parse> | ReturnType<typeof InternalTaskReadOutputSchema.parse>;
@@ -110,7 +114,7 @@ type Offer = {
 };
 
 /** Presents the bound Account's Task-owner answers for the offer currently on the card. */
-export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, title, milestones, tasks, visible, answered }: OfferedPlan) {
+export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, title, milestones, tasks, visible, answered, selectTasksBeforeSave }: OfferedPlan) {
     const home = serverId ?? resolveServerIdForSessionIdFromLocalCache(sessionId);
     const { binding, executeCaptured, executeValue, isCurrent, ready, resolution } = useMountedActionExecution(home);
     const scope = resolution.kind === 'bound' ? resolution.scope : null;
@@ -188,7 +192,8 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     const run = React.useCallback((
         operation: Exclude<Operation, 'lookup'>, shownChange?: PlanVersionChange,
     ): Promise<SavedPlanTasks | null> => {
-        if (active.current !== offer || !hasPlan) return Promise.resolve(null);
+        const selectTasks = operation === 'save' ? selectTasksBeforeSave : undefined;
+        if (active.current !== offer || (!hasPlan && !selectTasks)) return Promise.resolve(null);
         if (!binding || !isCurrent()) {
             if (operation === 'save' && !offer.pending && canSavePlanTasks(offer.presented.state)) publish({ state: { kind: 'refused', reason: 'task_scope_mismatch' } });
             return Promise.resolve(null);
@@ -219,16 +224,35 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
 
         const comparing = operation === 'compare';
         const reading = comparing || operation === 'check';
-        if (!reading) offer.lastWrite = plan;
+        if (!reading && !selectTasks) offer.lastWrite = plan;
         const inFlight: Presentation = comparing
             ? { state: { kind: 'changed', look: 'reading' }, openTaskId: prior.openTaskId }
             : { state: { kind: reading ? 'checking' : 'saving' } };
         publish(inFlight);
         const account = readServerAccountScopeOwnerLifetime(binding);
-        const pending = ask(plan, reading).then(async reply => {
+        const request = async (): Promise<Presentation | null> => {
+            if (selectTasks) {
+                try {
+                    const list = InternalTaskListOutputSchema.parse(await executeValue(INTERNAL_TASK_LIST_ACTION_ID_V1, {}));
+                    if (active.current !== offer || !isCurrent()) return null;
+                    if (list.status !== 'ok' || !areServerAccountScopesEqual(list.scope, binding.scope)) {
+                        return { state: { kind: 'refused', reason: 'task_content_unavailable' } };
+                    }
+                    const selected = selectTasks(list);
+                    if (selected.length === 0) return { state: { kind: 'saved', count: 0 }, saved: { tasks: [] } };
+                    plan = { ...plan, tasks: [...selected] };
+                    offer.lastWrite = plan;
+                } catch {
+                    return { state: { kind: 'refused', reason: 'task_content_unavailable' } };
+                }
+            }
+            const reply = await ask(plan, reading);
             const review = comparing || operation === 'revise'
                 ? await readReview(plan, reply, binding.scope.accountId, operation === 'revise') : undefined;
-            let result = presentReply(reply, operation, prior, review) ?? UNSURE;
+            return presentReply(reply, operation, prior, review) ?? UNSURE;
+        };
+        const pending = request().then(async result => {
+            if (!result) return null;
             if (operation === 'check' && result.saved && offer.checkUnconfirmedTake) {
                 if (await offer.checkUnconfirmedTake()) offer.checkUnconfirmedTake = undefined;
                 else result = UNSURE;
@@ -242,7 +266,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         }).finally(() => { offer.pending = undefined; });
         offer.pending = pending;
         return pending;
-    }, [binding, offer, isCurrent, hasPlan, publish, ask, makePlan, readReview]);
+    }, [binding, offer, isCurrent, hasPlan, publish, ask, makePlan, readReview, executeValue, selectTasksBeforeSave]);
 
     const markTakeUnconfirmed = React.useCallback((check: () => Promise<boolean>) => {
         if (active.current !== offer || !isCurrent()) return;

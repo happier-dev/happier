@@ -58,6 +58,33 @@ function readTaskPause(taskId: string, state: string | undefined, readiness: Tod
     return { pause: 'held', ...(reason ? { pauseReason: reason } : {}), ...(by.kind === 'person' && by.accountId === accountId ? { pausedByMe: true } : {}) };
 }
 
+/** Task facts shared by the Work view and a fresh list read for Save as tasks. */
+type SessionWorkTaskFacts = Omit<NonNullable<PluginWorkItemV1['task']>, 'state'> & Readonly<{
+    title: string;
+    state?: string;
+    href?: string;
+}>;
+
+export function projectSessionWorkTaskPiece(
+    { address, title, blockedBy, state, readiness, claim, returnedBy, assigneeSessionId, href }: SessionWorkTaskFacts,
+    sessionId: string,
+    accountId: string,
+): WorkPieceSource {
+    const worker = claim ?? returnedBy;
+    return {
+        ref: { kind: 'task', ...address },
+        title,
+        ...(blockedBy === undefined ? {} : { blockedBy }),
+        classification: { state, readiness },
+        ...readTaskPause(address.taskId, state, readiness, accountId),
+        ...(worker === undefined ? {} : worker.sessionId === sessionId && worker.runId
+            ? { workerRunId: worker.runId }
+            : { workerKeys: [readWorkSessionKey(worker.sessionId)] }),
+        ...(assigneeSessionId === undefined ? {} : { assignedKey: readWorkSessionKey(assigneeSessionId) }),
+        ...(href === undefined ? {} : { href }),
+    };
+}
+
 export function projectSessionWorkTaskPieces(taskItems: PresentedSessionTaskItems | null): readonly WorkPieceSource[] | undefined {
     if (!taskItems || taskItems.items.linkedRefs.length === 0) return undefined;
     const { items, linkedRefs } = taskItems.items;
@@ -65,19 +92,9 @@ export function projectSessionWorkTaskPieces(taskItems: PresentedSessionTaskItem
         if (ref.kind !== 'task') return [];
         const item = items.get(buildWorkBoardItemKeyV1(ref));
         if (!item?.task) return [];
-        const { address, blockedBy, state, readiness, claim, returnedBy, assigneeSessionId } = item.task;
-        const worker = claim ?? returnedBy;
-        return [{
-            ref: { kind: 'task', ...address },
-            title: item.title,
-            ...(blockedBy === undefined ? {} : { blockedBy }),
-            classification: { state: state ?? item.category ?? undefined, readiness },
-            ...readTaskPause(address.taskId, state ?? item.category ?? undefined, readiness, taskItems.scope.accountId),
-            ...(worker === undefined ? {} : worker.sessionId === taskItems.sessionId && worker.runId
-                ? { workerRunId: worker.runId }
-                : { workerKeys: [readWorkSessionKey(worker.sessionId)] }),
-            ...(assigneeSessionId === undefined ? {} : { assignedKey: readWorkSessionKey(assigneeSessionId) }),
-            ...(item.page === undefined ? {} : { href: readWorkItemTaskHref(ref.pluginId, item.page) }),
-        }];
+        return [projectSessionWorkTaskPiece({
+            ...item.task, title: item.title, state: item.task.state ?? item.category ?? undefined,
+            href: item.page === undefined ? undefined : readWorkItemTaskHref(ref.pluginId, item.page),
+        }, taskItems.sessionId, taskItems.scope.accountId)];
     });
 }

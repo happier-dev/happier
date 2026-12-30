@@ -1,5 +1,5 @@
 import { resolvePieceGroup, type PieceGroup } from '@happier-dev/plugin-ui/presentation';
-import type { InternalTaskPlanCreateInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import type { InternalTaskListOutput, InternalTaskPlanCreateInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { classifyWorkerUpdateEventV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { Message } from '@happier-dev/session-core/messages';
 
@@ -7,15 +7,16 @@ import { readUnreadableRunAnswer } from '@/components/sessions/presentation/sess
 import type { LatestWorkerUpdates } from '@/sync/store/latestWorkerUpdates';
 
 import { isWorkerResultFailure, readWorkerResult } from './readWorkerResult';
+import { projectSessionWorkTaskPiece } from './sessionWorkTaskItems';
 import { readWorkItemGroupInput } from './workBoardProjection';
-import { isOnWorkPiece, type WorkPiece } from './workPieces';
+import { isOnWorkPiece, projectWorkPieces, type WorkPiece } from './workPieces';
 import { readWorkSessionKey, type WorkItem, type WorkProjection } from './workProjection';
 
 type PlanTask = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan']['tasks'][number];
 type Work = NonNullable<PlanTask['work']>;
 type Attempt = Work['attempt'];
 
-export type WorkTaskSavePart = Readonly<{ key: string; title: string; group: PieceGroup; work?: Work }>;
+export type WorkTaskSavePart = Readonly<{ key: string; workerKey: string; title: string; group: PieceGroup; work?: Work }>;
 export type WorkTasksToSave = Readonly<{ sourceId: string | null; parts: readonly WorkTaskSavePart[] }>;
 
 export type WorkTasksToSaveInput = Readonly<{
@@ -109,9 +110,27 @@ export function projectWorkTasksToSave(input: WorkTasksToSaveInput): WorkTasksTo
         }
         const group = work?.state === 'working' ? (resolvePieceGroup(groupInput) ?? 'working')
             : work?.state === 'returned' ? 'ready_for_review' : 'can_start';
-        candidates.push({ part: { key, title, group, ...(work ? { work } : {}) }, started: item.timelineStartedAtMs ?? Infinity });
+        candidates.push({ part: { key, workerKey: item.key, title, group, ...(work ? { work } : {}) }, started: item.timelineStartedAtMs ?? Infinity });
     }
     candidates.sort((a, b) => a.started - b.started || (a.part.key < b.part.key ? -1 : a.part.key > b.part.key ? 1 : 0));
     const parts = candidates.map(({ part }) => part);
     return { sourceId: parts[0]?.key ?? null, parts };
+}
+
+/** Match the pressed helpers to Tasks in the bound Home using the same join as Work. */
+export function readWorkTaskKeysAlreadyOnTasks(
+    sessionId: string,
+    projection: WorkProjection,
+    parts: readonly WorkTaskSavePart[],
+    list: Extract<InternalTaskListOutput, { status: 'ok' }>,
+): ReadonlySet<string> {
+    const { accountId } = list.scope;
+    const pieces = list.todos.map(task => projectSessionWorkTaskPiece({
+        address: { taskId: task.id, ownerAccountId: task.ownerAccountId ?? accountId },
+        title: task.title, state: task.state, readiness: task.readiness,
+        claim: task.attemptBinding, returnedBy: task.lastReturned?.by,
+        assigneeSessionId: task.assignee?.kind === 'session' ? task.assignee.sessionId : undefined,
+    }, sessionId, accountId));
+    const current = projectWorkPieces(pieces, workItems(projection));
+    return new Set(parts.filter(({ workerKey }) => isOnWorkPiece(current, workerKey, 'task')).map(({ key }) => key));
 }
