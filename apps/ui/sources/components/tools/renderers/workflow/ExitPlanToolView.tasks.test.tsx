@@ -126,7 +126,7 @@ async function renderPlan(options: { graph?: unknown; runTasks?: PlanOutputTaskV
         ...(options.colleague ? { accessLevel: 'edit' as const, canApprovePermissions: true } : {}) });
     storage.getState().applySessions([{ ...session, metadata: { ...session.metadata!, summary: { text: 'Move the project', updatedAt: 1 } } }]);
     const pending = createSessionPendingHttpBoundary(source.sessionId);
-    let beforeRunDelivery: (() => Promise<void>) | undefined;
+    let beforeRunDelivery: (() => Promise<void | { status: number; body: unknown }>) | undefined;
     if (options.runTasks || options.incomplete) {
         const exact = installSessionActionFixture({ homes, storage, serverId, session: {
             ...session, active: true,
@@ -154,7 +154,8 @@ async function renderPlan(options: { graph?: unknown; runTasks?: PlanOutputTaskV
         const path = `/v2/sessions/${source.sessionId}/pending`;
         homes.answer(serverId, `GET ${path}`, { body: { pending: [], discarded: [], pendingVersion: 2, pendingCount: 0 } });
         homes.answer(serverId, `POST ${path}`, { select: async (_body, request) => {
-            await beforeRunDelivery?.();
+            const refusal = await beforeRunDelivery?.();
+            if (refusal) return refusal;
             const response = pending.handle(request.url, request.init);
             if (!response) throw new Error('Expected plan adoption at the Pending endpoint');
             return { status: response.status, body: await response.json() };
@@ -229,6 +230,9 @@ async function renderPlan(options: { graph?: unknown; runTasks?: PlanOutputTaskV
     return { screen, mount, readTasks, startBesideRow, respondToPermission, serverId, navigate, publishReplacement, reopenStarted,
         takeForAutomation, pending,
         onKvReply: (hook: () => Promise<void>) => { beforeKvReply = hook; },
+        refuseNextRunDelivery: () => {
+            beforeRunDelivery = async () => { beforeRunDelivery = undefined; return { status: 403, body: { error: 'forbidden' } }; };
+        },
         onDelivery: (hook: () => Promise<void>) => {
             if (options.runTasks) beforeRunDelivery = hook;
             else respondToPermission.mockImplementationOnce(hook);
@@ -437,6 +441,8 @@ it.each([
     { name: 'a changed plan', status: 'denied', result: changedPlanAnswer('ExitPlanMode', { plan: 'Check tablets too' }), shown: 'session.planOutput.changed' },
     { name: 'a plan changed earlier', status: 'denied', result: JSON.stringify({ plan: 'Check tablets too' }), shown: 'session.planOutput.changed' },
     { name: 'a declined plan', status: 'denied', result: 'Permission denied', shown: 'approvals.status.rejected' },
+    // Seen live 12-30: after a restarted computer the plan could no longer be read.
+    { name: 'a plan nobody answered in time', status: 'canceled', result: undefined, shown: 'session.planOutput.closed' },
 ] as const)('folds $name to one line that says what became of it, and opens it again', async ({ status, result, shown }) => {
     const tool = makeToolCall({ name: 'ExitPlanMode', state: 'completed', input: { plan: 'Check phones' }, result, permission: { id: 'native-plan-request', status } });
     const source = createTestSessionTranscriptSource();
@@ -593,4 +599,33 @@ it.each(['native', 'Run'])('%s Start releases the first Take after the second Ta
         firstOwner: plan.readTasks().find(row => row.id === first.id)?.attemptBinding?.sessionId,
         secondOwner: plan.readTasks().find(row => row.id === second.id)?.attemptBinding?.sessionId,
     }).toEqual({ leadStarts: 0, leadTookFirst: true, automationTook: true, firstOwner: undefined, secondOwner: 'automation-session' });
+});
+
+it('Run Start rejoins the Tasks it already took after its message was refused', async () => {
+    const independent = [tasks[0]!, { id: 'verify', title: tasks[1]!.title }];
+    const plan = await renderPlan({ graph: independent, runTasks: independent });
+    plan.refuseNextRunDelivery();
+    const owners = () => plan.readTasks().filter(row => !row.group).map(row => row.attemptBinding?.sessionId);
+
+    await plan.screen.pressByTestIdAsync('plan-card-start');
+    await waitForHomeGovernance(() => expect(collectHostText(plan.screen.tree)).toContain('errors.permissionDenied'));
+    expect(plan.pending.enqueued.size).toBe(0);
+    expect(owners()).toEqual(['lead-session', 'lead-session']);
+
+    await plan.screen.pressByTestIdAsync('plan-card-start');
+    await waitForHomeGovernance(() => expect(plan.pending.enqueued.size).toBe(1));
+    expect(owners()).toEqual(['lead-session', 'lead-session']);
+});
+
+it.each(['native', 'Run'])('%s plan says in one row that its Tasks are saved, beside the way to them and Start', async surface => {
+    const { screen } = await renderPlan({ graph: tasks, offered: surface === 'native', ...(surface === 'Run' ? { runTasks: [{ id: 'prepare', title: 'Prepare' }, { id: 'verify', title: 'Verify' }] } : {}) });
+    await waitForHomeGovernance(() => expect(collectHostText(screen.tree)).toContain('session.planOutput.tasksPreview'));
+    await screen.pressByTestIdAsync('plan-card-save');
+    await waitForHomeGovernance(() => expect(collectHostText(screen.tree)).toContain('session.planOutput.tasksSavedSentence'));
+    // The Run's page here belongs to another Home, whose Tasks this App can't open.
+    expect(screen.findByTestId('plan-task-save-open') === null).toBe(surface === 'Run');
+    expect(screen.findByTestId('plan-task-save')).toBeNull();
+    expect(screen.findByTestId('plan-card-state')).toBeTruthy();
+    expect(collectHostText(screen.tree)).toContain('session.planOutput.startWork');
+    expect(screen.findByTestId('plan-card-edit')).toBeNull();
 });

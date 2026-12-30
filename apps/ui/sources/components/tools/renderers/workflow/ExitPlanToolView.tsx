@@ -26,7 +26,7 @@ import { readExitPlanInput } from '@/components/sessions/plans/exitPlanApproval'
 import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
 import { changedPlanAnswer, declinedPlanAnswer, readOfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
 import { NativePlanApprovalScope, useNativePlanAnsweredByCard, useScopedNativePlanApproval } from '@/components/sessions/plans/NativePlanApprovalScope';
-import { OfferedPlanTasks } from '@/components/sessions/plans/OfferedPlanTasks';
+import { OfferedPlanTasks, savedPlanTasks } from '@/components/sessions/plans/OfferedPlanTasks';
 import { canSavePlanTasks } from '@/components/sessions/plans/planTaskSaveState';
 import { SleepingComputerNotice } from '@/components/tools/shell/permissions/SleepingComputerNotice';
 import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKind, isRefusingPermissionChoice, resolveSessionPermissionChoices, selectPrimaryPermissionChoice, type SessionPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
@@ -93,6 +93,7 @@ function ExitPlanToolBody({ renderFrame, ...props }: ToolViewProps & Pick<React.
                 findSourceRanges={find.ranges('tool-plan')} agentTexMath />}
             renderField={(id, text, textProps) => <ToolFindText {...textProps} messageId={messageId} blockId={`tool-plan-${id}`} text={text} />}
             tasks={card.tasks}
+            saved={card.saved}
             supplement={card.supplement}
         />
     );
@@ -111,6 +112,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     folded: boolean;
     primaryAnswerRef: ReturnType<typeof usePendingPromptPrimaryFocus>;
     tasks: React.ReactNode;
+    saved: ReturnType<typeof savedPlanTasks>;
     supplement: React.ReactNode;
 }> {
     const source = useSessionTranscriptSource();
@@ -413,7 +415,8 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         },
         // Tasks that were never saved don't come from a plan that was replaced.
         tasks: taskSave && tasks && (!overtaken || taskSave.state.kind === 'saved')
-            ? <OfferedPlanTasks save={taskSave} count={tasks.length} fromEarlierPlan={overtaken} /> : null,
+            ? <OfferedPlanTasks save={taskSave} titles={tasks.map(task => task.title)} fromEarlierPlan={overtaken} /> : null,
+        saved: hasDecision ? savedPlanTasks(taskSave) : undefined,
         supplement: <>
             {sleepingComputer ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="exit-plan" /> : null}
             {answersHere && waitingAnswer ? <PermissionAnswerWaitingNotice testIDPrefix="exit-plan"

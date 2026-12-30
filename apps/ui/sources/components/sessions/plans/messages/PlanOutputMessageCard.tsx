@@ -15,7 +15,7 @@ import type { PlanCardContent, PlanCardModel, PlanCardState } from '@/components
 import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardContext';
 import { usePlanStart } from '@/components/sessions/plans/usePlanStart';
 import { usePlanTaskSave } from '@/components/sessions/plans/usePlanTaskSave';
-import { OfferedPlanTasks } from '@/components/sessions/plans/OfferedPlanTasks';
+import { OfferedPlanTasks, savedPlanTasks } from '@/components/sessions/plans/OfferedPlanTasks';
 import { canSavePlanTasks, planTasksHoldStart } from '@/components/sessions/plans/planTaskSaveState';
 import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import {
@@ -246,7 +246,8 @@ function PlanOutputMessageCardBody(props: PlanOutputBodyProps) {
             </ExecutionRunResultLayout>
         ) : undefined}
         tasks={props.taskSave && props.canSendMessages
-            ? <OfferedPlanTasks save={props.taskSave} count={props.payload.tasks?.length ?? 0} /> : null}
+            ? <OfferedPlanTasks save={props.taskSave} titles={(props.payload.tasks ?? []).map(task => task.title)} /> : null}
+        saved={props.canSendMessages ? savedPlanTasks(props.taskSave) : undefined}
         supplement={<>
             {props.payload.recommendedBackendId ? (
                 <PlanRecommendedBackend backendId={props.payload.recommendedBackendId} sessionId={props.sessionId} />

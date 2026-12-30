@@ -43,6 +43,8 @@ export type PlanCardProps = Readonly<{
     model: PlanCardModel;
     /** The Tasks part (preview, terms, save states). Its owner supplies it whole. */
     tasks?: React.ReactNode;
+    /** The Tasks are saved: while the plan waits, its last row says so beside Start. */
+    saved?: Readonly<{ count: number; open: React.ReactNode }>;
     /** Finds and highlights inside the plan's own words, as the transcript does. */
     renderText?: (text: string) => React.ReactNode;
     renderField?: PlanFieldRenderer;
@@ -74,7 +76,9 @@ export function PlanCard(props: PlanCardProps) {
     const settled = model.state.kind === 'started';
     const content = open && draft ? draft : model.content;
     const editing = open && draft !== null;
-    const startEditing = open && model.onEdit ? () => setDraft(model.content) : undefined;
+    const saved = model.state.kind === 'waiting' ? props.saved : undefined;
+    // Another version of a saved plan comes from the Agent, so its Tasks are compared before they change.
+    const startEditing = open && !saved && model.onEdit ? () => setDraft(model.content) : undefined;
 
     const closable = settled || props.folded || props.answered !== undefined;
 
@@ -83,7 +87,10 @@ export function PlanCard(props: PlanCardProps) {
         const body = (
             <SurfaceCard testID={testID} padding="sm">
                 <HappierPressable accessibilityRole="button" expanded={false} onPress={() => setShown(true)} style={styles.closedRow}>
-                    {props.folded && !props.answered ? <Text style={[styles.body, styles.grow]} numberOfLines={1}>{stripMarkdown(content.text)}</Text> : <>
+                    {props.folded && !props.answered ? <>
+                        <Text style={styles.title}>{t('session.planOutput.title')}</Text>
+                        <Text style={[styles.quiet, styles.grow]} numberOfLines={1}>{stripMarkdown(content.text)}</Text>
+                    </> : <>
                         {started ? <Icon name="check-circle" size={MARK_PX} color={theme.colors.state.success.textForeground} /> : null}
                         <Text style={styles.title}>{t('session.planOutput.title')}</Text>
                         <View style={styles.grow}>
@@ -102,12 +109,14 @@ export function PlanCard(props: PlanCardProps) {
     const field = props.renderField ?? ((_id, value, textProps) => <Text {...textProps}>{value}</Text>);
     const text = (value: string) => props.renderText ? props.renderText(value) : <MarkdownView markdown={value} profile="document" />;
 
-    const tasksWithStart = props.framed && model.taskSaveNews;
+    const tasks = saved ? null : props.tasks;
+    const tasksWithStart = props.framed && model.taskSaveNews && !saved;
     const planFooter = (
         <PlanFooter
             model={model}
             phone={phone}
             testID={testID}
+            saved={saved}
             primaryControlRef={props.primaryControlRef}
             onEdit={startEditing}
             editing={editing && draft ? {
@@ -121,7 +130,7 @@ export function PlanCard(props: PlanCardProps) {
             onHide={closable ? () => setShown(false) : undefined}
         />
     );
-    const footer = tasksWithStart && !editing ? <View style={styles.footerBlock}>{props.tasks}{planFooter}</View> : planFooter;
+    const footer = tasksWithStart && !editing ? <View style={styles.footerBlock}>{tasks}{planFooter}</View> : planFooter;
     const phoneEdit = phone && startEditing && !editing ? (
         <IconButton testID={`${testID}-edit`} iconName="pencil-simple" variant="plain" accessibilityLabel={t('common.edit')} onPress={startEditing} />
     ) : null;
@@ -169,7 +178,7 @@ export function PlanCard(props: PlanCardProps) {
             )}
 
             {!editing && model.options.length > 0 ? <PlanOptions options={model.options} testID={testID} fixed={!open} /> : null}
-            {!editing && !tasksWithStart ? props.tasks : null}
+            {!editing && !tasksWithStart ? tasks : null}
 
             {props.supplement}
             {props.renderFrame ? null : footer}
@@ -426,12 +435,13 @@ function PlanFooter(props: Readonly<{
     model: PlanCardModel;
     phone: boolean;
     testID: string;
+    saved?: PlanCardProps['saved'];
     onEdit?: () => void;
     editing: Readonly<{ onCancel: () => void; onDone: () => void | Promise<void> }> | null;
     onHide?: () => void;
     primaryControlRef?: React.ComponentProps<typeof RoundButton>['controlRef'];
 }>) {
-    const { model, phone, testID } = props;
+    const { model, phone, testID, saved } = props;
     const styles = stylesheet;
     if (props.editing) {
         return (
@@ -456,6 +466,11 @@ function PlanFooter(props: Readonly<{
     ) : null;
     // On a computer the buttons say it. On a phone the line stands beside "Don't do this".
     const note = !phone && state.kind === 'waiting' ? null : footerNote(model);
+    const savedWords = saved ? (
+        <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={[styles.quiet, styles.grow]}>
+            <Text style={styles.value}>{t('session.planOutput.tasksSavedSentence', { count: saved.count })}</Text>{` ${t('session.planOutput.nothingStartedSentence')}`}
+        </Text>
+    ) : null;
     const decline = decidable && model.onDecline ? (
         <RoundButton testID={`${testID}-decline`} size="small" display="ghost" disabled={sending} title={t('session.planOutput.decline')} action={async () => model.onDecline?.()} />
     ) : null;
@@ -469,7 +484,7 @@ function PlanFooter(props: Readonly<{
         <View style={styles.footerBlock}>
             {note || (phone && decline) ? (
                 <View style={styles.footer}>
-                    <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={[state.kind === 'notSent' ? styles.attention : styles.quiet, styles.grow]}>{note}</Text>
+                    {savedWords ?? <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={[state.kind === 'notSent' ? styles.attention : styles.quiet, styles.grow]}>{note}</Text>}
                     {/* On a phone the two answers need the row below to themselves. */}
                     {phone ? decline : null}
                 </View>
@@ -477,8 +492,10 @@ function PlanFooter(props: Readonly<{
             {hasActions ? (
                 <View style={styles.footer}>
                     {edit}
+                    {phone ? null : savedWords}
                     {phone ? null : decline}
-                    <View style={styles.grow} />
+                    {savedWords && !phone ? null : <View style={styles.grow} />}
+                    {saved?.open}
                     {saveLeads ? [start, save] : [save, start]}
                     {openCurrent}
                     {hide}

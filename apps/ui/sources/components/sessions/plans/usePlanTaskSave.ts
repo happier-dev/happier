@@ -290,7 +290,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         /** The Account is bound, so a save can be sent. */
         ready,
         prepareStart,
-        openHref, jobTitle: readJobTitle(),
+        openHref,
         save: React.useCallback(() => run('save'), [run]),
         check: React.useCallback(() => run('check'), [run]),
         saveAsNew: React.useCallback(() => run('copy'), [run]),

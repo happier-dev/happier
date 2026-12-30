@@ -364,8 +364,16 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         : undefined,
         [historicalAgentId, interaction.permissionDisabledReason, isBodyVisible, normalizedToolName, props.metadata, shouldHideBodyPermanently, statusKind, toolForRendering],
     );
-    // An answered plan is one folded card that says what became of it, so no row stands above it.
-    const planCardSaysIt = planAnswer !== null && isBodyVisible && !shouldHideBodyPermanently && inlineDetailLevel !== 'full';
+    // One owner decides where a waiting prompt is answered; a Next landing reveals the call but leaves its answer in the tray.
+    const resolvedPermissionPromptSurface = props.forcePermissionPromptsInTranscript
+        ? 'transcript'
+        : resolvePermissionPromptSurface(permissionPromptSurface);
+    const showPermissionPromptsInTranscript = resolvedPermissionPromptSurface === 'transcript';
+    // A plan is one folded card, whether it still waits in the composer or was answered, so no row stands above it.
+    // A waiting plan loses its row only where the line below it says where to answer; a user action has no such line.
+    const planWaitsElsewhere = normalizedToolName === 'ExitPlanMode' && isWaitingForPermission && !isPendingUserAction
+        && !showPermissionPromptsInTranscript;
+    const planCardSaysIt = (planAnswer !== null || planWaitsElsewhere) && isBodyVisible && !shouldHideBodyPermanently && inlineDetailLevel !== 'full';
     const bodyShowsReason = errorDisplay?.reasonInRenderer || (errorDisplay?.reasonOnly && errorDisplay.append !== null);
     const terminalStatusSummary =
         isBodyVisible && !shouldHideBodyPermanently && questionBodySaysItEnded(toolForRendering, normalizedToolName) ? null
@@ -455,11 +463,6 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         ? null
         : !canAnswer ? t('session.sharing.permissionApprovalsDisabledTitle') : t('status.actionRequired');
     const headerStatusText = effectiveDetailLevel === 'title' ? null : (pendingUserActionStatusText ?? statusText);
-    // One owner decides where a waiting prompt is answered; a Next landing reveals the call but leaves its answer in the tray.
-    const resolvedPermissionPromptSurface = props.forcePermissionPromptsInTranscript
-        ? 'transcript'
-        : resolvePermissionPromptSurface(permissionPromptSurface);
-    const showPermissionPromptsInTranscript = resolvedPermissionPromptSurface === 'transcript';
     // Whoever answers here reads all of what is asked, however little the row shows otherwise.
     const asksPermissionHere = showPermissionPromptsInTranscript && isWaitingForPermission;
     const permissionFooter = renderToolPermissionFooter({
@@ -468,7 +471,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         canApprovePermissions,
         disabledReason: interaction.permissionDisabledReason,
         showPrompt: asksPermissionHere || answerWaits,
-        composerPointer: !showPermissionPromptsInTranscript && isWaitingForPermission ? 'timeline' : undefined,
+        composerPointer: !showPermissionPromptsInTranscript && isWaitingForPermission ? (planCardSaysIt ? 'card' : 'timeline') : undefined,
     });
 
     const approvalCards = React.useMemo(() => {

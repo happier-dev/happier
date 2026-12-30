@@ -20,9 +20,9 @@ function refusalWords(reason: string): string {
     }
 }
 
-function lineFor(state: PlanTaskSaveState, count: number, jobTitle: string | undefined, of: 'plan' | 'work'): Line {
+function lineFor(state: PlanTaskSaveState, count: number, titles: readonly string[], of: 'plan' | 'work'): Line {
     switch (state.kind) {
-        case 'unsaved': return { icon: 'check-square', title: t('session.planOutput.tasksPreview', { count, ...(jobTitle ? { job: jobTitle } : {}) }) };
+        case 'unsaved': return { icon: 'check-square', title: t('session.planOutput.tasksPreview', { names: titles }) };
         case 'saving': return { icon: 'check-square', title: t('session.planOutput.savingTasks', { count }) };
         case 'unsure': return { icon: 'warning-circle', title: t('session.planOutput.saveUnsure'), detail: t('session.planOutput.saveUnsureDetail') };
         case 'checking': return { icon: 'check-square', title: t('session.planOutput.checkingSave') };
@@ -42,8 +42,8 @@ export function PlanTaskSave(props: Readonly<{
     of?: 'plan' | 'work';
     /** How many Tasks it becomes. */
     count: number;
-    /** The job that will hold them. A single Task has none. */
-    jobTitle?: string;
+    /** Their titles, named before they are saved. */
+    titles?: readonly string[];
     /** The place around it draws the edge. */
     flat?: boolean;
     /** Saves again after a save that added nothing. */
@@ -61,7 +61,7 @@ export function PlanTaskSave(props: Readonly<{
     const { theme } = useUnistyles();
     const { state } = props;
     const testID = props.testID ?? 'plan-task-save';
-    const line = lineFor(state, props.count, props.jobTitle, props.of ?? 'plan');
+    const line = lineFor(state, props.count, props.titles ?? [], props.of ?? 'plan');
     const change = state.kind === 'changed' ? state.change : undefined;
     const comparing = state.kind === 'changed' && state.look === 'reading';
     // Starting is the card's one main button, so these stay quieter.

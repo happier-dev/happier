@@ -48,6 +48,8 @@ export function readOfferedPlanAnswer(tool: Pick<ToolCall, 'name' | 'permission'
     if (normalizeToolNameForView(tool.name) !== 'ExitPlanMode') return null;
     const { permission } = tool;
     if (permission?.status === 'approved') return { label: t('session.planOutput.youStarted'), glyph: 'check', own: t('session.planOutput.startedByYou') };
+    // The Agent's turn ended before anybody answered, for example because the computer restarted.
+    if (permission?.status === 'canceled') return { label: t('session.planOutput.closed'), glyph: 'minus-circle' };
     if (permission?.status !== 'denied') return null;
     return [permission.nativeChoice?.feedback, permission.reason, tool.result].some(isChangedPlan)
         ? { label: t('session.planOutput.changed'), glyph: 'pencil-simple', own: t('session.planOutput.changedBelow') }

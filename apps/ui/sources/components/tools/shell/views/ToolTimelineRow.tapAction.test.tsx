@@ -305,7 +305,7 @@ describe('ToolTimelineRow (tap action)', () => {
         expect(screen.getTextContent()).not.toContain('status.waitingForYourResponse');
     });
 
-    it.each(['approved', 'denied'] as const)('leaves an answered plan (%s) to its own card, without a row above it', async status => {
+    it.each(['approved', 'denied', 'canceled'] as const)('leaves an answered or ended plan (%s) to its own card, without a row above it', async status => {
         const screen = await renderToolTimelineRow({ sessionId: 's1', messageId: 'm-plan-1', tool: {
             name: 'ExitPlanMode', state: 'error', input: { plan: 'Check phones' }, result: 'Permission denied',
             permission: { id: 'perm-plan-1', status },
@@ -313,6 +313,16 @@ describe('ToolTimelineRow (tap action)', () => {
         expect(screen.findAllByType('SpecificToolView' as any)).toHaveLength(1);
         expect(screen.findByTestId('tool-timeline-row')).toBeNull();
         expect(screen.getTextContent()).not.toContain('errors.permissionDenied');
+    });
+
+    it('shows a plan that waits in the composer as one card, without a row above it', async () => {
+        const screen = await renderToolTimelineRow({ sessionId: 's1', messageId: 'm-plan-1', tool: {
+            name: 'ExitPlanMode', state: 'running', completedAt: null, input: { plan: 'Check phones' },
+            permission: { id: 'perm-plan-1', status: 'pending', kind: 'permission' },
+        } });
+        expect(screen.findAllByType('SpecificToolView' as any)).toHaveLength(1);
+        expect(screen.findByTestId('tool-timeline-row')).toBeNull();
+        expect(screen.findByTestId('permission-pending-pointer')).toBeTruthy();
     });
 
     // A phone draws tool rows at their title; a started plan still shows itself and the way to its Tasks.

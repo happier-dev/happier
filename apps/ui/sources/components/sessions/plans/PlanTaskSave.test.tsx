@@ -13,7 +13,7 @@ const CHANGE = {
 };
 async function show(state: PlanTaskSaveState) {
     const on = { check: vi.fn(), new: vi.fn(), open: vi.fn(), compare: vi.fn(), use: vi.fn(), leave: vi.fn() };
-    const screen = await renderScreen(<PlanTaskSave state={state} count={3} jobTitle="Sale" onCheck={on.check} onSaveAsNew={on.new} onOpen={on.open} onCompare={on.compare}
+    const screen = await renderScreen(<PlanTaskSave state={state} count={3} onCheck={on.check} onSaveAsNew={on.new} onOpen={on.open} onCompare={on.compare}
         onUseNewVersion={on.use} onLeaveChange={on.leave} testID="save" />);
     return { screen, on, offered: BUTTONS.filter(name => screen.findByTestId(`save-${name}`)) };
 }

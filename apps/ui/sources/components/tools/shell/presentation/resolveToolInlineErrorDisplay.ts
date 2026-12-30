@@ -45,8 +45,8 @@ export function resolveToolInlineErrorDisplay(params: Readonly<{
     historicalAgentId?: string | null;
     permissionDisabledReason?: TranscriptPermissionDisabledReason;
 }>): ToolInlineErrorDisplay {
-    // A plan sent back or declined keeps its card, and its row says the answer.
-    if (params.tool.permission?.status === 'denied' && readOfferedPlanAnswer(params.tool)) return { override: null, append: null };
+    // A plan sent back, declined or never answered keeps its card, which says so.
+    if (params.tool.permission?.status !== 'approved' && readOfferedPlanAnswer(params.tool)) return { override: null, append: null };
     if (questionBodySaysItEnded(params.tool, params.normalizedToolName)) return { override: null, append: null };
     const override = resolveToolPermissionTerminalErrorMessage(params);
     if (override) return { override: resolveToolErrorDisplay(override).text, append: null };

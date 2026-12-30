@@ -64,7 +64,7 @@ export function PlanTaskSaveSpecimen(props: Readonly<{ scene: string | null }>) 
                                 onEdit: noop,
                                 onDecline: noop,
                             }}
-                            tasks={<PlanTaskSave state={state} count={3} jobTitle="Spring sale" onCheck={noop} onOpen={noop} onSaveAsNew={noop} onCompare={noop} onUseNewVersion={noop} onLeaveChange={noop} testID={`save-${scene}`} />}
+                            tasks={<PlanTaskSave state={state} count={3} titles={['Sale page', 'Email', 'Help article']} onCheck={noop} onOpen={noop} onSaveAsNew={noop} onCompare={noop} onUseNewVersion={noop} onLeaveChange={noop} testID={`save-${scene}`} />}
                         />
                     </View>
                 );
