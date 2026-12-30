@@ -2128,7 +2128,8 @@ it.each([
     profiles[0] = { ...profiles[0]!, credentialRevision: credentialRevision(), authenticationProvenance };
   };
   const fixture = await createQualifiedQuotaRuntimeFixture(profile, now, { profiles,
-    nativeFailure: status === 'signed out CLI' ? { status: null, quotaFetchErrorCode: 'auth_failure' } : { status } });
+    nativeFailure: status === 'signed out CLI' ? { status: null, quotaFetchErrorCode: 'auth_failure' }
+      : status === 403 ? { status, quotaFetchErrorCode: 'auth_failure' } : { status } });
   const refreshQualifiedCredential = vi.fn(async () => {
     if (renewal === 'refreshed') replaceCredential();
     return renewal === 'refreshed' || renewal === 'unchanged'
@@ -2163,9 +2164,23 @@ it.each([
   expect(await readAttempts()).toBe(quotaReadsPerAttempt.repeat(nextRevision === 'read' ? 2 : 1));
 
   if (nextRevision === 'after backoff') {
+    for (let reads = 2; reads <= 6; reads++) {
+      if (reads > 2) {
+        replaceCredential();
+        coordinator.invalidateInventory({ services: [profile.ref.service] });
+        await coordinator.tickOnce();
+      }
+      now += probeIntervalMs - 1;
+      await coordinator.tickOnce();
+      expect(await readAttempts()).toBe(quotaReadsPerAttempt.repeat(reads - 1));
+      now++;
+      await coordinator.tickOnce();
+      expect(await readAttempts()).toBe(quotaReadsPerAttempt.repeat(reads));
+      expect(refreshQualifiedCredential).not.toHaveBeenCalled();
+    }
     now += probeIntervalMs;
     await coordinator.tickOnce();
-    expect(await readAttempts()).toBe(quotaReadsPerAttempt.repeat(2));
+    expect(await readAttempts()).toBe(quotaReadsPerAttempt.repeat(6));
   }
   if (nextRevision === 'defer') {
     replaceCredential({ authenticatedAt: now, machine });
