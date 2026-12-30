@@ -3,10 +3,12 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildSessionTurnsProjectionV1, SessionTurnV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import '@/sync/ops/actions/defaultActionExecutor';
-import { createSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit';
+import { createSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture, renderHook } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { useExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useExecutionRunLauncherDraft';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
 import { sync } from '@/sync/sync';
 import { SessionReviewSuggestion } from './SessionReviewSuggestion';
@@ -20,14 +22,14 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 afterEach(async () => { await homes.reset(); });
 
-function changedFileEvidence(sessionId: string) {
-    return createToolCallMessageFixture({ id: 'diff', seq: 1, createdAt: 10, tool: {
+function changedFileEvidence(sessionId: string, turnId = 'previous', paths: readonly string[] = ['src/app.ts'], seq = 1) {
+    return createToolCallMessageFixture({ id: `diff-${turnId}`, seq, createdAt: 10, tool: {
         name: 'Diff', state: 'completed', createdAt: 10, startedAt: 10, completedAt: 11, description: null,
         result: { status: 'completed' }, input: {
-            files: [{ file_path: 'src/app.ts', oldText: 'a\n', newText: 'b\n', unified_diff: 'diff --git a/src/app.ts b/src/app.ts\n' }],
+            files: paths.map(path => ({ file_path: path, oldText: 'a\n', newText: 'b\n', unified_diff: `diff --git a/${path} b/${path}\n` })),
             _happier: { v: 2, protocol: 'codex', provider: 'codex', rawToolName: 'CodexDiff', canonicalToolName: 'Diff',
-                sessionChangeScope: 'turn', turnId: 'previous', sessionId, source: 'provider_native', confidence: 'exact',
-                turnStatus: 'completed', seqRange: { startSeqInclusive: 1, endSeqInclusive: 4 } },
+                sessionChangeScope: 'turn', turnId, sessionId, source: 'provider_native', confidence: 'exact',
+                turnStatus: 'completed', seqRange: { startSeqInclusive: seq, endSeqInclusive: seq + 3 } },
         },
     } });
 }
@@ -91,5 +93,80 @@ describe('SessionReviewSuggestion demand', () => {
             await act(async () => { setTurn('completed', true); });
             await vi.waitFor(() => expect(homes.requests.filter(request => request.path === '/v1/reviews/list')).toHaveLength(1));
         } finally { await screen.unmount(); await connection.dispose(); }
+    });
+});
+
+describe('SessionReviewSuggestion after a turn that changed the interface', () => {
+    type ChangedTurn = Readonly<{ turnId: string; paths: readonly string[] }>;
+
+    /** A Session whose finished turns changed these files, none of them reviewed, with no review habit. */
+    async function openSession(sessionId: string, changed: readonly ChangedTurn[]) {
+        const serverUrl = `https://${sessionId}.example`;
+        const serverId = await homes.addHome({ name: 'Suggestion', serverUrl, accountId: 'alice' });
+        homes.answer(serverId, 'POST /v1/reviews/list', { body: { items: [], cursor: null } });
+        homes.answer(serverId, 'POST /v3/automations/query', { body: { automations: [], nextCursor: null } });
+        const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
+        await sync.awaitBootstrapForegroundAcquisition();
+        const latestTurnId = changed.at(-1)!.turnId;
+        const setLatest = (status: 'completed' | 'in_progress') => {
+            const turns = changed.map(({ turnId }, index) => SessionTurnV1Schema.parse({ turnId,
+                status: turnId === latestTurnId ? status : 'completed', startedAt: 20 + index, updatedAt: 21 + index,
+                automationLifecycleFacts: { changedFiles: true } }));
+            storage.setState({ sessions: { ...storage.getState().sessions, [sessionId]: createSessionFixture({ id: sessionId, serverId,
+                latestTurnId, sessionTurns: buildSessionTurnsProjectionV1({ sessionId, latestTurnId, updatedAt: 30, turns }) }) } });
+        };
+        const evidence = changed.map(({ turnId, paths }, index) => changedFileEvidence(sessionId, turnId, paths, 1 + index * 4));
+        setLatest('completed');
+        storage.setState({ sessionMessages: { ...storage.getState().sessionMessages, [sessionId]: createSessionMessagesFixture({
+            messageIdsOldestFirst: evidence.map(message => message.id),
+            messagesById: Object.fromEntries(evidence.map(message => [message.id, message])), isLoaded: true }) } });
+        const screen = await renderScreen(<SessionReviewSuggestion sessionId={sessionId} serverId={serverId} />);
+        await vi.waitFor(() => expect(screen.findHostByTestId('session-review-suggestion')).not.toBeNull());
+        const offers = () => ['try', 'review-and-try', 'review', 'habit']
+            .filter(offer => screen.findHostByTestId(`session-review-suggestion:${offer}`) !== null);
+        /** The steps the start form opens with, read through the form's own draft. */
+        const openedSteps = async () => {
+            const lifetime = captureActiveServerAccountScopeLifetime()!;
+            const form = await renderHook(() => useExecutionRunLauncherDraft({ lifetime, sessionId, draftKey: 'review', createDefaultInput: () => ({}) }));
+            const steps = form.getCurrent().actionInput.steps as readonly { kind: string }[] | undefined;
+            await form.unmount();
+            return steps?.map(step => step.kind);
+        };
+        return { screen, setLatest, offers, openedSteps,
+            dispose: async () => { await screen.unmount(); await connection.dispose(); } };
+    }
+
+    it('offers to try a mixed turn, counting its unreviewed interface files only', async () => {
+        const view = await openSession('mixed-turn', [{ turnId: 'latest', paths: ['src/Page.tsx', 'src/page.css', 'src/server.ts'] }]);
+        try {
+            expect(view.offers()).toEqual(['try', 'review-and-try']);
+            expect(view.screen.getTextContent()).toContain('UI changed in 2 files.');
+        } finally { await view.dispose(); }
+    });
+
+    it('keeps the plain review offer when a later turn changed no interface file', async () => {
+        const view = await openSession('server-turn', [
+            { turnId: 'interface', paths: ['src/Page.tsx'] }, { turnId: 'latest', paths: ['src/server.ts'] },
+        ]);
+        try {
+            expect(view.offers()).toEqual(['review', 'habit']);
+            expect(view.screen.getTextContent()).toContain('2 changed files haven');
+        } finally { await view.dispose(); }
+    });
+
+    it.each([['try', ['try']], ['review-and-try', ['review', 'try']]] as const)('opens the start form from %s with its steps', async (offer, steps) => {
+        const view = await openSession(`opens-${offer}`, [{ turnId: 'latest', paths: ['src/Page.tsx'] }]);
+        try {
+            await view.screen.pressByTestIdAsync(`session-review-suggestion:${offer}`);
+            expect(await view.openedSteps()).toEqual(steps);
+        } finally { await view.dispose(); }
+    });
+
+    it('goes away when the agent works on', async () => {
+        const view = await openSession('works-on', [{ turnId: 'latest', paths: ['src/Page.tsx'] }]);
+        try {
+            await act(async () => { view.setLatest('in_progress'); });
+            expect(view.screen.findHostByTestId('session-review-suggestion')).toBeNull();
+        } finally { await view.dispose(); }
     });
 });

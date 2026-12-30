@@ -17145,6 +17145,8 @@ const it: ReviewWalkthroughTranslations = {
         reviewAfterEachTurn: 'Rivedi dopo ogni turno',
         reviewSuggestionUnreviewed: ({ count }: Count) => count === 1 ? '1 file modificato non è stato revisionato.' : `${count} file modificati non sono stati revisionati.`,
         reviewSuggestionReviewThem: ({ count }: Count) => count === 1 ? 'Revisionalo' : 'Revisionali',
+        reviewSuggestionUiChanged: ({ count }: Count) => count === 1 ? 'L’interfaccia è cambiata in 1 file.' : `L’interfaccia è cambiata in ${count} file.`,
+        reviewSuggestionReviewAndTryIt: 'Rivedi e prova',
         round: ({ round }) => `Round ${round}`,
         rounds: 'Round',
         failedTitle: 'Questa revisione non si è aperta',

@@ -17170,6 +17170,8 @@ const pl: ReviewWalkthroughTranslations = {
         reviewAfterEachTurn: 'Przeglądaj po każdej turze',
         reviewSuggestionUnreviewed: ({ count }: Count) => count === 1 ? '1 zmieniony plik nie został przejrzany.' : `Zmienione pliki (${count}) nie zostały przejrzane.`,
         reviewSuggestionReviewThem: ({ count }: Count) => count === 1 ? 'Przejrzyj go' : 'Przejrzyj je',
+        reviewSuggestionUiChanged: ({ count }: Count) => count === 1 ? 'Interfejs zmienił się w 1 pliku.' : `Interfejs zmienił się w ${count} plikach.`,
+        reviewSuggestionReviewAndTryIt: 'Przejrzyj i wypróbuj',
         round: ({ round }) => `Runda ${round}`,
         rounds: 'Rundy',
         failedTitle: 'Nie udało się otworzyć tego przeglądu',

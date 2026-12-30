@@ -368,6 +368,7 @@
   "widget-ungroup": "exclude-square",
   "#alias:pane-arrangement": "square-half",
   "cursor": "cursor",
+  "cursor-click": "cursor-click",
   "selection": "selection",
   "arrow-up-right": "arrow-up-right",
   "text-t": "text-t",

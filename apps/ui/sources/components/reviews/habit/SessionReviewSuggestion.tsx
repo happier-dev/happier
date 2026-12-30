@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { reviewQaStartSeed } from '@/components/reviews/reviewQaStartSeed';
 import { useReviewList } from '@/components/reviews/useReviewList';
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -11,6 +12,8 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Text } from '@/components/ui/text/Text';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { Typography } from '@/constants/Typography';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { useDerivedSessionChangeSet } from '@/sync/domains/session/changes/hooks/useDerivedSessionChangeSet';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -35,6 +38,8 @@ const COVERING_REVIEWS_PAGE = 20;
  * Review them · Review after each turn". Nothing is read while the agent works; the changes, Reviews and habit are
  * read only once it is idle, and only while it has changed files. The decision owner uses the latest turn's
  * accepted changed-files fact, so older unreviewed files do not repeat the suggestion after an unchanged turn.
+ * A turn that changed the interface offers to try it instead (lab `session:suggest`): "UI changed in N files · Try it ·
+ * Review and try it".
  */
 export const SessionReviewSuggestion = React.memo(
   function SessionReviewSuggestion(
@@ -150,6 +155,10 @@ function ChangedSessionSuggestion(
     if (!lifetime?.isCurrent()) return;
     void openRunDraft({ scope: lifetime.scope, sessionId, actionId: 'review.start' });
   }, [lifetime, openRunDraft, sessionId]);
+  const tryIt = React.useCallback((includeReview: boolean) => {
+    if (!lifetime?.isCurrent()) return;
+    void openRunDraft(reviewQaStartSeed({ scope: lifetime.scope, sessionId, includeReview }));
+  }, [lifetime, openRunDraft, sessionId]);
   // Session Info opens the habit cadence and reviewer choices.
   const openReviewHabit = React.useCallback(() => {
     router.push({
@@ -159,23 +168,30 @@ function ChangedSessionSuggestion(
   }, [router, serverId, sessionId]);
   return suggestion ? (
     <SuggestionLine
-      count={suggestion.unreviewedCount}
+      unreviewedCount={suggestion.unreviewedCount}
+      changedUiCount={suggestion.latestTurnHasUnreviewedUiChanges ? suggestion.unreviewedUiCount : null}
       onReviewThem={reviewThem}
+      onTryIt={tryIt}
       onOpenReviewHabit={openReviewHabit}
     />
   ) : null;
 }
 
+/** The line itself, from settled facts. */
 function SuggestionLine(
   props: Readonly<{
-    count: number;
+    unreviewedCount: number;
+    /** Set when the latest turn changed the interface: the line then offers to try it. */
+    changedUiCount: number | null;
     onReviewThem: () => void;
+    onTryIt: (includeReview: boolean) => void;
     onOpenReviewHabit: () => void;
   }>,
 ) {
   const { theme } = useUnistyles();
   // The transcript's own column, so the line sits on the message text's edge.
   const columnStyle = useLayoutMaxWidthStyle();
+  const { changedUiCount } = props;
   return (
     <View style={styles.row}>
       <View
@@ -184,34 +200,64 @@ function SuggestionLine(
       >
         <View style={styles.fact}>
           <Icon
-            name="check-square"
+            name={changedUiCount === null ? 'check-square' : 'cursor-click'}
             size={14}
             color={theme.colors.text.tertiary}
           />
           <Text variant="body" style={{ color: theme.colors.text.secondary }}>
-            {t('reviewWalkthrough.detail.reviewSuggestionUnreviewed', {
-              count: props.count,
-            })}
+            {changedUiCount === null
+              ? t('reviewWalkthrough.detail.reviewSuggestionUnreviewed', { count: props.unreviewedCount })
+              : t('reviewWalkthrough.detail.reviewSuggestionUiChanged', { count: changedUiCount })}
           </Text>
         </View>
-        <RoundButton
-          testID="session-review-suggestion:review"
-          size="small"
-          display="secondary"
-          title={t('reviewWalkthrough.detail.reviewSuggestionReviewThem', {
-            count: props.count,
-          })}
-          onPress={props.onReviewThem}
-        />
-        <RoundButton
-          testID="session-review-suggestion:habit"
-          size="small"
-          display="secondary"
-          title={t('reviewWalkthrough.detail.reviewHabitTitle')}
-          onPress={props.onOpenReviewHabit}
-        />
+        {changedUiCount === null ? (
+          <>
+            <SuggestionOffer
+              testID="session-review-suggestion:review"
+              title={t('reviewWalkthrough.detail.reviewSuggestionReviewThem', { count: props.unreviewedCount })}
+              onPress={props.onReviewThem}
+            />
+            <SuggestionOffer
+              testID="session-review-suggestion:habit"
+              title={t('reviewWalkthrough.detail.reviewHabitTitle')}
+              onPress={props.onOpenReviewHabit}
+            />
+          </>
+        ) : (
+          <>
+            <SuggestionOffer
+              testID="session-review-suggestion:try"
+              leading={<Icon name="cursor-click" size={13} color={theme.colors.text.primary} style={styles.offerMark} />}
+              title={t('reviewWalkthrough.start.tryIt.title')}
+              onPress={() => props.onTryIt(false)}
+            />
+            <SuggestionOffer
+              testID="session-review-suggestion:review-and-try"
+              title={t('reviewWalkthrough.detail.reviewSuggestionReviewAndTryIt')}
+              onPress={() => props.onTryIt(true)}
+            />
+          </>
+        )}
       </View>
     </View>
+  );
+}
+
+/** One offer of the line: the lab's round pill at the small control height. */
+function SuggestionOffer(
+  props: Readonly<{ testID: string; title: string; leading?: React.ReactNode; onPress: () => void }>,
+) {
+  return (
+    <RoundButton
+      testID={props.testID}
+      size="small"
+      display="secondary"
+      capsuleHeight={PAGE_LIST_METRICS.smallControlHeightPx}
+      textStyle={styles.offerText}
+      leading={props.leading}
+      title={props.title}
+      onPress={props.onPress}
+    />
   );
 }
 
@@ -233,4 +279,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.space.s16,
   },
   fact: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+  offerText: { ...Typography.variant('body', 'medium') },
+  offerMark: { marginEnd: theme.space.s2 },
 }));

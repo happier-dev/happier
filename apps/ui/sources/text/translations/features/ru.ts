@@ -17180,6 +17180,8 @@ const ru: ReviewWalkthroughTranslations = {
         reviewAfterEachTurn: 'Проверять после каждого хода',
         reviewSuggestionUnreviewed: ({ count }: Count) => count === 1 ? '1 изменённый файл не проверен.' : `Изменённые файлы не проверены: ${count}.`,
         reviewSuggestionReviewThem: (_: Count) => 'Проверить',
+        reviewSuggestionUiChanged: ({ count }: Count) => `Интерфейс изменён, файлов: ${count}.`,
+        reviewSuggestionReviewAndTryIt: 'Проверить и попробовать',
         round: ({ round }) => `Раунд ${round}`,
         rounds: 'Раунды',
         failedTitle: 'Не удалось открыть этот обзор',

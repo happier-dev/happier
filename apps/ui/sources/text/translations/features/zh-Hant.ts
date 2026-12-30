@@ -17051,6 +17051,8 @@ const zhHant: ReviewWalkthroughTranslations = {
         reviewAfterEachTurn: '每輪後審查',
         reviewSuggestionUnreviewed: ({ count }: Count) => `${count} 個變更的檔案尚未審查。`,
         reviewSuggestionReviewThem: (_: Count) => '審查它們',
+        reviewSuggestionUiChanged: ({ count }: Count) => `介面在 ${count} 個檔案中有變更。`,
+        reviewSuggestionReviewAndTryIt: '審查並試用',
         round: ({ round }) => `第 ${round} 輪`,
         rounds: '輪次',
         failedTitle: '無法開啟此審查',

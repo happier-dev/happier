@@ -73,6 +73,23 @@ it.each([undefined, 'https://example.test/qa'])('applies the Try it prefill with
         .toBe('Keep my unsent instructions');
 });
 
+it('opens a Review and Try it draft with separate reviewer and tester steps', async () => {
+    const sessionId = 's1';
+    const hook = await renderHook(() => ({
+        open: useOpenExecutionRunLauncherDraft(),
+        draft: useExecutionRunLauncherDraft({
+            lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            sessionId, draftKey: 'review', createDefaultInput: () => ({}),
+        }),
+    }), { wrapper: ({ children }) => <AppPaneProvider>{children}</AppPaneProvider> });
+
+    await act(async () => hook.getCurrent().open(reviewQaStartSeed({ scope, sessionId, includeReview: true })));
+    expect(hook.getCurrent().draft.actionInput.steps).toEqual([
+        expect.objectContaining({ kind: 'review', reviewers: [] }),
+        expect.objectContaining({ kind: 'try', reviewers: [] }),
+    ]);
+});
+
 it('opens the existing draft with complete nondefault Action input and text outside the pane resource', async () => {
     const input = buildExecutionRunActionDraftInputForUi({ actionId: 'review.start', sessionId: 's1',
         instructions: 'Check the selected comparison', extra: { reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'claude' }], roleId: 'second_opinion',

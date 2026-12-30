@@ -17173,6 +17173,8 @@ const fr: ReviewWalkthroughTranslations = {
         reviewAfterEachTurn: 'Relire après chaque tour',
         reviewSuggestionUnreviewed: ({ count }: Count) => count === 1 ? '1 fichier modifié n\'a pas été relu.' : `${count} fichiers modifiés n\'ont pas été relus.`,
         reviewSuggestionReviewThem: ({ count }: Count) => count === 1 ? 'Le relire' : 'Les relire',
+        reviewSuggestionUiChanged: ({ count }: Count) => count === 1 ? 'L’interface a changé dans 1 fichier.' : `L’interface a changé dans ${count} fichiers.`,
+        reviewSuggestionReviewAndTryIt: 'Relire et essayer',
         round: ({ round }) => `Tour ${round}`,
         rounds: 'Tours',
         failedTitle: 'Cette revue ne s’est pas ouverte',

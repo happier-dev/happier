@@ -17138,6 +17138,8 @@ const de: ReviewWalkthroughTranslations = {
         reviewAfterEachTurn: 'Nach jeder Runde prüfen',
         reviewSuggestionUnreviewed: ({ count }: Count) => count === 1 ? '1 geänderte Datei wurde nicht geprüft.' : `${count} geänderte Dateien wurden nicht geprüft.`,
         reviewSuggestionReviewThem: ({ count }: Count) => count === 1 ? 'Prüfen' : 'Prüfen',
+        reviewSuggestionUiChanged: ({ count }: Count) => count === 1 ? 'Oberfläche in 1 Datei geändert.' : `Oberfläche in ${count} Dateien geändert.`,
+        reviewSuggestionReviewAndTryIt: 'Prüfen und ausprobieren',
         round: ({ round }) => `Runde ${round}`,
         rounds: 'Runden',
         failedTitle: 'Diese Überprüfung ließ sich nicht öffnen',

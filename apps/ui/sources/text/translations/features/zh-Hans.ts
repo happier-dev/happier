@@ -17030,6 +17030,8 @@ const zhHans: ReviewWalkthroughTranslations = {
         reviewAfterEachTurn: '每轮后审查',
         reviewSuggestionUnreviewed: ({ count }: Count) => `${count} 个更改的文件尚未审查。`,
         reviewSuggestionReviewThem: (_: Count) => '审查它们',
+        reviewSuggestionUiChanged: ({ count }: Count) => `界面在 ${count} 个文件中有更改。`,
+        reviewSuggestionReviewAndTryIt: '审查并试用',
         round: ({ round }) => `第 ${round} 轮`,
         rounds: '轮次',
         failedTitle: '无法打开此审查',

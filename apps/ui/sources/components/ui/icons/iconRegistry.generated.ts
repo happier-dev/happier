@@ -94,6 +94,7 @@ import { CropIcon } from 'phosphor-react-native/src/icons/Crop';
 import { CrosshairIcon } from 'phosphor-react-native/src/icons/Crosshair';
 import { CubeIcon } from 'phosphor-react-native/src/icons/Cube';
 import { CurrencyDollarIcon } from 'phosphor-react-native/src/icons/CurrencyDollar';
+import { CursorClickIcon } from 'phosphor-react-native/src/icons/CursorClick';
 import { CursorIcon } from 'phosphor-react-native/src/icons/Cursor';
 import { DatabaseIcon } from 'phosphor-react-native/src/icons/Database';
 import { DesktopIcon } from 'phosphor-react-native/src/icons/Desktop';
@@ -389,6 +390,7 @@ export const ICON_REGISTRY = {
     get 'cube'() { return CubeIcon; },
     get 'currency-dollar'() { return CurrencyDollarIcon; },
     get 'cursor'() { return CursorIcon; },
+    get 'cursor-click'() { return CursorClickIcon; },
     get 'database'() { return DatabaseIcon; },
     get 'desktop'() { return DesktopIcon; },
     get 'device-mobile'() { return DeviceMobileIcon; },

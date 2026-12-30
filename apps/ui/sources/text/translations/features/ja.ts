@@ -17090,6 +17090,8 @@ const ja: ReviewWalkthroughTranslations = {
         reviewAfterEachTurn: 'ターンごとにレビュー',
         reviewSuggestionUnreviewed: ({ count }: Count) => `変更された ${count} 個のファイルがまだレビューされていません。`,
         reviewSuggestionReviewThem: (_: Count) => 'レビューする',
+        reviewSuggestionUiChanged: ({ count }: Count) => `${count} 個のファイルで画面が変わりました。`,
+        reviewSuggestionReviewAndTryIt: 'レビューして試す',
         round: ({ round }) => `ラウンド${round}`,
         rounds: 'ラウンド',
         failedTitle: 'このレビューを開けませんでした',

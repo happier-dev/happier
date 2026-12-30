@@ -289,6 +289,7 @@
   "exclude-square": "UngroupItemsIcon",
   "pane-arrangement": "LayoutRightIcon",
   "cursor": "Cursor01Icon",
+  "cursor-click": "CursorInWindowIcon",
   "selection": "CursorRectangleSelection01Icon",
   "arrow-up-right": "ArrowUpRight01Icon",
   "text-t": "TextIcon",

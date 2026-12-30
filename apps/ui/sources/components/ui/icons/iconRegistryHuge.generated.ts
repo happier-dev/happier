@@ -89,6 +89,7 @@ import CropIcon from '@hugeicons/core-free-icons/CropIcon';
 import CrosshairIcon from '@hugeicons/core-free-icons/CrosshairIcon';
 import CubeIcon from '@hugeicons/core-free-icons/CubeIcon';
 import Cursor01Icon from '@hugeicons/core-free-icons/Cursor01Icon';
+import CursorInWindowIcon from '@hugeicons/core-free-icons/CursorInWindowIcon';
 import CursorRectangleSelection01Icon from '@hugeicons/core-free-icons/CursorRectangleSelection01Icon';
 import DashboardSpeed01Icon from '@hugeicons/core-free-icons/DashboardSpeed01Icon';
 import DashboardSquare01Icon from '@hugeicons/core-free-icons/DashboardSquare01Icon';
@@ -377,6 +378,7 @@ export const HUGE_ICON_REGISTRY = {
     get 'cube'() { return CubeIcon; },
     get 'currency-dollar'() { return Dollar01Icon; },
     get 'cursor'() { return Cursor01Icon; },
+    get 'cursor-click'() { return CursorInWindowIcon; },
     get 'database'() { return Database02Icon; },
     get 'desktop'() { return ComputerPhoneSyncIcon; },
     get 'device-mobile'() { return SmartPhone01Icon; },

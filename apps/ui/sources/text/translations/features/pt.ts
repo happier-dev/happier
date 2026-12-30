@@ -17131,6 +17131,8 @@ const pt: ReviewWalkthroughTranslations = {
         reviewAfterEachTurn: 'Revisar após cada turno',
         reviewSuggestionUnreviewed: ({ count }: Count) => count === 1 ? '1 arquivo alterado não foi revisado.' : `${count} arquivos alterados não foram revisados.`,
         reviewSuggestionReviewThem: ({ count }: Count) => count === 1 ? 'Revisá-lo' : 'Revisá-los',
+        reviewSuggestionUiChanged: ({ count }: Count) => count === 1 ? 'A interface mudou em 1 arquivo.' : `A interface mudou em ${count} arquivos.`,
+        reviewSuggestionReviewAndTryIt: 'Revisar e experimentar',
         round: ({ round }) => `Rodada ${round}`,
         rounds: 'Rodadas',
         failedTitle: 'Esta revisão não abriu',

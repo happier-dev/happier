@@ -287,6 +287,8 @@ export type ReviewWalkthroughTranslations = {
         reviewAfterEachTurn: string;
         reviewSuggestionUnreviewed: (params: Count) => string;
         reviewSuggestionReviewThem: (params: Count) => string;
+        reviewSuggestionUiChanged: (params: Count) => string;
+        reviewSuggestionReviewAndTryIt: string;
         round: (params: Readonly<{ round: number }>) => string;
         rounds: string;
         failedTitle: string;
@@ -779,6 +781,8 @@ export const en: ReviewWalkthroughTranslations = {
         reviewAfterEachTurn: 'Review after each turn',
         reviewSuggestionUnreviewed: ({ count }: Count) => count === 1 ? '1 changed file hasn\'t been reviewed.' : `${count} changed files haven\'t been reviewed.`,
         reviewSuggestionReviewThem: ({ count }: Count) => count === 1 ? 'Review it' : 'Review them',
+        reviewSuggestionUiChanged: ({ count }: Count) => count === 1 ? 'UI changed in 1 file.' : `UI changed in ${count} files.`,
+        reviewSuggestionReviewAndTryIt: 'Review and try it',
         round: ({ round }) => `Round ${round}`,
         rounds: 'Rounds',
         failedTitle: 'This review didn’t open',
