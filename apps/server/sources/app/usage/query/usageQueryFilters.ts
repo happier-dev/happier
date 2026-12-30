@@ -72,3 +72,10 @@ export function canMatchUsageFilters(row: UsageFilterRow & Pick<ScopedUsageContr
         || (!isScopedUsageTurnDelta(row) && matchesUsageFilters({ ...row, modelId: null }, filters));
 }
 
+
+/** Workflow membership applies to settled event rows, before contribution projection. */
+export type WorkflowRunUsageFilters = Readonly<{ workflowRunIds: readonly string[] }>;
+
+export function workflowRunUsageWhere(workflowRunIds: readonly string[]) {
+    return { workflowRunId: { in: [...workflowRunIds] }, scope: 'turn_delta', isCumulative: false } as const;
+}

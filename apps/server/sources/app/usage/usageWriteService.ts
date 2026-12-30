@@ -1,3 +1,4 @@
+import { readStoredSessionTurnWorkflowInvocation } from '@/app/session/turns/parseSessionTurnState';
 import { noteUsageWritten } from './counted/noteUsageWritten';
 import { usageCountEventIdentitySelect, type UsageCountEventIdentity } from './counted/usageCountedSubject';
 import type { WorkflowPaidWorkObservationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -158,6 +159,7 @@ type SessionUsageAttribution = Readonly<{
     sourceCredentialId: string | null;
     brokerMachineId: string | null;
     executionRunId: string | null;
+    workflowRunId?: string;
     admittedGroupIds: ReadonlySet<string>;
 }>;
 
@@ -182,13 +184,30 @@ async function readAdmittedSessionUsageAttributionInTx(
         where: { sessionId_turnId: { sessionId: params.sessionId, turnId: params.turnId } },
         select: {
             id: true,
+            workflowInvocationJson: true,
             usageActorAccountId: true,
             teamCredentialResourceId: true,
             credentialDeliveryMode: true,
         },
     });
+    let workflowRunId: string | undefined;
+    if (turn?.workflowInvocationJson) {
+        const invocation = readStoredSessionTurnWorkflowInvocation(turn.workflowInvocationJson);
+        if (invocation) {
+            const admitted = await tx.workflowRunInvocation.findFirst({
+                where: {
+                    id: invocation.invocationRecordId,
+                    runId: invocation.runId,
+                    run: { accountId: params.accountId, linkedAccountId: params.accountId },
+                },
+                select: { runId: true },
+            });
+            workflowRunId = admitted?.runId;
+        }
+    }
     const turnAttribution = turn
         ? {
+            workflowRunId,
             resourceId: turn.teamCredentialResourceId,
             actorAccountId: turn.usageActorAccountId,
             deliveryMode: turn.credentialDeliveryMode,
@@ -1106,6 +1125,7 @@ function rethrowUsageEventMutationError(error: unknown): never {
 /** Project the verified Workflow observation into the existing Usage write and replay owner. */
 export async function recordWorkflowPaidWorkUsageInTx(tx: Tx, input: Readonly<{
     accountId: string;
+    workflowRunId: string;
     sessionId: string | null;
     machineId: string;
     observation: WorkflowPaidWorkObservationV1;
@@ -1121,7 +1141,7 @@ export async function recordWorkflowPaidWorkUsageInTx(tx: Tx, input: Readonly<{
         isCumulative: false,
         tokens: { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null },
         cost: { reportedUsd: input.observation.reportedCostUsd, estimatedUsd: null, currency: "USD" },
-    });
+    }, undefined, input.workflowRunId);
 }
 
 export async function recordUsageEvent(accountId: string, incoming: UsageEventIngestRequest,
@@ -1481,7 +1501,7 @@ function nativeUsageBindingKey(machineId: string, sessionId: string): string {
 }
 
 async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEventIngestRequest,
-    batch?: NativeUsageBatchRow): Promise<RecordUsageEventResult> {
+    batch?: NativeUsageBatchRow, admittedWorkflowRunId?: string): Promise<RecordUsageEventResult> {
     const { nativeSessionLink: _nativeSessionLink, ...event } = incoming;
     let request = event;
     if (request.sessionId && !(batch ? batch.authority.ownedSessions.has(request.sessionId)
@@ -1511,6 +1531,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
         sessionId: request.sessionId,
         turnId: request.turnId ?? null,
     }) : emptySessionUsageAttribution();
+    const workflowRunId = admittedWorkflowRunId ?? attribution.workflowRunId;
 
     const write = <T>(operation: (writeTx: Tx) => Promise<T>) => (
         batch?.write ? batch.write(operation) : operation(tx)
@@ -1615,6 +1636,13 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
                     replay || runtimeOverlap ? subject ?? undefined : undefined, request.sessionId ? overlap : undefined)) {
                     await refreshCounters(tx, existing);
                 }
+                if (workflowRunId !== undefined && existing.workflowRunId === null
+                    && existing.turnId === (request.turnId ?? null)) {
+                    await write(writeTx => writeTx.usageEvent.updateMany({
+                        where: { id: existing.id, workflowRunId: null },
+                        data: { workflowRunId },
+                    }));
+                }
                 if (attribution.executionRunId !== null && existing.executionRunId !== attribution.executionRunId) {
                     if (existing.executionRunId !== null) throw new Error("usage event execution run attribution changed during write");
                     const updated = await tx.usageEvent.updateMany({
@@ -1636,7 +1664,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
         }
 
         const next = toUsageEventCreateInput(accountId, request, attribution, idempotencyKey, overlap, subject, parsedRuntimeAccounting);
-        const create = { ...next, executionRunId: attribution.executionRunId };
+        const create = { ...next, executionRunId: attribution.executionRunId, workflowRunId };
         const settled = await write(async writeTx => {
             if (retainedBoundary) {
                 // A newer reading owns the replay key. Keep the aged counters as its baseline.
@@ -1672,6 +1700,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
         data: {
             ...toUsageEventCreateInput(accountId, request, attribution, undefined, overlap, subject, parsedRuntimeAccounting),
             executionRunId: attribution.executionRunId,
+            workflowRunId,
         },
         select: { ...usageCountEventIdentitySelect, createdAt: true },
     }).catch(rethrowUsageEventMutationError);

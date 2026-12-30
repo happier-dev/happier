@@ -3997,7 +3997,7 @@ async function readActiveAutomaticRunForUsage(
     };
     const run = await tx.automationRun.findFirst({
         where: { causeKind: { in: ["trigger", "conversation"] }, OR: [active, eligible] },
-        select: { accountId: true, originSessionId: true, workflowCustodyState: true, executionInputEnvelope: true },
+        select: { id: true, accountId: true, originSessionId: true, workflowCustodyState: true, executionInputEnvelope: true },
     });
     if (!run || (run.workflowCustodyState === null && !readFrozenContributedAutomationRecipe(run.executionInputEnvelope))) {
         throw new WorkflowRunServiceError("run_access_denied");
@@ -4021,7 +4021,7 @@ export async function settleWorkflowPaidWork(claim: WorkflowPaidWorkClaim & Read
     return await inTx(async tx => {
         const run = await readActiveAutomaticRunForUsage(tx, claim, "settlement");
         const result = await recordWorkflowPaidWorkUsageInTx(tx, {
-            accountId: run.accountId, sessionId: run.originSessionId, machineId: claim.machineId,
+            accountId: run.accountId, workflowRunId: run.id, sessionId: run.originSessionId, machineId: claim.machineId,
             observation: claim.observation,
         });
         if (!result.ok) throw new WorkflowRunServiceError("invalid_input");

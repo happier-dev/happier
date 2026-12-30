@@ -1,6 +1,6 @@
 import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { PrimaryTurnStatusV1Schema, sanitizeSessionRuntimeIssueV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { SESSION_HOST_LOST_TURN_ISSUE_CODE, SessionTurnFactsV1Schema, type SessionTurnFactsV1, SessionTurnMutationActionV1Schema, SessionTurnMutationDecisionV1Schema, SessionTurnRollbackStateV1Schema, SessionTurnTranscriptAnchorsV1Schema, SessionTurnUsageWaitsV1Schema, type SessionTurnMutationReceiptV1, type SessionTurnTranscriptAnchorsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE, SessionTurnFactsV1Schema, type SessionTurnFactsV1, SessionTurnMutationActionV1Schema, SessionTurnMutationDecisionV1Schema, SessionTurnRollbackStateV1Schema, SessionTurnTranscriptAnchorsV1Schema, SessionTurnUsageWaitsV1Schema, SessionTurnWorkflowInvocationV1Schema, type SessionTurnMutationReceiptV1, type SessionTurnTranscriptAnchorsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SessionTurnAuthorityInputV1Schema, type SessionTurnAuthorityInputV1, type SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { AutomationSessionLifecycleFactsSchema, type AutomationSessionLifecycleFacts } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 
@@ -81,6 +81,12 @@ export function parseStoredSessionTurnTranscriptAnchors(value: string | null | u
 
 export function parseStoredAutomationLifecycleFacts(value: string | null | undefined): AutomationSessionLifecycleFacts | undefined {
     const parsed = AutomationSessionLifecycleFactsSchema.safeParse(parseJsonObject(value));
+    return parsed.success ? parsed.data : undefined;
+}
+
+/** Stored invocation evidence is optional on historical Turns. */
+export function readStoredSessionTurnWorkflowInvocation(value: string | null | undefined) {
+    const parsed = SessionTurnWorkflowInvocationV1Schema.safeParse(parseJsonObject(value));
     return parsed.success ? parsed.data : undefined;
 }
 

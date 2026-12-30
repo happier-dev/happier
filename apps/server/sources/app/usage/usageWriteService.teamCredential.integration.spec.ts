@@ -1,3 +1,4 @@
+import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows";
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import type { UsageEventIngestRequest } from "@happier-dev/protocol";
 import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
@@ -13,7 +14,7 @@ import { accountUsageRoutePaths } from "@/app/api/routes/account/accountUsageRou
 import { inTx, type Tx } from "@/storage/inTx";
 import { settleUsageCount } from "./counted/usageCount";
 import { discoverFirstUsageCountPage, initializeUsageCount } from "./counted/usageCountProgress";
-import { readSettledPaidAutomaticWorkMonthInTx } from "./usageQueryService";
+import { readSettledPaidAutomaticWorkMonthInTx, readWorkflowRunUsageInTx } from "./usageQueryService";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { recordTeamCredentialExternalProviderTerminalUsageInTx } from "@/app/teams/credentials/externalProviderBrokerAdmission";
 import {
@@ -41,6 +42,7 @@ describe("usageWriteService Team credential attribution", () => {
         await harness.resetDbTables([
             () => db.usageCountProgress.deleteMany(),
             () => db.usageEvent.deleteMany(),
+            () => db.automationRun.deleteMany(),
             () => db.session.deleteMany(),
             () => db.team.deleteMany(),
             () => db.account.deleteMany(),
@@ -78,9 +80,13 @@ describe("usageWriteService Team credential attribution", () => {
         } });
         const readCount = () => db.usageCounted.aggregate({ where: { accountId: account.id }, _sum: { reportedPicoUsd: true } });
         expect(await inTx(tx => recordWorkflowPaidWorkUsageInTx(tx, {
-            accountId: account.id, sessionId: null, machineId: 'workflow-machine',
+            accountId: account.id, workflowRunId: 'paid-work-run', sessionId: null, machineId: 'workflow-machine',
             observation: { id: 'bigquery:live', observedAt: now.getTime(), reportedCostUsd: 0.25 },
         }))).toMatchObject({ ok: true });
+
+        await expect(inTx(tx => readWorkflowRunUsageInTx(tx, {
+            accountId: account.id, filters: { workflowRunIds: ['paid-work-run'] },
+        }))).resolves.toMatchObject({ reportedUsd: { amount: { units: 25n, scale: 2 }, bound: "at_least" } });
 
         await initializeUsageCount();
         await settleUsageCount(account.id);
@@ -94,6 +100,134 @@ describe("usageWriteService Team credential attribution", () => {
         expect(await db.usageCountedConversation.count({ where: { accountId: account.id } })).toBe(0);
         await expect(inTx(tx => readSettledPaidAutomaticWorkMonthInTx(tx, { accountId: account.id, now })))
             .resolves.toMatchObject({ settledUsd: { units: 15n, scale: 1 } });
+    });
+
+    it("settles Workflow Turn usage once and keeps a Workflow with an independently executed step incomplete", async () => {
+        const account = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        const other = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain" } });
+        const now = new Date();
+        const makeRun = (owner: string) => db.automationRun.create({
+            data: { accountId: owner, linkedAccountId: owner, scheduledAt: now, dueAt: now, originKind: "direct",
+                causeKind: null, workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "{}" },
+        });
+        const run = await makeRun(account.id);
+        const foreignRun = await makeRun(other.id);
+        const makeInvocation = (runId: string) => db.workflowRunInvocation.create({
+            data: { runId, sequence: 0n, memberOrdinal: 0n, contentEnvelope: "{}" },
+        });
+        const invocation = await makeInvocation(run.id);
+        const foreign = await makeInvocation(foreignRun.id);
+        const detachedStepId = crypto.randomUUID();
+        await db.workflowRunInvocation.create({ data: {
+            id: detachedStepId, runId: run.id, sequence: 1n, memberOrdinal: 0n, parentRecordId: invocation.id, lifecycle: "completed",
+            contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: "plain",
+                binding: { v: 1, purpose: "invocation_progress", accountId: account.id, runId: run.id,
+                    recordId: detachedStepId, sequence: "1", memberOrdinal: "0", parentRecordId: invocation.id, attempt: "0" },
+                progress: { kind: "happier.workflow-progress.v1", blockKind: "step", invocationPath: { blockId: "independent-agent", scope: [] },
+                    attempt: "0", logicalInvocationRecordId: detachedStepId, result: "done",
+                    execution: { kind: "detached_run", runId: "native-run", localInputId: "independent-input", runtimeSelection: {} } },
+            })),
+        } });
+        const event = {
+            sessionId: session.id, agentId: "claude", source: "provider", scope: "turn_delta",
+            externalKey: "workflow-reply", turnId: "workflow-turn", observedAt: now.getTime(), isCumulative: false,
+            tokens: { input: 2, output: 1, total: 3, reasoning: null, cacheRead: null, cacheWrite: null },
+            cost: { reportedUsd: 0.1, estimatedUsd: null, currency: "USD" },
+        } as const;
+        const first = await recordUsageEvent(account.id, event);
+        expect(first).toMatchObject({ ok: true });
+        await db.sessionTurn.createMany({ data: [
+            { turnId: "workflow-turn", initiator: "workflow", workflowInvocationJson: JSON.stringify({ runId: run.id, invocationRecordId: invocation.id }) },
+            { turnId: "foreign-turn", initiator: "workflow", workflowInvocationJson: JSON.stringify({ runId: foreignRun.id, invocationRecordId: foreign.id }) },
+            { turnId: "manual-turn", initiator: "user", workflowInvocationJson: null },
+        ].map(turn => ({ ...turn, sessionId: session.id, status: "running",
+            startedAt: BigInt(now.getTime()), updatedAt: BigInt(now.getTime()) })) });
+        const replay = await recordUsageEvent(account.id, event);
+        const { turnId: _turnId, ...unstampedReplay } = event;
+        await recordUsageEvent(account.id, unstampedReplay);
+        expect(replay).toMatchObject({ ok: true, ...(first.ok ? { event: first.event } : {}) });
+        await recordUsageEvent(account.id, { ...event, externalKey: "manual-reply", turnId: "manual-turn" });
+        await recordUsageEvent(account.id, { ...event, externalKey: "foreign-reply", turnId: "foreign-turn" });
+        await recordUsageEvent(account.id, { ...event, externalKey: "workflow-reply-2", turnId: "workflow-turn",
+            cost: { ...event.cost, reportedUsd: 0.2 } });
+        expect(await db.usageEvent.findMany({ where: { accountId: account.id }, orderBy: { externalKey: "asc" } }))
+            .toMatchObject([{ externalKey: "foreign-reply", workflowRunId: null }, { externalKey: "manual-reply", workflowRunId: null },
+                { externalKey: "workflow-reply", workflowRunId: run.id }, { externalKey: "workflow-reply-2", workflowRunId: run.id }]);
+        const read = (workflowRunIds: string[]) => inTx(tx => readWorkflowRunUsageInTx(tx, {
+            accountId: account.id, filters: { workflowRunIds },
+        }));
+        await expect(read([run.id])).resolves.toMatchObject({ reportedUsd: { amount: { units: 3n, scale: 1 }, bound: "at_least" } });
+        await expect(read([foreignRun.id])).resolves.toMatchObject({ reportedUsd: { amount: null, bound: "unknown" } });
+    });
+
+    async function createWorkflowUsageFixture() {
+        const { id: accountId } = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        const { id: sessionId } = await db.session.create({
+            data: { accountId, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain" },
+        });
+        const now = new Date();
+        async function addWorkflowTurn(turnId: string) {
+            const run = await db.automationRun.create({
+                data: { accountId, linkedAccountId: accountId, scheduledAt: now, dueAt: now, originKind: "direct",
+                    causeKind: null, workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "{}" },
+            });
+            const invocation = await db.workflowRunInvocation.create({
+                data: { runId: run.id, sequence: 0n, memberOrdinal: 0n, contentEnvelope: "{}" },
+            });
+            await db.sessionTurn.create({
+                data: { turnId, sessionId, initiator: "workflow", status: "running",
+                    workflowInvocationJson: JSON.stringify({ runId: run.id, invocationRecordId: invocation.id }),
+                    startedAt: BigInt(now.getTime()), updatedAt: BigInt(now.getTime()) },
+            });
+            return run.id;
+        }
+        const event = {
+            sessionId, agentId: "claude", source: "runtime", scope: "turn_delta", isCumulative: false,
+            observedAt: now.getTime(), tokens: { input: 2, output: 1, total: 3, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+            cost: { reportedUsd: null, estimatedUsd: null, currency: "USD" },
+        } as const;
+        return { accountId, event, addWorkflowTurn };
+    }
+
+    it("keeps a manual Turn unattributed when the same runtime reading is replayed under a Workflow Turn", async () => {
+        const { accountId, event, addWorkflowTurn } = await createWorkflowUsageFixture();
+        await addWorkflowTurn("workflow-turn");
+        await db.sessionTurn.create({ data: {
+            sessionId: event.sessionId, turnId: "manual-turn", initiator: "user", status: "running",
+            startedAt: BigInt(event.observedAt), updatedAt: BigInt(event.observedAt),
+        } });
+        const { id: machineId } = await db.machine.create({ data: { id: crypto.randomUUID(), accountId, metadata: "{}" } });
+        const externalKey = "same-runtime-reading";
+        const request = { ...event, machineId, externalKey, metadata: {
+            replayObservationId: externalKey,
+            usageAccounting: { path: "runtime", status: "available", nativeSessionId: "native-session" },
+        } };
+        const first = await recordUsageEvent(accountId, { ...request, turnId: "manual-turn" });
+        if (!first.ok) throw new Error(first.error);
+        await expect(recordUsageEvent(accountId, { ...request, turnId: "workflow-turn" })).resolves.toMatchObject({ ok: true, event: first.event });
+        await expect(db.usageEvent.findMany({
+            where: { accountId, externalKey }, select: { turnId: true, workflowRunId: true },
+        })).resolves.toEqual([{ turnId: "manual-turn", workflowRunId: null }]);
+    });
+
+    it.each([
+        { modelId: "claude-haiku-4-5", apiEquivalentUsd: { amount: { units: 7n, scale: 6 }, bound: "at_least" } },
+        { modelId: "model-without-a-list-price", apiEquivalentUsd: { amount: null, bound: "unknown" } },
+    ])("prices Workflow Turn tokens for $modelId without reporting a billed amount", async ({ modelId, apiEquivalentUsd }) => {
+        const { accountId, event, addWorkflowTurn } = await createWorkflowUsageFixture();
+        const workflowRunId = await addWorkflowTurn("workflow-turn");
+        await expect(recordUsageEvent(accountId, {
+            ...event, turnId: "workflow-turn", externalKey: "token-only-reading", modelId,
+        })).resolves.toMatchObject({ ok: true });
+        await expect(inTx(tx => readWorkflowRunUsageInTx(tx, {
+            accountId, filters: { workflowRunIds: [workflowRunId] },
+        }))).resolves.toEqual({
+            reportedUsd: { amount: null, bound: "unknown" },
+            apiEquivalentUsd,
+            tokens: { amount: { units: 3n, scale: 0 }, bound: "at_least" },
+        });
     });
 
     async function createTeamFixture() {

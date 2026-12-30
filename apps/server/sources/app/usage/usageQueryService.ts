@@ -1,5 +1,15 @@
+import { resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
+import { resolveUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
+import type { UsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { workflowRunUsageWhere, type WorkflowRunUsageFilters } from './query/usageQueryFilters';
+import { SCOPED_USAGE_EVENT_DB_ROW_SELECT, toScopedUsageEventRow } from './query/scopedUsageEventRow';
+import { resolveScopedUsageContributions, type ScopedUsageEventRow } from './query/resolveScopedUsageContributions';
 import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
-import { createUsageMoneyAccumulator, usageMoneyFromNumber, type ExactUsageMoney } from '@happier-dev/protocol/usage/usageMoney';
+import { createUsageMoneyAccumulator, readUsageMoney, usageMoneyFromNumber, type ExactUsageMoney } from '@happier-dev/protocol/usage/usageMoney';
+import { createUsageModelCostEstimator, priceUsageObservation } from '@happier-dev/protocol/usage/usageCostProjection';
+import { readUsagePricingTokenCategories } from '@happier-dev/protocol/usage/usageTokenCategories';
+import { captureUsageModelPriceCatalog, resolveCapturedUsageModelPriceCatalog } from './usageModelPriceCatalog';
 import { PAID_AUTOMATIC_WORK_USAGE_SOURCE } from './usageSourceClassifier';
 import { getUsageAnalyticsRankedDimensions, projectUsageRankCoverage, type UsageAnalyticsPricingPartitions } from '@happier-dev/protocol/usage/usageLeaderProjection';
 import { getUsageAnalyticsQueryRequestKey, hasUsageEngineTimelineDemand, hasUsageTimelineDemand, type UsageAnalyticsContribution, type UsageAnalyticsBreakdowns, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse, type UsageAnalyticsSeriesBucket } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -13,7 +23,7 @@ import { hasCompleteUsageCostEvidence, readUsagePageCostProjectionBasis, reprice
 import { projectUsageAnalyticsSummarySteps } from '@happier-dev/protocol/usage/usageSummary';
 import { createEmptyUsageCost } from "./usageMetrics";
 import { projectUsageCoverageEvidence, type NativeUsageCoverageFacts } from './query/projectUsageCoverageEvidence';
-import { buildUsageResultProjectionSteps } from "./query/buildUsageResultProjection";
+import { buildUsageResultProjectionSteps, projectScopedUsageContribution } from "./query/buildUsageResultProjection";
 import { projectUsageContributionTotalsSteps, projectUsageRecordedActivity, type UsageContextRow } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import type { UsageAnalyticsPopulation } from './query/projectUsageAnalyticsPopulation';
@@ -66,6 +76,71 @@ export async function readSettledPaidAutomaticWorkMonthInTx(tx: Tx, input: Reado
         if (reportedCostUsd !== null) total.add(usageMoneyFromNumber(reportedCostUsd));
     }
     return { settledUsd: total.value(), resetsAt };
+}
+
+type WorkflowRunUsageAmount = Readonly<{
+    amount: ExactUsageMoney | null;
+    bound: UsageCoverageTotalBound;
+}>;
+
+/** Workflow membership covers attributed settlement only. Older events and independent Runs can be missing. */
+export async function readWorkflowRunUsageInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    filters: WorkflowRunUsageFilters;
+    dateRange?: Readonly<{ startMs: number; endMs: number }>;
+}>): Promise<Readonly<{
+    reportedUsd: WorkflowRunUsageAmount;
+    apiEquivalentUsd: WorkflowRunUsageAmount;
+    tokens: WorkflowRunUsageAmount;
+}>> {
+    const range = input.dateRange;
+    const runIds = [...new Set(input.filters.workflowRunIds)];
+    const rows: ScopedUsageEventRow[] = [];
+    for (const ids of portableQueryChunks({ values: runIds, bindingsPerValue: 1, fixedBindings: range ? 5 : 3 })) {
+        const batch = await tx.usageEvent.findMany({
+            where: {
+                accountId: input.accountId,
+                ...workflowRunUsageWhere(ids),
+                ...(range ? { observedAt: { gte: new Date(range.startMs), lt: new Date(range.endMs) } } : {}),
+            },
+            select: SCOPED_USAGE_EVENT_DB_ROW_SELECT,
+        });
+        for (const row of batch) rows.push(toScopedUsageEventRow(row));
+    }
+    const { totalContributions } = resolveScopedUsageContributions(rows);
+    const reportedUsd = workflowRunUsageAmount();
+    const apiEquivalentUsd = workflowRunUsageAmount();
+    const tokens = workflowRunUsageAmount();
+    if (totalContributions.length > 0) {
+        const catalog = resolveCapturedUsageModelPriceCatalog(await captureUsageModelPriceCatalog(tx));
+        const estimate = createUsageModelCostEstimator(catalog);
+        for (const row of totalContributions) {
+            const categories = readUsagePricingTokenCategories(projectScopedUsageContribution(row));
+            const { cost } = priceUsageObservation(row.cost, row.modelId, categories, catalog, {},
+                'api_equivalent', estimate(row.modelId, categories));
+            const reported = resolveUsageCostBasis(row.cost, 'reported');
+            const api = resolveUsageCostBasis(cost, 'api_equivalent');
+            const totalTokens = resolveUsageMeasuredTokens(row.tokens).total;
+            if (reported?.currency === 'USD') reportedUsd.add(readUsageMoney(reported, 'amountUsd', reported.amountUsd));
+            if (api?.currency === 'USD') apiEquivalentUsd.add(readUsageMoney(api, 'amountUsd', api.amountUsd));
+            if (totalTokens !== null) tokens.add(readUsageMoney(row.tokens, 'total', totalTokens));
+        }
+    }
+    return { reportedUsd: reportedUsd.read(), apiEquivalentUsd: apiEquivalentUsd.read(), tokens: tokens.read() };
+}
+
+function workflowRunUsageAmount() {
+    const total = createUsageMoneyAccumulator(usageMoneyFromNumber(0));
+    let measured = false;
+    return {
+        add(amount: ExactUsageMoney) {
+            measured = true;
+            total.add(amount);
+        },
+        read(): WorkflowRunUsageAmount {
+            return measured ? { amount: total.value(), bound: 'at_least' } : { amount: null, bound: 'unknown' };
+        },
+    };
 }
 
 export async function queryUsageAnalytics(

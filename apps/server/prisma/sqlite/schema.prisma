@@ -3256,6 +3256,7 @@ model UsageEvent {
     idempotencyKey     String?  @unique
     turnId             String?
     executionRunId     String?
+    workflowRunId      String?
     teamCredentialResourceId       String?
     teamCredentialActorAccountId   String?
     teamCredentialExternalApiKeyId String?
@@ -3298,6 +3299,7 @@ model UsageEvent {
     @@index([teamCredentialResourceId, observedAt])
     @@index([teamCredentialResourceId, teamCredentialActorAccountId, observedAt], map: "UsageEvent_resource_actor_observed_idx")
     @@index([teamCredentialExternalApiKeyId, observedAt])
+    // The Workflow membership index is owned by the provider migrations.
     // Native UsageEvent accounting lookup indexes live in the provider migration SQL:
     // UsageEvent_account_retention_boundary_idx: (accountId, observedAt) WHERE scope = 'retention_boundary' on PG;
     // full-key counterpart (accountId, scope, observedAt) on SQLite/MySQL.
