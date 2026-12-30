@@ -62,7 +62,8 @@ function sameOutputBlock(left: Block | null, right: Block | null): boolean {
 }
 
 function supportsAuthoredResult(block: Block | null | undefined): block is Extract<Block, { kind: 'step' | 'wait' | 'code' }> {
-  return block?.kind === 'step' || block?.kind === 'wait' || block?.kind === 'code';
+  // A Wait only its date ends takes no answer.
+  return block?.kind === 'step' || (block?.kind === 'wait' && block.dateOnly !== true) || block?.kind === 'code';
 }
 
 function WorkflowStepIoResultEditor(props: Readonly<{

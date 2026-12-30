@@ -12,6 +12,7 @@ import {
 } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import type { WorkflowAuthoringComposerCustody } from '@/components/sessions/authoring/authoringComposerCustody';
 import { Text } from '@/components/ui/text/Text';
+import { formatWorkflowWaitRule } from '@/sync/domains/workflows/workflowWaitDate';
 import { t } from '@/text';
 import { resolveWorkflowUnnamedHeading, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 
@@ -147,7 +148,7 @@ export const WorkflowWaitBlockEditor = React.memo(function WorkflowWaitBlockEdit
             {props.slots?.reviewedCard ?? null}
             <View style={workflowEditorStyles.metaRow}>
                 {props.slots?.settled === true ? null
-                    : <Text style={workflowEditorStyles.metaText}>{t(props.inLane === true ? 'workflows.page.blocks.waitSub' : 'workflows.page.blocks.waitSubRoot')}</Text>}
+                    : <Text style={workflowEditorStyles.metaText}>{formatWorkflowWaitRule(block) ?? t(props.inLane === true ? 'workflows.page.blocks.waitSub' : 'workflows.page.blocks.waitSubRoot')}</Text>}
                 {props.slots?.footer ?? null}
                 {hasOptions ? <WorkflowStepOptionsMore onOpen={openOptions} blockLabel={displayName} testID={`${rowPrefix}-options`} /> : null}
             </View>

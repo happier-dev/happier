@@ -1,4 +1,4 @@
-import type { WorkflowLoopOutcomeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { workflowWaitDateSettlementReasonV1, type WorkflowLoopOutcomeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { formatWorkflowLoopExhaustion } from '../presentation/workflowTriggerRunFoldPresentation';
 
@@ -27,6 +27,7 @@ import type { WorkflowInvocationStructureEntry } from './workflowInvocationStruc
 import { findWorkflowBlock, findWorkflowBlockListRef, getWorkflowBlockList } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
+import { formatWorkflowWaitTime } from '@/sync/domains/workflows/workflowWaitDate';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { hasSessionUsageLimitResetElapsed, presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
@@ -899,6 +900,9 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
     setup?: WorkflowSetupOutcome | null;
     loopOutcome?: WorkflowLoopOutcomeV1 | null;
     catalogRef?: string | null;
+    dateWait?: WorkflowRunDateWait | null;
+    /** Waits their date ended, by the outcome each one had. */
+    datedWaits?: Readonly<{ settled: number; unansweredAt: readonly string[] }>;
 }>): string {
     const { run, coverage } = params;
     if (run.state === 'cancelled' && run.errorCode === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1) {
@@ -965,6 +969,13 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
         const progress = run.stepProgress;
         // A settled Run's skipped steps are the paths it did not need (the map folds them under "Not taken"), so
         // the outcome counts what finished and says the rest were not needed, never "13 finished; 44 skipped".
+        // A Wait its date ended was reached, never an untaken path.
+        const waits = params.datedWaits;
+        if (progress && waits && waits.settled > 0 && progress.skipped === waits.settled) {
+            return waits.unansweredAt.length === 0 ? t('workflows.run.completedCount', { count: progress.total })
+                : waits.settled === 1 ? t('workflows.review.completedWithoutAnswer', { time: formatWorkflowWaitTime(waits.unansweredAt[0]!) })
+                    : formatWorkflowRunStateLabel(run.state);
+        }
         return progress
             ? progress.skipped !== undefined && progress.skipped > 0
                 ? t('workflows.run.completedRestNotNeeded', { completed: progress.completed })
@@ -974,6 +985,7 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
                     : formatWorkflowRunStateLabel(run.state)
             : formatWorkflowRunStateLabel(run.state);
     }
+    if (params.dateWait != null) return params.dateWait.until === null ? t('workStatus.words.waiting') : describeDatedWait(params.machine);
     // Without the held step, name neither an occurrence nor a kind of decision.
     if (!params.attention && (run.state === 'waiting_for_review'
         || run.attentionRequired === true && (run.state === 'queued' || run.state === 'claimed'))) {
@@ -1030,6 +1042,14 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
     return formatWorkflowRunStateLabel(run.state);
 }
 
+/** A Run parked on a Wait only its date ends; `until` is null until its step is loaded. */
+export type WorkflowRunDateWait = Readonly<{ until: string | null }>;
+
+/** What happens at the date of a Wait only its date ends: the Run goes on, once its computer is there. */
+function describeDatedWait(machine: Readonly<{ name: string; reachable?: boolean }> | null | undefined): string {
+    return machine?.reachable === false ? t('workflows.review.waitGoesOnThenOffline', { machine: machine.name }) : t('workflows.review.waitGoesOnThen');
+}
+
 /**
  * Why a selected invocation is waiting or was skipped, stated from its
  * canonical facts only — its public lifecycle and the coordinator's closed
@@ -1045,7 +1065,14 @@ export function describeWorkflowInvocationCause(params: Readonly<{
     /** An uncertain step is said by its kind: an Agent step or an Action (07 §6.2). */
     blockKind?: WorkflowProgressEnvelopeV1['blockKind'] | undefined;
     execution?: WorkflowProgressEnvelopeV1['execution'] | undefined;
+    wait?: WorkflowProgressEnvelopeV1['wait'];
+    machine?: Readonly<{ name: string; reachable?: boolean }> | null;
 }>): string | null {
+    if (params.lifecycle === 'waiting_for_review' && params.wait?.dateOnly) return describeDatedWait(params.machine);
+    if (params.lifecycle !== null && params.wait?.waitEndsAt !== undefined
+        && workflowWaitDateSettlementReasonV1(params.lifecycle, params.wait) === 'wait_expired') {
+        return t('workflows.review.noAnswerBy', { time: formatWorkflowWaitTime(params.wait.waitEndsAt) });
+    }
     if (params.lifecycle === 'waiting_for_capacity') return t('workflows.run.capacityOccupied');
     if (params.lifecycle === 'outcome_uncertain' && params.blockLabel !== null) {
         if (params.blockKind === 'action') return t('workflows.recovery.uncertainAction', { action: params.blockLabel });
@@ -1076,8 +1103,9 @@ export function workflowRunOutcomeIsAttention(params: Readonly<{
     workflowCustodyState?: WorkflowRunSummaryV1['workflowCustodyState'];
     inAttentionWindow?: boolean;
     coverage?: WorkflowRunCoverage;
+    dateWait?: WorkflowRunDateWait | null;
 }>): boolean {
-    if (isWorkflowRunStopPending(params)) return false;
+    if (isWorkflowRunStopPending(params) || params.dateWait != null) return false;
     return params.state === 'running' && params.coverage?.approvalOnly === true
         || params.state === 'waiting_for_review'
         || ((params.state === 'queued' || params.state === 'claimed') && params.inAttentionWindow === true);
@@ -1103,10 +1131,13 @@ export function formatWorkflowRunOutcomeLabel(params: Readonly<{
      * step: the Run is then waiting for you, not for your review.
      */
     waitingOnlyForYou?: boolean;
+    dateWait?: WorkflowRunDateWait | null;
     loopOutcome?: WorkflowLoopOutcomeV1 | null;
     catalogRef?: string | null;
 }>): string {
     if (isWorkflowRunStopPending(params)) return describeWorkflowRunState(params.state, params).label;
+    if (params.dateWait != null) return params.dateWait.until === null ? t('workStatus.words.waiting')
+        : t('workflows.review.waitingUntil', { time: formatWorkflowWaitTime(params.dateWait.until) });
     if (params.state === 'succeeded' && params.coverage.knownFailure) {
         return t('workflows.runState.completed_with_failures');
     }

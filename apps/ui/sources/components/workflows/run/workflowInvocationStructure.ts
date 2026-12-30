@@ -467,6 +467,14 @@ export function resolveWorkflowInvocationBlockContext(params: Readonly<{
     return { block, definition, sourceRef: childRef ?? params.sourceRef ?? null };
 }
 
+/** The Wait a row's frozen block carries, for a row whose progress is not opened yet. */
+export function readWorkflowAuthoredWait(definition: WorkflowDefinitionV1 | null, frozenChildren: FrozenChildren | undefined,
+    entry: WorkflowInvocationStructureEntry | undefined): WorkflowProgressEnvelopeV1['wait'] {
+    if (definition === null || !entry?.nodeId || entry.isFrame) return undefined;
+    const block = getWorkflowBlockIndex(definition, frozenChildren).blocks.get(entry.nodeId);
+    return block?.kind === 'wait' ? projectWorkflowWaitMetadataV1(block) : undefined;
+}
+
 /**
  * Presentation only, never an opened-progress fact. A frozen, unambiguous
  * fieldless Wait can keep its Continue card in place while the exact read is

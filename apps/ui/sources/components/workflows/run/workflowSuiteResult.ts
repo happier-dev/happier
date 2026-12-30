@@ -18,11 +18,12 @@ import { t, type TranslationKeyNoParams } from '@/text';
 
 import {
     describeWorkflowInvocationLifecycle,
+    describeWorkflowWaitDateStatus,
     NOT_SET_UP_MARKER,
     type WorkflowRecordedStatus,
     type WorkflowRunStatePresentation,
 } from '../presentation/workflowLifecyclePresentation';
-import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
+import { readWorkflowAuthoredWait, type WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
 
 /**
  * One test's state in a suite's Run: its recorded outcome, or where it stands while the Run goes on.
@@ -241,8 +242,15 @@ export function projectWorkflowRecordedStatuses(params: Readonly<{
     invocations: readonly WorkflowRunInvocationIndexV1[];
     structure: ReadonlyMap<string, WorkflowInvocationStructureEntry>;
     progressById: ReadonlyMap<string, WorkflowProgressEnvelopeV1> | undefined;
+    frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
 }>): ReadonlyMap<string, WorkflowRecordedStatus> {
     const statuses = new Map<string, WorkflowRecordedStatus>();
+    for (const { id, lifecycle, waitDateOnly } of params.invocations) {
+        if (lifecycle !== 'skipped' && waitDateOnly !== true) continue;
+        const status = describeWorkflowWaitDateStatus(lifecycle, params.progressById?.get(id)?.wait ?? (lifecycle === 'skipped' ? undefined
+            : readWorkflowAuthoredWait(params.definition, params.frozenChildren, params.structure.get(id))));
+        if (status !== null) statuses.set(id, status);
+    }
     const testing = params.definition?.purpose !== undefined;
     if (!testing && params.reviewers.size === 0) return statuses;
     for (const invocation of params.invocations) {

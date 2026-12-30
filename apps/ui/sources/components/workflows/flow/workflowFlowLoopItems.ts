@@ -8,13 +8,15 @@ import type { WorkflowFlowNode, WorkflowFlowNodeRunState, WorkflowFlowProjection
 
 /** An occurrence's status through the shared Work status owner (INT I3): the map's ring and the item filter. */
 export function resolveWorkflowFlowOccurrenceStatus(
-    state: Pick<WorkflowFlowNodeRunState, 'lifecycle'>,
+    state: Pick<WorkflowFlowNodeRunState, 'lifecycle' | 'statusPresentation'>,
     blockKind: WorkflowFlowNode['kind'],
     context: WorkflowInvocationLifecycleContext | undefined,
 ) {
     return resolveWorkStatusTone({
         kind: 'workflow_step',
         facts: { ...context, lifecycle: state.lifecycle,
+            // A Wait only its date ends says so itself, quietly: it asks nobody.
+            ...(state.lifecycle === 'waiting_for_review' && state.statusPresentation?.variant === 'neutral' ? { inAttentionWindow: false } : {}),
             word: describeWorkflowInvocationLifecycle(state.lifecycle, { ...context, blockKind }).label },
     });
 }
@@ -24,7 +26,7 @@ export type WorkflowFlowLoopItemStatus = 'needsYou' | 'failed' | 'running' | nul
 export type WorkflowFlowLoopItemFilter = 'all' | Exclude<WorkflowFlowLoopItemStatus, null>;
 
 export function classifyWorkflowFlowOccurrence(
-    state: Pick<WorkflowFlowNodeRunState, 'lifecycle'>,
+    state: Pick<WorkflowFlowNodeRunState, 'lifecycle' | 'statusPresentation'>,
     blockKind: WorkflowFlowNode['kind'],
     context: WorkflowInvocationLifecycleContext | undefined,
 ): WorkflowFlowLoopItemStatus {

@@ -38,6 +38,7 @@ import {
     type WorkflowRunInvocationIndexV1,
     type WorkflowRunSummaryV1,
     type WorkflowProgressEnvelopeV1,
+    workflowWaitDateSettlementReasonV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
@@ -84,6 +85,7 @@ import {
     formatWorkflowFailureRemedyLabel,
     type WorkflowFailureRemedy,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { formatWorkflowWaitTime } from '@/sync/domains/workflows/workflowWaitDate';
 import { t } from '@/text';
 import { useStableValueBySignature } from '@/components/sessions/transcript/items/stableValueBySignature';
 import { projectWorkflowFlow, resolveWorkflowFlowScopedNodeId, type WorkflowFlowProjection } from '@/components/workflows/flow/workflowFlowProjection';
@@ -127,6 +129,7 @@ import { WorkflowAcceptedRunRoles } from './WorkflowRunRoles';
 import {
     projectWorkflowAttentionIndexRows,
     projectWorkflowFlowRunStates,
+    readWorkflowAuthoredWait,
     formatWorkflowOccurrenceLabel,
     createWorkflowInvocationStructureProjector,
     type WorkflowInvocationStructureEntry,
@@ -813,8 +816,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const showsSuiteResults = suiteTests.length > 0 || suiteResults?.retry !== undefined;
     // A step row says the outcome its owner recorded (a reviewer's coverage, a test's result) instead of its lifecycle.
     const projectedStatuses = React.useMemo(() => projectWorkflowRecordedStatuses({ definition: props.definition, reviewers,
-        tests: suiteTests, invocations: props.invocations, structure: derivedStructure, progressById: structureProgressById }),
-    [derivedStructure, props.definition, props.invocations, reviewers, structureProgressById, suiteTests]);
+        tests: suiteTests, invocations: props.invocations, structure: derivedStructure, progressById: structureProgressById,
+        frozenChildren: props.frozenChildren }),
+    [derivedStructure, props.definition, props.frozenChildren, props.invocations, reviewers, structureProgressById, suiteTests]);
     // Rows keep their identity through live updates that change no recorded status.
     const recordedStatuses = useStableValueBySignature(projectedStatuses,
         [...projectedStatuses].map(([id, status]) => `${id}:${status.label}`).join('|'));
@@ -841,10 +845,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             const opened = structureProgressById?.get(row.invocation.id);
             const waitKind = opened?.wait?.waitKind ?? (nodeId ? flowProjection?.nodesById.get(nodeId)?.waitKind : undefined);
             if (waitKind !== undefined) counts.set(waitKind, (counts.get(waitKind) ?? 0) + row.members.length);
-            return { ...row, waitKind };
+            const waitEndsAt = row.invocation.lifecycle !== 'waiting_for_review' ? undefined
+                : (opened?.wait ?? readWorkflowAuthoredWait(props.definition, props.frozenChildren, derivedStructure.get(row.invocation.id)))?.waitEndsAt;
+            return { ...row, waitKind, until: waitEndsAt === undefined ? undefined : t('workflows.review.waitUntil', { time: formatWorkflowWaitTime(waitEndsAt) }) };
         });
         return { rows, counts };
-    }, [attentionIndexRows, derivedStructure, flowProjection, structureProgressById]);
+    }, [attentionIndexRows, derivedStructure, flowProjection, props.definition, props.frozenChildren, structureProgressById]);
     const selectedWaitKind = waitKindSelection?.runId === props.run.id && waitKindSelection.kind !== null
         && attentionByKind.counts.has(waitKindSelection.kind) ? waitKindSelection.kind : null;
     const activeAttentionIndexRows = selectedWaitKind === null ? attentionByKind.rows
@@ -1091,6 +1097,20 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         isWorkflowWaitForYouHold(invocation.lifecycle, { blockKind: invocationBlockKind(invocation) })
     ), [invocationBlockKind]);
     const firstAttention = attentionRows[0];
+    // Only a date ends this wait, so the Run says until when and asks nobody; the date arrives with the steps.
+    const dateWaitInvocation = props.invocations.find(({ lifecycle, waitDateOnly }) => lifecycle === 'waiting_for_review' && waitDateOnly === true);
+    const dateWait = props.run.state !== 'waiting_for_review' || attentionCount > 0 || props.run.attentionRequired
+        || (dateWaitInvocation === undefined && props.invocationsLoaded) ? null
+        : { until: dateWaitInvocation === undefined ? null : (structureProgressById?.get(dateWaitInvocation.id)?.wait
+            ?? readWorkflowAuthoredWait(props.definition, props.frozenChildren, derivedStructure.get(dateWaitInvocation.id)))?.waitEndsAt ?? null };
+    const datedWaits = React.useMemo(() => {
+        const settled = props.run.state !== 'succeeded' ? [] : props.invocations.flatMap(({ id, lifecycle }) => {
+            const wait = structureProgressById?.get(id)?.wait;
+            const reason = workflowWaitDateSettlementReasonV1(lifecycle, wait);
+            return reason === undefined || wait?.waitEndsAt === undefined ? [] : [{ reason, at: wait.waitEndsAt }];
+        });
+        return { settled: settled.length, unansweredAt: settled.flatMap(({ reason, at }) => reason === 'wait_expired' ? [at] : []) };
+    }, [props.invocations, props.run.state, structureProgressById]);
     // One primary per view: while a hold is open beside the Run, its own card carries the primary,
     // so the index's Review stays bordered; with nothing open, the first hold is the page's next step.
     // A phone page keeps what needs you in a dock in thumb reach instead of a section above the Map (phone-P1).
@@ -1217,8 +1237,11 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             failureRecovery.canRetryFreshAgent ? t('workflows.recovery.startFresh') : null,
         ].filter(choice => choice !== null).join(' · ')
         : '';
+    // A Wait has nothing to recover: it ends with an answer or at its date, whether its computer is there or not.
+    const heldByWait = dateWait !== null
+        || (props.run.state === 'waiting_for_review' && attentionRows.length > 0 && attentionRows.every(attentionWaitsForYou));
     // A sleeping computer comes back with Start, so nothing else says what the Run waits for.
-    const failureRecoveryInstruction = props.waitingMachine != null && failurePresentation?.recovery.usageLimitWait == null ? null
+    const failureRecoveryInstruction = (heldByWait || props.waitingMachine != null) && failurePresentation?.recovery.usageLimitWait == null ? null
         : (failureCardSaysRecovery ? null : failurePresentation?.recovery.usageLimitWait ?? failureChoices?.waitLine)
         ?? (failureConversationChoices || (failureChoices?.noChoices === true && primaryAction === 'stop' ? t('workflows.recovery.nextStop') : null));
     // That line already names the away Machine and when choices appear, so the page does not say contact was lost
@@ -1244,6 +1267,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         coverage,
         historyComplete: props.invocationHistoryComplete,
         inAttentionWindow: props.run.attentionRequired === true || attentionRows.length > 0,
+        dateWait,
         waitingOnlyForYou: attentionRows.length > 0 ? attentionRows.every(attentionWaitsForYou) : undefined,
     });
     const consequence = React.useMemo(() => formatWorkflowRunConsequenceSentence({
@@ -1257,7 +1281,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     }), [derivedStructure, props.definition, props.frozenChildren, props.invocationHistoryComplete, props.invocations,
         props.invocationsLoaded, props.machineReachable, props.run]);
     const outcomeIsAttention = workflowRunOutcomeIsAttention({
-        ...props.run, cancelRequested: props.cancelRequested, coverage,
+        ...props.run, dateWait, cancelRequested: props.cancelRequested, coverage,
         inAttentionWindow: props.run.attentionRequired === true || attentionRows.length > 0,
     });
     // Only the person ends this wait, and its computer uses hours until then.
@@ -1303,6 +1327,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         sentence: holdNamedBelow || machineWaitIsWhole ? outcomeWord : formatWorkflowRunOutcomeSentence({
             loopOutcome: props.loopOutcome,
             catalogRef: props.catalogRef,
+            dateWait,
+            datedWaits,
             run: props.run,
             cancelRequested: props.cancelRequested,
             coverage,
@@ -1445,6 +1471,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         const executableRows = props.invocations.filter((row) => derivedStructure.get(row.id)?.coverageKind === 'executable');
         return executableRows.find((row) => isWorkflowAttentionInvocation(row, derivedStructure.get(row.id)?.coverageKind, props.run.state, props.cancelRequested))
             ?? executableRows.find((row) => describeWorkflowInvocationLifecycle(row.lifecycle).marker.kind === 'activity')
+            ?? executableRows.find((row) => row.lifecycle === 'waiting_for_review' && row.waitDateOnly === true)
             ?? null;
     }, [derivedStructure, props.invocations, props.run.state, props.cancelRequested]);
     const recovery = React.useMemo(() => {
@@ -1493,6 +1520,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         blockLabel: selectedNodeId === null ? null : flowProjection?.nodesById.get(selectedNodeId)?.label ?? null,
         blockKind: props.selectedInvocationProgress?.blockKind,
         execution: props.selectedInvocationProgress?.execution,
+        wait: props.selectedInvocationProgress?.wait,
+        machine: { name: machineLabel, reachable: props.machineReachable },
     });
     const workspaceSourceLabel = workspaceSourceBlockLabel === null
         ? null
@@ -1860,13 +1889,15 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 {props.machineReachable === false && (!props.machineStatus || props.machineStatus.bucket === 'offline') && !isTerminalWorkflowRunState(props.run.state)
                     // A Run that never started on that Machine lost nothing, and its outcome line says what it waits for.
                     && !waitsToStart
+                    // Waiting for a date, that line already says the Run goes on once this computer is back.
+                    && dateWait === null
                     && !failureSaysReconnect
                     // A selected step that stopped says when its choices appear, in its recovery card (DESIGN-17 R1).
                     && !(selectedInvocation?.lifecycle === 'failed' || selectedInvocation?.lifecycle === 'outcome_uncertain') ? (
                     <Text testID={`${testIDPrefix}-machine-unavailable`} style={styles.provenance}>
                         {/* Its cause first, so "choices will appear" never reads without a reason. */}
                         {props.machineName ? t('workflows.run.machineUnavailable', { machine: props.machineName }) : null}
-                        {props.machineName ? ' ' : null}{t('workflows.run.machineUnavailableBody')}
+                        {props.machineName && !heldByWait ? ' ' : null}{heldByWait && props.machineName ? null : t('workflows.run.machineUnavailableBody')}
                     </Text>
                 ) : null}
 
@@ -2023,7 +2054,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                                     )}
                                 />
                             ) : null}
-                            {activeAttentionIndexRows.map(({ invocation, members, waitKind }) => {
+                            {activeAttentionIndexRows.map(({ invocation, members, waitKind, until }) => {
                                 const request = approvalPresentation.byInvocationId.get(invocation.id);
                                 const step = invocationLabel(invocation) ?? t('workflows.contentUnavailable');
                                 const reviewing = members.some((member) => member.id === props.selectedInvocationId);
@@ -2042,7 +2073,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                                         // the person (U8 R4 A1). A held result still says it waits for a review.
                                         title={invocation.lifecycle !== 'waiting_for_review' || attentionWaitsForYou(invocation) ? step
                                             : t('workflows.run.attentionReviewRow', { step })}
-                                        subtitle={invocation.lifecycle === 'waiting_for_review' ? [waitKind, where].filter(Boolean).join(' · ') || undefined
+                                        subtitle={invocation.lifecycle === 'waiting_for_review' ? [until, waitKind, where].filter(Boolean).join(' · ') || undefined
                                             : [describeWorkflowInvocationLifecycle(invocation.lifecycle).label, where].filter(Boolean).join(' · ')}
                                         icon={<Icon name="hand" size={ICON_SIZE.sm} color={theme.colors.state.warning.foreground} />}
                                         showChevron={false}
@@ -2667,6 +2698,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             steps={[...(visiblePermissionHold === null ? [] : [visiblePermissionHold.label]),
                 ...activeAttentionIndexRows.map(({ invocation }) => invocationLabel(invocation)).filter((label): label is string => label !== null)]}
             wait={dockWait}
+            until={dockWait === null ? undefined : activeAttentionIndexRows[0]?.until}
             actionLabel={opensPermissionSession ? t('runs.openSession') : undefined}
             onReview={(event) => {
                 if (visiblePermissionHold !== null && props.onOpenSession) props.onOpenSession(visiblePermissionHold.sessionId);

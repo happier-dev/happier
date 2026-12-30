@@ -87,6 +87,20 @@ async function changeText(screen: Awaited<ReturnType<typeof renderScreen>>, id: 
 }
 
 describe('WorkflowReviewCard', () => {
+    it.each([
+        { machineReachable: true, says: 'workflows.review.waitBodyUntil' },
+        { machineReachable: false, says: 'workflows.review.waitBodyUntilOffline' },
+    ])('says until when a Wait waits, also for a named one (computer reachable: $machineReachable)', async ({ machineReachable, says }) => {
+        const waitEndsAt = new Date(Date.now() + 86_400_000).toISOString();
+        const { screen } = await mount({ waitForYou: true, machineReachable,
+            waitIdentity: { title: 'Read the draft', waitingLabel: 'Waiting for you', prompt: 'Reply before the date' },
+            progress: progress({ blockKind: 'wait', result: undefined, wait: { waitEndsAt } }) });
+        const text = screen.getTextContent();
+        expect(text).toContain(says);
+        expect(text).not.toMatch(/waitBody(?!Until)/);
+        if (machineReachable) expect(text).not.toContain('waitBodyUntilOffline');
+    });
+
     it('opens the exact wait resource and requires the authored note before accepting the selected choice', async () => {
         const intent = { kind: 'pullRequest', url: 'https://forge.example/acme/repo/pull/42' } as const;
         const onOpenWaitResource = vi.fn(async () => true);

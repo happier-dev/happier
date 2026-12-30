@@ -3,6 +3,7 @@ import type { ArmedWorkflowFailingStepV1 } from '@happier-dev/protocol/workflows
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows';
 import { projectWorkflowPromptLabelsV1, readWorkflowSetupInstallPackagesV1, workflowStepPromptLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { formatWorkflowWaitRule } from './workflowWaitDate';
 import { t } from '@/text';
 import { resolveWorkflowActionTitle } from './workflowActionPresentation';
 
@@ -83,6 +84,8 @@ export function workflowFailingStepName({ name, actionId, kind }: ArmedWorkflowF
  * when its name already says that. `null` when both would only repeat the name.
  */
 export function workflowBlockCardSubtitle(block: WorkflowBlock, shownName: string): string | null {
+  const waitRule = block.kind === 'wait' ? formatWorkflowWaitRule(block) : null;
+  if (waitRule !== null) return waitRule;
   const identity = workflowBlockReferenceLabel({ ...block, name: undefined });
   if (identity !== shownName) return identity;
   const kind = workflowBlockKindLabel(block.kind);

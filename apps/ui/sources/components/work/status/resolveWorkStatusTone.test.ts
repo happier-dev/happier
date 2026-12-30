@@ -265,6 +265,11 @@ describe('resolveWorkStatusTone', () => {
         } })).toMatchObject({ bucket: 'finished', tone: 'neutral', word: 'Stopped' });
     });
 
+    it('keeps a Run and a step that only a date holds quiet: nobody is asked and nothing works', () => {
+        const facts = { inAttentionWindow: false, word: 'Waiting' } as const;
+        expect(resolveWorkStatusTone({ kind: 'workflow_run', facts: { ...facts, state: 'waiting_for_review' } })).toMatchObject({ bucket: 'idle', tone: 'neutral' });
+        expect(resolveWorkStatusTone({ kind: 'workflow_step', facts: { ...facts, lifecycle: 'waiting_for_review' } })).toMatchObject({ bucket: 'idle', tone: 'neutral' });
+    });
     it.each(['waiting_for_review', 'interrupted'] as const)('keeps first-person attention for %s', (state) => {
         const facts = { state, word: state === 'waiting_for_review' ? t('workStatus.buckets.needs_you') : t('workflows.runState.interrupted') };
         const implicitOwner = resolveWorkStatusTone({ kind: 'workflow_run', facts });

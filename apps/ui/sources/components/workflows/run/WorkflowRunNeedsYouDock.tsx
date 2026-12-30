@@ -23,6 +23,8 @@ export function WorkflowRunNeedsYouDock(
     count: number;
     steps: readonly string[];
     wait: WorkflowWaitPresentation | null;
+    /** Until when the first of them waits, when it has a date. */
+    until?: string;
     onReview: (event?: unknown) => void;
     actionLabel?: string;
     onHeight: (heightPx: number) => void;
@@ -68,8 +70,8 @@ export function WorkflowRunNeedsYouDock(
             <Text style={styles.steps} numberOfLines={props.wait ? 2 : 1}>
               {props.wait?.title ?? props.steps.join(' · ')}
             </Text>
-            {props.wait?.waitKind ? (
-              <Text style={styles.steps} numberOfLines={1}>{props.wait.waitKind}</Text>
+            {props.until || props.wait?.waitKind ? (
+              <Text style={styles.steps} numberOfLines={1}>{[props.until, props.wait?.waitKind].filter(Boolean).join(' · ')}</Text>
             ) : null}
           </View>
           <ToolbarButton

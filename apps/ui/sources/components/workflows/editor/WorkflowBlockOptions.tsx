@@ -7,9 +7,16 @@ import { PopoverBoundaryProvider } from '@/components/ui/popover/PopoverBoundary
 import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
+import {
+    HappierPressable,
+    HAPPIER_PRESS_FEEDBACK_V1,
+    parseHappierLocalDateTime,
+    toHappierLocalDateTimeDraft,
+    type HappierLocalDateTimeDraft,
+} from '@happier-dev/plugin-ui/presentation';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 
+import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEditor';
 import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -27,6 +34,8 @@ import {
 } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { resolveSessionReminderPresetRule } from '@/sync/domains/session/organization/sessionReminderPreset';
+import { formatWorkflowWaitTime } from '@/sync/domains/workflows/workflowWaitDate';
 import { t } from '@/text';
 
 import {
@@ -164,6 +173,8 @@ const styles = StyleSheet.create((theme) => ({
         minHeight: 0,
         minWidth: 0,
     },
+    waitDate: { width: '100%', minWidth: 0 },
+    waitDateBelow: { paddingTop: theme.space.s12 },
     /** Round 7d 4px form rhythm: s12 under group title, s16 between fields, s20 before section divider. */
     fieldStack: {
         gap: theme.space.s16,
@@ -400,6 +411,8 @@ function WhenItRunsGroup(props: Readonly<{
     /** The Step I/O overlay's Settings tab: the field rows take ItemGroup's row inset, as the step's own do. */
     pane: boolean;
     testIDPrefix: string;
+    /** The block's own field that leads the failure rows on their field stack. */
+    firstField?: React.ReactNode;
     children?: React.ReactNode;
 }>): React.ReactElement {
     const { draft, block, onChange, testIDPrefix } = props;
@@ -411,6 +424,7 @@ function WhenItRunsGroup(props: Readonly<{
             {hasWorkflowStepFailureOptions(block) ? (
                 <BareSectionContent>
                     <View style={[styles.fieldStack, props.pane ? styles.fieldStackPane : null]}>
+                        {props.firstField}
                         <WorkflowStepFailureOptions draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix} />
                     </View>
                 </BareSectionContent>
@@ -454,6 +468,65 @@ function NotifyReportRow(props: Readonly<{
     );
 }
 
+const WAIT_DATE_START = { kind: 'relative_day', daysAhead: 1, minuteOfDay: 9 * 60 } as const;
+
+/** Until when a Wait stays open: any time, or a date after which the Run goes on. A Wait only its date ends has just the date. */
+function WaitDateRow(props: Readonly<{
+    draft: WorkflowEditorDraft;
+    block: Extract<WorkflowBlock, { kind: 'wait' }>;
+    onChange: (next: WorkflowEditorDraft) => void;
+    testIDPrefix: string;
+}>): React.ReactElement {
+    const { block, draft, onChange, testIDPrefix } = props;
+    const [nowMs] = React.useState(() => Date.now());
+    // Half-typed text stays here; the step keeps its last whole date until the next one reads as a date.
+    const [typed, setTyped] = React.useState<{ from: string; value: HappierLocalDateTimeDraft } | null>(null);
+    const write = (waitEndsAt: string | undefined) => onChange(updateWorkflowBlock(draft, block.id, (current) => {
+        if (current.kind !== 'wait') return current;
+        const { waitEndsAt: _previous, ...rest } = current;
+        return waitEndsAt === undefined ? rest : { ...rest, waitEndsAt };
+    }));
+    const { waitEndsAt } = block;
+    const editor = waitEndsAt === undefined ? null : (
+        <View style={[styles.waitDate, block.dateOnly ? null : styles.waitDateBelow]}><LocalDateTimeEditor
+            nowMs={nowMs}
+            value={typed?.from === waitEndsAt ? typed.value : toHappierLocalDateTimeDraft(new Date(waitEndsAt))}
+            onChange={(value) => {
+                const instant = parseHappierLocalDateTime(value);
+                const next = instant === null ? waitEndsAt : new Date(instant).toISOString();
+                setTyped({ from: next, value });
+                if (next !== waitEndsAt) write(next);
+            }}
+            testIDPrefix={`${testIDPrefix}-wait-date`}
+            labels={{ date: t('sessionsList.reminders.dateLabel'), time: t('sessionsList.reminders.timeLabel'),
+                pastInstant: t('sessionsList.reminders.futureTimeRequired') }}
+        /></View>
+    );
+    return (
+        <StepOptionRow trackKey="wait-date" testID={`${testIDPrefix}-wait-until`}
+            label={t(block.dateOnly ? 'workflows.review.waitDateLabel' : 'workflows.review.answerBy')}
+            note={waitEndsAt === undefined ? null : (
+                <Text style={workflowEditorStyles.actionFieldNote}>{t(block.dateOnly ? 'workflows.review.waitGoesOnThen' : 'workflows.review.answerByNote')}</Text>
+            )}>
+            {block.dateOnly ? null : (
+                <SegmentedTabBar<'any' | 'date'>
+                    tabs={[{ id: 'any', label: t('workflows.review.answerAnyTime') }, { id: 'date', label: t('workflows.review.answerByDate') }]}
+                    activeTabId={waitEndsAt === undefined ? 'any' : 'date'}
+                    onSelectTab={(next) => {
+                        if ((next === 'date') === (waitEndsAt !== undefined)) return;
+                        write(next === 'any' ? undefined : new Date(resolveSessionReminderPresetRule(WAIT_DATE_START)).toISOString());
+                    }}
+                    segmentSizing="equal-or-label"
+                    accessibilityLabel={t('workflows.review.answerBy')}
+                    role="radiogroup"
+                    testIDPrefix={`${testIDPrefix}-wait-until`}
+                />
+            )}
+            {editor}
+        </StepOptionRow>
+    );
+}
+
 /** "Only run when · Always" or the condition sentence; the chevron pushes the condition editor. */
 function OnlyRunWhenRow(props: Readonly<{
     draft: WorkflowEditorDraft;
@@ -487,6 +560,8 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
         {(block.kind === 'wait' || block.kind === 'action' || block.kind === 'workflow' || block.kind === 'code') ? <Item
             title={t('workflows.page.inspector.resultTitle')} subtitle={block.kind === 'code' ? formatWorkflowResultSummary(block.output) : 'result' in block ? formatWorkflowResultSummary(block.result) : t('workflows.page.inspector.resultFromWorkflow', { workflow: workflowBlockReferenceLabel(block) })}
             mode="info" /> : null}
+        {block.kind === 'wait' && block.waitEndsAt !== undefined ? <Item title={t(block.dateOnly ? 'workflows.review.waitDateLabel' : 'workflows.review.answerBy')}
+            subtitle={formatWorkflowWaitTime(block.waitEndsAt)} mode="info" /> : null}
         <SectionContentRow><WorkflowConditionEditor editable={false}
             label={block.kind === 'if' ? t('workflows.condition.ifWhen') : t('workflows.condition.onlyWhen')}
             condition={blockCondition(block)} draft={draft} consumerBlockId={block.id} onChange={() => {}} testIDPrefix={`${testIDPrefix}-condition`} /></SectionContentRow>
@@ -535,15 +610,18 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
         case 'wait':
             return (
                 <>
-                    <ItemGroup>
+                    {/* A Wait only its date ends takes no answer, so it has nothing to return. */}
+                    {block.dateOnly ? null : <ItemGroup>
                         <Item
                             testID={`${testIDPrefix}-result`}
                             title={t('workflows.page.inspector.resultTitle')}
                             subtitle={formatWorkflowResultSummary(block.result)}
                             onPress={props.onShowResult}
                         />
-                    </ItemGroup>
-                    {onlyRunWhen}
+                    </ItemGroup>}
+                    <WhenItRunsGroup draft={draft} block={block} onChange={onChange} pane={props.presentation === 'pane'}
+                        onOpenCondition={() => props.onOpenPage('condition')} testIDPrefix={testIDPrefix}
+                        firstField={<WaitDateRow key={block.id} draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix} />} />
                 </>
             );
         case 'loop':

@@ -55,6 +55,45 @@ const stepBlock = (id: string): WorkflowStep => ({
 });
 
 describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code, finish)', () => {
+    it('gives a Wait a date to answer by, keeps the last whole date while one is typed, and takes it away again', async () => {
+        const wait = {
+            kind: 'wait', id: 'reply', result: { kind: 'text' },
+            document: { text: 'Reply', references: [], attachments: [] },
+        } satisfies Extract<WorkflowBlock, { kind: 'wait' }>;
+        const initial = createWorkflowEditorDraft({ draftId: 'wait-date', name: 'Release', blocks: [wait] });
+        let saved = initial;
+        function Options() {
+            const [draft, setDraft] = React.useState(initial);
+            return <WorkflowBlockOptions draft={draft} block={draft.blocks[0]!}
+                subject={{ kind: 'block', blockId: wait.id }} presentation="pane"
+                onChange={(next) => { saved = next; setDraft(next); }} testIDPrefix="opts" />;
+        }
+        const screen = await renderScreen(<Options />);
+        expect(screen.findByTestId('opts-wait-date-date-input')).toBeNull();
+        await screen.pressByTestIdAsync('opts-wait-until:date');
+        await React.act(async () => screen.changeTextByTestId('opts-wait-date-date-input', '2035-02-04'));
+        await React.act(async () => screen.changeTextByTestId('opts-wait-date-time-input', '12:'));
+        await React.act(async () => screen.changeTextByTestId('opts-wait-date-time-input', '12:30'));
+        const waitEndsAt = new Date(2035, 1, 4, 12, 30).toISOString();
+        expect(saved.blocks[0]).toEqual({ ...wait, waitEndsAt });
+        expect(validateWorkflowEditorDraft(saved).normalizedDefinition?.blocks[0]).toMatchObject({ waitEndsAt });
+        await screen.pressByTestIdAsync('opts-wait-until:any');
+        expect(saved.blocks[0]).toEqual(wait);
+    });
+
+    it('changes the date of a Wait only its date ends, and never offers it without one', async () => {
+        const wait = { kind: 'wait', id: 'pause', dateOnly: true, waitEndsAt: new Date(2035, 1, 4, 9).toISOString(),
+            document: { text: 'Read again', references: [], attachments: [] } } satisfies Extract<WorkflowBlock, { kind: 'wait' }>;
+        const draft = createWorkflowEditorDraft({ draftId: 'wait-only', name: 'Release', blocks: [wait] });
+        const onChange = vi.fn();
+        const screen = await renderScreen(<WorkflowBlockOptions draft={draft} block={draft.blocks[0]!}
+            subject={{ kind: 'block', blockId: wait.id }} presentation="pane" onChange={onChange} testIDPrefix="opts" />);
+        expect(screen.findByTestId('opts-wait-until:any')).toBeNull();
+        expect(screen.findByTestId('opts-result')).toBeNull();
+        await React.act(async () => screen.changeTextByTestId('opts-wait-date-date-input', '2035-02-05'));
+        expect(onChange.mock.calls.at(-1)?.[0].blocks[0]).toEqual({ ...wait, waitEndsAt: new Date(2035, 1, 5, 9).toISOString() });
+    });
+
     // Owner 12-14: a direct Action step has the Agent steps' Approval profile control, and the way back to the workflow's.
     it('sets an Action step\'s approval profile with the shared control and gives it back to the workflow', async () => {
         const action: Extract<WorkflowBlock, { kind: 'action' }> = {

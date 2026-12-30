@@ -112,6 +112,11 @@ describe('describeWorkflowInvocationLifecycle', () => {
         // An explicit composed word (the Run page headline) stays the caller's.
         expect(describeWorkflowRunState('running', { inAttentionWindow: true, word: 'Running' }).label).toBe('Running');
     });
+    it('waits quietly while only a date holds the Run', () => {
+        const state = describeWorkflowRunState('waiting_for_review', { inAttentionWindow: false });
+        expect(state).toMatchObject({ label: 'workStatus.words.waiting', variant: 'neutral', terminal: false, attentionLabel: null });
+        expect(state.marker).toEqual(describeWorkflowRunState('queued').marker);
+    });
     it('waits, without starting motion, once the Machine that took the Run is offline', () => {
         expect(describeWorkflowRunState('claimed', { machineReachable: false, machineName: 'Build box' }))
             .toMatchObject({ marker: describeWorkflowRunState('queued').marker, terminal: false });

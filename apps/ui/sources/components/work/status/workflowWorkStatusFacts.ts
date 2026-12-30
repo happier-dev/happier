@@ -40,7 +40,7 @@ export function readWorkflowRunWorkStatusFacts(
     const inAttentionWindow = context.inAttentionWindow ?? (context.approvalOnly === true || summary.attentionRequired);
     // Running work in the attention window names the hold. Terminal and explicitly
     // interrupted Runs keep the outcome word, even when there is still a decision.
-    const needsYou = state === 'waiting_for_review' || (inAttentionWindow === true && !isTerminalWorkflowRunState(state)
+    const needsYou = (state === 'waiting_for_review' && inAttentionWindow !== false) || (inAttentionWindow === true && !isTerminalWorkflowRunState(state)
         && state !== 'interrupted' && state !== 'paused' && state !== 'pause_requested');
     const attentionWord = needsYou ? (summary.heldStep?.kind === 'child_session_permission' ? t('workStatus.buckets.needs_you')
         : context.approvalOnly ? t('approvals.waitingForYou')
@@ -63,6 +63,7 @@ export function readWorkflowRunWorkStatusFacts(
         word: context.word ?? (outcome === 'completed_with_failures' ? t('workflows.runState.completed_with_failures') : undefined) ?? testWord ?? attentionWord
             ?? presentWorkflowRunMachineWait(state, { reachable: context.machineReachable, name: context.machineName,
                 namePending: context.machineNamePending, start: context.computerStart }, summary.startWaitReason)
-            ?? t(`workflows.runState.${state}`),
+            // Parked outside the attention window: a date ends the wait, and nobody is asked.
+            ?? (state === 'waiting_for_review' ? t('workStatus.words.waiting') : t(`workflows.runState.${state}`)),
     };
 }

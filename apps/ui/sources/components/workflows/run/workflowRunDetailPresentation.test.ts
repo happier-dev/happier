@@ -4,6 +4,7 @@ import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/work
 import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { projectWorkflowInvocationStructure } from './workflowInvocationStructure';
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
+import { formatMoment } from '@/utils/datetime/formatMoment';
 import { createWorkflowRunReleaseScene } from '@/dev/testkit/render/workflowRunDesignScene';
 import { createWorkflowDiscussionRoundFixture } from '../../../../../../packages/protocol/testkit/workflowDiscussionRound';
 
@@ -1958,6 +1959,33 @@ describe('managed workflow Run presentation', () => {
      * changed the workspace, an Action may have run without Happier getting its answer. A plain failed
      * step keeps stating nothing invented.
      */
+    it('says what a dated Wait waits for and why it ended, and nothing for a Wait its condition skipped', () => {
+        const at = Date.now() - 20 * 86_400_000;
+        const waitEndsAt = new Date(at).toISOString();
+        const time = formatMoment(at, Date.now());
+        const cause = (lifecycle: 'skipped' | 'waiting_for_review', wait: WorkflowProgressEnvelopeV1['wait'], reachable = true) =>
+            describeWorkflowInvocationCause({ lifecycle, reasonCode: null, blockKind: 'wait', blockLabel: 'Reply', wait,
+                machine: { name: 'Build box', reachable } });
+        expect(cause('skipped', { waitEndsAt })).toBe(t('workflows.review.noAnswerBy', { time }));
+        expect(cause('waiting_for_review', { waitEndsAt, dateOnly: true })).toBe(t('workflows.review.waitGoesOnThen'));
+        expect(cause('waiting_for_review', { waitEndsAt, dateOnly: true }, false))
+            .toBe(t('workflows.review.waitGoesOnThenOffline', { machine: 'Build box' }));
+        expect(cause('skipped', undefined)).not.toBe(t('workflows.review.noAnswerBy', { time }));
+    });
+
+    it('never calls a Wait its date ended a step that was not needed', () => {
+        const coverage = { observedLeafCounts: { completed: 2, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
+        const at = Date.now() - 20 * 86_400_000;
+        const run = createWorkflowRunSummaryFixture({ state: 'succeeded', stepProgress: { completed: 2, skipped: 1, total: 3 } });
+        const unansweredAt = [new Date(at).toISOString()];
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage, datedWaits: { settled: 1, unansweredAt } }))
+            .toBe(t('workflows.review.completedWithoutAnswer', { time: formatMoment(at, Date.now()) }));
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage, datedWaits: { settled: 1, unansweredAt: [] } }))
+            .toBe(t('workflows.run.completedCount', { count: 3 }));
+        expect(formatWorkflowRunOutcomeSentence({ run: { ...run, stepProgress: { completed: 1, skipped: 2, total: 3 } }, coverage, datedWaits: { settled: 1, unansweredAt } }))
+            .toBe(t('workflows.run.completedRestNotNeeded', { completed: 1 }));
+    });
+
     it('states an uncertain step by its kind and never for a plain failed step', () => {
         expect(describeWorkflowInvocationCause({
             lifecycle: 'outcome_uncertain', reasonCode: 'workflow_startup_owner_absent', blockKind: 'step', blockLabel: 'ONE',

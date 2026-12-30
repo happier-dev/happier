@@ -12,6 +12,7 @@ import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdito
 
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
+import { formatWorkflowWaitRule } from '@/sync/domains/workflows/workflowWaitDate';
 import { t } from '@/text';
 import {
   resolveWorkflowUnnamedHeading,
@@ -157,7 +158,7 @@ export const WorkflowBlockSummary = React.memo(function WorkflowBlockSummary(
         )}
         {block.kind === 'wait' ? (
           <Text style={workflowEditorStyles.metaText}>
-            {t(props.inLane ? 'workflows.page.blocks.waitSub' : 'workflows.page.blocks.waitSubRoot')}
+            {formatWorkflowWaitRule(block) ?? t(props.inLane ? 'workflows.page.blocks.waitSub' : 'workflows.page.blocks.waitSubRoot')}
           </Text>
         ) : null}
         {props.issue === null ? null : (

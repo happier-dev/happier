@@ -33,6 +33,7 @@ import { AgentInputDocumentPreviewText } from '@/components/sessions/agentInput/
 import { projectWorkflowRunInputFields } from '@/sync/domains/workflows/workflowAuthoring';
 import { formatWorkflowInputValue, parseWorkflowInputTextDraft } from '@/sync/domains/workflows/workflowInputText';
 import { readWorkflowPlanResult } from '@/sync/domains/workflows/workflowPlanReview';
+import { formatWorkflowWaitTime } from '@/sync/domains/workflows/workflowWaitDate';
 import { t } from '@/text';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -339,6 +340,11 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
     const valid = validation?.ok === true;
     const wait = props.waitForYou ? projectWorkflowWaitV1({ index: { id: props.invocationId ?? props.progress.invocationPath.blockId,
         lifecycle: props.lifecycle ?? 'waiting_for_review', contentRevision: props.contentRevision }, progress: props.progress }) : null;
+    const waitEndsAt = props.waitForYou ? props.progress.wait?.waitEndsAt : undefined;
+    const waitBody = waitEndsAt === undefined ? props.waitIdentity?.waitingLabel ?? t('workflows.review.waitBody')
+        : props.machineReachable === false ? t('workflows.review.waitBodyUntilOffline', { time: formatWorkflowWaitTime(waitEndsAt),
+            machine: props.machineName ?? t('workflows.run.technical.machine') })
+            : t('workflows.review.waitBodyUntil', { time: formatWorkflowWaitTime(waitEndsAt) });
     const hasChoices = wait !== null && wait.choices.length > 0;
     const projection = projectWorkflowResultFields(props.contract);
     const emptyWaitFields = props.waitForYou && projection.kind === 'fields' && projection.fields.length === 0;
@@ -520,15 +526,15 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
     const body = <ListPresentationProvider value="page" pageInsets="contained">{stateLine}<ItemGroup constrainToContentWidth={false} {...(title === undefined ? { header: 'none' as const } : { title })}
             {...(sourceHeadsValue ? {} : { action: headerActions })} description={props.waitForYou
             ? props.waitIdentity ? props.waitIdentity.title === undefined ? undefined
-                : props.waitIdentity.waitingLabel ?? [props.waitIdentity.subtitle, t('workflows.review.waitTitle')].filter(Boolean).join(' · ') : t('workflows.review.waitBody')
+                : props.waitIdentity.waitingLabel ?? [props.waitIdentity.subtitle, t('workflows.review.waitTitle')].filter(Boolean).join(' · ') : waitBody
             : editing ? t('workflows.review.editsBody') : undefined}>
             {valueHead}
             {props.waitForYou && props.waitIdentity ? <SectionContentRow>
                 {/* The card's head, as the lab's hold header reads: what is asked first, then what waiting means. */}
                 <View style={styles.head}>
                     {props.waitIdentity.prompt ? <MarkdownView testID={`${prefix}-wait-prompt`} markdown={props.waitIdentity.prompt} textStyle={styles.prompt} /> : null}
-                    {!wait?.settlement && (!props.waitIdentity.waitingLabel || props.waitIdentity.title === undefined)
-                        ? <Text style={styles.secondary}>{props.waitIdentity.waitingLabel ?? t('workflows.review.waitBody')}</Text> : null}
+                    {!wait?.settlement && (waitEndsAt !== undefined || !props.waitIdentity.waitingLabel || props.waitIdentity.title === undefined)
+                        ? <Text style={styles.secondary}>{waitBody}</Text> : null}
                 </View>
             </SectionContentRow> : null}
             {props.waitForYou && props.waitIdentity?.previousResult

@@ -310,6 +310,9 @@ const RUN_STATUS: Readonly<Record<WorkStatusRunState, StatusShape>> = {
     outcome_uncertain: { bucket: 'finished', tone: 'attention' },
 };
 
+/** Held for review outside the attention window: a date ends the wait, so nobody is asked and nothing works. */
+const DATE_WAIT: StatusShape = { bucket: 'idle', tone: 'neutral' };
+
 const STEP_STATUS: Readonly<Record<WorkStatusStepLifecycle, StatusShape>> = {
     pending: { bucket: 'working', tone: 'neutral' },
     waiting_for_capacity: { bucket: 'working', tone: 'neutral' },
@@ -450,7 +453,8 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
             if (facts.state !== 'cancelled' && isWorkflowRunStopPending(facts)) return presentWorkflowStop(facts);
             // A stopped Run cannot still ask for a hold answer. A retained
             // attention window can lag the parent's terminal observation.
-            const status = presentWorkflow(facts.state, RUN_STATUS[facts.state], facts.state === 'cancelled'
+            const status = presentWorkflow(facts.state, facts.state === 'waiting_for_review' && facts.inAttentionWindow === false
+                ? DATE_WAIT : RUN_STATUS[facts.state], facts.state === 'cancelled'
                 ? { ...facts, inAttentionWindow: false } : facts);
             const outcome = facts.outcome === 'completed_with_failures' ? true : facts.outcome === 'not_set_up' ? false : undefined;
             const additionalFacts = {
@@ -472,7 +476,8 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
                 || facts.runStopPending === true && !isTerminalWorkflowInvocationLifecycle(facts.lifecycle)) {
                 return presentWorkflowStop(facts);
             }
-            return presentWorkflow(facts.lifecycle, STEP_STATUS[facts.lifecycle], facts);
+            return presentWorkflow(facts.lifecycle, facts.lifecycle === 'waiting_for_review' && facts.inAttentionWindow === false
+                ? DATE_WAIT : STEP_STATUS[facts.lifecycle], facts);
         }
         case 'session': {
             const { awareness, viewer, settled, word, archiving, requestFollowEvent, latestWorkerUpdate,

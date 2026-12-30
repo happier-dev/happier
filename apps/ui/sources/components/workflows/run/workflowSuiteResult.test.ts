@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createWorkflowSuiteRunFixture } from '@/dev/testkit/fixtures/workflowSuiteRunFixtures';
 
 import { projectWorkflowInvocationStructure } from './workflowInvocationStructure';
@@ -60,6 +62,20 @@ describe('the tests of a suite', () => {
             run: { state: 'failed', errorCode: 'browser_request_unanswered' }, stoppedStep })?.sentence;
         expect(headline('Check the page')).toBe('workflowSuites.headline.stepStoppedTest:{"step":"Check the page"}');
         expect(headline(null)).toBe('workflowSuites.headline.nothingKnown');
+    });
+
+    it.each([
+        ['waiting_for_review', { dateOnly: true }, 'workflows.review.waitUntil', 'clock'],
+        ['skipped', {}, 'workflows.review.noAnswer', 'minus-circle'],
+        ['skipped', { dateOnly: true }, 'workflows.review.waitedUntil', 'check-circle'],
+    ] as const)('says the date of a Wait instead of its lifecycle: %s %j', (lifecycle, wait, label, icon) => {
+        const id = 'pause';
+        const status = projectWorkflowRecordedStatuses({ definition: null, reviewers: new Map(), tests: [], structure: new Map(),
+            invocations: [createWorkflowInvocationIndexFixture({ id, lifecycle, waitDateOnly: 'dateOnly' in wait ? true : undefined })],
+            progressById: new Map([[id, { blockKind: 'wait', wait: { waitEndsAt: '2035-02-04T09:00:00.000Z', ...wait } } as unknown as WorkflowProgressEnvelopeV1]]),
+        }).get(id);
+        expect(status).toMatchObject({ variant: 'neutral', named: true, marker: { icon } });
+        expect(status?.label.split(':')[0]).toBe(label);
     });
 
     it('marks a test and its setup "Not set up" on their step rows, and leaves the step that stopped its own state', () => {

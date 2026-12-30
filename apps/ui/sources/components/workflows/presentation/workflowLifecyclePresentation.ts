@@ -2,7 +2,9 @@ import {
     isWorkflowInvocationInAttentionV1,
     WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1,
     type WorkflowInvocationLifecycleV1,
+    type WorkflowProgressEnvelopeV1,
     type WorkflowRunStateV1,
+    workflowWaitDateSettlementReasonV1,
     type WorkflowRunInvocationIndexV1,
     type WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -19,6 +21,7 @@ import {
     type WorkStatusPresentation,
 } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts, type WorkflowRunWorkStatusContext, type WorkflowRunWorkStatusSummary } from '@/components/work/status/workflowWorkStatusFacts';
+import { formatWorkflowWaitTime } from '@/sync/domains/workflows/workflowWaitDate';
 import { t } from '@/text';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -341,6 +344,22 @@ export type WorkflowRecordedStatus = Pick<WorkflowLifecyclePresentation, 'label'
     named: boolean;
 }>;
 
+/** A Wait's date where it says more than the lifecycle: one only the date ends, and one its date ended. */
+export function describeWorkflowWaitDateStatus(
+    lifecycle: WorkflowInvocationLifecycleV1,
+    wait: WorkflowProgressEnvelopeV1['wait'],
+): WorkflowRecordedStatus | null {
+    if (wait?.waitEndsAt === undefined) return null;
+    const time = formatWorkflowWaitTime(wait.waitEndsAt);
+    if (lifecycle === 'waiting_for_review' && wait.dateOnly) return { variant: 'neutral', marker: WORKFLOW_LIFECYCLE_SHAPES.pending.marker, named: true,
+        label: t('workflows.review.waitUntil', { time }), detail: t('workflows.review.waitingUntil', { time }) };
+    switch (workflowWaitDateSettlementReasonV1(lifecycle, wait)) {
+        case 'wait_expired': return { variant: 'neutral', marker: WORKFLOW_LIFECYCLE_SHAPES.skipped.marker, named: true, label: t('workflows.review.noAnswer') };
+        case 'wait_date_reached': return { variant: 'neutral', marker: WORKFLOW_LIFECYCLE_SHAPES.completed.marker, named: true, label: t('workflows.review.waitedUntil', { time }) };
+        default: return null;
+    }
+}
+
 export function describeWorkflowRunState(
     run: WorkflowRunStateV1 | WorkflowRunWorkStatusSummary,
     context?: WorkflowRunWorkStatusContext,
@@ -361,11 +380,13 @@ export function describeWorkflowRunState(
             // A Run that finished with failed steps isn't a success, and didn't fail as a whole either.
             : facts.outcome === 'completed_with_failures' ? icon('warning-circle')
             : facts.outcome === 'not_set_up' ? NOT_SET_UP_MARKER
+            // A Run parked on a date asks nobody: its mark is the clock.
+            : state === 'waiting_for_review' && facts.inAttentionWindow === false ? WORKFLOW_RUN_STATE_SHAPES.queued.marker
             // Nothing starts on an offline Machine: the Run waits for it, as a queued one does.
             : state === 'claimed' && status.state === 'disconnected' ? WORKFLOW_RUN_STATE_SHAPES.queued.marker
             : markerOnMachine(shape.marker, facts.machineStatus),
         terminal: isTerminalWorkflowRunState(state) && !isWorkflowRunStopPending(facts),
-        attentionLabel: state === 'waiting_for_review' ? t('workflows.review.waitTitle')
+        attentionLabel: state === 'waiting_for_review' && facts.inAttentionWindow !== false ? t('workflows.review.waitTitle')
             : status.bucket === 'needs_you' ? t('workStatus.buckets.needs_you') : null,
     };
 }

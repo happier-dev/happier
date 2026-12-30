@@ -23,6 +23,7 @@ import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { indexWorkflowProducerReferenceLabels, workflowBlockKindLabel, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
 
+import { formatWorkflowWaitRule } from '@/sync/domains/workflows/workflowWaitDate';
 import { formatWorkflowConditionSentence } from '../presentation/workflowConditionPresentation';
 import { failurePolicyLabel, formatWorkflowGroupSentence, formatWorkflowLoopSentence, formatWorkflowRoundLimit } from '../presentation/workflowContainerSentences';
 import {
@@ -233,7 +234,8 @@ function ownSections(definition: WorkflowDefinitionV1, block: WorkflowBlock): Wo
             ];
         }
         case 'wait': return [
-            { id: 'question', title: t('workflowPreview.question'), text: readableText(definition, block.document.text, block.input ?? []) },
+            { id: 'question', title: t('workflowPreview.question'), text: readableText(definition, block.document.text, block.input ?? []),
+                ...(block.waitEndsAt === undefined ? {} : { note: formatWorkflowWaitRule(block) ?? undefined }) },
             ...(block.choices === undefined ? [] : [{
                 id: 'choices' as const, title: t('workflowPreview.choices'),
                 rows: block.choices.map(choice => ({ label: choice.label, value: choice.requireNote ? t('workflowPreview.needsNote') : '' })),
