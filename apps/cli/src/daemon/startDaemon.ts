@@ -2640,6 +2640,14 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         const lastReconciledGroupEpochByRuntimeTarget = new WeakMap<ConnectedServiceRuntimeTarget, number>();
         const lastReconciledCredentialEpochByRuntimeTarget = new WeakMap<ConnectedServiceRuntimeTarget, number>();
         const activeRegistrationReconciliationByRuntimeTarget = new WeakMap<ConnectedServiceRuntimeTarget, Promise<void>>();
+        let connectedServiceCredentialReconciliationTail = Promise.resolve();
+        const reconcileConnectedServiceCredentialsInOrder = (reconcile: () => Promise<void>): Promise<void> => {
+          // A hot apply can register a replacement Session. Its catch-up must see what the
+          // in-flight account pass actually delivered before offering those accounts again.
+          const next = connectedServiceCredentialReconciliationTail.then(reconcile);
+          connectedServiceCredentialReconciliationTail = next.catch(() => {});
+          return next;
+        };
         const stampConnectedServiceRuntimeTargetReconciliationEpoch = (
           registration: ConnectedServiceRuntimeTargetRegistration,
           epochByRuntimeTarget: WeakMap<ConnectedServiceRuntimeTarget, number>,
@@ -2722,27 +2730,31 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             }
           }
           // An exact pool application replaces the target snapshot within the same registration.
-          const target = connectedServiceRuntimeRegistry.getCurrentTargetForRegistration(initialRegistration);
-          if (!target || !domains.credential) return failures;
-          if (credentialReconciled) {
-            lastReconciledCredentialEpochByRuntimeTarget.set(target, credentialEpoch);
-            return failures;
-          }
+          if (!domains.credential) return failures;
           try {
-            await reconcileConnectedServiceDirectCredentialRevisionForRuntimeTarget({
-              target,
-              resolveCredentialBoundary: snapshot.resolveCredentialBoundary,
-              applyLiveCredentialBoundary: async (input) => {
-                return await connectedServiceRefreshCoordinator?.handleExternalCredentialUpdate(input);
-              },
-              isCurrent,
-              ...(signal ? { signal } : {}),
+            await reconcileConnectedServiceCredentialsInOrder(async () => {
+              signal?.throwIfAborted();
+              const target = connectedServiceRuntimeRegistry.getCurrentTargetForRegistration(initialRegistration);
+              if (!target) return;
+              const currentEpoch = connectedServiceCredentialProjectionEpoch;
+              if (lastReconciledCredentialEpochByRuntimeTarget.get(target) === currentEpoch) return;
+              if (!credentialReconciled || currentEpoch !== credentialEpoch) {
+                await reconcileConnectedServiceDirectCredentialRevisionForRuntimeTarget({
+                  target,
+                  resolveCredentialBoundary: (latestConnectedServiceProjectionSnapshot ?? snapshot).resolveCredentialBoundary,
+                  applyLiveCredentialBoundary: async (input) => {
+                    return await connectedServiceRefreshCoordinator?.handleExternalCredentialUpdate(input);
+                  },
+                  isCurrent,
+                  ...(signal ? { signal } : {}),
+                });
+              }
+              stampConnectedServiceRuntimeTargetReconciliationEpoch(
+                initialRegistration,
+                lastReconciledCredentialEpochByRuntimeTarget,
+                currentEpoch,
+              );
             });
-            stampConnectedServiceRuntimeTargetReconciliationEpoch(
-              initialRegistration,
-              lastReconciledCredentialEpochByRuntimeTarget,
-              credentialEpoch,
-            );
           } catch (error) {
             signal?.throwIfAborted();
             failures.credential.push(error);
@@ -9142,45 +9154,45 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   notification.signal.throwIfAborted();
                   try {
                     // Changed accounts and late Sessions use one delivery per account in this pass.
-                    await reconcileConnectedServiceDirectCredentialRevisions({
-                      credentialBoundaries: changedCredentialBoundaries,
-                      listRuntimeTargets: () => connectedServiceRuntimeRegistry.listTargetRegistrations().map((registration) => {
-                        registrationsByTarget.set(registration.target, registration);
-                        return registration.target;
-                      }),
-                      isCurrentRuntimeTarget,
-                      needsReconciliation: (target) => (
-                        lastReconciledCredentialEpochByRuntimeTarget.get(registrationsByTarget.get(target)!.target)
-                        !== connectedServiceCredentialProjectionEpoch
-                      ),
-                      catchUp: {
-                        resolveCredentialBoundary: projectionSnapshot.resolveCredentialBoundary,
-                        includes: (target) => {
-                          const registration = registrationsByTarget.get(target)!;
-                          return registration.key.kind === 'session'
-                            && !activeRegistrationReconciliationByRuntimeTarget.has(registration.target)
-                            && (lastReconciledCredentialEpochByRuntimeTarget.get(registration.target) ?? -1)
-                              < connectedServiceCredentialBaselineEpoch;
+                    await reconcileConnectedServiceCredentialsInOrder(async () => {
+                      await reconcileConnectedServiceDirectCredentialRevisions({
+                        credentialBoundaries: changedCredentialBoundaries,
+                        listRuntimeTargets: () => connectedServiceRuntimeRegistry.listTargetRegistrations().map((registration) => {
+                          registrationsByTarget.set(registration.target, registration);
+                          return registration.target;
+                        }),
+                        isCurrentRuntimeTarget,
+                        needsReconciliation: (target) => (
+                          lastReconciledCredentialEpochByRuntimeTarget.get(registrationsByTarget.get(target)!.target)
+                          !== connectedServiceCredentialProjectionEpoch
+                        ),
+                        catchUp: {
+                          resolveCredentialBoundary: projectionSnapshot.resolveCredentialBoundary,
+                          includes: (target) => {
+                            const registration = registrationsByTarget.get(target)!;
+                            return registration.key.kind === 'session'
+                              && (lastReconciledCredentialEpochByRuntimeTarget.get(registration.target) ?? -1)
+                                < connectedServiceCredentialBaselineEpoch;
+                          },
+                          onReconciled: (target) => {
+                            const registration = registrationsByTarget.get(target)!;
+                            stampConnectedServiceRuntimeTargetReconciliationEpoch(
+                              registration,
+                              lastReconciledCredentialEpochByRuntimeTarget,
+                              connectedServiceCredentialProjectionEpoch,
+                            );
+                          },
                         },
-                        onReconciled: (target) => {
-                          const registration = registrationsByTarget.get(target)!;
-                          if (activeRegistrationReconciliationByRuntimeTarget.has(registration.target)) return;
-                          stampConnectedServiceRuntimeTargetReconciliationEpoch(
-                            registration,
-                            lastReconciledCredentialEpochByRuntimeTarget,
-                            connectedServiceCredentialProjectionEpoch,
-                          );
+                        applyLiveCredentialBoundary: async (input) => {
+                          return await connectedServiceRefreshCoordinator?.handleExternalCredentialUpdate(input);
                         },
-                      },
-                      applyLiveCredentialBoundary: async (input) => {
-                        return await connectedServiceRefreshCoordinator?.handleExternalCredentialUpdate(input);
-                      },
-                      executionAuthority: notification.executionAuthority,
-                      signal: notification.signal,
+                        executionAuthority: notification.executionAuthority,
+                        signal: notification.signal,
+                      });
+                      if (changedCredentialBoundaries.length > 0) {
+                        await connectedServiceRefreshCoordinator?.handleProjectedCredentialBoundariesChanged(changedCredentialBoundaries);
+                      }
                     });
-                    if (changedCredentialBoundaries.length > 0) {
-                      await connectedServiceRefreshCoordinator?.handleProjectedCredentialBoundariesChanged(changedCredentialBoundaries);
-                    }
                   } catch (error) {
                     notification.signal.throwIfAborted();
                     failures.credential.push(error);

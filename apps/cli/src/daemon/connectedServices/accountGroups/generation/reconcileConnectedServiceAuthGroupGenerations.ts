@@ -251,7 +251,14 @@ export async function reconcileConnectedServiceDirectCredentialRevisions(params:
         ...(params.signal ? { signal: params.signal } : {}),
         isCurrent: () => [...targets].some(isCurrent),
       });
-      if (outcome === 'superseded') throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
+      if (outcome === 'superseded') {
+        current = collect();
+        if (current.bindings.has(key)) {
+          // A replacement may not emit another notice. Leave cursor replay responsible for delivery.
+          throw new Error('connected_service_direct_credential_target_superseded');
+        }
+        continue;
+      }
       appliedBindingCount += 1;
     } catch (error) {
       params.signal?.throwIfAborted();

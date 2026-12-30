@@ -4482,12 +4482,14 @@ describe('startDaemon automation wiring (integration)', () => {
     }
   });
 
-  it.each(['unchanged-shared-account', 'unrelated-change'] as const)('reconciles late direct bindings on %s', async (scenario) => {
+  it.each(['unchanged-shared-account', 'unrelated-change', 'overlapping-registration-failure'] as const)('reconciles late direct bindings on %s', async (scenario) => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     harness.setAutoShutdownAfterAutomationStart(false);
     const previousRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
     const currentRevision = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
     const nextRevision = 'csr_cccccccccccccccccccccc';
+    const releaseLate = createDeferred<void>();
+    const releaseChanged = createDeferred<void>();
     let run: Promise<void> | undefined;
     try {
       const { buildConnectedServiceCredentialRecord } = await import('@happier-dev/protocol');
@@ -4495,6 +4497,14 @@ describe('startDaemon automation wiring (integration)', () => {
       const { ConnectedServiceRuntimeRegistry } = await import('./connectedServices/runtimeRegistry/registry');
       const { ConnectedServiceRefreshCoordinator } = await import('./connectedServices/refresh/ConnectedServiceRefreshCoordinator');
       const applySpy = vi.spyOn(ConnectedServiceRefreshCoordinator.prototype, 'handleExternalCredentialUpdate');
+      const { logger } = await import('@/ui/logger');
+      const warn = vi.spyOn(logger, 'warn');
+      let trackedSessions: Map<number, TrackedSession> | undefined;
+      const webhookModule = await import('./sessions/onHappySessionWebhook');
+      vi.mocked(webhookModule.createOnHappySessionWebhook).mockImplementation((params) => {
+        trackedSessions = params.pidToTrackedSession;
+        return vi.fn();
+      });
       let registry: InstanceType<typeof ConnectedServiceRuntimeRegistry> | null = null;
       const subscribe = ConnectedServiceRuntimeRegistry.prototype.onTargetRegistration;
       vi.spyOn(ConnectedServiceRuntimeRegistry.prototype, 'onTargetRegistration').mockImplementation(function (
@@ -4505,7 +4515,7 @@ describe('startDaemon automation wiring (integration)', () => {
       });
       const { startDaemon } = await import('./startDaemon');
       run = startDaemon();
-      await waitForCondition(() => harness.connectedServicesProjectionChangeListeners.length === 2 && registry !== null,
+      await waitForCondition(() => harness.connectedServicesProjectionChangeListeners.length === 2 && registry !== null && trackedSessions !== undefined,
         'Expected daemon projection listener and live runtime registry');
       const notify = harness.connectedServicesProjectionChangeListeners[0]!;
       const snapshot = {
@@ -4525,10 +4535,12 @@ describe('startDaemon automation wiring (integration)', () => {
           kind: 'profile', serviceId: 'openai-codex', profileId, credentialRevision: previousRevision,
         }]) },
       });
-      register(7481, 'late');
-      register(7482, scenario === 'unchanged-shared-account' ? 'late' : 'blocked');
       harness.getConnectedServiceCredentialPlain.mockClear();
       harness.getConnectedServiceCredentialPlain.mockImplementation(async ({ profileId }) => {
+        if (scenario === 'overlapping-registration-failure') {
+          await (profileId === 'late' ? releaseLate.promise : releaseChanged.promise);
+          throw new Error('credential lookup unavailable');
+        }
         if (profileId === 'blocked' || scenario === 'unchanged-shared-account') throw new Error('credential lookup unavailable');
         return { revisionSemantics: 'revisioned', credentialRevision: currentRevision, content: { t: 'plain',
           v: buildConnectedServiceCredentialRecord({
@@ -4539,17 +4551,49 @@ describe('startDaemon automation wiring (integration)', () => {
           }),
         } };
       });
-      await expect(notify({
+      if (scenario === 'overlapping-registration-failure') {
+        trackedSessions!.set(7481, {
+          pid: 7481, startedBy: 'daemon', happySessionId: 'direct-proof-7481',
+          happySessionMetadataFromLocalWebhook: {
+            path: '/tmp/direct-readiness', host: 'test-host', homeDir: '/tmp', happyHomeDir: '/tmp/home',
+            happyLibDir: '/tmp/lib', happyToolsDir: '/tmp/tools', hostPid: 7481,
+            startedBy: 'daemon', machineId: 'machine-automation', flavor: 'codex',
+          },
+        });
+      }
+      register(7481, 'late');
+      register(7482, scenario === 'unchanged-shared-account' ? 'late' : 'blocked');
+      const changed = {
         ...snapshot,
         connectedServiceCredentialRevisionsV1: snapshot.connectedServiceCredentialRevisionsV1.map(entry => ({
           ...entry,
-          credentialRevision: entry.profileId === 'blocked' && scenario === 'unrelated-change' ? nextRevision : currentRevision,
+          credentialRevision: entry.profileId === 'blocked' && scenario !== 'unchanged-shared-account' ? nextRevision : currentRevision,
         })),
-      })).rejects.toMatchObject({ kind: 'unknown', profileId: scenario === 'unrelated-change' ? 'blocked' : 'late' });
+      };
+      if (scenario === 'overlapping-registration-failure') {
+        await waitForCondition(() => applySpy.mock.calls.some(([input]) => input.profileId === 'late'),
+          'Expected the registration to start applying its account');
+        const notification = Promise.resolve(notify(changed)).catch((error: unknown) => error);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        releaseLate.resolve(undefined);
+        await waitForCondition(() => warn.mock.calls.some(([message]) =>
+          message === '[DAEMON RUN] Connected-service runtime registration reconciliation failed'),
+        'Expected late registration to finish with a failure');
+        releaseChanged.resolve(undefined);
+        expect(await notification).toMatchObject({ kind: 'unknown', profileId: 'blocked' });
+        await expect(notify(changed)).rejects.toMatchObject({ kind: 'unknown', profileId: 'blocked' });
+        expect(applySpy.mock.calls.filter(([input]) => input.profileId === 'late').length).toBeGreaterThan(1);
+        return;
+      }
+      await expect(notify(changed)).rejects.toMatchObject({
+        kind: 'unknown', profileId: scenario === 'unrelated-change' ? 'blocked' : 'late',
+      });
       expect(applySpy.mock.calls.map(([input]) => input.profileId).sort()).toEqual(
         scenario === 'unrelated-change' ? ['blocked', 'late'] : ['late'],
       );
     } finally {
+      releaseLate.resolve(undefined);
+      releaseChanged.resolve(undefined);
       harness.requestShutdown('happier-cli');
       if (run) await run;
       exitSpy.mockRestore();

@@ -12,6 +12,7 @@ import {
   listSessionGenerationRuntimeTargets,
   reconcileConnectedServiceDirectCredentialRevisionForRuntimeTarget,
   reconcileConnectedServiceDirectCredentialRevisions,
+  isConnectedServiceGenerationReconciliationNotAcknowledgeableError,
   type ConnectedServiceGenerationRuntimeTarget,
 } from './reconcileConnectedServiceAuthGroupGenerations';
 
@@ -361,6 +362,30 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
       applyLiveCredentialBoundary: async () => { throw new Error('temporary provider failure'); },
       executionAuthority: 'passive_projection',
     })).rejects.toThrow('temporary provider failure');
+  });
+
+  it('keeps the cursor pending when an unserved replacement still registers the same account', async () => {
+    let target: ConnectedServiceGenerationRuntimeTarget = {
+      sessionId: 'live',
+      activeBindings: [],
+      connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+        'openai-codex': { source: 'connected', selection: 'profile', profileId: 'direct' },
+      } },
+    };
+    const outcome = await reconcileConnectedServiceDirectCredentialRevisions({
+      credentialBoundaries: [{ serviceId: 'openai-codex', profileId: 'direct', boundary: revisionedCredentialBoundary() }],
+      listRuntimeTargets: () => [target],
+      isCurrentRuntimeTarget: candidate => candidate === target,
+      applyLiveCredentialBoundary: async input => {
+        target = { ...target };
+        expect(input.isCurrent?.()).toBe(false);
+        return 'superseded';
+      },
+      executionAuthority: 'passive_projection',
+    }).catch((error: unknown) => error);
+
+    expect(outcome).toBeInstanceOf(Error);
+    expect(isConnectedServiceGenerationReconciliationNotAcknowledgeableError(outcome)).toBe(false);
   });
 
   it('delivers both accounts when the first hot apply publishes a new registration for the same Session', async () => {
