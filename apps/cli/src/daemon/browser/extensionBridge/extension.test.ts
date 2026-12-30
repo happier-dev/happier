@@ -1813,6 +1813,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       title: string;
       url: string;
     }>;
+    listeners.get('mousemove')![0]!({ target: pickedContainer });
     const clickHandlers = listeners.get('click') ?? [];
     expect(clickHandlers.length).toBeGreaterThan(0);
     clickHandlers[0]!({
@@ -2042,6 +2043,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       outerHTML: string;
     }>;
     const elemPromise = runCapture('element');
+    listeners.get('mousemove')![0]!({ target: container });
     const clickHandlers = listeners.get('click') ?? [];
     clickHandlers[0]!({
       preventDefault: () => {},
@@ -2273,6 +2275,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       outerHTML: string;
     }>;
     const elemPromise = runCapture('element');
+    listeners.get('mousemove')![0]!({ target: container });
     (listeners.get('click') ?? [])[0]!({
       preventDefault: () => {},
       stopPropagation: () => {},

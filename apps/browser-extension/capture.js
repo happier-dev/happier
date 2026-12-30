@@ -538,8 +538,8 @@ export function runActiveTabCapture(mode, requestId) {
         event.preventDefault();
         event.stopPropagation();
         const target = event.target instanceof Element ? event.target : null;
-        // The page changed under the pointer: outline what is there now, and send it on the next click.
-        if (target && outlined && target !== outlined) {
+        // Outline any new target before sending, including the first one.
+        if (target && target !== outlined) {
           onMove(event);
           return;
         }

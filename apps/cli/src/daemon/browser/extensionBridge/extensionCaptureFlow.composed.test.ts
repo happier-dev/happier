@@ -19,7 +19,13 @@ import { redactExtensionBridgeCapturePayload } from './extensionBridgeBrokerAdap
 import { createExtensionCdpControlTransport } from './extensionCdpControlTransport';
 import { createMockChrome } from './extension.testkit';
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren(); });
+afterEach(() => {
+  const page = globalThis as typeof globalThis & { __happierCancelElementPick?: () => void };
+  page.__happierCancelElementPick?.();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  document.body.replaceChildren();
+});
 
 describe('BR1 offline popup setup recovery', () => {
   it.each([
@@ -509,7 +515,7 @@ it.each(['local', 'session'] as const)('u65: lets a person Connect after a faile
 
 describe('toolbar element capture handoff', () => {
   it.each([
-    { injection: 'normal', browser: 'chromium', ack: { ok: true }, repeat: true },
+    { injection: 'normal', browser: 'chromium', ack: { ok: true }, repeat: true, activation: 'Enter' },
     ...[
       { length: 8000, character: 'a', truncated: false, id: 'release_button-1', selectorPath: 'read-only=button#release_button-1' },
       { length: 8001, character: 'a', truncated: true, id: 'release:button', selectorPath: 'read-only=button' },
@@ -517,11 +523,11 @@ describe('toolbar element capture handoff', () => {
       { length: 6000, character: '界', truncated: true },
       { length: 8000, character: 'a', truncated: false, legacy: true },
     ].map(dom => ({ injection: 'normal', browser: 'chromium', ack: { ok: true }, dom })),
-    { injection: 'normal', browser: 'firefox', ack: { ok: true } },
+    { injection: 'normal', browser: 'firefox', ack: { ok: true }, activation: 'Space' },
     { injection: 'normal', ack: { ok: false, errorCode: 'capture_target_unavailable', error: 'Choose a running Session.' } },
     { injection: 'missing', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
     { injection: 'rejected', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
-  ])('closes before picking and presents the actual outcome: $injection / $browser / $ack.ok / $dom', async ({ ack, injection, browser, dom, repeat }) => {
+  ])('closes before picking and presents the actual outcome: $injection / $browser / $ack.ok / $dom / $activation', async ({ ack, injection, browser, dom, repeat, activation }) => {
     const mock = createMockChrome();
     const tab = { id: 25, url: 'https://example.test', title: 'Example', groupId: -1, windowId: 1 };
     mock.tabs.set(tab.id, tab);
@@ -543,6 +549,17 @@ describe('toolbar element capture handoff', () => {
     const pageDocument = pageWindow.document;
     pageDocument.body.innerHTML = '<button>Save changes</button>';
     const pageButton = pageDocument.querySelector('button')!;
+    const clickHoveredPageButton = () => {
+      pageButton.dispatchEvent(new pageWindow.MouseEvent('mousemove', { bubbles: true }));
+      pageButton.click();
+    };
+    const activatePageButton = (key: 'Enter' | ' ') => {
+      const down = pageButton.dispatchEvent(new pageWindow.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      // jsdom leaves the button's native activation click to the test.
+      if (down && key === 'Enter') pageButton.click();
+      const up = pageButton.dispatchEvent(new pageWindow.KeyboardEvent('keyup', { key, bubbles: true, cancelable: true }));
+      if (down && up && key === ' ') pageButton.click();
+    };
     if (dom?.id) pageButton.id = dom.id;
     if (dom) pageButton.setAttribute('data-content', dom.character.repeat(dom.length - pageButton.outerHTML.length - ' data-content=""'.length));
     const shadows: ShadowRoot[] = [];
@@ -604,7 +621,17 @@ describe('toolbar element capture handoff', () => {
       expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'capture_submit' }));
       location.href = 'https://example.test/after-route-change';
       pageDocument.title = 'Changed page';
-      pageButton.click();
+      if (activation) {
+        const key = activation === 'Enter' ? 'Enter' : ' ';
+        pageButton.focus();
+        activatePageButton(key);
+        const outline = shadows.at(-1)?.querySelector<HTMLElement>('.box');
+        expect(outline?.style.left).toBe(`${pageButton.getBoundingClientRect().left}px`);
+        expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'capture_submit' }));
+        activatePageButton(key);
+      } else {
+        clickHoveredPageButton();
+      }
       if (injection === 'normal') {
         await vi.waitFor(() => expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({
           kind: 'capture_submit', destination: 'active_session', url: location.href, title: 'Changed page',
@@ -656,7 +683,7 @@ describe('toolbar element capture handoff', () => {
         const submissions = () => mock.postedNativeMessages.filter(message =>
           (message as { kind?: string }).kind === 'capture_submit') as { requestId: string; payload: unknown }[];
         expect(submissions()).toHaveLength(1);
-        pageButton.click();
+        clickHoveredPageButton();
         await vi.waitFor(() => expect(submissions()).toHaveLength(2));
         expect(submissions()[1]?.payload).toMatchObject({ tagName: 'button', text: 'Save changes' });
         const lastPick = mock.sendPopupMessage({ kind: 'popup_capture', mode: 'element' });
@@ -672,7 +699,7 @@ describe('toolbar element capture handoff', () => {
         expect(cancel.isConnected).toBe(false);
         const followingPick = mock.sendPopupMessage({ kind: 'popup_capture', mode: 'element' });
         await vi.waitFor(() => expect(shadows).toHaveLength(4));
-        pageButton.click();
+        clickHoveredPageButton();
         await vi.waitFor(() => expect(submissions()).toHaveLength(3));
         mock.emitNativeMessage({ kind: 'capture_ack', requestId: submissions()[2]!.requestId, ...ack });
         await expect(followingPick).resolves.toMatchObject(ack);
@@ -681,7 +708,11 @@ describe('toolbar element capture handoff', () => {
         expect(result.host.isConnected).toBe(false);
         expect(mock.chrome.scripting.executeScript).toHaveBeenCalledOnce();
       }
-    } finally { closePopup(); controller.disconnect(); }
+    } finally {
+      vm.runInContext('globalThis.__happierCancelElementPick?.()', page);
+      closePopup();
+      controller.disconnect();
+    }
   });
 
   it.each(['click', 'Escape'] as const)('lets a second Pick element take over from the first, then ends on %s', async (end) => {
@@ -694,8 +725,10 @@ describe('toolbar element capture handoff', () => {
     const first = runActiveTabCapture('element', 'for-session-a');
     const second = runActiveTabCapture('element', 'for-session-b');
     expect(document.querySelectorAll('[data-happier-element-picker]')).toHaveLength(1);
-    if (end === 'click') document.querySelector('button')!.click();
-    else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    const button = document.querySelector('button')!;
+    if (end === 'click') button.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    button.click();
+    if (end === 'Escape') button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     await expect(first).resolves.toEqual({ kind: 'element', cancelled: true });
     await expect(second).resolves.toMatchObject(end === 'click' ? { kind: 'element', text: 'Save changes' } : { cancelled: true });
     // Only a sent element still waits for its outcome.
