@@ -2194,8 +2194,12 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 } as const;
             }
 
+            const suppressContinuation = continuation && session.latestTurnStatus === "cancelled";
+            const cancelledPriorityContinuation = suppressContinuation && admissionMode === undefined
+                && (!recovery || restrictedQuotaContinuation && recovery.turnId === session.latestTurnId);
+
             let continuationReply: SessionMessageReplyAdmissionV1 | undefined;
-            if (recovery) {
+            if (recovery && !cancelledPriorityContinuation) {
                 const emptyReply = recovery.kind === 'emptyReply';
                 if (session.archivedAt !== null || session.runtimeActivityState === 'active' || session.latestTurnId !== recovery.turnId
                     || session.latestTurnStatus !== (emptyReply ? 'completed' : 'failed') || emptyReply && !session.active) return staleRecovery;
@@ -2242,14 +2246,19 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
 
             // A stopped turn leaves nothing for the opaque Continue to resume.
             // A message already waiting can still take over the requested start.
-            const suppressContinuation = continuation && session.latestTurnStatus === "cancelled";
             if (admissionMode !== undefined || suppressContinuation) {
                 // A blocked message starts nothing until its sender acts, so it can't replace the continuation.
-                const queuedUserInput = admissionMode === undefined ? [] : (await tx.sessionPendingMessage.findMany({
-                    where: { sessionId, targetExecutionRunId: null, status: "queued", messageRole: "user" },
+                const queuedUserInput = (await tx.sessionPendingMessage.findMany({
+                    where: {
+                        sessionId, targetExecutionRunId: null, status: "queued", messageRole: "user",
+                        ...(cancelledPriorityContinuation ? { deliveryState: null, providerAction: null, AND: ordinaryPendingMessageWhere() } : {}),
+                    },
                     orderBy: { position: "asc" },
                     select: { localId: true, authorAccountId: true, deliveryState: true },
                 })).filter(row => row.deliveryState !== "blocked");
+                if (cancelledPriorityContinuation && queuedUserInput.length === 0) {
+                    return { ok: false, error: "invalid-params", admissionRejectionCode: "session_input_cancelled" } as const;
+                }
                 if (suppressContinuation || queuedUserInput.length > 0 || admissionMode === "queued_user_input_only") {
                     // The queued message replaces the continuation, so it also takes over its start. It may
                     // have been sent while a runner was alive, which stored no start of its own.

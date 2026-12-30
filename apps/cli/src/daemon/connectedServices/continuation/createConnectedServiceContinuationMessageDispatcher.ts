@@ -1,4 +1,5 @@
 import type { SessionContinuationResumePromptModeV1 } from '@happier-dev/protocol';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { SessionPendingQueueDeliveryTiming } from '@happier-dev/protocol/account/settings/sessionPendingQueueDeliveryTiming';
 import type { StoredCredentials } from '@/persistence';
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -78,7 +79,9 @@ export function createConnectedServiceContinuationMessageDispatcher(
         ...(deps.machineAdmissionTransport ? { machineAdmissionTransport: deps.machineAdmissionTransport } : {}),
       });
       if (!sent.ok) {
-        await input.onContinuationRejected?.(sent.admissionResult?.status === 'rejected' ? sent.admissionResult.code : sent.code);
+        const reason = sent.admissionResult?.status === 'rejected' ? sent.admissionResult.code : sent.code;
+        await input.onContinuationRejected?.(reason);
+        if (reason === 'session_input_cancelled') throw new RpcError(sent.message ?? 'Session recovery stopped', reason);
         throw new Error(`continuation_prompt_send_failed:${sent.code}`);
       }
       return {

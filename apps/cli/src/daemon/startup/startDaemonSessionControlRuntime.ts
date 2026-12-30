@@ -31,7 +31,8 @@ import { isInvalidExecutionRunRpcParams } from '@/rpc/handlers/executionRuns/act
 import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPreflightCatalog';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
+import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
 import { shouldFallbackFromLiveSessionUsageLimitRpc } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryControlRouter';
 import { normalizeUsageLimitRecoveryOperationResult } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
 import { createSessionInputUsageLimitRecovery } from '@/daemon/connectedServices/usageLimitRecovery/sessionInputUsageLimitRecovery';
@@ -1238,12 +1239,15 @@ export async function continueRuntimeAuthBeforeReplacementLaunch(input: Readonly
   signal?: AbortSignal;
   hasForegroundStop: () => boolean;
   enqueueContinuation: () => Promise<void>;
-}>): Promise<boolean> {
+}>): Promise<boolean | SessionSpawnLaunchErrorV1> {
   if (input.signal?.aborted) return false;
   if (!input.hasForegroundStop()) {
     try {
       await input.enqueueContinuation();
     } catch (error) {
+      if (readRpcErrorCode(error) === 'session_input_cancelled') {
+        return { kind: 'launch_error', code: 'held_by_person', message: 'Session recovery stopped' };
+      }
       logger.warn('[connected-services] Could not queue the continuation before replacing the Session runner', {
         sessionId: input.sessionId,
         error: serializeAxiosErrorForLog(error),
@@ -6609,7 +6613,7 @@ export async function startDaemonSessionControlRuntime(
       signal?: AbortSignal;
       acknowledgeTurnBoundary?: () => void;
       restartSignalDelayMs: number;
-      beforeReplacementLaunch?: () => Promise<boolean>;
+      beforeReplacementLaunch?: SpawnSessionOptions['beforeSessionRunnerLaunch'];
       restartDiagnostic: ConnectedServiceDaemonRestartDiagnosticInput;
       hasKnownRuntimeAuthRecovery?: () => boolean;
       onSignalFailureLogMessage: string;
@@ -6937,7 +6941,7 @@ export async function startDaemonSessionControlRuntime(
           groupId: string | null;
           activeProfileId: string | null;
           generation: number | null;
-        }>) => Promise<boolean>;
+        }>) => Promise<boolean | SessionSpawnLaunchErrorV1>;
         allowRestart?: boolean;
         executionAuthority?: ConnectedServiceGenerationExecutionAuthority;
         dryRun?: boolean;
@@ -9917,7 +9921,7 @@ export async function startDaemonSessionControlRuntime(
           groupId: string | null;
           activeProfileId: string | null;
           generation: number | null;
-        }>): Promise<boolean> => continueRuntimeAuthBeforeReplacementLaunch({
+        }>): Promise<boolean | SessionSpawnLaunchErrorV1> => continueRuntimeAuthBeforeReplacementLaunch({
           sessionId: input.sessionId,
           signal: input.signal,
           hasForegroundStop: () => connectedServiceTurnDeferralQueue.hasForegroundStop(input.sessionId),
