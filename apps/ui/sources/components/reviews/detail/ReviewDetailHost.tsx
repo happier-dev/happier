@@ -20,7 +20,7 @@ import { isWindowsAbsoluteWorkspacePathV1 } from '@happier-dev/protocol/workspac
 import { toWorkflowRunDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { latestReviewFindingStateTransitionV1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewHumanActionStateV1, ReviewVerdictKindV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { readReviewReviewerSlotV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
@@ -274,12 +274,18 @@ function reviewersDoneOf(reviewers: readonly ReviewRoundReviewer[] | undefined) 
     total: reviewers.length } : undefined;
 }
 
-/** What a fixed finding says on its row and its page: the commit that fixed it once recorded (lab `detail-fixed`). */
-function reviewFindingFixedWords(row: DetailFindingRow): string | undefined {
+/** The row and page show the person's own decision alongside the opened round's findings. */
+function reviewFindingFixedWords(row: DetailFindingRow, comment: ReviewCommentV1 | undefined): string | undefined {
   if (hasCheckedFindingFix(row)) return t('reviewWalkthrough.detail.fixedChecked');
+  if (!row.fixed) return undefined;
   // The originating round may name the implementation commit as history.
-  const fixCommit = row.fixed && row.isFindingOriginRound ? row.fixCommit : null;
-  return fixCommit ? t('reviewWalkthrough.detail.fixedIn', { sha: formatCodeCommitShortOid(fixCommit) }) : undefined;
+  if (row.isFindingOriginRound && row.fixCommit) {
+    return t('reviewWalkthrough.detail.fixedIn', { sha: formatCodeCommitShortOid(row.fixCommit) });
+  }
+  const resolution = comment && latestReviewFindingStateTransitionV1(comment);
+  return resolution?.toState === 'resolved' && resolution.transitionedBy.kind === 'user'
+    ? t('reviewWalkthrough.detail.fixed')
+    : undefined;
 }
 
 type DetailFindingRow = ReturnType<typeof useReviewFindingsModel>['rows'][number];
@@ -408,7 +414,7 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
       <ReviewFindingDecisionHistory key={props.comment.id} comment={props.comment}
         viewerAccountId={props.viewerAccountId} serverId={props.serverId} names={props.names} />
     </> : null}
-    resolution={reviewFindingFixedWords(row) ?? null} onDecide={props.onDecide}
+    resolution={reviewFindingFixedWords(row, props.comment) ?? null} onDecide={props.onDecide}
     onReopen={isFixedButFoundAgain(row) ? props.onReopen : undefined}
     followUp={row.followUp ?? conversation?.followUp ?? null} threadEntries={row.threadEntries} pendingQuestion={props.pendingQuestion}
     expanded={expanded} onToggleExpanded={props.onToggleExpanded} askContext={row.askContext ?? conversation?.askContext ?? null}
@@ -1377,7 +1383,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const comment = commentById.get(row.rowId);
     const suggestions = reviewFindingSuggestions(comment, suggestionReviewers);
     const reopenBar = canEdit && isFixedButFoundAgain(row);
-    const resolution = reviewFindingFixedWords(row);
+    const resolution = reviewFindingFixedWords(row, comment);
     const decisionBar = reopenBar || (row.decision !== null && row.decisionEditable !== false);
     // The pushed finding is its own page (lab `detail-finding-390`): its title is the page title under its severity
     // and place in the Review, its facts line names where and who, and its decision waits in the bottom bar. The
