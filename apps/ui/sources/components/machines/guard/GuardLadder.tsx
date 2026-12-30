@@ -184,8 +184,9 @@ const LadderStep = React.memo(function LadderStep(props: Readonly<{
 const CHIP = 22;
 
 const styles = StyleSheet.create((theme) => ({
+    // Set in from the section's bleed by margin, so a step's hairline keeps the extent of the settings rows above it.
     row: {
-        paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
+        marginHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
         paddingVertical: theme.space.s12,
     },
     divider: {
@@ -193,7 +194,7 @@ const styles = StyleSheet.create((theme) => ({
         borderBottomColor: theme.colors.border.subtle,
     },
     indented: {
-        paddingLeft: PAGE_LIST_METRICS.rowPaddingHorizontalPx + CHIP + 14,
+        paddingLeft: CHIP + 14,
     },
     lead: {
         ...Typography.default(),

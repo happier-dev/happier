@@ -1,16 +1,22 @@
 import * as React from 'react';
 
-import { Icon } from '@/components/ui/icons/Icon';
+import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+import { View } from 'react-native';
+
+import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
+import { StorageBreakdownRow, StorageBreakdownTrailingText } from '@/components/storage/StorageBreakdownRow';
 import { Item } from '@/components/ui/lists/Item';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import type { useMachineLocalHistory, useLocalHistoryDue, useLocalHistoryTotals } from '@/sync/domains/machines/storage/useMachineLocalHistory';
 import { t } from '@/text';
 
 import { showLocalHistoryKeepSheet } from './LocalHistoryKeepSheet';
-import { describeAgentSessionFootprint, localHistorySourceKey, presentLocalHistorySources } from './localHistoryPresentation';
+import { agentSessionsStay, describeAgentSessionFacts, localHistorySourceKey, presentLocalHistorySources } from './localHistoryPresentation';
+import { FULL_FIGURES_MIN_ROW, StorageSectionAccessory } from './StorageBreakdown';
 import { formatStorageDay } from './storageCategoryText';
-import { describeStorageFailure } from './storageViewModel';
+import { describeStorageFailure, formatStorageSize } from './storageViewModel';
 
 export function StorageKeptReviewDate({ dueAt }: Readonly<{ dueAt: number | null }>) {
     if (dueAt === null) return null;
@@ -41,28 +47,53 @@ export function StorageDueReadNotice({ due, insideGroup = false }: Readonly<{
     return insideGroup ? card : <ItemGroup header="none">{card}</ItemGroup>;
 }
 
-export function StorageAgentSessionsBlock({ history, onOpen }: Readonly<{
+/** What the Agents keep here (lab `lhStorage`): one breakdown row per Agent, on the scale of the largest. */
+export function StorageAgentSessionsBlock({ history, machineName, compact, onOpen }: Readonly<{
     history: MachineStorageHistory;
+    machineName: string;
+    compact: boolean;
     onOpen: () => void;
 }>) {
+    const [width, setWidth] = React.useState(0);
     const { target, totals, due } = history;
     const statuses = totals.value?.sources;
-    const sources = React.useMemo(() => statuses && presentLocalHistorySources(statuses), [statuses]);
+    // Largest first, like the kinds above; a store that gives no size reads last.
+    const sources = React.useMemo(() => statuses && [...presentLocalHistorySources(statuses)]
+        .sort((left, right) => (right.sizeBytes ?? -1) - (left.sizeBytes ?? -1)), [statuses]);
     const dueRows = due.value?.rows;
+    const largest = Math.max(0, ...(sources?.map(row => row.sizeBytes ?? 0) ?? []));
+    const total = sources?.reduce((sum, row) => sum + (row.sizeBytes ?? 0), 0) ?? 0;
+    const count = sources?.length && sources.every(row => row.count !== null) ? sources.reduce((sum, row) => sum + (row.count ?? 0), 0) : null;
     return (
-        <ItemGroup title={t('machineStorage.localHistory.title')}>
-            {sources?.map(row => (
-                <Item key={localHistorySourceKey(row.source)} title={row.label} mode="info"
-                    subtitle={describeAgentSessionFootprint(row) || undefined} icon={<Icon name="chat" size={18} />} />
-            ))}
+        <ItemGroup title={t('machineStorage.localHistory.title')}
+            titleAccessory={total > 0 ? (
+                <StorageSectionAccessory text={t('machineStorage.localHistory.agentsKeep', {
+                    amount: formatStorageSize(total, sources?.some(row => row.sizeBytes === null) === true), machine: machineName,
+                })} />
+            ) : undefined}
+            action={<SectionActionButton testID="machine-storage-agent-sessions-entry" destination onPress={onOpen}
+                title={count === null ? t('machineStorage.localHistory.openTable') : t('machineStorage.localHistory.allCount', { count })}
+                accessibilityLabel={t('machineStorage.localHistory.openTable')} />}>
+            {sources?.length ? (
+                <View onLayout={event => {
+                    const visibleWidth = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
+                    if (visibleWidth !== null) setWidth(Math.round(visibleWidth));
+                }}>
+                    {sources.map((row, index) => (
+                        <StorageBreakdownRow key={localHistorySourceKey(row.source)} testID={`machine-storage-agent-sessions-${row.source.agentId}-${index}`}
+                            icon={<AgentGlyphSlotMark agentId={row.source.agentId} slotPx={18} />} title={row.label} facts={describeAgentSessionFacts(row)}
+                            bytes={row.sizeBytes} largest={largest} size={row.sizeBytes === null ? '—' : formatStorageSize(row.sizeBytes, false)}
+                            trailing={agentSessionsStay(row) ? <StorageBreakdownTrailingText text={t('machineStorage.localHistory.stays')} /> : null}
+                            compact={compact} narrowFigures={width < FULL_FIGURES_MIN_ROW}
+                            showDivider={index < sources.length - 1} onPress={onOpen} />
+                    ))}
+                </View>
+            ) : null}
             <StorageDueReadNotice due={due} insideGroup />
             {dueRows?.length ? (
                 <Item title={t('machineStorage.localHistory.dueCount', { count: dueRows.length })}
                     onPress={() => showLocalHistoryKeepSheet({ rows: dueRows, sources, target, beginDueReview: due.beginReview, onChanged: totals.retry })} />
             ) : null}
-            <Item testID="machine-storage-agent-sessions-entry"
-                title={t('machineStorage.localHistory.openTable')}
-                subtitle={t('machineStorage.localHistory.entryDescription')} onPress={onOpen} />
         </ItemGroup>
     );
 }

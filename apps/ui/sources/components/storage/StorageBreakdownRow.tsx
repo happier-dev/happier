@@ -72,6 +72,7 @@ export const StorageBreakdownRow = React.memo(function StorageBreakdownRow(
         title={props.title}
         subtitle={props.facts}
         subtitleLines={1}
+        contentAlign="start"
         showChevron={props.onPress !== undefined}
         keepChevronWithRightElement
         reservesChevron
@@ -222,6 +223,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   compactBottom: {
     gap: theme.space.s6,
-    paddingTop: theme.space.s6,
   },
 }));

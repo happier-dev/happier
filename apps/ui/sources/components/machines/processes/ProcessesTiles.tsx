@@ -97,10 +97,10 @@ function Meter(
   );
 }
 
-/** The reserved line under the memory meter: the preview, then what was freed with the way back. */
+/** The line under the memory meter: the preview, then what was freed with the way back. */
 function MeterNoteLine(props: Readonly<{ note: ProcessesMeterNote | null }>) {
   const { note } = props;
-  if (!note) return <Text style={styles.note}> </Text>;
+  if (!note) return null;
   if (note.kind === 'preview') {
     return (
       <Text testID="machine-processes-stop-preview" style={styles.note}>
@@ -238,10 +238,11 @@ export const ProcessesTiles = React.memo(function ProcessesTiles(
           preview !== null && used !== null ? Math.max(0, used - preview) : null
         }
       />
-      {/* A phone has no pointer to preview a stop with, so it reserves no line; what a stop freed, with its way back, still shows. */}
-      {!props.compact || props.meterNote?.kind === 'freed' ? (
-        <MeterNoteLine note={props.meterNote} />
-      ) : null}
+      {/* A wide tile speaks in the air it already keeps under its meter (lab b2), so a preview moves nothing. A phone has
+          no pointer to preview a stop with; what a stop freed, with its way back, takes a line of its own there. */}
+      {props.compact
+        ? props.meterNote?.kind === 'freed' ? <MeterNoteLine note={props.meterNote} /> : null
+        : <View style={styles.noteUnderMeter}><MeterNoteLine note={props.meterNote} /></View>}
     </VitalsTile>
   );
   const cpuTile = (
@@ -273,8 +274,6 @@ export const ProcessesTiles = React.memo(function ProcessesTiles(
         capacity={100}
         tone="calm"
       />
-      {/* The memory tile's note line, which a phone does not reserve. */}
-      {props.compact ? null : <Text style={styles.note}> </Text>}
     </VitalsTile>
   );
   const happierTile = (
@@ -348,7 +347,6 @@ function ProcessesTilesLoading(props: Readonly<{ compact: boolean }>) {
           value={<HappierSkeletonBlock color={color} width={64} height={props.compact ? 14 : 18} />}
         >
           <HappierSkeletonBlock color={color} width="100%" height={4} />
-          {props.compact ? null : <Text style={styles.note}> </Text>}
         </VitalsTile>
       ))}
     </VitalsSheet>
@@ -369,6 +367,13 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.tabular(),
     color: theme.colors.text.secondary,
     minHeight: 18,
+  },
+  noteUnderMeter: {
+    position: 'absolute',
+    top: '100%',
+    left: 0,
+    right: 0,
+    paddingTop: theme.space.s2,
   },
   noteStrong: {
     ...Typography.default('medium'),

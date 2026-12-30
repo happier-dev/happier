@@ -116,13 +116,13 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     gap: theme.space.s8,
   },
-  // On the tiles' text edge; the small action sets the line's height.
+  // On the tiles' text edge at both ends (the action's own padding stands past it); the small action sets the line's height.
   foot: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.space.s10,
     paddingLeft: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
-    paddingRight: theme.space.s8,
+    paddingRight: theme.space.s14,
     paddingVertical: theme.space.s8,
   },
   line: {

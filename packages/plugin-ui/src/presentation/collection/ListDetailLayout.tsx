@@ -55,6 +55,8 @@ export type HappierListDetailLayoutProps = HappierCollectionRailSizingProps & Re
 
 const fillStyle: ViewStyle = { flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden' };
 const hiddenStyle: ViewStyle = { display: 'none' };
+/** The detail's minimum, never more than the row that holds it. Only the browser can say so in one length. */
+const detailFloor = (px: number): number => Platform.OS === 'web' ? `min(${px}px, 100%)` as unknown as number : px;
 /** The divider's drawn width; the handle grows its own target to the pointer floor around it. */
 const SEAM_HANDLE_WIDTH_PX = 10;
 
@@ -180,8 +182,9 @@ export function HappierListDetailLayout({
           accessibilityElementsHidden={!detailVisible}
           importantForAccessibility={detailVisible ? 'auto' : 'no-hide-descendants'}
           // The browser lays out a narrower host before the panes are measured again. The list gives way then: a detail
-          // squeezed below its minimum would wrap and move its rows under the pointer.
-          style={[fillStyle, detailStyle, split ? { flex: 1 - split.listRatio, minWidth: minDetailWidth } : { flex: 1 }, !detailVisible && hiddenStyle]}
+          // squeezed below its minimum would wrap and move its rows under the pointer. A host narrower than that minimum (a
+          // window made phone-sized) is the detail's whole width, or its trailing edge would be cut off.
+          style={[fillStyle, detailStyle, split ? { flex: 1 - split.listRatio, minWidth: detailFloor(minDetailWidth) } : { flex: 1 }, !detailVisible && hiddenStyle]}
         >
           <HappierCollectionDetailWidthContext.Provider value={layout?.mode === 'split' ? layout.detailWidthPx : null}><HappierPageBarFrameProvider>
             {idle ? idleDetail : detail}

@@ -13571,7 +13571,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             },
         },
         machineStorage: {
-            localHistory: { keepNever: "永不删除日志", title: "智能体会话", openTable: "浏览会话", entryDescription: "查看本地会话日志，以及每个智能体保留多久。", retentionTitle: "每个智能体的保留时间", sessionsTitle: "会话", dueOfflineTitle: "保留的会话该复查了", stays: "保留", inUse: "使用中", linked: "已关联", failed: "无法读取智能体会话", sourceUnavailable: "无法读取此智能体的会话。等智能体可用后，请重新打开“存储”。", updateRequired: "请更新这台机器上的 Happier，以浏览其本地会话日志。", loading: "正在查找智能体会话…", empty: "这台机器上没有智能体会话", noMatches: "没有符合这些筛选条件的会话", search: "按标题或 ID 查找", project: "按项目筛选", sortLabel: "会话排序", sort: {
+            localHistory: { keepNever: "永不删除日志", agentsKeep: ({ amount, machine }: { amount: string; machine: string }) => `你的智能体在 ${machine} 上保留了 ${amount}`, removesAfter: ({ days }: { days: string }) => `${days}后删除日志`, keepsUntilRemoved: "保留日志，直到你将其删除", allCount: ({ count }: { count: number }, formatNumber: FormatNumber) => `全部 ${formatNumber(count)}`, title: "智能体会话", openTable: "浏览会话", entryDescription: "查看本地会话日志，以及每个智能体保留多久。", retentionTitle: "每个智能体的保留时间", sessionsTitle: "会话", dueOfflineTitle: "保留的会话该复查了", stays: "保留", inUse: "使用中", linked: "已关联", failed: "无法读取智能体会话", sourceUnavailable: "无法读取此智能体的会话。等智能体可用后，请重新打开“存储”。", updateRequired: "请更新这台机器上的 Happier，以浏览其本地会话日志。", loading: "正在查找智能体会话…", empty: "这台机器上没有智能体会话", noMatches: "没有符合这些筛选条件的会话", search: "按标题或 ID 查找", project: "按项目筛选", sortLabel: "会话排序", sort: {
                 newest: "最新优先",
                 oldest: "最早优先",
                 largest: "最大优先",

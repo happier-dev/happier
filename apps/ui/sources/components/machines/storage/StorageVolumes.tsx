@@ -25,7 +25,8 @@ export const StorageVolumes = React.memo(function StorageVolumes(props: Readonly
     const volumes = props.summary.volumes.filter(volume => !isStorageSystemPartition(volume));
     if (volumes.length === 0) return null;
     return (
-        <ItemGroup accessibilityLabel={t('machineStorage.volumes.label')}>
+        // The disk is the view's first block, right under its sentence (lab `rs` H): the row's own inset is the gap.
+        <ItemGroup header="none" accessibilityLabel={t('machineStorage.volumes.label')}>
             {volumes.map(volume => <StorageVolumeRow key={volume.volume.volumeId} volume={volume} capacityKey={props.capacityKey} compact={props.compact} />)}
         </ItemGroup>
     );

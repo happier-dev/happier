@@ -1,10 +1,13 @@
 import * as React from 'react';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { View } from 'react-native';
-import { HappierDisclosureToggle } from '@happier-dev/plugin-ui/presentation';
+import { StyleSheet } from 'react-native-unistyles';
+import { HappierDisclosureToggle, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import type { MachineResourceAttentionV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { MachineFactCells, type MachineFactCell } from '@/components/machines/MachineFactCells';
 import { t } from '@/text';
@@ -236,11 +239,12 @@ export const MachineMoreFrom = React.memo(function MachineMoreFrom(
         caret={disclosure.renderCaret(props.expanded)}
         testID="machine-vitals-more-toggle"
         label={t('machineVitals.more.title', { machine: props.machineName })}
+        // The section's own title with its note on the same line (lab b1 "More from …  reported by this machine").
+        renderLabel={(label) => <Text style={styles.title}>{label}
+          <Text style={styles.note}>{`\u00A0\u00A0\u00A0${t('machineVitals.more.reported')}`}</Text></Text>}
         open={props.expanded}
         onPress={() => props.onExpandedChange(!props.expanded)}
       />}
-      description={t('machineVitals.more.reported')}
-      descriptionPlacement="inline"
     >
       {props.expanded ? <View testID="machine-vitals-more">
         <MachineFactCells cells={cells} />
@@ -248,3 +252,16 @@ export const MachineMoreFrom = React.memo(function MachineMoreFrom(
     </ItemGroup>
   );
 });
+
+const styles = StyleSheet.create((theme) => ({
+  title: {
+    ...Typography.default('bold'),
+    ...happierPageTextMetrics('sectionTitle'),
+    color: theme.colors.text.primary,
+  },
+  note: {
+    ...Typography.default(),
+    ...happierPageTextMetrics('rowDescription'),
+    color: theme.colors.text.secondary,
+  },
+}));

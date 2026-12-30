@@ -445,6 +445,7 @@ function StorageMainView(
           focusedVolume={focusedVolume}
           prepared={props.params.prepare === 'lowDisk'}
           agentSessions={overviewHasHistory ? <StorageAgentSessionsBlock history={history}
+            machineName={props.machineName} compact={layout.compact}
             onOpen={() => props.onOpenCategory('agentSessions')} /> : null}
           onOpenCategory={props.onOpenCategory}
           setParams={props.setParams}

@@ -48,6 +48,8 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s8,
+        // Words, not a control: it starts where the rows' and the head's text does.
+        paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx,
     },
     hintText: {
         ...Typography.default(),

@@ -7,16 +7,19 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 import { areSameAgentRoutingIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { LocalHistorySessionRowV1 } from '@happier-dev/protocol/storage/localHistoryV1';
 
+import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
 import { useMachineTabCompactLayout } from '@/components/machines/page/useMachineTabCompactLayout';
 import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { StorageSayLine } from '@/components/storage/StorageSayLine';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { InlineStatus } from '@/components/ui/status/InlineStatus';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -165,7 +168,7 @@ export function StorageAgentSessionsPage(props: Readonly<{
                     ) : null}
                     {sources.length ? (
                         <ItemGroup title={t('machineStorage.localHistory.retentionTitle')}>
-                            {sources.map(row => <AgentRetentionRow key={localHistorySourceKey(row.source)} row={row} target={target} onRetentionChanged={onRetentionChanged} onCleanupChanged={onCleanupChanged} onRetentionStale={refresh} />)}
+                            {sources.map(row => <AgentRetentionRow key={localHistorySourceKey(row.source)} row={row} compact={layout.compact} target={target} onRetentionChanged={onRetentionChanged} onCleanupChanged={onCleanupChanged} onRetentionStale={refresh} />)}
                         </ItemGroup>
                     ) : null}
                     <ItemGroup title={t('machineStorage.localHistory.sessionsTitle')} surface="none"
@@ -207,12 +210,13 @@ export function StorageAgentSessionsPage(props: Readonly<{
                     ) : null}
                     {rows.length || cursorHistory.length || list.value?.nextCursor ? (
                         <ItemGroup header="none">
-                            {rows.length > 0 ? <SessionTableHead compact={layout.compact} ticks={ticks} /> : null}
+                            {rows.length > 0 && !layout.compact ? <SessionTableHead ticks={ticks} /> : null}
                             {rows.map((row, index) => {
                                 const source = sourcesByKey.get(localHistorySourceKey(row.source));
                                 return <AgentSessionRow key={localHistoryRowKey(row)} row={row}
                                     removable={removable(row)} collect={!ticks ? undefined
                                         : row.item && removable(row) ? collect.rowProps(row.item, collectable) : null}
+                                    namesAgent={sources.some(other => other !== source && other.source.agentId === row.source.agentId)}
                                     source={source} serverId={props.serverId} compact={layout.compact}
                                     disabled={!target.enabled} showDivider={index < rows.length - 1 || Boolean(list.value?.nextCursor || cursorHistory.length)}
                                     onKeep={source?.canKeep && row.leavesAtMs !== null ? () => showLocalHistoryKeepSheet({
@@ -256,18 +260,18 @@ function TickSpace() {
     return <View style={styles.tickSpace}><StorageCollectToggle state={null} label="" /></View>;
 }
 
-function SessionTableHead(props: Readonly<{ compact: boolean; ticks: boolean }>) {
+/** The columns' names; a phone row carries its facts beneath the title, so it has none to name (lab `lhTable` phone). */
+function SessionTableHead(props: Readonly<{ ticks: boolean }>) {
     return (
         <View style={styles.tableHead} accessibilityRole="header">
             {props.ticks ? <TickSpace /> : null}
+            <View style={styles.markSpace} />
             <Text style={[styles.meta, styles.title]}>{t('machineStorage.localHistory.columns.session')}</Text>
-            {!props.compact ? <>
-                <Text style={[styles.meta, styles.activity]}>{t('machineStorage.localHistory.columns.activity')}</Text>
-                <Text style={[styles.meta, styles.size]}>{t('machineStorage.localHistory.columns.size')}</Text>
-                <Text style={[styles.meta, styles.subagents]}>{t('machineStorage.localHistory.columns.subagents')}</Text>
-                <Text style={[styles.meta, styles.link]}>{t('machineStorage.localHistory.columns.linked')}</Text>
-                <Text style={[styles.meta, styles.leaves]}>{t('machineStorage.localHistory.columns.leaves')}</Text>
-            </> : null}
+            <Text style={[styles.meta, styles.activity]}>{t('machineStorage.localHistory.columns.activity')}</Text>
+            <Text style={[styles.meta, styles.size]}>{t('machineStorage.localHistory.columns.size')}</Text>
+            <Text style={[styles.meta, styles.subagents]}>{t('machineStorage.localHistory.columns.subagents')}</Text>
+            <Text style={[styles.meta, styles.link]}>{t('machineStorage.localHistory.columns.linked')}</Text>
+            <Text style={[styles.meta, styles.leaves]}>{t('machineStorage.localHistory.columns.leaves')}</Text>
         </View>
     );
 }
@@ -275,6 +279,8 @@ function SessionTableHead(props: Readonly<{ compact: boolean; ticks: boolean }>)
 function AgentSessionRow(props: Readonly<{
     row: LocalHistorySessionRowV1;
     source: LocalHistorySourceStatus | undefined;
+    /** Two stores of one Agent carry the same mark, so their rows also say which. */
+    namesAgent: boolean;
     /** Happier can move this Agent's logs to Trash; a row that stays says why. */
     removable: boolean;
     /** The row's box. Null keeps its place where only other rows on the page have one. */
@@ -291,25 +297,33 @@ function AgentSessionRow(props: Readonly<{
     const activity = formatStorageDay(row.updatedAtMs);
     const size = row.sizeBytes === null ? '—' : formatMachineBytes(row.sizeBytes, 'storage');
     const leaves = describeLocalHistoryStay(row, props.removable, props.compact);
+    const inUse = row.item?.verdict === 'forbidden' && row.item.reason.code === 'in_use';
     const onOpenLinked = row.linkedSessionId ? () => {
         router.push(buildScopedSessionRouteHref({ sessionId: row.linkedSessionId!, serverId: props.serverId }));
     } : undefined;
     const links = leaves || props.onKeep ? (
         <View style={[styles.links, props.compact ? null : styles.leaves]}>
-            {leaves ? <Text style={[styles.meta, props.compact ? null : styles.stay]}>{leaves}</Text> : null}
+            {leaves && inUse ? <InlineStatus tone="success" label={leaves} />
+                : leaves ? <Text style={[styles.meta, props.compact ? null : styles.stay]}>{leaves}</Text> : null}
             {props.onKeep ? <View><TextLinkButton size="meta" label={t('machineStorage.localHistory.keep')} onPress={props.onKeep} disabled={props.disabled} /></View> : null}
         </View>
     ) : null;
-    const linked = onOpenLinked ? <TextLinkButton label={t(leaves === null ? 'machineStorage.localHistory.staysLinked' : 'machineStorage.localHistory.linked')} onPress={onOpenLinked} size="meta" /> : null;
-    const subtitle = [source?.label ?? row.source.agentId, row.project, props.compact ? null : row.remoteSessionId]
+    const linked = onOpenLinked && !props.compact ? (
+        <IconButton iconName="link" variant="plain" size={24} iconSize={14} tooltip={t('machineStorage.localHistory.linked')}
+            accessibilityLabel={t('machineStorage.localHistory.linked')} onPress={onOpenLinked} />
+    ) : onOpenLinked ? <TextLinkButton label={t(leaves === null ? 'machineStorage.localHistory.staysLinked' : 'machineStorage.localHistory.linked')} onPress={onOpenLinked} size="meta" /> : null;
+    const subtitle = [props.namesAgent ? source?.label : null, row.project, props.compact ? null : row.remoteSessionId]
         .filter(Boolean).join(' · ');
     return (
-        <Item testID={`local-history-session-${row.remoteSessionId}`} title={title} subtitle={subtitle} subtitleLines={1}
+        <Item testID={`local-history-session-${row.remoteSessionId}`} title={title} titleLines={1} subtitle={subtitle} subtitleLines={1}
             mode="info" showDivider={props.showDivider} accessoryMaxWidth="row"
-            leftElement={props.collect === undefined ? undefined : (
-                <StorageCollectToggle state={props.collect?.state ?? null} onPress={props.collect?.onToggle} onKeyDown={props.collect?.onKeyDown}
-                    testID={`local-history-session-${row.remoteSessionId}-collect`} label={t('machineStorage.pile.collectLabel', { title })} />
-            )}
+            leftElement={<View style={styles.lead}>
+                {props.collect === undefined ? null : <StorageCollectToggle state={props.collect?.state ?? null} onPress={props.collect?.onToggle} onKeyDown={props.collect?.onKeyDown}
+                    testID={`local-history-session-${row.remoteSessionId}-collect`} label={t('machineStorage.pile.collectLabel', { title })} />}
+                <View accessible accessibilityRole="image" accessibilityLabel={source?.label ?? row.source.agentId}>
+                    <AgentGlyphSlotMark agentId={row.source.agentId} slotPx={AGENT_MARK_PX} />
+                </View>
+            </View>}
             rightElement={props.compact ? <Text style={styles.number}>{size}</Text> : (
                 <View style={styles.figures}>
                     <Text style={[styles.meta, styles.activity]}>{activity}</Text>
@@ -332,7 +346,11 @@ function AgentSessionRow(props: Readonly<{
     );
 }
 
+const AGENT_MARK_PX = 18;
+
 const styles = StyleSheet.create((theme) => ({
+    lead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
+    markSpace: { width: AGENT_MARK_PX, marginRight: HAPPIER_PAGE_METRICS.rowLeadingGapPx - theme.space.s8 },
     toolbar: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
     search: { minWidth: 145, flex: 1 },
     tableHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8,

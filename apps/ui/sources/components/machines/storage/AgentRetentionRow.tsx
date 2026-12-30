@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
-import { Icon } from '@/components/ui/icons/Icon';
+import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
 import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
 import { localHistoryCleanupNeedsReview, type LocalHistoryCleanupSetResultV1Schema } from '@happier-dev/protocol/storage/localHistoryV1';
@@ -26,8 +26,10 @@ type RetentionValue = Readonly<{ currentDays: number | null; never: boolean }>;
 export type AgentCleanupResult = ReturnType<typeof LocalHistoryCleanupSetResultV1Schema.parse>;
 const CLEANUP_OFF = 'off';
 
-export const AgentRetentionRow = React.memo(function AgentRetentionRow({ row, target, onRetentionChanged, onCleanupChanged, onRetentionStale }: Readonly<{
+export const AgentRetentionRow = React.memo(function AgentRetentionRow({ row, compact, target, onRetentionChanged, onCleanupChanged, onRetentionStale }: Readonly<{
     row: LocalHistorySourceStatus;
+    /** A phone's title line holds the name alone (lab `lhTable` phone); the overview row above already counts. */
+    compact: boolean;
     target: Pick<ReturnType<typeof useMachineLocalHistory>, 'previewRetention' | 'setRetention' | 'previewCleanup' | 'setCleanup'>;
     onRetentionChanged: (source: LocalHistorySourceStatus['source'], value: RetentionValue) => void;
     onCleanupChanged: (agentId: string, result: AgentCleanupResult) => void;
@@ -36,7 +38,6 @@ export const AgentRetentionRow = React.memo(function AgentRetentionRow({ row, ta
 }>) {
     const [saving, setSaving] = React.useState(false);
     const id = `local-history-retention-${row.source.agentId}-${row.source.sourceKey}`;
-    const subtitle = [describeAgentSessionFootprint(row), describeAgentRetention(row)].filter(Boolean).join(' · ');
     const choice = readRetentionChoices(row.retention);
 
     function showFailure(failure: MachineStorageFailure) {
@@ -137,6 +138,7 @@ export const AgentRetentionRow = React.memo(function AgentRetentionRow({ row, ta
             ]}
             onSelect={selection => run(saveCleanup(selection))} />
     ) : null;
-    return <Item testID={id} title={row.label} subtitle={subtitle} subtitleLines={3} mode="info"
-        icon={<Icon name="chat" size={18} />} rightElement={accessory} />;
+    return <Item testID={id} title={row.label} titleQualifier={compact ? undefined : describeAgentSessionFootprint(row) || undefined}
+        subtitle={describeAgentRetention(row)} subtitleLines={3} mode="info"
+        icon={<AgentGlyphSlotMark agentId={row.source.agentId} slotPx={18} />} rightElement={accessory} />;
 });

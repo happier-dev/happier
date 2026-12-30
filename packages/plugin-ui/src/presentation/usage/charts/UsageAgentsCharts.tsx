@@ -9,7 +9,7 @@ import { ChartDatum, ChartDrawing, ChartMark, ChartPathMark, ChartPlotHitTarget,
 import { formatHappierDataExactShare, formatHappierDataValue, formatHappierDataValueWithPrecision, resolveHappierSeriesRampColor, resolveHappierSeriesRampStep } from '../../data/dataModel.js';
 import {
   UsageDecorativeSvg as Svg,
-  UsageChartCaption, UsageChartColumn, UsageChartKey, UsageChartValues, resolveUsageChartInk, usageChartRound as r1, usageSmoothPath, createUsageSmoothProgress,
+  UsageChartCaption, UsageChartColumn, UsageChartKey, UsageChartRowMarks, UsageChartValues, USAGE_CHART_ROW_MARK_SLOT_PX, resolveUsageChartInk, usageChartRound as r1, usageSmoothPath, createUsageSmoothProgress,
   useUsageChartSvgText, useUsageChartWidth, type UsageChartAgent, type UsageChartBaseProps, type UsageChartKeyItem, type UsageChartValuesLabels,
 } from './chartKit.js';
 import type { UsagePlanetSlot } from './usagePlanetSlot.js';
@@ -65,7 +65,7 @@ export type UsageScoreLabels = Readonly<{
 }>;
 /** A Score names this many Agents; a larger cast folds the rest into one Other row (the values table keeps every Agent). */
 const SCORE_LEADERS = 6;
-type ScoreRow = Readonly<{ key: string; name: string; full: string; color: string; hours: readonly (readonly (number | null)[])[] }>;
+type ScoreRow = Readonly<{ key: string; name: string; full: string; color: string; mark?: ReactNode; hours: readonly (readonly (number | null)[])[] }>;
 const busyTotal = (hours: readonly (readonly (number | null)[])[]) => hours.reduce((sum, day) => sum + day.reduce<number>((acc, minutes) => acc + (minutes ?? 0), 0), 0);
 // Height encodes the tier, leaving each tick one hour slot wide at the Agent's full hue.
 const SCORE_TIERS = [{ id: 'light', scale: 1 / 3 }, { id: 'medium', scale: 2 / 3 }, { id: 'strong', scale: 1 }] as const;
@@ -88,7 +88,8 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
   const agentsById = indexAgentsById(props.agents);
   const colour = (id: string | null) => agentOfMap(agentsById, id)?.color ?? ink.neutral;
   const own = props.model.rows.map((row): ScoreRow => ({ key: agentKey(row.agentId), name: shortNameFromMap(agentsById, row.agentId, props.labels.unknownAgent),
-    full: fullNameFromMap(agentsById, row.agentId, props.labels.unknownAgent), color: colour(row.agentId), hours: row.hours }));
+    full: fullNameFromMap(agentsById, row.agentId, props.labels.unknownAgent), color: colour(row.agentId),
+    mark: agentOfMap(agentsById, row.agentId)?.mark, hours: row.hours }));
   // A large cast keeps its busiest Agents in owner order; the rest share one Other row whose hour is their combined agent
   // time (20 + 30 min reads as 50 min, as the key's "agent time in the hour" says), never the busiest member alone.
   const rows = (() => {
@@ -142,14 +143,16 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
     : SCORE_TIERS.map((tier) => ({ id: tier.id, label: props.labels.key[tier.id], swatch: keyTick(tier.scale) }));
   let chart: ReactNode = <View style={{ height: rows.length * 26 + 26 }} />;
   if (width !== null && !phone) {
-    const label = 92, plot = width - label, step = plot / (24 * dayCount), rowHeight = 26, height = rows.length * rowHeight + 26;
+    // The lab's row: the Agent's mark, its name, then its staff line. A host without marks keeps the names at the edge.
+    const markSlot = rows.some((row) => row.mark) ? USAGE_CHART_ROW_MARK_SLOT_PX : 0;
+    const label = 92 + markSlot, plot = width - label, step = plot / (24 * dayCount), rowHeight = 26, height = rows.length * rowHeight + 26;
     chart = <ChartDrawing style={{ height }} accessibilityLabel={props.label}><Svg width={width} height={height}>
       {Array.from({ length: dayCount + 1 }, (_, day) => <Path key={`v${day}`} d={`M${r1(label + day * 24 * step)},2V${height - 18}`} stroke={ink.grid} strokeWidth={1} />)}
       {rows.map((row, index) => {
         const y = index * rowHeight + rowHeight / 2 + 2;
         return <G key={row.key}>
           <Path d={`M${label},${y}H${width}`} stroke={ink.grid} strokeWidth={1} />
-          {svgText.draw({ x: 0, y: y + 4, text: row.name, tone: 'secondary', size: 'body' })}
+          {svgText.draw({ x: markSlot, y: y + 4, text: row.name, tone: 'secondary', size: 'body' })}
           {row.hours.flatMap((hours, day) => hours.map((minutes, hour) => minutes
             ? <ScoreTick key={`${day}-${hour}`} x={label + (day * 24 + hour) * step} center={y} width={step}
               band={rowHeight} scale={scoreTier(props.model.encoding, minutes).scale} color={row.color} />
@@ -157,7 +160,8 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
         </G>;
       })}
       {Array.from({ length: dayCount }, (_, day) => svgText.draw({ x: label + day * 24 * step + 3, y: height - 4, text: props.labels.day(day) }, `d${day}`))}
-    </Svg><ChartPlotHitTarget width={width} height={height} testID={plotTestID} hitAt={(x, y) => {
+    </Svg><UsageChartRowMarks rows={rows.map((row, index) => ({ key: row.key, mark: row.mark, center: index * rowHeight + rowHeight / 2 + 2 }))} />
+    <ChartPlotHitTarget width={width} height={height} testID={plotTestID} hitAt={(x, y) => {
       const slot = Math.floor((x - label) / step);
       const index = Math.floor((y - 2) / rowHeight);
       if (slot < 0 || slot >= dayCount * 24) return undefined;
@@ -281,7 +285,8 @@ export function UsageOrbit(props: AgentsProps & Readonly<{ model: readonly Usage
           <Svg width={width} height={height}>
             {known.map((_, index) => <Ellipse key={`o${index}`} cx={cx} cy={cy} rx={r1(rx0 + index * step)} ry={r1((rx0 + index * step) * aspect)} stroke={ink.grid} strokeWidth={1} fill="none" />)}
             {placed.map(({ entry, x, y, radius }) => <Circle key={keyOf(entry)} cx={r1(x)} cy={r1(y)} r={r1(radius)} fill={colourOf(entry)} />)}
-            {placed.map(({ entry, text, at, anchor }, index) => svgText.draw({ x: at, y: labelY[index]!, anchor, tone: 'secondary', size: 'body', halo: props.paint.paper, text }, `l${index}-${keyOf(entry)}`))}
+            {placed.map(({ entry, at, anchor }, index) => svgText.draw({ x: at, y: labelY[index]!, anchor, tone: 'secondary', size: 'body', halo: props.paint.paper,
+              text: nameOf(entry), figure: props.labels.percent(entry.share), figureTone: 'strong' }, `l${index}-${keyOf(entry)}`))}
             {unknown.length ? svgText.draw({ x: width, y: height - 4, anchor: 'end', text: props.labels.unknown(unknown.map((entry) => shortNameFromMap(agentsById, entry.agentId, props.labels.unknownAgent)).join(', ')) }) : null}
           </Svg>
           {placed.map(({ entry, x, y, radius }) => <ChartMark key={keyOf(entry)} testID={`${props.testID}.agent.${entry.other ? 'other' : entry.agentId}`}

@@ -157,7 +157,6 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
               value={query}
               onChangeText={setQuery}
               placeholder={t('machineStorage.worktrees.find')}
-              placement="page"
             />
           </View>
           <SegmentedTabBar<Filter>

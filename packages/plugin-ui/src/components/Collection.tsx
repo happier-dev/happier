@@ -4332,7 +4332,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       columns={columns as readonly ResolvedColumn<unknown>[]}
       leadingWidth={treeStage === null ? 0 : TABLE.treeIndent}
       paddingEnd={tableValueEndPx}
-      onSectionTextEdges={flatSectionTable}
+      onSectionTextEdges={tableRulesOnTextEdges}
       height={metrics.tableRow}
       fields={anatomy.fields ?? NO_FIELDS}
       pageRowInsetPx={pageSections && rowGeometry === 'list' ? pageRowInsetPx : null}
@@ -5030,7 +5030,7 @@ function CollectionSummaryRows(props: Readonly<{
   pageRowSlotPx: number;
   /** The totals close a sheet, whose edge their rules run to; on the page they end where its rows' rules do. */
   framed: boolean;
-  /** A table in a flat section: the rules run between the section's text edges, not across the rows' bleed. */
+  /** A table without a card: the rules run where its header's rule does, between the text edges, not across the rows' bleed. */
   onSectionTextEdges?: boolean;
 }>): ReactElement {
   const theme = useHappierUiTheme();

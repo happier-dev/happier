@@ -45,7 +45,7 @@ const RING_TONES = [1, 0.62, 0.4, 0.22] as const;
  * Item's right slot is at most half the row, chevron included. Full figures need a row of about
  * `FULL_FIGURES_MIN_ROW`; narrower rows (beside the ring, or a narrow sheet) take the narrow figures.
  */
-const FULL_FIGURES_MIN_ROW = 780;
+export const FULL_FIGURES_MIN_ROW = 780;
 
 /**
  * What Happier keeps, by kind (plan 40 STO-2/STO-5, lab `rs` H / HR / HRV ★ / Hp): one row per kind
@@ -78,7 +78,7 @@ export const StorageBreakdown = React.memo(function StorageBreakdown(props: Read
         <View testID="machine-storage-breakdown">
             <ItemGroup
                 title={t('machineStorage.breakdown.title', { amount: formatMachineBytes(total, 'storage') })}
-                titleAccessory={<BreakdownAccessory compact={props.compact} />}>
+                titleAccessory={<StorageSectionAccessory text={t(props.compact ? 'machineStorage.breakdown.accessoryShort' : 'machineStorage.breakdown.accessory')} />}>
                 <View onLayout={event => {
                     const visibleWidth = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
                     if (visibleWidth !== null) setWidth(Math.round(visibleWidth));
@@ -95,8 +95,9 @@ export const StorageBreakdown = React.memo(function StorageBreakdown(props: Read
     );
 });
 
-function BreakdownAccessory(props: Readonly<{ compact: boolean }>) {
-    return <Text style={styles.accessory}>{t(props.compact ? 'machineStorage.breakdown.accessoryShort' : 'machineStorage.breakdown.accessory')}</Text>;
+/** The quiet fact beside a storage section's title. */
+export function StorageSectionAccessory(props: Readonly<{ text: string }>) {
+    return <Text style={styles.accessory}>{props.text}</Text>;
 }
 
 /**

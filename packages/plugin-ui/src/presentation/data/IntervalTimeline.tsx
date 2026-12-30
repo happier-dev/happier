@@ -526,6 +526,9 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
               // A vertical scroll may take the gesture back; the selection made so far stays.
               onResponderTerminationRequest: () => true,
             } : {})}>
+            {/* A lane of moments is a quiet rule they stand on (lab p2sheet-D), so a mark far along still belongs to its name. */}
+            {labelled ? <View aria-hidden importantForAccessibility="no-hide-descendants" style={{ position: 'absolute', pointerEvents: 'none', left: 0, right: 0,
+              top: trackHeight / 2, height: StyleSheet.hairlineWidth, backgroundColor: props.theme.colors.divider }} /> : null}
             {beside && trackIndex === 0 ? <HappierText testID={props.testID ? `${props.testID}-lane-label-${laneIndex}` : undefined} aria-hidden
               importantForAccessibility="no-hide-descendants" numberOfLines={1}
               style={{ ...text.caption, position: 'absolute', top: (trackHeight - captionLine) / 2, maxWidth: beside.maxWidth,

@@ -194,6 +194,8 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
         </View>
       ) : projection.events.length > 0 ? (
         <>
+          {/* The summary owns the room on both sides of its hairline: what it leads follows without a second gap. */}
+          <View style={nextReset ? null : styles.body}>
           {nextReset ? <ResetSummary accounts={projection.accounts} event={nextReset} nameOf={nameOf} nowMs={nowMs}
             testID={`${props.testID}.next`} /> : null}
           {tile || lanes ? <ResetTimeline
@@ -223,6 +225,7 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
                 hidden={lead.hidden} expanded={expanded} onToggle={() => setExpanded((value) => !value)} />
             </>;
           })()}
+          </View>
           {outsideWeek.length > 0 ? <>
             {expanded ? <ResetList accounts={projection.accounts} events={outsideWeek} nameOf={nameOf} nowMs={nowMs}
               testID={`${props.testID}.later`} /> : null}

@@ -96,8 +96,9 @@ export const MachineAgentRow = React.memo(function MachineAgentRow(props: Machin
 
 const styles = StyleSheet.create((theme) => ({
     version: {
-        ...Typography.mono(),
+        ...Typography.default(),
         ...happierPageTextMetrics('rowDescription'),
+        fontVariant: ['tabular-nums'],
         color: theme.colors.text.tertiary,
         marginLeft: theme.space.s6,
     },

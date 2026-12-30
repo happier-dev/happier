@@ -116,6 +116,7 @@ export function MachineSetupSummarySection(props: Readonly<{
       titleAccessory={count !== null && count > 0 ? <ManagedSectionCount count={count} /> : undefined}
       description={t('machineDetailPage.toolsTab.setupDescription')}
       descriptionPlacement="inline"
+      actionLayout="trailing"
       action={canManage && props.online !== false ? (
         <SectionActionButton
           testID="machine-tools-setup.attach"

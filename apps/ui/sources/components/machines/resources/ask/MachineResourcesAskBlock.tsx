@@ -15,7 +15,14 @@ import { focusNewSessionComposerWhenPresented } from '@/components/sessions/new/
 import { useNewSessionEmbeddedHostState } from '@/components/sessions/new/navigation/useNewSessionEmbeddedHostState';
 import { useNewSessionShellHost } from '@/components/sessions/new/navigation/newSessionEntry';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
-import { resolveAgentInputBandStyle } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
+import {
+  resolveAgentInputBandStyle,
+  resolveAgentInputPanelEdgeStyle,
+  resolveAgentInputPanelInnerShadowStyle,
+  resolveAgentInputPanelMaterial,
+  resolveAgentInputPanelShadowStyle,
+} from '@/components/sessions/agentInput/components/agentInputChromeStyles';
+import { isGlassComposerSurface } from '@/components/sessions/agentInput/composerSurfaceStyle';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -34,6 +41,7 @@ import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMac
 import { useMachineProcesses } from '@/sync/domains/machines/processes/useMachineProcesses';
 import { selectMachineProcessesLeftBehind } from '@/sync/domains/machines/processes/selectMachineProcessesLeftBehind';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useSetting } from '@/sync/store/settingsReadHooks';
 import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { Modal } from '@/modal';
 import { describeMachinePresenceSummary, type MachineRuntimePresence } from '@/utils/sessions/machinePresenceLine';
@@ -211,17 +219,18 @@ const AskComposer = React.memo(function AskComposer(
 });
 
 /**
- * The composer at rest on the Overview (lab b1 `ask`): one line in the composer's own material and corner, so opening
+ * The composer at rest on the Overview (lab b1 `ask`): one line in the composer's own material, edge and corner, so opening
  * it changes only what is inside. It names the machine it asks about; pressing it opens the composer.
  */
 function AskLine(props: Readonly<{ machineName: string; onPress: () => void }>) {
   const { theme } = useUnistyles();
+  const glass = isGlassComposerSurface({ setting: useSetting('composerSurfaceStyle') });
   const placeholder = t('machineResources.ask.placeholder', { machine: props.machineName });
   return (
     <HappierPressable testID="machine-resources-ask.line" accessibilityRole="button" accessibilityLabel={placeholder}
-      onPress={props.onPress}>
+      onPress={props.onPress} style={glass ? styles.lineShadowGlass : styles.lineShadow}>
       {({ hovered }) => (
-        <GlassSurface surfaceGroup="card" finishRole="composer" style={styles.line}>
+        <GlassSurface {...resolveAgentInputPanelMaterial({ theme, glass })} style={[styles.line, glass ? styles.lineInnerShadow : null]}>
           <Icon name="sparkle" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
           <Text variant="body" numberOfLines={1} style={[styles.lineText, { color: hovered ? theme.colors.text.secondary : theme.colors.input.placeholder }]}>
             {placeholder}
@@ -372,7 +381,11 @@ const styles = StyleSheet.create((theme) => ({
     paddingLeft: theme.space.s14,
     paddingRight: theme.space.s14,
     borderRadius: theme.parts.composer.radius,
+    ...resolveAgentInputPanelEdgeStyle(theme),
   },
+  lineShadow: resolveAgentInputPanelShadowStyle(theme, false),
+  lineShadowGlass: resolveAgentInputPanelShadowStyle(theme, true),
+  lineInnerShadow: resolveAgentInputPanelInnerShadowStyle(theme),
   lineText: {
     flex: 1,
     minWidth: 0,

@@ -13592,7 +13592,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             },
         },
         machineStorage: {
-            localHistory: { keepNever: "永不刪除記錄", title: "代理工作階段", openTable: "瀏覽工作階段", entryDescription: "查看本機工作階段記錄，以及每個代理保留多久。", retentionTitle: "每個代理的保留時間", sessionsTitle: "工作階段", dueOfflineTitle: "保留的工作階段該重新檢視了", stays: "保留", inUse: "使用中", linked: "已連結", failed: "無法讀取代理工作階段", sourceUnavailable: "無法讀取此代理的工作階段。等代理可用後，請重新開啟「儲存空間」。", updateRequired: "請更新這台機器上的 Happier，以瀏覽其本機工作階段記錄。", loading: "正在尋找代理工作階段…", empty: "這台機器上沒有代理工作階段", noMatches: "沒有符合這些篩選條件的工作階段", search: "依標題或 ID 尋找", project: "依專案篩選", sortLabel: "工作階段排序", sort: {
+            localHistory: { keepNever: "永不刪除記錄", agentsKeep: ({ amount, machine }: { amount: string; machine: string }) => `你的代理在 ${machine} 上保留了 ${amount}`, removesAfter: ({ days }: { days: string }) => `${days}後刪除記錄`, keepsUntilRemoved: "保留記錄，直到你將其刪除", allCount: ({ count }: { count: number }, formatNumber: FormatNumber) => `全部 ${formatNumber(count)}`, title: "代理工作階段", openTable: "瀏覽工作階段", entryDescription: "查看本機工作階段記錄，以及每個代理保留多久。", retentionTitle: "每個代理的保留時間", sessionsTitle: "工作階段", dueOfflineTitle: "保留的工作階段該重新檢視了", stays: "保留", inUse: "使用中", linked: "已連結", failed: "無法讀取代理工作階段", sourceUnavailable: "無法讀取此代理的工作階段。等代理可用後，請重新開啟「儲存空間」。", updateRequired: "請更新這台機器上的 Happier，以瀏覽其本機工作階段記錄。", loading: "正在尋找代理工作階段…", empty: "這台機器上沒有代理工作階段", noMatches: "沒有符合這些篩選條件的工作階段", search: "依標題或 ID 尋找", project: "依專案篩選", sortLabel: "工作階段排序", sort: {
                 newest: "最新優先",
                 oldest: "最舊優先",
                 largest: "最大優先",

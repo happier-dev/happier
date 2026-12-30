@@ -9,7 +9,7 @@ import { ChartDatum, ChartDrawing, ChartMark, ChartPlotHitTarget, findTopChartMa
 import { formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
 import {
   UsageDecorativeSvg as Svg,
-  UsageChartCaption, UsageChartColumn, UsageChartValues, resolveUsageChartInk, usageChartFitText, usageChartMix, usageChartRound as r1, usageSmoothPath,
+  UsageChartCaption, UsageChartColumn, UsageChartRowMarks, UsageChartValues, USAGE_CHART_ROW_MARK_SLOT_PX, resolveUsageChartInk, usageChartFitText, usageChartMix, usageChartRound as r1, usageSmoothPath,
   useUsageChartSvgText, useUsageChartWidth, type UsageChartAgent, type UsageChartBaseProps, type UsageChartValuesLabels,
 } from './chartKit.js';
 import type { UsagePlanetSlot } from './usagePlanetSlot.js';
@@ -179,6 +179,7 @@ export function UsageSteeringTide(props: UsageChartBaseProps & Readonly<{ agents
     const agent = id === null ? undefined : agentsById.get(id);
     return agent?.shortName ?? agent?.name ?? (id ?? props.labels.unknownAgent);
   };
+  const agentMark = (id: string | null) => (id === null ? undefined : agentsById.get(id)?.mark);
   const laneName = (row: UsageSteeringTideModel['rows'][number]) => {
     const agent = name(row.agentId);
     return row.perBusyHour === null && row.steers !== null ? `${agent} · ${props.labels.detail(row.steers, null)}` : agent;
@@ -193,7 +194,8 @@ export function UsageSteeringTide(props: UsageChartBaseProps & Readonly<{ agents
     }
   }
   const chartWidth = width === null ? 0 : figuresWidth > 0 ? width - figuresWidth - 24 : width;
-  const axis = phone ? 0 : 98;
+  const markSlot = !phone && rows.some((row) => agentMark(row.agentId)) ? USAGE_CHART_ROW_MARK_SLOT_PX : 0;
+  const axis = phone ? 0 : 98 + markSlot;
   const plot = chartWidth - axis;
   const night = props.model.night;
   const nightSpans = !night ? [] : night.fromHour > night.toHour ? [[0, night.toHour], [night.fromHour, 24]] : [[night.fromHour, night.toHour]];
@@ -216,11 +218,12 @@ export function UsageSteeringTide(props: UsageChartBaseProps & Readonly<{ agents
               {row.phoneAnswersByHour.flatMap((answers, hour) => Array.from({ length: answers === null ? 0 : Math.min(4, Math.round(answers / 2)) }, (_, j) =>
                 <Circle key={`${hour}-${j}`} cx={r1(points[hour]![0])} cy={r1(points[hour]![1] - 5 - j * 4.4)} r={1.6} fill={ink.text} fillOpacity={0.7} />))}
               {phone ? svgText.draw({ x: 4, y: base - amplitude + 6, text: laneName(row), tone: 'strong', size: 'body', halo: props.paint.paper })
-                : svgText.draw({ x: 0, y: base - 6, text: laneName(row), tone: 'strong', size: 'body' })}
+                : svgText.draw({ x: markSlot, y: base - 6, text: laneName(row), tone: 'strong', size: 'body' })}
             </G>;
           })}
           {[0, 6, 12, 18].map((hour) => svgText.draw({ x: axis + (hour / 24) * plot, y: height - 3, text: props.labels.clock(hour) }, `t${hour}`))}
         </Svg> : null}
+        {markSlot > 0 ? <UsageChartRowMarks rows={rows.map((row, index) => ({ key: row.agentId ?? 'unknown', mark: agentMark(row.agentId), center: (index + 1) * rowHeight - 16 }))} /> : null}
         {width !== null ? <ChartPlotHitTarget width={chartWidth} height={height} testID={props.testID ? `${props.testID}.plot` : undefined}
           hitAt={(x, y) => {
             const index = Math.floor(y / rowHeight);
@@ -387,7 +390,9 @@ export function UsageRunLength(props: UsageRunLengthProps) {
   // a quarter of a wide one) so a long Agent name never runs into the distribution.
   const textWidth = (value: string, size: number | undefined, factor = 0.56) => value.length * (size ?? 13) * factor;
   const nameWidth = Math.ceil(Math.max(0, ...rows.map((row) => textWidth(name(row.agentId), svgText.styles.body.fontSize, 0.62))) + 12);
-  const label = width === null ? 92 : narrow ? Math.min(Math.round(width / 3), Math.max(56, nameWidth)) : Math.max(92, Math.min(Math.round(width / 4), nameWidth));
+  const agentMark = (id: string | null) => (id === null ? undefined : agentsById.get(id)?.mark);
+  const markSlot = !galaxy && rows.some((row) => agentMark(row.agentId)) ? USAGE_CHART_ROW_MARK_SLOT_PX : 0;
+  const label = markSlot + (width === null ? 92 : narrow ? Math.min(Math.round(width / 3), Math.max(56, nameWidth)) : Math.max(92, Math.min(Math.round(width / 4), nameWidth)));
   // Each row states its median alone (82B): its p90 and closed-turn count open from the median mark, so the right column
   // only needs the median's width.
   const right = Math.min(narrow ? 84 : 96, Math.max(48, Math.ceil(Math.max(0, ...rows.map((row) => textWidth(props.labels.duration(row.medianMs), svgText.styles.body.fontSize))) + 10)));
@@ -440,7 +445,7 @@ export function UsageRunLength(props: UsageRunLengthProps) {
           if (spans[kept]![1]! + 4 <= spans[at]![0]! && spans[at]![1]! + 4 <= spans[last]![0]!) { labelled[at] = true; kept = at; }
         }
         // A name wider than its column is cut to it, so it never runs into the distribution; the values keep it whole.
-        const fitName = (value: string) => usageChartFitText(value, label - 8, svgText.styles.body.fontSize);
+        const fitName = (value: string) => usageChartFitText(value, label - markSlot - 8, svgText.styles.body.fontSize);
         const targets: { key: string; bounds: ChartMarkBounds; ms: number; agentId: string | null; title?: string; detail?: string }[] = [];
         return <><Svg width={width} height={height}>
           {ticks.map(([ms, text], at) => <G key={ms}>
@@ -467,11 +472,12 @@ export function UsageRunLength(props: UsageRunLengthProps) {
               {dots}
               <Path d={`M${r1(x(row.medianMs))},${cy - 10}V${cy + 10}`} stroke={ink.text} strokeWidth={2} />
               <Path d={`M${r1(x(row.p90Ms))},${cy - 7}V${cy + 7}`} stroke={ink.text} strokeOpacity={0.45} strokeWidth={1.2} />
-              {svgText.draw({ x: 0, y: cy + 4, tone: 'strong', size: 'body', text: fitName(name(row.agentId)) }, 'n')}
+              {svgText.draw({ x: markSlot, y: cy + 4, tone: 'strong', size: 'body', text: fitName(name(row.agentId)) }, 'n')}
               {svgText.draw({ x: width, y: cy + 4, anchor: 'end', tone: 'strong', size: 'body', text: props.labels.duration(row.medianMs) }, 'm')}
             </G>;
           })}
-        </Svg><ChartPlotHitTarget width={width} height={height} testID={props.testID ? `${props.testID}.plot` : undefined}
+        </Svg><UsageChartRowMarks rows={rows.map((row, index) => ({ key: row.agentId ?? 'unknown', mark: agentMark(row.agentId), center: index * rowHeight + rowHeight / 2 + 2 }))} />
+        <ChartPlotHitTarget width={width} height={height} testID={props.testID ? `${props.testID}.plot` : undefined}
           hitAt={(x, y) => {
             const picked = findTopChartMark(targets, x, y);
             if (!picked) return undefined;

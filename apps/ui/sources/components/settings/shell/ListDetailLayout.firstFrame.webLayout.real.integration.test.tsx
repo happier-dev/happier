@@ -88,3 +88,35 @@ it('keeps the detail at its readable width when the host narrows before the pane
         host.remove();
     }
 });
+
+it('keeps the detail inside a host narrower than its readable width before the panes are measured again', async () => {
+    installWebLayoutBridge();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const viewport = { width: 1112, height: 720 };
+    try {
+        // A collection that is its own page (Machines) has no list beside its detail.
+        await act(async () => root.render(
+            <div data-testid="host" style={{ display: 'flex', width: 1112, height: 600 }}>
+                <HappierListDetailLayout
+                    testID="layout"
+                    list={null}
+                    detail={<h1>Machine</h1>}
+                    detailTestID="detail"
+                    minListWidth={0}
+                    minDetailWidth={480}
+                    preferredListRatio={0.5}
+                    listWidthPx={0}
+                />
+            </div>,
+        ));
+        await measureWebLayout(host, { viewport, settle: (replay) => act(replay) });
+        host.querySelector<HTMLElement>('[data-testid=host]')!.style.width = '390px';
+        const narrowed = await measureWebLayout(host, { viewport });
+        expect(narrowed.rect('detail').width).toBe(390);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});

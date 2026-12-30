@@ -126,6 +126,8 @@ export type UsageChartSvgLabel = Readonly<{
   halo?: string;
   /** The label's figure, straight after its words in the quieter ink. */
   figure?: string;
+  /** A figure that leads its words ("Claude **62%**", lab u3ens-A): the strong face in the text's ink. */
+  figureTone?: 'strong';
 }>;
 
 /** Axis and in-chart labels in the data caption role, so charts use the host's real face and size. */
@@ -137,16 +139,30 @@ export function useUsageChartSvgText(theme: HappierUiTheme) {
     const face = strong ? (label.size === 'body' ? text.strong : text.captionStrong) : role;
     const common = { x: label.x, y: label.y, textAnchor: label.anchor ?? 'start', fontSize: role.fontSize,
       fontFamily: face.fontFamily as string | undefined, fontWeight: (face.fontWeight as string | undefined) ?? (strong ? '600' : '400') } as const;
-    const figure = label.figure === undefined ? null : `  ${label.figure}`;
+    const strongFigure = label.figureTone === 'strong' ? (label.size === 'body' ? text.strong : text.captionStrong) : null;
+    const figure = label.figure === undefined ? null : strongFigure ? ` ${label.figure}` : `  ${label.figure}`;
+    const figureFace = strongFigure ? { fill: theme.colors.text, fontFamily: strongFigure.fontFamily as string | undefined,
+      fontWeight: (strongFigure.fontWeight as string | undefined) ?? '600' } as const : { fill: theme.colors.secondaryText };
     // A label over drawn data sits on a paper halo (a stroked copy behind it), never on the marks.
     return <G key={key}>
       {label.halo ? <SvgText {...common} fill={label.halo} stroke={label.halo} strokeWidth={3} strokeLinejoin="round">{label.text}{figure}</SvgText> : null}
       <SvgText {...common} fill={label.tone === 'muted' || label.tone === undefined ? theme.colors.mutedText : label.tone === 'secondary' ? theme.colors.secondaryText : label.tone === 'onMark' ? (label.mark ? happierInkOn(label.mark, [theme.colors.onAccent, theme.colors.text]) : theme.colors.onAccent) : theme.colors.text}>
-        {label.text}{figure === null ? null : <TSpan fill={theme.colors.secondaryText}>{figure}</TSpan>}
+        {label.text}{figure === null ? null : <TSpan {...figureFace}>{figure}</TSpan>}
       </SvgText>
     </G>;
   };
   return { styles: text, draw, fontSize: text.caption.fontSize ?? theme.typography.body.fontSize };
+}
+
+/** Room for an Agent's identity mark before its name in a drawn row: the mark and its gap (lab u3ens-A, u3how-A). */
+const ROW_MARK_PX = 16;
+export const USAGE_CHART_ROW_MARK_SLOT_PX = ROW_MARK_PX + 4;
+
+/** The rows' identity marks, over the drawing: a mark is the host's own element, never part of the chart's SVG. */
+export function UsageChartRowMarks(props: Readonly<{ rows: readonly Readonly<{ key: string; mark: ReactNode; center: number }>[] }>) {
+  return <>{props.rows.map((row) => row.mark ? <View key={row.key} pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
+    style={{ position: 'absolute', left: 0, top: row.center - ROW_MARK_PX / 2, width: ROW_MARK_PX, height: ROW_MARK_PX, alignItems: 'center', justifyContent: 'center' }}>
+    {row.mark}</View> : null)}</>;
 }
 
 export type UsageChartSwatch =

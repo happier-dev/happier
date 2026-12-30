@@ -980,6 +980,8 @@ function MachineProcessesTree(
                       onValueChange: setQuery,
                       placeholder: t('machineProcesses.searchPlaceholder'),
                       testID: 'machine-processes-search',
+                      // The lab's short field beside the scope and Kind (b2), not a page search's full measure.
+                      width: 'fixed',
                     }
               }
               sort={sortProp}

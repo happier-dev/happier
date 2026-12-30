@@ -147,6 +147,8 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
       title={t('machineVitals.usingTheMost.title')}
       description={t('machineVitals.usingTheMost.byWhatStartedIt')}
       descriptionPlacement="inline"
+      // One short destination: it keeps the title's line on a phone too (lab b1 at 390).
+      actionLayout="trailing"
       action={
         <SectionActionButton
           testID="machine-using-the-most-open"

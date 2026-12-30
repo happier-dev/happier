@@ -144,13 +144,15 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'column',
     alignItems: 'stretch',
   },
-  // The chips keep their whole names; the search takes the rest of the row (lab b4).
+  // The chips keep their whole names; the search is a small field at the row's end and gives way first (lab b4).
   chips: {
     flexShrink: 0,
   },
   search: {
-    flexGrow: 1,
-    flexBasis: 0,
+    flexGrow: 0,
+    flexShrink: 1,
+    flexBasis: 220,
     minWidth: 0,
+    marginLeft: 'auto',
   },
 }));

@@ -564,7 +564,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
     return said === '' ? undefined : said.charAt(0).toLocaleUpperCase(getPreferredLanguage()) + said.slice(1);
   };
   const cardSummary = !cardLead ? null : spentRetry !== null && retryTime !== null ? (
-    <WidgetSummary testID={`${props.testID}.firstBack`} figure={retryTime}
+    <WidgetSummary firstBodyInsetPx={LIMITS_ROW_INSET_PX} testID={`${props.testID}.firstBack`} figure={retryTime}
       unit={t('usage.board.plans.capacityNextKnownRetry', { account: nameOf(spentRetry.account).title })}
       sentence={cardSentence([formatPlanCountdown(spentRetry.retryAtMs, nowMs),
         oldestReadMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(oldestReadMs, nowMs) }) : null])} />
@@ -572,7 +572,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
     <ChartDatum testID={`${props.testID}.pooledHeadline.datum`}
       datum={{ keyboard: false, label: pooledHeadline.windowLabel,
         value: formatHappierDataExactShare(pooledHeadline.remainingFraction, getAppFormattingLocale()), subtitle: pooledUnit }}>
-      <WidgetSummary testID={`${props.testID}.pooledHeadline`} figure={`${pooledPercent}%`} unit={pooledUnit}
+      <WidgetSummary firstBodyInsetPx={LIMITS_ROW_INSET_PX} testID={`${props.testID}.pooledHeadline`} figure={`${pooledPercent}%`} unit={pooledUnit}
         sentence={cardSentence([provisionalReading ? t('usage.board.plans.capacityReading', { count: pendingAccounts }) : null, pooledLine])} />
     </ChartDatum>
   ) : tightest && tightestName && heroPercent !== null ? (
@@ -580,7 +580,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       datum={{ keyboard: false, label: `${tightestName.title} · ${tightest.window.label}`,
         value: formatHappierDataExactShare(tightest.window.remainingFraction!, getAppFormattingLocale()),
         subtitle: tightest.window.resetAtMs === null ? undefined : formatPlanResetPhrase(tightest.window.resetAtMs, nowMs) ?? undefined }}>
-      <WidgetSummary testID={`${props.testID}.tightest`} figure={`${heroPercent}%`} unit={heroUnit}
+      <WidgetSummary firstBodyInsetPx={LIMITS_ROW_INSET_PX} testID={`${props.testID}.tightest`} figure={`${heroPercent}%`} unit={heroUnit}
         {...(capacityTone(tightest.window, tightestBlocked) === 'warning' ? { tone: 'warning' as const } : {})}
         sentence={cardSentence([
           provisionalReading ? t('usage.board.plans.capacityReading', { count: pendingAccounts }) : null,
@@ -588,6 +588,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         ])} />
     </ChartDatum>
   ) : null;
+  const limitsRows = equalRows && drawn.length > 0 ? <LimitsAccountRows accounts={projection.accounts} groups={plans.groups} nameOf={nameOf} nowMs={nowMs} rows={bodyRows}
+    widthPx={width} testID={`${props.testID}.accounts`} instanceTestID={props.testID} /> : null;
   // A failed read with nothing drawn is said once, by the states line: the names under it then need no second count.
   const nothingRead = drawn.length === 0 && projection.accounts.some(account => isUsageCoverageFailure(account.state));
   const accountStates = (
@@ -611,7 +613,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         testID={`${props.testID}.resetBurst`}
       />
       {isPlans ? <UsagePlanFocusedAllowance accounts={projection.accounts} nameOf={nameOf} nowMs={nowMs} testID={`${props.testID}.focus`} /> : null}
-      {cardSummary !== null ? <>{cardSummary}{nextStepButton}</> : spentRetry !== null && retryTime !== null ? (
+      {/* The summary owns the room on both sides of its hairline, so the rows follow it without a second gap. */}
+      {cardSummary !== null ? <View>{cardSummary}{nextStepButton}{limitsRows}</View> : spentRetry !== null && retryTime !== null ? (
         <View style={styles.hero} testID={`${props.testID}.firstBack`}>
           {/* The hero is the fact (when work can resume), one line at every width; the account is its caption, as
               "4% left on <account>" is (acceptance 11-22 #29). */}
@@ -722,9 +725,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         </Text>
       ) : null}
       {/* With no allowance read the account states below say the failure and its retry alone (U7b D-3). */}
-      {equalRows && drawn.length > 0 ? <LimitsAccountRows accounts={projection.accounts} groups={plans.groups} nameOf={nameOf} nowMs={nowMs} rows={bodyRows}
-        widthPx={width}
-        testID={`${props.testID}.accounts`} instanceTestID={props.testID} /> : pooledCells !== null && pooled ? (
+      {limitsRows !== null ? cardSummary === null ? limitsRows : null : pooledCells !== null && pooled ? (
         // Beside other widgets the bar is the pool's counted members, one segment each, so the figure and the bar say
         // the same accounts. In a view of its own (Plans) the per-account grid below already meters each member.
         <CapacityPooledBar runs={[{ pool: null, cells: pooledCells }]} nameOf={nameOf} nowMs={nowMs} staleSaidOnce={everyStale}
@@ -839,6 +840,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
 
 /** A weekday and its clock time whole ("Wed 12:00 AM") at the default text size, one width so the resets line up. */
 const LIMITS_RESET_WIDTH_PX = 96;
+/** Above and below a Limits row's one line; the card's summary counts it into the room under its hairline. */
+const LIMITS_ROW_INSET_PX = 8;
 /** Under this a name is only its mark and a letter or two. */
 const LIMITS_NAME_MIN_WIDTH_PX = 72;
 
@@ -899,8 +902,8 @@ function LimitsAccountRows(props: Readonly<{
           accessibilityLabel={[name.title, remaining == null ? left : t('usage.board.plans.cellLeft', { percent: left }),
             passed || notGiven ? resetAt : resetAt && t('usage.board.plans.capacityResets', { time: resetAt })]
             .filter(Boolean).join(' · ')}
-          style={narrow ? { gap: theme.space.s4, minWidth: 0, paddingVertical: theme.space.s8 }
-            : { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minWidth: 0, paddingVertical: theme.space.s8 }}>
+          style={narrow ? { gap: theme.space.s4, minWidth: 0, paddingVertical: LIMITS_ROW_INSET_PX }
+            : { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minWidth: 0, paddingVertical: LIMITS_ROW_INSET_PX }}>
           {narrow ? <>
             {/* Where large text leaves the name no room, the figures take the next line. */}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, minWidth: 0 }}>

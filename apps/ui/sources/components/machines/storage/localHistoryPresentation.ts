@@ -102,6 +102,28 @@ export function describeLocalHistoryStay(row: LocalHistorySessionRowV1, removabl
     return t('machineStorage.localHistory.stays');
 }
 
+/** The overview row's evidence (lab `lhStorage`): how many, then how long the Agent keeps them. */
+export function describeAgentSessionFacts(row: LocalHistorySourceStatus): string {
+    if (row.unavailableCode) return t('machineStorage.localHistory.sourceUnavailable');
+    const days = readAgentRemovalDays(row);
+    return [
+        row.count === null ? null : formatLocalHistoryCount(row.count),
+        days !== null ? t('machineStorage.localHistory.removesAfter', { days: formatLocalHistoryDays(days) })
+            : row.olderThanDays === null && !row.retention?.blockedReason ? t('machineStorage.localHistory.keepsUntilRemoved') : null,
+    ].filter(Boolean).join(' · ');
+}
+
+/** Whether nothing removes this Agent's logs: neither its own period nor Happier's cleanup. */
+export function agentSessionsStay(row: LocalHistorySourceStatus): boolean {
+    return !row.unavailableCode && !row.retention?.blockedReason && row.olderThanDays === null && readAgentRemovalDays(row) === null;
+}
+
+function readAgentRemovalDays(row: LocalHistorySourceStatus): number | null {
+    const retention = row.retention;
+    if (!retention || retention.never || retention.blockedReason) return null;
+    return retention.currentDays ?? retention.defaultDays;
+}
+
 export function describeAgentSessionFootprint(row: LocalHistorySourceStatus): string {
     return [
         row.count === null ? null : formatLocalHistoryCount(row.count),

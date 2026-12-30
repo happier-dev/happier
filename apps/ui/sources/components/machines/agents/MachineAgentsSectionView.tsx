@@ -116,6 +116,7 @@ export const MachineAgentsSectionView = React.memo(function MachineAgentsSection
                 )}
                 description={props.titled === false ? undefined : t('machineAgents.sectionDescription')}
                 descriptionPlacement="inline"
+                actionLayout="trailing"
                 action={canAdd && anyInstalled ? (
                     <SectionActionButton
                         testID={`${props.testID}.add`}
