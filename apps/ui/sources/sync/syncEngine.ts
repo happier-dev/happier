@@ -9735,11 +9735,12 @@ class Sync {
 
     public refreshMachines = async (params?: Readonly<{ serverId?: string } & (
         { machineId?: string; machineIds?: never; reconcileMissing?: never }
-        | { machineId?: never; machineIds: readonly string[]; reconcileMissing?: true }
+        | { machineId?: never; machineIds: readonly string[]; reconcileMissing?: true; signal?: AbortSignal }
     )>) => {
         const machineIds = params?.machineIds ?? (params?.machineId ? [params.machineId] : undefined);
         const selectionMode = params?.reconcileMissing ? 'reconcileMissing' : true;
-        if (!await this.refreshAttachedMachineInventory(params?.serverId, machineIds, undefined, selectionMode)) throw new Error('machine_inventory_unavailable');
+        const signal = params?.machineIds ? params.signal : undefined;
+        if (!await this.refreshAttachedMachineInventory(params?.serverId, machineIds, signal, selectionMode)) throw new Error('machine_inventory_unavailable');
     }
 
     public retainOfflineMachineDaemonState = (lifetime: ServerAccountScopeLifetime): (() => void) =>
@@ -11884,7 +11885,7 @@ class Sync {
     }
 
     /** A mounted transcript demands bodies only for its own linked approval headers. */
-    public hydrateSessionApprovalArtifacts(serverId: string, artifactIds: readonly string[]): Promise<void> {
+    public hydrateSessionApprovalArtifacts(serverId: string, artifactIds: readonly string[], signal?: AbortSignal): Promise<void> {
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime || !this.credentials || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, serverId)) return Promise.resolve();
         const pendingIds = artifactIds.filter(id => storage.getState().artifacts[id]?.body === undefined).sort();
@@ -11943,7 +11944,7 @@ class Sync {
                 controller.abort();
                 hydration.stop();
             }
-        }, { scope: lifetime }).then(results => {
+        }, { scope: lifetime, signal }).then(results => {
             for (const result of results.values()) if (result.status === 'rejected') throw result.reason;
         });
     }

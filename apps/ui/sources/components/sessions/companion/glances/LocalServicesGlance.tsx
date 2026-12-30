@@ -261,6 +261,7 @@ type LocalServicesGlanceProps = Readonly<{
     onAfterDetailsOpen?: () => void;
     menu?: React.ReactNode;
     measurementOnly: boolean;
+    readEnabled?: boolean;
     testID: string;
 }>;
 
@@ -301,16 +302,18 @@ export function LocalServicesGlance(props: LocalServicesGlanceProps) {
  * The explicit Local services glance shares the pane's inventory watch, launcher read, ranked row
  * model and Open in the browser. The default Running section consumes the passive count instead.
  */
-function useSessionLocalServicesGlance(input: Readonly<{ sessionId: string; serverId: string | null; onAfterDetailsOpen?: () => void }>) {
+function useSessionLocalServicesGlance(input: Pick<LocalServicesGlanceProps, 'sessionId' | 'serverId' | 'readEnabled' | 'onAfterDetailsOpen'>) {
     const machineId = useSessionMachineTarget(input.sessionId, input.serverId)?.machineId ?? null;
     const machine = useMachinePresenceSummary(input.serverId, machineId);
-    const { localServicesArm } = useLocalServicePresentationFeatures(input.serverId);
+    const { localServicesArm } = useLocalServicePresentationFeatures(input.serverId, { enabled: input.readEnabled });
     const feeds = useLocalServiceLiveFeeds({
         available: localServicesArm === 'available',
         machineId,
         serverId: input.serverId,
         sessionId: input.sessionId,
         scope: 'workspace',
+        observe: input.readEnabled,
+        resumeFromSnapshot: input.readEnabled !== undefined,
     });
     const scopeId = useDestinationPaneScopeId(createSessionPaneScopeId(input.sessionId, input.serverId));
     const openInBrowser = useServicesOpenInBrowser({

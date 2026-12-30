@@ -50,6 +50,7 @@ export type LocalServiceLiveFeedsInput = Readonly<{
     available?: boolean;
     /** Open and reachable detail presentation. False keeps held rows without live detail reads. */
     observe?: boolean;
+    resumeFromSnapshot?: boolean;
     /** Supplied state replaces the live feed (tests, previews); `undefined` reads live. */
     inventoryState?: LocalServiceInventoryState;
     launcherState?: LocalServiceLauncherState | null;
@@ -75,6 +76,7 @@ export function useLocalServiceLiveFeeds(input: LocalServiceLiveFeedsInput): Loc
         sessionId: input.sessionId,
         enabled: available && input.inventoryState === undefined,
         observe: input.observe,
+        resumeFromSnapshot: input.resumeFromSnapshot,
         snapshotClient: input.inventorySnapshotClient,
     });
     const liveLauncher = useLocalServiceLauncherStateController({
@@ -85,6 +87,7 @@ export function useLocalServiceLiveFeeds(input: LocalServiceLiveFeedsInput): Loc
         workspaceRoot: input.workspaceRoot ?? null,
         enabled: available && input.launcherState === undefined,
         observe: input.observe,
+        resumeFromSnapshot: input.resumeFromSnapshot,
         snapshotClient: input.launcherSnapshotClient,
     });
     // Launcher freshness is owned by its shared store for every consumer and mutation surface.

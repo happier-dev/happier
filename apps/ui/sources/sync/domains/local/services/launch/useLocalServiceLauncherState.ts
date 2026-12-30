@@ -42,6 +42,7 @@ export type UseLocalServiceLauncherStateInput = Readonly<{
     enabled?: boolean;
     /** A closed detail view can keep its last held state without observing it. */
     observe?: boolean;
+    resumeFromSnapshot?: boolean;
     nowMs?: () => number;
     snapshotClient?: LocalServiceLauncherSnapshotClient;
 }>;
@@ -79,6 +80,7 @@ export function useLocalServiceLauncherStateController(
     const workspaceRoot = normalizeId(input.workspaceRoot ?? sessionWorkspace?.rootPath);
     const snapshotClient = input.snapshotClient;
     const nowMs = input.nowMs ?? Date.now;
+    const resumeFromSnapshot = input.resumeFromSnapshot;
     const snapshotClientRef = React.useRef(snapshotClient);
     const nowMsRef = React.useRef(nowMs);
     const storeKey = React.useMemo<LocalServiceLauncherStoreKeyInput | null>(() => (
@@ -105,10 +107,11 @@ export function useLocalServiceLauncherStateController(
         const release = subscribeLocalServiceLauncherStore(storeKey, listener, {
                 ...(snapshotClientRef.current ? { snapshotClient: (request) => snapshotClientRef.current!(request) } : {}),
                 nowMs: () => nowMsRef.current(),
+                resumeFromSnapshot,
         });
         const retirement = binding.onRetire(() => { release(); listener(); });
         return () => { retirement.dispose(); release(); };
-    }, [binding, enabled, storeKey]);
+    }, [binding, enabled, resumeFromSnapshot, storeKey]);
 
     const getSnapshot = React.useCallback(() => (
         !machineId ? UNAVAILABLE_LOCAL_SERVICE_LAUNCHER_STATE

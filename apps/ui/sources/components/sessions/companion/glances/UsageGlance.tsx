@@ -38,6 +38,7 @@ export function UsageGlance(
     presentation?: 'frame' | 'body';
     menu?: React.ReactNode;
     measurementOnly: boolean;
+    readEnabled?: boolean;
     testID: string;
   }>,
 ) {
@@ -45,7 +46,7 @@ export function UsageGlance(
   const { gauge, quotaReadFailed, quotaRefreshFailedAsOf, retryQuotaRead } = useSessionProviderUsageGauge({
     session: props.session,
     serverId: props.serverId ?? props.session.serverId ?? '',
-    fetchPolicy: props.measurementOnly ? 'cache_only' : undefined,
+    fetchPolicy: props.measurementOnly || props.readEnabled === false ? 'cache_only' : undefined,
   });
   const expiredAsOf = gauge?.expiredAsOf;
   const quotaAsOf = quotaRefreshFailedAsOf ?? expiredAsOf;

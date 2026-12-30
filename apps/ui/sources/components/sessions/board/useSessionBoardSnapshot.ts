@@ -26,6 +26,7 @@ export function useSessionBoardSnapshot(input: SessionBoardSnapshotInput): Sessi
         serverId: input.serverId,
         sessionId: input.sessionId,
         enabled,
+        projectRetained: input.boardFeatureEnabled,
         loading: LOADING,
         refreshNamespace: SESSION_BOARD_RECORD_NAMESPACE,
         observe: observeSessionBoard,

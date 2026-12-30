@@ -378,12 +378,14 @@ describe('Session Overview groups', () => {
             expect(screen.findByTestId(`${overviewId}-ask`)).not.toBeNull();
             await vi.waitFor(() => expect(screen.findHostByTestId(`${overviewId}-row-approvals`)).not.toBeNull());
             expect(screen.findByTestId('session-companion-content-summary-ask')).toBeNull();
+            expect(screen.findByTestId('session-companion-content-summary-status')).toBeNull();
             expect(screen.findByTestId('session-companion-content-summary-row-approvals')).toBeNull();
             expect(screen.getTextContent()).toContain('Investigate receipt');
             expect(screen.findByTestId(runningId)).toBeNull();
             await screen.update(frame('rail'));
             expect(screen.findByTestId(overviewId)).toBeNull();
             expect(screen.findByTestId('session-companion-content-summary-ask')).not.toBeNull();
+            expect(screen.findByTestId('session-companion-content-summary-status')).not.toBeNull();
             expect(screen.findByTestId('session-companion-content-summary-row-approvals')).not.toBeNull();
             expect(screen.findByTestId(runningId)).not.toBeNull();
         } finally { await screen.unmount(); }

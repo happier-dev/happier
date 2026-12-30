@@ -108,10 +108,11 @@ export function readSessionAgentLabel(session: Session): string | null {
 export function useSessionSummaryModel(input: Readonly<{
     session: Session;
     serverId?: string | null;
+    readEnabled?: boolean;
 }>): SessionSummaryCardModel {
     const { session } = input;
     const { address, awarenessSource, awareness, turnStartedAtMs, plan } = useSessionSummaryAwareness(input);
-    const approvals = useOpenApprovalArtifactsForSession(address);
+    const approvals = useOpenApprovalArtifactsForSession(address, input.readEnabled);
     const activity = useSessionAgentActivity({
         sessionId: session.id,
         serverId: address?.serverId ?? EMPTY_SESSION_LIST_SERVER_KEY,
@@ -155,7 +156,7 @@ export function useSessionSummaryModel(input: Readonly<{
             ? pendingRequests
             : Object.freeze({ permissionRequests, userActionRequests });
     }, [answeredIds, awarenessSource, pendingRequests]);
-    const recap = useSessionRecap(address);
+    const recap = useSessionRecap(address, input.readEnabled);
     const scm = React.useMemo(() => buildSessionScmSummary(scmSnapshot), [scmSnapshot]);
     const agentLabel = React.useMemo(() => readSessionAgentLabel(session), [session]);
     const agentId = React.useMemo(() => readSessionPresentationAgentId(session), [session]);

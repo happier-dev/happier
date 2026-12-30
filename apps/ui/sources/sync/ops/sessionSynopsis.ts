@@ -7,12 +7,14 @@ import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeature
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { openSessionSystemRecord } from '@/sync/domains/sessionSystemRecords/codec';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import type { SessionSystemRecordRuntime } from '@/sync/syncEngine';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { getAppliedActiveServerId } from '@/sync/runtime/orchestration/connectionManager';
 
 const SYNOPSIS_KIND = MEMORY_SESSION_SYSTEM_RECORD_KINDS[1];
+const SYNOPSIS_QUERY = { type: 'list', namespace: SESSION_SYSTEM_RECORD_MEMORY_NAMESPACE, kind: SYNOPSIS_KIND } as const;
 
 export type SessionSynopsesRead = Readonly<{
     status: 'ready' | 'loading' | 'unavailable'; synopses: readonly SessionSynopsisV1[];
@@ -40,13 +42,17 @@ export async function readSessionSynopses(session: SessionAddress): Promise<Sess
         if (!runtime.isCurrent() || (focused && (!lifetime?.isCurrent() || !areServerAccountScopesEqual(lifetime.scope, runtime.scope)))) return;
         const features = await getServerFeaturesSnapshot({ serverId: session.serverId });
         if (features.status !== 'ready' || !features.features.capabilities.session.systemRecords?.protocolVersions?.includes(1)) return;
-        const query = { type: 'list' as const, namespace: SESSION_SYSTEM_RECORD_MEMORY_NAMESPACE, kind: SYNOPSIS_KIND };
-        await runtime.repository.refresh(session, query);
-        if (!runtime.isCurrent() || (focused && !lifetime?.isCurrent())) return;
-        const snapshot = runtime.repository.getSnapshot(session, query);
-        if (!snapshot.data || snapshot.lastError) return;
-        const opened = await openSynopses(snapshot.data.records, runtime.readContentContext());
-        if (runtime.isCurrent() && (!focused || lifetime?.isCurrent())) result = opened;
+        const release = runtime.repository.subscribe(session, SYNOPSIS_QUERY, () => {}, { ownerLifetime: focused ? lifetime : null });
+        try {
+            await runtime.repository.refresh(session, SYNOPSIS_QUERY);
+            if (!runtime.isCurrent() || (focused && !lifetime?.isCurrent())) return;
+            const snapshot = runtime.repository.getSnapshot(session, SYNOPSIS_QUERY);
+            if (!snapshot.data || snapshot.lastError) return;
+            const opened = await openSynopses(snapshot.data.records, runtime.readContentContext());
+            if (runtime.isCurrent() && (!focused || lifetime?.isCurrent())) result = opened;
+        } finally {
+            release();
+        }
     }).catch(() => undefined);
     return result;
 }
@@ -61,10 +67,17 @@ export async function readSessionSynopses(session: SessionAddress): Promise<Sess
  */
 export function observeSessionSynopses(params: Readonly<{
     session: SessionAddress;
+    enabled?: boolean;
     onChange: (synopses: readonly SessionSynopsisV1[], status: SessionSynopsesRead['status']) => void;
 }>): () => void {
     let cancelled = false;
     let unsubscribe: (() => void) | undefined;
+    const featureWait = params.enabled === false ? undefined : new AbortController();
+    const stop = () => {
+        cancelled = true;
+        featureWait?.abort();
+        unsubscribe?.();
+    };
     const emit = (synopses: readonly SessionSynopsisV1[], status: SessionSynopsesRead['status'] = 'unavailable') => {
         if (!cancelled) params.onChange(synopses, status);
     };
@@ -75,37 +88,41 @@ export function observeSessionSynopses(params: Readonly<{
         emit([]);
         return () => { cancelled = true; };
     }
-    const retirement = lifetime && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, params.session.serverId)
-        ? lifetime.onRetire(() => {
-            emit([]);
-            cancelled = true;
-            unsubscribe?.();
-        }) : undefined;
+    const ownerLifetime = lifetime && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, params.session.serverId) ? lifetime : null;
+    const retirement = ownerLifetime?.onRetire(() => {
+        emit([]);
+        stop();
+    });
     const sync = getSyncSingleton();
-    void sync.withSessionSystemRecordRuntime(params.session, async (runtime) => {
+    type Observation = Pick<SessionSystemRecordRuntime, 'scope' | 'repository' | 'isCurrent' | 'readContentContext'>;
+    const matchesAccount = (runtime: Observation) => !lifetime
+        || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, params.session.serverId)
+        || areServerAccountScopesEqual(lifetime.scope, runtime.scope);
+    const project = async (runtime: Observation) => {
         if (cancelled) return;
-        if (lifetime && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, params.session.serverId)
-            && !areServerAccountScopesEqual(lifetime.scope, runtime.scope)) { emit([]); return; }
-        const features = await getServerFeaturesSnapshot({ serverId: params.session.serverId });
-        if (cancelled || !runtime.isCurrent() || features.status !== 'ready') { emit([]); return; }
-        const versions = features.features.capabilities.session.systemRecords?.protocolVersions ?? null;
-        if (!versions || !versions.includes(1)) { emit([]); return; }
-        const query = { type: 'list' as const, namespace: SESSION_SYSTEM_RECORD_MEMORY_NAMESPACE, kind: SYNOPSIS_KIND };
-        const project = async () => {
+        if (!runtime.isCurrent()) { emit([]); return; }
+        const snapshot = runtime.repository.getSnapshot(params.session, SYNOPSIS_QUERY);
+        const opened = snapshot.data ? await openSynopses(snapshot.data.records, runtime.readContentContext())
+            : { status: snapshot.lastError ? 'unavailable' as const : 'loading' as const, synopses: [] };
+        if (cancelled) return;
+        if (!runtime.isCurrent()) { emit([]); return; }
+        if (runtime.repository.getSnapshot(params.session, SYNOPSIS_QUERY) !== snapshot) return;
+        emit(opened.synopses, opened.status);
+    };
+    if (params.enabled === false) {
+        const held = sync.readSessionSystemRecordObservation(params.session);
+        if (held && matchesAccount(held)) void project(held).catch(() => emit([]));
+    } else {
+        void sync.withSessionSystemRecordRuntime(params.session, async (runtime) => {
             if (cancelled) return;
-            if (!runtime.isCurrent()) { emit([]); return; }
-            const snapshot = runtime.repository.getSnapshot(params.session, query);
-            const opened = snapshot.data ? await openSynopses(snapshot.data.records, runtime.readContentContext())
-                : { status: snapshot.lastError ? 'unavailable' as const : 'loading' as const, synopses: [] };
-            if (cancelled) return;
-            if (!runtime.isCurrent()) { emit([]); return; }
-            if (runtime.repository.getSnapshot(params.session, query) !== snapshot) return;
-            emit(opened.synopses, snapshot.lastError && !snapshot.data ? 'unavailable' : opened.status);
-        };
-        const update = () => { void project().catch(() => emit([])); };
-        unsubscribe = runtime.repository.subscribe(params.session, query, update);
-        update();
-        void runtime.repository.refresh(params.session, query);
-    }).catch(() => emit([]));
-    return () => { cancelled = true; unsubscribe?.(); retirement?.dispose(); };
+            if (!matchesAccount(runtime)) { emit([]); return; }
+            const features = await getServerFeaturesSnapshot({ serverId: params.session.serverId, signal: featureWait?.signal });
+            if (cancelled || !runtime.isCurrent() || features.status !== 'ready') { emit([]); return; }
+            if (!features.features.capabilities.session.systemRecords?.protocolVersions?.includes(1)) { emit([]); return; }
+            const update = () => { void project(runtime).catch(() => emit([])); };
+            unsubscribe = runtime.repository.subscribe(params.session, SYNOPSIS_QUERY, update, { cancelOnUnsubscribe: true, ownerLifetime });
+            update();
+        }).catch(() => emit([]));
+    }
+    return () => { stop(); retirement?.dispose(); };
 }

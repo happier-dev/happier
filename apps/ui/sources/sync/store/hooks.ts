@@ -3999,15 +3999,15 @@ export function useServerScopedMachineRecords(targets: readonly ServerScopedMach
 }
 
 export function useServerScopedMachine(serverId: string | null | undefined, machineId: string | null | undefined): Machine | null;
-export function useServerScopedMachine<T>(serverId: string | null | undefined, machineId: string | null | undefined, select: (machine: Machine | null) => T): T;
-export function useServerScopedMachine<T>(serverId: string | null | undefined, machineId: string | null | undefined, select?: (machine: Machine | null) => T): T | Machine | null {
+export function useServerScopedMachine<T>(serverId: string | null | undefined, machineId: string | null | undefined, select: (machine: Machine | null) => T, loadHistorical?: boolean): T;
+export function useServerScopedMachine<T>(serverId: string | null | undefined, machineId: string | null | undefined, select?: (machine: Machine | null) => T, loadHistorical?: boolean): T | Machine | null {
   const normalizedMachineId = typeof machineId === 'string' ? machineId.trim() : '';
   const targets = React.useMemo(() => [{ serverId, machineId: normalizedMachineId }], [serverId, normalizedMachineId]);
   const [value, historicalDemand] = useServerScopedMachineRecordSelection(targets, state => {
     const machine = normalizedMachineId ? resolveServerScopedMachine(state, serverId, normalizedMachineId) : null;
     return [select ? select(machine) : machine, machine?.historicalContentOmitted ? normalizedMachineId : undefined] as const;
   });
-  useHistoricalMachineContent(serverId, historicalDemand);
+  useHistoricalMachineContent(serverId, loadHistorical === false ? undefined : historicalDemand, loadHistorical !== undefined);
   return value;
 }
 
@@ -4087,15 +4087,18 @@ function useServerScopedMachineNameState(
 function useHistoricalMachineContent(
   serverId: string | null | undefined,
   demand: string | readonly string[] | undefined,
+  cancelOnRelease = false,
 ): void {
   React.useEffect(() => {
     if (!demand?.length) return;
     const home = serverId || getActiveServerSnapshot().serverId;
     const machineIds = typeof demand === 'string' ? [demand] : demand;
-    void sync.refreshMachines({ serverId: home, machineIds }).catch(() => {
+    const controller = cancelOnRelease ? new AbortController() : undefined;
+    void sync.refreshMachines({ serverId: home, machineIds, signal: controller?.signal }).catch(() => {
       // A later open or Machine change can acquire the row again.
     });
-  }, [serverId, demand]);
+    return () => controller?.abort();
+  }, [serverId, demand, cancelOnRelease]);
 }
 
 function useServerScopedMachineSnapshot<T>(
@@ -4693,8 +4696,9 @@ export function useOpenApprovalSessionReferences(): ReadonlyArray<OpenApprovalSe
 
 export function useOpenApprovalArtifactsForSession(
   target: SessionAddress | null | undefined,
+  enabled?: boolean,
 ): ReadonlyArray<OpenApprovalAttentionArtifactForSession> {
-  useSessionOpenApprovalBodyDemand(target);
+  useSessionOpenApprovalBodyDemand(enabled === false ? null : target, enabled !== undefined);
   return useSessionApprovalArtifacts(target, null, 'open');
 }
 
@@ -4730,7 +4734,7 @@ export function useOpenApprovalArtifactBodyDemand(
 }
 
 /** A mounted Session surface demands bodies only for its own open requests (the shell count reads headers). */
-function useSessionOpenApprovalBodyDemand(target: SessionAddress | null | undefined): void {
+function useSessionOpenApprovalBodyDemand(target: SessionAddress | null | undefined, cancelOnRelease = false): void {
   const sessionId = target?.sessionId;
   const approvalScope = React.useMemo<StorageSubscriptionScope>(
     () => (sessionId ? { artifactApprovalArtifactsBySessionId: [sessionId] } : EMPTY_STORAGE_SCOPE),
@@ -4748,10 +4752,12 @@ function useSessionOpenApprovalBodyDemand(target: SessionAddress | null | undefi
   React.useEffect(() => {
     const missingIds: string[] = JSON.parse(missingKey);
     if (!serverId || missingIds.length === 0) return;
-    void sync.hydrateSessionApprovalArtifacts(serverId, missingIds).catch(error => {
-      log.log(`Open approval hydration failed: ${error instanceof Error ? error.name : 'unknown'}`);
+    const controller = cancelOnRelease ? new AbortController() : undefined;
+    void sync.hydrateSessionApprovalArtifacts(serverId, missingIds, controller?.signal).catch(error => {
+      if (!controller?.signal.aborted) log.log(`Open approval hydration failed: ${error instanceof Error ? error.name : 'unknown'}`);
     });
-  }, [serverId, missingKey]);
+    return () => controller?.abort();
+  }, [serverId, missingKey, cancelOnRelease]);
 }
 
 /**

@@ -411,7 +411,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         scope: viewerScope ?? { serverId: '', accountId: '' },
         roster: null,
         accountIds: posterId ? [posterId] : [],
-        enabled: !!posterId && cachedPoster === undefined && posterId !== viewerScope?.accountId,
+        enabled: props.bodyActive !== false && !!posterId && cachedPoster === undefined && posterId !== viewerScope?.accountId,
         accountLifetime: viewerLifetime,
     });
     const poster = cachedPoster ?? posterProfiles.accounts.get(posterId ?? '')?.profile;

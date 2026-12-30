@@ -10,13 +10,17 @@ import { projectSessionSystemRecordFetchFailure, type HostSessionSystemRecordAdd
 
 export type SessionSystemRecordUnavailable = Readonly<{ status: 'unavailable'; reason: SessionSystemRecordUnavailableReason }>;
 type Unavailable<Reason extends string> = Readonly<{ status: 'unavailable'; reason: SessionSystemRecordUnavailableReason | Reason }>;
-export type SessionSystemRecordObservationOptions<Binding, Reason extends string = never> = SessionSystemRecordObservationBase & Readonly<{ onChange: (binding: Binding | Unavailable<Reason>) => void }>;
+export type SessionSystemRecordObservationOptions<Binding, Reason extends string = never> = SessionSystemRecordObservationBase & Readonly<{
+    demanded?: boolean;
+    onChange: (binding: Binding | Unavailable<Reason>) => void;
+}>;
 
 /** Exact-Home authority and observation lifetime shared by Board and individual Session content. */
 export function useSessionSystemRecordBinding<Binding extends { status: 'ready' }, Reason extends string = never>(input: Readonly<{
     serverId: string | null;
     sessionId: string;
     enabled: boolean;
+    projectRetained?: boolean;
     loading: Binding;
     refreshNamespace?: HostSessionSystemRecordAddress['namespace'];
     observe: (options: SessionSystemRecordObservationOptions<Binding, Reason>) => () => void;
@@ -43,7 +47,8 @@ export function useSessionSystemRecordBinding<Binding extends { status: 'ready' 
         refreshRecords?: () => void;
     }> | null>(null);
     React.useEffect(() => {
-        if (!input.enabled || !address || (resolution.kind !== 'bound' && !retainedAllowed)) return;
+        if (!address || (resolution.kind !== 'bound' && !retainedAllowed)
+            || (!input.enabled && !(input.projectRetained && retainedAllowed))) return;
         let stopped = false;
         let unsubscribe: (() => void) | undefined;
         const publish = (binding: Binding | Unavailable<Reason>, isCurrent = () => !stopped, refreshRecords?: () => void) => {
@@ -63,6 +68,7 @@ export function useSessionSystemRecordBinding<Binding extends { status: 'ready' 
                 session: address, repository: runtime.repository,
                 readCapabilities, readContentContext: runtime.readContentContext,
                 isCurrent: () => !stopped && runtime.isCurrent(),
+                demanded: input.enabled,
                 onChange: binding => publish(binding, runtime.isCurrent, () => runtime.repository.invalidate(address, undefined, { force: true, namespace: refreshNamespace })),
             });
         };
@@ -76,7 +82,7 @@ export function useSessionSystemRecordBinding<Binding extends { status: 'ready' 
         return () => { stopped = true; unsubscribe?.(); };
     // The retained wrapper is selected by address/lifetime, not by its object identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [address, input.enabled, input.observe, lifetime, resolution, retry]);
+    }, [address, input.enabled, input.projectRetained, input.observe, lifetime, resolution, retry]);
     const observedRef = React.useRef(observed);
     observedRef.current = observed;
     const refresh = React.useCallback(() => {
