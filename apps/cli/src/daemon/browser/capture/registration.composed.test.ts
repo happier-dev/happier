@@ -212,6 +212,9 @@ describe('browser live capture', () => {
             openPage: async () => ({ targetId: 'page', sessionId: 'cdp-page' }),
             dispatchPageCommand: async (command: { method: string; params?: Record<string, unknown> }) => {
                 if (command.method === 'Input.dispatchDragEvent') dragEvents.push(command.params ?? {});
+                if (command.method === 'Page.getFrameTree') return {
+                    frameTree: { frame: { id: 'main', loaderId: 'initial-document', url: 'https://example.test/' } },
+                };
                 return {};
             },
             dispatchBrowserCommand: async () => ({ success: true }),
@@ -866,6 +869,9 @@ describe('browser live capture', () => {
             dispatchPageCommand: async (command: (typeof commands)[number]) => {
                 commands.push(command);
                 if (failInput && command.method === 'Input.insertText') throw new Error('native input failed');
+                if (command.method === 'Page.getFrameTree') return {
+                    frameTree: { frame: { id: 'main', loaderId: 'initial-document', url: 'https://example.test/' } },
+                };
                 return {};
             },
             dispatchBrowserCommand: async () => ({ success: true }),
