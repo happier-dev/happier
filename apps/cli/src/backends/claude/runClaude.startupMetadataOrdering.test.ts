@@ -66,6 +66,7 @@ let lastSessionClient: {
     sendSessionEvent: ReturnType<typeof vi.fn>;
     enqueueSessionUserMessage: ReturnType<typeof vi.fn>;
     close: ReturnType<typeof vi.fn>;
+    updateMetadata: ReturnType<typeof vi.fn<(update: (metadata: Metadata) => Metadata) => Promise<void>>>;
 } | null = null;
 const runtimeActivityPublisherCloseMock = vi.fn(async () => {});
 const sessionCloseMock = vi.fn(async () => {});
@@ -134,6 +135,7 @@ vi.mock('@/agent/runtime/initializeBackendApiContext', () => ({
                     sendSessionEvent: vi.fn(),
                     enqueueSessionUserMessage: enqueueSessionUserMessageMock,
                     close: sessionCloseMock,
+                    updateMetadata: vi.fn(async () => {}),
                 };
                 return {
                 sessionId: 'session-start',
@@ -144,7 +146,7 @@ vi.mock('@/agent/runtime/initializeBackendApiContext', () => ({
                 onUserMessage: lastSessionClient.onUserMessage,
                 sendSessionEvent: lastSessionClient.sendSessionEvent,
                 enqueueSessionUserMessage: lastSessionClient.enqueueSessionUserMessage,
-                updateMetadata: vi.fn(),
+                updateMetadata: lastSessionClient.updateMetadata,
                 updateAgentState: vi.fn(),
                 getRuntimeActivitySnapshotPublisher: vi.fn(() => ({
                     publish: vi.fn(async () => {}),
@@ -813,7 +815,17 @@ describe('runClaude startup metadata ordering', () => {
             expect(await runPromise).toBe(stopAfterSeed);
 
             const { metadata } = getOrCreateSessionMock.mock.calls[0]![0];
-            expect(metadata.summary?.text ?? null).toBe(title);
+            expect(metadata.summary).toBeUndefined();
+            if (title) {
+                await vi.waitFor(() => {
+                    const published = lastSessionClient?.updateMetadata.mock.calls.reduce(
+                        (previous, [update]) => update(previous), metadata,
+                    );
+                    expect(published?.summary?.text).toBe(title);
+                });
+            } else {
+                expect(lastSessionClient?.updateMetadata).not.toHaveBeenCalled();
+            }
         } finally {
             vi.unstubAllEnvs();
             await rm(configDir, { recursive: true, force: true });

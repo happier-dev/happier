@@ -198,7 +198,7 @@ vi.mock('@/backends/claude/loop', () => ({
 
 let initResolved = false;
 let backendInitDelayMs = 200;
-const getOrCreateSessionSpy = vi.fn<() => Promise<{ id: string; metadataVersion: number } | null>>(async () => ({ id: 'sess_1', metadataVersion: 1 }));
+const getOrCreateSessionSpy = vi.fn<(options: { metadata: Metadata }) => Promise<{ id: string; metadataVersion: number } | null>>(async () => ({ id: 'sess_1', metadataVersion: 1 }));
 const sendSessionEventSpy = vi.fn();
 let lastRuntimeSessionClient: {
   rpcHandlerManager: { registerHandler: ReturnType<typeof vi.fn>; invokeLocal: ReturnType<typeof vi.fn> };
@@ -1679,6 +1679,7 @@ describe('runClaude fast-start', () => {
     loopStarted = createDeferred<void>();
     loopExit = createDeferred<number>();
     lastLoopOpts = null;
+    lastRuntimeSessionClient = null;
     autoSessionReady = true;
     initResolved = false;
     backendInitDelayMs = 0;
@@ -1686,10 +1687,10 @@ describe('runClaude fast-start', () => {
     getOrCreateSessionSpy.mockImplementation(async () => ({ id: 'sess_1', metadataVersion: 1 }));
 
     const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-resume-title-'));
-    const envScope = createEnvKeyScope(['CLAUDE_CONFIG_DIR']);
-    envScope.patch({ CLAUDE_CONFIG_DIR: configDir });
+    const envScope = createEnvKeyScope(['CLAUDE_CONFIG_DIR', 'HAPPIER_SESSION_REQUESTED_DIRECTORY']);
+    envScope.patch({ CLAUDE_CONFIG_DIR: configDir, HAPPIER_SESSION_REQUESTED_DIRECTORY: configDir });
     const resumeId = '0f55ba2b-7e07-4fcc-8b1a-1b65c5342ea5';
-    const transcriptPath = resolveClaudeSessionTranscriptPath(resumeId, process.cwd(), null, configDir);
+    const transcriptPath = resolveClaudeSessionTranscriptPath(resumeId, configDir, null, configDir);
     await mkdir(dirname(transcriptPath), { recursive: true });
     await writeFile(transcriptPath, `${JSON.stringify({ type: 'ai-title', aiTitle: 'Renovate grouping check', sessionId: resumeId })}\n`);
 
@@ -1701,9 +1702,19 @@ describe('runClaude fast-start', () => {
     });
 
     try {
-      await vi.waitFor(() => expect(getOrCreateSessionSpy).toHaveBeenCalledWith(expect.objectContaining({
-        metadata: expect.objectContaining({ summary: expect.objectContaining({ text: 'Renovate grouping check' }) }),
-      })), { timeout: 5_000 });
+      await vi.waitFor(() => {
+        expect(getOrCreateSessionSpy).toHaveBeenCalledWith(expect.objectContaining({
+          metadata: expect.objectContaining({ path: configDir }),
+        }));
+        const getOrCreateCall = getOrCreateSessionSpy.mock.calls[0];
+        const initialMetadata = getOrCreateCall?.[0].metadata;
+        expect(initialMetadata?.summary).toBeUndefined();
+        if (!initialMetadata) throw new Error('Expected to create a Session');
+        const published = getLastRuntimeSessionClient()?.updateMetadata.mock.calls.reduce(
+          (previous, [update]) => update(previous), initialMetadata,
+        );
+        expect(published?.summary?.text).toBe('Renovate grouping check');
+      }, { timeout: 5_000 });
     } finally {
       loopExit.resolve(0);
       await runPromise.finally(async () => {
