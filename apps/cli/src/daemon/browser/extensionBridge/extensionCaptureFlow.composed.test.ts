@@ -61,6 +61,102 @@ describe('BR1 offline popup setup recovery', () => {
   });
 });
 
+async function mountPreferencePopup(mock: ReturnType<typeof createMockChrome>) {
+  const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
+  document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
+  let closePopup = () => {};
+  vi.stubGlobal('chrome', { ...mock.chrome, runtime: { ...mock.chrome.runtime,
+    sendMessage: mock.sendPopupMessage,
+    connect: () => ({ onMessage: { addListener: (listener: (message: unknown) => void) => {
+      closePopup = mock.openPopup(listener);
+    } } }),
+  } });
+  await import('../../../../../browser-extension/popup.js');
+  document.dispatchEvent(new Event('DOMContentLoaded'));
+  await vi.waitFor(() => expect(document.getElementById('statusText')?.textContent).toBe('Connected'));
+  return () => closePopup();
+}
+
+it('lets the person retry saving Disconnect after the native connection has closed', async () => {
+  const mock = createMockChrome();
+  const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+  const controller = createExtensionController(mock.chrome);
+  await controller.init();
+  await mock.sendPopupMessage({ kind: 'popup_connect' });
+  mock.emitNativeMessage({ kind: 'bridge_ready' });
+  const closePopup = await mountPreferencePopup(mock);
+  const save = Promise.withResolvers<void>();
+  mock.chrome.storage.local.set.mockReturnValueOnce(save.promise);
+  try {
+    const menu = document.getElementById('moreMenuBtn')!;
+    const disconnect = document.getElementById('disconnectBtn') as HTMLButtonElement;
+    const feedback = document.getElementById('feedbackText')!;
+    menu.click();
+    expect(disconnect.closest('[hidden]')).toBeNull();
+    disconnect.click();
+    await vi.waitFor(() => expect(controller.isConnected()).toBe(false));
+    expect(mock.nativePort.disconnect).toHaveBeenCalledOnce();
+    expect(mock.alarms.size).toBe(0);
+    save.reject(new Error('Could not write browser storage.'));
+    await vi.waitFor(() => expect(feedback.textContent).toBe('Could not save that.'));
+    expect(feedback.closest('[hidden]')).toBeNull();
+
+    menu.click();
+    expect(disconnect.closest('[hidden]')).toBeNull();
+    expect(disconnect.disabled).toBe(false);
+    disconnect.click();
+    await vi.waitFor(() => expect(feedback.hidden).toBe(true));
+    expect(disconnect.hidden).toBe(true);
+    closePopup();
+    mock.stopWorker();
+    await createExtensionController(mock.chrome).init();
+    expect(mock.chrome.runtime.connectNative).toHaveBeenCalledOnce();
+  } finally { save.resolve(); closePopup(); controller.disconnect(); }
+});
+
+it.each([false, true])('uses the saved destination on the next popup only when the write succeeds (write rejected: %s)', async (writeRejected) => {
+  const mock = createMockChrome();
+  const tab = { id: 76, url: 'https://example.test', title: 'Page', groupId: -1, windowId: 1 };
+  mock.tabs.set(tab.id, tab);
+  const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+  const controller = createExtensionController(mock.chrome);
+  await controller.init();
+  await mock.sendPopupMessage({ kind: 'popup_connect' });
+  mock.emitNativeMessage({ kind: 'bridge_ready' });
+  let closePopup = await mountPreferencePopup(mock);
+  const submissions = () => mock.postedNativeMessages.filter(message => (message as { kind?: string }).kind === 'capture_submit');
+  try {
+    if (writeRejected) {
+      const rejected = Promise.reject(new Error('Could not write browser storage.'));
+      // Observe the injected browser rejection so the regression can fail on the missing popup feedback.
+      void rejected.catch(() => {});
+      mock.chrome.storage.local.set.mockReturnValueOnce(rejected);
+    }
+    const sideChat = () => document.getElementById('destSideChatBtn')!;
+    const send = () => document.getElementById('captureTabBtn')!.click();
+    const feedback = () => document.getElementById('feedbackText')!;
+    sideChat().click();
+    if (writeRejected) {
+      await vi.waitFor(() => expect(feedback().textContent).toBe('Could not save that.'));
+      expect(feedback().closest('[hidden]')).toBeNull();
+    }
+    expect(sideChat().getAttribute('aria-checked')).toBe('true');
+    send();
+    await vi.waitFor(() => expect(feedback().textContent).toBe('Sent to Happier.'));
+    expect(submissions()).toEqual([expect.objectContaining({ destination: 'side_chat', newSideChat: true })]);
+
+    closePopup();
+    closePopup = await mountPreferencePopup(mock);
+    expect(sideChat().getAttribute('aria-checked')).toBe(String(!writeRejected));
+    send();
+    await vi.waitFor(() => expect(feedback().textContent).toBe('Sent to Happier.'));
+    expect(submissions()).toHaveLength(2);
+    expect(submissions()[1]).toMatchObject(writeRejected
+      ? { destination: 'active_session' }
+      : { destination: 'side_chat', newSideChat: true });
+  } finally { closePopup(); controller.disconnect(); }
+});
+
 it('keeps a named capture destination until the person chooses a different Session', async () => {
   const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
   document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');

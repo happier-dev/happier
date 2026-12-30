@@ -467,11 +467,15 @@ export function createExtensionController(chromeApi) {
     publishTabGroups();
   }
 
-  function rememberStayConnected(stay) {
+  async function rememberStayConnected(stay) {
     stayConnected = stay;
-    void chromeApi.storage?.local?.set({ [STAY_CONNECTED_STORAGE_KEY]: stay }).catch(() => {
+    try {
+      await chromeApi.storage?.local?.set({ [STAY_CONNECTED_STORAGE_KEY]: stay });
+      return true;
+    } catch {
       console.warn('Happier could not save the browser connection choice.');
-    });
+      return false;
+    }
   }
 
   function disconnectNativePort(errorCode) {
@@ -494,9 +498,10 @@ export function createExtensionController(chromeApi) {
   }
 
   function stopConnecting() {
-    rememberStayConnected(false);
+    const saved = rememberStayConnected(false);
     void chromeApi.alarms?.clear(RECONNECT_ALARM_NAME);
     disconnectNativePort();
+    return saved;
   }
 
   /** An Agent can only reach a connected browser, so only a capture-only one lets go when its popup closes. */
@@ -870,7 +875,9 @@ export function createExtensionController(chromeApi) {
       throw new EndedTabAttachment('debugger_detached');
     }
     delete record.suspended;
+    const paused = pausedTabs.get(tabId);
     pausedTabs.delete(tabId);
+    if (paused && paused.attachmentId !== record.attachmentId) publishDetachedTab(paused, 'group_exit');
     unskipTab(tabId);
     publishTabGroups();
     return record;
@@ -1002,12 +1009,12 @@ export function createExtensionController(chromeApi) {
     if (message.kind === 'bridge_ready') {
       setConnectionStatus(true, undefined, typeof message.machineLabel === 'string' ? message.machineLabel : undefined);
       void chromeApi.alarms?.clear(RECONNECT_ALARM_NAME);
-      if (supportsCdpAutomation) rememberStayConnected(true);
+      if (supportsCdpAutomation) void rememberStayConnected(true);
       return;
     }
     if (message.kind === 'bridge_error') {
       if (message.code === 'browser_replaced') {
-        stopConnecting();
+        void stopConnecting();
       } else {
         disconnectNativePort(message.code || 'daemon_unavailable');
       }
@@ -1842,7 +1849,7 @@ export function createExtensionController(chromeApi) {
           return false;
         }
         if (msg.kind === 'popup_connect') {
-          if (stayConnected === false) rememberStayConnected(null);
+          if (stayConnected === false) void rememberStayConnected(null);
           sendResponse(connect());
           return false;
         }
@@ -1856,9 +1863,8 @@ export function createExtensionController(chromeApi) {
           return true;
         }
         if (msg.kind === 'popup_disconnect') {
-          stopConnecting();
-          sendResponse({ ok: true });
-          return false;
+          void stopConnecting().then(ok => sendResponse({ ok }));
+          return true;
         }
         if (msg.kind === 'popup_detach_all') {
           void handleNativeMessage({ kind: 'detach_all' }).then(() => sendResponse({ ok: true }));

@@ -137,8 +137,8 @@ export function createMockChrome() {
       },
     },
     debugger: {
-      attach: vi.fn(async () => {}),
-      detach: vi.fn(async () => {}),
+      attach: vi.fn(async (_target: { tabId: number }, _requiredVersion: string) => {}),
+      detach: vi.fn(async (_target: { tabId: number }) => {}),
       sendCommand: vi.fn(async (_target: { tabId: number }, method: string): Promise<Record<string, unknown>> => {
         if (method === 'Emulation.setFocusEmulationEnabled') return {};
         if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main-frame' } } };

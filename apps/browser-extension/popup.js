@@ -1,6 +1,7 @@
 import { readBrowserTabGroupStatus } from './tabGroupStatus.js';
 
 const DESTINATION_STORAGE_KEY = 'happierDefaultCaptureDestination';
+const SAVE_FAILURE_MESSAGE = 'Could not save that.';
 function normalizeLabel(value, fallback = 'session') {
   if (typeof value === 'string' && value.trim()) {
     return value.trim();
@@ -409,7 +410,7 @@ async function initPopup() {
     statusText.textContent = vm.connectionText;
 
     detachAllBtn.hidden = !vm.canDetachAll;
-    disconnectBtn.hidden = !vm.connected;
+    disconnectBtn.hidden = !vm.connected && feedbackCause !== 'disconnect_save_failed';
     agentPointerBtn.hidden = !vm.supportsCdpAutomation;
     groupLogsNote.hidden = !vm.supportsCdpAutomation;
     agentPointerBtn.setAttribute('aria-checked', String(vm.agentPointerVisible));
@@ -502,14 +503,15 @@ async function initPopup() {
     render(status ?? { connected: false, supportsCdpAutomation: Boolean(chrome.debugger?.attach) });
   }
 
-  function setDestination(next) {
+  async function setDestination(next) {
     if (next !== 'active_session' && next !== 'side_chat') return;
     uiState.destination = next;
-    if (chrome.storage?.local) {
-      void chrome.storage.local.set({ [DESTINATION_STORAGE_KEY]: next });
-    }
-    if (uiState.lastStatus) {
-      render(uiState.lastStatus);
+    if (feedbackCause === 'destination_save_failed') setFeedback('');
+    if (uiState.lastStatus) render(uiState.lastStatus);
+    try {
+      await chrome.storage?.local?.set({ [DESTINATION_STORAGE_KEY]: next });
+    } catch {
+      if (uiState.destination === next) setFeedback(SAVE_FAILURE_MESSAGE, true, 'destination_save_failed');
     }
   }
 
@@ -548,8 +550,8 @@ async function initPopup() {
     }
   }
 
-  destSessionBtn?.addEventListener('click', () => setDestination('active_session'));
-  destSideChatBtn?.addEventListener('click', () => setDestination('side_chat'));
+  destSessionBtn?.addEventListener('click', () => void setDestination('active_session'));
+  destSideChatBtn?.addEventListener('click', () => void setDestination('side_chat'));
   destinationTargetSelect?.addEventListener('change', () => {
     uiState.selectedGroupKey = destinationTargetSelect.value;
     uiState.selectedSessionId = '';
@@ -590,7 +592,7 @@ async function initPopup() {
     const visible = agentPointerBtn.getAttribute('aria-checked') !== 'true';
     setMenuOpen(false);
     const outcome = await chrome.runtime.sendMessage({ kind: 'popup_set_agent_pointer', visible }).catch(() => null);
-    if (!outcome?.ok) setFeedback(outcome?.error || 'Could not save that.', true);
+    if (!outcome?.ok) setFeedback(outcome?.error || SAVE_FAILURE_MESSAGE, true);
     await refreshStatus();
   });
 
@@ -613,8 +615,10 @@ async function initPopup() {
   disconnectBtn?.addEventListener('click', async () => {
     setMenuOpen(false);
     try {
-      await chrome.runtime.sendMessage({ kind: 'popup_disconnect' });
-      setFeedback('');
+      const outcome = await chrome.runtime.sendMessage({ kind: 'popup_disconnect' });
+      if (outcome?.ok) setFeedback('');
+      else if (outcome?.ok === false && !outcome.errorCode) setFeedback(SAVE_FAILURE_MESSAGE, true, 'disconnect_save_failed');
+      else setFeedback(outcome?.error || 'Could not disconnect.', true);
       await refreshStatus();
     } catch {
       setFeedback('Could not disconnect.', true);

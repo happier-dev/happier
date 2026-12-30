@@ -439,14 +439,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
       for (const bound of [...viewsByKey.values()]) endBoundView(bound, 'extension_disconnected');
       return;
     }
-    if (event.pausedAttachmentIds) {
-      const paused = new Set(event.pausedAttachmentIds);
-      for (const { view, handle, targetAlias } of [...endedViews.values()]) {
-        if (handle.attachmentId && isPausedView(view) && !paused.has(handle.attachmentId)) {
-          endView(view, 'group_exit', handle, targetAlias);
-        }
-      }
-    }
+    const paused = event.pausedAttachmentIds && new Set(event.pausedAttachmentIds);
     if (event.attachedTabs) {
       const liveTargetIds = new Set(event.attachedTabs.map((item) => item.targetId));
       for (const bound of [...viewsByKey.values()]) {
@@ -463,10 +456,15 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           ...(item.url ? { url: item.url } : {}),
         });
       }
-      // Chrome is back without these tabs: they are no longer waiting for it.
+    }
+    if (paused || event.attachedTabs) {
       for (const { view, handle, targetAlias } of [...endedViews.values()]) {
-        if (view.events.some((item) => item.kind === 'adapterUnavailable' && item.reasonCode === 'extension_disconnected')) {
-          endView(view, 'debugger_detached', handle, targetAlias);
+        const reportedPaused = handle.attachmentId ? paused?.has(handle.attachmentId) : undefined;
+        if (reportedPaused === false && isPausedView(view)) {
+          endView(view, 'group_exit', handle, targetAlias);
+        } else if ((reportedPaused || event.attachedTabs)
+          && view.events.some(item => item.kind === 'adapterUnavailable' && item.reasonCode === 'extension_disconnected')) {
+          endView(view, reportedPaused ? 'user_revoked' : 'debugger_detached', handle, targetAlias);
         }
       }
     }
@@ -669,7 +667,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           commandId: command.commandId,
           status: 'dispatched',
           adapterKind: 'userBrowserExtension',
-          events: bound.opened ? [bound.opened] : [],
+          events: viewsByKey.get(browserViewKey(command)) === bound && bound.opened ? [bound.opened] : [],
           ...(cleanupFailure ? { cleanupFailure } : {}),
         };
       }
