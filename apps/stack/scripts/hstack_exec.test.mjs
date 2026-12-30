@@ -735,7 +735,7 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${free} ;; *MemTotal*/proc/meminf
   assert.deepEqual(await once(child, 'close'), [0, null], said);
 });
 
-test('two runs that start at the same moment do not count the same free memory twice', { skip, timeout: 60_000 }, async t => {
+for (const size of ['small', 'large']) test(`a ${size} run and one that starts at the same moment do not count the same free memory twice`, { skip, timeout: 60_000 }, async t => {
   const { base, repo, env, launcher, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3, smallPlaces: 3 }] }));
   const places = join(worker, '.happier-stack/run/places');
@@ -751,13 +751,38 @@ exec ${df} "$@"
 case "$*" in *MemAvailable*/proc/meminfo) echo ${gb}; touch ${base}/read ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
   free(9);
-  const child = spawn(launcher, ['--target=w', '--', 'echo', 'ran', 'a.test.mjs'], { cwd: repo, env });
+  const child = spawn(launcher, ['--target=w', ...(size === 'large' ? ['--large'] : []), '--', 'echo', 'ran', 'a.test.mjs'], { cwd: repo, env });
   t.after(() => child.kill());
   let said = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { said += data; });
   while (!said.includes('too little memory')) { assert.doesNotMatch(said, /^ran/mu); await sleep(50, null, { signal: t.signal }); }
   free(12);
   assert.deepEqual(await once(child, 'close'), [0, null], said);
+});
+
+test('a run that waits keeps no copy of the list of all files', { skip, timeout: 60_000 }, async t => {
+  const { base, repo, env, start } = checkout(t);
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'all'], { cwd: repo });
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 1 }] }));
+  const marker = 700_000 + process.pid;
+  const first = start('--target=w', '--large', '--', 'sh', '-c', `echo started; sleep ${marker}`);
+  t.after(() => first.kill('SIGKILL'));
+  await once(first.stdout, 'data');
+  mkdirSync(join(base, 'tmp'));
+  const second = spawn(join(repo, 'apps/stack/bin/hstack-exec'), ['--target=w', '--large', '--base=HEAD', '--', 'node', '-p', "require('./packages/a')"],
+    { cwd: repo, env: { ...env, TMPDIR: join(base, 'tmp') } });
+  t.after(() => second.kill('SIGKILL'));
+  let stderr = '', stdout = '';
+  second.stdout.on('data', data => { stdout += data; });
+  second.stderr.on('data', data => { stderr += data; });
+  const ended = once(second, 'close');
+  while (!stderr.includes('are taken')) await sleep(50, null, { signal: t.signal });
+  const [folder] = readdirSync(join(base, 'tmp'));
+  assert.equal(existsSync(join(base, 'tmp', folder, 'git-index')), false);
+  first.kill('SIGKILL');
+  await gone(marker);
+  assert.deepEqual(await ended, [0, null], stderr);
+  assert.equal(stdout, 'committed\n');
 });
 
 test('a run waits while the slice of all runs is full, also when the host has memory left', { skip, timeout: 60_000 }, async t => {
