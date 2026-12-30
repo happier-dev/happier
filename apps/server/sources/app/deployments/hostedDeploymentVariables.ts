@@ -198,7 +198,7 @@ export async function setHostedDeploymentVariables(accountId: string, authentica
         if (!useBroker && !plain) return deploymentFailure('unsupported_action');
         if (row.runtimeTargetLinkId !== targetLinkId) return deploymentFailure('deployment_conflict');
         const receipt = await tx.userKVStore.findUnique({ where: { accountId_key: { accountId, key } }, select: { value: true } });
-        if (receipt) return { settled: receipt.value ? DeploymentBindingsSetResultV1Schema.parse(decodeAccountScopedKvJson(receipt.value)) : unknownOutcome };
+        if (receipt) return { ok: 'settled' as const, settled: receipt.value ? DeploymentBindingsSetResultV1Schema.parse(decodeAccountScopedKvJson(receipt.value)) : unknownOutcome };
         if (row.revision !== expectedRevision) {
             return deploymentFailure('deployment_conflict');
         }
@@ -214,7 +214,7 @@ export async function setHostedDeploymentVariables(accountId: string, authentica
         const version = await writeReceipt(tx, accountId, key, -1, unknownOutcome);
         return { ok: true as const, loaded, selected, previous, prepared, version };
     }, { isolationLevel });
-    if ('settled' in admitted) return admitted.settled;
+    if (admitted.ok === 'settled') return admitted.settled;
     if (!admitted.ok) return admitted;
     const { loaded, selected: { link, target }, previous, prepared, version } = admitted;
     const { claim } = target;
@@ -223,7 +223,7 @@ export async function setHostedDeploymentVariables(accountId: string, authentica
         await inTx(tx => writeReceipt(tx, accountId, key, version, failure), { isolationLevel }).catch(() => undefined);
         return failure;
     };
-    if ('ok' in result && !result.ok) return settleFailure(result);
+    if ('ok' in result) return settleFailure(result);
     const custodyRefusal = result.failures.find(failure => isDeploymentVariableCustodyRefusalV1(failure.code));
     if (custodyRefusal) return settleFailure({ ok: false, error: custodyRefusal.code, errorCode: custodyRefusal.code,
         details: { key: custodyRefusal.key }, effectAttempted: false });
