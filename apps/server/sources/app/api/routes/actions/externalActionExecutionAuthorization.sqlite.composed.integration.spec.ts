@@ -7284,6 +7284,29 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
+        it.each(['plain', 'classic E2EE'] as const)('reads the Home’s Session defaults for an encrypted guest’s start on the computer of a %s owner', async custodianMode => {
+            const shared = await sharedFullMachine(custodianMode, 'account', 'view', { configure: homeGovernanceRoutes });
+            const { app, fixture, requesterFixture } = shared;
+            try {
+                await shared.registerInstallationKey();
+                const requestId = crypto.randomUUID();
+                const { response } = await shared.mint(spawnAction, shared.spawnInput, { signIn: 'made for the shared Machine', requestId });
+                expect(response.statusCode, response.body).toBe(200);
+                const { token, binding } = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+                authorizationRequests.set(token, { target: binding.target, installationId: shared.installationId, requestId });
+                const path = '/v1/home/governance/get';
+                const read = (body: unknown, privateKey = fixture.keyPair.secretKey) => app.inject({ method: 'POST', url: path, payload: JSON.stringify(body),
+                    headers: { 'content-type': 'application/json', ...machineHeaders({ authorizationToken: token,
+                        effectActionId: 'home.governance.get', method: 'POST', path, body, privateKey }) } });
+                const defaults = await read({ projection: 'session_defaults' });
+                expect(defaults.statusCode, defaults.body).toBe(200);
+                expect(Object.keys(defaults.json())).toEqual(['homeDefaults']);
+                // Nothing else of the Home, and not for another computer.
+                expect((await read({})).statusCode).toBe(401);
+                expect((await read({ projection: 'session_defaults' }, requesterFixture.keyPair.secretKey)).statusCode).toBe(401);
+            } finally { await app.close(); }
+        });
+
         it('starts a step Session of an encrypted guest’s Run on the computer that runs it, and of no other Run', async () => {
             const { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } =
                 await import('../../../../../../cli/src/daemon/spawn/commitRestrictedDaemonSessionBirth');

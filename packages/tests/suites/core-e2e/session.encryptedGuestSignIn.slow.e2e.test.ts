@@ -20,6 +20,7 @@ import { refuseAgentActionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SI
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { readReviewStartActionResultV1, readReviewWorkflowStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -120,7 +121,7 @@ async function readRunner(homeDir: string, sessionId: string): Promise<{ pid: nu
 
 /** An encrypted guest with their own AI account, and somebody else's computer they may use fully. */
 async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-user-text' | 'review-json', workspaceDir?: string,
-  guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true; plainOwner?: true }>) {
+  guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true; plainOwner?: true; providers?: true }>) {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   onTestFinished(installBundledPluginUiDeclarationsForTests([await readClaudeSignInDeclaration()]));
@@ -144,7 +145,7 @@ async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-us
       ...(guestJourney?.mode ? { HAPPIER_SERVER_LOG_FORMAT: 'json' } : {}),
       ...(plainOwner ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } : {}),
       ...(plainGuest ? { HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}),
-      ...(guestJourney?.plainOwner ? { HAPPIER_FEATURE_PROVIDERS__ENABLED: '1' } : {}),
+      ...(guestJourney?.plainOwner || guestJourney?.providers ? { HAPPIER_FEATURE_PROVIDERS__ENABLED: '1' } : {}),
     } });
   onTestFinished(() => fixture.stop());
   const mixedModeGuest = guestJourney?.plainOwner ? await fixture.createAccount('guest') : undefined;
@@ -1737,7 +1738,12 @@ it.each([
 }, 480_000);
 
 
-it('starts a new Session and detached Review for an encrypted guest on a freshly plain Machine', async () => {
+it.each([
+  { review: 'detached', requester: 'e2ee', installation: 'plain' },
+  { review: 'of a Session comparison', requester: 'e2ee', installation: 'plain' },
+  { review: 'of a Session comparison', requester: 'e2ee', installation: 'e2ee' },
+  { review: 'of a Session comparison', requester: 'plain', installation: 'plain' },
+] as const)('starts a Review $review with a $requester guest Provider on a $installation Machine', async ({ review, requester, installation }) => {
   const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`mixed-mode-review-${randomUUID()}`);
   await initGitRepo({ repoDir: workspaceDir });
   await writeFile(join(workspaceDir, 'README.md'), 'Committed line\n');
@@ -1745,19 +1751,22 @@ it('starts a new Session and detached Review for an encrypted guest on a freshly
   execGit(workspaceDir, ['commit', '-m', 'Create the Review baseline']);
   await writeFile(join(workspaceDir, 'README.md'), 'Changed line\n');
 
-  const shared = await shareComputer('review-json', workspaceDir, { plainOwner: true });
+  const shared = await shareComputer('review-json', workspaceDir,
+    requester === 'plain' ? { mode: 'plain', providers: true }
+      : installation === 'plain' ? { plainOwner: true } : { providers: true });
+  onTestFailed(() => printReviewWorkflowDiagnostics(shared));
   const { fixture, owner, guest, machine, agent } = shared;
   const guestMode = await fetchJson(`${fixture.server.baseUrl}/v1/account/encryption/currentness`, {
     headers: { Authorization: `Bearer ${guest.credentials.token}` },
   });
-  expect(guestMode).toMatchObject({ status: 200, data: { mode: 'e2ee' } });
+  expect(guestMode).toMatchObject({ status: 200, data: { mode: requester } });
   await guest.withPersonActionClient(async execute => {
     const { act, start } = guestCalls(execute, shared);
     const access = MachineAccessGrantsListResponseV1Schema.parse(await act('machines.access.grants.list', {
       ...machine.target, includeAccessClass: true,
     }));
     expect(access.access).toMatchObject({
-      custodian: { accountId: accountIdOf(owner) }, resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: 'full',
+      custodian: { accountId: accountIdOf(owner) }, resourceMode: installation, accessState: 'ready', effectiveAccessClass: 'full',
     });
     const connectionId = ProviderConnectionIdSchema.parse('pc_mixed_mode_guest_review');
     const { secretRef } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(await act('secrets.create', {
@@ -1786,28 +1795,42 @@ it('starts a new Session and detached Review for an encrypted guest on a freshly
     } } as const;
 
     const reviewPrompt = 'Review the workspace change with the guest Provider.';
+    let origin: { target: { kind: 'detached' }; cwd: string } | { sessionId: string; comparisonId: string };
+    if (review === 'detached') {
+      origin = { target: { kind: 'detached' }, cwd: workspaceDir };
+    } else {
+      const sessionId = await start({ modelSelection, creationKey: randomUUID() }, true);
+      const captured = ScmComparisonCaptureOutputSchema.parse(await act('scm.diffSummary.capture', {
+        sessionId, cwd: workspaceDir, source: { kind: 'workingTree', area: 'both' },
+      }));
+      if (!captured.success) throw new Error(`The guest's comparison could not be captured: ${captured.errorCode}`);
+      origin = { sessionId, comparisonId: captured.comparison.id };
+    }
     const reviewStart = await execute('review.start', {
-      target: { kind: 'detached' }, cwd: workspaceDir, instructions: reviewPrompt, changeType: 'uncommitted',
+      ...origin, instructions: reviewPrompt, changeType: 'uncommitted',
       reviewCommentAuthorIntent: 'open',
       reviewers: [{ kind: 'model', launch: {
         executionTarget: machine.target, directory: { kind: 'path', path: workspaceDir }, agentTarget, modelSelection,
       } }],
-    }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } });
+    }, 'sessionId' in origin ? {} : { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } });
     if (!reviewStart.ok) throw new Error(`Start Review refused: ${reviewStart.errorCode} ${JSON.stringify(reviewStart.details)}`);
     const admitted = readReviewWorkflowStartActionResultV1(reviewStart);
-    if (!admitted?.reviewRound) throw new Error('The detached Review did not admit its first round');
+    if (!admitted?.reviewRound) throw new Error('The Review did not admit its first round');
     const { runId } = admitted.workflow;
     const waited = WorkflowRunWaitResultV1Schema.parse(await act('workflow.run.wait', {
       runId, conditions: ['terminal', 'attention', 'paused'], timeoutSeconds: 120,
     }));
     const prompt = 'Open an ordinary Session with the guest Provider.';
-    await start({ modelSelection, initialInput: { text: prompt } });
-    await waitForFakeClaudeUserText(agent.logPath, text => text.includes(prompt));
+    if (review === 'detached') {
+      await start({ modelSelection, initialInput: { text: prompt } });
+      await waitForFakeClaudeUserText(agent.logPath, text => text.includes(prompt));
+    }
     if (waited.run.state !== 'succeeded') {
       const listed = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', { runId, includeContent: true }));
       const reasons = listed.invocationDetails?.map(({ progress }) => progress.reason).filter(Boolean);
       throw new Error(`Fresh Review ${waited.run.state}: ${JSON.stringify(reasons)}`);
     }
+    await waitForFakeClaudeUserText(agent.logPath, text => text.includes(reviewPrompt));
     const comments = ReviewCommentListResponseV1Schema.parse(await act('reviews.comments.list', { reviewId: admitted.reviewRound.reviewId }));
     expect(comments.items).toContainEqual(expect.objectContaining({ body: expect.stringContaining('Fake finding summary') }));
     const invocations = (await readFakeClaudeLogEvents(agent.logPath)).filter(event => event.type === 'invocation' && event.mode === 'sdk');

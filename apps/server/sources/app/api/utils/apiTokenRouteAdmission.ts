@@ -162,9 +162,9 @@ export async function admitRestrictedMachineActionRoute(
     if (binding.accountEncryptionMode === "e2ee"
         && (binding.restrictedSessionSpawnCodec !== true || binding.restrictedSpawnBeforeActionSelection === undefined)) return false;
     if (action.admittedRootRelay === true) return true;
-    // A cold computer's step starts with the Home's defaults, as on every other computer. The verifier allows only that projection.
-    if (binding.enrolledWorkflowRunStep && isSessionSpawnHomeDefaultsReadEffectV1(binding.actionId, action.effectActionId)) {
-        return binding.enrolledWorkflowRunStep.pressed === true
+    // Every start reads the Home's defaults, as on the person's own computer. The verifier allows only that projection.
+    if (isSessionSpawnHomeDefaultsReadEffectV1(binding.actionId, action.effectActionId)) {
+        return !binding.enrolledWorkflowRunStep || binding.enrolledWorkflowRunStep.pressed === true
             || await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: binding.enrolledWorkflowRunStep.runId, machineId });
     }
     if (!sessionRoute || !exactMachineEffect || binding.target.kind !== "machine" || binding.target.machineId !== machineId
