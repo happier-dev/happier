@@ -66,7 +66,7 @@ describe('confirmation after a person’s own app press', () => {
     expect([...runsAtOnce].sort()).toEqual([
     'automation.run.move', 'automation.run.reply_handoff.retry', 'automation.run.result.redeliver', 'automation.run.undo_skip',
     // Like a deploy, each can be taken back, and its screen names what visitors get before the press.
-    'deployment.version.keep', 'deployment.version.save', 'deployment.version.setAudience',
+    'deployment.version.keep', 'deployment.version.pause', 'deployment.version.save', 'deployment.version.setAudience',
     'deployment.version.start', 'deployment.version.stop', 'deployment.version.turnOff', 'deployments.deploy',
     'machines.agents.install', 'machines.cli.update', 'machines.cli.updateRemote', 'machines.managed.bootstrap.retry',
     'notifications.desktop.permission.read', 'notifications.desktop.permission.request',
