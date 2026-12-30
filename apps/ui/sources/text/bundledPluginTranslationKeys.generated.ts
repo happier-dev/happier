@@ -11667,6 +11667,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.fields.assigneeIds'
     | 'plugins.triage.tasks.fields.blockedBy'
     | 'plugins.triage.tasks.fields.body'
+    | 'plugins.triage.tasks.fields.discussion'
     | 'plugins.triage.tasks.fields.dueDate'
     | 'plugins.triage.tasks.fields.estimate'
     | 'plugins.triage.tasks.fields.labelIds'
@@ -11771,6 +11772,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.labelColour.grey'
     | 'plugins.triage.tasks.labelColour.purple'
     | 'plugins.triage.tasks.labelColour.red'
+    | 'plugins.triage.tasks.linkToDiscussion'
     | 'plugins.triage.tasks.links'
     | 'plugins.triage.tasks.make'
     | 'plugins.triage.tasks.markCompleted'
@@ -11841,6 +11843,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.transition.sourceInput'
     | 'plugins.triage.tasks.unassigned'
     | 'plugins.triage.tasks.unclassified'
+    | 'plugins.triage.tasks.unlinkDiscussion'
+    | 'plugins.triage.tasks.unnamedDiscussion'
     | 'plugins.triage.tasks.unstarted'
     | 'plugins.triage.tasks.where.cannotCreate'
     | 'plugins.triage.tasks.where.change'
@@ -23820,6 +23824,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.fields.assigneeIds",
   "plugins.triage.tasks.fields.blockedBy",
   "plugins.triage.tasks.fields.body",
+  "plugins.triage.tasks.fields.discussion",
   "plugins.triage.tasks.fields.dueDate",
   "plugins.triage.tasks.fields.estimate",
   "plugins.triage.tasks.fields.labelIds",
@@ -23924,6 +23929,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.labelColour.grey",
   "plugins.triage.tasks.labelColour.purple",
   "plugins.triage.tasks.labelColour.red",
+  "plugins.triage.tasks.linkToDiscussion",
   "plugins.triage.tasks.links",
   "plugins.triage.tasks.make",
   "plugins.triage.tasks.markCompleted",
@@ -23994,6 +24000,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.transition.sourceInput",
   "plugins.triage.tasks.unassigned",
   "plugins.triage.tasks.unclassified",
+  "plugins.triage.tasks.unlinkDiscussion",
+  "plugins.triage.tasks.unnamedDiscussion",
   "plugins.triage.tasks.unstarted",
   "plugins.triage.tasks.where.cannotCreate",
   "plugins.triage.tasks.where.change",
