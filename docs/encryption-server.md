@@ -294,6 +294,15 @@ the pinned analytics partition. A run with missing or stale arming reports
 `data_view_rearm_required`. Run matching Home and broker builds so they agree
 on the private analytics partition request.
 
+A Broker check keeps its prior observation when it is approved again with the
+same View query and condition. The next look can process completed periods
+returned from the pause. The Home receives an opaque comparison identity in
+`observation.conditionFingerprint`, derived using the Broker's private key.
+It tells the Home whether two looks use the same comparison or not, also over
+time. The Home can recognize a return to an earlier limit or query. The identity
+does not reveal which limit or query it was. Keep a previous wrapping key
+available through rotation to continue observations recorded under it.
+
 An existing alert or digest can reuse its current Channels consent and published
 View revision. The installed client reviews the saved query, schedule and
 calculation before signing the broker arm. On crossing, a private alert writes to

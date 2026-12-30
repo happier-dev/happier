@@ -715,7 +715,7 @@ it.each([
             await runDue(analyticsAutomation, delayedLook, 'succeeded');
             const batch = retainedJobs.get(approval.ref.permissionId);
             expect(batch).toMatchObject({ ok: true, result: { decision: 'deliver', observation: {
-                conditionFingerprint: approval.ref.permissionId, lastObservedPeriodTo: delayedLook, signal: 'recovered', lastDeliveredAt: expect.any(Number),
+                conditionFingerprint: expect.any(String), lastObservedPeriodTo: delayedLook, signal: 'recovered', lastDeliveredAt: expect.any(Number),
             } } });
             const batchNotices = (await inbox()).filter(notice => !beforeBatchNotices.includes(notice.id));
             expect(batchNotices).toHaveLength(1);
@@ -1117,7 +1117,8 @@ it.each([
             const privateSource = { ...alertOperand.source, definition: { ...alertOperand.source.definition,
                 statement: { ...alertOperand.source.definition.statement,
                     sql: alertOperand.source.definition.statement.sql.replace(firstPeriod, privatePeriod)
-                        .replace('THEN 13 ELSE 2', 'THEN 2 ELSE 13') } } };
+                        .replace('hours IN (0, 1) THEN 13 ELSE 2', 'hours IN (0, 1, 3, 4, 6, 7) THEN 2 ELSE 13')
+                        .replace('generate_series(-100, 3)', 'generate_series(-100, 7)') } } };
             const privateOperand = { view: { id: randomUUID(), revision: 1 },
                 source: privateSource, delivery: { ...alertOperand.delivery,
                     ...(encryptionMode === 'plain' ? { includeFacts: true } : {}),
@@ -1189,7 +1190,7 @@ it.each([
                 expect(reply).toEqual({ ok: true, result: {
                     reading: expect.anything(),
                     decision, observation: { signal, consecutiveFailures, lastObservedPeriodTo: due, lastDeliveredAt: decision === 'deliver' ? null : privateDeliveredAt,
-                        conditionFingerprint: privatePermissionId },
+                        conditionFingerprint: expect.any(String) },
                     ...(decision === 'deliver' && encryptionMode === 'plain'
                         ? { facts: [{ value: 2, limit: 10, direction: 'below', periodStart: due - hour, periodEnd: due }] }
                         : {}),
@@ -1200,55 +1201,13 @@ it.each([
                 } });
             }
 
-            const nextDue = startsAt + 4 * hour;
-            const successorId = randomUUID();
-            const nextRevision = armedPrivate.triggers[0]!.revision + 1;
-            const editedSchedule = { ...privateSchedule, everyMs: 2 * hour };
-            const successorSubject = { kind: 'schedule', automationId: privateAutomationId, triggerId: privateTriggerId,
-                triggerRevision: nextRevision, schedule: editedSchedule } as const;
-            const replacementOperand = { ...privateOperand, delivery: { ...privateOperand.delivery,
-                condition: { ...privateOperand.delivery.condition, threshold: 14 } } };
-            const successorInput = { sealedOperand: await sealBrokerEntrySecret(key,
-                createBrokerDataViewDeliveryOperandContextV1(successorId, keyId), replacementOperand) };
-            const successor = await prepareInstalledBrokerPermission(authority, {
-                brokerId, wrappingKey, actionId, input: successorInput, entries: [database], permissionId: successorId,
-                startsAt: nextDue, endsAt: Number.MAX_SAFE_INTEGER, subject: successorSubject,
-                replaces: privatePermission.ref, withdrawsPredecessor: true,
-            });
-            if (!successor) throw new Error('Expected the App to sign the changed threshold');
-            expect((await post(HOME_BROKER_PERMISSIONS_PATH_V1, successor.enrollment)).statusCode).toBe(201);
+            const fellAgainAt = startsAt + 4 * hour;
+            await runDue(privateAutomationId, fellAgainAt, 'succeeded');
+            const prior = BrokerDataViewDeliveryResultV1Schema.parse(
+                (retainedJobs.get(privatePermissionId) as { result: unknown }).result,
+            ).observation;
+            expect(prior).toMatchObject({ signal: 'active', lastObservedPeriodTo: fellAgainAt });
 
-            const submitPrivate = (permission: typeof privatePermission.ref, input: typeof privateInput, scheduledFor: number,
-                ownerAccountId = accountId) => post(HOME_BROKER_JOBS_PATH_V1, {
-                occurrence: { v: 1, kind: 'schedule', brokerId, homeId, ownerAccountId, permission, actionId, scheduledFor }, input,
-            });
-            vi.setSystemTime(nextDue);
-            const sqlBeforeRefusal = postgresBoundary.calls;
-            expect((await submitPrivate(successor.ref, privateInput, nextDue)).json()).toMatchObject({ ok: false });
-            expect((await submitPrivate(successor.ref, successorInput, nextDue, randomUUID())).json()).toMatchObject({ ok: false });
-            const foreignView = { sealedOperand: await sealBrokerEntrySecret(key,
-                createBrokerDataViewDeliveryOperandContextV1(successorId, keyId),
-                { ...replacementOperand, view: { ...privateOperand.view, revision: 2 } }) };
-            expect((await submitPrivate(successor.ref, foreignView, nextDue)).json()).toMatchObject({ ok: false });
-            expect(postgresBoundary.calls).toBe(sqlBeforeRefusal);
-            vi.setSystemTime(nextDue - hour);
-            const edited = await api.inject({
-                method: 'PUT', url: `/v3/automations/${privateAutomationId}`, headers: { authorization: `Bearer ${token}` },
-                payload: {
-                    name: encryptionMode === 'plain' ? 'Updated activity check' : name,
-                    description: null, enabled: true, assignments: [], removedTriggers: [],
-                    expectedTemplateVersion: armedPrivate.templateVersion,
-                    cloudDataView: { dataViewId: privateOperand.view.id, revision: privateOperand.view.revision },
-                    observationOnly: { kind: 'observationOnly', templateVersion: armedPrivate.templateVersion + 1,
-                        brokerDeliveryReview: 'YQ',
-                        brokerDelivery: { brokerId, permission: successor.ref, input: successorInput } },
-                    triggers: [{ kind: 'existing', triggerId: privateTriggerId, expectedRevision: nextRevision - 1, enabled: true,
-                        intervalStartsAt: nextDue, trigger: { kind: 'schedule', schedule: editedSchedule, advanceRevision: true } }],
-                },
-            });
-            expect(edited.statusCode, edited.body).toBe(200);
-            expect(edited.json()).toMatchObject({ name: encryptionMode === 'plain' ? 'Updated activity check' : name,
-                triggers: [{ revision: nextRevision, nextRunAt: nextDue, schedule: editedSchedule }] });
             const withdraw = async (permission: typeof privatePermission) => {
                 if (!permission.withdrawalSeed) throw new Error('Expected the review to retain its withdrawal seed');
                 const withdrawal = await signInstalledBrokerPermissionWithdrawal({ v: 1, brokerId, homeId,
@@ -1256,12 +1215,98 @@ it.each([
                 if (!withdrawal) throw new Error('Expected the App to sign withdrawal');
                 expect((await post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, withdrawal)).statusCode).toBe(200);
             };
+
+            async function renew(
+                previous: typeof privatePermission, current: typeof armedPrivate, due: number,
+                operand: typeof privateOperand, schedule: typeof privateSchedule,
+            ) {
+                const permissionId = randomUUID();
+                const revision = current.triggers[0]!.revision;
+                const input = { sealedOperand: await sealBrokerEntrySecret(key,
+                    createBrokerDataViewDeliveryOperandContextV1(permissionId, keyId), operand) };
+                const permission = await prepareInstalledBrokerPermission(authority, {
+                    brokerId, wrappingKey, actionId, input, entries: [database], permissionId,
+                    startsAt: due, endsAt: Number.MAX_SAFE_INTEGER,
+                    subject: { kind: 'schedule', automationId: privateAutomationId, triggerId: privateTriggerId,
+                        triggerRevision: revision + 1, schedule },
+                    replaces: previous.ref, withdrawsPredecessor: true,
+                });
+                if (!permission) throw new Error('Expected the App to sign the check');
+                expect((await post(HOME_BROKER_PERMISSIONS_PATH_V1, permission.enrollment)).statusCode).toBe(201);
+                const edited = await api.inject({
+                    method: 'PUT', url: `/v3/automations/${privateAutomationId}`, headers: { authorization: `Bearer ${token}` },
+                    payload: {
+                        name: encryptionMode === 'plain' ? 'Updated activity check' : name,
+                        description: null, enabled: true, assignments: [], removedTriggers: [],
+                        expectedTemplateVersion: current.templateVersion,
+                        cloudDataView: { dataViewId: operand.view.id, revision: operand.view.revision },
+                        observationOnly: { kind: 'observationOnly', templateVersion: current.templateVersion + 1,
+                            brokerDeliveryReview: 'YQ', brokerDelivery: { brokerId, permission: permission.ref, input } },
+                        triggers: [{ kind: 'existing', triggerId: privateTriggerId, expectedRevision: revision, enabled: true,
+                            intervalStartsAt: due, trigger: { kind: 'schedule', schedule, advanceRevision: true } }],
+                    },
+                });
+                expect(edited.statusCode, edited.body).toBe(200);
+                expect(edited.json()).toMatchObject({ triggers: [{ revision: revision + 1, nextRunAt: due, schedule }] });
+                return { permission, input, saved: edited.json<typeof armedPrivate>() };
+            }
+
+            const stillLowAt = fellAgainAt + hour;
+            const editedSchedule = { ...privateSchedule, everyMs: 2 * hour };
+            const renewed = await renew(privatePermission, armedPrivate, stillLowAt, privateOperand, editedSchedule);
+            const submitPrivate = (permission: typeof privatePermission.ref, input: typeof privateInput, scheduledFor: number,
+                ownerAccountId = accountId) => post(HOME_BROKER_JOBS_PATH_V1, {
+                occurrence: { v: 1, kind: 'schedule', brokerId, homeId, ownerAccountId, permission, actionId, scheduledFor }, input,
+            });
+            vi.setSystemTime(stillLowAt);
+            const sqlBeforeRefusal = postgresBoundary.calls;
+            expect((await submitPrivate(renewed.permission.ref, privateInput, stillLowAt)).json()).toMatchObject({ ok: false });
+            expect((await submitPrivate(renewed.permission.ref, renewed.input, stillLowAt, randomUUID())).json()).toMatchObject({ ok: false });
+            const foreignView = { sealedOperand: await sealBrokerEntrySecret(key,
+                createBrokerDataViewDeliveryOperandContextV1(renewed.permission.ref.permissionId, keyId),
+                { ...privateOperand, view: { ...privateOperand.view, revision: 2 } }) };
+            expect((await submitPrivate(renewed.permission.ref, foreignView, stillLowAt)).json()).toMatchObject({ ok: false });
+            expect(postgresBoundary.calls).toBe(sqlBeforeRefusal);
             await withdraw(privatePermission);
-            await runDue(privateAutomationId, nextDue, 'succeeded');
-            expect(retainedJobs.get(successorId)).toMatchObject({ ok: true, result: { decision: 'deliver',
-                observation: { conditionFingerprint: successorId }, reading: expect.anything() } });
+
+            const beforeStillLow = (await inbox()).length;
+            await runDue(privateAutomationId, stillLowAt, 'succeeded');
+            const stillLow = retainedJobs.get(renewed.permission.ref.permissionId);
+            expect(stillLow).toMatchObject({ ok: true, result: { decision: 'cooldown',
+                observation: { signal: 'active', lastObservedPeriodTo: stillLowAt, consecutiveFailures: 2 } } });
+            expect((await inbox()).length).toBe(beforeStillLow);
+            expect((await submitPrivate(privatePermission.ref, privateInput, stillLowAt)).json())
+                .toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+            await runAutomationScheduleWorkerPass({ now: new Date(stillLowAt) });
+            expect(await db.automationRun.count({ where: { automationId: privateAutomationId, scheduledAt: new Date(stillLowAt) } })).toBe(1);
+
+            const paused = await api.inject({
+                method: 'PUT', url: `/v3/automations/${privateAutomationId}`, headers: { authorization: `Bearer ${token}` },
+                payload: {
+                    name: renewed.saved.name, description: null, enabled: true, assignments: [], removedTriggers: [],
+                    expectedTemplateVersion: renewed.saved.templateVersion,
+                    triggers: [{ kind: 'existing', triggerId: privateTriggerId, expectedRevision: renewed.saved.triggers[0]!.revision, enabled: false }],
+                },
+            });
+            expect(paused.statusCode, paused.body).toBe(200);
+            expect(paused.json()).toMatchObject({ triggers: [{ enabled: false, nextRunAt: null }] });
+            const resumedAt = stillLowAt + editedSchedule.everyMs;
+            vi.setSystemTime(resumedAt);
+            await runAutomationScheduleWorkerPass({ now: new Date(resumedAt) });
+            expect(await db.automationRun.count({ where: { automationId: privateAutomationId, scheduledAt: new Date(resumedAt) } })).toBe(0);
+            const resumed = await renew(renewed.permission, paused.json<typeof armedPrivate>(), resumedAt, privateOperand, privateSchedule);
+            await withdraw(renewed.permission);
+            expect((await submitPrivate(renewed.permission.ref, renewed.input, resumedAt)).json())
+                .toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+            await runDue(privateAutomationId, resumedAt, 'succeeded');
+            expect(retainedJobs.get(resumed.permission.ref.permissionId)).toMatchObject({ ok: true, result: { decision: 'deliver',
+                reading: expect.anything(),
+                observation: { signal: 'active', lastObservedPeriodTo: resumedAt, consecutiveFailures: 1,
+                    conditionFingerprint: prior?.conditionFingerprint, lastDeliveredAt: expect.any(Number) } } });
+            expect((await inbox()).length).toBe(beforeStillLow + 1);
+
             const sqlAfterOriginal = postgresBoundary.calls;
-            const oldHomeReply = await submitPrivate(successor.ref, successorInput, nextDue);
+            const oldHomeReply = await submitPrivate(resumed.permission.ref, resumed.input, resumedAt);
             expect(oldHomeReply.statusCode, oldHomeReply.body).toBe(200);
             expect(oldHomeReply.json()).toMatchObject({ ok: true, result: { decision: 'deliver' } });
             expect(oldHomeReply.json()).not.toHaveProperty('result.reading');
@@ -1270,46 +1315,36 @@ it.each([
                     method: 'POST', url: BROKER_JOBS_PATH_V1 + '?checkReading=e2ee',
                     headers: { authorization: `Bearer ${home.envBase.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN}` },
                     payload: { occurrence: { v: 1, kind: 'schedule', brokerId, homeId, ownerAccountId: accountId,
-                        permission: successor.ref, actionId, scheduledFor: nextDue }, input: successorInput },
+                        permission: resumed.permission.ref, actionId, scheduledFor: resumedAt }, input: resumed.input },
                 });
                 expect(encryptedReplay.statusCode, encryptedReplay.body).toBe(200);
                 expect(encryptedReplay.json()).toHaveProperty('result.reading', {
-                    at: nextDue, period: { from: nextDue - hour, to: nextDue }, outcome: 'crossed',
+                    at: resumedAt, period: { from: resumedAt - hour, to: resumedAt }, outcome: 'crossed',
                 });
                 expect(encryptedReplay.json()).not.toHaveProperty('result.facts');
                 expect(encryptedReplay.json()).not.toHaveProperty('result.metricCurve');
             }
             expect(postgresBoundary.calls).toBe(sqlAfterOriginal);
-            expect((await submitPrivate(privatePermission.ref, privateInput, nextDue)).json())
-                .toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
-            await runAutomationScheduleWorkerPass({ now: new Date(nextDue) });
-            expect(await db.automationRun.count({ where: { automationId: privateAutomationId, scheduledAt: new Date(nextDue) } })).toBe(1);
 
-            const failedDue = nextDue + editedSchedule.everyMs;
+            const changedAt = resumedAt + hour;
+            const changed = await renew(resumed.permission, resumed.saved, changedAt,
+                { ...privateOperand, delivery: { ...privateOperand.delivery,
+                    condition: { ...privateOperand.delivery.condition, threshold: 14 } } }, privateSchedule);
+            await withdraw(resumed.permission);
+            await runDue(privateAutomationId, changedAt, 'succeeded');
+            const changedResult = retainedJobs.get(changed.permission.ref.permissionId);
+            expect(changedResult).toMatchObject({ ok: true, result: { decision: 'deliver',
+                observation: { signal: 'active', lastObservedPeriodTo: changedAt, consecutiveFailures: 1, lastDeliveredAt: null } } });
+            expect(BrokerDataViewDeliveryResultV1Schema.parse((changedResult as { result: unknown }).result)
+                .observation?.conditionFingerprint).not.toBe(prior?.conditionFingerprint);
+            expect(telegramCalls).toBe(priorSends);
+
+            const failedDue = changedAt + privateSchedule.everyMs;
             failDatabaseLook = true;
             const failedLook = await runDue(privateAutomationId, failedDue, 'failed');
             failDatabaseLook = false;
-            const failedReply = retainedJobs.get(successorId);
+            const failedReply = retainedJobs.get(changed.permission.ref.permissionId);
             expect(failedLook.errorCode).toBe('database_connection_unavailable');
-
-            const paused = await api.inject({
-                method: 'PUT', url: `/v3/automations/${privateAutomationId}`, headers: { authorization: `Bearer ${token}` },
-                payload: {
-                    name: edited.json().name, description: null, enabled: true, assignments: [], removedTriggers: [],
-                    expectedTemplateVersion: edited.json().templateVersion,
-                    triggers: [{ kind: 'existing', triggerId: privateTriggerId, expectedRevision: nextRevision, enabled: false }],
-                },
-            });
-            expect(paused.statusCode, paused.body).toBe(200);
-            expect(paused.json()).toMatchObject({ triggers: [{ enabled: false, nextRunAt: null }] });
-            const pausedDue = new Date(failedDue + editedSchedule.everyMs);
-            vi.setSystemTime(pausedDue);
-            await runAutomationScheduleWorkerPass({ now: pausedDue });
-            expect(await db.automationRun.count({ where: { automationId: privateAutomationId, scheduledAt: pausedDue } })).toBe(0);
-            await withdraw(successor);
-            expect((await submitPrivate(successor.ref, successorInput, pausedDue.getTime())).json())
-                .toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
-            expect(telegramCalls).toBe(priorSends);
 
             const readEvents = (runId: string) => db.automationRunEvent.findMany({
                 where: { runId, type: { in: ['hosted_data_view_alert_observation', 'hosted_data_view_alert_reading'] } },

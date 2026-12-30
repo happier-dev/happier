@@ -600,7 +600,7 @@ export function registerPrivateBrokerJobRoutes(
             if ('replay' in authority && authority.replay) return replayScheduled(reply, authority.replay, brokerFailure(authority.errorCode), project);
             return reply.code(403).send(authority);
         }
-        const { operationId, digest, operandId, digests, permissionResourceId, permissionRevision, requester } = authority;
+        const { operationId, digest, operandId, digests, permissionResourceId, permissionRevision, requester, subject } = authority;
         const operand = await openPrivateBrokerDataViewDeliveryOperand(settings,
             { homeId: job.occurrence.homeId, permissionId: operandId }, input.data.sealedOperand);
         const { previousObservation } = runtime.data;
@@ -617,6 +617,7 @@ export function registerPrivateBrokerJobRoutes(
             readOutcome: progress.readOutcome, preInvocationFailure: brokerUnavailable, settle: progress.settle,
             run: entries => runPrivateBrokerDataViewDelivery({
                 operand, permissionId: operandId, previousObservation, entries, settings, requester, operationId,
+                scheduleScope: { homeId: job.occurrence.homeId, automationId: subject.automationId, triggerId: subject.triggerId },
                 scheduledFor: job.occurrence.scheduledFor, http, signal,
             }),
         }), project);

@@ -620,22 +620,31 @@ describe('hosted analytics Data View source', () => {
         }
     });
 
-    it.each(['trend', 'funnel'] as const)('evaluates a published %s alert and backtest using the saved measure', async operation => {
+    it.each([
+        { operation: 'trend', seasonality: 'none' },
+        { operation: 'funnel', seasonality: 'none' },
+        { operation: 'funnel', seasonality: 'none', rollingWindowDays: 7 },
+        { operation: 'funnel', seasonality: 'weekday', rollingWindowDays: 7 },
+    ] as const)('matches a published $operation check to its View series ($seasonality, rolling: $rollingWindowDays)', async scenario => {
+        const { operation, seasonality } = scenario;
+        const rollingWindowDays = 'rollingWindowDays' in scenario ? scenario.rollingWindowDays : undefined;
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
         const { environment } = await createSource(owner.id);
         const headers = { authorization: 'Bearer ' + await auth.createToken(owner.id, undefined, {
             signIn: 'new', kind: 'account', authority: 'present_user',
         }) };
         const id = randomUUID();
-        const bucketMs = 60_000;
+        const bucketMs = rollingWindowDays ? 86_400_000 : 60_000;
         const scheduledFor = Math.floor(Date.now() / bucketMs) * bucketMs;
-        const from = scheduledFor - 2 * bucketMs;
+        const periodMs = (rollingWindowDays ?? 1) * bucketMs;
+        const latestFrom = scheduledFor - periodMs;
+        const from = latestFrom - (seasonality === 'weekday' ? 7 : 1) * bucketMs;
         const window = { serverId, environmentId: environment.id, since: from - bucketMs, until: scheduledFor - bucketMs, bucketMs };
         const steps = [{ event: 'checkout_started' }, { event: 'purchase' }];
         const authored = encodeAnalyticsViewArtifact({ title: 'Audience', hostedDataViewId: id,
             source: { kind: 'product-analytics', query: operation === 'trend'
                 ? { operation, input: window }
-                : { operation, input: { ...window, steps } } },
+                : { operation, input: { ...window, steps, ...(rollingWindowDays ? { rollingWindowDays } : {}) } } },
             presentation: { kind: 'chart', measure: operation === 'trend' ? 'uniqueActors' : 'conversionFromStart' } });
         const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
             kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, headerVersion: 1, bodyVersion: 1,
@@ -645,8 +654,8 @@ describe('hosted analytics Data View source', () => {
         const revision = { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion };
         const kit = await createPluginTestkit({ manifest: analyticsViewsPlugin.manifest, module: analyticsViewsPlugin });
         const periods = [
-            { period: { from, to: from + bucketMs }, value: operation === 'trend' ? 12 : 0.4 },
-            { period: { from: from + bucketMs, to: scheduledFor }, value: operation === 'trend' ? 15 : 0 },
+            { period: { from, to: from + periodMs }, value: operation === 'trend' ? 12 : 0.4 },
+            { period: { from: latestFrom, to: scheduledFor }, value: operation === 'trend' ? 15 : 0 },
         ];
         const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
         vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
@@ -660,13 +669,18 @@ describe('hosted analytics Data View source', () => {
             if (sql.includes('windowFunnel')) {
                 expect(url.searchParams.get('param_bucketMs')).toBe(String(bucketMs));
                 expect(sql).toContain('AS conversionFromStart');
+                if (rollingWindowDays) {
+                    expect(url.searchParams.get('param_windowDays')).toBe(String(rollingWindowDays));
+                    expect(url.searchParams.get('param_lastBucket')).toBe(String(latestFrom));
+                }
                 return new Response([
-                    { at: from, conversionFromStart: 0.4 }, { at: from + bucketMs, conversionFromStart: 0 },
+                    { at: from, conversionFromStart: 0.4 }, { at: latestFrom, conversionFromStart: 0 },
                 ].map(row => JSON.stringify(row)).join('\n'));
             }
             throw new Error('Unexpected ClickHouse query');
         });
         try {
+            let viewSeries: ReturnType<typeof WorkflowMetricSeriesV1Schema.parse>['periods'] = [];
             await withAuthenticatedTestApp(async app => {
                 await automationRoutes(app);
                 registerHostedAnalyticsRoutes(app);
@@ -709,7 +723,8 @@ describe('hosted analytics Data View source', () => {
                 const series = await kit.invokeAction(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1.localId, {
                     viewRef: { artifactId: artifact.id, revision }, range: { from, to: scheduledFor },
                 }, invocation);
-                expect(series).toMatchObject({ periods });
+                viewSeries = WorkflowMetricSeriesV1Schema.parse(series).periods;
+                expect(viewSeries).toEqual(periods);
             }, { authentication: 'real' });
             const view = await db.dataView.findUniqueOrThrow({ where: { id } });
             const source = PrivateBrokerAnalyticsViewDefinitionV1Schema.parse(JSON.parse(decryptString(
@@ -718,8 +733,8 @@ describe('hosted analytics Data View source', () => {
             const partition = hostedAnalyticsPartition(environment.projectSourceId, environment.id);
             const outcome = await runHostedAnalyticsViewEffect({ view, source, partition, env: process.env, signal: new AbortController().signal,
                 leaseExpiresAt: new Date(Date.now() + 20_000), queryExpiresAt: new Date(Date.now() + 20_000),
-                alertSeries: { scheduledFor, seasonality: 'none' } });
-            expect(outcome).toMatchObject({ status: 200, body: { ok: true, metricSeries: { periods } } });
+                alertSeries: { scheduledFor, seasonality } });
+            expect(outcome).toMatchObject({ status: 200, body: { ok: true, metricSeries: { periods: viewSeries } } });
         } finally {
             vi.unstubAllGlobals();
             await kit.dispose();

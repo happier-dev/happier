@@ -3,6 +3,9 @@ import type { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugi
 import { readBrokerSavedSecretConsentV1, type BrokerHostedSavedSecretConsentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { BrokerPressV1, BrokerSealedSecretV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 import {
     BrokerDataViewDeliveryOperandV1Schema, createBrokerDataViewDeliveryOperandContextV1, projectBrokerDataViewReadingV1,
     type BrokerDataViewDeliveryOperandV1, type BrokerDataViewDeliveryResultV1, type BrokerDataViewPrivateAlertResultV1,
@@ -54,6 +57,7 @@ export async function openPrivateBrokerDataViewDeliveryOperand(
 type Input = Readonly<{
     operand: BrokerDataViewDeliveryOperandV1;
     permissionId: string;
+    scheduleScope: Readonly<{ homeId: string; automationId: string; triggerId: string }>;
     previousObservation?: WorkflowAlertConditionStateV1;
     entries: readonly BrokerPinnedEntryRow[];
     settings: BrokerEntryKeyring & { databaseEnv?: NodeJS.ProcessEnv; analyticsEnv?: NodeJS.ProcessEnv };
@@ -192,10 +196,25 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             return failLook(unavailable.success ? unavailable.data.unavailable : 'series_unavailable', cleanupCode);
         }
         const { condition, includeFacts } = delivery;
-        const prior = input.previousObservation ?? null;
+        // Compare the signed View input and condition inside the Broker. Credential pins and
+        // approval/schedule revisions do not describe the measured series.
+        const comparisonSource = source.kind === 'database_query'
+            ? { kind: source.kind, engine: source.engine, definition: source.definition }
+            : source;
+        const comparison = createCanonicalJsonSigningInput({
+            schedule: input.scheduleScope, requester, viewId: operand.view.id, source: comparisonSource, condition,
+        });
+        const fingerprint = ({ privateKey }: BrokerEntryKeyring['key']) =>
+            encodeBase64(deriveKey(privateKey, 'happier:broker:data-view-comparison:v1', [comparison]), 'base64url');
+        const conditionIdentity = fingerprint(settings.key);
+        const previous = input.previousObservation;
+        // A retained Broker key can continue the comparison through key rotation.
+        const prior = previous && (previous.conditionFingerprint === conditionIdentity
+            || settings.previousKeys?.some(key => fingerprint(key) === previous.conditionFingerprint))
+            ? { ...previous, conditionFingerprint: conditionIdentity } : null;
         const observations = readWorkflowMetricAlertSeries({
             series: series.data, condition, prior, now: scheduledFor,
-            approvedConditionIdentity: input.permissionId, includeLimit: includeFacts === true || !!telegram,
+            approvedConditionIdentity: conditionIdentity, includeLimit: includeFacts === true || !!telegram,
         });
         const decision = foldWorkflowMetricAlertObservations(observations, prior);
         const latest = observations.at(-1);

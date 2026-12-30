@@ -277,6 +277,10 @@ export function projectNativeAnalyticsVisitSeries({
         measure === 'visits' ? undefined : bucket => bucket.visits ?? undefined);
 }
 
+export function nativeAnalyticsConversionPeriodMs(bucketMs: number, rollingWindowDays?: 7): number {
+    return (rollingWindowDays ?? 1) * bucketMs;
+}
+
 export function projectNativeAnalyticsConversionSeries({
     result, rollingWindowDays, ...window
 }: NativeSeriesWindow & Readonly<{
@@ -285,7 +289,7 @@ export function projectNativeAnalyticsConversionSeries({
 }>): AnalyticsViewSeriesResult {
     if (!result.conversionBuckets) return { unavailable: 'series_unavailable', provenance: { queryRef: window.viewRef } };
     return projectNativeAnalyticsSeries(window, result.conversionBuckets, bucket => bucket.conversionFromStart, false,
-        bucket => bucket.sampleCount, rollingWindowDays === undefined ? undefined : rollingWindowDays * window.bucketMs);
+        bucket => bucket.sampleCount, nativeAnalyticsConversionPeriodMs(window.bucketMs, rollingWindowDays));
 }
 
 type NativeSeriesWindow = Readonly<{
