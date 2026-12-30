@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { appListingCatalogFacts, appListingHeadlineFacts, appListingImage, appListingProse, curatedListingSentence } from './storeAppListingFacts';
+import { HAPPIER_PICKS_SOURCE_ID } from '@happier-dev/protocol/registries';
+import { appListingByline, appListingCatalogFacts, appListingHeadlineFacts, appListingImage, appListingProse, curatedListingSentence } from './storeAppListingFacts';
 
 const catalog = { title: 'Dokploy templates', url: 'https://templates.dokploy.com/meta.json' };
 
@@ -61,6 +62,32 @@ describe('curatedListingSentence', () => {
   it('says nothing for an item the curation does not describe', () => {
     expect(curatedListingSentence(pages, { kind: 'app', sourceId: 'templates', itemId: 'ntfy' })).toBeNull();
     expect(curatedListingSentence(pages, { kind: 'app', sourceId: 'other', itemId: 'uptime-kuma' })).toBeNull();
+  });
+});
+
+describe('appListingByline', () => {
+  const pages = (sourceId: string) => [{ sourceId, discovery: { items: [
+    { reference: { type: 'registryItem', kind: 'app', sourceId: 'templates', itemId: 'uptime-kuma' }, title: 'Uptime Kuma' },
+  ] } }] as never;
+  const summary = { kind: 'app', sourceId: 'templates', itemId: 'uptime-kuma' } as const;
+
+  it('says who makes the App, that Happier picked it, and its version', () => {
+    expect(appListingByline({ summary, curation: pages(HAPPIER_PICKS_SOURCE_ID), repository: null,
+      // The catalog files its own repository there and the App's project as the website.
+      website: 'https://github.com/louislam/uptime-kuma?tab=readme-ov-file',
+      sourceTitle: 'Service templates', version: 'Image tag 2' }))
+      .toEqual({ maker: 'louislam', pickedByHappier: true, sourceTitle: null, version: 'Image tag 2' });
+  });
+
+  it('names the catalog instead where Happier did not pick it, and the catalog’s own publisher before the repository’s account', () => {
+    expect(appListingByline({ summary: { ...summary, publisher: { name: 'Louis Lam' } }, curation: pages('someone-elses-catalog'),
+      repository: 'https://github.com/louislam/uptime-kuma', sourceTitle: 'Service templates', version: null }))
+      .toEqual({ maker: 'Louis Lam', pickedByHappier: false, sourceTitle: 'Service templates', version: null });
+  });
+
+  it('names no maker it cannot read', () => {
+    expect(appListingByline({ summary, curation: [], repository: 'https://git.example.test/a/b', website: 'https://uptime.example.test', sourceTitle: null, version: null }).maker).toBeNull();
+    expect(appListingByline({ summary, curation: [], repository: null, sourceTitle: null, version: null }).maker).toBeNull();
   });
 });
 

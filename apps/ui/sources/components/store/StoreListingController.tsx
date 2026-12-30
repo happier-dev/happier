@@ -241,7 +241,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
                 details={<StoreListingByline summary={item.summary} creatorProfile={item.creatorProfile}
                     follow={engagement.follow} showLikes={!likeInFooter} />}
                 {...(reportTarget ? { menuItems: [storeReportMenuAction({
-                    target: reportTarget, slug: item.summary.itemId, name: item.summary.title })] } : {})} />
+                    target: reportTarget, slug: item.summary.itemId, name: item.summary.title })], menuInPhoneBar: true } : {})} />
             {recipient && !packAdded && (opensHeldCopy || isAdoptableStoreArtifact(item.payload)) ? <CapabilityAddDetailAction /> : null}
             {packCopy ? <StoreAssetPackInstalled copy={packCopy} title={item.summary.title}
                 {...(packAdded && engagement.like ? { accessory: <StoreListingLikeButton like={engagement.like}

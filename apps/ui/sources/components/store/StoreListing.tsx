@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
-import { StoreListingPaneTitleContext, useStoreListingPaneTitleOverride } from './storeListingPaneTitle';
+import { StoreListingNameContext, StoreListingPaneTitleContext, useStoreListingName, useStoreListingPaneTitleOverride } from './storeListingPaneTitle';
 import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { StoreListingReference } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
@@ -289,13 +289,18 @@ export function StoreListingPage(
   }, [params.continuation, router]);
   const close = React.useCallback(() => leave(), [leave]);
   const kindWord = storeListingKindWord(props.reference);
-  const pageTitle = useStoreListingPaneTitleOverride(referenceKey(props.reference));
+  const selectionKey = referenceKey(props.reference);
+  const pageTitle = useStoreListingPaneTitleOverride(selectionKey);
+  const phone = useDeviceType() === 'phone';
+  const itemName = useStoreListingPaneTitleOverride(selectionKey);
   return (
     <StoreListingPageFrame>
-      {/* The listing names the item under its mark; the bar above names only what it is (or the surface it handed to). */}
-      <Stack.Screen options={{ headerTitle: pageTitle.title ?? kindWord }} />
+      {/* A phone's bar names the item, as its other pages' bars do (lab store `h:detail`). On a wide page the listing's
+          own head does, and the bar says only what it is (or the surface it handed to). */}
+      <Stack.Screen options={{ headerTitle: pageTitle.title ?? itemName.title ?? kindWord }} />
       <View style={[styles.pageColumn, maxWidth]}>
         <StoreListingPaneTitleContext.Provider value={pageTitle.set}>
+        <StoreListingNameContext.Provider value={phone ? itemName.set : null}>
           <StoreListingBody
             reference={props.reference}
             presentation="page"
@@ -303,6 +308,7 @@ export function StoreListingPage(
             onClose={close}
             onOpen={leave}
           />
+        </StoreListingNameContext.Provider>
         </StoreListingPaneTitleContext.Provider>
       </View>
     </StoreListingPageFrame>
@@ -399,6 +405,8 @@ function ListingContent(
 ): React.ReactNode {
   const { state, size } = props;
   const router = useRouter();
+  const item = 'item' in state ? state.item : null;
+  useStoreListingName(item === null ? null : 'summary' in item ? item.summary.title : item.title);
   const loading = (
     <ListingState
       kind="loading"

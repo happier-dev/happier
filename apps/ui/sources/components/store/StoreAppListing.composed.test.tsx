@@ -1227,6 +1227,27 @@ it('keeps the selected App and its open install sheet when its pane becomes phon
   }
 });
 
+it('names the App in the bar of its phone page and keeps its link behind the page’s menu', async () => {
+  const { StoreListingPage } = await import('./StoreListing');
+  const fixture = await createFixture();
+  viewport.width = 390;
+  const screen = await renderScreen(<StoreListingPage
+    reference={{ type: 'registryItem', kind: 'app', sourceId: fixture.sourceId, itemId: 'uptime-kuma' }} />);
+  try {
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.app.listing.header')).not.toBeNull());
+    const barTitles = screen.findAll(node => node.props.options?.headerTitle !== undefined).map(node => node.props.options.headerTitle);
+    expect(new Set(barTitles)).toEqual(new Set(['Uptime Kuma']));
+    // The version the install runs stands in the head: here the image tag, as the App names no release.
+    expect(screen.findByTestId('store.app.listing.header')!.findAll(node => node.children.includes(
+      t('capabilities.store.appPage.imageTagVersion', { tag: '2' }))).length).toBeGreaterThan(0);
+    const menu = screen.findAll(node => Array.isArray(node.props.actions) && node.props.testID === 'store.app.listing.header.menu')[0];
+    expect(menu?.props.actions.map((action: { title: string }) => action.title)).toEqual([t('shareSheet.copyLink')]);
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});
+
 it('withdraws the install sheet when its listing stops being presented (a route change away from it)', async () => {
   const { Modal } = await import('@/modal');
   const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');

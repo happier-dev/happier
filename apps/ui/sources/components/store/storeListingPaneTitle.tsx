@@ -15,6 +15,18 @@ export function useStoreListingPaneTitleOverride(selectionKey: string | null) {
   return { title: override && override.key === selectionKey ? override.title : null, set };
 }
 
+/** The phone page's bar names the item it shows; a pane and a wide page leave the name to the listing's own head. */
+export const StoreListingNameContext = React.createContext<((name: string | null) => void) | null>(null);
+
+export function useStoreListingName(name: string | null) {
+  const set = React.useContext(StoreListingNameContext);
+  React.useEffect(() => {
+    if (!set || name === null) return;
+    set(name);
+    return () => set(null);
+  }, [set, name]);
+}
+
 /** While mounted, the surrounding listing pane or page is titled `title`; leaving restores the listing's own. Null leaves it. */
 export function useStoreListingPaneTitle(title: string | null) {
   const set = React.useContext(StoreListingPaneTitleContext);
