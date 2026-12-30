@@ -230,6 +230,10 @@ function isEditRevisionRead(input: ReadQueryInput): input is ReturnType<typeof e
     return 'preferLatestForEditing' in input;
 }
 
+function isChartParameterComparison(input: ReadQueryInput): input is ReturnType<typeof chartParameterComparisonInput.parse> {
+    return 'chartParametersFrom' in input;
+}
+
 function queryRevisionRange(queryId: string) {
     // All revision row IDs use `queryId:revision`. The next character after ":" ends the index range.
     return { index: rowIndex, order: 'asc', range: { lower: `${queryId}:`, upper: `${queryId};` } } as const;
@@ -304,7 +308,7 @@ export const readSavedDatabaseQueryAction = {
                 ? projectSavedDatabaseQuery(revision)
                 : projectChartRevision(admitted.revision.value, revision, context);
         }
-        if ('chartParametersFrom' in read) {
+        if (isChartParameterComparison(read)) {
             const [previous, current] = await Promise.all([
                 readRevisionForRequester(read.chartParametersFrom, context),
                 readRevisionForRequester(read.chartParametersTo, context),
@@ -326,7 +330,7 @@ export const readSavedDatabaseQueryAction = {
     async observeRead(input: JsonValue, invalidate: PluginActionReadInvalidation, context: AccountDataContext) {
         const read = input as ReadQueryInput;
         // Editors and comparisons take snapshots. Only single exact revision readers subscribe.
-        if (isChartRevisionRead(read) || isEditRevisionRead(read) || 'chartParametersFrom' in read) return { dispose() {} };
+        if (isChartRevisionRead(read) || isEditRevisionRead(read) || isChartParameterComparison(read)) return { dispose() {} };
         const { collection, row } = await readRevisionForRequester(read, context);
         return collection.watch({ kind: 'row', rowId: row.rowId }, () => invalidate());
     },

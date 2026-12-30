@@ -127,7 +127,7 @@ async function inheritRepinnedViewParameters(
         const previousIndex = chartParameterSources?.[index];
         return previousIndex == null ? undefined : values[previousIndex];
     });
-    const lastOverride = inherited.findLastIndex(value => value !== undefined);
+    const lastOverride = inherited.reduce((last, value, index) => value === undefined ? last : index, -1);
     return parameters.map(({ defaultValue }, index) => {
         const value = inherited[index] ?? defaultValue;
         if (value === undefined) throw new PluginError({ code: 'database_saved_query_parameter_missing' });
