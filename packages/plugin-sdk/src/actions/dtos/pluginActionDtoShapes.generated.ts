@@ -57397,13 +57397,6 @@ export type ActionDtoShape_d8ac905115b97f3c = [
         directAdmission?: any | undefined;
     }
 ][0];
-export type ActionDtoShape_d8b08e3ecd89a856 = [
-    {
-        status: 'applied';
-        scope: ActionDtoShape_e1f335a6ed747447;
-        todo: ActionDtoShape_b662caebbcb23e37;
-    }
-][0];
 export type ActionDtoShape_d8ba142262364d89 = [
     {
         kind: 'custom';
