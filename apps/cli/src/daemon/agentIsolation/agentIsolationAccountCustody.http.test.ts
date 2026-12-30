@@ -10,6 +10,47 @@ import { expect, it, vi } from 'vitest';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
+it('distinguishes an unreachable Home from withdrawn Machine custody', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-wait-custody-'));
+  vi.stubEnv('HAPPIER_HOME_DIR', directory);
+  vi.resetModules();
+  const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
+  const { readHostAccountExecutionIdentity } = await import('./agentIsolationAccountCustody');
+  const accountId = 'installed-account';
+  const machineId = 'own-machine';
+  const { installationId } = await readOrCreateInstallationIdentity();
+  const claims = { sub: accountId, provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } };
+  const credentials = { token: `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`,
+    encryption: null, credentialProvenance: 'stored_session' as const };
+  let answer = 503;
+  const home = createServer((_request, response) => {
+    response.setHeader('content-type', 'application/json');
+    response.writeHead(answer).end(JSON.stringify(answer === 200 ? { machine: { id: machineId, installationId,
+      metadata: null, metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
+      dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+      access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+    } } : { error: answer === 401 ? 'invalid_token' : 'unavailable' }));
+  });
+  try {
+    home.listen(0, '127.0.0.1');
+    await once(home, 'listening');
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Missing fixture Home');
+    const qualify = () => readHostAccountExecutionIdentity({ credentials, catalogCredentials: credentials,
+      kind: 'agent', machineId, hostHomeServerIdentityId: 'srv_home',
+      serverHttpBaseUrl: `http://127.0.0.1:${address.port}`, isCurrent: () => true });
+    await expect(qualify()).rejects.toMatchObject({ code: 'project_requester_home_unavailable', retryable: true });
+    answer = 200;
+    await expect(qualify()).resolves.toMatchObject({ kind: 'isolated', separationRequired: false, requester: { accountId, machineId } });
+    answer = 401;
+    await expect(qualify()).resolves.toMatchObject({ kind: 'unknown' });
+  } finally {
+    home.closeAllConnections();
+    if (home.listening) await new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve()));
+    vi.unstubAllEnvs();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 it.each(['ordinary', 'stopped', 'withdrawn', 'foreign-machine', 'legacy'] as const)(
   'qualifies exact Machine and Session custody over HTTP (%s)', async scenario => {

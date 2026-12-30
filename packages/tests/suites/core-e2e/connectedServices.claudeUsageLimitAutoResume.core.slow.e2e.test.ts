@@ -56,6 +56,8 @@ import { SessionConnectedServiceAuthSwitchOptionsResultSchema, SessionConnectedS
 import { SESSION_USAGE_LIMIT_WAITS_PATH_V1, SessionUsageLimitWaitPageV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 import { callMachineRpc } from '../../../../apps/cli/src/session/transport/rpc/machineRpc';
+import { createRecoveryIntentFileStore } from '../../../../apps/cli/src/daemon/connectedServices/recoveryScheduler/recoveryIntentFileStore';
+import { connectedServiceRecoveryScopeKey } from '../../../../apps/cli/src/daemon/connectedServices/runtimeRegistry/target';
 
 // Real source daemon, relay, durable scheduler, Pending admission and Agent SDK.
 // Only the Claude executable and OAuth service are boundary fixtures.
@@ -88,7 +90,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     }
   }, 60_000);
 
-  type LimitFixtureOptions = { resumePromptMode?: 'standard' | 'custom' | 'off'; resetDelayMs?: number; workflow?: boolean };
+  type LimitFixtureOptions = { resumePromptMode?: 'standard' | 'custom' | 'off'; resetDelayMs?: number; workflow?: boolean; interruptibleHome?: boolean };
   async function prepareLimitedDaemon(options: LimitFixtureOptions) {
     const testDir = run.testDir(`claude-usage-limit-${randomUUID()}`);
     tokenServer = await startConnectedServiceRecoveryTokenServer({
@@ -102,6 +104,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       } }),
     });
     journey = await startFinJourneyFixture({
+      interruptibleHome: options.interruptibleHome,
       testDir,
       serverEnv: {
         // These cases read the Session many times a second while they wait.
@@ -679,12 +682,17 @@ describe('core e2e: Claude due usage-limit continuation', () => {
   }, 360_000);
   type Replacement = 'graceful stop' | 'SIGKILL';
   type DetachedLimitFixture = Awaited<ReturnType<typeof prepareLimitedDaemon>>;
-  async function replaceService({ testDir, home, enrolled, daemonEnv, fakeClaudeLogPath }: DetachedLimitFixture, stop: Replacement) {
+  async function replaceService({ testDir, home, enrolled, daemonEnv, fakeClaudeLogPath }: DetachedLimitFixture, stop: Replacement,
+    options: Readonly<{ offline?: true; original?: typeof enrolled.daemon }> = {}) {
     return await replaceTestDaemonWithoutStoppingSessions({
-      testDir: resolve(testDir, 'replacement'), happyHomeDir: enrolled.homeDir,
-      originalDaemon: enrolled.daemon, requireMachineControlReady: true,
+      testDir: resolve(testDir, options.original ? 'second-replacement' : 'replacement'), happyHomeDir: enrolled.homeDir,
+      originalDaemon: options.original ?? enrolled.daemon, requireMachineControlReady: !options.offline,
+      acceptStartupLocalControl: options.offline,
       ...(stop === 'graceful stop' ? { shutdown: 'graceful' } : {}),
-      afterOriginalDaemonExit: () => writeFile(fakeClaudeLogPath + '.accept', ''),
+      afterOriginalDaemonExit: () => {
+        if (options.offline) home.homeConnection?.interrupt();
+        return writeFile(fakeClaudeLogPath + '.accept', '');
+      },
       env: {
         ...process.env, CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
         HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(), HAPPIER_CLAUDE_CONFIG_DIR: resolve(enrolled.homeDir, '.claude'),
@@ -791,8 +799,9 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     }
   }, 660_000);
 
-  it.each(['graceful stop', 'SIGKILL', 'person Stop'] as const)('handles a standalone detached Run after %s before the provider reset', async (stop) => {
-    const prepared = await prepareLimitedDaemon({ resetDelayMs: 120_000, workflow: true });
+  it.each(['graceful stop', 'SIGKILL', 'person Stop', 'Home disconnect'] as const)('handles a standalone detached Run after %s before the provider reset', async (stop) => {
+    const disconnectHome = stop === 'Home disconnect';
+    const prepared = await prepareLimitedDaemon({ resetDelayMs: 120_000, workflow: true, interruptibleHome: disconnectHome });
     const { account, home, enrolled, fakeClaudeLogPath } = prepared;
     const ui = await connectUiPersonActionClient({ serverUrl: home.actionServerApiUrl, accountSecret: account.auth.accountSigningSeed });
     const act = signedMachineAction(prepared, ui);
@@ -837,11 +846,48 @@ describe('core e2e: Claude due usage-limit continuation', () => {
         return;
       }
       const oldPid = enrolled.daemon.state.pid;
-      replacement = await replaceService(prepared, stop);
+      replacement = disconnectHome ? await replaceService(prepared, 'graceful stop', { offline: true }) : await replaceService(prepared, stop);
       expect(replacement.state.pid).not.toBe(oldPid);
       expect(Date.now()).toBeLessThan(witness.resetAtMs);
       console.info('Saved ordinary Run limit and replacement service', { runId, ...witness, oldPid, newPid: replacement.state.pid });
-      const completion = await act(EXECUTION_RUN_WAIT_ACTION_ID_V1, { ...address, condition: 'terminal', timeoutSeconds: 180 });
+      if (disconnectHome) {
+        const connection = home.homeConnection;
+        if (!connection) throw new Error('Missing Home interruption boundary');
+        expect(replacement.state.machineControlReady).toBe(false);
+        connection.resume();
+        await waitFor(async () => {
+          try {
+            const run = ExecutionRunGetResponseSchema.parse(await act(EXECUTION_RUN_GET_ACTION_ID_V1, address)).run;
+            return Boolean(run.usageLimitRecovery);
+          } catch { return false; }
+        }, { timeoutMs: 95_000, context: 'offline replacement restores Run wait when Home connects' });
+        expect(Date.now()).toBeLessThan(witness.resetAtMs);
+        connection.interrupt();
+        const store = createRecoveryIntentFileStore(resolve(enrolled.homeDir, 'servers', enrolled.cliServerId,
+          'connected-services', 'temporary-throttle-recovery.json'));
+        const key = connectedServiceRecoveryScopeKey({ kind: 'run', runId });
+        await waitFor(() => record(store.readKeysAuthoritative([key]).get(key))?.status === 'awaiting_outcome',
+          { timeoutMs: Math.max(0, witness.resetAtMs - Date.now()) + 45_000, context: 'quota released while Home was unreachable' });
+        expect((await providerEvents(fakeClaudeLogPath)).filter(event => event.type === 'sdk_continuation_accepted')).toHaveLength(0);
+        const previous = replacement;
+        replacement = await replaceService(prepared, 'graceful stop', { offline: true, original: previous });
+        expect(replacement.state.pid).not.toBe(previous.state.pid);
+        expect(record(store.readKeysAuthoritative([key]).get(key))?.status).toBe('awaiting_outcome');
+        connection.resume();
+      }
+      const resumedClient = disconnectHome
+        ? await connectUiPersonActionClient({ serverUrl: home.actionServerApiUrl, accountSecret: account.auth.accountSigningSeed }) : ui;
+      const completion = await (async () => {
+        try {
+          if (disconnectHome) {
+            await waitFor(async () => {
+              try { return ExecutionRunGetResponseSchema.safeParse(await act(EXECUTION_RUN_GET_ACTION_ID_V1, address, resumedClient)).success; }
+              catch { return false; }
+            }, { timeoutMs: 95_000, context: 'replacement daemon reachable over Home' });
+          }
+          return await act(EXECUTION_RUN_WAIT_ACTION_ID_V1, { ...address, condition: 'terminal', timeoutSeconds: 180 }, resumedClient);
+        } finally { if (resumedClient !== ui) await resumedClient.close(); }
+      })();
       const reopened = await connectUiPersonActionClient({ serverUrl: home.actionServerApiUrl, accountSecret: account.auth.accountSigningSeed });
       try {
         const run = ExecutionRunGetResponseSchema.parse(await act(EXECUTION_RUN_GET_ACTION_ID_V1, address, reopened)).run;

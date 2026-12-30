@@ -152,7 +152,9 @@ export async function readHostAccountExecutionIdentity(input: Readonly<{
       ...(input.kind === 'automation' ? { hostAccountAutomation: custody } : { hostAccountAgent: custody }) });
   } catch (error) {
     input.signal?.throwIfAborted();
-    if (isPluginError(error) && error.code === 'project_requester_home_unavailable') throw error;
+    const { projectRequesterHomeReadFailure } = await import('@/daemon/sessionEncryption/requesterCurrentness');
+    const failure = projectRequesterHomeReadFailure(error);
+    if (isPluginError(failure) && failure.code === 'project_requester_home_unavailable') throw failure;
     return unavailable();
   }
 }

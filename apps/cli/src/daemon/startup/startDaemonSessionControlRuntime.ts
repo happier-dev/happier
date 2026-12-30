@@ -11461,9 +11461,10 @@ export async function startDaemonSessionControlRuntime(
     // Absence of a requester file does not assign an unknown Session to Alice.
     return parentSessionId === null || tracked ? params.connectedServicesMaterializationBaseDir : null;
   };
-  const restoreRunQuotaWait = (runId: string, signal: AbortSignal, mayCheckAccount: boolean, isCurrent = () => true) =>
+  const restoreRunQuotaWait = (runId: string, signal: AbortSignal, mayCheckAccount: boolean, isCurrent = () => true,
+    retainedDetachedInput = false) =>
     temporaryThrottleScheduler.restoreRunWait({
-      runId, signal,
+      runId, signal, retainedDetachedInput,
       ...(mayCheckAccount ? {
         quotaWake: {
           store: providerAccountUsageStore,
@@ -20144,7 +20145,8 @@ export async function startDaemonSessionControlRuntime(
       void machine.restoreRetainedRunWaits({
         signal: shutdownCancellationDomains.daemonWorkSignal,
         wait: (record, signal) => restoreRunQuotaWait(record.state.runId, signal,
-          !record.requesterWorkAttributionV1 || record.requesterWorkAttributionV1.accountId === params.externalActionAccountId),
+          !record.requesterWorkAttributionV1 || record.requesterWorkAttributionV1.accountId === params.externalActionAccountId,
+          undefined, record.state.sessionId === null),
         cancel: runId => temporaryThrottleScheduler.finishRun(runId),
       }).catch(() => logger.warn('[DAEMON RUN] Failed to restore execution run retry state'));
     },

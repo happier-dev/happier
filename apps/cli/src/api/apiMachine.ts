@@ -141,6 +141,8 @@ import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { configuration } from '@/configuration';
 import { projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { projectRequesterHomeReadFailure, readRequesterHomeActionFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
+import type { ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { ExecutionRunUpdateReplay } from '@/api/connection/executionRunUpdateReplay';
 import { resolveMachinePendingResetStartCapability, resolveMachineSessionInputAdmissionCapability } from '@/api/clientCompatibility/sessionSyncPendingInputServerContract';
@@ -1080,27 +1082,57 @@ export class ApiMachineClient {
                 const readHomeId = async () => this.lifecycleDependencies.resolveCurrentServerIdentityId
                     ? this.lifecycleDependencies.resolveCurrentServerIdentityId()
                     : await resolveServerProfileHomeIdentityId(this.machineRuntimeServerId);
-                const homeId = await readHomeId();
-                if (!homeId || requester.serverId !== homeId && requester.serverId !== this.machineRuntimeServerId) return null;
-                const runtime = await this.resolveInstalledAccountRuntime(signal, requester.accountId);
-                if (!runtime) return null;
-                const isCurrent = async () => !signal.aborted && this.rpcLifecycleRegistrations.at(-1) === registration
-                    && await runtime.isCurrent() && await runtime.isCustodyCurrent() && await readHomeId() === homeId;
-                const { readHostAccountExecutionIdentity } = await import('@/daemon/agentIsolation/agentIsolationAccountCustody');
-                const identity = await readHostAccountExecutionIdentity({ kind: 'agent', credentials: runtime.credentials,
-                    catalogCredentials: runtime.credentials, machineId: runtime.machineId, hostHomeServerIdentityId: homeId,
-                    serverHttpBaseUrl: runtime.serverHttpBaseUrl, isCurrent, signal });
-                if (identity.kind !== 'isolated' || identity.separationRequired || identity.requester.accountId !== requester.accountId) return null;
-                const { createExecutionRunNativeOperationOwner } = await import('@/daemon/agentRuntime/executionRunNativeOperation');
-                return { ...createExecutionRunNativeOperationOwner({ machine: this, agentIsolation, ingress: { signal },
-                    resolveRequesterIdentity: async () => identity }), isCurrent, reopensUnasked: () => true,
-                    resolveRuntime: ingress => this.resolveProjectFiniteRuntime(ingress),
-                    resolveInstalledAccountRuntime: async requestSignal => {
-                        const finite = await this.resolveProjectFiniteRuntime({ signal: requestSignal });
-                        return finite?.accountId === requester.accountId && finite.machineId === requester.machineId
-                            ? { ...finite, requesterIdentity: identity } : null;
-                    },
-                    materializeMemberRunConnectedServices: this.materializeMemberRunConnectedServices };
+                const readContext = async (connection: ManagedConnectionState): Promise<ExecutionRunProjectLaunchContext | null> => {
+                    if (connection.phase === 'auth_failed') return null;
+                    let homeId = await readHomeId();
+                    if (!homeId) {
+                        const snapshot = connection.phase === 'online'
+                            ? await this.lifecycleDependencies.resolveServerFeaturesSnapshot?.() : undefined;
+                        homeId = await readHomeId();
+                        if (!homeId && (snapshot?.status === 'error' || connection.phase !== 'online')) {
+                            if (snapshot?.status === 'error' && (snapshot.httpStatus === 401 || snapshot.httpStatus === 403)) return null;
+                            throw projectRequesterHomeReadFailure({ ok: false, errorCode: 'server_unreachable' });
+                        }
+                    }
+                    if (!homeId || requester.serverId !== homeId && requester.serverId !== this.machineRuntimeServerId) return null;
+                    const runtime = await this.resolveInstalledAccountRuntime(signal, requester.accountId, undefined, undefined, true);
+                    if (!runtime) return null;
+                    const isCurrent = async () => !signal.aborted && this.rpcLifecycleRegistrations.at(-1) === registration
+                        && await runtime.isCurrent() && await runtime.isCustodyCurrent() && await readHomeId() === homeId;
+                    const { readHostAccountExecutionIdentity } = await import('@/daemon/agentIsolation/agentIsolationAccountCustody');
+                    const identity = await readHostAccountExecutionIdentity({ kind: 'agent', credentials: runtime.credentials,
+                        catalogCredentials: runtime.credentials, machineId: runtime.machineId, hostHomeServerIdentityId: homeId,
+                        serverHttpBaseUrl: runtime.serverHttpBaseUrl, isCurrent, signal });
+                    if (identity.kind !== 'isolated' || identity.separationRequired || identity.requester.accountId !== requester.accountId) return null;
+                    const { createExecutionRunNativeOperationOwner } = await import('@/daemon/agentRuntime/executionRunNativeOperation');
+                    return { ...createExecutionRunNativeOperationOwner({ machine: this, agentIsolation, ingress: { signal },
+                        resolveRequesterIdentity: async () => identity }), isCurrent, reopensUnasked: () => true,
+                        resolveRuntime: ingress => this.resolveProjectFiniteRuntime(ingress),
+                        resolveInstalledAccountRuntime: async requestSignal => {
+                            const finite = await this.resolveProjectFiniteRuntime({ signal: requestSignal });
+                            return finite?.accountId === requester.accountId && finite.machineId === requester.machineId
+                                ? { ...finite, requesterIdentity: identity } : null;
+                        },
+                        materializeMemberRunConnectedServices: this.materializeMemberRunConnectedServices };
+                };
+                while (true) {
+                    signal.throwIfAborted();
+                    const observed = this.currentConnectionState;
+                    try {
+                        return await readContext(observed);
+                    } catch (error) {
+                        if (!readRequesterHomeActionFailure(error)) throw error;
+                    }
+                    const reconnected = Promise.withResolvers<void>();
+                    const unsubscribe = this.onConnectionStateChange(state => {
+                        if (state.phase === 'auth_failed' || state.phase === 'online' && state !== observed) reconnected.resolve();
+                    });
+                    try {
+                        await waitForObservation(reconnected.promise, signal);
+                    } finally {
+                        unsubscribe();
+                    }
+                }
             },
         });
     }
@@ -1210,7 +1242,7 @@ export class ApiMachineClient {
 
     private async resolveInstalledAccountRuntime(signal: AbortSignal, expectedAccountId?: string,
         onUnavailable?: Parameters<ApiMachineClient['resolveMachineSetupRuntime']>[0]['onUnavailable'],
-        capturedCredentials?: StoredCredentials): Promise<(MachineTerminalAccountReadRuntime & Readonly<{ isCurrent(): Promise<boolean>; isCustodyCurrent(): Promise<boolean> }>) | null> {
+        capturedCredentials?: StoredCredentials, preserveHomeReadFailure = false): Promise<(MachineTerminalAccountReadRuntime & Readonly<{ isCurrent(): Promise<boolean>; isCustodyCurrent(): Promise<boolean> }>) | null> {
         const unavailable = (reason: Parameters<NonNullable<typeof onUnavailable>>[0]) => {
             onUnavailable?.(reason);
             return null;
@@ -1223,7 +1255,7 @@ export class ApiMachineClient {
             if (!ownerCurrent()) return unavailable('runtime_closed');
             if (readInstallationIdentityIfExistsSync()?.installationId !== this.machineRuntimeInstallationId) return unavailable('installation');
             const accountId = await runWithServerHttpBaseUrl(this.machineRuntimeServerHttpBaseUrl,
-                () => this.getAccountId(signal));
+                () => this.getAccountId(signal, preserveHomeReadFailure));
             if (!accountId || expectedAccountId !== undefined && accountId !== expectedAccountId) return unavailable('account');
             if (!ownerCurrent()) return unavailable('runtime_closed');
             const credentials = capturedCredentials ?? await readStoredCredentialsForServerId(this.machineRuntimeServerId);
@@ -1237,7 +1269,10 @@ export class ApiMachineClient {
             const isCurrent = async () => !signal.aborted && ownerCurrent();
             return { serverId: this.machineRuntimeServerId, machineId: this.machine.id, accountId,
                 credentials, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl, isCurrent, isCustodyCurrent: credentialsCurrent };
-        } catch { return unavailable('exception'); }
+        } catch (error) {
+            if (preserveHomeReadFailure && readRequesterHomeActionFailure(error)) throw error;
+            return unavailable('exception');
+        }
     }
 
     /** Both mounted Action ingresses read the same current installed Account custody. */
@@ -8597,20 +8632,20 @@ export class ApiMachineClient {
         return readRestrictedMachineCredentialScope(this.token) === undefined ? await this.getAccountId(signal) : readAccountIdFromToken(this.token);
     }
 
-    private async getAccountId(signal?: AbortSignal): Promise<string | null> {
+    private async getAccountId(signal?: AbortSignal, preserveHomeReadFailure = false): Promise<string | null> {
         signal?.throwIfAborted();
         // A Restricted Machine bearer cannot establish a person-level Account runtime.
         if (readRestrictedMachineCredentialScope(this.token) !== undefined) return null;
+        const projectFailure = (error: unknown) => {
+            if (isAuthenticationError(error) && !this.connectionSupervisor) throw error;
+            if (preserveHomeReadFailure) {
+                const failure = projectRequesterHomeReadFailure(error);
+                if (readRequesterHomeActionFailure(failure)) throw failure;
+            }
+            return null;
+        };
         if (this.accountIdPromise) {
-            const pending = this.accountIdPromise.catch((error) => {
-                if (isAuthenticationError(error)) {
-                    if (this.connectionSupervisor) {
-                        return null;
-                    }
-                    throw error;
-                }
-                return null;
-            });
+            const pending = this.accountIdPromise.catch(projectFailure);
             // A joining admission owns its wait, not the acquisition another
             // caller started (which can also be awaiting Account currentness).
             return await (signal ? waitForObservation(pending, signal) : pending);
@@ -8695,13 +8730,7 @@ export class ApiMachineClient {
         this.accountIdPromise = p;
         const result = p.catch((error) => {
             this.accountIdPromise = null;
-            if (isAuthenticationError(error)) {
-                if (supervisor) {
-                    return null;
-                }
-                throw error;
-            }
-            return null;
+            return projectFailure(error);
         });
         // Only acquisition failure clears the shared promise; cancellation of
         // this reader must not invalidate another reader's pending acquisition.

@@ -38,6 +38,7 @@ export type DaemonState = {
   daemonLogPath?: string;
   machineControlReady?: boolean;
   homeRoute?: DaemonHomeRouteObservation;
+  localSessionControl?: import('../../../../../apps/cli/src/persistence').DaemonLocallyPersistedState['localSessionControl'];
 };
 
 export function daemonStatePath(happyHomeDir: string): string {
@@ -501,13 +502,14 @@ async function waitForPidExit(pid: number, timeoutMs: number): Promise<boolean> 
 async function waitForReplacementDaemonState(
   happyHomeDir: string,
   originalPid: number,
-  opts?: { timeoutMs?: number; requireMachineControlReady?: boolean },
+  opts?: { timeoutMs?: number; requireMachineControlReady?: boolean; acceptStartupLocalControl?: boolean },
 ): Promise<DaemonState> {
   const timeoutMs = opts?.timeoutMs ?? 45_000;
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     const state = await readDaemonState(happyHomeDir);
-    if (state && state.httpPort > 0 && state.pid > 0 && state.pid !== originalPid
+    if (state && (state.httpPort > 0 || opts?.acceptStartupLocalControl && (state.localSessionControl?.httpPort ?? 0) > 0)
+        && state.pid > 0 && state.pid !== originalPid
         && (!opts?.requireMachineControlReady || state.machineControlReady === true)) {
       try {
         process.kill(state.pid, 0);
@@ -1190,6 +1192,7 @@ export async function replaceTestDaemonWithoutStoppingSessions(params: {
   afterOriginalDaemonExit?: () => void | Promise<void>;
   cleanupDescendantsOnExit?: boolean;
   requireMachineControlReady?: boolean;
+  acceptStartupLocalControl?: boolean;
   cliLaunchSpec?: CliTestLaunchSpec;
 }): Promise<StartedDaemon> {
   await mkdir(params.testDir, { recursive: true });
@@ -1339,6 +1342,7 @@ export async function replaceTestDaemonWithoutStoppingSessions(params: {
       'waitForReplacementDaemonState',
       waitForReplacementDaemonState(params.happyHomeDir, originalState.pid, {
         timeoutMs: phaseTimeoutMs, requireMachineControlReady: params.requireMachineControlReady,
+        acceptStartupLocalControl: params.acceptStartupLocalControl,
       }),
       {
         ...baseDiagnostics,

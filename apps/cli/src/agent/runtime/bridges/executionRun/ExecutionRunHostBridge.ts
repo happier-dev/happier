@@ -3477,7 +3477,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         }
         return;
       }
-      const { interruptedInput: _released, usageLimitRecovery: _waitDisplay, ...released } = waiting;
+      let projectLaunchContext: ExecutionRunProjectLaunchContext | null | undefined;
+      if (sessionId === null && recovery.resolveProjectLaunchContext
+        && isInstalledAccountExecutionRun({ run: waiting, installedAccountId: this.runtimeAccountId })) {
+        projectLaunchContext = await recovery.resolveProjectLaunchContext(record, signal);
+        if (!isCurrent()) return;
+      }
+      const current = this.runs.get(runId)!;
+      const { interruptedInput: _released, usageLimitRecovery: _waitDisplay, ...released } = current;
       this.runs.set(runId, released);
       await this.enqueueMarkerWrite(runId, () => retainExecutionRunState(released));
       if (signal.aborted || this.runs.get(runId) !== released) return;
@@ -3485,14 +3492,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         await this.stopWithIntent(runId, 'explicit_stop', released);
         return;
       }
-      let projectLaunchContext: ExecutionRunProjectLaunchContext | undefined;
-      if (sessionId === null && recovery.resolveProjectLaunchContext
-        && isInstalledAccountExecutionRun({ run: released, installedAccountId: this.runtimeAccountId })) {
-        const context = await recovery.resolveProjectLaunchContext(record, signal);
-        if (signal.aborted || this.runs.get(runId) !== released) return;
-        if (!context) throw createExecutionRunCodedError('provider_authorization_changed', 'requester_not_current');
-        projectLaunchContext = context;
-      }
+      if (projectLaunchContext === null) throw createExecutionRunCodedError('provider_authorization_changed', 'requester_not_current');
       const resume = interruptedInput.reachedAgent && Boolean(released.resumeHandle);
       const result = await this.takeTurn(runId, {
         message: resume ? resumed.input : interruptedInput.text,

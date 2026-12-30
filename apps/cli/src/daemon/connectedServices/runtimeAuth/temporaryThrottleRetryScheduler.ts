@@ -95,15 +95,18 @@ function createDefaultTemporaryThrottleRetryStore(): DurableBackoffRecoveryStore
   ));
 }
 
-function isUnreleasedRunWait(intent: ConnectedServiceTemporaryThrottleRetryIntent | null): intent is ConnectedServiceTemporaryThrottleRetryIntent {
-  return intent?.scope?.kind === 'run' && (intent.status === 'waiting' || intent.status === 'checking');
+function isRestorableRunWait(intent: ConnectedServiceTemporaryThrottleRetryIntent | null, retainedDetachedInput = false):
+  intent is ConnectedServiceTemporaryThrottleRetryIntent {
+  // A detached Run can still be waiting for its Home after the quota scheduler released it.
+  return intent?.scope?.kind === 'run' && (intent.status === 'waiting' || intent.status === 'checking'
+    || retainedDetachedInput && intent.status === 'awaiting_outcome');
 }
 
-/** Read the scheduler's committed release boundary without scheduling work from an inventory reader. */
-export function hasPersistedExecutionRunRecoveryWait(runId: string): boolean {
+/** Classify retained input without scheduling work from an inventory reader. */
+export function hasPersistedExecutionRunRecoveryWait(runId: string, retainedDetachedInput: boolean): boolean {
   const key = connectedServiceRecoveryScopeKey({ kind: 'run', runId });
   const store = createDefaultTemporaryThrottleRetryStore();
-  return isUnreleasedRunWait(normalizeIntent(store.readAuthoritative?.(key) ?? store.read(key)));
+  return isRestorableRunWait(normalizeIntent(store.readAuthoritative?.(key) ?? store.read(key)), retainedDetachedInput);
 }
 
 function normalizeNonNegativeInteger(value: unknown): number | null {
@@ -543,7 +546,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
     matches(intent: ConnectedServiceTemporaryThrottleRetryIntent, context: RunQuotaWake): Promise<boolean>;
   }>): Promise<void> {
     const eligible = (intent: ConnectedServiceTemporaryThrottleRetryIntent | null): intent is ConnectedServiceTemporaryThrottleRetryIntent =>
-      isUnreleasedRunWait(intent) && intent.continuation?.recoveryKind === 'usage_limit' && intent.armedAtMs <= input.fetchedAtMs;
+      isRestorableRunWait(intent) && intent.continuation?.recoveryKind === 'usage_limit' && intent.armedAtMs <= input.fetchedAtMs;
     const wakes = [];
     for (const [sessionId, waiter] of this.#runWaiters) {
       const context = waiter.quotaWake;
@@ -568,7 +571,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
     await this.#scheduler.transact({
       sessionId,
       transaction: current => ({
-        intent: options?.preserveWaiting && isUnreleasedRunWait(current) ? current : null,
+        intent: options?.preserveWaiting && isRestorableRunWait(current) ? current : null,
         result: undefined,
       }),
     });
@@ -577,12 +580,17 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
   async restoreRunWait(input: Readonly<{
     runId: string;
     signal: AbortSignal;
+    retainedDetachedInput?: boolean;
     quotaWake?: RunQuotaWake;
     checkAccountLimit?: (intent: ConnectedServiceTemporaryThrottleRetryIntent) => Promise<ConnectedServiceAccountLimitAnswer>;
   }>): Promise<RestoredRunWaitResult> {
     const scope = { kind: 'run' as const, runId: input.runId };
     const intent = this.#scheduler.read(connectedServiceRecoveryScopeKey(scope), { schedule: false });
-    if (!isUnreleasedRunWait(intent) || !intent.continuation) return { status: 'unavailable' };
+    if (input.signal.aborted) return { status: 'cancelled' };
+    if (!isRestorableRunWait(intent, input.retainedDetachedInput) || !intent.continuation) return { status: 'unavailable' };
+    if (intent.status === 'awaiting_outcome') {
+      return { status: 'resumed', input: buildContinuationResumePrompt(intent.continuation) };
+    }
     const result = await this.waitForRecovery({ scope, restore: true, quotaWake: input.quotaWake,
       ...(input.checkAccountLimit && intent.groupId === null && intent.profileId && intent.continuation.recoveryKind === 'usage_limit'
         ? { checkAccountLimit: () => input.checkAccountLimit!(intent) } : {}),
@@ -626,7 +634,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
     try {
       if ('restore' in input) {
         const intent = this.#scheduler.read(sessionId, { schedule: false });
-        if (!isUnreleasedRunWait(intent)) return { status: 'unavailable' };
+        if (!isRestorableRunWait(intent)) return { status: 'unavailable' };
         armed = intent;
         this.#scheduler.hydrate({ schedule: restored => restored.sessionId === sessionId });
         waiter.onWaiting(intent);
@@ -648,7 +656,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
   }
 
   scheduleAttachedRunWaits(runIds: ReadonlySet<string>): void {
-    this.#scheduler.hydrate({ schedule: intent => isUnreleasedRunWait(intent) && intent.scope?.kind === 'run'
+    this.#scheduler.hydrate({ schedule: intent => isRestorableRunWait(intent) && intent.scope?.kind === 'run'
       && intent.continuation?.recoveryKind === 'usage_limit' && runIds.has(intent.scope.runId) });
   }
 

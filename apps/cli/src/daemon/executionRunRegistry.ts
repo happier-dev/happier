@@ -940,7 +940,7 @@ async function reconcileRetainedExecutionRunRecordInternal(
         return record;
       }
       if (!await isRetainedRunOwnerAlive(record, params.isPidAlive)) {
-        if (record.state.interruptedInput && hasPersistedExecutionRunRecoveryWait(runId)) {
+        if (record.state.interruptedInput && hasPersistedExecutionRunRecoveryWait(runId, record.state.sessionId === null)) {
           params.onReconciled?.(record, true);
           params.onRestingWithoutHost?.(record);
           return record;
