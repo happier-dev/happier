@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { Text } from '@/components/ui/text/Text';
 import { renderScreen } from '@/dev/testkit';
+import { readHostAccessibility } from '@/dev/testkit/render/readHostAccessibility';
 import { t } from '@/text';
 
 const viewport = vi.hoisted(() => ({ width: 1440, listeners: new Set<() => void>() }));
@@ -32,6 +33,11 @@ const editorOrigin = 'https://office.example.test';
 
 let screen: Awaited<ReturnType<typeof renderScreen>> | null = null;
 const mountedFrame = vi.fn();
+const mountedFile = vi.fn();
+function FileOnPage() {
+    React.useEffect(() => { mountedFile(); }, []);
+    return <Text testID="the-file">the file</Text>;
+}
 /** The mounted iframe's window: the browser's own object, so a stand-in here. */
 const view = Object.assign(new EventTarget(), { postMessage: vi.fn() }) as unknown as Window;
 const onClose = vi.fn();
@@ -44,7 +50,7 @@ const onUseNewest = vi.fn(async () => {});
 async function show(state: ConnectedEditorState) {
     const element = <ConnectedEditorPresenter fileName="prices.xlsx" state={state} selected={review} onClose={onClose} onLeave={() => {}}
         onFrameEvent={onFrameEvent} onTryAgain={onTryAgain} onDownload={onDownload}
-        viewer={(notice) => <>{notice}<Text>the file</Text></>}
+        viewer={(notice) => <>{notice}<FileOnPage /></>}
         twoVersions={(refused) => <ConnectedEditorTwoVersions changed={refused.changed} stopped={refused.stopped}
             yours={<Text>{`kept ${refused.recoveryId}`}</Text>} newest={<Text>newest file</Text>} onSaveCopy={onSaveCopy} onUseNewest={onUseNewest} />} />;
     if (screen) await screen.update(element);
@@ -73,8 +79,22 @@ afterEach(async () => {
 });
 
 describe('a document in the person’s own editor', () => {
-    it('gives the file its page back in every state except opening, open and closing', async () => {
-        for (const state of [{ kind: 'opening' }, { kind: 'open', launch }, { kind: 'closing', review }] as const) {
+    it('keeps the file on its page, out of reach, until the editor has it, so a refusal shows it at once', async () => {
+        const reach = () => readHostAccessibility(screen!.findByTestId('the-file')!);
+        const free = { inert: false, hidden: false, pointerBlocked: false };
+        await show({ kind: 'idle' });
+        expect(reach()).toEqual(free);
+        await show({ kind: 'opening' });
+        expect(screen!.findByTestId('connected-editor-opening')).not.toBeNull();
+        expect(reach()).toEqual({ inert: true, hidden: true, pointerBlocked: true });
+        await show({ kind: 'ended', review, neverOpened: true, outcome: { kind: 'refused', code: 'office_editor_discovery_unreachable' } });
+        expect(screen!.findByTestId('connected-editor-try-again')).not.toBeNull();
+        expect(reach()).toEqual(free);
+        expect(mountedFile).toHaveBeenCalledOnce();
+    });
+
+    it('gives the file its page back in every state except open and closing', async () => {
+        for (const state of [{ kind: 'open', launch }, { kind: 'closing', review }] as const) {
             await show(state);
             expect(text()).not.toContain('the file');
             expect(text()).toContain('prices.xlsx');
