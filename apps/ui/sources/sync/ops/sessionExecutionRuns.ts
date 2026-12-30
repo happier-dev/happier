@@ -269,9 +269,7 @@ function ensureExecutionRunUserMessageAllowed(sessionId: string): { ok: false; e
     const state = storage.getState();
     const session = state.sessions[sessionId] ?? null;
     if (!session) return null;
-    return canSendUserMessageToSession(session, {
-        resumeCapabilityOptions: { accountSettings: state.settings },
-    }) ? null : createSessionMessageNotResumableResult();
+    return canSendUserMessageToSession(session) ? null : createSessionMessageNotResumableResult();
 }
 
 function notifyExecutionRunMutationSuccess(

@@ -235,6 +235,7 @@ import { applyOrderedComposerSelection, applyPermissionModeSelection, waitForPen
 import { t, tLoose } from "@/text";
 import { translateUsageLimitRecoveryPresentationKey } from "@/components/sessions/usageLimitRecovery/translateUsageLimitRecoveryPresentationKey";
 import { isSessionMachineMissing, useSessionMachineAccessRemoved, useSessionMachineListing } from "@/components/sessions/access/sessionMachineAccessRemoved";
+import { readSessionResumeCapabilityOptions } from '@/sync/domains/session/input/readSessionResumeCapabilityOptions';
 import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import { trackMessageSent } from "@/track";
 import { randomUUID } from "@/platform/randomUUID";
@@ -5567,7 +5568,7 @@ export function useSessionComposerController({
         isMachineReachable,
         machineReachability,
         allowInputWhileInactive: isVoiceComposer
-            || (resumeEligibility === 'unknown' && isResumable),
+            || (resumeEligibility === 'unknown' && (isResumable || (hasWriteAccess && ownerMetadata !== null))),
         embeddedReadOnlyNotice: embedded?.readOnlyNotice,
         externalOperationBlocksNewOperation: externalSessionOperationShell.blocksNewOperation,
         externalControlFooter,
@@ -10059,10 +10060,11 @@ export function useSessionComposerController({
                                         explicitMode: nonSteerableExplicitMode ?? explicitSubmitMode,
                                         forceImmediate: forceImmediateSend,
                                         profileId: liveComposerState.profileId ?? null,
-                                        resumeCapabilityOptions: {
-                                            ...resumeCapabilityOptions,
-                                            accountSettings: storage.getState().settings,
-                                        },
+                                        resumeCapabilityOptions: readSessionResumeCapabilityOptions(sessionForSubmit, {
+                                            serverId: sessionRouteServerId,
+                                            accountLifetime: acceptedOutboundAccountLifetime,
+                                            machineId: reachableMachineTarget?.machineId,
+                                        }),
                                         resumeTargetOverride: reachableMachineTarget
                                             ? {
                                                 machineId: reachableMachineTarget.machineId,
@@ -10369,10 +10371,11 @@ export function useSessionComposerController({
                                     explicitMode: nonSteerableExplicitMode ?? explicitSubmitMode,
                                     forceImmediate: forceImmediateSend,
                                     profileId: liveComposerState.profileId ?? null,
-                                    resumeCapabilityOptions: {
-                                        ...resumeCapabilityOptions,
-                                        accountSettings: storage.getState().settings,
-                                    },
+                                    resumeCapabilityOptions: readSessionResumeCapabilityOptions(sessionForSubmit, {
+                                        serverId: sessionRouteServerId,
+                                        accountLifetime: acceptedOutboundAccountLifetime,
+                                        machineId: reachableMachineTarget?.machineId,
+                                    }),
                                     resumeTargetOverride: reachableMachineTarget
                                         ? {
                                             machineId: reachableMachineTarget.machineId,

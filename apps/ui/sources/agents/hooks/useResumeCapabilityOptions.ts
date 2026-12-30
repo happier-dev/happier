@@ -1,8 +1,10 @@
 import * as React from 'react';
 
-import { readCurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
-import { buildResumeCapabilityOptionsFromUiState } from '@/agents/registry/registryUiBehavior';
+import {
+    buildResumeCapabilityOptions,
+    RESUME_AGENT_PROJECTION_SECTIONS,
+} from '@/agents/runtime/buildResumeCapabilityOptions';
 import type { AgentPluginSettingsSnapshot } from '@/agents/registry/registryUiBehavior';
 import type { ResumeCapabilityOptions } from '@/agents/runtime/resumeCapabilities';
 import type { Settings } from '@/sync/domains/settings/settings';
@@ -23,47 +25,18 @@ export function useResumeCapabilityOptions(opts: {
     resumeCapabilityOptions: ResumeCapabilityOptions;
 } {
     const { snapshot: acpCatalog } = useAcpCatalogForServer(opts.serverId, opts.accountScope);
-    const acpCatalogSnapshot = acpCatalog && !acpCatalog.stale ? acpCatalog.catalog : undefined;
     const projection = useDaemonMergedProjectionInputs({
-        sections: ['agentsById'],
+        sections: RESUME_AGENT_PROJECTION_SECTIONS,
         machineId: opts.machineId,
         serverId: opts.serverId,
         enabled: opts.enabled !== false && opts.agentId !== null && opts.agentId !== undefined,
         load: opts.load,
     });
-    const linkedSessionCurrentAgent = React.useMemo(() => {
-        if (projection.phase !== 'ready' || !opts.agentId) return null;
-        const externalSessions = projection.inputs?.pluginProjectionV2
-            ?.agentsById[opts.agentId]
-            ?.externalSessions;
-        if (!externalSessions) return null;
-        return {
-            identity: externalSessions.agent,
-            sourceKinds: externalSessions.sources.map((source) => source.sourceKind),
-        };
-    }, [opts.agentId, projection.inputs, projection.phase]);
-    const currentAgentCapabilities = React.useMemo(() => (
-        projection.phase === 'ready'
-            ? readCurrentProjectedAgentCapabilities({
-                projection: projection.inputs?.pluginProjectionV2,
-                agentId: opts.agentId,
-            })
-            : null
-    ), [opts.agentId, projection.inputs?.pluginProjectionV2, projection.phase]);
-
-    const resumeCapabilityOptions = React.useMemo(() => {
-        const base = buildResumeCapabilityOptionsFromUiState({
-            settings: opts.settings,
-            pluginSettings: opts.pluginSettings,
-            results: undefined,
-        });
-        return {
-            ...base,
-            acpCatalogSnapshot,
-            linkedSessionCurrentAgent,
-            currentAgentCapabilities,
-        };
-    }, [acpCatalogSnapshot, currentAgentCapabilities, linkedSessionCurrentAgent, opts.pluginSettings, opts.settings]);
+    const readyProjection = projection.phase === 'ready' ? projection.inputs?.pluginProjectionV2 : undefined;
+    const { agentId, settings, pluginSettings } = opts;
+    const resumeCapabilityOptions = React.useMemo(() => buildResumeCapabilityOptions({
+        agentId, settings, pluginSettings, acpCatalog, projection: readyProjection,
+    }), [agentId, settings, pluginSettings, acpCatalog, readyProjection]);
 
     return { resumeCapabilityOptions };
 }

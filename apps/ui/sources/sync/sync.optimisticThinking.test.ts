@@ -3273,7 +3273,9 @@ describe('sync.sendMessage optimistic thinking', () => {
         await vi.runAllTimersAsync();
 
         expect(emitWithAck).not.toHaveBeenCalled();
-        expect(storage.getState().sessionPending[sessionId]?.messages ?? []).toEqual([]);
+        expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([
+            expect.objectContaining({ localId: 'p-retry-blocked', text: 'do not retry', sendState: 'failed' }),
+        ]);
         expect((sync as any).pendingMessageCommitRetryTimers.has(`${sessionId}:p-retry-blocked`)).toBe(false);
         vi.useRealTimers();
     });

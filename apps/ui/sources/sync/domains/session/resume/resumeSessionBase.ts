@@ -1,3 +1,4 @@
+import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { ResumeSessionOptions } from '@/sync/ops';
 import type { ResumeCapabilityOptions } from '@/agents/runtime/resumeCapabilities';
@@ -5,6 +6,7 @@ import {
     canResumeOrContinueSessionWithOptions,
     getAgentVendorResumeId,
     resolveConfiguredAcpBackendId,
+    resolveSessionResumeEligibility,
 } from '@/agents/runtime/resumeCapabilities';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
@@ -35,11 +37,14 @@ export function buildResumeSessionBaseOptionsFromSession(opts: {
     resumeTargetOverride?: ResumeSessionTargetOverride | null;
     permissionOverride?: PermissionModeOverrideForSpawn | null;
     modelOverride?: ModelOverrideForSpawn | null;
+    deferUnknownResumeToMachine?: boolean;
 }): ResumeSessionBaseOptions | null {
     const { sessionId, session, resumeCapabilityOptions, resumeTargetOverride, permissionOverride, modelOverride } = opts;
     const metadata = readSessionOwnerMetadataView(session);
 
-    const reachableTarget = readMachineControlTargetForSession(sessionId);
+    const reachableTarget = readMachineControlTargetForSession(
+        session.serverId ? { serverId: session.serverId, sessionId } : sessionId,
+    );
     const machineId = normalizeNonEmptyString(resumeTargetOverride?.machineId)
         ?? normalizeNonEmptyString(reachableTarget?.machineId);
     const directory = readWorkspacePathSpellingV1(resumeTargetOverride?.directory)
@@ -56,7 +61,10 @@ export function buildResumeSessionBaseOptionsFromSession(opts: {
     // Wake/resume still needs to work (e.g. pending-queue wake) and should attach the vendor id only when present.
     // A provider session that never started (no vendor resume id persisted) is still
     // continuable by a fresh spawn against the same Happier session (QA A-F5).
-    if (!canResumeOrContinueSessionWithOptions(metadata, resumeCapabilityOptions)) return null;
+    const eligibility = opts.deferUnknownResumeToMachine
+        ? resolveSessionResumeEligibility(metadata, resumeCapabilityOptions)
+        : canResumeOrContinueSessionWithOptions(metadata, resumeCapabilityOptions) ? 'eligible' : 'ineligible';
+    if (eligibility === 'ineligible') return null;
 
     if (configuredAcpBackendId !== null) {
         return {
@@ -77,7 +85,9 @@ export function buildResumeSessionBaseOptionsFromSession(opts: {
     const agentTarget = defaultTarget?.agentTarget ?? null;
     if (!agentId || !agentTarget) return null;
 
-    const resume = getAgentVendorResumeId(metadata, agentId, resumeCapabilityOptions);
+    const resume = eligibility === 'unknown'
+        ? resolveVendorResumeIdFromSessionMetadata(agentId, metadata)
+        : getAgentVendorResumeId(metadata, agentId, resumeCapabilityOptions);
     const runtimeDescriptorV1 = readRuntimeDescriptorV1FromMetadata(metadata);
 
     return {

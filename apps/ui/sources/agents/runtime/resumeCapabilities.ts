@@ -43,7 +43,8 @@ export type ResumeCapabilityOptions = {
     /**
      * Exact lifecycle declaration from a ready daemon V2 projection. It is
      * required for non-bundled Agent resume paths; presentation backing is not
-     * a substitute for this current fact.
+     * a substitute for this current fact. Null means the ready projection
+     * could not supply a current Agent; undefined means no V2 answer arrived.
      */
     currentAgentCapabilities?: CurrentProjectedAgentCapabilities | null;
 };
@@ -94,13 +95,29 @@ export function resolveConfiguredAcpBackendId(params: Readonly<{
  * is unknown to the current catalog, malformed, or silent about load support
  * fails closed: presentation must never offer a resume the runtime will reject.
  */
-function canConfiguredAcpBackendResume(backendId: string, options?: ResumeCapabilityOptions): boolean {
+function resolveConfiguredAcpBackendResumeEligibility(
+    backendId: string,
+    options?: ResumeCapabilityOptions,
+): SessionResumeEligibility {
+    if (!isConfiguredAcpBackendEnabled(backendId, options)) return 'ineligible';
     const catalog = options?.acpCatalogSnapshot;
-    if (catalog?.status !== 'ready') return false;
-    const backend = catalog.record.definitions.find((candidate) => candidate.id === backendId) ?? null;
-    if (backend?.capabilities.supportsLoadSession !== true) return false;
+    if (catalog?.status !== 'ready') return 'unknown';
+    const backend = catalog.record.definitions.find((candidate) => candidate.id === backendId);
+    return backend?.capabilities.supportsLoadSession === true ? 'eligible' : 'ineligible';
+}
 
-    return isConfiguredAcpBackendEnabled(backendId, options);
+function canConfiguredAcpBackendResume(backendId: string, options?: ResumeCapabilityOptions): boolean {
+    return resolveConfiguredAcpBackendResumeEligibility(backendId, options) === 'eligible';
+}
+
+function resolveConfiguredAcpSessionResumeEligibility(
+    metadata: SessionMetadata,
+    backendId: string,
+    options?: ResumeCapabilityOptions,
+): SessionResumeEligibility {
+    const linkedSession = resolveLinkedExternalSessionMetadataV1(metadata, 'stored');
+    if (linkedSession.ok || linkedSession.error !== 'linked_session_not_found') return 'ineligible';
+    return resolveConfiguredAcpBackendResumeEligibility(backendId, options);
 }
 
 export function canAgentResume(agent: string | null | undefined, options?: ResumeCapabilityOptions): boolean {
@@ -177,7 +194,7 @@ function resolveExplicitAgentId(agent: string | null | undefined): string | null
 
 function matchesCurrentExternalLink(
     metadata: SessionMetadata,
-    currentAgent: CurrentProjectedAgentCapabilities,
+    currentAgent: Pick<CurrentProjectedAgentCapabilities, 'agentId' | 'identity'>,
     providerSessionId: string | null,
 ): boolean {
     const linkedSession = resolveLinkedExternalSessionMetadataV1(metadata, 'stored');
@@ -261,10 +278,7 @@ export function canResumeSessionWithOptions(metadata: SessionMetadata | null | u
 
     const configuredAcpBackendId = resolveConfiguredAcpBackendId({ metadata });
     if (configuredAcpBackendId !== null) {
-        const metadataRecord = asRecord(metadata);
-        const linkedSession = resolveLinkedExternalSessionMetadataV1(metadataRecord, 'stored');
-        if (linkedSession.ok || linkedSession.error !== 'linked_session_not_found') return false;
-        return canConfiguredAcpBackendResume(configuredAcpBackendId, options);
+        return resolveConfiguredAcpSessionResumeEligibility(metadata, configuredAcpBackendId, options) === 'eligible';
     }
 
     const agentId = resolveAgentIdFromSessionMetadata(metadata) ?? resolveAgentIdFromFlavor(flavor);
@@ -342,6 +356,21 @@ export function resolveSessionResumeEligibility(
     if (!metadata) return 'unknown';
     // Such a Machine keeps the conversation itself and reopens it for the next message.
     if (isMachineStartedByWaitingInput(machine)) return 'eligible';
+    const configuredAcpBackendId = resolveConfiguredAcpBackendId({ metadata });
+    if (configuredAcpBackendId !== null) {
+        return resolveConfiguredAcpSessionResumeEligibility(metadata, configuredAcpBackendId, options);
+    }
+
+    if (options?.currentAgentCapabilities === undefined) {
+        const agentId = readRuntimeDescriptorV1FromMetadata(metadata)?.agentId;
+        if (agentId && !isBundledAgentId(agentId)) {
+            const target = resolveAgentExecutionTargetFromSessionMetadata(metadata);
+            const providerSessionId = resolveVendorResumeIdFromSessionMetadata(agentId, metadata);
+            if (target && matchesCurrentExternalLink(metadata, { agentId, identity: target.identity }, providerSessionId)
+                && (providerSessionId !== null || canFreshSpawnMissingVendorResumeId(metadata))) return 'unknown';
+        }
+    }
+
     return canResumeOrContinueSessionWithOptions(metadata, options) ? 'eligible' : 'ineligible';
 }
 

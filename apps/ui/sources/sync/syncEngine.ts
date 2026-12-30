@@ -438,7 +438,7 @@ import { getSessionListScrollActive, publishSessionListScrollActivity } from './
 import { clearMountedSessionRealtimeScmConsumerScopes } from './runtime/sessionRealtimeScmConsumers';
 import { resolveSessionLiveConsumption, resolveSessionScmMutationSignal } from './runtime/sessionLiveConsumption';
 import { resolveAgentIdFromFlavor } from '@/agents/catalog/catalog';
-import type { ResumeCapabilityOptions } from '@/agents/runtime/resumeCapabilities';
+import { readSessionResumeCapabilityOptions } from '@/sync/domains/session/input/readSessionResumeCapabilityOptions';
 import {
     catchUpTranscriptSourceWindow,
     readInitialTranscriptSourceWindow,
@@ -1270,9 +1270,7 @@ function ensureSessionRuntimeAfterCommittedPrompt(params: Readonly<{
     const resumeOptions = getPendingQueueWakeResumeOptions({
         sessionId: params.sessionId,
         session: params.session,
-        resumeCapabilityOptions: params.accountLifetime
-            ? {}
-            : { accountSettings: storage.getState().settings },
+        resumeCapabilityOptions: readSessionResumeCapabilityOptions(params.session, { ...params, machineId }),
         resumeTargetOverride: { machineId, directory },
     });
     if (!resumeOptions) return;
@@ -5674,9 +5672,7 @@ class Sync {
             }
         }
 
-        assertCanSendUserMessageToSession(session, {
-            resumeCapabilityOptions: { accountSettings: storage.getState().settings },
-        });
+        assertCanSendUserMessageToSession(session, options);
 
         this.markSessionLiveTailIntent(sessionId);
         storage.getState().markSessionOptimisticThinking(sessionId);
@@ -6139,7 +6135,10 @@ class Sync {
                 localId: pending.localId,
                 configuredMode: state.settings.sessionMessageSendMode,
                 busySteerSendPolicy: state.settings.sessionBusySteerSendPolicy,
-                resumeCapabilityOptions: { accountSettings: state.settings },
+                resumeCapabilityOptions: readSessionResumeCapabilityOptions(session, {
+                    serverId: outboxScope.serverId,
+                    accountLifetime: options?.accountLifetime,
+                }),
                 permissionOverride: getPermissionModeOverrideForSpawn(session),
                 callerSurface: deliveryIntent === 'interrupt_and_send'
                     ? 'pending_message_send_now'
@@ -6231,10 +6230,8 @@ class Sync {
                 scheduleRetryWithBackoff();
                 return;
             }
-            if (!canSendUserMessageToSession(session, {
-                resumeCapabilityOptions: { accountSettings: storage.getState().settings },
-            })) {
-                storage.getState().removePendingMessage(params.sessionId, params.localId);
+            if (!canSendUserMessageToSession(session)) {
+                storage.getState().upsertPendingMessage(params.sessionId, { ...pending, sendState: 'failed' });
                 storage.getState().clearSessionOptimisticThinking(params.sessionId);
                 clearRetry();
                 return;
@@ -6626,10 +6623,6 @@ class Sync {
 
         const port = this.createSessionSubmitPort();
 
-        const resumeCapabilityOptions: ResumeCapabilityOptions = {
-            accountSettings: state.settings,
-        };
-
         const result = await submitUiSessionMessage(port, {
             sessionId,
             ...(options?.actionContext ? { actionContext: options.actionContext } : {}),
@@ -6649,7 +6642,7 @@ class Sync {
             forceImmediate: options?.forceImmediate === true,
             hostAdmissionOrigin: options?.hostAdmissionOrigin,
             onOutboundHandoff: options?.onOutboundHandoff,
-            resumeCapabilityOptions,
+            resumeCapabilityOptions: readSessionResumeCapabilityOptions(session, options),
             permissionOverride: getPermissionModeOverrideForSpawn(session),
             callerSurface: options?.callerSurface ?? 'sync_submit_message',
         });

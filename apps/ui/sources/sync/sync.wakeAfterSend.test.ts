@@ -111,9 +111,14 @@ import {
     primeServerFeaturesSnapshot,
     resetServerFeaturesClientForTests,
 } from '@/sync/api/capabilities/serverFeaturesClient';
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import {
+    applyAcknowledgedAcpCatalog,
+    resetAcpCatalogSnapshotsForTests,
+} from '@/sync/store/settings/acpCatalogSnapshot';
 import { getActiveServerAccountScope } from './domains/scope/activeServerAccountScope';
 import {
     captureActiveServerAccountScopeLifetime,
@@ -648,6 +653,7 @@ describe('sync.sendMessage wake-after-send', () => {
         expect(storage.getState().sessionPending[sessionId]).toBeUndefined();
     });
 
+
     it('rejects submitMessage when the session cannot be hydrated instead of falling back to direct send', async () => {
         const sessionId = 's_missing_pending_submit';
         storage.getState().applySettings({
@@ -844,4 +850,175 @@ describe('sync.sendMessage wake-after-send', () => {
         });
     });
 
+
+    describe('stopped registry Agent input', () => {
+        const sessionId = 's_stopped_registry_agent';
+        const localId = 'registry-input';
+        const backendId = 'registry-f6f3c5c8f04a-goose';
+        const text = 'continue this conversation';
+        const rawRecord = { role: 'user', content: { type: 'text', text }, meta: {} } as const;
+
+        beforeEach(() => {
+            storage.getState().applyMachines([createMachine({ id: 'm1' })]);
+            const session = createPlainSession({ sessionId });
+            storage.getState().applySessions([{
+                ...session,
+                pendingVersion: 2,
+                metadata: {
+                    ...session.metadata!,
+                    flavor: 'goose',
+                    acpTransportV1: { v: 1, provider: 'goose' },
+                    gooseSessionId: '20261229_7',
+                },
+            }]);
+        });
+
+        afterEach(resetAcpCatalogSnapshotsForTests);
+
+        function publishCatalog(id: string, supportsLoadSession: boolean) {
+            const scope = getActiveServerAccountScope();
+            if (!scope) throw new Error('Missing test Home Account');
+            applyAcknowledgedAcpCatalog(scope, AcpCatalogRecordV1Schema.parse({
+                v: 1,
+                definitions: [{
+                    id, name: id, title: id, launch: { kind: 'command', command: id, args: [] },
+                    env: {}, capabilities: { supportsLoadSession }, createdAt: 1, updatedAt: 1,
+                }],
+            }), 1, true);
+        }
+
+        function seedPending(source: 'server_pending' | 'local_outbound') {
+            storage.getState().upsertPendingMessage(sessionId, {
+                id: localId, localId, source, deliveryStatus: 'queued',
+                createdAt: 1, updatedAt: 1, text, rawRecord,
+            });
+        }
+
+        it.each([false, true])('direct send wakes the saved conversation (catalog loaded: %s)', async (catalogLoaded) => {
+            if (catalogLoaded) publishCatalog(backendId, true);
+            const { sync } = await import('./sync');
+            sync.resetMessageTransport();
+            vi.spyOn(apiSocket, 'sessionRPC').mockRejectedValue(createRpcMethodNotAvailableError());
+            vi.spyOn(apiSocket, 'emitWithAck').mockResolvedValue({ ok: true, id: 'committed', seq: 1, localId, didWrite: true });
+            await expect(sync.sendMessage(sessionId, text, undefined, undefined, { localId }))
+                .resolves.toMatchObject({ localId, persistence: 'transcript_committed' });
+            await vi.waitFor(() => expect(machineRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
+                machineId: 'm1',
+                payload: expect.objectContaining({ backendTarget: expect.objectContaining({ configuredBackendId: backendId }) }),
+            })));
+        });
+
+        it('refuses Harbor when its Home catalog declares no load support', async () => {
+            const session = createPlainSession({ sessionId });
+            storage.getState().applySessions([{
+                ...session,
+                metadata: { ...session.metadata!, flavor: 'acp:harbor' },
+            }]);
+            publishCatalog('harbor', false);
+            const { sync } = await import('./sync');
+            sync.resetMessageTransport();
+            const transport = vi.spyOn(apiSocket, 'emitWithAck');
+            await expect(sync.sendMessage(sessionId, text, undefined, undefined, { localId }))
+                .rejects.toMatchObject({ code: 'SESSION_NOT_RESUMABLE' });
+            expect(transport).not.toHaveBeenCalled();
+            expect(machineRpcSpy).not.toHaveBeenCalled();
+        });
+
+        it('wakes Send now with the persisted conversation while the ACP catalog is missing', async () => {
+            const { sync } = await import('./sync');
+            seedPending('server_pending');
+            const request = apiSocket.request.bind(apiSocket);
+            vi.spyOn(apiSocket, 'request').mockImplementation(async (path, init) => {
+                if (path === `/v2/sessions/${sessionId}/pending/${localId}/action`) {
+                    const { requestedAction } = JSON.parse(String(init?.body));
+                    return Response.json({ didUpdate: true, requestedAction });
+                }
+                return request(path, init);
+            });
+
+            await expect(sync.sendPendingMessageNow(sessionId, { localId, createdAt: 1, rawRecord, text }))
+                .resolves.toEqual({ type: 'retry_scheduled' });
+            expect(machineRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
+                machineId: 'm1', payload: expect.objectContaining({ backendTarget: expect.objectContaining({ configuredBackendId: backendId }) }),
+            }));
+            expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([
+                expect.objectContaining({ localId, text }),
+            ]);
+        });
+
+        it('keeps the original retry row when the ACP catalog and commit acknowledgement are missing', async () => {
+            const { sync } = await import('./syncEngine');
+            seedPending('local_outbound');
+            vi.useFakeTimers();
+            try {
+                sync.resetMessageTransport();
+                const emitWithAck = vi.spyOn(apiSocket, 'emitWithAck').mockResolvedValue(null);
+                const retry = sync as unknown as {
+                    schedulePendingMessageCommitRetry(input: { sessionId: string; localId: string }): void;
+                };
+                retry.schedulePendingMessageCommitRetry({ sessionId, localId });
+                await vi.advanceTimersByTimeAsync(1_000);
+
+                expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([
+                    expect.objectContaining({ localId, text }),
+                ]);
+                expect(emitWithAck).toHaveBeenCalledWith('message', expect.objectContaining({ localId }), expect.anything());
+            } finally {
+                vi.clearAllTimers();
+                vi.useRealTimers();
+            }
+        });
+
+        it('hands a normal composer submit to its online Machine while the ACP catalog is missing', async () => {
+            const { sync } = await import('./sync');
+            const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+            const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+            const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+            const { serverId, serverUrl } = getActiveServerSnapshot();
+            const scope = getActiveServerAccountScope()!;
+            const serverIdentityId = 'srv_registry_send';
+            await setServerProfileIdentityForUrl(serverUrl, serverIdentityId, serverId);
+            const applied = getActiveServerSnapshot();
+            Reflect.set(sync, 'appliedServerTarget', applied);
+            publishAppliedActiveServerSnapshot(applied);
+            const activeScope = { serverId: applied.serverId, accountId: scope.accountId };
+            storage.getState().activateProfileScope(activeScope);
+            await storage.getState().activateSettingsScope(activeScope);
+            storage.getState().activateSessionLocalStateScope(activeScope);
+            const execute = vi.fn(async (_input: unknown) => ({ status: 'accepted', localId }));
+            const machine = await createExternalActionAccountHttpBoundary({
+                serverUrl, serverIdentityId, accountId: scope.accountId, machineId: 'm1', sessionId,
+                installationId: 'registry-send-installation', actionId: 'session.message.send',
+                tokenEpoch: 0, requesterInvocation: 'credentials', execute,
+            });
+            const saved = storage.getState().sessions[sessionId]!;
+            const { ownerMetadata: _ownerMetadata, ...legacyRow } = createPlainSessionByIdResponseFixture(createPlainSession({ sessionId })).session;
+            const settings = settingsParse({
+                ...storage.getState().settings,
+                sessionMessageSendMode: 'server_pending',
+                sessionInactiveResumePolicy: 'online_only',
+            });
+            setRuntimeFetch(createSessionReadBatchFetchBoundary(async (url, init) => {
+                const parsed = new URL(String(url));
+                if (parsed.pathname === `/v2/sessions/${sessionId}`) {
+                    return Response.json({ session: {
+                        ...legacyRow, metadataLayoutVersion: 0, metadata: JSON.stringify(saved.metadata),
+                        pendingVersion: saved.pendingVersion,
+                    } });
+                }
+                if (parsed.pathname === '/v2/account/settings') {
+                    return Response.json({ content: { t: 'plain', v: settings }, version: 2 });
+                }
+                if (parsed.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+                return await machine.handle(parsed, init) ?? await homeFetch(url, init);
+            }));
+            storage.getState().applySettings(settings, 2);
+
+            await expect(sync.submitMessage(sessionId, text, undefined, undefined, { localId }))
+                .resolves.toMatchObject({ persistence: 'pending', localId });
+            expect(execute).toHaveBeenCalledWith(
+                expect.objectContaining({ sessionId, localId, message: text }), expect.anything(),
+            );
+        });
+    });
 });

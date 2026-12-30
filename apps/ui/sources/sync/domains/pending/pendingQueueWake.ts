@@ -65,6 +65,7 @@ export function getPendingQueueWakeResumeOptions(opts: {
         resumeCapabilityOptions,
         resumeTargetOverride,
         permissionOverride,
+        deferUnknownResumeToMachine: true,
     });
     if (!base) return null;
 
