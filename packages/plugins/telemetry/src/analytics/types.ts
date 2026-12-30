@@ -64,10 +64,10 @@ export interface AnalyticsStore {
     >;
     queryRetention(input: AnalyticsWindow & { dayOffsets?: readonly number[] }): Promise<Result<'retention'>>;
     queryVersionComparison(input: VersionComparisonQuery): Promise<VersionComparisonResultV1>;
-    queryFunnel(input: AnalyticsWindow & { steps: readonly AnalyticsFunnelStepV1[]; bucketMs?: number }): Promise<
+    queryFunnel(input: AnalyticsWindow & { steps: readonly AnalyticsFunnelStepV1[]; bucketMs?: number; rollingWindowDays?: 7 }): Promise<
         Pick<Result<'funnelRead'>, 'steps'> & {
             medianSecondsToConvert: number | null;
-            conversionBuckets?: { at: number; conversionFromStart: number }[];
+            conversionBuckets?: { at: number; conversionFromStart: number; sampleCount?: number }[];
         }
     >;
     queryLive(input: { partition: string; until: number; signal?: AbortSignal }): Promise<Result<'live'>>;

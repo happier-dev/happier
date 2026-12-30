@@ -106,12 +106,19 @@ const trendResourceInput = z.strictObject({
 const breakdownInput = z.strictObject({ ...address, ...selection, ...page, dimension: AnalyticsBreakdownDimensionV1Schema }).check(range());
 const retentionInput = z.strictObject({ ...address, ...selection, dayOffsets: z.optional(z.array(integer)) }).check(range());
 const liveInput = z.strictObject(address);
-const funnelComparison = { comparisonBucketMs: z.optional(positive) };
-const validFunnelComparison = ({ comparisonBucketMs, since, until }: {
-    comparisonBucketMs?: number; since: number; until: number;
-}) => comparisonBucketMs === undefined || since - (until - since) >= 0;
+const funnelComparison = {
+    comparisonBucketMs: z.optional(positive),
+    rollingWindowDays: z.optional(z.literal(7)),
+};
+const utcDayMs = 86_400_000;
+const validRollingFunnel = ({ rollingWindowDays, bucketMs, comparisonBucketMs }: {
+    rollingWindowDays?: number; bucketMs?: number; comparisonBucketMs?: number;
+}) => rollingWindowDays === undefined || (bucketMs ?? comparisonBucketMs) === utcDayMs;
+const validFunnelComparison = ({ comparisonBucketMs, rollingWindowDays, since, until }: {
+    comparisonBucketMs?: number; rollingWindowDays?: number; since: number; until: number;
+}) => rollingWindowDays !== undefined || comparisonBucketMs === undefined || since - (until - since) >= 0;
 const funnelReadInput = z.strictObject({ ...address, ...selection, ...funnelComparison, funnelId: z.optional(text) })
-    .check(range(), z.refine(validFunnelComparison));
+    .check(range(), z.refine(validFunnelComparison), z.refine(validRollingFunnel));
 const hostedFunnelReadInput = z.strictObject({
     ...address,
     ...selection,
@@ -119,7 +126,7 @@ const hostedFunnelReadInput = z.strictObject({
     funnelId: z.optional(text),
     steps: z.optional(DeploymentTelemetryFunnelStepsV1Schema),
     bucketMs: z.optional(positive),
-}).check(range(), z.refine(validFunnelComparison), z.refine(value => !(value.steps && value.funnelId)
+}).check(range(), z.refine(validFunnelComparison), z.refine(validRollingFunnel), z.refine(value => !(value.steps && value.funnelId)
     && (value.bucketMs === undefined || (value.steps !== undefined && value.comparisonBucketMs === undefined))));
 export const HostedAnalyticsFunnelReadInputV1Schema = projectZodProtocolSchema(hostedFunnelReadInput);
 const funnelSetInput = z.strictObject({
@@ -179,7 +186,7 @@ const liveResult = z.strictObject({
 });
 const funnelStep = z.strictObject({ index: integer, event: text, actors: integer,
     conversionFromStart: z.number(), dropoffFromPrevious: z.number(), medianSecondsFromPrevious: z.nullable(z.number()) });
-const funnelConversionBuckets = z.array(z.strictObject({ at: integer, conversionFromStart: z.number() }));
+const funnelConversionBuckets = z.array(z.strictObject({ at: integer, conversionFromStart: z.number(), sampleCount: z.optional(integer) }));
 const funnelReadResultFields = {
     definition: z.nullable(DeploymentTelemetryFunnelV1Schema),
     steps: z.array(funnelStep),

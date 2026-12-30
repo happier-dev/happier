@@ -39,6 +39,9 @@ export async function readAnalyticsFunnel(
     store: Pick<AnalyticsStore, 'queryFunnel'>,
     { comparisonBucketMs, ...input }: Parameters<AnalyticsStore['queryFunnel']>[0] & { comparisonBucketMs?: number },
 ) {
+    if (input.rollingWindowDays !== undefined) {
+        return store.queryFunnel({ ...input, bucketMs: input.bucketMs ?? comparisonBucketMs });
+    }
     if (comparisonBucketMs === undefined) return store.queryFunnel(input);
     const previousWindow = { ...input, since: input.since - (input.until - input.since), until: input.since };
     const [current, previous, trend, previousTrend] = await Promise.all([

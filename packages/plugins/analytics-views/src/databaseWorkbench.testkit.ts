@@ -31,7 +31,7 @@ export const sourceRefusalCode = 'collection_unavailable';
 export async function createRegisteredWorkbenchFixture(
     refs: readonly (SavedDatabaseQueryRefV1 & { definition?: Pick<SavedDatabaseQueryV1, 'sql' | 'parameters'> })[],
     grants: { queryViewers: readonly string[]; connectionViewers: readonly string[] },
-    series?: readonly Readonly<{ period: string; total: number }>[],
+    series?: readonly Readonly<{ period: string; total: number; visitors?: number | null }>[],
     declaresRange: boolean | 'ordinary' | 'text' = true,
 ) {
     const ownerAccountId = refs[0]!.ownerAccountId;
@@ -45,7 +45,7 @@ export async function createRegisteredWorkbenchFixture(
     for (const { definition, ...ref } of refs) {
         await queryRows.put({ rowId: ref.rowId, body: {
             ...ref, queryId: 'orders', label: 'Recent orders', connectionRef,
-            sql: series ? `SELECT period, total FROM daily_orders
+            sql: series ? `SELECT period, total${series.some(row => row.visitors !== undefined) ? `, visitors` : ``} FROM daily_orders
                   ${declaresRange === true ? 'WHERE unixepoch(period) * 1000 >= ? AND unixepoch(period) * 1000 < ?'
                       : declaresRange === 'ordinary' ? 'WHERE ? = 7' : declaresRange === 'text' ? "WHERE ? = 'today' AND ? = 'tomorrow'" : ''} ORDER BY period` : `SELECT ? AS status, id AS "Order" FROM orders
                   WHERE CAST(substr(id, 3) AS INTEGER) BETWEEN ? AND ? ORDER BY id`,
@@ -82,8 +82,8 @@ export async function createRegisteredWorkbenchFixture(
             INSERT INTO orders SELECT printf('R-%05d', n) FROM seq;
         `);
         if (series) database.exec(`
-            CREATE TABLE daily_orders (period DATE NOT NULL, total INTEGER NOT NULL);
-            INSERT INTO daily_orders VALUES ${series.map(({ period, total }) => `('${period}', ${total})`).join(', ')};
+            CREATE TABLE daily_orders (period DATE PRIMARY KEY, total INTEGER NOT NULL, visitors INTEGER);
+            INSERT INTO daily_orders VALUES ${series.map(({ period, total, visitors }) => `('${period}', ${total}, ${visitors ?? 'NULL'})`).join(', ')};
         `);
     } finally { database.close(); }
 
@@ -134,6 +134,11 @@ export async function createRegisteredWorkbenchFixture(
         kit.invokeAction(localId, input, invocation(accountId, sessionId));
     return {
         readSecretsFor,
+        recordPeriod(period: string, total: number, visitors: number | null) {
+            const writer = openSqliteDatabaseSync(path);
+            try { writer.prepare('INSERT OR REPLACE INTO daily_orders VALUES (?, ?, ?)').run(period, total, visitors); }
+            finally { writer.close(); }
+        },
         withdrawSharedQuery(ref: SavedDatabaseQueryRefV1) {
             withdrawnQueries.add(ref.rowId);
         },

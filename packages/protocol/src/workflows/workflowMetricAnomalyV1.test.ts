@@ -3,7 +3,7 @@ import { test } from 'vitest';
 import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../tests/src/testkit/metricAlertSeriesFixture.js';
 import { WorkflowAnomalyBacktestInputV1Schema } from './workflowAnomalyBacktestV1.js';
 import {
-  backtestMetricAnomaly, deriveMetricSeriesRange, evaluateMetricAnomaly, evaluateWorkflowMetricSeries, planMetricAlertSeries,
+  backtestMetricAnomaly, readWorkflowMetricAlertSeries, deriveMetricSeriesRange, evaluateMetricAnomaly, evaluateWorkflowMetricSeries, planMetricAlertSeries,
 } from './workflowMetricAnomalyV1';
 
 test.each(metricAlertScenarios)('latest preview point for $name agrees with the live decision', scenario => {
@@ -190,4 +190,34 @@ test('a slowly drifting period previews a full recorded history without searchin
   assert.ok(performance.now() - started < 5_000);
   assert.deepEqual(preview, backtestMetricAnomaly(rows.slice(-64), input, previewRange));
   assert.deepEqual(preview.at(-1)?.evaluation, evaluateMetricAnomaly(rows, input));
+});
+
+test('two completed crossings count in order when they arrive with a missing day', () => {
+  const condition = { kind: 'threshold', seasonality: 'none', direction: 'below', threshold: 50,
+    consecutiveReadings: 2, cooldownMs: day } as const;
+  const points = [
+    { period: { from: 0, to: day }, value: 80 },
+    { period: { from: day, to: 2 * day }, value: 40 },
+    { period: { from: 3 * day, to: 4 * day }, value: 45 },
+  ];
+  const missing = { from: 2 * day, to: 3 * day };
+  const read = (periods: typeof points, prior: Parameters<typeof readWorkflowMetricAlertSeries>[0]['prior'] = null) =>
+    readWorkflowMetricAlertSeries({ series: { periods, missingPeriods: [missing],
+      provenance: { queryRef: {}, completeness: { complete: true } } }, condition, now: 4 * day, prior })
+      .map(({ decision }) => decision);
+  const [baseline] = read(points.slice(0, 1));
+  assert.equal(baseline?.kind, 'recovery');
+  const decisions = read(points, baseline.state);
+  assert.deepEqual(decisions.map(({ kind }) => kind), ['skip', 'cooldown', 'deliver']);
+  const delivered = decisions.at(-1);
+  assert.equal(delivered?.kind, 'deliver');
+  assert.equal(delivered.state.lastObservedPeriodTo, 4 * day);
+  assert.deepEqual(read(points, delivered.state).map(({ kind }) => kind), ['skip']);
+  const lateGood = { period: missing, value: 99 };
+  assert.deepEqual(read([...points.slice(0, 2), lateGood, points[2]!], delivered.state).map(({ kind }) => kind), ['skip']);
+  const monday = read(points.slice(0, 2), baseline.state).at(-1);
+  assert.equal(monday?.kind, 'cooldown');
+  assert.equal(read(points, monday.state).at(-1)?.kind, 'deliver');
+  const onTimeGood = { ...points[2]!, value: 95 };
+  assert.equal(read([...points.slice(0, 2), onTimeGood], monday.state).at(-1)?.kind, 'recovery');
 });

@@ -36,7 +36,7 @@ const events: AnalyticsEventV1[] = [
     { id: 'future', at: now, name: 'excluded' },
 ];
 
-type StoreFixture = { store: AnalyticsStore; published: string[]; dispose(): Promise<void>; statelessDuplicateIngest?: boolean };
+type StoreFixture = { store: AnalyticsStore; published: string[]; dispose(): Promise<void>; queryCount(): number; statelessDuplicateIngest?: boolean };
 function storeContract(open: () => Promise<StoreFixture>) {
     let fixture: StoreFixture;
     let partition: string;
@@ -57,6 +57,35 @@ function storeContract(open: () => Promise<StoreFixture>) {
         } finally {
             await fixture.dispose();
         }
+    });
+
+    it('reads one true seven-day funnel for each daily close', async () => {
+        const { store } = fixture;
+        const since = Date.UTC(2026, 10, 4);
+        const steps = [{ event: 'view' }, { event: 'checkout' }];
+        await store.ingest(partition, [
+            { id: 'one-view', at: since + 1, name: 'view', actorId: 'one' },
+            { id: 'one-buy', at: since + 6 * dayMs + 1, name: 'checkout', actorId: 'one' },
+            ...Array.from({ length: 19 }, (_, i) => ({
+                id: `view-${i}`, at: since + (i + 1) * dayMs + 1, name: 'view', actorId: `visitor-${i}`,
+            })),
+            { id: 'return-view', at: since + dayMs + 2, name: 'view', actorId: 'visitor-0' },
+            { id: 'two-buy', at: since + 7 * dayMs + 1, name: 'checkout', actorId: 'visitor-0' },
+        ]);
+        const read = async (closes: number) => {
+            const first = fixture.queryCount();
+            const result = await readAnalyticsFunnel(store, {
+                partition, steps, since, until: since + (closes + 6) * dayMs, rollingWindowDays: 7,
+                ...(closes === 2 ? { bucketMs: dayMs, comparisonBucketMs: 2 * dayMs } : { comparisonBucketMs: dayMs }),
+            });
+            expect(fixture.queryCount() - first).toBe(1);
+            return result;
+        };
+        expect((await read(2)).conversionBuckets).toEqual([
+            { at: since, conversionFromStart: 1 / 7, sampleCount: 7 },
+            { at: since + dayMs, conversionFromStart: 1 / 7, sampleCount: 7 },
+        ]);
+        expect((await read(20)).conversionBuckets).toHaveLength(20);
     });
 
     it('reports daily bot visits without adding them to product analytics or setup status', async () => {
@@ -309,7 +338,8 @@ function storeContract(open: () => Promise<StoreFixture>) {
             { at: monday - bucketMs, visits: 1, bounces: 1 }, { at: monday, visits: 1, bounces: 1 },
         ]);
         expect((await store.queryFunnel({ ...input, steps: [{ event: '$pageview' }, { event: 'buy' }] })).conversionBuckets)
-            .toEqual([{ at: monday - bucketMs, conversionFromStart: 0 }, { at: monday, conversionFromStart: 1 }]);
+            .toEqual([{ at: monday - bucketMs, conversionFromStart: 0, sampleCount: 1 },
+                { at: monday, conversionFromStart: 1, sampleCount: 1 }]);
     });
 
     it('counts exact unique actors in half-open windows and composes typed filters', async () => {
@@ -405,8 +435,8 @@ function storeContract(open: () => Promise<StoreFixture>) {
         expect(result.steps.at(-1)?.conversionFromStart).toBe(2 / 3);
         expect(result).toHaveProperty('previousConversionFromStart', 1);
         expect(result.conversionBuckets).toEqual([
-            { at: start, conversionFromStart: 1 },
-            { at: start + 25, conversionFromStart: 0 },
+            { at: start, conversionFromStart: 1, sampleCount: 1 },
+            { at: start + 25, conversionFromStart: 0, sampleCount: 2 },
         ]);
     });
 
@@ -441,7 +471,7 @@ function storeContract(open: () => Promise<StoreFixture>) {
             { event: '$pageview' }, { event: 'select' }, { event: 'buy' },
         ] });
         expect(funnel.conversionBuckets).toEqual(buckets.map(({ at }, index) =>
-            ({ at, conversionFromStart: index === 100 ? 0.5 : 1 })));
+            ({ at, conversionFromStart: index === 100 ? 0.5 : 1, sampleCount: index === 100 ? 2 : 1 })));
     });
 
     it('groups a week of samples on the Monday the trend groups its visits on', async () => {
@@ -921,7 +951,9 @@ describe('SQLite AnalyticsStore contract', () => {
             for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
             const published: string[] = [];
             const store = createSqliteAnalyticsStore(fixture.db, partition => published.push(partition));
-            return { store, published, async dispose() { await store.close(); await fixture.dispose(); } };
+            const query = vi.spyOn(fixture.db, 'query');
+            return { store, published, queryCount: () => query.mock.calls.length,
+                async dispose() { await store.close(); await fixture.dispose(); } };
         } catch (error) {
             await fixture.dispose();
             throw error;
@@ -933,8 +965,11 @@ const liveUrl = process.env.ANALYTICS_TEST_CH_URL;
 describe.skipIf(!liveUrl)('ClickHouse AnalyticsStore contract', () => {
     storeContract(async () => {
         const published: string[] = [];
-        const store = await createClickHouseAnalyticsStore({ url: liveUrl!, publish: partition => published.push(partition) });
-        return { store, published, statelessDuplicateIngest: true, dispose: () => store.close() };
+        const fetchWithQueryCount = vi.fn<typeof fetch>((input, init) => globalThis.fetch(input, init));
+        const store = createClickHouseAnalyticsStore({ url: liveUrl!, fetch: fetchWithQueryCount,
+            publish: partition => published.push(partition) });
+        return { store, published, queryCount: () => fetchWithQueryCount.mock.calls.length,
+            statelessDuplicateIngest: true, dispose: () => store.close() };
     });
 
     it('limits person erasure settlement to the person and linked pseudonymous rows', async () => {

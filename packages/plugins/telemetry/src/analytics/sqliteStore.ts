@@ -394,11 +394,21 @@ export function createSqliteAnalyticsStore(
             // rowid breaks timestamp ties in ingestion order and prevents event reuse.
             const bucketMs = input.bucketMs;
             const bucket = bucketMs === undefined ? '0' : bucketExpression('at', bucketMs);
-            const matchesParams = [JSON.stringify(input.steps), ...(bucketMs === undefined ? [] : [bucketMs, bucketMs]), ...params];
+            const rollingWindowMs = input.rollingWindowDays === undefined ? undefined : input.rollingWindowDays * bucketMs!;
+            const bucketParams = rollingWindowMs !== undefined || bucketMs === undefined ? [] : [bucketMs, bucketMs];
+            const matchesParams = [JSON.stringify(input.steps), ...bucketParams, ...params];
+            const buckets = rollingWindowMs === undefined ? '' : `
+                windows(bucket) AS (
+                    SELECT ? WHERE ? + ? <= ?
+                    UNION ALL SELECT bucket + ? FROM windows WHERE bucket + ? + ? <= ?
+                ),`;
             const progress = `
                 WITH RECURSIVE
                 steps AS (SELECT key AS step, value AS rule FROM json_each(?)),
-                events AS MATERIALIZED (SELECT rowid, actorId, at, name, path, properties, ${bucket} AS bucket FROM analyticsEvents
+                ${buckets}
+                events AS MATERIALIZED (SELECT rowid, actorId, at, name, path, properties,
+                    ${rollingWindowMs === undefined ? bucket : 'windows.bucket'} AS bucket FROM analyticsEvents
+                    ${rollingWindowMs === undefined ? '' : 'JOIN windows ON at >= windows.bucket AND at < windows.bucket + ?'}
                     WHERE ${where} AND actorId IS NOT NULL AND name IN (SELECT rule ->> 'event' FROM steps)),
                 matches AS MATERIALIZED (
                     SELECT events.*, step FROM events JOIN steps ON ${matchesStep('rule')}
@@ -409,7 +419,8 @@ export function createSqliteAnalyticsStore(
                     SELECT actorId, bucket, 0, at, rowid, NULL, at FROM origins WHERE position = 1
                     UNION ALL
                     SELECT next.actorId, next.bucket, next.step, next.at, next.rowid, next.at - progress.at, progress.startedAt
-                    FROM progress JOIN matches next ON next.actorId = progress.actorId AND next.step = progress.step + 1
+                    FROM progress JOIN matches next ON next.actorId = progress.actorId AND next.bucket = progress.bucket
+                    AND next.step = progress.step + 1
                     AND next.rowid = (
                         SELECT rowid FROM matches WHERE actorId = progress.actorId AND step = progress.step + 1
                         AND bucket = progress.bucket
@@ -419,13 +430,19 @@ export function createSqliteAnalyticsStore(
             if (bucketMs !== undefined) {
                 const sql = `${progress}
                     SELECT bucket AS at,
-                        SUM(CASE WHEN step = ? THEN 1 ELSE 0 END) * 1.0 / SUM(CASE WHEN step = 0 THEN 1 ELSE 0 END) AS conversionFromStart
+                        SUM(CASE WHEN step = ? THEN 1 ELSE 0 END) * 1.0 / SUM(CASE WHEN step = 0 THEN 1 ELSE 0 END) AS conversionFromStart,
+                        SUM(CASE WHEN step = 0 THEN 1 ELSE 0 END) AS sampleCount
                     FROM progress GROUP BY bucket ORDER BY bucket LIMIT ?`;
-                const conversionBuckets = await readTimeBucketPages({ ...input, bucketMs }, since =>
-                    database.query<{ at: number; conversionFromStart: number }>(sql, [
-                        JSON.stringify(input.steps), bucketMs, bucketMs, ...selection({ ...input, since }).params,
+                const firstBucket = Math.ceil(input.since / bucketMs) * bucketMs;
+                const conversionBuckets = await readTimeBucketPages({ ...input, bucketMs,
+                    ...(rollingWindowMs === undefined ? {} : { since: firstBucket }) }, since => {
+                    const bucketBindings = rollingWindowMs === undefined ? bucketParams
+                        : [since, since, rollingWindowMs, input.until, bucketMs, bucketMs, rollingWindowMs, input.until, rollingWindowMs];
+                    return database.query<{ at: number; conversionFromStart: number; sampleCount: number }>(sql, [
+                        JSON.stringify(input.steps), ...bucketBindings, ...selection({ ...input, since }).params,
                         input.steps.length - 1, limits.maximumResultRows,
-                    ]));
+                    ]);
+                });
                 return { steps: [], medianSecondsToConvert: null, conversionBuckets };
             }
             const sql = `${progress},

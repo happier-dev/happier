@@ -9,7 +9,7 @@ import { ManagedSessionDirectoryIntentV1Schema } from '../sessions/creation/sess
 
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { workflowMetricAnomalyPolicyShape, workflowPercentChangePolicyShape, workflowThresholdPolicyShape } from './workflowMetricAnomalyV1.js';
+import { workflowMetricAnomalyPolicyShape, workflowPercentChangePolicyShape, workflowThresholdPolicyShape, isWorkflowMetricSevereThresholdStricter } from './workflowMetricAnomalyV1.js';
 import type { WorkflowBlock } from './workflowV1.js';
 import { WorkflowBlockIdProtocolSchema } from './workflowBlockIdProtocol.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
@@ -281,7 +281,10 @@ export const WorkflowPercentChangeConditionV1Schema = z.strictObject({
   ...workflowPercentChangePolicyShape,
 });
 
-const WorkflowThresholdConditionV1Schema = z.strictObject({ ...workflowMetricConditionShape, ...workflowThresholdPolicyShape });
+const workflowThresholdConditionShape = { ...workflowMetricConditionShape, ...workflowThresholdPolicyShape };
+const WorkflowThresholdConditionV1Schema = z.strictObject(workflowThresholdConditionShape).check(
+  z.refine(isWorkflowMetricSevereThresholdStricter, { path: ['severeThreshold'], message: 'The second limit must be stricter' }),
+);
 const workflowSeriesConditionSchemas = [
   WorkflowMetricAnomalyConditionV1Schema, WorkflowPercentChangeConditionV1Schema, WorkflowThresholdConditionV1Schema,
 ] as const;
@@ -320,7 +323,7 @@ function createWorkflowDraftSeriesConditionSchemas(emptyNumber: z.ZodMiniType<nu
     z.extend(WorkflowPercentChangeConditionV1Schema, {
       ...changeFields, cooldownMs, percentThreshold: draftNumber(workflowPercentChangePolicyShape.percentThreshold),
     }),
-    z.extend(WorkflowThresholdConditionV1Schema, { cooldownMs, threshold: draftNumber(workflowThresholdPolicyShape.threshold) }),
+    z.strictObject({ ...workflowThresholdConditionShape, cooldownMs, threshold: draftNumber(workflowThresholdPolicyShape.threshold) }),
   ] as const;
 }
 

@@ -1,12 +1,19 @@
 import { z } from '../zodRuntimePolicy.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
+import { advanceConsecutiveFailures } from '../observations/advanceConsecutiveFailures.js';
 import type { WorkflowAlertConditionStateV1 } from './workflowProgressV1.js';
 import type { WorkflowMetricSeriesV1 } from './workflowMetricSeriesV1.js';
 
 /** Complete, ordered UTC periods supplied by the Data View series Action. */
-export type CompleteMetricPeriod = Readonly<{ period: Readonly<{ from: number; to: number }>; value: number }>;
+export type CompleteMetricPeriod = Readonly<{ period: Readonly<{ from: number; to: number }>; value: number; sampleCount?: number }>;
+const workflowMetricAlertPolicyShape = {
+  consecutiveReadings: z.optional(z.number().check(z.int(), z.positive())),
+  minimumSampleCount: z.optional(z.number().check(z.int(), z.positive())),
+};
+
 const workflowMetricChangePolicyShape = {
+  ...workflowMetricAlertPolicyShape,
   minAbsoluteChange: z.number().check(z.nonnegative()),
   minPercentChange: z.number().check(z.nonnegative()),
   seasonality: z.enum(['none', 'weekday', 'hour', 'weekday_hour']),
@@ -25,13 +32,18 @@ export const workflowPercentChangePolicyShape = {
 };
 
 export const workflowThresholdPolicyShape = {
+  ...workflowMetricAlertPolicyShape,
   kind: z.literal('threshold'),
   direction: z.enum(['above', 'below']),
   threshold: z.number(),
+  severeThreshold: z.optional(z.number()),
   seasonality: z.literal('none'),
 };
 
-type PolicyValues<T extends Record<string, z.ZodMiniType>> = Readonly<{ [Key in keyof T]: z.infer<T[Key]> }>;
+type PolicyValues<T extends Record<string, z.ZodMiniType>> = Readonly<
+  { [Key in keyof T as undefined extends z.infer<T[Key]> ? never : Key]: z.infer<T[Key]> } &
+  { [Key in keyof T as undefined extends z.infer<T[Key]> ? Key : never]?: z.infer<T[Key]> }
+>;
 export type MetricAnomalyPolicy = PolicyValues<typeof workflowMetricAnomalyPolicyShape>;
 type MetricPercentChangePolicy = PolicyValues<typeof workflowPercentChangePolicyShape>;
 type MetricThresholdPolicy = PolicyValues<typeof workflowThresholdPolicyShape>;
@@ -42,12 +54,13 @@ export function isWorkflowPercentChangePolicy(policy: MetricPolicy): policy is M
 }
 
 export const WorkflowMetricEvaluationKindV1Schema = z.enum([
-  'anomaly', 'normal', 'insufficient_history', 'incomplete', 'no_comparable_baseline',
+  'anomaly', 'normal', 'insufficient_history', 'incomplete', 'no_comparable_baseline', 'insufficient_samples',
 ]);
 export type MetricAnomalyEvaluation = Readonly<{
   kind: z.infer<typeof WorkflowMetricEvaluationKindV1Schema>;
   score?: number | 'infinite';
   comparableSamples?: number;
+  severe?: true;
 }>;
 
 const HOUR_MS = 3_600_000;
@@ -258,9 +271,27 @@ function isThresholdPolicy(policy: MetricPolicy): policy is MetricThresholdPolic
   return 'kind' in policy && policy.kind === 'threshold';
 }
 
+function crossesThreshold(direction: MetricThresholdPolicy['direction'], value: number, threshold: number): boolean {
+  return direction === 'above' ? value > threshold : value < threshold;
+}
+
+export function isWorkflowMetricSevereThresholdStricter(policy: Readonly<{
+  kind?: string; direction?: string; threshold?: number; severeThreshold?: number;
+}>): boolean {
+  if (policy.severeThreshold === undefined) return true;
+  return policy.kind === 'threshold' && policy.threshold !== undefined
+    && (policy.direction === 'above' || policy.direction === 'below')
+    && crossesThreshold(policy.direction, policy.severeThreshold, policy.threshold);
+}
+
 function evaluateThreshold(value: number, policy: MetricThresholdPolicy): MetricAnomalyEvaluation {
-  const beyondThreshold = policy.direction === 'above' ? value > policy.threshold : value < policy.threshold;
-  return { kind: beyondThreshold ? 'anomaly' : 'normal' };
+  if (!crossesThreshold(policy.direction, value, policy.threshold)) return { kind: 'normal' };
+  const severe = policy.severeThreshold !== undefined && crossesThreshold(policy.direction, value, policy.severeThreshold);
+  return severe ? { kind: 'anomaly', severe: true } : { kind: 'anomaly' };
+}
+
+function hasEnoughSamples(point: CompleteMetricPeriod, policy: MetricPolicy): boolean {
+  return policy.minimumSampleCount === undefined || (point.sampleCount ?? 0) >= policy.minimumSampleCount;
 }
 
 export function evaluateMetricAnomaly(
@@ -272,12 +303,13 @@ export function evaluateMetricAnomaly(
   if (lastIndex < 0) return { kind: incompleteCurrentPeriod ? 'incomplete'
     : isWorkflowPercentChangePolicy(policy) ? 'no_comparable_baseline' : 'insufficient_history' };
   const current = periods[lastIndex]!;
+  if (!hasEnoughSamples(current, policy)) return { kind: 'insufficient_samples' };
   if (isThresholdPolicy(policy)) return evaluateThreshold(current.value, policy);
   if (isWorkflowPercentChangePolicy(policy)) {
     const key = comparablePeriodKey(current.period, policy);
     for (let index = lastIndex - 1; index >= 0; index -= 1) {
       const prior = periods[index]!;
-      if (comparablePeriodKey(prior.period, policy) === key) {
+      if (hasEnoughSamples(prior, policy) && comparablePeriodKey(prior.period, policy) === key) {
         return evaluatePercentChange(current.value, prior.value, policy);
       }
     }
@@ -290,7 +322,7 @@ export function evaluateMetricAnomaly(
   for (let i = lastIndex - 1; i >= 0 && samples.length < MAX_ANOMALY_SAMPLES; i -= 1) {
     const item = periods[i]!;
     if (item.period.from < earliest) break;
-    if (areComparableMetricPeriods(from, item.period.from, seasonality)) samples.push(item.value);
+    if (hasEnoughSamples(item, policy) && areComparableMetricPeriods(from, item.period.from, seasonality)) samples.push(item.value);
   }
   if (samples.length < COMPARISON_SLOTS) return { kind: 'insufficient_history', comparableSamples: samples.length };
   samples.sort((a, b) => a - b);
@@ -330,31 +362,63 @@ export function readCompleteWorkflowMetricWindowV1(
   return latest && coveredTo === window.to ? { kind: 'complete', latest } : { kind: 'partial' };
 }
 
-/** Decide what a scheduled alert observes from its latest complete period. */
+type AlertCondition = Readonly<{
+  cooldownMs: number;
+  consecutiveReadings?: number;
+  minimumSampleCount?: number;
+  severeThreshold?: number;
+}>;
+export function usesOrderedWorkflowMetricAlert(condition: Omit<AlertCondition, 'cooldownMs'>): boolean {
+  return condition.consecutiveReadings !== undefined
+    || condition.minimumSampleCount !== undefined || condition.severeThreshold !== undefined;
+}
+type AlertDecision =
+  | Readonly<{ kind: 'skip' }>
+  | Readonly<{ kind: 'recovery' | 'deliverRecovery' | 'cooldown' | 'deliver'; state: WorkflowAlertConditionStateV1 }>;
+
+function fingerprintAlertCondition(condition: AlertCondition, viewId?: string): string {
+  return computeSha256HexDigest(createCanonicalJsonSigningInput(
+    viewId === undefined ? condition : { condition, viewId },
+  ));
+}
+
+/** Decide an observation of one measured period. */
 export function decideWorkflowMetricAlertObservation(input: Readonly<{
-  condition: Readonly<{ cooldownMs: number }>;
+  condition: AlertCondition;
   evaluation: MetricAnomalyEvaluation;
   periodTo?: number;
   viewId?: string;
   prior: WorkflowAlertConditionStateV1 | null;
   now: number;
-}>):
-  | Readonly<{ kind: 'skip' }>
-  | Readonly<{ kind: 'recovery' | 'deliverRecovery' | 'cooldown' | 'deliver'; state: WorkflowAlertConditionStateV1 }> {
-  const { condition, evaluation, periodTo, viewId, prior, now } = input;
+}>): AlertDecision {
+  const { condition, viewId, ...reading } = input;
+  return decideMetricPeriod({ ...reading, condition, conditionFingerprint: fingerprintAlertCondition(condition, viewId) });
+}
+
+function decideMetricPeriod(input: Readonly<{
+  condition: AlertCondition;
+  conditionFingerprint: string;
+  evaluation: MetricAnomalyEvaluation;
+  periodTo?: number;
+  prior: WorkflowAlertConditionStateV1 | null;
+  now: number;
+}>): AlertDecision {
+  const { condition, conditionFingerprint, evaluation, periodTo, prior, now } = input;
   if (periodTo === undefined || (evaluation.kind !== 'anomaly' && evaluation.kind !== 'normal')) {
     return { kind: 'skip' };
   }
 
-  const conditionFingerprint = computeSha256HexDigest(createCanonicalJsonSigningInput(
-    viewId === undefined ? condition : { condition, viewId },
-  ));
   const previous = prior?.conditionFingerprint === conditionFingerprint ? prior : null;
   const pendingRecovery = previous?.signal === 'recovered' && Boolean(previous.reachedDestinations?.length);
   if (previous && (previous.lastObservedPeriodTo > periodTo
     || (previous.lastObservedPeriodTo === periodTo && !(pendingRecovery && evaluation.kind === 'normal')))) {
     return { kind: 'skip' };
   }
+  const ordered = usesOrderedWorkflowMetricAlert(condition);
+  const consecutiveReadings = ordered ? condition.consecutiveReadings ?? 1 : undefined;
+  const consecutiveFailures = consecutiveReadings === undefined ? undefined
+    : advanceConsecutiveFailures(previous?.consecutiveFailures ?? 0, evaluation.kind === 'anomaly');
+  const streak = consecutiveFailures === undefined ? {} : { consecutiveFailures };
   if (evaluation.kind === 'normal') {
     return {
       kind: pendingRecovery || (previous?.signal === 'active' && previous.lastDeliveredAt !== null)
@@ -362,18 +426,108 @@ export function decideWorkflowMetricAlertObservation(input: Readonly<{
       state: {
         conditionFingerprint, signal: 'recovered', lastObservedPeriodTo: periodTo,
         lastDeliveredAt: previous?.lastDeliveredAt ?? null,
+        ...streak,
       },
     };
   }
-  if (previous?.signal === 'active' && previous.lastDeliveredAt !== null
+  const firstSevere = evaluation.severe === true && previous?.severeNotified !== true;
+  if (consecutiveReadings !== undefined && consecutiveFailures !== undefined && !firstSevere &&
+      (consecutiveFailures < consecutiveReadings || previous?.signal === 'active')) {
+    return { kind: 'cooldown', state: {
+      conditionFingerprint, signal: previous?.signal ?? 'recovered', lastObservedPeriodTo: periodTo,
+      lastDeliveredAt: previous?.lastDeliveredAt ?? null,
+      ...(previous?.signal === 'active' && previous.reachedDestinations !== undefined
+        ? { reachedDestinations: previous.reachedDestinations } : {}),
+      ...(previous?.severeNotified ? { severeNotified: true } : {}),
+      ...streak,
+    } };
+  }
+  if (!ordered && previous?.signal === 'active' && previous.lastDeliveredAt !== null
     && now - previous.lastDeliveredAt < condition.cooldownMs) {
     return { kind: 'cooldown', state: { ...previous, lastObservedPeriodTo: periodTo } };
   }
   return { kind: 'deliver', state: {
-    conditionFingerprint, signal: 'active', lastObservedPeriodTo: periodTo, lastDeliveredAt: null,
+    conditionFingerprint, signal: 'active', lastObservedPeriodTo: periodTo,
+    lastDeliveredAt: firstSevere ? previous?.lastDeliveredAt ?? null : null,
+    ...(firstSevere ? { severeNotified: true } : {}),
+    ...streak,
     ...(previous?.signal === 'active' && previous.reachedDestinations !== undefined
       ? { reachedDestinations: previous.reachedDestinations } : {}),
   } };
+}
+
+/** Take each complete period after the retained closing day. Preview starts from its selected range. */
+export function readWorkflowMetricAlertSeries(input: Readonly<{
+  series: WorkflowMetricSeriesV1;
+  condition: MetricPolicy & AlertCondition;
+  prior: WorkflowAlertConditionStateV1 | null;
+  now: number;
+  viewId?: string;
+  previewRange?: Readonly<{ from: number; to: number }>;
+}>) {
+  const { condition, series, viewId, previewRange } = input;
+  const conditionFingerprint = fingerprintAlertCondition(condition, viewId);
+  let prior = input.prior?.conditionFingerprint === conditionFingerprint ? input.prior : null;
+  const latest = series.periods.at(-1)?.period;
+  if (!latest || (!previewRange && !series.provenance.completeness.complete)) return [];
+
+  // A fresh live rule starts at its first look. Earlier supplied periods are comparison history.
+  const range = previewRange ?? { from: prior ? 0 : latest.from, to: latest.to };
+  const observations: Array<Readonly<{
+    period: CompleteMetricPeriod['period'];
+    value: number;
+    evaluation: MetricAnomalyEvaluation;
+    decision: AlertDecision;
+  }>> = [];
+  const periods = !previewRange && series.truncatedTail
+    ? series.periods.filter(point => point.period.to <= series.truncatedTail!.from) : series.periods;
+  const byEnd = new Map(periods.map(point => [point.period.to, point]));
+  for (const { period, evaluation: measured } of backtestMetricAnomaly(periods, condition, range)) {
+    const evaluation = series.provenance.completeness.complete
+      && (!series.truncatedTail || period.to <= series.truncatedTail.from)
+      ? measured : { kind: 'incomplete' as const };
+    if (prior && period.to < prior.lastObservedPeriodTo) continue;
+    const now = previewRange ? period.to : input.now;
+    const decision = decideMetricPeriod({ condition, conditionFingerprint, evaluation, prior, periodTo: period.to, now });
+    observations.push({ period, evaluation, decision, value: byEnd.get(period.to)!.value });
+    if (decision.kind === 'skip') {
+      if (evaluation.kind === 'insufficient_samples' && (!prior || period.to > prior.lastObservedPeriodTo)) {
+        prior = prior ? { ...prior, lastObservedPeriodTo: period.to }
+          : { conditionFingerprint, lastObservedPeriodTo: period.to, signal: 'recovered', lastDeliveredAt: null };
+        observations[observations.length - 1] = {
+          period, evaluation, value: byEnd.get(period.to)!.value, decision: { kind: 'cooldown', state: prior },
+        };
+      }
+      continue;
+    }
+    prior = decision.kind === 'deliver' ? { ...decision.state, lastDeliveredAt: now } : decision.state;
+  }
+  return observations;
+}
+
+/** Fold one look into a single delivery, while keeping the final observation and each crossing. */
+export function foldWorkflowMetricAlertObservations(
+  observations: ReturnType<typeof readWorkflowMetricAlertSeries>,
+  prior: WorkflowAlertConditionStateV1 | null,
+) {
+  const readings: Array<Readonly<{ kind: 'breach' | 'severe' | 'recovery'; periodTo: number; value: number }>> = [];
+  let latest: Exclude<AlertDecision, { kind: 'skip' }> | undefined;
+  let delivery: 'deliver' | 'deliverRecovery' | undefined;
+  for (const { period, evaluation, decision, value } of observations) {
+    if (decision.kind === 'skip') continue;
+    latest = decision;
+    if (decision.kind === 'deliver') {
+      delivery = 'deliver';
+      readings.push({ kind: evaluation.severe ? 'severe' : 'breach', periodTo: period.to, value });
+    } else if (decision.kind === 'deliverRecovery') {
+      delivery ??= 'deliverRecovery';
+      readings.push({ kind: 'recovery', periodTo: period.to, value });
+    }
+  }
+  if (!latest) return { kind: 'skip' as const };
+  // The per-period pass assumes delivery to evaluate subsequent readings. Only the sender confirms it.
+  const lastDeliveredAt = prior?.conditionFingerprint === latest.state.conditionFingerprint ? prior.lastDeliveredAt : null;
+  return { kind: delivery ?? latest.kind, state: { ...latest.state, lastDeliveredAt }, readings };
 }
 
 export function formatWorkflowMetricAlertPeriod(periodTo: number, value: number): string {
@@ -389,6 +543,19 @@ export function backtestMetricAnomaly(
   period: CompleteMetricPeriod['period']; evaluation: MetricAnomalyEvaluation;
 }>[] {
   const results: Array<Readonly<{ period: CompleteMetricPeriod['period']; evaluation: MetricAnomalyEvaluation }>> = [];
+  if (policy.minimumSampleCount !== undefined) {
+    const qualified = periods.filter(point => hasEnoughSamples(point, policy));
+    const evaluations = new Map(
+      backtestMetricAnomaly(qualified, { ...policy, minimumSampleCount: undefined }, previewRange)
+        .map(point => [point.period.to, point.evaluation]),
+    );
+    for (const { period } of periods) {
+      if (period.from >= previewRange.from && period.to <= previewRange.to) {
+        results.push({ period, evaluation: evaluations.get(period.to) ?? { kind: 'insufficient_samples' } });
+      }
+    }
+    return results;
+  }
   if (isThresholdPolicy(policy)) {
     for (const { period, value } of periods) {
       if (period.from >= previewRange.from && period.to <= previewRange.to) {

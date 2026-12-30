@@ -128,6 +128,7 @@ function readMappedDatabasePeriods(
 ): { periods: MetricPoint[] } | { unavailable: 'mapped_columns_missing' | 'period_start_unaligned' | 'measure_not_numeric' } {
     const periodIndex = uniqueColumn(result.columns, mapping.periodColumn);
     const measureIndex = uniqueColumn(result.columns, mapping.measureColumn);
+    const countIndex = mapping.countColumn === undefined ? -1 : uniqueColumn(result.columns, mapping.countColumn);
     if (periodIndex < 0 || measureIndex < 0 || periodIndex === measureIndex) {
         return { unavailable: 'mapped_columns_missing' } as const;
     }
@@ -160,7 +161,9 @@ function readMappedDatabasePeriods(
         if (!Number.isFinite(value)) return { unavailable: 'measure_not_numeric' } as const;
         if (ordered) lastFrom = from;
         else seen!.add(from);
-        periods.push({ period: { from, to: from + duration }, value });
+        const sampleCount = readMeasure(cells[countIndex]);
+        periods.push({ period: { from, to: from + duration }, value,
+            ...(Number.isSafeInteger(sampleCount) && sampleCount >= 0 ? { sampleCount } : {}) });
     }
 
     if (!ordered) periods.sort((left, right) => left.period.from - right.period.from);
@@ -224,7 +227,7 @@ export function projectNativeAnalyticsBreakdownChart(result: NativeBreakdownResu
     };
 }
 
-type MetricPoint = Readonly<{ period: Period; value: number }>;
+type MetricPoint = Readonly<{ period: Period; value: number; sampleCount?: number }>;
 type MetricProvenance = Readonly<{
     queryRef: SavedDatabaseQueryRefV1 | AnalyticsViewSeriesInputV1['viewRef'] | Readonly<{ dataViewId: string; revision: number }>;
     completeness: DatabaseStatementResultV1['completeness'];
@@ -238,7 +241,7 @@ function completeSeries({ periods, provenance, start, end, completeEnd, duration
     completeEnd: number;
     duration: number;
     range: Period;
-}>): AnalyticsViewSeriesResult {
+}>) {
     const missingPeriods: Period[] = [];
     let next = start;
     for (const { period } of periods) {
@@ -270,16 +273,19 @@ export function projectNativeAnalyticsVisitSeries({
     measure, result, ...window
 }: NativeSeriesWindow & Readonly<{ measure: AnalyticsViewVisitMeasureV1; result: VisitResult | undefined }>): AnalyticsViewSeriesResult {
     if (!result) return { unavailable: 'series_unavailable', provenance: { queryRef: window.viewRef } };
-    return projectNativeAnalyticsSeries(window, result.buckets, bucket => readVisitBucketValue(bucket, measure), measure === 'visits');
+    return projectNativeAnalyticsSeries(window, result.buckets, bucket => readVisitBucketValue(bucket, measure), measure === 'visits',
+        measure === 'visits' ? undefined : bucket => bucket.visits ?? undefined);
 }
 
 export function projectNativeAnalyticsConversionSeries({
-    result, ...window
+    result, rollingWindowDays, ...window
 }: NativeSeriesWindow & Readonly<{
+    rollingWindowDays?: 7;
     result: ProtocolSchemaOutput<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.hostedResult>;
 }>): AnalyticsViewSeriesResult {
     if (!result.conversionBuckets) return { unavailable: 'series_unavailable', provenance: { queryRef: window.viewRef } };
-    return projectNativeAnalyticsSeries(window, result.conversionBuckets, bucket => bucket.conversionFromStart, false);
+    return projectNativeAnalyticsSeries(window, result.conversionBuckets, bucket => bucket.conversionFromStart, false,
+        bucket => bucket.sampleCount, rollingWindowDays === undefined ? undefined : rollingWindowDays * window.bucketMs);
 }
 
 type NativeSeriesWindow = Readonly<{
@@ -294,12 +300,14 @@ type NativeSeriesWindow = Readonly<{
 function projectNativeAnalyticsSeries<T extends { at: number }>(
     { viewRef, bucketMs, range, observedAtMs = range.to, periodStarts }: NativeSeriesWindow,
     buckets: readonly T[], readValue: (bucket: T) => number | null, fillEmpty: boolean,
+    readSampleCount?: (bucket: T) => number | undefined,
+    periodMs = bucketMs,
 ): AnalyticsViewSeriesResult {
     const provenance = { queryRef: viewRef, completeness: { complete: true } } satisfies MetricProvenance;
     const { floor } = metricPeriodAlignment(bucketMs);
     const start = floor(range.from + bucketMs - 1);
     const end = Math.min(range.to, observedAtMs);
-    const completeEnd = floor(end);
+    const completeEnd = floor(end) - (periodMs - bucketMs);
     const periods: MetricPoint[] = [];
     let next = start;
     let selectedIndex = 0;
@@ -324,8 +332,20 @@ function projectNativeAnalyticsSeries<T extends { at: number }>(
         appendEmptyCountBuckets(from);
         const value = readValue(bucket);
         next = from + bucketMs;
-        if (value !== null) periods.push({ period: { from, to: next }, value });
+        if (value !== null) {
+            const sampleCount = readSampleCount?.(bucket);
+            periods.push({ period: { from, to: next }, value, ...(sampleCount === undefined ? {} : { sampleCount }) });
+        }
     }
     appendEmptyCountBuckets(completeEnd);
-    return completeSeries({ periods, provenance, start, end, completeEnd, duration: bucketMs, range });
+    const projected = completeSeries({ periods, provenance, start, end: end - (periodMs - bucketMs),
+        completeEnd, duration: bucketMs, range });
+    if (periodMs === bucketMs) return projected;
+    const expand = (period: Period): Period => ({ from: period.from, to: period.to + periodMs - bucketMs });
+    return {
+        ...projected,
+        periods: projected.periods.map(point => ({ ...point, period: expand(point.period) })),
+        ...(projected.missingPeriods ? { missingPeriods: projected.missingPeriods.map(expand) } : {}),
+        ...(projected.incompleteCurrentPeriod ? { incompleteCurrentPeriod: expand(projected.incompleteCurrentPeriod) } : {}),
+    };
 }

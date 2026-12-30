@@ -450,19 +450,24 @@ async function evaluateWorkflowConditionLeaf(
 }
 
 /** The notification leaf consumes this typed result and its exact observed period. */
-export async function evaluateWorkflowAnomalyCondition(
-  condition: WorkflowSeriesCondition,
-  runtime: WorkflowValueResolutionRuntime,
-): Promise<ReturnType<typeof evaluateWorkflowMetricSeries> & Readonly<{ viewId?: string; latestValue?: number }>> {
+export async function readWorkflowAnomalySeries(condition: WorkflowSeriesCondition, runtime: WorkflowValueResolutionRuntime) {
   const source = await resolveConditionValue(condition.series, runtime);
   const series = WorkflowMetricSeriesV1Schema.safeParse(source);
   if (!series.success) {
     const unavailable = WorkflowMetricSeriesUnavailableV1Schema.safeParse(source);
     throw new WorkflowInputResolutionError(unavailable.success ? unavailable.data.unavailable : 'invalid_condition');
   }
-  const observation = evaluateWorkflowMetricSeries(series.data, condition);
-  const { viewId } = series.data.provenance;
-  return { ...observation, latestValue: series.data.periods.at(-1)?.value,
+  return series.data;
+}
+
+export async function evaluateWorkflowAnomalyCondition(
+  condition: WorkflowSeriesCondition,
+  runtime: WorkflowValueResolutionRuntime,
+): Promise<ReturnType<typeof evaluateWorkflowMetricSeries> & Readonly<{ viewId?: string; latestValue?: number }>> {
+  const series = await readWorkflowAnomalySeries(condition, runtime);
+  const observation = evaluateWorkflowMetricSeries(series, condition);
+  const { viewId } = series.provenance;
+  return { ...observation, latestValue: series.periods.at(-1)?.value,
     ...(typeof viewId === 'string' ? { viewId } : {}) };
 }
 

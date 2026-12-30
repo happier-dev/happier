@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
-import { projectAnalyticsViewSeries, projectDatabaseViewChartRows, projectNativeAnalyticsTrendSeries } from './viewSeries.js';
+import { projectAnalyticsViewSeries, projectDatabaseViewChartRows, projectNativeAnalyticsConversionSeries, projectNativeAnalyticsTrendSeries } from './viewSeries.js';
 
 const day = 86_400_000;
 const week = 7 * day;
@@ -146,4 +146,41 @@ describe('analytics view series projection', () => {
         expect(projectAnalyticsViewSeries({ queryRef, mapping, range, result }))
             .toMatchObject({ unavailable: 'measure_not_numeric' });
     });
+});
+
+it('retains the saved query’s population beside each complete measurement', () => {
+    const input = rows([[start, 3], [start + week, 1]]);
+    const result = projectAnalyticsViewSeries({
+        queryRef, mapping: { ...mapping, countColumn: 'visitors' },
+        range: { from: start, to: start + 2 * week },
+        result: {
+            ...input,
+            columns: [...input.columns, { name: 'visitors', nativeType: 'bigint', semanticType: 'integer' }],
+            rows: input.rows.map((row, index) => ({ cells: [...row.cells,
+                index === 0 ? { type: 'integer', value: '470' } : { type: 'null' },
+            ] })),
+        },
+    });
+    expect(result).toMatchObject({ periods: [
+        { period: { from: start, to: start + week }, value: 3, sampleCount: 470 },
+        { period: { from: start + week, to: start + 2 * week }, value: 1 },
+    ] });
+    expect(result).not.toHaveProperty('periods.1.sampleCount');
+});
+
+it('keeps neighbouring funnel closes and their own seven-day denominators', () => {
+    const viewRef = { artifactId: 'conversions', revision: { headerVersion: 1, bodyVersion: 1 } };
+    expect(projectNativeAnalyticsConversionSeries({
+        range: { from: start, to: start + 9 * day }, bucketMs: day, observedAtMs: start + 8 * day,
+        viewRef, rollingWindowDays: 7, result: {
+            definition: null, steps: [], medianSecondsToConvert: null, conversionBuckets: [
+                { at: start, conversionFromStart: 1 / 2, sampleCount: 2 },
+                { at: start + day, conversionFromStart: 1 / 20, sampleCount: 20 },
+                { at: start + 2 * day, conversionFromStart: 1 / 4, sampleCount: 4 },
+            ],
+        },
+    })).toMatchObject({ periods: [
+        { period: { from: start, to: start + week }, value: 1 / 2, sampleCount: 2 },
+        { period: { from: start + day, to: start + week + day }, value: 1 / 20, sampleCount: 20 },
+    ] });
 });

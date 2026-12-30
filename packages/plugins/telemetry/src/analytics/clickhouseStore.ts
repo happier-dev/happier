@@ -740,6 +740,17 @@ export function createClickHouseAnalyticsStore(options: {
             const bucketMs = input.bucketMs;
             if (bucketMs !== undefined) params.bucketMs = bucketMs;
             const bucket = bucketMs === undefined ? 'toInt64(0)' : bucketExpression(millisecond, bucketMs);
+            const rolling = input.rollingWindowDays !== undefined;
+            if (rolling) {
+                params.windowDays = input.rollingWindowDays!;
+                params.firstBucket = Math.ceil(input.since / bucketMs!) * bucketMs!;
+                params.lastBucket = input.until - input.rollingWindowDays! * bucketMs!;
+            }
+            const windowBuckets = rolling ? `
+                ARRAY JOIN arrayMap(offset -> ${bucket} - toInt64(offset) * {bucketMs:Int64},
+                    range({windowDays:UInt64})) AS readingStart` : '';
+            const completeWindow = rolling
+                ? 'AND readingStart >= {firstBucket:Int64} AND readingStart <= {lastBucket:Int64}' : '';
             const progress = `
                 SELECT bucket, if(prefix = 1, [toUInt64(0)], arrayFold(
                     (progress, event) -> if(event.4[length(progress) + 1], arrayPushBack(progress, event.1), progress),
@@ -747,18 +758,20 @@ export function createClickHouseAnalyticsStore(options: {
                 )) AS times
                 FROM (
                     WITH [${matches.map(match => `(${match})`).join(', ')}] AS matches
-                    SELECT ${bucket} AS bucket, windowFunnel({duration:UInt64})(toUInt64(toUnixTimestamp64Milli(at)),
+                    SELECT ${rolling ? 'readingStart' : bucket} AS bucket, windowFunnel({duration:UInt64})(toUInt64(toUnixTimestamp64Milli(at)),
                         matches[1], matches[2]) AS prefix,
                         groupArray((toUInt64(${millisecond}), inserted_at, position, matches)) AS events
-                    FROM analytics_events FINAL WHERE ${where} AND actor_id != ''
+                    FROM analytics_events FINAL ${windowBuckets}
+                    WHERE ${where} AND actor_id != '' ${completeWindow}
                         AND name IN (${eventNames.join(', ')})
                         AND arrayExists(match -> match, matches)
                     GROUP BY actor_id, bucket HAVING prefix > 0
                 )`;
             const scope = { ...params, duration: input.until - input.since, finalStep: input.steps.length };
             if (bucketMs !== undefined) {
-                const conversionBuckets = await query<{ at: number; conversionFromStart: number }>(`
-                    SELECT bucket AS at, countIf(length(times) = {finalStep:UInt64}) / count() AS conversionFromStart
+                const conversionBuckets = await query<{ at: number; conversionFromStart: number; sampleCount: number }>(`
+                    SELECT bucket AS at, countIf(length(times) = {finalStep:UInt64}) / count() AS conversionFromStart,
+                        count() AS sampleCount
                     FROM (${progress}) GROUP BY bucket ORDER BY bucket`, scope, input.signal);
                 return { steps: [], medianSecondsToConvert: null, conversionBuckets };
             }

@@ -45,6 +45,7 @@ export function resolveAnalyticsViewHostedSourceV1(source: DataViewRefV1) {
 export const AnalyticsViewSeriesMappingV1Schema = defineProtocolObject({
     periodColumn: id,
     measureColumn: id,
+    countColumn: id.optional(),
     granularity: defineProtocolUnion([
         defineProtocolLiteral('hour'), defineProtocolLiteral('day'), defineProtocolLiteral('week'),
     ]),

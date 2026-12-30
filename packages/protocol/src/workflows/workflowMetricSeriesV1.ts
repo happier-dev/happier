@@ -13,10 +13,11 @@ export const WorkflowMetricPeriodV1Schema = z.strictObject({
 const CompletePeriodsSchema = z.array(z.strictObject({
   period: WorkflowMetricPeriodV1Schema,
   value: z.number(),
+  sampleCount: z.optional(z.number().check(z.int(), z.nonnegative())),
 })).check(z.superRefine((periods, context) => {
   for (let index = 1; index < periods.length; index += 1) {
-    if (periods[index]!.period.from < periods[index - 1]!.period.to) context.addIssue({
-      code: 'custom', path: [index], message: 'Measured periods must be ordered and nonoverlapping',
+    if (periods[index]!.period.to <= periods[index - 1]!.period.to) context.addIssue({
+      code: 'custom', path: [index], message: 'Measured period closing times must be strictly increasing',
     });
   }
 }));

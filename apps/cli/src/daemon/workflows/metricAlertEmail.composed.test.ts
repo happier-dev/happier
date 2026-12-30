@@ -3,8 +3,10 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { AUTH_TOKEN_KIND_AUTHORITIES, AutomationRunCauseSchema } from '@happier-dev/protocol';
+import { AUTH_TOKEN_KIND_AUTHORITIES, AutomationRunCauseSchema, PluginManifestV2Schema } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WorkflowAnomalyBacktestResultV1Schema } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
@@ -21,10 +23,8 @@ import { readStoredCredentials } from '@/persistence';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
-import { notificationCatalogFixture } from '@/notifications/activity/activityNotification.testkit';
+import { notificationCatalogFixture, notificationSettingsFixture } from '@/notifications/activity/activityNotification.testkit';
 import { createConnectedEmailChannelFixture } from '@/notifications/activity/connectedEmailChannel.testkit';
-import { loadBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
-import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import {
   createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition,
 } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
@@ -34,7 +34,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { ANALYTICS_VIEW_ACTION_IDS } from '../../../../../packages/plugins/analytics-views/src/actionIds';
 import { createRegisteredWorkbenchFixture } from '../../../../../packages/plugins/analytics-views/src/databaseWorkbench.testkit';
 import { plugin as analyticsViews } from '../../../../../packages/plugins/analytics-views/src/manifest';
-import { workflowInvocationKey } from './coordinator';
+import { WorkflowRuntimeInterruption, workflowInvocationKey } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 
 vi.mock('@/persistence', async importOriginal => ({
@@ -67,6 +67,7 @@ async function startNoticeHome(accountId: string, serverIdentityId: string, mode
     }
   });
   app.get('/v1/features/authenticated', async () => ({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }));
+  app.get('/v1/push-tokens', async () => ({ tokens: [] }));
   app.get('/v1/account/encryption', async () => ({ mode, updatedAt: 1 }));
   app.get('/v1/account/encryption/currentness', async () => ({
     ...createAccountEncryptionCurrentnessFixture({ mode, pqEnrollmentAvailable: true, accountScopedWriteV2At: mode === 'e2ee' ? 1 : null }),
@@ -106,11 +107,46 @@ async function startNoticeHome(accountId: string, serverIdentityId: string, mode
  * A saved question runs against a real SQLite database. Only the Home (artifact, Collection HTTP)
  * and the SMTP transport are replaced.
  */
-it.each([
-  { mode: 'plain' as const, destination: 'email' },
-  { mode: 'plain' as const, destination: 'inbox' },
-  { mode: 'e2ee' as const, destination: 'inbox' },
-])('delivers the saved question alert to $destination for a $mode Account', async ({ mode, destination }) => {
+const alertScenarios = [
+  { name: 'legacy anomaly', kind: 'legacy', observed: [[0, 40]], checks: [[0], [1, 40], [1]] },
+  { name: 'severe repeat, gap and recovery', kind: 'ordered',
+    observed: [[-1, 20], [0, 40], [1, 42], [2, 43], [3, 41], [11, 45], [12, 10], [13, 20], [14, 40]],
+    checks: [[-1], [1, 20, 40], [2], [4], [12], [13, 10], [15, 20, 40], [15]] },
+  { name: 'one look sees Monday and Tuesday cross and Wednesday recover', kind: 'catch-up',
+    observed: [[-1, 25], [0, 40], [1, 80], [2, 30]],
+    checks: [[0], [3, 40, 80, 30], [3]] },
+  { name: 'interrupted send retains its admitted number', kind: 'retry',
+    observed: [[-1, 25], [0, 40]], checks: [[0], [1, 40]] },
+  { name: 'streak through a gap checked daily', kind: 'streak',
+    observed: [[-5, 20], [-4, 10], [-3, 20], [-1, 20], [0, 42], [1, 10]],
+    checks: [[-5], [-4], [-3], [-2], [-1], [0, 20], [0], [1], [2, 10]] },
+  { name: 'streak through a gap checked after two days', kind: 'streak',
+    observed: [[-5, 20], [-4, 10], [-3, 20], [-1, 20], [0, 42], [1, 10]],
+    checks: [[-5], [-4], [-3], [-2], [0, 20], [0], [1], [2, 10]] },
+] as const;
+
+const inboxScenario = {
+  name: 'Inbox crossing and recovery',
+  kind: 'legacy',
+  observed: [[0, 40], [1, 10], [2, 45]],
+  checks: [[0], [1, 40], [1], [2, 10], [2], [3, 45]],
+} as const;
+
+const deliveries = [
+  ...alertScenarios.map(scenario => ({ scenario, mode: 'plain', destination: 'email' } as const)),
+  { scenario: inboxScenario, mode: 'plain', destination: 'inbox' },
+  { scenario: inboxScenario, mode: 'e2ee', destination: 'inbox' },
+] as const;
+
+it.each(deliveries)('matches a saved question to $destination for a $mode Account: $scenario.name', async ({ scenario, mode, destination }) => {
+  const ordered = scenario.kind !== 'legacy';
+  const policy = scenario.kind === 'streak'
+    ? { kind: 'threshold' as const, direction: 'above' as const, threshold: 15, consecutiveReadings: 2, minimumSampleCount: 7 }
+    : scenario.kind === 'catch-up' || scenario.kind === 'retry'
+      ? { kind: 'threshold' as const, direction: 'above' as const, threshold: 35, consecutiveReadings: 1, severeThreshold: 70 }
+      : scenario.kind === 'ordered'
+      ? { kind: 'threshold' as const, direction: 'above' as const, threshold: 15, consecutiveReadings: 1, severeThreshold: 30 }
+      : { kind: 'anomaly' as const, robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10 };
   const day = 86_400_000;
   const accountId = 'metric-owner';
   const machineId = 'machine-1';
@@ -119,16 +155,23 @@ it.each([
   const { credentials, serverHttpBaseUrl } = home;
   const email = createConnectedEmailChannelFixture({ credentials, serverHttpBaseUrl, serverIdentityId, machineId });
   if (destination === 'email') await email.seedConnection();
-  setActiveAccountSettingsSnapshot({ source: 'network', settings: email.settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-    scopeKey: email.scopeKey, notificationChannelCatalog: notificationCatalogFixture(email.settings).notificationChannelCatalog });
+  const settings = destination === 'inbox'
+    ? notificationSettingsFixture({ notificationsSettingsV1: { pushEnabled: true } })
+    : email.settings;
+  setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+    scopeKey: email.scopeKey, notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
   vi.mocked(readStoredCredentials).mockResolvedValue(credentials);
 
   // Steady orders, then a jump on the last day.
-  const jump = Date.UTC(2026, 11, 10);
+  const jump = Date.UTC(2026, 11, 14);
   const savedQuery = { ownerAccountId: accountId, rowId: 'orders-revision-1', revision: 1 };
-  const workbench = await createRegisteredWorkbenchFixture([savedQuery], { queryViewers: [accountId], connectionViewers: [accountId] },
-    Array.from({ length: 60 }, (_, index) => ({ period: new Date(jump - (59 - index) * day).toISOString().slice(0, 10),
-      total: index === 59 ? 40 : 10 + index % 2 })));
+  const period = (offset: number) => new Date(jump + offset * day).toISOString().slice(0, 10);
+  const visitors = (offset: number) => scenario.kind === 'streak' && offset === 0 ? null : 8;
+  const [first] = scenario.observed[0];
+  const workbench = await createRegisteredWorkbenchFixture([savedQuery], { queryViewers: [accountId], connectionViewers: [accountId] }, [
+    ...Array.from({ length: 60 + first }, (_, index) => ({ period: period(index - 60), total: 10 + index % 2, visitors: 8 })),
+    ...scenario.observed.map(([offset, total]) => ({ period: period(offset), total, visitors: visitors(offset) })),
+  ]);
   const views = await createPluginTestkit({ manifest: analyticsViews.manifest, module: analyticsViews });
   const runtime = await email.start();
   try {
@@ -147,11 +190,9 @@ it.each([
         observeAdmittedTargetedOperation: unused, executeWithExecutionOrigin: unused,
         executeAdmittedTargetedOperationWithExecutionOrigin: unused } satisfies ActionsService } });
     await invokeView(ANALYTICS_VIEW_ACTION_IDS.create, { title: 'Daily orders', source: { kind: 'database-query', savedQuery },
-      presentation: { kind: 'table', series: { periodColumn: 'period', measureColumn: 'total', granularity: 'day' } } });
+      presentation: { kind: 'table', series: { periodColumn: 'period', measureColumn: 'total', countColumn: 'visitors', granularity: 'day' } } });
 
-    const pluginId = analyticsViews.manifest.id;
-    const { loadedPlugins } = loadBundledPluginLocatorResult(BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.filter(locator => locator.pluginId === pluginId));
-    const manifest = loadedPlugins[0]!.manifest;
+    const manifest = PluginManifestV2Schema.parse(analyticsViews.manifest);
     const readSeries = projectDaemonContributedActionDefinition(manifest,
       manifest.contributes.actions.find(action => action.id === ANALYTICS_VIEW_ACTION_IDS.readSeries)!);
     const listDefinitions = () => [readSeries];
@@ -164,8 +205,8 @@ it.each([
             ...(destination === 'email' ? { channelDestinations: { kind: 'literal' as const, value: [{
               channelId: email.channelId, destination: { ...email.destination,
                 newThread: { recipients: ['person@example.com'], subject: 'Happier health alert' } } }] } } : {}) },
-          onlyWhen: { kind: 'anomaly', series: { kind: 'result', producer: { blockId: 'series', scope: { kind: 'current' } }, path: [] },
-            robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none', cooldownMs: 7 * day } },
+          onlyWhen: { series: { kind: 'result', producer: { blockId: 'series', scope: { kind: 'current' } }, path: [] },
+            seasonality: 'none', cooldownMs: 7 * day, ...policy } },
       ] };
     const authorization = { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } };
     const executionTarget = { kind: 'session' as const };
@@ -176,16 +217,33 @@ it.each([
         : actionSpecToActionDefinitionV1(getActionSpec(NOTIFICATION_NOTIFY_ME_ACTION_ID))) } });
     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
 
-    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
-      ...createCliNotificationActionDeps({ credentials, serverHttpBaseUrl, resolvePluginNotifications: () => runtime.registry.pluginNotifications },
-        // The mail links to its Run, which the Home answers for.
-        async ({ actionId }) => { if (actionId !== 'workflow.run.get') throw new Error(`Unexpected ${actionId}`); return {}; }),
+    const notificationDeps = createCliNotificationActionDeps({
+      credentials, serverHttpBaseUrl, resolvePluginNotifications: () => runtime.registry.pluginNotifications,
+    }, async ({ actionId }) => {
+      if (actionId !== 'workflow.run.get') throw new Error(`Unexpected ${actionId}`);
+      return {};
+    });
+    const notify = vi.spyOn(notificationDeps, 'notificationsNotifyMe');
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...notificationDeps,
       listContributedActionDefinitions: listDefinitions,
       readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
       invokeContributedAction: async request => ({ ok: true, result: await invokeView(ANALYTICS_VIEW_ACTION_IDS.readSeries, request.input as JsonValue) }) });
     let alertConditionStates: WorkflowProgressEnvelopeV1['alertConditionStates'];
-    const runAt = async (runId: string, scheduledFor: number) => {
-      const store = createInMemoryWorkflowCoordinatorStore();
+    const runAt = async (runId: string, scheduledFor: number, beforeResume?: () => void) => {
+      const storage = createInMemoryWorkflowCoordinatorStore();
+      let interrupted = false;
+      const store = {
+        ...storage,
+        async commitFact(fact: Parameters<typeof storage.commitFact>[0]) {
+          const result = await storage.commitFact(fact);
+          if (beforeResume && !interrupted && result.blockId === 'notice'
+            && result.lifecycle === 'completed' && result.execution?.kind === 'action') {
+            interrupted = true;
+            throw new WorkflowRuntimeInterruption();
+          }
+          return result;
+        },
+      };
       const rootKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
       store.records.set(rootKey, { key: rootKey, recordId: rootKey, runId, blockId: '$root', path: { blockId: '$root', scope: [] },
         memberOrdinal: '0', attempt: 0, acceptedAtMs: scheduledFor, lifecycle: 'running', ...(alertConditionStates ? { alertConditionStates } : {}) });
@@ -195,43 +253,129 @@ it.each([
         action: { executor, buildContext: async () => ({ surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId,
           serverId: serverIdentityId, serverIdentityId, actionCaller: { kind: 'workflowRun', runId, authorization }, bypassApprovals: true }),
           observeRun: async () => { throw new Error('No detached Run expected'); } } });
-      const result = await coordinator.run({ runId, definition, inputs: {}, executionTarget, authorization,
+      const run = () => coordinator.run({ runId, definition, inputs: {}, executionTarget, authorization,
         materializedLeaves: accepted.snapshot.materializedLeaves,
         automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'daily', triggerRevision: 1,
           occurredAt: scheduledFor, evidence: { scheduledFor }, occurrenceKey: 'A'.repeat(43) }) });
+      if (beforeResume) {
+        await expect(run()).rejects.toThrow(WorkflowRuntimeInterruption);
+        const savedMessage = () => {
+          const notice = [...store.records.values()].find(record => record.blockId === 'notice');
+          return notice?.execution?.kind === 'action' ? notice.execution.input?.message : undefined;
+        };
+        const admittedMessage = savedMessage();
+        expect(admittedMessage).toContain('Observed value: 40');
+        beforeResume();
+        const result = await run();
+        expect(result.state, JSON.stringify([result, store.list()])).toBe('succeeded');
+        expect(savedMessage()).toBe(admittedMessage);
+        return;
+      }
+      const result = await run();
       expect(result.state, JSON.stringify([result, store.list()])).toBe('succeeded');
       alertConditionStates = store.records.get(rootKey)?.alertConditionStates;
     };
 
-    // The run at midnight reads the day before; the jump is complete only one day later.
-    await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => runAt('steady-day', jump));
-    expect(email.sent).toEqual([]);
-    expect((await home.readInbox()).items).toEqual([]);
-    await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => runAt('jump-day', jump + day));
+    const check = async (previewTo: number, after: number) => {
+      const preview = await executor.execute(WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, {
+        viewRef, previewTo, granularity: 'day', seasonality: 'none', ...policy,
+      }, { surface: 'cli', authority: 'account_automation', runtimeAccountId: accountId, serverId: serverIdentityId,
+        actionCaller: { kind: 'host' }, bypassApprovals: true });
+      if (!preview.ok) throw new Error(preview.errorCode);
+      const output = WorkflowAnomalyBacktestResultV1Schema.parse(preview.result);
+      if (output.kind !== 'available') throw new Error(output.reason);
+      return output.points.filter(point => point.notice && point.period.to > after).map(point => ({
+        periodTo: point.period.to,
+        notice: point.notice,
+        value: output.source.periods.find(observed => observed.period.to === point.period.to)?.value,
+      }));
+    };
+
+    let lastDue = -Infinity;
+    let backfilled = false;
+    let inboxCount = 0;
+    for (const [index, [offset, ...expected]] of scenario.checks.entries()) {
+      const due = jump + offset * day;
+      if (ordered && !backfilled) {
+        const points = await check(due, lastDue);
+        expect(points.map(point => point.value), `preview for ${period(offset)}`).toEqual(expected);
+        if (scenario.kind === 'catch-up' && offset === 3 && expected.length) {
+          expect(points).toEqual([
+            { periodTo: jump + day, notice: 'breach', value: 40 },
+            { periodTo: jump + 2 * day, notice: 'severe', value: 80 },
+            { periodTo: jump + 3 * day, notice: 'recovery', value: 30 },
+          ]);
+        }
+      }
+      const priorMail = email.sent.length;
+      const beforeResume = scenario.kind === 'retry' && offset === 1
+        ? () => {
+          expect(email.sent.length - priorMail).toBe(1);
+          workbench.recordPeriod(period(0), 99, 8);
+        }
+        : undefined;
+      await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => runAt(`check-${index}`, due, beforeResume));
+      if (destination === 'inbox') {
+        inboxCount += expected.length ? 1 : 0;
+        const inbox = await home.readInbox();
+        expect(inbox.items, `Inbox at look ${index + 1} for ${period(offset)}`).toHaveLength(inboxCount);
+        if (expected.length) {
+          const receipt = await notify.mock.results.at(-1)?.value;
+          expect(receipt).toMatchObject({
+            attemptedChannels: expect.any(Number), deliveredChannels: 0,
+            notReached: expect.arrayContaining([expect.objectContaining({ channelId: expect.any(String) })]),
+          });
+          expect(receipt.attemptedChannels).toBeGreaterThan(0);
+        }
+        continue;
+      }
+      const notices = email.sent.slice(priorMail);
+      expect(notices, `Machine for ${period(offset)}`).toHaveLength(expected.length ? 1 : 0);
+      if (expected.length) {
+        const sent = notices[0]!;
+        expect(sent).toMatchObject({ envelope: { from: email.mailbox, to: ['person@example.com'] } });
+        const mail = Buffer.from(sent.mimeBase64, 'base64').toString('utf8');
+        if (ordered) {
+          let previousPosition = -1;
+          for (const value of expected) {
+            const position = mail.indexOf(`Observed value: ${value}`);
+            expect(position, mail).toBeGreaterThan(previousPosition);
+            previousPosition = position;
+          }
+        }
+        if (scenario.kind === 'catch-up') {
+          for (const days of [1, 2, 3]) expect(mail).toContain(new Date(jump + days * day).toISOString());
+          expect(mail).toContain('Back to normal');
+          expect(alertConditionStates?.notice).toMatchObject({ lastObservedPeriodTo: due, lastDeliveredAt: expect.any(Number) });
+        }
+        if (!ordered) {
+          expect(mail).toContain('Subject: Orders alert');
+          expect(mail).toContain('Daily orders changed');
+        }
+      }
+      lastDue = due;
+      if (scenario.kind === 'streak' && offset === 0 && !backfilled) {
+        workbench.recordPeriod(period(-2), 10, 8);
+        backfilled = true;
+      }
+    }
+
     if (destination === 'email') {
-      expect(email.sent).toEqual([expect.objectContaining({ envelope: { from: email.mailbox, to: ['person@example.com'] } })]);
-      const mail = Buffer.from(email.sent[0]!.mimeBase64, 'base64').toString('utf8');
-      expect(mail).toContain('Subject: Orders alert');
-      expect(mail).toContain('Daily orders changed');
-      await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => runAt('retried-jump-day', jump + day));
-      expect(email.sent).toHaveLength(1);
       expect((await home.readInbox()).items).toEqual([]);
       return;
     }
 
     const inbox = await home.readInbox();
-    expect(inbox.items).toEqual([expect.objectContaining({
+    const crossings = inbox.items.filter(item => item.header.title === 'Orders alert');
+    expect(crossings).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({
       header: expect.objectContaining({ title: 'Orders alert', body: 'Daily orders changed',
         source: expect.objectContaining({ kind: 'host', topic: 'notify_me' }) }),
-    })]);
+    })));
+    expect(inbox.items.filter(item => item.header.title === 'Back to normal: Orders alert')).toHaveLength(1);
+    expect(email.sent).toEqual([]);
     if (mode === 'e2ee') {
       expect(JSON.stringify([...home.rows.values()])).not.toContain('Daily orders changed');
     }
-
-    // A separate Run with the same observation produces its own entry.
-    alertConditionStates = undefined;
-    await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => runAt('another-look', jump + day));
-    expect((await home.readInbox()).items).toHaveLength(2);
   } finally {
     await runtime.dispose();
     await views.dispose();

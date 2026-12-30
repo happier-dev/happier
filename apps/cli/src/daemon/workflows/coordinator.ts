@@ -42,7 +42,7 @@ import { readWorkflowStepResult, resolveWorkflowCodeResultContract, storeWorkflo
 import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
-import { decideWorkflowMetricAlertObservation, formatWorkflowMetricAlertPeriod } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { decideWorkflowMetricAlertObservation, foldWorkflowMetricAlertObservations, formatWorkflowMetricAlertPeriod, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { findWorkflowResultPathProducer, resolveWorkflowResultPathTarget } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { readWorkflowJudgedGoalRevisionV1 } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
@@ -107,6 +107,7 @@ import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflow
 import {
   evaluateWorkflowCondition,
   evaluateWorkflowAnomalyCondition,
+  readWorkflowAnomalySeries,
   bindAutomationWorkflowInputs,
   evaluateWorkflowStopCondition,
   selectWorkflowResultPath,
@@ -2894,6 +2895,17 @@ type WorkflowAlertRecovery = Readonly<{
   partial: boolean;
 }>;
 
+function readWorkflowAlertDelivery(result: unknown, execution: WorkflowCoordinatorInvocation['execution']) {
+  const receipt = NotificationsNotifyMeResultV1Schema.safeParse(result);
+  if (!receipt.success) return undefined;
+  const dispatched = execution?.kind === 'action'
+    ? NotificationsNotifyMeInputV1Schema.safeParse(execution.input).data : undefined;
+  // A successful default send reaches the Inbox even if no outbound channel took it.
+  if (receipt.data.deliveredChannels === 0 &&
+    (!dispatched || dispatched.channels !== undefined || dispatched.channelDestinations !== undefined)) return undefined;
+  return { receipt: receipt.data, dispatched };
+}
+
 /** A channel without destinations of its own names none. */
 function gotWorkflowAlert(reached: readonly HealthCheckAlertChannelV1[], { channelId, destination }: HealthCheckAlertChannelV1): boolean {
   return reached.some(entry => entry.channelId === channelId
@@ -2921,15 +2933,16 @@ async function executeBlockBody(
   const runtime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
   let deliveredAlert: { observationKey: string; state: WorkflowAlertConditionStateV1 } | undefined;
   let recovery: WorkflowAlertRecovery | undefined;
+  let alertDetails: string | undefined;
   const isSelectedTest = context.seed?.kind === 'test_step' && context.seed.classify({ blockId: block.id, scope }) === 'selected';
   if (!isSelectedTest && isWorkflowBlockUnstarted(current) && 'onlyWhen' in block && block.onlyWhen) {
     let matched: boolean;
     if (block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
       && isWorkflowSeriesCondition(block.onlyWhen)) {
       const condition = block.onlyWhen;
-      const observation = await evaluateWorkflowAnomalyCondition(condition, runtime);
-      if (context.automationCause?.kind !== 'trigger') {
-        matched = observation.evaluation.kind === 'anomaly';
+      const cause = context.automationCause;
+      if (cause?.kind !== 'trigger') {
+        matched = (await evaluateWorkflowAnomalyCondition(condition, runtime)).evaluation.kind === 'anomaly';
       } else {
         const root = await context.deps.store.read(workflowInvocationKey({ runId: context.runId,
           blockId: '$root', scope: [], attempt: 0 }));
@@ -2938,13 +2951,36 @@ async function executeBlockBody(
         const callPath = scope.flatMap(segment => segment.kind === 'workflow' ? [segment.blockId] : []);
         const observationKey = callPath.length === 0 ? block.id : JSON.stringify([...callPath, block.id]);
         const prior = root.alertConditionStates?.[observationKey] ?? null;
-        const decision = decideWorkflowMetricAlertObservation({ ...observation, condition, prior, now: Date.now() });
+        let decision: ReturnType<typeof decideWorkflowMetricAlertObservation>;
+        let recoveryReading: { periodTo: number; value: number } | undefined;
+        if (usesOrderedWorkflowMetricAlert(condition)) {
+          const series = await readWorkflowAnomalySeries(condition, runtime);
+          const { viewId } = series.provenance;
+          const now = cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : root.acceptedAtMs;
+          const folded = foldWorkflowMetricAlertObservations(readWorkflowMetricAlertSeries({
+            series, condition, prior, now, ...(typeof viewId === 'string' ? { viewId } : {}),
+          }), prior);
+          decision = folded;
+          if (folded.kind === 'deliver') {
+            alertDetails = folded.readings.map(({ kind, periodTo, value }) => {
+              const prefix = kind === 'recovery' ? 'Back to normal for'
+                : kind === 'severe' ? 'Crossed the second limit for' : 'Crossed the limit for';
+              return `${prefix} ${formatWorkflowMetricAlertPeriod(periodTo, value)}`;
+            }).join('\n');
+          } else if (folded.kind === 'deliverRecovery') recoveryReading = folded.readings.at(-1);
+        } else {
+          const observation = await evaluateWorkflowAnomalyCondition(condition, runtime);
+          decision = decideWorkflowMetricAlertObservation({ ...observation, condition, prior, now: Date.now() });
+          if (observation.periodTo !== undefined && observation.latestValue !== undefined) {
+            recoveryReading = { periodTo: observation.periodTo, value: observation.latestValue };
+          }
+        }
         matched = decision.kind === 'deliver' || decision.kind === 'deliverRecovery';
         if (decision.kind === 'deliver') deliveredAlert = { observationKey, state: decision.state };
         else if (decision.kind === 'deliverRecovery') {
-          if (observation.latestValue === undefined) throw new WorkflowInputResolutionError('invalid_condition');
+          if (!recoveryReading) throw new WorkflowInputResolutionError('invalid_condition');
           recovery = { observationKey, state: decision.state, message: `Back to normal for ${formatWorkflowMetricAlertPeriod(
-            decision.state.lastObservedPeriodTo, observation.latestValue,
+            recoveryReading.periodTo, recoveryReading.value,
           )}`, destinations: prior?.reachedDestinations, partial: prior?.signal === 'recovered' };
         } else if (decision.kind !== 'skip') {
           await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
@@ -3030,20 +3066,21 @@ async function executeBlockBody(
   if (block.kind === 'step' || block.kind === 'action' || block.kind === 'code' || block.kind === 'wait' || block.kind === 'workflow') {
     if (block.kind === 'wait') await executeWaitBlock(block, scope, frame, context, parentKey, memberOrdinal);
     else if (block.kind === 'workflow') await executeWorkflowBlock(block, scope, frame, context, parentKey, memberOrdinal);
-    else await executePublishedLeaf(block, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues, recovery);
+    else await executePublishedLeaf(block, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues, recovery, alertDetails);
     if (block.kind === 'action' && deliveredAlert && current?.lifecycle !== 'completed') {
       const completed = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id, scope, memberOrdinal,
         ...(parentKey ? { parentKey } : {}) });
-      const receipt = NotificationsNotifyMeResultV1Schema.safeParse(completed?.result);
-      if (completed?.lifecycle === 'completed' && receipt.success && receipt.data.deliveredChannels > 0) {
+      const delivery = completed?.lifecycle === 'completed'
+        ? readWorkflowAlertDelivery(completed.result, completed.execution) : undefined;
+      if (delivery) {
         const root = await context.deps.store.read(workflowInvocationKey({ runId: context.runId,
           blockId: '$root', scope: [], attempt: 0 }));
         if (!root) throw new WorkflowInputResolutionError('invalid_condition');
         const earlier = deliveredAlert.state.reachedDestinations ?? [];
-        const reached = receipt.data.reached?.filter(destination => !gotWorkflowAlert(earlier, destination));
+        const reached = delivery.receipt.reached?.filter(destination => !gotWorkflowAlert(earlier, destination));
         await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
           alertConditionStates: { [deliveredAlert.observationKey]: { ...deliveredAlert.state, lastDeliveredAt: Date.now(),
-            ...(reached ? { reachedDestinations: [...earlier, ...reached] } : {}) } } });
+            ...(reached && deliveredAlert.state.signal === 'active' ? { reachedDestinations: [...earlier, ...reached] } : {}) } } });
       }
     }
     return;
@@ -3467,6 +3504,7 @@ async function executePublishedLeaf(
   context: ExecutionContext, parentKey: string | undefined, memberOrdinal: string,
   supplementalInputValues: readonly WorkflowJsonValue[] = [],
   recovery?: WorkflowAlertRecovery,
+  alertDetails?: string,
 ): Promise<void> {
   if (context.seed && !context.seed.shouldExecute({ blockId: block.id, scope })) return;
   const address = { runId: context.runId, blockId: block.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}) };
@@ -3477,7 +3515,7 @@ async function executePublishedLeaf(
       try {
         if (block.kind === 'step') await executeStepBlock(block, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
         else if (block.kind === 'code') await executeCodeBlock(block, scope, frame, context, parentKey, memberOrdinal);
-        else await executeActionBlock(block, scope, frame, context, parentKey, memberOrdinal, recovery);
+        else await executeActionBlock(block, scope, frame, context, parentKey, memberOrdinal, recovery, alertDetails);
         return;
       } catch (error) {
         if (!retry || retry.maxAttempts === 1 || !(error instanceof WorkflowLeafFailure)) throw error;
@@ -3982,7 +4020,7 @@ function createActionDeadline(timeoutMs: number, parent: AbortSignal | undefined
 
 async function executeActionBlock(
   leaf: WorkflowActionLeafV1, scope: WorkflowInvocationPath['scope'], frame: Frame,
-  context: ExecutionContext, parentKey?: string, memberOrdinal = '0', recovery?: WorkflowAlertRecovery,
+  context: ExecutionContext, parentKey?: string, memberOrdinal = '0', recovery?: WorkflowAlertRecovery, alertDetails?: string,
 ): Promise<WorkflowJsonValue> {
   let row = await context.deps.store.readCurrent({ runId: context.runId, blockId: leaf.id, scope, memberOrdinal,
     ...(parentKey ? { parentKey } : {}) });
@@ -4290,6 +4328,11 @@ async function executeActionBlock(
       for (const field of browserFields) input[field] = defaults[field];
     }
     if (!isWorkflowJsonObject(schema)) return await fail('invalid_input', 'failed', true);
+    if (alertDetails && !heldInput) {
+      input.message = typeof input.message === 'string' && input.message
+        ? `${input.message}\n\n${alertDetails}`
+        : alertDetails;
+    }
     if (!heldInput) input = completeActionSchemaConditionalInput(schema, projectWorkflowReadingReportInputV1(leaf, input));
     const validation = validateExecutionRunProfileResult(input, { kind: 'json', schema });
     if (!validation.ok) {
@@ -4899,14 +4942,14 @@ async function executeActionBlock(
     if (!validated.ok) return await failOutputSchema();
     const advances = canAdvanceCompletedFrontier(leaf, scope, context, parentKey, memberOrdinal);
     if (recovery) {
-      const receipt = NotificationsNotifyMeResultV1Schema.safeParse(actionResult);
-      if (receipt.success && receipt.data.deliveredChannels > 0) {
-        const failedChannels = new Set(receipt.data.notReached?.map(({ channelId }) => channelId));
-        const dispatched = row.execution?.kind === 'action'
-          ? NotificationsNotifyMeInputV1Schema.safeParse(row.execution.input).data : undefined;
+      const delivery = readWorkflowAlertDelivery(actionResult, row.execution);
+      if (delivery) {
+        const { receipt, dispatched } = delivery;
+        const failedChannels = new Set(receipt.deliveredChannels > 0
+          ? receipt.notReached?.map(({ channelId }) => channelId) : undefined);
         const remaining = dispatched?.channelDestinations
           ? dispatched.channelDestinations.filter(choice => failedChannels.has(choice.channelId)
-            && !gotWorkflowAlert(receipt.data.reached ?? [], choice))
+            && !gotWorkflowAlert(receipt.reached ?? [], choice))
           : Array.from(failedChannels, channelId => ({ channelId }));
         await commitWorkflowAlertRecovery(recovery.observationKey, remaining.length > 0
           ? { ...recovery.state, reachedDestinations: remaining }

@@ -39,12 +39,13 @@ function alertStatementSql(engine: HostedDatabaseViewEngine, sql: string,
     const quote = postgres ? quotePostgresqlIdentifier : quoteMysqlIdentifier;
     const period = `saved_view.${quote(mapping.periodColumn)}`;
     const measure = `saved_view.${quote(mapping.measureColumn)}`;
+    const count = mapping.countColumn === undefined ? '' : `, saved_view.${quote(mapping.countColumn)}`;
     // Match the series reader: timestamps with offsets are instants, and timestamps without offsets represent UTC.
     const epochMs = postgres ? `EXTRACT(EPOCH FROM ${period}) * 1000`
         : `TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', ${period}) / 1000`;
     // Compare the period a row falls into, so the series reader still reports starts that are not aligned.
     const filter = periods.length ? `FLOOR((${epochMs} - ${epoch}) / ${duration}) * ${duration} + ${epoch} IN (${periods.join(', ')})` : '1 = 0';
-    return `SELECT ${period}, ${measure} FROM (
+    return `SELECT ${period}, ${measure}${count} FROM (
 ${sql.slice(range.start, range.end)}
 ) AS saved_view WHERE ${filter} ORDER BY ${period} DESC LIMIT ${maxPeriods}`;
 }

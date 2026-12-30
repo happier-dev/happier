@@ -149,6 +149,33 @@ describe('createActionExecutor (Workflow family)', () => {
     } finally { coordinator.dispose(); }
   });
 
+  it('previews the notices from an ordered threshold condition with a severe limit', async () => {
+    const day = 86_400_000;
+    const readings = [8, 8, 4, 3, 10, 4, 4];
+    const periods = readings.map((value, index) => ({
+      period: { from: (30 + index) * day, to: (31 + index) * day },
+      value,
+    }));
+    const executor = createActionExecutor({ invokeContributedAction: async () => ({
+      ok: true, result: { periods, missingPeriods: [], provenance: { queryRef: { rowId: 'metric' },
+        completeness: { complete: true } } },
+    }) });
+    const result = await executor.execute(WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, {
+      viewRef: { artifactId: 'view-1', revision: { headerVersion: 1, bodyVersion: 2 } },
+      previewTo: 37 * day, granularity: 'day', seasonality: 'none',
+      kind: 'threshold', direction: 'below', threshold: 9, severeThreshold: 5, consecutiveReadings: 2,
+    }, { surface: 'cli', authority: 'account_automation', runtimeAccountId: 'requester',
+      serverId: 'home', actionCaller: { kind: 'host' }, bypassApprovals: true });
+    expect(result).toMatchObject({ ok: true });
+    if (!result.ok) throw new Error('backtest failed');
+    const output = getActionSpec(WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1).outputSchema?.parse(result.result);
+    expect(output).toMatchObject({ kind: 'available' });
+    const { points } = output as { points: { notice?: string }[] };
+    expect(points.map(point => point.notice)).toEqual([
+      undefined, 'breach', 'severe', undefined, 'recovery', 'severe', undefined,
+    ]);
+  });
+
   it.each([['cli', 'anomaly'], ['mcp', 'anomaly'], ['cli', 'percent_change']] as const)(
     'backtests %s %s through one admitted Data View series Action with an interior gap', async (surface, kind) => {
     const day = 86_400_000;

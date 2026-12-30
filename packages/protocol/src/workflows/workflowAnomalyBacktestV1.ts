@@ -5,7 +5,8 @@ import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '../actions/actionIds.js
 import type { ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import type { ActionInvokeInput } from '../actions/actionInvokeInput.js';
 import { backtestMetricAnomaly, deriveMetricSeriesRange, WorkflowMetricEvaluationKindV1Schema, workflowMetricAnomalyPolicyShape,
-  workflowPercentChangePolicyShape, workflowThresholdPolicyShape } from './workflowMetricAnomalyV1.js';
+  workflowPercentChangePolicyShape, workflowThresholdPolicyShape, isWorkflowMetricSevereThresholdStricter,
+  readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert } from './workflowMetricAnomalyV1.js';
 import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema } from './workflowMetricSeriesV1.js';
 import { prepareWorkflowReadingInvocationV1, resolveWorkflowReadingV1, WorkflowReadingBindingV1Schema,
   WorkflowReadingMetadataV1Schema, WorkflowReadingUnavailableReasonV1Schema, WorkflowReadingV1Schema } from './workflowReadingV1.js';
@@ -32,19 +33,25 @@ const selected = { ...common, source: WorkflowReadingBindingV1Schema };
 export const WorkflowAnomalyBacktestInputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...analytics, ...workflowMetricAnomalyPolicyShape }),
   z.strictObject({ ...analytics, ...workflowPercentChangePolicyShape }),
-  z.strictObject({ ...analytics, ...workflowThresholdPolicyShape }),
+  z.strictObject({ ...analytics, ...workflowThresholdPolicyShape }).check(
+    z.refine(isWorkflowMetricSevereThresholdStricter, { path: ['severeThreshold'], message: 'The second limit must be stricter' }),
+  ),
   z.strictObject({ ...selected, ...workflowMetricAnomalyPolicyShape }),
   z.strictObject({ ...selected, ...workflowPercentChangePolicyShape }),
-  z.strictObject({ ...selected, ...workflowThresholdPolicyShape }),
+  z.strictObject({ ...selected, ...workflowThresholdPolicyShape }).check(
+    z.refine(isWorkflowMetricSevereThresholdStricter, { path: ['severeThreshold'], message: 'The second limit must be stricter' }),
+  ),
 ]));
 export type WorkflowAnomalyBacktestInputV1 = z.infer<typeof WorkflowAnomalyBacktestInputV1Schema>;
 
 export const WorkflowAnomalyBacktestResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('available'), previewRange: extent,
-    points: z.array(z.strictObject({ period: extent, evaluation: z.strictObject({
+    points: z.array(z.strictObject({ period: extent,
+      notice: z.optional(z.enum(['breach', 'severe', 'recovery'])), evaluation: z.strictObject({
       kind: WorkflowMetricEvaluationKindV1Schema,
       score: z.optional(z.union([z.number(), z.literal('infinite')])),
       comparableSamples: z.optional(z.number().check(z.int(), z.nonnegative())),
+      severe: z.optional(z.literal(true)),
     }) })),
     source: WorkflowMetricSeriesV1Schema, reading: z.optional(WorkflowReadingMetadataV1Schema) }),
   z.strictObject({ kind: z.literal('unavailable'), reason: WorkflowReadingUnavailableReasonV1Schema }),
@@ -83,6 +90,16 @@ export async function executeWorkflowAnomalyBacktestV1(
     series: z.infer<typeof WorkflowMetricSeriesV1Schema>,
     reading?: z.infer<typeof WorkflowReadingMetadataV1Schema>,
   ): z.infer<typeof WorkflowAnomalyBacktestResultV1Schema> {
+    if (usesOrderedWorkflowMetricAlert(input)) {
+      const points = readWorkflowMetricAlertSeries({
+        series, condition: { ...input, cooldownMs: 0 }, prior: null, now: input.previewTo, previewRange,
+      }).map(({ period, evaluation, decision }) => ({
+        period, evaluation,
+        ...(decision.kind === 'deliver' ? { notice: evaluation.severe ? 'severe' as const : 'breach' as const }
+          : decision.kind === 'deliverRecovery' ? { notice: 'recovery' as const } : {}),
+      }));
+      return { kind: 'available', previewRange, points, source: series, ...(reading ? { reading } : {}) };
+    }
     const points = backtestMetricAnomaly(series.periods, input, previewRange).map(point => ({
       ...point,
       evaluation: !series.provenance.completeness.complete

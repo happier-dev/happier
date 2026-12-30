@@ -714,6 +714,8 @@ export const WorkflowAlertConditionStateV1Schema = lazyZodSchema(() => z.strictO
   signal: z.enum(['active', 'recovered']),
   lastDeliveredAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
   lastObservedPeriodTo: z.number().check(z.int(), z.nonnegative()),
+  consecutiveFailures: z.optional(z.number().check(z.int(), z.nonnegative())),
+  severeNotified: z.optional(z.literal(true)),
   /** Chosen recipients reached by an active alarm, or recipients still owed a recovery notice after partial delivery. */
   reachedDestinations: z.optional(z.array(HealthCheckAlertChannelV1Schema)),
 }));

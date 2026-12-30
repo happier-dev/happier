@@ -432,7 +432,8 @@ describe('workflow coordinator', () => {
       minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none' as const, cooldownMs: 7 * day };
     const workflow = definition([{ ...step('metricSeries'), result: { kind: 'json' as const, schema: { type: 'object' as const } } },
       { kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
-        input: { message: { kind: 'literal', value: 'Metric changed' } }, onlyWhen: alert }]);
+        input: { message: { kind: 'literal', value: 'Metric changed' },
+          channels: { kind: 'literal', value: ['chosen-channel'] } }, onlyWhen: alert }]);
     const values = [10, 10, 10, 10, 10, 10, 40];
     let alertState: { conditionFingerprint: string; signal: 'active' | 'recovered';
       lastDeliveredAt: number | null; lastObservedPeriodTo: number } | null = null;
