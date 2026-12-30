@@ -58,11 +58,14 @@ it('says a started piece came back only when that is known of the Session that t
   const taken = (id: string, sessionId: string) => ({ ...root, id, parentId: 'job', state: 'started' as const,
     attemptBinding: { sessionId }, claimedAt: 2, linkedSessions: { rested: { title: 'Linked', linkedAt: 1 } } });
   const list: TaskList = { status: 'ok', scope, undoneOrder: [], completedOrder: [], todos: [
-    { ...root, group: true }, taken('back', 'rested'), taken('leads', 'leading'), taken('away', 'asleep'), taken('held', 'limited'),
+    { ...root, group: true }, taken('back', 'rested'), taken('leads', 'leading'), taken('away', 'asleep'), taken('held', 'limited'), taken('told', 'ended'),
+    { ...taken('alone', 'ended'), linkedSessions: {} },
   ] };
-  // An unread answer whose turn completed; the same while its own helpers still work; a computer that sleeps; a usage limit.
+  // An unread answer whose turn completed; the same while its own helpers still work; a computer that sleeps; a usage limit;
+  // one that was stopped while a message to it still waited, which is no question to the person.
   const status = { rested: ['finished_unseen', 'finished', true], leading: ['finished_unseen', 'finished', false],
-    asleep: ['disconnected', 'offline', false], limited: ['usage_limited', 'idle', false] } as const;
+    asleep: ['disconnected', 'offline', false], limited: ['usage_limited', 'idle', false],
+    ended: ['stopped', 'idle', false] } as const;
   let current: ReturnType<typeof useTriageJob>;
   function Probe() {
     current = useTriageJob({ entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') }, hasChildren: true, presented: true });
@@ -81,7 +84,9 @@ it('says a started piece came back only when that is known of the Session that t
     handlers: {
       readSession: ({ sessionId }) => {
         const [state, bucket, settled] = status[sessionId as keyof typeof status];
-        return { sessionId, agent: { agentId: 'codex', displayName: 'Codex' }, lifecycle: 'active', runtime: 'idle', operational: 'ready',
+        return { sessionId, agent: { agentId: 'codex', displayName: 'Codex' },
+          ...(sessionId === 'ended' ? { lifecycle: 'cancelled', runtime: 'offline', operational: 'pending_input' }
+            : { lifecycle: 'active', runtime: 'idle', operational: 'ready' }),
           workStatus: { state, bucket, tone: 'neutral', attentionType: null, word: '' }, ...(settled ? { settled: true } : {}), pendingPermissions: [] };
       },
       executeAction: async () => list,
@@ -89,7 +94,7 @@ it('says a started piece came back only when that is known of the Session that t
   }); });
   try {
     expect(current!.model!.pieces.map(piece => [piece.ref.entryId, piece.group]))
-      .toEqual([['back', 'ready_for_review'], ['leads', 'working'], ['away', 'working'], ['held', 'waiting']]);
+      .toEqual([['back', 'ready_for_review'], ['leads', 'working'], ['away', 'working'], ['held', 'waiting'], ['told', 'stopped'], ['alone', 'stopped']]);
   } finally { await act(async () => { await fixture.dispose(); }); }
 });
 
