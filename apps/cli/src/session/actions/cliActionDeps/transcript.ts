@@ -35,8 +35,9 @@ export function createCliTranscriptActionDeps(
     read: (material: Parameters<typeof getSessionTranscript>[0]['exactSessionMaterial']) => Promise<T>,
     context?: ActionExecutorContext, signal?: AbortSignal): Promise<T> => {
     const authorization = context?.externalActionExecutionAuthorization;
-    if (readProvenLimitedApiToken(authorization)) {
-      return read(readRequesterApiTokenExactSessionMaterial(authorization, sessionId));
+    const exactSessionMaterial = readRequesterApiTokenExactSessionMaterial(authorization, sessionId);
+    if (exactSessionMaterial || readProvenLimitedApiToken(authorization)) {
+      return read(exactSessionMaterial);
     }
     const here = !credentials?.encryption ? await params.openRequesterSessionHere?.(sessionId, signal) : undefined;
     try {
