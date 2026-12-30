@@ -73,7 +73,7 @@ const STOPPED: WorkItem['status'] = { state: 'stopped', bucket: 'finished', tone
 const WORKING: WorkItem['status'] = { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' };
 
 async function renderCrew(agents: readonly Agent[], lead: Partial<Session> = {}, branchRowId?: string, saveAsTasks: (() => void) | null = null,
-    helpers: React.ComponentProps<typeof WorkStopsProvider>['helpers'] = 'known', late: readonly string[] = []) {
+    helpers: React.ComponentProps<typeof WorkStopsProvider>['helpers'] = 'known', late: readonly string[] = [], leadNow: WorkItem['status'] = WORKING) {
     const sessions = [{ id: 'lead', session: lead }, ...agents.filter(agent => !agent.run)];
     storage.setState({ sessions: Object.fromEntries(sessions.map(({ id, session }) =>
         [id, createSessionFixture({ id, serverId: 'home', active: true, ...session })])) });
@@ -88,7 +88,7 @@ async function renderCrew(agents: readonly Agent[], lead: Partial<Session> = {},
         const of = (bucket: Bucket) => items.filter((_, index) => (ended.includes(here[index]!.id) ? 'recent' : here[index]!.bucket) === bucket);
         const groups = { needsYou: of('needsYou'), working: of('working'), recent: of('recent'), archived: [] };
         const tree = projectSessionCrewTree({ rows, groups, rowIdByItemKey: new Map(rows.map(row => [row.rowId.slice(4), row.rowId])) });
-        const leadStatus = ended.includes('lead') ? STOPPED : WORKING;
+        const leadStatus = ended.includes('lead') ? STOPPED : leadNow;
         return <WorkStopsProvider sessionId="lead" binding={binding} rows={new Map(items.map(row => [row.key, row]))} leadStatus={leadStatus} helpers={membership}>
             <SaveWorkAsTasksContext.Provider value={saveAsTasks}>
             <SessionCrewTree inner={tree.roots} groups={groups} title="Ship 3.0" sessionId="lead" serverId="home" presented reportsRead leadStatus={leadStatus}
@@ -160,6 +160,17 @@ it.each(['delegate', 'review'] as const)('counts one active OpenCode Run with a 
         facts: [{ key: 'working', text: working }, { key: 'back', text: t('stepIn.line.back', { count: 2 }) }],
     });
     expect.soft(Boolean(screen.findHostByTestId('session-crew-stop-all'))).toBe(false);
+});
+
+it('counts a lead that has finished its turn while its helpers work, because it is stopped with them', async () => {
+    const now = Date.now();
+    const lead = createSessionFixture({ id: 'lead', serverId: 'home', active: true, activeAt: now, latestTurnStatus: 'completed',
+        latestTurnStatusObservedAt: now - 1_000, managedSessions: { working: 2, needsYou: 0, stalled: 0, finished: 0, attentionPrimary: null } });
+    const leadStatus = resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(lead, now) });
+    expect(leadStatus.state).toBe('background_active');
+    const crew = await renderCrew([{ id: 'hours', bucket: 'working' }, { id: 'holidays', bucket: 'working' }], {}, undefined, null, 'known', [], leadStatus);
+    await crew.press();
+    expect(boundary.confirm).toHaveBeenCalledWith(t('crews.stopAll', { count: 3 }), t('crews.stopAllWithLead', { count: 2 }), expect.anything());
 });
 
 const stopped = () => boundary.stop.mock.calls.map(([action, id, options]) => [action, id, options]);

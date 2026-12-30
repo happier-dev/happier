@@ -330,13 +330,21 @@ function toGuestWorkReportSessionSource(
 
 /** A lead that had finished its turn when a person stopped it stands still like its helpers; it isn't done. */
 function withPersonStop(input: SessionRelationRecord, facts: SessionWorkStatusFacts): SessionWorkStatusFacts {
-    const { awareness } = facts;
+    const { awareness, viewer } = facts;
     // The list row doesn't keep who stopped it; the open Session does.
     const session = 'record' in input ? input.baseSession ?? input.record : input;
-    if (awareness.operational.primary !== 'ready' || readSessionPresentationRecord(input).active || !isSessionHeldByPersonStop(session)) return facts;
+    // What couldn't be delivered to it goes out once it goes on: until then it asks nothing of the person.
+    const { primary, reasons: operational } = awareness.operational;
+    const onlyBlockedInput = primary === 'action_required' && operational.includes('blocked_input') && !operational.includes('action_required');
+    if ((primary !== 'ready' && !onlyBlockedInput) || readSessionPresentationRecord(input).active || !isSessionHeldByPersonStop(session)) return facts;
+    const reasons = viewer?.attention.reasons.filter(reason => reason !== 'pending_blocked') ?? [];
     return {
-        ...facts, settled: false, word: t('sessionWork.states.stopped'), statusLabelKey: undefined,
-        awareness: { ...awareness, processTerminalState: 'stopped', operational: { ...awareness.operational, primary: 'none' } },
+        ...facts, settled: false,
+        ...(viewer && reasons.length < viewer.attention.reasons.length ? {
+            viewer: { ...viewer, attention: { ...viewer.attention, reasons, needsAttention: reasons.length > 0, primary: reasons[0] ?? null } },
+            ...(reasons.length === 0 ? { attentionType: null } : {}),
+        } : {}), word: t('sessionWork.states.stopped'), statusLabelKey: undefined,
+        awareness: { ...awareness, processTerminalState: 'stopped', operational: { primary: 'none', reasons: operational.filter(reason => reason !== 'blocked_input') } },
     };
 }
 

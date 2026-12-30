@@ -328,6 +328,11 @@ describe('the Session Work operation source', () => {
                 const held = { ...ready, metadata: { ...lead.metadata!, sessionExplicitStopV1: stop } };
                 await act(async () => { storage.setState({ sessions: { lead: held } }); });
                 expect(hook.getCurrent().leadStatus).toMatchObject({ state: 'stopped', tone: 'neutral' });
+                // What was sent to it meanwhile and couldn't be delivered goes out once it goes on, so it asks nothing.
+                const blocked = { ...held, pendingCount: 2, pendingBlockedCount: 2, viewer: createSessionViewerFixture({
+                    attention: { needsAttention: true, reasons: ['pending_blocked'], primary: 'pending_blocked', presentation: 'full' } }) };
+                await act(async () => { storage.setState({ sessions: { lead: blocked }, sessionListRowsByServerId: { [serverId]: { lead: buildSessionListRenderableFromSession(blocked) } } }); });
+                expect(hook.getCurrent().leadStatus).toMatchObject({ state: 'stopped', tone: 'neutral', attentionType: null });
                 const running = { ...held, active: true, activeAt: Date.now() };
                 await act(async () => { storage.setState({ sessions: { lead: running }, sessionListRowsByServerId: { [serverId]: { lead: buildSessionListRenderableFromSession(running) } } }); });
                 expect(hook.getCurrent().leadStatus?.state).not.toBe('stopped');

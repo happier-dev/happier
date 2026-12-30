@@ -80,8 +80,8 @@ export function SessionCrewStopAll(props: Readonly<{
     const targets = ids.filter((_, index) => states[index] === 'stop');
     const keeps = ids.filter((_, index) => states[index] === 'keep');
     const withLead = states[0] === 'stop';
-    // In-session Runs end with their Session, which may have no independent work.
-    const leadCount = Number(withLead && !isBackgroundOnlyWorkStatus(props.leadStatus));
+    // In-session Runs end with their Session, which may have no independent work beside them.
+    const leadCount = Number(withLead && !(runCount > 0 && isBackgroundOnlyWorkStatus(props.leadStatus)));
     const underCount = targets.length - Number(withLead) + (withLead ? runCount : 0);
     const count = underCount + leadCount;
     const label = stoppingAll ? asked : t(keeps.length > 0 ? 'crews.stopSome' : 'crews.stopAll', { count });
