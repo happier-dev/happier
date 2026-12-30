@@ -5,7 +5,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { createProjectAccountRowCipherV1, createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1, ProjectTrustMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
@@ -72,7 +72,7 @@ describe('approving-Account Project setup trust', () => {
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
         Object.defineProperty(root, 'requesterAccountProjection', { value: {
             accountId: 'requester', serverId, accountEncryptionMode: 'e2ee',
-            projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'e2ee', material, randomBytes: size => new Uint8Array(size) }),
+            projectAccountRowCipher: createProjectAccountRowReaderV1({ mode: 'e2ee', material }),
             resolveProjectTrustRowCipher: async () => { throw new Error('Requester has no Account keys'); },
             isCurrent: async () => true,
         } });

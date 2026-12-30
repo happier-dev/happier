@@ -85,7 +85,7 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
     };
     const prepareSource = async () => {
       // The Home's signed step effect requires an active Run and cannot spend this publication after settlement.
-      const foreign = (admission: WorkflowPullRequestPublication['machineAdmission']) =>
+      const foreign = (admission: Readonly<{ actorAccountId: string; custodianAccountId: string }> | undefined) =>
         admission && admission.actorAccountId !== admission.custodianAccountId;
       if (foreign(publication.machineAdmission)) {
         record('source', 'pull_request_approval_replay_unavailable');

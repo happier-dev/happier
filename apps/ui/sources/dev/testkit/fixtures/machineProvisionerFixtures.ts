@@ -206,6 +206,7 @@ export function createPlainManagedMachinePresetFixture(input: Readonly<{
     funding?: ManagedMachinePresetContentV1['funding'];
     controller?: ManagedMachinePresetV1['controller']; controllerPoolId?: ManagedMachinePresetV1['controllerPoolId'];
     retention?: ManagedMachinePresetV1['retention']; wakeOnAcceptedMessage?: boolean; archivedAt?: number;
+    workflowRunEndEffect?: ManagedMachinePresetV1['workflowRunEndEffect'];
     controllerDisplayName?: ManagedMachinePresetContentV1['controllerDisplayName'];
     teamAcquireDelegated?: ManagedMachinePresetV1['teamAcquireDelegated']; simultaneousLimit?: ManagedMachinePresetV1['simultaneousLimit'];
 }>) {

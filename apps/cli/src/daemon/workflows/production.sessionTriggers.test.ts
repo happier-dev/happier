@@ -130,7 +130,7 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
     children: Readonly<Record<string, WorkflowDefinitionV1>>;
   }>,
 ) {
-  const snapshots: unknown[] = [];
+  const snapshots: WorkflowAcceptedSnapshotV1[] = [];
   const acceptedEnvelopes: string[] = [];
   const effects: string[] = [];
   const admission = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' } });

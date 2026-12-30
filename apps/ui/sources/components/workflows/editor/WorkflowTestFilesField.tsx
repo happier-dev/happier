@@ -40,7 +40,6 @@ export function WorkflowTestFilesField(props: Readonly<{
                 placeholder="apps/shop/**"
                 accessibilityLabel={label}
                 autoCapitalize="none"
-                autoCorrect={false}
                 onChangeText={(text) => {
                     setTyped(text);
                     const { pathPatterns: _previous, ...draft } = props.draftStore.get();

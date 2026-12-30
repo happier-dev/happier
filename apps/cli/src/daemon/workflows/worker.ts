@@ -4,6 +4,7 @@ import type {
 } from '@happier-dev/protocol';
 import type { AutomationV3WorkerClaimRequest, AutomationV3WorkerWorkflowSnapshot } from '@happier-dev/protocol/automations/automationApiV3';
 import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
 import type { RestrictedWorkflowFirstStart } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { RunStorageSnapshot } from './production';
@@ -31,6 +32,7 @@ export type WorkflowStepActivity = 'working' | 'waits_for_person' | 'idle';
 export type WorkflowClaimForCoordination = Readonly<{
   /** Reports each change of what this Run's steps do, read from their saved rows. */
   onStepActivity?: (activity: WorkflowStepActivity) => void;
+  machineAdmission?: SocketRpcMachineAdmissionContextV1;
   runId: string;
   automationId?: string;
   /** Automation origin only: the Automation's own name, the Run's name when its source carries none. */

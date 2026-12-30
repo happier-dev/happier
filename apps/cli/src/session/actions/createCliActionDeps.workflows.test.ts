@@ -16,6 +16,7 @@ import { ApprovalRequestV2Schema, resolveApprovalRequesterConfirmationV1 } from 
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import * as machineRegistration from '@/daemon/machineIdentity/machineRegistrationStore';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -3220,8 +3221,8 @@ describe('createCliActionDeps workflow boundary', () => {
     expect(authenticatedReads).toContain('get');
   });
 
-  it.each(['detached_run', 'session', 'declined'] as const)('offers %s recovery from the exact current native turn and capability, never a recorded recovery choice', async (recovered) => {
-    const targetKind = recovered === 'declined' ? 'session' : recovered;
+  it.each(['detached_run', 'unassigned', 'session', 'declined'] as const)('offers %s recovery from the exact current native turn and capability, never a recorded recovery choice', async (recovered) => {
+    const targetKind = recovered === 'unassigned' ? 'detached_run' : recovered === 'declined' ? 'session' : recovered;
     const runId = '11111111-1111-4111-8111-111111111111';
     const recordId = '33333333-3333-4333-8333-333333333333';
     const rootId = '44444444-4444-4444-8444-444444444444';
@@ -3229,7 +3230,7 @@ describe('createCliActionDeps workflow boundary', () => {
     const sessionId = 'c' + 'a'.repeat(24);
     const run = { sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null, id: runId, origin: { kind: 'direct' }, state: 'interrupted', revision: 2,
       attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
-      machineId: 'machine-1', workflowCustodyState: 'pending', originDeliveryAckRevision: null,
+      machineId: recovered === 'unassigned' ? null : 'machine-1', workflowCustodyState: 'pending', originDeliveryAckRevision: null,
       availability: { pause: false, resumeBoundary: false,
          restoreWorkspace: false, cancel: true, inspectExecution: true, disabledReasons: [] },
       createdAt: timestamp, updatedAt: timestamp };
@@ -3376,7 +3377,18 @@ describe('createCliActionDeps workflow boundary', () => {
       ...(recovered === 'declined' ? { decisionApprovalStore: { ...createCliApprovalsArtifactStore({ credentials }), approvalsGet: async () => declined } } : {}),
       sessionId: 'cli-global', mode: 'plain', ctx: null, resolveServerFeaturesSnapshot: () => enabledFeatures as never });
     const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    if (recovered === 'unassigned') {
+      // This CLI is installed on a different computer. That computer can't observe this Run.
+      vi.spyOn(machineRegistration, 'readActiveMachineId').mockResolvedValue('cli-machine');
+    }
     const inspected = await deps.workflowAction!({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: recordId }, context });
+    if (recovered === 'unassigned') {
+      expect(inspected).toMatchObject({ invocation: { recoveryAvailability: {
+        reattach: { kind: 'unavailable' }, continueSameConversation: { kind: 'unavailable' },
+      } } });
+      expect(machineRpc).not.toHaveBeenCalled();
+      return;
+    }
     if (recovered === 'declined') {
       expect(inspected).toMatchObject({ invocation: { index: { lifecycle: 'waiting_for_approval' }, recoveryAvailability: {
         reattach: { kind: 'available' } } } });

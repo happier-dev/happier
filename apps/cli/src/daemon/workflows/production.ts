@@ -4035,7 +4035,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       currentRun = started;
       durableStore.applyParentTransition(started, rootAtStart.lifecycle === 'pending' ? 'running' : rootAtStart.lifecycle);
     }
-    await prepareAdmittedPullRequest(currentRun, durableStore, createdRoot);
+    await prepareAdmittedPullRequest(currentRun, durableStore, createdRoot !== undefined);
     const resolveSharedSessionConversation = async ({ conversationBinding }: Readonly<{ conversationBinding?: WorkflowConversationBinding }>) => {
       const record = await durableStore.resolveSharedInvocation(conversationBinding);
       return (record?.execution?.kind === 'session' || record?.execution?.kind === 'session_ready') && record.workspace?.descriptor

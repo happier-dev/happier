@@ -427,7 +427,7 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
     it.each([['failed', false], ['completed', true]] as const)('leads a %s check with what was expected and what the page showed', async (lifecycle, met) => {
         const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
             invocationPath: { blockId: 'check', scope: [] }, attempt: '0', logicalInvocationRecordId: 'check',
-            execution: { kind: 'action', actionId: 'browser.automation.check', input: { v: 1, automationRequestId: 'request-1',
+            execution: { kind: 'action', actionId: 'browser.automation.check', localInputId: 'check-input', actionRequestId: 'request-1', input: { v: 1, automationRequestId: 'request-1',
                 browserSessionId: 'browser-1', viewId: 'view-1', navigationGeneration: 0, requestedBy: 'system', actionKind: 'check',
                 payload: { locator: '#total', expect: { kind: 'text', match: 'equals', value: 'Paid in full' } } } },
             result: { v: 1, status: 'succeeded', durationMs: 3500, adapterKind: 'chromiumSidecar', fidelity: 'cdp',

@@ -593,8 +593,9 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           const failure = parseActionExecuteFailure(error);
           const cause = projectActionFailureCauseV1(error);
           const availability = readActionStartTargetUnavailableDetailsV1(failure?.details);
+          const reason = ('diagnostic' in cause ? cause.diagnostic?.reason : undefined) ?? availability?.reason;
           logger.warnLocalFile('[WORKFLOW] Automatic locator repair unavailable', {
-            runId: run.id, code: failure?.errorCode ?? cause.errorCode, reason: cause.diagnostic?.reason ?? availability?.reason,
+            runId: run.id, code: failure?.errorCode ?? cause.errorCode, reason,
           });
         }
       };

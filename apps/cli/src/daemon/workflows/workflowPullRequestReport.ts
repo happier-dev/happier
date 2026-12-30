@@ -103,7 +103,7 @@ export function projectWorkflowPullRequestReport(input: Readonly<
     : outcome === 'cancelled' ? setupReason
       : outcome === 'skipped' ? skippedReason ?? 'skipped'
         : outcome === 'interrupted' ? 'run_interrupted' : undefined;
-  const facts = { name, purpose, outcome, ...(safeReason ? { setupReason: safeReason } : {}), tests };
+  const facts: ReportFacts = { name, purpose, outcome, ...(safeReason ? { setupReason: safeReason } : {}), tests };
   return { ...facts, description: describeForStatus(facts),
     status: postsStatus ? terminalStatus[outcome] : null, comment, changedFilesIncomplete, link };
 }

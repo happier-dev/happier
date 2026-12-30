@@ -1004,8 +1004,11 @@ export function createCliWorkflowFamily(
               machineId: operation.machineId, method: ACTION_OPERATION_RPC_METHODS_V2.get,
               request: { operationId: operation.operationId }, exactMachine: true, ...(signal ? { signal } : {}) }),
             getRun: async (request, scope) => {
-              if (!scope) return await callDetachedExecutionRunRpc(null, SESSION_RPC_METHODS.EXECUTION_RUN_GET,
-                request, detachedRunObservationOptions(run.machineId, context, signal));
+              if (!scope) {
+                if (run.machineId === null) return;
+                return await callDetachedExecutionRunRpc(null, SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+                  request, detachedRunObservationOptions(run.machineId, context, signal));
+              }
               if (!credentials || !accountId || accountId !== expectedAccountId || scope.machineId === null) return;
               const { machineId, sessionId } = scope;
               if (sessionId === null) {

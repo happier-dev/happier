@@ -9,13 +9,26 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { ActionApprovalFieldsCard } from './ActionApprovalFieldsCard';
 import { describeApprovalRequestFields } from './approvalFieldValues';
-import { useActionApprovalReview } from './actionApprovalReview';
+import type { ApprovalFieldsPresentation } from './approvalFieldRows';
+import { useActionApprovalReview, type ActionApprovalReview } from './actionApprovalReview';
 import { ApprovalDecisionBar } from './ApprovalDecisionBar';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 function isTargetActionRequest(request: ApprovalRequest | TargetActionApprovalRequestV1): request is TargetActionApprovalRequestV1 {
   return 'kind' in request && request.kind === 'plugin_target_action';
 }
+
+type ApprovalDecision = 'approve' | 'reject';
+
+export type InlineApprovalDecision = {
+  request: ApprovalRequest | null;
+  review: ActionApprovalReview | null;
+  fields: ApprovalFieldsPresentation | null;
+  deciding: ApprovalDecision | null;
+  failure: Readonly<{ decision: ApprovalDecision; cause: unknown }> | null;
+  answer: (decision: ApprovalDecision) => Promise<void>;
+  decidesHere: boolean;
+};
 
 /**
  * Deciding a request in place, outside a Session transcript (a Discussion thread): the same decision
@@ -28,15 +41,15 @@ export function useInlineApprovalDecision(
   request: ApprovalRequest | TargetActionApprovalRequestV1,
   sessionId: string,
   serverId: string,
-  onDecided?: (decision: 'approve' | 'reject') => void,
-) {
+  onDecided?: (decision: ApprovalDecision) => void,
+): InlineApprovalDecision {
   const decide = useApprovalDecisionHandler(artifact, request, sessionId, serverId);
-  const [deciding, setDeciding] = React.useState<'approve' | 'reject' | null>(null);
-  const [failure, setFailure] = React.useState<Readonly<{ decision: 'approve' | 'reject'; cause: unknown }> | null>(null);
+  const [deciding, setDeciding] = React.useState<InlineApprovalDecision['deciding']>(null);
+  const [failure, setFailure] = React.useState<InlineApprovalDecision['failure']>(null);
   // A plugin target-action request has no shared built-in review; it keeps its page.
   const builtIn = isTargetActionRequest(request) ? null : request;
   const review = useActionApprovalReview(builtIn, serverId);
-  const answer = React.useCallback(async (decision: 'approve' | 'reject') => {
+  const answer = React.useCallback(async (decision: ApprovalDecision) => {
     if (deciding !== null) return;
     setDeciding(decision);
     setFailure(null);
@@ -55,8 +68,6 @@ export function useInlineApprovalDecision(
   );
   return { request: builtIn, review, fields, deciding, failure, answer, decidesHere: review?.simple === true };
 }
-
-export type InlineApprovalDecision = ReturnType<typeof useInlineApprovalDecision>;
 
 export function ApprovalInlineFields(props: Readonly<{ decision: InlineApprovalDecision; serverId: string; collapsed: boolean;
   /** What the card already reads out (a draft's own text): the folded facts don't say it again. */

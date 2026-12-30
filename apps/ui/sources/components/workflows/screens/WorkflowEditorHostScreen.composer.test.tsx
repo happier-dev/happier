@@ -824,7 +824,7 @@ describe('editor workflow composer', () => {
         ] as const) answers.push(await answerExternalActionAccountForHome(home, appliedHome.serverId, { machineId: project.machineId, tokenEpoch: 0, actionId, execute }));
         runBoundaries.set(runOrigin, { ...answers[0]!, async handle(url, init) {
             for (const answer of answers) { const response = await answer.handle(url, init); if (response) return response; }
-            return undefined;
+            return null;
         } });
         runStart.mockImplementation(async request => ({ admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId }) }));
         const screen = await renderScreen(<AppPaneProvider><WorkflowRepositorySection lifetime={lifetime} needle="" onNewWorkflow={() => {}} /></AppPaneProvider>);
@@ -4077,8 +4077,8 @@ describe('editor workflow composer', () => {
             expect(screen.findByTestId(`workflow-run-end-effect-means:${effect ?? 'delete'}`)).not.toBeNull();
             if (effect) expect(screen.findByTestId('workflow-run-end-effect-means:delete')).toBeNull();
             await screen.pressByTestIdAsync('managed-config.use');
-            await waitForHomeGovernance(() => expect(screen.root.findByType(WorkflowEditorBody).props.projectTarget?.sessionPlacement)
-                .toEqual({ kind: 'preset', homeId, presetId: stored.preset?.id }));
+            await waitForHomeGovernance(() => expect(screen.root.findByType(WorkflowEditorBody).props.projectTarget)
+                .toHaveProperty('sessionPlacement', { kind: 'preset', homeId, presetId: stored.preset?.id }));
             expect(stored.preset).toMatchObject({ owner: { kind: 'account', accountId }, workflowRunEndEffect: effect ?? 'delete',
                 content: { t: 'plain', v: { name, funding } } });
             expect(stored.preset).not.toHaveProperty('retention');
@@ -4089,8 +4089,8 @@ describe('editor workflow composer', () => {
         if (!preset) throw new Error('Expected the Home to save a preset');
         const reopened = await renderScreen(view);
         try {
-            await waitForHomeGovernance(() => expect(reopened.root.findByType(WorkflowEditorBody).props.projectTarget?.sessionPlacement)
-                .toEqual({ kind: 'preset', homeId, presetId: preset.id }));
+            await waitForHomeGovernance(() => expect(reopened.root.findByType(WorkflowEditorBody).props.projectTarget)
+                .toHaveProperty('sessionPlacement', { kind: 'preset', homeId, presetId: preset.id }));
             const read = await createMachinePresetCollectionClient({ serverId, accountId }, homeId)
                 .read('machines.presets.get', { homeId, id: preset.id });
             expect(read).toMatchObject({ kind: 'succeeded', value: { kind: 'found', preset: { name, workflowRunEndEffect: effect ?? 'delete' } } });

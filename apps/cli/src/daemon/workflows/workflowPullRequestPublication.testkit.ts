@@ -211,7 +211,7 @@ export async function createWorkflowPullRequestPublicationTestkit(requester: str
     resolveCurrentPluginApprovalReplayPlacement: async () => ({ serverId: 'server-1', machineId }),
   };
   const acquireRuntimeRegistryLease = async () => ({
-    registry, source: 'committed' as const, durableRevision: 1, release: async () => {},
+    registry, source: 'active' as const, durableRevision: 1, release: async () => {},
   });
   const approvals = new Map<string, TargetActionApprovalRequestV1>();
   const storeRequest = (artifactId: string, request: TargetActionApprovalRequestV1) => {

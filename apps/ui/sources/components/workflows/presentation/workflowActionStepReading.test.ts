@@ -7,7 +7,7 @@ import { readWorkflowActionStep } from './workflowActionStepReading';
 /** One check as its Run saved it: the request the step was given and everything the Browser reported back. */
 function readCheck(expect: JsonValue, check: JsonValue, locator?: JsonValue) {
   return readWorkflowActionStep({
-    execution: { kind: 'action', actionId: 'browser.automation.check', input: {
+    execution: { kind: 'action', actionId: 'browser.automation.check', localInputId: 'check-input', actionRequestId: 'request-1', input: {
       v: 1, automationRequestId: 'request-1', browserSessionId: 'session-1', viewId: 'view-1', navigationGeneration: 0,
       requestedBy: 'system', requesterRef: { kind: 'workflow', id: 'checkout' }, actionKind: 'check', timeoutMs: 3500,
       payload: { ...(locator === undefined ? {} : { locator }), expect },
@@ -39,6 +39,6 @@ describe('what a built-in Action step was given and what came of it', () => {
   });
 
   it('leaves a plugin Action to its own contract', () => {
-    expect(readWorkflowActionStep({ execution: { kind: 'action', actionId: 'acme.tracker/issues.read', input: { id: '7' } }, result: { title: 'Broken' } })).toBeNull();
+    expect(readWorkflowActionStep({ execution: { kind: 'action', actionId: 'acme.tracker/issues.read', localInputId: 'lookup-input', actionRequestId: 'request-2', input: { id: '7' } }, result: { title: 'Broken' } })).toBeNull();
   });
 });

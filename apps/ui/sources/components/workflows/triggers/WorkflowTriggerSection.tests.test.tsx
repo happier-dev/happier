@@ -22,8 +22,9 @@ const suite = (purpose: WorkflowDefinitionV1['purpose'], names = ['Checkout', 'S
     blocks: names.map(name => ({ kind: 'workflow', id: name.toLowerCase().replace(' ', '-'), name, workflowRef: ref, input: {} })),
 });
 const nightly = { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 2 * * *', everyMs: null, timezone: 'Europe/Zurich' } } as const;
+const project = { machineId: 'machine-1', directory: '/src' };
 const savedSet = (testSelection?: WorkflowTriggerTestSelectionV1) => ({ automationId: 'set-1', revision: 3, enabled: true, health: 'available',
-    project: { machineId: 'machine-1', directory: '/src' }, target: { kind: 'workflow', ref, ...(testSelection ? { testSelection } : {}) },
+    project, target: { kind: 'workflow', ref, ...(testSelection ? { testSelection } : {}) },
     triggers: [{ id: AutomationTriggerIdSchema.parse('nightly'), revision: 1, enabled: true, createdAt: 1, updatedAt: 1, nextRunAt: null,
         triggerDefinitionEnvelope: null, ...nightly }] }) as unknown as WorkflowTriggerSetV1;
 const pullRequest: WorkflowTriggerDraft['adds'][number] = { clientId: 'pr', trigger: { kind: 'pluginEvent', enabled: true, sourceInstanceId: 'shop', displayLabel: 'acme/shop', observationTransport: { kind: 'durablePush', endpointMaterializationRef: { machineId: 'machine-1' } },
@@ -33,7 +34,7 @@ async function open(params: Readonly<{ definition: WorkflowDefinitionV1; set?: W
     let draft = params.draft ?? EMPTY_WORKFLOW_TRIGGER_DRAFT;
     const set = params.set ?? savedSet();
     const element = () => <WorkflowTriggerSection testIDPrefix="p" set={set} draft={draft} status="ready" onRetry={() => {}}
-        onChangeDraft={(next) => { draft = next; }} whereSummary={null} whereTarget={set.project ?? null} inputs={[]} definition={params.definition}
+        onChangeDraft={(next) => { draft = next; }} whereSummary={null} whereTarget={project} inputs={[]} definition={params.definition}
         {...(params.presentation ? { presentation: params.presentation } : {})} />;
     const screen = await renderScreen(element());
     const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'p-trigger-tests');
@@ -115,7 +116,7 @@ async function openResult(params: Readonly<{ definition: WorkflowDefinitionV1; d
     const set = savedSet();
     return renderScreen(<WorkflowSettingsOpenerContext.Provider value={params.openSettings ?? null}>
         <WorkflowTriggerSection testIDPrefix="p" set={set} draft={params.draft ?? { ...EMPTY_WORKFLOW_TRIGGER_DRAFT, adds: [pullRequest] }} status="ready"
-            onRetry={() => {}} onChangeDraft={() => {}} whereSummary={null} whereTarget={set.project ?? null} inputs={[]} definition={params.definition}
+            onRetry={() => {}} onChangeDraft={() => {}} whereSummary={null} whereTarget={project} inputs={[]} definition={params.definition}
             {...(params.presentation ? { presentation: params.presentation } : {})} />
     </WorkflowSettingsOpenerContext.Provider>);
 }

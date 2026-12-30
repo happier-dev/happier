@@ -9,7 +9,7 @@ import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/trigg
 import { createWorkflowActionTriggerEventDeclarationV1, readWorkflowSessionAttentionEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import type { WorkflowRunsOnTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
-import { readWorkflowPullRequestPolicyV1, type WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
+import { readWorkflowPullRequestPolicyV1, type WorkflowDefinitionV1, type WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { formatAutomationSourceRemoval, formatAutomationSourceStatusCode } from '@/components/automations/list/automationListFormatting';
 import { MCP_EVENT_SOURCE_UNAVAILABLE, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -141,7 +141,7 @@ const styles = StyleSheet.create((theme) => ({
     addNoteStacked: { textAlign: 'left' },
 }));
 
-type WorkflowTriggerRoleDefinition = WorkflowRoleDefinition | undefined;
+type WorkflowTriggerDefinition = (WorkflowRoleDefinition & Pick<WorkflowDefinitionV1, 'pullRequests'>) | undefined;
 const subscribeToNoDefinition = () => () => {};
 const TRUE_STEPS_UNSAVED = createWorkflowEditorReadable(true);
 const FALSE_STEPS_UNSAVED = createWorkflowEditorReadable(false);
@@ -196,9 +196,9 @@ export type WorkflowTriggerSectionProps = Readonly<{
     whereSummary: string | null;
     /** The workflow's declared inputs, each "Same for all triggers" on the set (03 §5.3). */
     inputs: readonly WorkflowInputDefinition[];
-    definition?: WorkflowTriggerRoleDefinition;
+    definition?: WorkflowTriggerDefinition;
     /** The editor's existing draft source, consumed by the set's Roles and scheduled Query estimates. */
-    definitionSource?: WorkflowEditorReadable<WorkflowTriggerRoleDefinition>;
+    definitionSource?: WorkflowEditorReadable<WorkflowTriggerDefinition>;
     /** `card` (default): the When card's rows. `sentence`: the Sentence view's When clause (round 1116c). */
     presentation?: 'card' | 'sentence';
     /** A resource host ("Automate this…"): its own starts lead every start menu (Q5). */

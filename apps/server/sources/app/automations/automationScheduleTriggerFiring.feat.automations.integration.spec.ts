@@ -305,7 +305,7 @@ describe("Automation schedule trigger firing (integration)", () => {
         const savedId = randomUUID();
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         await withAuthenticatedTestApp(automationRoutes, async app => {
-            const save = (userId: string, id: string, trigger: object, idOfTrigger = randomUUID()) => app.inject({
+            const save = (userId: string, id: string, trigger: object, idOfTrigger: string = randomUUID()) => app.inject({
                 method: "POST", url: "/v3/automations", headers: { "x-test-user-id": userId },
                 payload: { automationId: id, workflowDefinitionId, executionRecipe, name: "Repository nightly",
                     enabled: true, assignments: [{ machineId: MACHINE_ID }],

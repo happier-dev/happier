@@ -69,7 +69,7 @@ it('reads the saved computer only where a Run is placed on it directly', () => {
 });
 
 it('runs again on a new computer of the same preset, with the same files, only once the old one is gone', () => {
-  const gone = { allocation: 'confirmed-absent', homeId: 'srv_home', preset: { id: 'preset-one', revision: 1 } } as const;
+  const gone = { allocation: 'confirmed-absent', homeId: 'srv_home', preset: { id: 'preset-one', revision: 1, contentEncryptionMode: 'plain' } } as const;
   const source = { target: { serverId: 'srv_home', machineId: 'laptop' }, directory: '/repo' };
   // A started Run was placed on the computer itself; the preset is not in what it accepted.
   const accepted = { sessionPlacement: { kind: 'machine', target: { serverId: 'srv_home', machineId: 'cloud-one' },
