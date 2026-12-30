@@ -20,6 +20,7 @@ import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -27,6 +28,7 @@ import { createSessionCreationActionHttpBoundary } from '@/dev/testkit/harness/s
 import { CrewDetailScreen } from '@/components/settings/crews/CrewDetailScreen';
 import { CrewEditor } from '@/components/settings/crews/CrewEditor';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { NewCrewRoute } from '@/app/(app)/settings/crews/new';
 import { createCrewEditorActions } from '@/components/settings/crews/crewEditorActions';
 import { readCrewDraft } from '@/components/settings/crews/useOpenCrewDraft';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
@@ -36,7 +38,9 @@ import { listSpawnConnectedServicesForActions } from '@/sync/ops/actions/agentIn
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
+import { clearTempData } from '@/utils/sessions/tempDataStore';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { buildCommittedLaunchMetadata } from '../../../../../cli/src/agent/runtime/createSessionMetadata';
 import { createPrepareSessionSpawnInput } from '../../../../../cli/src/session/creation/prepareSessionSpawnInput';
@@ -47,10 +51,10 @@ import { useSessionWorkMenuActions } from './sessionWorkMenuActions';
 import { useSessionCrewOffer } from './useSessionCrewOffer';
 import { useSessionUseAgain } from './useSessionUseAgain';
 
-const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+const navigation = vi.hoisted(() => ({ push: vi.fn(), params: {} as Record<string, string> }));
 const modal = vi.hoisted(() => ({ show: vi.fn(), alert: vi.fn() }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: navigation }).module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: navigation.push }, params: () => navigation.params }).module);
 // The modal host is the presentation boundary: the sheet it would draw is rendered by the test.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { show: modal.show, alert: modal.alert } }).module);
 
@@ -102,14 +106,21 @@ function crewStore(access: 'owner' | 'view' | 'gone') {
     return store;
 }
 
-async function serveCrew(access: 'owner' | 'view' | 'gone' = 'owner') {
+async function serveCrew(access: 'owner' | 'view' | 'gone' = 'owner', readSession?: () => Session | null | Promise<Session | null>) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const store = crewStore(access);
     const served = await serveActionHomes({
         homes: [{ key: 'home', serverUrl: 'https://session-crew-offer.test', accountId: 'account', currentAccount: true }],
-        route: request => store.handle(request.path, {
-            method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
-        }) ?? undefined,
+        route: createSessionReadBatchHttpBoundary(async request => {
+            if (request.path === '/v2/sessions/lead-session' && readSession) {
+                const session = await readSession();
+                return session ? Response.json(createPlainSessionByIdResponseFixture(session))
+                    : Response.json({ error: 'Session not found' }, { status: 404 });
+            }
+            return store.handle(request.path, {
+                method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
+            }) ?? undefined;
+        }).handle,
     });
     onTestFinished(served.dispose);
     return { store, served, serverId: served.homes.home!.id };
@@ -186,6 +197,54 @@ describe('Use again in the Session menu', () => {
         const said = page.getTextContent();
         expect(said).toContain(t('crews.staysBehindConversation'));
         expect(said).toContain(t('newSession.wizardSection.model'));
+    });
+
+    /** What a reload leaves: the address, and no unsaved draft in memory. */
+    async function reloadCrewPage(params: Record<string, string>) {
+        clearTempData();
+        navigation.params = params;
+        onTestFinished(() => { navigation.params = {}; });
+        return await renderScreen(<NewCrewRoute />);
+    }
+
+    it('makes the unsaved Crew from its Session again after a reload', async () => {
+        const session = finished(editRoles(snapshotSessionRolesAtSpawnV1({ roles: {} }), builder));
+        let answer = (_session: Session) => {};
+        const { serverId } = await serveCrew('owner', () => new Promise(resolve => { answer = resolve; }));
+        const menu = await openUseAgain(session, serverId);
+        await menu.select('header.useAgain.crew');
+        await vi.waitFor(() => expect(openedDraft()).not.toBeNull());
+        const { params } = navigation.push.mock.calls.at(-1)![0];
+        expect(params).toMatchObject({ serverId, fromSession: 'lead-session' });
+
+        const page = await reloadCrewPage(params);
+        expect(page.getTextContent()).toContain(t('common.loading'));
+        expect(page.getTextContent()).not.toContain(t('crews.draftUnavailable'));
+        await act(async () => { answer(session); });
+        await vi.waitFor(() => expect(page.findByTestId('crew.staysBehind')).not.toBeNull());
+        expect(page.findByType(CrewEditor).props.initial.crew.members).toMatchObject([{ label: 'Builder', job: 'Fix blockers' }]);
+        expect(page.getTextContent()).toContain(t('newSession.wizardSection.model'));
+    });
+
+    it('puts the edits of the Session on the newest saved Crew again after a reload', async () => {
+        const session = finished(startedRoles(scout));
+        const { serverId } = await serveCrew('view', () => session);
+        const page = await reloadCrewPage({ crewDraftId: 'gone', serverId, fromSession: 'lead-session' });
+        await vi.waitFor(() => expect(page.findByTestId('crew.editor')).not.toBeNull());
+        expect(page.findByType(CrewEditor).props.initial).toMatchObject({ saved: null,
+            crew: { name: crew.name, lead: crew.lead, members: [builder, scout] } });
+    });
+
+    it('says the Session is gone after a reload and can try again', async () => {
+        let session: Session | null = null;
+        const { serverId } = await serveCrew('owner', () => session);
+        const page = await reloadCrewPage({ crewDraftId: 'gone', serverId, fromSession: 'lead-session' });
+        await vi.waitFor(() => expect(page.getTextContent()).toContain(t('errors.sessionNotFound')));
+        session = finished(editRoles(snapshotSessionRolesAtSpawnV1({ roles: {} }), builder));
+        const { action } = page.findByType(SurfaceStateCard).props;
+        expect(action?.label).toBe(t('common.retry'));
+        await act(async () => { action!.onPress(); });
+        await vi.waitFor(() => expect(page.findByTestId('crew.editor')).not.toBeNull());
     });
 
     it('says why a Session without a recorded start has no setup, and offers no team when it had none', async () => {

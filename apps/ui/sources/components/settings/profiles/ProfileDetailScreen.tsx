@@ -186,7 +186,7 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
     const credentialLifetime = binding && (fromTeam || areServerAccountScopesEqual(binding.scope, fromDraftScope)) ? binding : null;
     const scope = addressedDraft ? credentialLifetime?.scope ?? null : focusedScope;
     const sourceId = target.kind === 'draft' ? target.cloneFrom : target.profileId;
-    const { draft, discard } = useLaunchProfileEditorDraft({ enabled: true, fromDraftId, fromSessionId, scope,
+    const { draft, discard, retrySession } = useLaunchProfileEditorDraft({ enabled: true, fromDraftId, fromSessionId, scope,
         cloneFrom: sourceId, saveAsBuiltin: target.kind === 'profile' });
     const saved = target.kind === 'profile' ? collection.resolveProfile(target.profileId) : null;
     const [dirtyProfile, setDirtyProfile] = React.useState<{ profile: AiLaunchProfile; scope: ServerAccountScope | null } | null>(null);
@@ -223,7 +223,8 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
         return <ProfileReadRefusal reason={reason}
             copy={reason === 'session-start-unavailable' ? { title: t('profilesPage.readFailedTitle'), body: t('crews.useAgainPresetUnavailable') }
                 : target.kind === 'profile' && reason === 'profile-not-found' ? presentArtifactGone() : undefined}
-            backHref={teamReturnHref} onRetry={scope && reason !== 'session-start-unavailable' ? () => refreshProfileCatalog(scope) : undefined} />;
+            backHref={teamReturnHref} onRetry={!scope || reason === 'session-start-unavailable' ? undefined
+                : reason === 'session-unavailable' ? async () => retrySession() : () => refreshProfileCatalog(scope)} />;
     }
     return <ProfileDetail key={profile.id} profile={profile} isDraft={draft.status === 'ready'}
         isDirty={dirtyProfile?.profile.id === profile.id && areServerAccountScopesEqual(dirtyProfile.scope, scope)}

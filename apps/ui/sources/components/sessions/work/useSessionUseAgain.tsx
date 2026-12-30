@@ -13,8 +13,9 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
-import { getSessionName, readSessionGivenTitle } from '@/utils/sessions/sessionUtils';
+import { getSessionName } from '@/utils/sessions/sessionUtils';
 
+import { readSessionCrewOrigin, readSessionCrewTitle } from './prepareSessionCrewDraft';
 import { readSessionWorkflowStepRunId } from './readSessionWorkflowStepRunId';
 import { useSessionCrewOffer } from './useSessionCrewOffer';
 
@@ -51,10 +52,10 @@ export function useSessionUseAgain(input: Readonly<{
     const crewOffer = useSessionCrewOffer({
         sessionId, serverId, session, roles: crewRoles, own, presented: false,
         name: session ? getSessionName(session, serverId) : '',
-        title: roles?.startedCrewRow?.title ?? (session ? readSessionGivenTitle(session) : null),
+        title: readSessionCrewTitle(session, roles),
     });
     const crewSource = crewRoles?.crew?.source;
-    const startedFrom = crewSource?.kind === 'session_edit' ? crewSource.crew : crewSource?.kind === 'crew' ? crewSource : undefined;
+    const startedFrom = readSessionCrewOrigin(crewRoles);
     const changed = crewSource?.kind === 'session_edit' && startedFrom ? crewRoles?.crew?.editedRowIds?.length ?? 0 : 0;
     const hasTeam = own && (crewRoles?.crew?.rows.length ?? 0) > 0;
     // Asking the agent needs its composer: a Session shared only to read has none, an archived one wakes on the message.

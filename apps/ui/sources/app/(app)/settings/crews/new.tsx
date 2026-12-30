@@ -4,9 +4,9 @@ import { firstRouteParam, readTeamRouteAddress } from '@/components/settings/tea
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 
 export function NewCrewRoute() {
-    const params = useLocalSearchParams<{ crewDraftId?: string | string[]; serverId?: string | string[]; teamId?: string | string[] }>();
+    const params = useLocalSearchParams<{ crewDraftId?: string | string[]; fromSession?: string | string[]; serverId?: string | string[]; teamId?: string | string[] }>();
     return <CrewDetailScreen crewId={null} crewDraftId={firstRouteParam(params.crewDraftId) || undefined}
-        serverId={firstRouteParam(params.serverId) || undefined} fromTeam={readTeamRouteAddress(params)} />;
+        fromSessionId={firstRouteParam(params.fromSession) || undefined} serverId={firstRouteParam(params.serverId) || undefined} fromTeam={readTeamRouteAddress(params)} />;
 }
 export { NewCrewRoute as WorkspaceRouteBody };
 export default function RouteEntry() { return <WorkspaceRouteEntry Body={NewCrewRoute} />; }

@@ -37,6 +37,7 @@ import { CrewRowSetupField } from './CrewRowSetupField';
 import { CrewUsedBy } from './CrewUsedBy';
 import { useCrewStoreUpdate } from './useCrewBrowse';
 import { useCrewDetail, useScopedCrewActions } from './useCrewCollection';
+import { useCrewDraftFromSession } from './useCrewDraftFromSession';
 import { useCrewRowEngines } from './useCrewRowEngines';
 import { readCrewDraft, readCrewUpdateSource } from './useOpenCrewDraft';
 import { useStartCrewSession } from './useStartCrewSession';
@@ -47,7 +48,7 @@ const NEW_CREW: CrewEditorInitial = {
     saved: null,
 };
 
-type CrewDetailTarget = Readonly<{ crewId: string | null; crewDraftId?: string; crewUpdateId?: string; serverId?: string; fromTeam?: TeamAddress | null }>;
+type CrewDetailTarget = Readonly<{ crewId: string | null; crewDraftId?: string; fromSessionId?: string; crewUpdateId?: string; serverId?: string; fromTeam?: TeamAddress | null }>;
 
 export function CrewDetailScreen(target: CrewDetailTarget) {
     const { api, scope, ready, execute, binding } = useScopedCrewActions(target.serverId);
@@ -57,7 +58,7 @@ export function CrewDetailScreen(target: CrewDetailTarget) {
         {...target} api={api} scope={scope} binding={binding} execute={execute} ready={ready} onStart={start} />;
 }
 
-function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, crewUpdateId, serverId, fromTeam, ready, onStart }: CrewDetailTarget & Readonly<{
+function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, fromSessionId, crewUpdateId, serverId, fromTeam, ready, onStart }: CrewDetailTarget & Readonly<{
     api: CrewEditorActions; scope: ServerAccountScope | null; binding: ReturnType<typeof useScopedCrewActions>['binding'];
     execute: ReturnType<typeof useScopedCrewActions>['execute']; ready: boolean;
     onStart: (crewId: string) => void;
@@ -70,8 +71,11 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, c
     const { result: opened, lastReadable, retry } = useCrewDetail(api, crewId, ready, binding);
     const locked = useLockedReference(scope, opened?.ok === false ? crewId : null);
     const storeUpdate = useCrewStoreUpdate(opened?.ok && readCrewOwnership(opened.value).yours ? opened.value.storeCopy : undefined, scope);
-    const [seed] = React.useState(() => crewDraftId && scope ? readCrewDraft(crewDraftId, scope) : null);
-    const [fromSession] = React.useState(() => seed?.fromSession ?? (crewUpdateId && scope ? readCrewUpdateSource(crewUpdateId, scope) : null));
+    const [handed] = React.useState(() => crewDraftId && scope ? readCrewDraft(crewDraftId, scope) : null);
+    const restored = useCrewDraftFromSession({ sessionId: crewDraftId && !handed ? fromSessionId ?? null : null, scope, api, ready });
+    const seed = handed ?? (restored.status === 'ready' ? restored.draft : null);
+    const [updatedFrom] = React.useState(() => crewUpdateId && scope ? readCrewUpdateSource(crewUpdateId, scope) : null);
+    const fromSession = seed?.fromSession ?? updatedFrom;
     // A copied crew brings Roles that are saved with it; until then they are listed beside the saved ones.
     const roleEntries = React.useMemo(() => {
         const unsaved = seed?.roles?.filter(({ roleId }) => !roles.entries.some(entry => entry.roleId === roleId)) ?? [];
@@ -84,9 +88,9 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, c
     }, [crewId, seed]);
     const engines = useCrewRowEngines({ scope, roleEntries, unsavedPresets: seed?.presets });
     React.useEffect(() => {
-        if (crewDraftId && seed) getTempData(crewDraftId);
+        if (crewDraftId && handed) getTempData(crewDraftId);
         if (crewUpdateId) getTempData(crewUpdateId);
-    }, [crewDraftId, crewUpdateId, seed]);
+    }, [crewDraftId, crewUpdateId, handed]);
     const close = () => {
         if (fromTeam && router.canGoBack()) router.back();
         else if (fromTeam) router.replace(teamSharedKindPath(fromTeam, 'crews'));
@@ -95,8 +99,11 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, c
     const readable = opened?.ok ? opened : lastReadable;
     const initial = crewId !== null ? readable ? asEditorInitial(readable.value) : null
         : crewDraftId ? seed && asUnsavedInitial(seed) : NEW_CREW;
-    if (crewDraftId && scope && !seed) return <ItemList testID="settings.crews.detail">
-        <SurfaceStateCard kind="error" title={t('crews.draftUnavailable')} action={{ label: t('common.close'), onPress: close }} />
+    const lost = restored.status === 'unavailable' ? restored : null;
+    if (crewDraftId && scope && !seed && (!fromSessionId || lost)) return <ItemList testID="settings.crews.detail">
+        <SurfaceStateCard kind="error" title={lost?.title ?? t('crews.draftUnavailable')} reason={lost?.reason}
+            action={lost ? { label: t('common.retry'), onPress: lost.retry } : { label: t('common.close'), onPress: close }}
+            secondaryAction={lost ? { label: t('common.close'), onPress: close } : undefined} />
     </ItemList>;
     const editor = initial && (!serverId || binding) ? <CrewEditor initial={initial} api={api} scope={scope} depthLimit={depthLimit} roleEntries={roleEntries}
         initialOwner={fromTeam ? { kind: 'team', teamId: fromTeam.teamId } : undefined}

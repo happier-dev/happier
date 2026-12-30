@@ -57,7 +57,7 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useStorage } from '@/sync/domains/state/storage';
 import { sessionNameInCrew } from '@/utils/sessions/sessionCrewNames';
-import { getSessionName, readSessionGivenTitle } from '@/utils/sessions/sessionUtils';
+import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { useSessionSelector, useSessionTranscriptLoaded } from '@/sync/store/hooks';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
@@ -107,6 +107,7 @@ import { SessionWorkPresentationContext, type SessionWorkPresentationBinding } f
 import { useSessionArchivedReports } from './useSessionArchivedReports';
 import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 import { WorkRowUnarchive } from './WorkRowUnarchive';
+import { readSessionCrewTitle } from './prepareSessionCrewDraft';
 import { readSessionWorkflowStepRunId } from './readSessionWorkflowStepRunId';
 import { SessionStepWork } from './SessionStepWork';
 import { describeWorkPaneLine } from './workPaneLine';
@@ -489,7 +490,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
         sessionId: props.sessionId, serverId: sessionServerId, session, presented,
         roles: stepRunId === null ? roles : null, own: ownerMetadata !== null && stepRunId === null,
         name: session ? getSessionName(session, sessionServerId) : '',
-        title: roles?.startedCrewRow?.title ?? (session ? readSessionGivenTitle(session) : null),
+        title: readSessionCrewTitle(session, roles),
     });
     const roleMenuActions = useSessionWorkMenuActions({
         sessionId: props.sessionId, serverId: sessionServerId, hasReports, crewOffer,

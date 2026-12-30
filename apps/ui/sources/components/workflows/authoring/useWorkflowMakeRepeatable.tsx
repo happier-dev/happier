@@ -40,10 +40,14 @@ export function useWorkflowMakeRepeatable(source: RepeatableSource) {
             serverId: source.serverId, ...(source.message ? { message: source.message } : {}),
         });
         const request = { scope: lifetime.scope, ref: { kind: 'session' as const, sessionId: source.sessionId } };
-        if (!source.revealsChat || readMountedComposerPresentationSnapshot(request)) {
+        const mounted = readMountedComposerPresentationSnapshot(request);
+        // The same request already waits in the message box: once is enough.
+        if (mounted?.text.includes(seed.prompt)) return true;
+        if (!source.revealsChat || mounted) {
             return appendMountedComposerDraft({ ...request, text: seed.prompt });
         }
         const draft = readSessionDraftComposerSnapshot(request.ref, request.scope);
+        if (draft?.text.includes(seed.prompt)) return true;
         return draft !== null && applySessionDraftComposerTransaction({ ...request, transaction: {
             expectedRevision: draft.revision, operations: appendDraftText(draft, seed.prompt),
         } }).status === 'applied';

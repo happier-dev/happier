@@ -26,21 +26,28 @@ type CrewDraftSeed = Readonly<{
     lifetime: ServerAccountScopeLifetime;
 }> & Partial<Pick<PreparedPortableCrewDraft, 'save' | 'roles' | 'presets' | 'storeCopy' | 'readSavedDestination'>>;
 
-/** Hands an unsaved copy to the ordinary Crew editor for the source Home. */
+/** What the Crew editor reads of an unsaved draft. */
+export type OpenedCrewDraft = Omit<CrewDraftSeed, 'kind' | 'lifetime'>;
+
+export function createCrewDraftSeed(draft: CrewArtifactV1 | PreparedPortableCrewDraft, fromSession?: CrewSourceSession, portability?: CrewDraftPortability): OpenedCrewDraft {
+    return { ...('crew' in draft ? draft : { crew: draft }), fromSession, portability };
+}
+
+/** Hands an unsaved copy to the ordinary Crew editor for the source Home. Its address names the Session, for a reload. */
 export function useOpenCrewDraft() {
     const router = useRouter();
     return useEventCallback((draft: CrewArtifactV1 | PreparedPortableCrewDraft, scope: ServerAccountScope, fromSession?: CrewSourceSession, portability?: CrewDraftPortability): boolean => {
         const lifetime = readCrewDraftAccount(scope);
         if (!lifetime) return false;
-        const seed = 'crew' in draft ? draft : { crew: draft };
-        const crewDraftId = storeTempData({ kind: 'crew-draft', ...seed, fromSession, portability, lifetime } satisfies CrewDraftSeed);
-        router.push({ pathname: newCrewRoute(), params: { crewDraftId, serverId: lifetime.scope.serverId } } as Href);
+        const crewDraftId = storeTempData({ kind: 'crew-draft', ...createCrewDraftSeed(draft, fromSession, portability), lifetime } satisfies CrewDraftSeed);
+        router.push({ pathname: newCrewRoute(), params: { crewDraftId, serverId: lifetime.scope.serverId,
+            ...(fromSession ? { fromSession: fromSession.sessionId } : {}) } } as Href);
         return true;
     });
 }
 
 /** Route IDs are opaque and carry no authority to open a different Account's draft. */
-export function readCrewDraft(crewDraftId: string, scope: ServerAccountScope): Omit<CrewDraftSeed, 'kind' | 'lifetime'> | null {
+export function readCrewDraft(crewDraftId: string, scope: ServerAccountScope): OpenedCrewDraft | null {
     const seed = peekTempData<CrewDraftSeed>(crewDraftId);
     return seed?.kind === 'crew-draft' && seed.lifetime.isCurrent() && areServerAccountScopesEqual(seed.lifetime.scope, scope)
         ? seed : null;

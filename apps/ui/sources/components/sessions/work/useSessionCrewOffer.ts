@@ -1,15 +1,11 @@
 import * as React from 'react';
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import { projectPortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
-import { prepareCrewUpdateV1 } from '@happier-dev/protocol/sessions';
 import type { SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ExistingSessionAuthoringSnapshotSession } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { createCrewEditorActions, isCrewGone } from '@/components/settings/crews/crewEditorActions';
 import { readCrewOwnership } from '@/components/settings/crews/crewOwnerGroups';
-import { preparePortableCrewDraft } from '@/components/settings/crews/preparePortableCrewDraft';
-import { readCrewPublicationSources } from '@/components/store/publish/readCrewPublicationSources';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useCrewDetail } from '@/components/settings/crews/useCrewCollection';
 import { useOpenCrewDraft, useOpenUpdatedCrew } from '@/components/settings/crews/useOpenCrewDraft';
@@ -19,7 +15,7 @@ import { Modal } from '@/modal';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 
-import { projectSessionCrewDraft } from './projectSessionCrewDraft';
+import { prepareSessionCrewDraft, readSessionCrewOrigin } from './prepareSessionCrewDraft';
 import { SessionCrewUpdateSheet } from './SessionCrewUpdateSheet';
 
 /** What this session's list can become: the line at the end of the tree and the panel's ⋯ both draw this one answer. */
@@ -66,7 +62,7 @@ export function useSessionCrewOffer(input: Readonly<{
     const resolution = useServerCredentialAccountScopeResolution(input.serverId);
     const scope = resolution.kind === 'bound' ? resolution.scope : null;
     const roster = roles?.crew;
-    const source = roster?.source.kind === 'session_edit' ? roster.source.crew : roster?.source.kind === 'crew' ? roster.source : undefined;
+    const source = readSessionCrewOrigin(roles);
     const changes = roster?.source.kind === 'session_edit' && source ? roster.editedRowIds?.length ?? 0 : 0;
     const { binding, execute, ready, getSignal } = useMountedActionExecution(scope);
     const api = React.useMemo(() => createCrewEditorActions(execute), [execute]);
@@ -80,20 +76,10 @@ export function useSessionCrewOffer(input: Readonly<{
 
     const saveAsNew = useEventCallback(async () => {
         if (!scope) return;
-        const fromSession = { sessionId, name };
-        const crew = opened && roster ? prepareCrewUpdateV1({ roster, crew: opened.crew, revision: opened.revision }).crew
-            : projectSessionCrewDraft({ title, roles, session });
-        if (source) {
-            openDraft(crew, scope, fromSession);
-            return;
-        }
-
         const signal = getSignal();
         try {
-            const { copy, removed, omittedRoleRows } = await projectPortableCrewV1(crew, readCrewPublicationSources(scope, signal));
-            if (signal.aborted) return;
-            const draft = await preparePortableCrewDraft(copy, scope);
-            if (!signal.aborted) openDraft(draft, scope, fromSession, { removed, omittedRoleRows });
+            const prepared = await prepareSessionCrewDraft({ session, roles, title, opened, scope, signal });
+            if (prepared && !signal.aborted) openDraft(prepared.draft, scope, { sessionId, name }, prepared.portability);
         } catch (error) {
             if (!signal.aborted) {
                 Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('crews.loadFailed')));

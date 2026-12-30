@@ -31,6 +31,7 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/pr
 import type { AlertButton } from '@/modal/types';
 import { HeaderHeightContext } from 'expo-router/build/react-navigation/elements/index';
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { t } from '@/text';
 import { portableSetupOmissionLabel } from '@/components/profiles/portableSetupOmissionLabel';
 import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -98,6 +99,8 @@ async function setupAcknowledgedSave(options: Readonly<{
     teams?: boolean;
     publishTurnedOff?: boolean;
     machines?: readonly ReturnType<typeof createPlainMachineRowFixture>[];
+    /** Answers a Session's full read. */
+    readSession?: (id: string) => Promise<Response>;
 }> = {}) {
         await loadSyncSingletonForTests();
         const initial = storage.getState();
@@ -134,8 +137,10 @@ async function setupAcknowledgedSave(options: Readonly<{
                     ? { ok: false, error: 'Machine catalog is not served by this fixture', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }
                     : {});
             } } : {}),
-            request: async (url, init) => {
+            request: createSessionReadBatchFetchBoundary(async (url, init) => {
             const path = new URL(String(url)).pathname;
+            const readSessionId = /^\/v2\/sessions\/([^/]+)$/.exec(path)?.[1];
+            if (readSessionId && options.readSession) return options.readSession(readSessionId);
             if (path === '/v1/machines') return Response.json(options.machines ?? []);
             if (options.machines) {
                 const findMachine = (id: string) => options.machines?.find(machine => machine.id === id) ?? null;
@@ -210,7 +215,7 @@ async function setupAcknowledgedSave(options: Readonly<{
                 return response;
             }
             return new Response(null, { status: 404 });
-        } });
+        }) });
         onTestFinished(async () => {
             catalogRelease.resolve();
             displayRefreshRelease.resolve();
@@ -650,6 +655,34 @@ describe('Profile editor acknowledged save', () => {
         } });
         expect(restarted.ok && restarted.input.modelSelection).toBeUndefined();
         expect(restarted.ok && restarted.input.checkoutCreationDraft).toMatchObject({ kind: 'git_worktree', automatic: true });
+    });
+
+    it.each(['recorded', 'unrecorded', 'gone'] as const)('waits after a reload for the whole Session before it says anything about its start (%s)', async start => {
+        const { createPlainSessionByIdResponseFixture, createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { buildSessionCreationCorrespondence } = await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
+        const { buildCommittedLaunchMetadata } = await import('../../../../../cli/src/agent/runtime/createSessionMetadata');
+        const { NewProfileRoute } = await import('@/app/(app)/settings/profiles/new');
+        const directory = '/work/releases';
+        const metadata = { host: 'dev', homeDir: '/home/alice', path: directory, ...(start === 'recorded' ? buildCommittedLaunchMetadata({ options: {
+            sessionCreationCorrespondence: buildSessionCreationCorrespondence({
+                identity: { callerCreationNamespace: 'fixture', creationKey: 'reloaded-session' },
+                recipe: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                    execution: { machineId: 'original-home-machine', directory: { kind: 'path', path: directory } },
+                    organization: { folderId: null, tagIds: [] } },
+            }) }, directory }) : {}) };
+        const answer = createDeferred<Response>();
+        const save = await setupAcknowledgedSave({ readSession: () => answer.promise });
+        routeParams.newProfile = { fromSession: 'reloaded-session', draftServerId: save.scope.serverId, draftAccountId: save.scope.accountId };
+        onTestFinished(() => { routeParams.newProfile = undefined; });
+        const screen = await renderScreen(<NewProfileRoute />);
+        expect(screen.findByTestId('settings.profiles.detail.loading')).not.toBeNull();
+        await act(async () => { answer.resolve(start === 'gone' ? Response.json({ error: 'Session not found' }, { status: 404 })
+            : Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'reloaded-session', active: false, metadata })))); });
+        await vi.waitFor(() => expect(screen.findByTestId('settings.profiles.detail.loading')).toBeNull());
+        const said = screen.getTextContent();
+        if (start === 'recorded') expect(screen.findByTestId('settings.profiles.draft.staysBehind')).not.toBeNull();
+        else expect(screen.findByTestId('settings.profiles.detail.unavailable')).not.toBeNull();
+        expect(said.includes(t('crews.useAgainPresetUnavailable'))).toBe(start === 'unrecorded');
     });
 
     it('retains managed placement when drafting a Preset without retaining its resolved computer', async () => {

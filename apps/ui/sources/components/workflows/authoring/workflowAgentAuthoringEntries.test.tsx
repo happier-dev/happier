@@ -301,6 +301,12 @@ it('Use again on an archived Session writes the request from a page without the 
     await vi.waitFor(() => expect(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: session.id })?.document)
         .toMatchObject({ composer: { text: { value: `keep me\n${prompt}` } } }));
     expect(surfaces).toEqual(['chat']);
+    // The request already waits there: asking again only shows it.
+    await act(async () => { latest!.select('header.useAgain.workflow'); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    expect(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: session.id })?.document)
+        .toMatchObject({ composer: { text: { value: `keep me\n${prompt}` } } });
+    expect(surfaces).toEqual(['chat', 'chat']);
     // Somebody who can only read the Session has no composer to ask from.
     await screen.update(page(<Host accessLevel="view" />));
     expect(offered()).toBe(false);
