@@ -11,6 +11,7 @@ import { ExecutionRunResumeHandleProviderSessionV1Schema } from '@happier-dev/pr
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { projectRoleInstructionStackV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ExecutionRunResultContractV1, ExecutionRunResumeHandle, WorkflowAuthoredProducerRef, WorkflowProgressEnvelopeV1, WorkflowRetainedRuntimeSelectionV1 } from '@happier-dev/protocol';
 
@@ -586,8 +587,9 @@ function workflowExecutionRunStartContext(
   context: RpcActionExecutorContext,
   localInputId: string,
   workDepth: number,
-  roleReferences?: RpcActionExecutorContext['workflowRoleReferences'],
+  role?: Parameters<WorkflowStepExecutor>[0]['role'],
 ) {
+  const roleReferences = role && projectRoleInstructionStackV1(role.instructions);
   return {
     ...context,
     workflowRoleReferences: roleReferences?.length ? roleReferences : undefined,
@@ -975,7 +977,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         if (instructions === null) return { kind: 'failed', code: 'workflow_input_too_large' };
         await params.beforeInputAdmission(instructions);
         assertWorkflowAdmissionSignal(params.signal);
-        const startContext = workflowExecutionRunStartContext(context, localInputId, deps.workDepth);
+        const startContext = workflowExecutionRunStartContext(context, localInputId, deps.workDepth, params.role);
         const started = await deps.actionExecutor.execute(
           'execution.run.start',
           {
@@ -1016,7 +1018,9 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
       if (instructions === null) return { kind: 'failed', code: 'workflow_input_too_large' };
       await params.beforeInputAdmission(instructions);
       assertWorkflowAdmissionSignal(params.signal);
-      const startContext = workflowExecutionRunStartContext(check ? { ...context, reviewVerification: check.scope } : context, localInputId, deps.workDepth);
+      const startContext = workflowExecutionRunStartContext(
+        check ? { ...context, reviewVerification: check.scope } : context, localInputId, deps.workDepth, params.role,
+      );
       const started = await deps.actionExecutor.execute(
         'execution.run.start',
         {
