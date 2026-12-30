@@ -731,11 +731,6 @@ export type ActionExecutorContext = Readonly<{
       browserSessionId: string,
     ) => void;
   }>;
-  /** The existing Run receipt for a person's exact Review start, available to its native reviewer leaves. */
-  reviewStartCostDecision?: Readonly<{
-    parent: WorkflowApprovedOperationV1['parent'];
-    roundReviewInput?: import('../../json/strictJsonValue.js').JsonValue;
-  }>;
   /** Passive Review reads shared by sibling leaves within one live parallel admission. */
   reviewEngineAdmissionReads?: import('./review/engineAdmission.js').ReviewEngineAdmissionReadsV1;
   /** Host-local declaration read for Workflow materialization. Grants no execution authority. */
@@ -1579,7 +1574,6 @@ export type ActionExecutorContext = Readonly<{
   actionsSettings?: ActionsSettingsV1 | null;
   pressedWorkflowApprovalProfiles?: readonly import('../approvalProfileActionRowV1.js').SessionApprovalProfilePolicyV1[];
   pressedWorkflowEnvelope?: import('../externalActionApi.js').ExternalActionRequestEnvelopeV1;
-  paidAutomaticWorkV1?: import('../../account/settings/accountSettings.js').AccountSettings['paidAutomaticWorkV1'];
   /** Host-bound reference from the invoking Session/Run/step; resolved once at Action admission. */
   approvalProfileId?: string | null;
   /** Opened once by the host catalog, shared by admission and its consumers. */

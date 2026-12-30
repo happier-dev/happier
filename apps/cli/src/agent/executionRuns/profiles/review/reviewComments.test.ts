@@ -12,7 +12,6 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import {
   REVIEW_COMMENT_PRINCIPAL_HEADER_V1,
   readBackendTargetRefV2,
-  buildBackendTargetKeyV2,
   ReviewCommentCreateRequestV1Schema,
   ReviewCommentPrincipalHeaderV1Schema,
   ReviewCommentTransitionRequestV1Schema,
@@ -61,7 +60,6 @@ import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm
 import { createReviewRecordPortV1, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { buildReviewFindingsV2Payload } from '@/agent/reviews/normalize/buildReviewFindingsV2Payload';
 import { ReviewProfile } from './ReviewProfile';
-import { buildExecutionRunProfileCatalog } from '../intentRegistry';
 import { prepareReviewRoundV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
 import { ReviewStartInputSchema, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
@@ -821,7 +819,7 @@ describe('canonical review Run comments', () => {
     expect(await installedRecords.read(reviewRound.reviewId)).toBeNull();
   }));
 
-  it.each(['ephemeral', 'resumable', 'saved-work', 'fresh', 'launch-failed', 'launch-cleanup-failed', 'paid-unconfirmed', 'paid-consented', 'paid-shared-options', 'paid-alias-unconfirmed', 'paid-account-default', 'paid-account-override', 'paid-account-bounded'] as const)('starts a new native round from the retained requester and launch selection (%s)', async mode => runWithScmAccountScope('new-native-round', async () => {
+  it.each(['ephemeral', 'resumable', 'saved-work', 'fresh', 'launch-failed', 'launch-cleanup-failed', 'legacy-unconfirmed', 'legacy-confirmed'] as const)('starts a new native round from the retained requester and launch selection (%s)', async mode => runWithScmAccountScope('new-native-round', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-new-round-' });
     repositories.push(fixture.rootPath);
     const comparisonScope = mode === 'saved-work' ? {} : { sessionId: 'session-1' };
@@ -857,7 +855,7 @@ describe('canonical review Run comments', () => {
       reviewRound, reviewReviewerId: 'step-1-reviewer-1', reviewRoundSettlement: 'execution', comparisonId: first.comparison.id };
     const settled: ExecutionRunState = { ...run(), status: mode === 'saved-work' ? 'cancelled' : 'succeeded',
       requesterWorkAttributionV1: { serverId: 'home', accountId: 'new-native-round', machineId: 'machine-1', installationId: 'installation-1' },
-      retentionPolicy: mode === 'ephemeral' || mode === 'launch-failed' || mode === 'launch-cleanup-failed' || mode.startsWith('paid-') ? 'ephemeral' : 'resumable',
+      retentionPolicy: mode === 'ephemeral' || mode === 'launch-failed' || mode === 'launch-cleanup-failed' || mode.startsWith('legacy-') ? 'ephemeral' : 'resumable',
       ...(mode === 'saved-work' ? { sessionId: null, reviewWorkPreparedCwd: fixture.rootPath } : {}),
       ...(mode === 'resumable' ? { resumeHandle: { kind: 'provider_session.v1',
         backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'claude' }), providerSessionId: 'original-conversation' } } : {}),
@@ -869,49 +867,30 @@ describe('canonical review Run comments', () => {
           summary: 'Prior round found missing validation.', findings, generatedAtMs: 2 }), reviewOutcome: 'partial' } } }),
       intentInput: settledIntentInput,
     };
-    const paid = mode.startsWith('paid-');
-    const explicitCostConsent = mode === 'paid-consented' || mode === 'paid-shared-options' ? true : mode === 'paid-account-override' ? false : undefined;
-    const paidAutomaticWork = mode === 'paid-account-default' || mode === 'paid-account-override'
-      ? { mode: 'unlimited' } as const
-      : mode === 'paid-account-bounded' ? { mode: 'bounded', perRunUsd: 2 } as const : { mode: 'manual' } as const;
-    const freshConsent = explicitCostConsent ?? (paidAutomaticWork.mode === 'unlimited');
-    const reviewerEngineId = mode === 'paid-alias-unconfirmed'
-      ? buildBackendTargetKeyV2(readBackendTargetRefV2(settled.backendTarget)) : 'claude';
-    const profileCatalog = buildExecutionRunProfileCatalog(paid ? [{
-      id: 'paid-review', intent: 'review', title: 'Paid reviewer', promptAsset: 'review-prompt', compatibleAgents: ['claude'],
-      defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
-      metadata: { reviewCostConsentOption: 'acceptCharge' },
-      optionsSchema: { type: 'object', properties: { acceptCharge: { type: 'boolean', title: 'Accept estimate' } } },
-    }] : []);
-    const initial: ExecutionRunState = paid ? { ...settled, profileId: 'paid-review',
-      intentInput: { ...settledIntentInput, acceptCharge: true,
-        engines: { claude: { acceptCharge: true, effort: 'high' }, [reviewerEngineId]: { acceptCharge: true, effort: 'high' } },
-        reviewers: [{ kind: 'engine', engineId: reviewerEngineId,
-          // This reviewer's thinking level is saved for its engine, not on the reviewer itself.
-          ...(mode === 'paid-shared-options' ? {} : { options: { acceptCharge: true, effort: 'high' } }) }] } } : settled;
+    const historical = mode.startsWith('legacy-');
+    const initial: ExecutionRunState = historical ? { ...settled, profileId: 'retained-review',
+      intentInput: { ...settledIntentInput, engines: { claude: { effort: 'high' } } } } : settled;
     const started: ExecutionRunManagerStartParams[] = [];
     const result = await runWithScmAccountScope('different-live-account', () => applyExecutionRunAction({ runId: initial.runId,
-      params: { actionId: 'review.new_round', input: mode === 'fresh' ? { fresh: true } : explicitCostConsent === undefined ? {} : { costConsent: explicitCostConsent } },
+      params: { actionId: 'review.new_round', input: mode === 'fresh' ? { fresh: true } : historical ? { costConsent: mode === 'legacy-confirmed' } : {} },
       runs: new Map([[initial.runId, initial]]), controllers: new Map(), parentProvider: 'claude',
       voiceAgentManager: {} as import('@/agent/voice/agent/VoiceAgentManager').VoiceAgentManager,
-      profileCatalog, reviewComments: comments, readPaidAutomaticWork: async () => paidAutomaticWork, startRun: async input => { started.push(input);
+      reviewComments: comments, startRun: async input => { started.push(input);
         if (mode === 'launch-cleanup-failed') { launchRefused = true; throw Object.assign(new Error('Selected model cannot write structured output'), { code: 'model_structured_output_unsupported' }); }
         if (mode === 'launch-failed') throw Object.assign(new Error('Provider unavailable'), { code: 'execution_run_failed' });
         return { runId: 'next-run', callId: 'next-call', sidechainId: 'next-sidechain' }; },
     }));
-    if (paid) {
+    if (historical) {
       expect(result).toMatchObject({ ok: true });
-      expect(started[0]).toMatchObject({ profileId: 'paid-review' });
+      expect(started[0]).toMatchObject({ profileId: 'retained-review' });
       const profileSourceCustody = { kind: 'development', registeredRootId: '/private/review-plugin' } as const;
       const header = projectExecutionRunPublicState({ ...initial, profileSourceCustody });
-      expect(header).toMatchObject({ profileId: 'paid-review', profileSourceCustody });
+      expect(header).toMatchObject({ profileId: 'retained-review', profileSourceCustody });
       const sessionUpdate = projectExecutionRunSessionUpdateState(header);
       expect(sessionUpdate).not.toHaveProperty('profileId');
       expect(sessionUpdate).not.toHaveProperty('profileSourceCustody');
       expect(JSON.stringify(sessionUpdate)).not.toContain(profileSourceCustody.registeredRootId);
-      expect(started[0]?.intentInput).toMatchObject({ acceptCharge: freshConsent,
-        engines: { claude: { acceptCharge: freshConsent, effort: 'high' }, [reviewerEngineId]: { acceptCharge: freshConsent, effort: 'high' } },
-        reviewers: [{ options: { acceptCharge: freshConsent, effort: 'high' } }] });
+      expect(started[0]?.intentInput).toMatchObject({ engines: { claude: { effort: 'high' } } });
     }
     if (mode === 'launch-cleanup-failed') {
       expect(result).toMatchObject({ ok: false, errorCode: 'model_structured_output_unsupported' });

@@ -198,7 +198,7 @@ describe('DeepSec consumes the canonical host Account selection', () => {
                 ...(modelSelection ? { modelSelection } : {}),
                 input: { text: 'Review authentication', structuredInput: {
                     reviewers: [{ kind: 'engine', engineId: 'deepsec' }], instructions: 'Review authentication',
-                    engines: { deepsec: { mode: 'current_diff', confirmedCostWarning: true } },
+                    engines: { deepsec: { mode: 'current_diff', confirmedCostWarning: false } },
                     scmReviewScope: { kind: 'review_scm_scope.v1', status: 'supported', scmBackendId: 'git', scmMode: '.git',
                         repositoryRoot: home.directory, worktreeRoot: home.directory, baseRef: { source: 'unavailable', ref: null },
                         selectedPaths: ['src/auth.ts'], changedPaths: [path], committedPaths: [], uncommittedPaths: [path],

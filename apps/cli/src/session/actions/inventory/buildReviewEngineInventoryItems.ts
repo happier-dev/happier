@@ -23,7 +23,6 @@ import type {
   ResolvedAgentContribution,
 } from '@/plugins/projection/registry/types';
 
-import { readReviewProfileCostConsent } from '@/agent/executionRuns/profiles/review/costConsent';
 import { buildConfiguredAcpBackendInventoryItems } from './buildAgentBackendInventoryItems';
 
 export type ActionReviewEngineInventoryItem = ReviewEngineListItem & Readonly<{
@@ -97,19 +96,17 @@ function resolveReviewProfileFacts(
   catalog?: ExecutionRunProfileContributionCatalog,
   selection?: ReviewEngineProfileSelection,
   reviewScope?: ReviewEngineScope,
-): Pick<ReviewEngineListItem, 'retentionPolicy' | 'profileId' | 'profileSourceCustody' | 'costConsent'> & {
+): Pick<ReviewEngineListItem, 'retentionPolicy' | 'profileId' | 'profileSourceCustody'> & {
   reviewScopes: ReviewEngineScope[];
   capabilities: Pick<ReviewEngineListItem['capabilities'], 'sessionTranscript' | 'savedReviewImport'>;
 } {
   const selected = catalog ? resolveExecutionRunProfileSelectionForAgent(catalog, { intent: 'review', agentId, reviewScope, ...selection }) : null;
   const profile = selected && catalog ? resolveExecutionRunProfileContributionDescriptor(catalog, selected.profileId) : null;
-  const costConsent = readReviewProfileCostConsent(profile);
   const declaredScopes = profile?.metadata?.reviewScopes;
   const reviewScopes = Array.isArray(declaredScopes)
     ? declaredScopes.filter((scope): scope is ReviewEngineScope => ReviewEngineScopeSchema.safeParse(scope).success)
     : [...ReviewEngineScopeSchema.options];
   return { reviewScopes, retentionPolicy: profile?.defaults.retention ?? 'resumable',
-    ...(costConsent ? { costConsent } : {}),
     capabilities: {
       sessionTranscript: profile?.metadata?.reviewInstructionsInput !== 'unsupported',
       ...(profile?.metadata?.savedReviewImport === true ? { savedReviewImport: true } : {}),
@@ -233,10 +230,9 @@ export async function buildReviewEngineInventory(
   const selectionItems = params.profileSelections.flatMap(selection => {
     const item = rosterByKey.get(reviewEngineInventoryKeyV1(selection.engineId));
     if (!item) return [];
-    const { costConsent: _defaultCostConsent, ...selectionItem } = item;
     try {
       const { capabilities, ...facts } = resolveReviewProfileFacts(item.backendId, params.profileCatalog, selection);
-      const projected = { ...selectionItem, ...facts };
+      const projected = { ...item, ...facts };
       return forScope({ ...projected, capabilities: { ...capabilities,
         structuredNarration: supportsStructuredNarration(projected, params.includeNarrationCapabilities) } });
     } catch (error) {

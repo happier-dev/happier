@@ -1795,7 +1795,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         })) : [];
       startInputs = { ...previousInputs,
         [WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]: StrictJsonValueSchema.parse({ runId: replayRequest.runId,
-          state: replaySource.snapshot.run.state, outcomes, costConsent: replayRequest.costConsent === true,
+          state: replaySource.snapshot.run.state, outcomes,
           ...(replayRequest.scope === undefined ? {} : { scope: replayRequest.scope }),
           ...(replayRequest.reviewerIds ? { reviewerIds: replayRequest.reviewerIds } : {}) }) };
       if (replayRequest.reviewers) {
@@ -2686,16 +2686,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       const repositoryDigests = reviewedFiles.length > 0
         ? Object.fromEntries(reviewedFiles.map(file => [file.workflow, file.digest])) : replaySnapshot?.repositoryDigests;
-      // Only a person pressing the Review's own start can cover paid effects for this Run.
-      // Keep that exact parent with no general Action approval for the generated steps.
-      const reviewCostDecision = authenticatedStarter && args.context.surface === 'ui' && source.kind === 'inline'
-        && (reviewedRoot?.actionId === REVIEW_START_ACTION_ID_V1
-          || reviewedRoot?.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && reviewedRoot.input.costConsent === true)
-        ? { parent: { actionId: reviewedRoot.actionId, input: reviewedRoot.input },
-          approvedBy: { accountId: authenticatedStarter.requester.accountId }, steps: [] }
-        : undefined;
       const snapshot = { ...materialized.snapshot, ...(repositoryDigests ? { repositoryDigests } : {}),
-        ...(reviewCostDecision ? { approvedOperation: reviewCostDecision } : {}),
         ...(executionSeed ? { executionSeed } : {}),
         ...(openedSeed?.triggerEventValues === undefined ? {} : { triggerEventValues: openedSeed.triggerEventValues }) };
       if (noMatchingTests || !reviewedFiles.some(file => file.consent !== 'trusted')) return { kind: 'prepared' as const, snapshot };

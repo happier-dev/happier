@@ -411,7 +411,7 @@ export function createReviewRunCommentService(deps: Readonly<{
           ...launch.reviewRound, updateHandle, signal: captureOptions?.signal,
           run: { kind: 'execution', runId, machineId, ...(run.sessionId ? { sessionId: run.sessionId } : {}) },
         }) : undefined;
-        return { ...launch, reviewInput, linkRun };
+        return { ...launch, linkRun };
       };
       return await runWithScmExecutionRunAccountScope(run, prepare);
     },

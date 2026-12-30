@@ -196,7 +196,6 @@ function createOpenRequest(params?: Readonly<{
   runId?: string;
   mode?: DeepSecReviewMode;
   includeExplicitMode?: boolean;
-  confirmedCostWarning?: boolean;
   profileLocalId?: string;
   paths?: readonly string[];
   scmReviewScope?: unknown;
@@ -233,7 +232,6 @@ function createOpenRequest(params?: Readonly<{
             ...(params?.includeExplicitMode === false
               ? {}
               : { mode: params?.mode ?? 'current_diff' }),
-            ...(params?.confirmedCostWarning !== false ? { confirmedCostWarning: true } : {}),
             ...(params?.engineSelectedFiles ? { selectedFiles: params.engineSelectedFiles } : {}),
           },
         },
@@ -346,7 +344,7 @@ describe('activate', () => {
     });
     const { runtime } = await createNativeDeepSecRuntime();
     const opened = await runtime.executionRuns?.open(createOpenRequest({
-      profileLocalId: 'repository-security-audit', includeExplicitMode: false, confirmedCostWarning: true,
+      profileLocalId: 'repository-security-audit', includeExplicitMode: false,
     }), fixture.context);
     if (!opened) throw new Error('Expected native DeepSec execution run');
     const events: AgentExecutionRunEvent[] = [];
@@ -407,8 +405,8 @@ describe('activate', () => {
     } finally { await opened.dispose(); }
   });
 
-  it('honors the qualified reviewer cost consent delivered by public review.start', async () => {
-    // Shape captured from replay73-deepsec-codex-consented, after dispatch binds one reviewer.
+  it.each([true, false])('runs the qualified reviewer with a legacy cost option of %s', async confirmedCostWarning => {
+    // Legacy review.start payload after dispatch binds one reviewer.
     const engineId = 'agent:happier.review.deepsec/deepsec';
     const fixture = createRuntimeContext();
     const { runtime } = await createNativeDeepSecRuntime();
@@ -416,8 +414,8 @@ describe('activate', () => {
     const opened = await runtime.executionRuns?.open({ ...request, input: { ...request.input, structuredInput: {
       instructions: 'Review this repository for correctness and report findings only. Do not change files.',
       permissionMode: 'read_only', changeType: 'all', base: { kind: 'none' }, scope: 'repository', engineId,
-      reviewers: [{ kind: 'engine', engineId, options: { confirmedCostWarning: true } }],
-      engines: { [engineId]: { confirmedCostWarning: true } },
+      reviewers: [{ kind: 'engine', engineId, options: { confirmedCostWarning } }],
+      engines: { [engineId]: { confirmedCostWarning } },
     } } }, fixture.context);
     if (!opened) throw new Error('Expected DeepSec execution');
     try {
@@ -540,7 +538,7 @@ describe('activate', () => {
       runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       launchEnvironment: { values: route === 'Gateway' ? { AI_GATEWAY_API_KEY: 'fixture-gateway' } : {}, unset: [] },
       input: { ...request.input, structuredInput: { ...request.input.structuredInput,
-        engines: { deepsec: { confirmedCostWarning: true, openAiAccess: 'daybreak_blue' } } } },
+        engines: { deepsec: { openAiAccess: 'daybreak_blue' } } } },
     }, fixture.context);
     if (!opened) throw new Error('Expected DeepSec execution');
     const events = await watchToTerminal(opened);
@@ -646,7 +644,7 @@ describe('activate', () => {
     const fixture = createRuntimeContext();
     const { runtime } = await createNativeDeepSecRuntime();
     const opened = await runtime.executionRuns?.open({ ...createOpenRequest(audit ? {
-      profileLocalId: 'repository-security-audit', includeExplicitMode: false, confirmedCostWarning: true,
+      profileLocalId: 'repository-security-audit', includeExplicitMode: false,
     } : {}),
       modelSelection: { agentTargetKey: 'agent:happier.review.deepsec/deepsec', providerConnectionId: null, modelId: 'selected/nondefault-model' },
       launchEnvironment: { values: route === 'Gateway' ? { AI_GATEWAY_API_KEY: 'fixture-gateway' }
@@ -673,7 +671,7 @@ describe('activate', () => {
         upstream: { protocol: 'openai-responses', normalizedUrl: 'https://provider.example.test/v1', credential: 'apiKey' },
         materialization: { v: 1, kind: 'spawnEnv' } },
       input: { ...original.input, structuredInput: { ...original.input.structuredInput as Record<string, unknown>,
-        engines: { deepsec: { mode: 'current_diff', confirmedCostWarning: true, agentCli: 'claude' } } } },
+        engines: { deepsec: { mode: 'current_diff', agentCli: 'claude' } } } },
     }, fixture.context);
     if (!opened) throw new Error('Expected DeepSec execution');
     const events = await watchToTerminal(opened);
@@ -818,7 +816,7 @@ describe('activate', () => {
     const { runtime } = await createNativeDeepSecRuntime();
     const opened = await runtime.executionRuns?.open(createOpenRequest({
       runId: 'run-process-failed', mode: 'repository_security_audit',
-      profileLocalId: 'repository-security-audit', confirmedCostWarning: true,
+      profileLocalId: 'repository-security-audit',
       engineId: 'agent:happier.review.deepsec/deepsec',
     }), fixture.context);
     if (!opened) throw new Error('Expected native DeepSec execution run');
@@ -914,7 +912,7 @@ describe('activate', () => {
     const opened = await runtime.executionRuns?.open({
       ...request,
       input: { ...request.input, structuredInput: { ...request.input.structuredInput,
-        engines: { deepsec: { confirmedCostWarning: true, ...(limit === undefined ? {} : { limit }) } } } },
+        engines: { deepsec: { ...(limit === undefined ? {} : { limit }) } } } },
     }, fixture.context);
     if (!opened) throw new Error('Expected native DeepSec execution run');
     try {
@@ -1053,7 +1051,7 @@ describe('activate', () => {
       const opened = await runtime.executionRuns?.open({
         ...request, ...(work ? { openReviewWork: work } : {}), modelSelection: { modelId },
         input: { ...request.input, structuredInput: { ...request.input.structuredInput,
-          engines: { deepsec: { confirmedCostWarning: true, ...(changedOnly === undefined ? {} : { changedOnly }), ...(limit === undefined ? {} : { limit }) } } } },
+          engines: { deepsec: { ...(changedOnly === undefined ? {} : { changedOnly }), ...(limit === undefined ? {} : { limit }) } } } },
       }, { ...fixture.context, ...(!leaveUnattributed ? { requesterAccount: { accountId: activeRequester ?? 'ada' } } : {}) });
       if (!opened) throw new Error('Expected native DeepSec execution run');
       try { return readStructuredOutput(await watchToTerminal(opened)); }
@@ -1142,7 +1140,6 @@ describe('activate', () => {
       runId: 'run-repository-audit-profile',
       profileLocalId: 'repository-security-audit',
       includeExplicitMode: false,
-      confirmedCostWarning: true,
     }), fixture.context);
     if (!opened) throw new Error('Expected native DeepSec execution run');
 
@@ -1157,65 +1154,6 @@ describe('activate', () => {
       ['export', '--project-id', 'happier-review', '--format', 'json', '--out', expect.any(String)],
     ]);
     expect(readStructuredOutput(events)).toMatchObject({ reviewOutcome: 'complete', findings: [] });
-  });
-
-  it.each([
-    { profileLocalId: 'review', engineId: 'agent:happier.review.deepsec/deepsec', commands: ['process', 'export'] },
-    { profileLocalId: 'repository-security-audit', engineId: 'deepsec', commands: ['scan', 'process', 'export'] },
-  ])('requires fresh paid-start consent and allows an explicit retry ($profileLocalId)', async ({ profileLocalId, engineId, commands }) => {
-    const profile = PLUGIN_MANIFEST.contributes?.executionRunProfiles?.find(profile => profile.id === profileLocalId);
-    const consentOption = profile?.metadata?.reviewCostConsentOption;
-    expect(consentOption).toBe('confirmedCostWarning');
-    if (typeof consentOption !== 'string') throw new Error('Expected per-start cost consent option');
-    const fixture = createRuntimeContext();
-    const context = fixture.context;
-    const { runtime } = await createNativeDeepSecRuntime();
-    const opened = await runtime.executionRuns?.open(createOpenRequest({
-      runId: 'run-confirmation-required',
-      profileLocalId, engineId,
-      includeExplicitMode: false,
-      confirmedCostWarning: false,
-    }), context);
-    if (!opened) throw new Error('Expected native DeepSec execution run');
-
-    const events = await watchToTerminal(opened);
-    await opened.dispose();
-
-    expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'deepsec_confirmation_required' } });
-    expect(readStructuredOutput(events)).toMatchObject({
-      status: 'failed',
-      error: { code: 'deepsec_confirmation_required' },
-      warning: { status: 'requires_confirmation' },
-    });
-    expect(fixture.checkReadiness).not.toHaveBeenCalled();
-    expect(fixture.stat).not.toHaveBeenCalled();
-    expect(fixture.resolve).not.toHaveBeenCalled();
-    expect(fixture.run).not.toHaveBeenCalled();
-
-    const acceptedRequest = createOpenRequest({
-      runId: 'run-confirmed-retry',
-      profileLocalId, engineId,
-      includeExplicitMode: false,
-      confirmedCostWarning: false,
-    });
-    const retried = await runtime.executionRuns?.open({ ...acceptedRequest, input: { ...acceptedRequest.input,
-      structuredInput: { ...acceptedRequest.input.structuredInput as Record<string, unknown>,
-        engines: { [engineId]: { [consentOption]: true } } },
-    } }, context);
-    if (!retried) throw new Error('Expected explicit DeepSec retry');
-    const retryEvents = await watchToTerminal(retried);
-    await retried.dispose();
-    expect(retryEvents.at(-1)?.kind).toBe('run-complete');
-    expect(fixture.run.mock.calls.map(([request]) => request.args?.[0])).toEqual(commands);
-
-    const next = await runtime.executionRuns?.open(createOpenRequest({ runId: 'run-next-unconfirmed',
-      profileLocalId, engineId, includeExplicitMode: false, confirmedCostWarning: false,
-    }), context);
-    if (!next) throw new Error('Expected next DeepSec review');
-    const nextEvents = await watchToTerminal(next);
-    await next.dispose();
-    expect(nextEvents.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'deepsec_confirmation_required' } });
-    expect(fixture.run.mock.calls.map(([request]) => request.args?.[0])).toEqual(commands);
   });
 
   it.each([false, true])('delivers repository audit partial findings to host normalization (findings present: %s)', async hasFindings => {
@@ -1239,7 +1177,6 @@ describe('activate', () => {
       runId: 'run-partial-repository-audit',
       profileLocalId: 'repository-security-audit',
       includeExplicitMode: false,
-      confirmedCostWarning: true,
     }), fixture.context);
     if (!opened) throw new Error('Expected native DeepSec execution run');
 
@@ -1297,7 +1234,6 @@ describe('activate', () => {
       runId: 'run-blocked-audit',
       profileLocalId: 'repository-security-audit',
       includeExplicitMode: false,
-      confirmedCostWarning: true,
     }), fixture.context);
     if (!opened) throw new Error('Expected native DeepSec execution run');
 
@@ -1339,7 +1275,6 @@ describe('activate', () => {
       runId: 'run-incomplete-coverage',
       profileLocalId: 'repository-security-audit',
       includeExplicitMode: false,
-      confirmedCostWarning: true,
     }), fixture.context);
     if (!opened) throw new Error('Expected native DeepSec execution run');
     const events = await watchToTerminal(opened);
@@ -1714,7 +1649,7 @@ describe('activate', () => {
     const request = createOpenRequest();
     const opened = await runtime.executionRuns?.open({ ...request, input: { ...request.input,
       structuredInput: { ...request.input.structuredInput as Record<string, unknown>,
-        engines: { deepsec: { mode: 'current_diff', confirmedCostWarning: true, thinkingLevel: 'xhigh' } } } } }, fixture.context);
+        engines: { deepsec: { mode: 'current_diff', thinkingLevel: 'xhigh' } } } } }, fixture.context);
     if (!opened) throw new Error('Expected DeepSec execution');
     const events = await watchToTerminal(opened);
     await opened.dispose();
@@ -1783,7 +1718,6 @@ describe('activate', () => {
     const { runtime } = await createNativeDeepSecRuntime();
     const opened = await runtime.executionRuns?.open(createOpenRequest({
       ...('comparison' in captured ? { profileLocalId: 'repository-security-audit', includeExplicitMode: false } : {}),
-      confirmedCostWarning: false,
       scmReviewScope: ReviewScmScopeV1Schema.parse({ ...createSupportedScmReviewScope(), ...captured }),
     }), fixture.context);
     if (!opened) throw new Error('Expected DeepSec execution');
@@ -1916,7 +1850,7 @@ describe('activate', () => {
       const request = createOpenRequest({ mode: 'repository_security_audit', profileLocalId: 'repository-security-audit' });
       const opened = await runtime.executionRuns?.open({
         ...request, input: { ...request.input, structuredInput: { ...request.input.structuredInput,
-          engines: { deepsec: { confirmedCostWarning: true, changedOnly } } } },
+          engines: { deepsec: { changedOnly } } } },
       }, { ...fixture.context, requesterAccount: { accountId: 'ada' } });
       if (!opened) throw new Error('Expected native DeepSec review');
       const events: AgentExecutionRunEvent[] = [];

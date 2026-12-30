@@ -7395,7 +7395,6 @@ function deferActionPort<T>(create: () => T): () => T {
       ...(actionCaller ? { actionCaller } : {}),
       ...(captured ? {
         managedMachineCreationEnabled: captured.settings.managedMachineCreationEnabled,
-        paidAutomaticWorkV1: captured.settings.paidAutomaticWorkV1,
       } : {}),
       ...((surface === 'ui' || surface === 'voice' || surface === 'plugin' || surface === 'agent') && (credential === 'account' || credential === 'terminal')
         ? { actionRequestId: context?.actionRequestId ?? (creationKey || randomUUID()) }

@@ -391,9 +391,13 @@ describe('review tools with the start sheet\'s subjects', () => {
     ['roborev', PENDING, { stderr: args => args[0] === 'review' ? 'Error: no agent is installed\n' : undefined }, /no agent is installed/],
     ['clawpatch', { scope: 'repository' }, { stderr: args => args[0] === 'map' ? 'clawpatch map start\nerror: codex is not signed in\n' : undefined }, /codex is not signed in/],
     ['deepsec', PENDING, { signedInAgents: [] }, /Claude or Codex/],
-    ['deepsec', PENDING, { options: {} }, /charges/],
   ] satisfies [Tool, Record<string, unknown>, NonNullable<Parameters<typeof startReview>[4]>, RegExp][])('says why %s could not run (%#)', async (tool, subject, vendor, reason) => {
     expect((await startReview(tool, subject, editCheckout, undefined, vendor)).failure).toMatch(reason);
+  }, 60_000);
+
+  it('completes a DeepSec review without a legacy charge response', async () => {
+    const result = await startReview('deepsec', PENDING, editCheckout, undefined, { options: {} });
+    expect(result.terminal).toMatchObject({ kind: 'run-complete' });
   }, 60_000);
 
   it('returns the native Clawpatch error code in the Action outcome', async () => {

@@ -707,11 +707,11 @@ else {
       name: 'Native review with workspace writes', workspaceWrites: 'allow' } });
     return roleId;
   }
-  async function stopNativeRound(firstRunId: string, audit: string, isWaiting: (args: string[]) => boolean, costConsent?: boolean) {
+  async function stopNativeRound(firstRunId: string, audit: string, isWaiting: (args: string[]) => boolean) {
     await writeFile(nativeHoldPath, 'hold native process until Stop');
     const previousLines = (await readFile(audit, 'utf8')).trim().split('\n').length;
     const next = ReviewNativeNewRoundResultV1Schema.parse(await act(REVIEW_NEW_ROUND_ACTION_ID_V1, {
-      runId: firstRunId, target: { kind: 'detached' }, ...(costConsent ? { costConsent: true } : {}),
+      runId: firstRunId, target: { kind: 'detached' },
     }));
     await waitFor(async () => (await readFile(audit, 'utf8')).trim().split('\n').slice(previousLines)
       .some(line => isWaiting((JSON.parse(line) as { args: string[] }).args)),
@@ -734,7 +734,7 @@ else {
     if (!profile?.profileSourceCustody) throw new Error('DeepSec audit profile is unavailable');
     let result = await startNativeReview('deepsec', { scope: 'repository' }, {
       roleId: await createWriteEnabledReviewRole(), profileId, profileSourceCustody: profile.profileSourceCustody,
-      options: { confirmedCostWarning: true, preferredExecutablePath: deepSecExecutablePath },
+      options: { confirmedCostWarning: false, preferredExecutablePath: deepSecExecutablePath },
     });
     const firstRunId = result.run.runId;
     const reviewId = result.run.display?.groupId;
@@ -743,7 +743,7 @@ else {
     for (const round of [1, 2]) {
       if (round === 2) {
         const next = ReviewNativeNewRoundResultV1Schema.parse(await act(REVIEW_NEW_ROUND_ACTION_ID_V1, {
-          runId: firstRunId, target: { kind: 'detached' }, costConsent: true,
+          runId: firstRunId, target: { kind: 'detached' }, costConsent: false,
         }));
         expect(next.reviewRound).toEqual({ reviewId, roundOrdinal: 2 });
         await act('execution.run.wait', { runId: next.runId, condition: 'terminal' });
@@ -766,9 +766,12 @@ else {
     const commands: { args: string[]; dataRoot: string }[] = (await readFile(deepSecAuditPath, 'utf8'))
       .trim().split('\n').map(line => JSON.parse(line));
     expect(commands.map(command => command.args[0])).toEqual(['scan', 'process', 'export', 'process', 'export']);
-    expect(commands[0]?.dataRoot).toBeTruthy();
-    expect(new Set(commands.map(command => command.dataRoot))).toEqual(new Set([commands[0]?.dataRoot]));
-    await stopNativeRound(firstRunId, deepSecAuditPath, args => args[0] === 'process', true);
+    // Each attempt uses its own writable data directory. Round two inherits the scan without starting another one.
+    for (const attempt of [commands.slice(0, 3), commands.slice(3)]) {
+      expect(attempt[0]?.dataRoot).toBeTruthy();
+      expect(new Set(attempt.map(command => command.dataRoot))).toEqual(new Set([attempt[0]?.dataRoot]));
+    }
+    await stopNativeRound(firstRunId, deepSecAuditPath, args => args[0] === 'process');
   });
   it('G1 refuses a second edit to the same tracked CodeRabbit file at unchanged HEAD', async () => {
     const captured = ScmComparisonCaptureOutputSchema.parse(await act('scm.diffSummary.capture', {

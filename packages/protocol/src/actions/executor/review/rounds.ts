@@ -17,7 +17,6 @@ import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '../../../automatio
 import { utf8ByteLength } from '../../../bugs/reports/utf8.js';
 import { RpcError } from '../../../rpc/errors.js';
 import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
-import { resolveReviewCostConsentDefaultV1 } from '../../../reviews/reviewEngines.js';
 import { reviewReviewerIdentitiesForStartV1 } from '../../../reviews/reviewStart.js';
 import { readCapturedReviewSelectedPathsV1 } from '../../../reviews/scope.js';
 import { readReviewReviewerIdentitiesV1 } from './readReviewerIdentities.js';
@@ -296,13 +295,9 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
         executionRunTargetMachineId: resolveDetachedRunTargetMachineId(inv.ctx),
         reviewNewRoundChoicesReceipt: input.reviewChoicesReceipt,
       } : inv.ctx;
-      // The person's choice about paid work goes along: the computer the Review runs on may not know it.
-      const costConsent = input.costConsent
-        ?? (inv.ctx.authority === 'present_user' && resolveReviewCostConsentDefaultV1(undefined, inv.ctx.paidAutomaticWorkV1) ? true : undefined);
       const response = await inv.executeHostChild('execution.run.action', { sessionId, runId: input.runId,
         actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: { ...(input.fresh === undefined ? {} : { fresh: input.fresh }),
           ...(input.reviewer === undefined ? {} : { reviewer: input.reviewer }),
-          ...(costConsent === undefined ? {} : { costConsent }),
           ...(input.scope === undefined ? {} : { scope: input.scope }),
           ...(input.continuedReviewId === undefined ? {} : { continuedReviewId: input.continuedReviewId }) } }, context);
       if (!response.ok) return response;
@@ -313,7 +308,6 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       runId: globalThis.crypto.randomUUID(),
       // Replay admission opens the accepted program and inputs once at their owner.
       source: { kind: 'inline', definition: { blocks: ['replay'] }, replay: { runId: input.runId, intent: 'another_round',
-        ...(input.costConsent === undefined ? {} : { costConsent: input.costConsent }),
         ...(input.scope === undefined ? {} : { scope: input.scope }),
         ...(input.reviewerIds ? { reviewerIds: input.reviewerIds } : {}),
         ...(input.reviewers ? { reviewers: input.reviewers } : {}) } },

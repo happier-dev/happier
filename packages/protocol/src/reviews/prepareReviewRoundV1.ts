@@ -390,7 +390,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   const skipped = retried ? roster.filter(id => !retried.includes(id)) : [];
   return { reviewRound, ...((isInitialAdmission || (isNewRound && deps.sourceKind === 'direct'))
     ? { updateHandle: started.updateHandle } : {}),
-    ...(scmReviewScope ? { scmReviewScope } : {}), newRoundCostConsent: isNewRound ? readRecord(input.previousRoundContext).costConsent === true : null,
+    ...(scmReviewScope ? { scmReviewScope } : {}),
     ...(earlierFindings.length ? { earlierFindings } : {}),
     ...(skipped.length ? { skippedReviewers: Object.fromEntries(skipped.map(id => [id, true as const])) } : {}),
     retryFromRuns: Object.fromEntries(roster.map(id => [id, started.retryFromRuns?.[id] ?? null])),

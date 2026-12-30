@@ -14888,12 +14888,6 @@ Data View `threshold` condition as its direct `onlyWhen`. Authoring and running
 such a Workflow requires matching 0.3 readers that recognize this condition
 kind. Existing Workflow conditions and hosted schedule requests keep their shape.
 
-In unreleased 0.3, the Review inventory can carry optional plugin text in
-`costConsent.text`. Current Apps display the existing consent strings with
-daemons that omit it. Earlier strict development readers require a matching
-daemon build when an inventory includes the new field. CLI and Agent-facing
-consent title and description stay plain strings.
-
 In unreleased 0.3, the Database Workbench chart editor can read the newest
 accessible Verified saved query revision at or after the View’s pin. Editing
 parameter defaults can also read the owner’s latest revision before opening
@@ -16416,15 +16410,6 @@ did not retain structured values. The inspected `../0.2` frontier
 `e8c78c5bf96b5b2c207d86312f179d43332f45e3` has none of the current Workflow
 Event-reference or Automation Event source paths. No mixed-development adapter
 or rollback contract is added.
-
-Unreleased 0.3 Review engine inventory optionally carries closed `costConsent`
-presentation metadata (`optionKey`, `title`, optional `description`), projected
-from the selected profile's existing boolean option. Absence preserves existing
-inventory results. Matching development Protocol, daemon and UI readers reload
-together; older strict development readers reject the added field. The inspected
-`../0.2` frontier at `73c533b470ac33a7605b50689b6cd93089a3ae6f` has only the
-earlier native-engine list, not this inventory contract. This adds no persisted
-consent, runtime ABI, wire epoch or mixed-development adapter.
 
 The existing `review.engines.list` read optionally accepts `engineIds` to
 restrict readiness and model observations to the requested roster. Review start,

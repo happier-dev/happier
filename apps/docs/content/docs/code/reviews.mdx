@@ -92,7 +92,7 @@ with that reviewer. An empty option can show what the reviewer uses by default. 
 options depend on which Agent runs the reviewer. You can edit engine options in a
 Workflow’s Review step and before starting another round from that Workflow.
 On this device, a new Review in the same Project opens with the last accepted options
-for each reviewer engine and profile, with fresh cost consent and empty secret fields.
+for each reviewer engine and profile, with empty secret fields.
 Choose **Use defaults** to clear a reviewer's options. If multiple reviewers use the
 same engine and profile, the last reviewer's options are remembered.
 When a reviewer offers a count, choose **Advanced** → **Count** before
@@ -100,8 +100,8 @@ starting to see how many files or slices it will process. Counting makes no paid
 calls. Choose **Stop count** or close the form to stop counting.
 For DeepSec and Clawpatch, **Can use** lets you count from your own Session
 on a shared Machine when the Machine has prepared a separate user for you.
-Every paid DeepSec start asks you to acknowledge its cost. Happier does not save
-the consent as a preference. See the
+A whole-repository DeepSec audit can take a long time and incur significant
+model costs. See the
 [DeepSec guide](/agents/deepsec) for model-access restrictions.
 
 To reuse these steps, open **Advanced** and choose **Save as workflow**. Review

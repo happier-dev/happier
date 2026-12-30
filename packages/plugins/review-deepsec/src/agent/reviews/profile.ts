@@ -23,11 +23,6 @@ const openAiAccessText = {
   description: { key: 'deepSec.options.openAiAccess.description', fallback: 'Choose a program only if OpenAI has enrolled your ChatGPT account in it. It does not work with an API key.' },
 };
 
-const deepSecCostConsentText = {
-  title: { key: 'bundledPlugins.reviewDeepsec.text.acceptCharges', fallback: 'Accept DeepSec charges' },
-  description: { key: 'bundledPlugins.reviewDeepsec.text.chargeAcknowledgement', fallback: 'Every DeepSec review uses paid model access. Accept the charges for this start only; never saved as a preference.' },
-};
-
 const changedOnlyText = {
   title: { key: 'deepSec.options.changedOnly.title', fallback: 'Only files changed since the last audit' },
   description: { key: 'deepSec.options.changedOnly.description', fallback: 'Reuse completed files from the last audit with this runner and model. DeepSec still reviews new files and files it could not finish.' },
@@ -55,7 +50,7 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
       io: 'streaming' as const,
     },
     compatibleAgents: ['deepsec'],
-    metadata: { reviewScopes, reviewDefaultScopes: reviewScopes, reviewCostConsentOption: 'confirmedCostWarning', reviewCostConsentText: deepSecCostConsentText, savedReviewImport: true },
+    metadata: { reviewScopes, reviewDefaultScopes: reviewScopes, savedReviewImport: true },
     optionsInputHints: { fields: [
       {
         path: 'concurrency',
@@ -105,7 +100,6 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
         profileId: { type: 'string' as const, enum: [repositoryAudit ? DEEPSEC_SECURITY_AUDIT_PROFILE_ID : DEEPSEC_REVIEW_PROFILE_ID] },
         thinkingLevel: { type: 'string' as const, enum: [...DEEPSEC_THINKING_LEVELS], title: 'Reasoning effort', description: 'Set how much reasoning the model uses. Leave blank for DeepSec’s default, xhigh in 2.3.16.' },
         openAiAccess: { type: 'string' as const, enum: [...DEEPSEC_OPENAI_ACCESS_PROGRAMS], title: openAiAccessText.title.fallback, description: openAiAccessText.description.fallback },
-        confirmedCostWarning: { type: 'boolean' as const, title: deepSecCostConsentText.title.fallback, description: deepSecCostConsentText.description.fallback },
         preferredExecutablePath: { type: 'string' as const, title: 'Executable path' },
         executablePath: { type: 'string' as const },
       },

@@ -2013,8 +2013,8 @@ account or Machine login.
 
 A daemon-bound native Session requests Review engine inventory through its
 admitted daemon capability, including when the Session holds Account credentials.
-Review Start uses that inventory for selection and cost checks before starting
-the Run through the bound Session.
+Review Start uses that inventory for selection before starting the Run through
+the bound Session.
 It asks for narration capabilities only when a walkthrough is requested.
 
 The runner's launch declaration also clears competing ambient authentication

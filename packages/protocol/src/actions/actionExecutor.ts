@@ -85,7 +85,6 @@ export { readHostReviewedChildOperationV1, invokeHostReviewedChildV1, createHost
 export type { HostReviewedChildV1, HostReviewedParentV1, HostReviewedChildPolicyV1,
   ManagedOpaquePresetCustodianAdmissionV1 } from './executor/deploymentRoleChild.js';
 export { HostReviewedParentV1Schema } from './approvedOperationV1.js';
-import { resolveApprovalSurface, sharesAgentApprovalDefault } from './actionApprovalSurface.js';
 export { resolveApprovalSurface } from './actionApprovalSurface.js';
 export { readTeamCredentialApprovalSources } from './specs/teamCredentialApproval.js';
 import { dispatchMachineControls1, dispatchMachineControls2, dispatchMachineControls3 } from './executor/machine/controls.js';
@@ -5497,8 +5496,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       : await prepareReviewEngineAdmissionV1(actionId, admittedInput, deps, ctx);
     if (reviewEnginePreparation && !reviewEnginePreparation.ok) return reviewEnginePreparation.result;
     const reviewEngineAdmission = reviewEnginePreparation?.admission;
-    const paidReviewDefault = reviewEngineAdmission?.costConsentRequired === true
-      && sharesAgentApprovalDefault(resolveApprovalSurface(ctx));
     let contextualSafety = existingAdmission?.safety ?? (widgetNetworkChange ? await readWidgetNetworkSafetyV1({ network: widgetNetworkChange.network,
       instance: widgetNetworkInstance || undefined, definitions: deps.widgetDefinitionArtifacts, signal: ctx.signal })
       : visualAdmission?.expandsVisualAuthority ? 'danger' as const
@@ -5874,7 +5871,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         inputRequired,
         ...(approvalScope ? { approvalScope } : {}),
         ...(approvedOperation ? { approvedOperation } : {}),
-        ...(sharedRequesterEffect || paidReviewDefault ? { defaultConfirmation: true } : {}),
+        ...(sharedRequesterEffect ? { defaultConfirmation: true } : {}),
         ...(retainHostOperationApproval ? { retainHostOperationApproval: true } : {}),
         hasSessionActionConfirmation: !!deps.sessionActionConfirmation,
         shareConsentGranted: computerSelection ? computerSelection.consentGranted : ctx.shareConsentGranted === true,

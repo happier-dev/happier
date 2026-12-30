@@ -21,7 +21,8 @@ import { ReviewRequestedReviewerInputV1Schema } from './reviewHumanV1.js';
 import { ReviewRoundBindingV1Schema } from './reviewRoundBindingV1.js';
 import { ReviewFindingSeveritySchema } from './reviewFindingClassification.js';
 import { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
-import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
+import { agentRoutingIdAddressesContributionIdentityV1, buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES_V1 } from '../generated/agents/bundledAgentIdentitiesV1.js';
 import { isSessionModelRefSourceBound } from '../providers/selection/v2.js';
 import { resolveEffectiveInputFields } from '../inputs/inputFieldRuntime.js';
 import type { InputHintsDescriptor } from '../inputs/inputFields.js';
@@ -317,6 +318,27 @@ export function decodeLegacyReviewStartInput(value: unknown): unknown {
   })) };
 }
 
+/** Older Review inputs can include a DeepSec option retired from its strict profile schema. */
+export function omitLegacyReviewCostOptionV1(engineId: string, options: ReviewEngineInput): ReviewEngineInput;
+export function omitLegacyReviewCostOptionV1(engineId: string, options: unknown): unknown;
+export function omitLegacyReviewCostOptionV1(engineId: string, options: unknown): unknown {
+  const record = readRecord(options);
+  if (!Object.hasOwn(record, 'confirmedCostWarning')) return options;
+  const targetKey = readBackendTargetKeyV2(engineId);
+  const target = targetKey ? parseBackendTargetKeyV2(targetKey) : null;
+  const routingId = target?.kind === 'agent' ? buildQualifiedPluginContributionKey(target.identity) : engineId;
+  if (!agentRoutingIdAddressesContributionIdentityV1(routingId, BUNDLED_AGENT_CONTRIBUTION_IDENTITIES_V1.deepsec)) return options;
+  const { confirmedCostWarning: _legacy, ...activeOptions } = record;
+  return activeOptions;
+}
+
+export function omitLegacyReviewReviewerCostOptionV1<T>(reviewer: T): T {
+  const record = readRecord(reviewer);
+  if (record.kind !== 'engine' || typeof record.engineId !== 'string') return reviewer;
+  const options = omitLegacyReviewCostOptionV1(record.engineId, record.options);
+  return options === record.options ? reviewer : { ...reviewer, options };
+}
+
 /** Read the bound engine reviewer's options; other direct Runs retain their explicit engine-map key. */
 export function readReviewEngineOptionsV1(input: Pick<ReviewStartInput, 'reviewers' | 'engines'>, fallbackEngineId?: string): ReviewEngineInput | undefined;
 export function readReviewEngineOptionsV1(input: unknown, fallbackEngineId?: string): unknown;
@@ -327,11 +349,11 @@ export function readReviewEngineOptionsV1(input: unknown, fallbackEngineId?: str
   const selection = selected && typeof selected === 'object' && !Array.isArray(selected)
     ? selected as Record<string, unknown> : undefined;
   const reviewer = selection?.kind === 'engine' ? selection : undefined;
-  if (reviewer?.options !== undefined) return reviewer.options;
   const engineId = typeof reviewer?.engineId === 'string' ? reviewer.engineId : fallbackEngineId;
-  const engines = record.engines;
-  return engineId !== undefined && engines && typeof engines === 'object' && !Array.isArray(engines)
-    ? (engines as Record<string, unknown>)[engineId] : undefined;
+  if (reviewer?.options !== undefined) {
+    return engineId === undefined ? reviewer.options : omitLegacyReviewCostOptionV1(engineId, reviewer.options);
+  }
+  return engineId === undefined ? undefined : omitLegacyReviewCostOptionV1(engineId, readRecord(record.engines)[engineId]);
 }
 
 /** Shared by public start validation and direct execution-run scope admission. */
@@ -358,7 +380,7 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     reviewRound: z.optional(ReviewRoundBindingV1Schema),
     reviewReviewerId: z.optional(z.string().check(z.minLength(1))),
     reviewRoundSettlement: z.optional(z.enum(['execution', 'workflow'])),
-    /** Fresh paid acknowledgement for this prepared pass; null denotes the initial pass. */
+    // Accepted on older Review inputs and approval artifacts.
     newRoundCostConsent: z.optional(z.nullable(z.boolean())),
     instructions: z.string().check(z.trim(), z.minLength(1)),
     scope: z._default(ReviewScopeSchema, 'changes'),
@@ -449,6 +471,18 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
   ;
 export const ReviewStartInputSchema = ReviewStartInputFieldsSchema;
 export type ReviewStartInput = z.infer<typeof ReviewStartInputSchema>;
+
+/** Normalize a new Review recipe without rewriting older inputs or approval artifacts. */
+export function omitLegacyReviewCostFieldsV1(input: ReviewStartInput): ReviewStartInput {
+  const { costConsent: _legacyConsent, newRoundCostConsent: _legacyRoundConsent, ...review } = input;
+  return {
+    ...review,
+    engines: Object.fromEntries(Object.entries(review.engines).map(([id, options]) =>
+      [id, omitLegacyReviewCostOptionV1(id, options)])),
+    reviewers: review.reviewers.map(omitLegacyReviewReviewerCostOptionV1),
+    ...(review.steps ? { steps: review.steps.map(step => ({ ...step, reviewers: step.reviewers.map(omitLegacyReviewReviewerCostOptionV1) })) } : {}),
+  };
+}
 
 const ReviewSessionRosterV1Schema = lazyZodSchema(() => z.object({
   reviewers: ReviewStartInputFieldsSchema.shape.reviewers, steps: ReviewStartInputFieldsSchema.shape.steps,

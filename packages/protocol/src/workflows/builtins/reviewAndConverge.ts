@@ -4,7 +4,7 @@ import { StrictJsonValueSchema, type JsonValue } from '../../json/strictJsonValu
 import { ScmComparisonSchema, type ScmComparison, type ScmComparisonSource } from '../../scm/comparison.js';
 import { ScmComparisonCaptureInputSchema, type ScmComparisonCaptureInput } from '../../scm/diffSummary.js';
 import { ReviewRoundBindingV1Schema, type ReviewRoundBindingV1 } from '../../reviews/reviewArtifactV1.js';
-import { changeReviewReviewersV1, reviewReviewerIdForSelectionV1, ReviewWorkflowReviewerUpdateV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../reviews/reviewStart.js';
+import { changeReviewReviewersV1, omitLegacyReviewCostFieldsV1, reviewReviewerIdForSelectionV1, ReviewWorkflowReviewerUpdateV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../reviews/reviewStart.js';
 import { ReviewStartNativeTerminalValueV1Schema } from '../../actions/specs/executionRunCompletion.js';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
@@ -61,10 +61,11 @@ export function bindReviewWorkflowPreparedScopeV1(definition: WorkflowDefinition
 }
 
 /** One admitted pass; the Review record and aggregate owners decide coverage and attention. */
-export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, reviewRound: ReviewRoundBindingV1,
+export function buildReviewStepsWorkflowV1(inputToSave: ReviewStartInput, reviewRound: ReviewRoundBindingV1,
   comparison?: ScmComparison, comparisonCapture?: ScmComparisonCaptureInput, transcriptInput?: string,
   /** What the Review reads; a reviewer Session is titled after it, beside the person's other Sessions. */
   title?: string): Readonly<{ definition: WorkflowDefinitionV1; inputs: Record<string, JsonValue> }> {
+  const reviewInput = omitLegacyReviewCostFieldsV1(inputToSave);
   const inputs: Record<string, JsonValue> = {
     reviewInput: StrictJsonValueSchema.parse(reviewInput), reviewRound,
     previousRoundContext: null,
@@ -148,7 +149,6 @@ Pass checkerShare: ${JSON.stringify(share)} on every reviews.comments.list reque
               permissionMode: literal('read_only'),
               reviewRound: round, reviewReviewerId: literal(reviewerId), reviewRoundSettlement: literal('workflow'),
               reviewRetryFromRunId: result('prepare', ['retryFromRuns', reviewerId], { kind: 'outer', levels: 1 }),
-              newRoundCostConsent: result('prepare', ['newRoundCostConsent'], { kind: 'outer', levels: 1 }),
               ...(comparison || reviewInput.comparisonId
                 ? { comparisonId: result('prepare', ['comparisonId'], { kind: 'outer', levels: 1 }) } : {}),
             } }] }];

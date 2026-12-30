@@ -436,15 +436,15 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       const discovery = await callReviewAction(REVIEW_ENGINES_LIST_ACTION_ID_V1, inventoryInput);
       expect(discovery.isError, JSON.stringify(discovery.payload)).toBe(false);
       const requester = ReviewEngineInventorySchema.parse(discovery.payload);
-      expect(requester.items).toContainEqual(expect.objectContaining({ value: reviewerKey, enabled: true, costConsent: expect.any(Object) }));
+      expect(requester.items).toContainEqual(expect.objectContaining({ value: reviewerKey, enabled: true }));
 
       const startInput = { sessionId: h.sessionId, cwd: h.cwd, scope: 'repository', instructions: 'Review the repository.',
         reviewers: [{ kind: 'engine', engineId: reviewerKey, childSelection: 'agentDefault', options: { acceptCharge: true } }] };
       if (!accountRuntime) {
-        // The restricted host has no approval writer for the requester's paid reviewer.
+        // Start reaches authentication even on a host without an approval writer.
         const start = await callReviewAction(REVIEW_START_ACTION_ID_V1, startInput);
         expect.soft(start, JSON.stringify(start)).toMatchObject({
-          isError: true, payload: { errorCode: 'approvals_not_supported' },
+          isError: true, payload: { errorCode: 'not_authenticated' },
         });
         expect.soft(daemonOutcomes.slice(1)).toEqual([{ actionId: REVIEW_ENGINES_LIST_ACTION_ID_V1, ok: true }]);
       }

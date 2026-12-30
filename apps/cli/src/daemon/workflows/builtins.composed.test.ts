@@ -162,10 +162,9 @@ const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.age
 const engine = buildBackendTargetKeyV2(agentTarget);
 const otherAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
 const otherEngine = buildBackendTargetKeyV2(otherAgentTarget);
-const deepSecPaidEngine: ReviewEngineListItem = { value: 'deepsec',
+const deepSecEngine: ReviewEngineListItem = { value: 'deepsec',
   engineId: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: DEEPSEC_PLUGIN.manifest.id, localId: 'deepsec' } }),
-  label: 'DeepSec', enabled: true, capabilities: { structuredNarration: false }, retentionPolicy: 'ephemeral',
-  costConsent: { optionKey: 'confirmedCostWarning', title: 'Paid model usage' } };
+  label: 'DeepSec', enabled: true, capabilities: { structuredNarration: false }, retentionPolicy: 'ephemeral' };
 const defaultWorkspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
 const workspace = defaultWorkspace;
 const credentials = { token: 'native-boundary-fixture', encryption: null };
@@ -304,7 +303,7 @@ type Fixtures = {
   nativeDetachedRuns?: Pick<ActionExecutorDeps, 'executionRunStart' | 'executionRunGet'>;
   projectDirectory?: string;
   additionalEngine?: string;
-  paidEngine?: ReviewEngineListItem;
+  deepSecEngine?: ReviewEngineListItem;
   savedDefinition?: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['definitions']['get'];
   requesterWorkAttributionV1?: ActionExecutorContext['requesterWorkAttributionV1'];
   createReviewPermissionRequestStore?: (invocationKey: string) => unknown;
@@ -489,7 +488,7 @@ function harness(fixtures: Fixtures = {}) {
   const listContributedActionDefinitions = () => fixtures.contributedActions ?? [];
   const nativeDeps: Partial<ActionExecutorDeps> = {
     reviewRecords: () => reviewRecords,
-    ...(fixtures.paidEngine ? { actionAutomations: {
+    ...(fixtures.deepSecEngine ? { actionAutomations: {
       select: async () => ({ status: 'ready' as const, subjects: [], before: [], after: [] }),
       settle: async () => {},
     } } : {}),
@@ -549,8 +548,8 @@ function harness(fixtures: Fixtures = {}) {
       }
       const runId = `native-${launches.length}`;
       launches.push({ sessionId, request, ...(options ? { options } : {}) });
-      if (fixtures.nativeDetachedRuns?.executionRunStart && (fixtures.paidEngine
-        ? request.intent === 'review' && buildBackendTargetKeyV2(request.backendTarget) === fixtures.paidEngine.engineId
+      if (fixtures.nativeDetachedRuns?.executionRunStart && (fixtures.deepSecEngine
+        ? request.intent === 'review' && buildBackendTargetKeyV2(request.backendTarget) === fixtures.deepSecEngine.engineId
         : sessionId === null)) {
         return await fixtures.nativeDetachedRuns.executionRunStart(sessionId, request, options);
       }
@@ -611,7 +610,7 @@ function harness(fixtures: Fixtures = {}) {
         errorCode: 'ACP_CATALOG_UNAVAILABLE', error: 'ACP_CATALOG_UNAVAILABLE',
         failureCause: { phase: 'acp_catalog.snapshot.source_stale', errorClass: 'Error', errorCode: 'ACP_CATALOG_UNAVAILABLE',
           nativeErrorReason: 'source-stale', httpStatus: null } });
-      return { items: [...(fixtures.paidEngine ? [fixtures.paidEngine] : []), ...[engine, otherEngine].map((value) => ({
+      return { items: [...(fixtures.deepSecEngine ? [fixtures.deepSecEngine] : []), ...[engine, otherEngine].map((value) => ({
         value, engineId: value, label: value, enabled: true, capabilities: {
           structuredNarration: fixtures.startWalkthrough !== undefined,
           ...(fixtures.sessionTranscriptGet ? { sessionTranscript: true } : {}),
@@ -731,7 +730,7 @@ function harness(fixtures: Fixtures = {}) {
     ...(fixtures.machineAdmission ? { machineAdmission: fixtures.machineAdmission, verifyMachineAdmissionCurrent: async () => true } : {}),
     surface: 'agent', serverId: fixtures.serverId ?? 'home', authority: 'account_automation', callerPermissionMode: params.authorization.admittedPermissionCeiling,
     ...(fixtures.actionsSettings ? { actionsSettings: fixtures.actionsSettings } : {}),
-    ...(fixtures.readApprovalProfile || fixtures.paidEngine ? { serverIdentityId: 'home', runtimeAccountId: accountId } : {}),
+    ...(fixtures.readApprovalProfile || fixtures.deepSecEngine ? { serverIdentityId: 'home', runtimeAccountId: accountId } : {}),
     defaultSessionId: params.originSessionId ?? null,
     sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
     agentStartContext: { caller: { kind: 'originless', runId: params.runId, runDepth: params.workDepth ?? 0,
@@ -3455,30 +3454,48 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.sessionTargets).toEqual(['model-session']);
     expect(h.aggregateReads).toEqual([]);
   });
-  it.each(['own saved Workflow', 'colleague’s saved Workflow', 'trigger set to Ask'] as const)(
-    'asks the requester of a multi-reviewer Review from %s', async (source) => {
+  it.each([
+    { source: 'own saved Workflow', confirmedCostWarning: false },
+    { source: 'own saved Workflow', confirmedCostWarning: true },
+    { source: 'colleague’s saved Workflow', confirmedCostWarning: true },
+    { source: 'trigger set to Ask', confirmedCostWarning: true },
+    { source: 'open approval', confirmedCostWarning: false },
+    { source: 'open approval', confirmedCostWarning: true },
+  ])('runs a saved Review with the requester policy for $source (legacy option $confirmedCostWarning)',
+    async ({ source, confirmedCostWarning }) => {
     await withDeepSecSpawn(async ({ accountId, directory, bin, native, assertSpawned, assertReadOnlyRefusal }) => {
+      const replayOpenApproval = source === 'open approval';
       let approval: Parameters<NonNullable<ActionExecutorDeps['approvalsCreate']>>[0]['request'] | null = null;
+      const artifactId = 'retained-review-approval';
       const approvalsCreate = vi.fn<NonNullable<ActionExecutorDeps['approvalsCreate']>>(async ({ request }) => {
         approval = structuredClone(request);
-        return { artifactId: 'paid-review-approval' };
+        return { artifactId };
       });
       const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, inputs: [],
         blocks: [{ kind: 'action', id: 'review', actionId: 'review.start', input: {
           target: { kind: 'literal', value: { kind: 'detached' } },
           scope: { kind: 'literal', value: 'repository' },
           instructions: { kind: 'literal', value: 'Review the repository.' },
+          ...(replayOpenApproval ? { newRoundCostConsent: { kind: 'literal', value: confirmedCostWarning } } : {}),
           reviewers: { kind: 'literal', value: [
-            { kind: 'engine', engineId: deepSecPaidEngine.engineId, connectedServices: null, options: { confirmedCostWarning: true, mode: 'repository_security_audit',
+            { kind: 'engine', engineId: deepSecEngine.engineId, connectedServices: null, options: { confirmedCostWarning, mode: 'repository_security_audit',
               preferredExecutablePath: join(bin, 'deepsec') }, runnerAgentTarget: otherAgentTarget },
-            { kind: 'engine', engineId: otherEngine },
+            ...(!replayOpenApproval ? [{ kind: 'engine', engineId: otherEngine }] : []),
           ] },
         } }] });
-      const h = harness({ accountId, projectDirectory: directory, nativeDetachedRuns: native, paidEngine: deepSecPaidEngine, approvalsCreate,
-        approvalsGet: async () => approval, approvalsUpdate: async ({ request }) => {
-          approval = structuredClone(request);
-          return { ok: true };
-        }, savedDefinition: async ({ definitionId }) => ({
+      const h = harness({ accountId, projectDirectory: directory, nativeDetachedRuns: native, deepSecEngine, approvalsCreate,
+        ...(replayOpenApproval ? {
+          // A configured Ask uses the same durable carrier the removed cost Ask used.
+          actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+            'review.start': { approvalRequiredSurfaces: ['agent', 'ui'] },
+          } }),
+          approvalsGet: async () => approval,
+          approvalsUpdate: async ({ request }) => {
+            approval = structuredClone(request);
+            return { ok: true };
+          },
+        } : {}),
+        savedDefinition: async ({ definitionId }) => ({
         definitionId, revision: { headerVersion: 1, bodyVersion: 1 }, definition, metadata: { title: 'Saved Review' },
         savedBy: source === 'colleague’s saved Workflow' ? { kind: 'person', accountId: 'colleague' }
           : { kind: source === 'trigger set to Ask' ? 'person' : 'agent', accountId },
@@ -3522,48 +3539,38 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       } else {
         await h.runRetained(run.id);
       }
-      expect(approvalsCreate, JSON.stringify(h.store.list().map(({ blockId, reason, lifecycle, result }) =>
-        ({ blockId, reason, lifecycle, result })))).toHaveBeenCalledOnce();
-      expect(approvalsCreate).toHaveBeenCalledWith(expect.objectContaining({ request: expect.objectContaining({
-        actionId: 'review.start', executionOriginV1: expect.objectContaining({ accountId, caller: expect.objectContaining({
-          authenticatedStarterV1: { requestRef: requestId, requester: { accountId, serverId: 'home' } },
-        }) }),
-      }) }));
-      expect(h.launches.some(launch => JSON.stringify(launch.request).includes(deepSecPaidEngine.engineId))).toBe(false);
-      const decision = await h.executeAction('approval.request.decide', { artifactId: 'paid-review-approval', decision: 'approve' },
-        { surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: accountId,
-          runtimeActionMachineId: target.machineId });
-      expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed' } });
-      if (source !== 'own saved Workflow') {
-        await assertReadOnlyRefusal();
+      if (replayOpenApproval) {
+        expect(approval).toMatchObject({ status: 'open', actionId: 'review.start',
+          actionArgs: { newRoundCostConsent: confirmedCostWarning,
+            reviewers: [{ options: { confirmedCostWarning } }] },
+          executionOriginV1: { accountId, caller: { kind: 'workflowRun', runId: run.id,
+            authenticatedStarterV1: { requestRef: requestId, requester: { accountId, serverId: 'home' } },
+          } },
+        });
+        expect(h.launches).toEqual([]);
+
+        const decision = await h.executeAction('approval.request.decide', { artifactId, decision: 'approve' },
+          { surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: accountId,
+            runtimeActionMachineId: target.machineId });
+        expect(decision, JSON.stringify(decision))
+          .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+        await assertSpawned();
         expect(approvalsCreate).toHaveBeenCalledOnce();
         return;
       }
-      expect(decision).toMatchObject({ result: { execution: { ok: true } } });
-      await assertSpawned();
-      expect(approvalsCreate).toHaveBeenCalledOnce();
-
-      const automaticRunId = '00000000-0000-4000-8000-000000000a32';
-      const automatic = await startSaved(automaticRunId, 'automatic-review-start',
-        { surface: 'agent', authority: 'account_automation', sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
-          agentStartContext: { caller: { kind: 'originless', runId: 'automatic-parent', runDepth: 0 },
-            baseline: { machineId: target.machineId, directory }, ledSubtreeSessionIds: [], roles: {},
-            callerPermissionCeiling: 'read-only', workDepthLimit: 4 } });
-      expect(automatic, JSON.stringify(automatic)).toMatchObject({ ok: true, result: { admission: 'created' } });
-      await h.store.commitFrontier({ nextBlockOrdinal: 0 });
-      await h.runRetained(automaticRunId);
-      expect(h.store.list()).toContainEqual(expect.objectContaining({ blockId: 'step-1-reviewer-1',
-        reason: 'approval_requester_unavailable' }));
-      await assertSpawned();
-      expect(approvalsCreate).toHaveBeenCalledOnce();
+      if (source === 'own saved Workflow') {
+        await assertSpawned();
+      } else {
+        await assertReadOnlyRefusal();
+      }
+      expect(approvalsCreate).not.toHaveBeenCalled();
     });
   });
 
-  it('launches DeepSec from a multi-reviewer Review after the App admits the paid start', async () => {
+  it('runs a multi-reviewer Review and reopens its older Workflow snapshot without a cost approval', async () => {
     await withDeepSecSpawn(async ({ accountId, directory, bin, native, assertSpawned }) => {
-      const paidEngine = deepSecPaidEngine;
-      const approvalsCreate = vi.fn(async () => ({ artifactId: 'unexpected-paid-approval' }));
-      const h = harness({ accountId, projectDirectory: directory, paidEngine,
+      const approvalsCreate = vi.fn(async () => ({ artifactId: 'unexpected-review-approval' }));
+      const h = harness({ accountId, projectDirectory: directory, deepSecEngine,
         nativeDetachedRuns: native, approvalsCreate,
         prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
           pathIsDirectory: async () => true,
@@ -3592,38 +3599,62 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           } },
         };
       };
-      const result = await h.executeAction('review.start', {
-        sessionId: 'origin', cwd: directory, scope: 'repository', instructions: 'Review the repository.',
+      const startReview = (requestId: string, then: 'report' | 'fix') => h.executeAction('review.start', {
+        sessionId: 'origin', cwd: directory, scope: 'repository', instructions: 'Review the repository.', then,
         sourceSession: { serverId: 'home', sessionId: 'origin' },
-        reviewers: [{ kind: 'engine', engineId: paidEngine.engineId, connectedServices: null, options: { confirmedCostWarning: true,
+        reviewers: [{ kind: 'engine', engineId: deepSecEngine.engineId, connectedServices: null, options: { confirmedCostWarning: true,
           mode: 'repository_security_audit', preferredExecutablePath: join(bin, 'deepsec') },
           runnerAgentTarget: otherAgentTarget },
         { kind: 'engine', engineId: otherEngine }],
-      }, ui('review.start', 'app-review-start'));
+      }, ui('review.start', requestId));
+      const result = await startReview('app-review-start', 'report');
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { admission: 'created' } });
       if (!result.ok) throw new Error('Review admission failed');
       const { run } = result.result as { run: { id: string } };
-      const runRound = async (id: string, paidSlot = 'step-1-reviewer-1') => {
+      const runRound = async (id: string, nativeSlot = 'step-1-reviewer-1') => {
         await h.store.commitFrontier({ nextBlockOrdinal: 0 });
         await h.runRetained(id);
-        const reviewer = h.store.list().find(row => row.runId === id && row.blockId === paidSlot);
+        const reviewer = h.store.list().find(row => row.runId === id && row.blockId === nativeSlot);
         expect(reviewer?.lifecycle, JSON.stringify({ reason: reviewer?.reason, failure: reviewer?.failureCause, output: reviewer?.result })).toBe('completed');
       };
+      const startedSnapshot = h.openRetainedSnapshot(run.id);
+      expect(startedSnapshot.approvedOperation).toBeUndefined();
+      expect(startedSnapshot.inputs.reviewInput).not.toHaveProperty('reviewers.0.options.confirmedCostWarning');
       await runRound(run.id);
       expect(approvalsCreate).not.toHaveBeenCalled();
       await assertSpawned();
 
-      const next = await h.executeAction('review.new_round', { runId: run.id, costConsent: true },
+      const next = await h.executeAction('review.new_round', { runId: run.id, costConsent: false },
         ui('review.new_round', 'app-review-next-round'));
       expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { admission: 'created' } });
       if (!next.ok) throw new Error('New Review round admission failed');
-      await runRound((next.result as { run: { id: string } }).run.id);
+      const nextRunId = (next.result as { run: { id: string } }).run.id;
+      const snapshot = h.openRetainedSnapshot(nextRunId);
+      // Restore the required result binding written by the previous Review graph producer.
+      const withLegacyRoundBinding = (definition: WorkflowDefinitionV1): WorkflowDefinitionV1 => ({
+        ...definition,
+        blocks: definition.blocks.map(block => block.kind === 'parallel' ? {
+          ...block,
+          branches: block.branches.map(branch => ({
+            ...branch,
+            blocks: branch.blocks.map(leaf => leaf.kind === 'action' && leaf.actionId === 'review.start' ? {
+              ...leaf,
+              input: { ...leaf.input, newRoundCostConsent: { kind: 'result',
+                producer: { blockId: 'prepare', scope: { kind: 'outer', levels: 1 } }, path: ['newRoundCostConsent'] } },
+            } : leaf),
+          })),
+        } : block),
+      });
+      await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+      await h.runAccepted({ ...snapshot, definition: withLegacyRoundBinding(snapshot.definition),
+        authoredDefinition: withLegacyRoundBinding(snapshot.authoredDefinition) }, false, nextRunId);
       expect(approvalsCreate).not.toHaveBeenCalled();
       await assertSpawned(2);
+      expect(h.openRetainedSnapshot(nextRunId).inputs.previousRoundContext).not.toHaveProperty('costConsent');
 
       const changedReviewers = {
         'step-1-reviewer-1': { kind: 'engine', engineId: otherEngine },
-        'step-1-reviewer-2': { kind: 'engine', engineId: paidEngine.engineId, connectedServices: null,
+        'step-1-reviewer-2': { kind: 'engine', engineId: deepSecEngine.engineId, connectedServices: null,
           options: { mode: 'repository_security_audit', preferredExecutablePath: join(bin, 'deepsec') }, runnerAgentTarget: otherAgentTarget },
       };
       const { reviewId: continuedReviewId } = ReviewRoundBindingV1Schema.parse(h.openRetainedSnapshot(run.id).inputs.reviewRound);
@@ -3636,17 +3667,22 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       expect(approvalsCreate).not.toHaveBeenCalled();
       await assertSpawned(3);
 
-      const unconfirmed = await h.executeAction('review.new_round', { runId: run.id, continuedReviewId, reviewers: changedReviewers },
-        ui('review.new_round', 'app-review-round-without-consent'));
-      expect(unconfirmed, JSON.stringify(unconfirmed)).toMatchObject({ ok: true, result: { admission: 'created' } });
-      if (!unconfirmed.ok) throw new Error('Unconfirmed Review round admission failed');
-      const unconfirmedRunId = (unconfirmed.result as { run: { id: string } }).run.id;
-      await h.store.commitFrontier({ nextBlockOrdinal: 0 });
-      await h.runRetained(unconfirmedRunId);
-      expect(approvalsCreate).toHaveBeenCalledOnce();
-      expect(h.store.list()).toContainEqual(expect.objectContaining({ runId: unconfirmedRunId,
-        blockId: 'step-1-reviewer-2', lifecycle: 'waiting_for_approval' }));
-      await assertSpawned(3);
+      const another = await h.executeAction('review.new_round', { runId: run.id, continuedReviewId, reviewers: changedReviewers },
+        ui('review.new_round', 'app-review-round-without-legacy-option'));
+      expect(another, JSON.stringify(another)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!another.ok) throw new Error('Review round admission failed');
+      const anotherRunId = (another.result as { run: { id: string } }).run.id;
+      await runRound(anotherRunId, 'step-1-reviewer-2');
+      expect(approvalsCreate).not.toHaveBeenCalled();
+      await assertSpawned(4);
+
+      const improve = await startReview('app-review-improve', 'fix');
+      expect(improve, JSON.stringify(improve)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!improve.ok) throw new Error('Review Improve admission failed');
+      const improveRunId = (improve.result as { run: { id: string } }).run.id;
+      await runRound(improveRunId);
+      expect(approvalsCreate).not.toHaveBeenCalled();
+      await assertSpawned(5);
     });
   });
 

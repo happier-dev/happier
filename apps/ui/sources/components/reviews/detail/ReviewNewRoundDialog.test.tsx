@@ -22,11 +22,6 @@ import { WorkflowInvocationDetailV1Schema } from '@happier-dev/protocol/workflow
 import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { preloadTranslations, t } from '@/text';
 import { commitPreferredLanguage } from '@/text/preferredLanguage';
-import { buildExecutionRunProfileCatalog } from '../../../../../cli/src/agent/executionRuns/profiles/intentRegistry';
-import { projectManifestAgentContribution } from '../../../../../cli/src/plugins/projection/registry/projectManifestAgentContribution';
-import { buildReviewEngineInventory } from '../../../../../cli/src/session/actions/inventory/buildReviewEngineInventoryItems';
-import { createDeepSecReviewExecutionProfile } from '../../../../../../packages/plugins/review-deepsec/src/agent/reviews/profile';
-import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { ReviewStartBody } from '@/components/sessions/runs/launcher/ReviewStartBody';
 import { readReviewLauncherCostConsents } from '@/components/sessions/runs/launcher/reviewLauncherSelection';
 import type { ExecutionRunLauncherBackendChoice } from '@/components/sessions/runs/launcher/resolveExecutionRunLauncherBackendChoices';
@@ -48,30 +43,22 @@ it.each([
   { locale: 'de', legacy: true, title: 'Accept DeepSec charges', description: 'Every DeepSec review uses paid model access. Accept the charges for this start only; never saved as a preference.' },
 ] as const)('shows the daemon’s paid review wording with legacy strings $legacy in both forms', async ({ locale, legacy, title, description }) => {
   const identity = { pluginId: 'happier.review.deepsec', localId: 'deepsec' };
-  const agent = projectManifestAgentContribution({
-    pluginId: identity.pluginId, provenance: 'first_party', source: { kind: 'bundled' },
-    definition: PluginAgentContributionV2Schema.parse({ id: identity.localId, title: 'DeepSec',
-      primary: 'executionRuns', runtime: { kind: 'custom' },
-      capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } } }),
-  });
-  const profile = createDeepSecReviewExecutionProfile('review');
-  if (legacy) {
-    Reflect.deleteProperty(profile.metadata, 'reviewCostConsentText');
-  }
-  const inventory = ReviewEngineInventorySchema.parse(JSON.parse(JSON.stringify(await buildReviewEngineInventory({
-    acpCatalogSnapshot: { status: 'ready', revision: 1, record: { v: 1, definitions: [] } },
-    registrySnapshot: { agentDefinitionsById: new Map([[agent.id, agent]]), executionRunProfiles: [] },
-    profileCatalog: buildExecutionRunProfileCatalog([{
-      pluginId: identity.pluginId, definition: profile,
-      sourceCustody: { kind: 'managed', immutableGenerationId: 'deepsec', installSource: 'archive' },
-    }], { resolveAgentIdentity: () => identity }),
-  }))));
+  const engineId = 'agent:happier.review.deepsec/deepsec';
+  const fallbackTitle = 'Accept DeepSec charges';
+  const fallbackDescription = 'Every DeepSec review uses paid model access. Accept the charges for this start only; never saved as a preference.';
+  const inventory = ReviewEngineInventorySchema.parse({ items: [{
+    engineId, value: engineId, label: 'DeepSec', enabled: true, capabilities: { structuredNarration: true },
+    profileId: 'happier.review.deepsec/review',
+    costConsent: { optionKey: 'confirmedCostWarning', title: fallbackTitle, description: fallbackDescription,
+      ...(legacy ? {} : { text: { title: { key: 'bundledPlugins.reviewDeepsec.text.acceptCharges', fallback: fallbackTitle },
+        description: { key: 'bundledPlugins.reviewDeepsec.text.chargeAcknowledgement', fallback: fallbackDescription } } }) },
+  }] });
   const row = inventory.items[0]!;
   expect(row.costConsent?.title).toBe('Accept DeepSec charges');
   const reviewer = { kind: 'engine', engineId: row.engineId } as const;
   const choice = {
     backendTarget: { kind: 'agent', identity }, targetKey: 'agent:happier.review.deepsec/deepsec',
-    backendId: row.engineId, agentId: agent.id, title: row.label, disabled: false, reviewInventoryItem: row,
+    backendId: row.engineId, agentId: row.engineId, title: row.label, disabled: false, reviewInventoryItem: row,
   } satisfies ExecutionRunLauncherBackendChoice;
   const input = { reviewers: [reviewer] };
   const choices = [choice];

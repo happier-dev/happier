@@ -32,13 +32,11 @@ import { prepareDeepSecModelAccess, resolveAgentCliReadiness, readDeepSecAgentCl
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import type { DeepSecPrerequisite } from './readiness.js';
 import { DEEPSEC_SCOPE_FAILED, preflightDeepSecReviewScope } from './scopePreflight.js';
-import { buildDeepSecCostWarning } from './costWarning.js';
 
 type NormalizedDeepSecStart = Readonly<{
   mode: DeepSecReviewMode;
   instructions?: string;
   scmScope?: ReviewScmScopeV1 | null;
-  confirmedCostWarning: boolean;
   preferredExecutablePath?: string | null;
   agentCli?: DeepSecAgentCli | null;
   thinkingLevel?: DeepSecThinkingLevel;
@@ -59,10 +57,6 @@ function readRecord(value: unknown): Record<string, unknown> | null {
 
 function readString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
-}
-
-function readBoolean(value: unknown): boolean | undefined {
-  return typeof value === 'boolean' ? value : undefined;
 }
 
 function readScmReviewScope(intentRecord: Record<string, unknown>): ReviewScmScopeV1 | null {
@@ -124,10 +118,6 @@ function normalizeDeepSecStart(params: Readonly<{
     folder: mode === 'repository_security_audit' ? readString(engineConfig.folder) : undefined,
     changedOnly: mode === 'repository_security_audit' && engineConfig.changedOnly === true,
     ...(scmScope ? { scmScope } : {}),
-    confirmedCostWarning:
-      readBoolean(engineConfig.confirmedCostWarning)
-      ?? readBoolean(reviewInput.confirmedCostWarning)
-      ?? false,
     preferredExecutablePath:
       readString(engineConfig.preferredExecutablePath)
       ?? readString(engineConfig.executablePath)
@@ -356,27 +346,6 @@ function createRuntime(
         agentId: context.agent.id,
       });
       const mode = preflightDeepSecReviewScope({ mode: startInput.mode, scope: startInput.scmScope, signal });
-      const warning = buildDeepSecCostWarning({ mode, confirmedCostWarning: startInput.confirmedCostWarning });
-      if (warning.status === 'requires_confirmation') {
-        emit({
-          kind: 'output-delta',
-          channel: 'assistant',
-          text: JSON.stringify({
-            runRef: { runId: request.runId, callId: `deepsec:${request.runId}`, backendId: 'deepsec' },
-            status: 'failed',
-            error: { code: 'deepsec_confirmation_required' },
-            summary: 'DeepSec review requires confirmation.',
-            overviewMarkdown: 'DeepSec review requires confirmation before launch.',
-            findings: [],
-            questions: [],
-            assumptions: [],
-            generatedAtMs: Date.now(),
-            warning,
-          }),
-        });
-        return { status: 'failed' as const, diagnostic: { code: 'deepsec_confirmation_required', severity: 'error' as const,
-          message: 'DeepSec uses paid model access. Accept its charges, then start the review again.' } };
-      }
       const selectedScope = startInput.mode === 'selected_files' || startInput.mode === 'current_diff'
         || Boolean(startInput.scmScope?.comparison || startInput.scmScope?.revisionRange)
         ? await resolveSelectedScopePaths({ context, cwd: request.cwd, scope: startInput.scmScope, signal })

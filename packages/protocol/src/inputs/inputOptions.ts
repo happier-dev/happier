@@ -174,7 +174,6 @@ export function readReviewNarratorOptions(value: unknown) {
     : Array.isArray(value) ? value.filter(isRecord) : [];
   return items.flatMap((item) => {
     const capability = ReviewEngineCapabilitiesSchema.safeParse(item.capabilities);
-    const costConsent = ReviewEngineListItemSchema.shape.costConsent.safeParse(item.costConsent);
     const readiness = ReviewEngineListItemSchema.shape.readiness.safeParse(item.readiness);
     const retentionPolicy = ExecutionRunRetentionPolicySchema.safeParse(item.retentionPolicy);
     const profileSourceCustody = PluginSourceCustodyV1Schema.safeParse(item.profileSourceCustody);
@@ -182,7 +181,6 @@ export function readReviewNarratorOptions(value: unknown) {
       ...option,
       value: tryNormalizeExecutionBackendOptionValue(option.value) ?? option.value,
       capabilities: capability.success ? capability.data : { structuredNarration: false },
-      ...(costConsent.success && costConsent.data ? { costConsent: costConsent.data } : {}),
       ...(retentionPolicy.success ? { retentionPolicy: retentionPolicy.data } : {}),
       ...(readiness.success && readiness.data ? { readiness: readiness.data } : {}),
       ...(typeof item.unavailableCode === 'string' ? { unavailableCode: item.unavailableCode } : {}),

@@ -1454,10 +1454,6 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           seed, selectedTestScopes,
           workDepth, sourceKey: '$root', authorization, originSessionId, heldOrigin, origin, automationCause,
           startReviewedProfiles: readWorkflowStartReviewedProfiles({ source, origin, authoredDefinition, approvedOperation }),
-          reviewStartCostDecision: source?.kind === 'inline' && origin?.actionPolicy?.surface === 'ui'
-            && approvedOperation && approvedOperation.approvedBy.accountId === origin.authenticatedStarterV1?.requester.accountId
-            && approvedOperation.approvedBy.tokenId === undefined
-            ? { parent: approvedOperation.parent, roundReviewInput: inputs.reviewInput } : undefined,
           ...(hasApprovedOperation === undefined ? {} : { hasApprovedOperation }),
           rootOwnerKey: root.conversationOwnerKey,
           deps: { ...deps, store: trackedStore,
@@ -1686,7 +1682,6 @@ type ExecutionContext = Readonly<{
   origin?: WorkflowAcceptedOriginV1;
   automationCause?: AutomationRunCause;
   startReviewedProfiles?: ReadonlyMap<string, WorkflowStartReviewedProfile>;
-  reviewStartCostDecision?: ActionExecutorContext['reviewStartCostDecision'];
   hasApprovedOperation?: boolean;
   signal?: AbortSignal;
   inCancelCleanup?: boolean;
@@ -4122,8 +4117,15 @@ async function executeActionBlock(
     const schema = frozen.actionContract.inputSchema;
     // A start whose Preset completed the input at admission keeps that input; only what was still open resolves now.
     const completedByPreset = frozen.admittedPresetSecretBindingsV1 !== undefined && Object.hasOwn(leaf.input, 'profileId');
-    for (const [field, binding] of authoredFields) {
+    for (const [field, authoredBinding] of authoredFields) {
       if (completedByPreset && !hasUnresolvedWorkflowValueV1(frozen.actionInput?.[field])) continue;
+      // Frozen Review graphs required this result before prepare stopped writing it.
+      const binding = actionId === REVIEW_START_ACTION_ID_V1 && field === 'newRoundCostConsent'
+        && authoredBinding.kind === 'result' && authoredBinding.path?.length === 1 && authoredBinding.path[0] === field
+        && authoredBinding.producer.blockId === 'prepare' && authoredBinding.producer.scope.kind === 'outer'
+        && authoredBinding.producer.scope.levels === 1
+        ? { ...authoredBinding, optional: true as const }
+        : authoredBinding;
       try {
         input[field] = await resolveWorkflowActionFieldBinding(binding, runtime, context.originSessionId,
           binding.kind === 'text' ? readWorkflowActionFieldTextEncodingV1(schema, field) : undefined);
@@ -4280,8 +4282,6 @@ async function executeActionBlock(
         ? { retainBoardDigestSourceUsage: (usage: Promise<WorkflowPaidWorkSourceV1 | undefined>) => { boardSourceReceipts.push(usage); } } : {}),
       ...(reviewVerification ? { reviewVerification } : {}),
       ...automaticDeploymentOwners,
-      ...(actionId === REVIEW_START_ACTION_ID_V1 && context.sourceKey === '$root' && context.reviewStartCostDecision
-        ? { reviewStartCostDecision: context.reviewStartCostDecision } : {}),
       ...(actionId === REVIEW_START_ACTION_ID_V1 && context.reviewEngineAdmissionReads
         ? { reviewEngineAdmissionReads: context.reviewEngineAdmissionReads() } : {}),
       ...(selected.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 } : {}),

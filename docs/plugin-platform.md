@@ -16973,29 +16973,6 @@ remain the sole decision writer. The shared location formatter also serves
 native summaries and thread quotes. See the
 [plugin UI guide](../apps/docs/content/docs/plugins/ui/react-native.mdx#review-findings-03-development).
 
-### Review cost acknowledgement (0.3 development)
-
-A Review profile can name an existing boolean option in
-`metadata.reviewCostConsentOption`. Review inventory projects that option's
-`title` and optional `description` as `costConsent`, alongside its `optionKey`.
-A profile can add `metadata.reviewCostConsentText` with a localized `title`
-and optional `description` in the standard plugin text format. The App resolves
-this wording for the profile's plugin. CLI and Agent tools keep the readable
-JSON Schema strings.
-This is optional acknowledgement for one start, not a cost estimate or an
-admission decision. The engine's existing warning owner decides whether an
-unchecked start requires confirmation before launching vendor work. Hosts keep
-the value in the draft's engine options and never save it as a preference.
-
-DeepSec requires this acknowledgement for every paid launch, including a small
-current diff or a new round. Its existing cost-warning owner consumes admitted
-`confirmedCostWarning` once before vendor work; no file-count or byte-size
-threshold estimates the price. The generic launcher presents the consent option
-declared by the selected profile.
-`review.new_round` and direct Workflow replay carry fresh `costConsent`; the
-previous round's engine options cannot supply consent for the next launch. The
-existing New round confirmation presents the selected profile's cost option.
-
 ### Native review scope preflight (0.3 development)
 
 CodeRabbit declares its own connected-account purpose, separate from model

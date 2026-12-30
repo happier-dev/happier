@@ -9,14 +9,15 @@ const reviewStartExports = reviewStart as typeof reviewStart & {
 describe('ReviewStartInputSchema', () => {
   it('reads the invocation options from its selected reviewer before the historical engine map', () => {
     const engineId = 'agent:happier.review.deepsec/deepsec';
-    const options = { confirmedCostWarning: true };
+    const options = { mode: 'current_diff', confirmedCostWarning: true };
+    const historicalOptions = { mode: 'full', confirmedCostWarning: false };
     expect(reviewStart.readReviewEngineOptionsV1({ reviewers: [{ kind: 'engine', engineId, options }],
-      engines: { [engineId]: { confirmedCostWarning: false } } }, 'deepsec')).toEqual(options);
+      engines: { [engineId]: historicalOptions } }, 'deepsec')).toEqual({ mode: 'current_diff' });
     expect(reviewStart.readReviewEngineOptionsV1({ reviewers: [{ kind: 'engine', engineId }],
-      engines: { [engineId]: options } }, 'deepsec')).toEqual(options);
+      engines: { [engineId]: historicalOptions } }, 'deepsec')).toEqual({ mode: 'full' });
     expect(reviewStart.readReviewEngineOptionsV1({ reviewers: [{ kind: 'engine', engineId, options: {} }],
       engines: { [engineId]: options } }, 'deepsec')).toEqual({});
-    expect(reviewStart.readReviewEngineOptionsV1({ engines: { deepsec: options } }, 'deepsec')).toEqual(options);
+    expect(reviewStart.readReviewEngineOptionsV1({ engines: { deepsec: options } }, 'deepsec')).toEqual({ mode: 'current_diff' });
   });
 
   it('keeps repeated engine selections independent when each is bound to its own invocation', () => {

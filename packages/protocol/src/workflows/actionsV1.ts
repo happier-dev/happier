@@ -208,6 +208,7 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
       fromOccurrencePath: z.optional(WorkflowInvocationPathV1Schema),
       sourceAttemptId: z.optional(WorkflowInvocationRecordIdSchema),
       targetRevision: z.optional(WorkflowArtifactRevisionV1Schema),
+      /** Historical Review replay input, accepted and ignored. */
       costConsent: z.optional(z.boolean()),
       scope: z.optional(ReviewNewRoundScopeV1Schema),
       /** Another round of a Review that retries only these reviewers. */
@@ -225,7 +226,7 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
     if (replay?.intent === 'from_occurrence') {
       if (!replay.fromOccurrencePath || replay.fromOccurrencePath.blockId === '$root' || !replay.sourceAttemptId
         || !source.sourceArtifactId || source.visibleTeamId !== undefined || source.testStep
-        || replay.costConsent !== undefined || replay.scope !== undefined || replay.reviewerIds !== undefined || replay.reviewers !== undefined || replay.agentOverride !== undefined) {
+        || replay.scope !== undefined || replay.reviewerIds !== undefined || replay.reviewers !== undefined || replay.agentOverride !== undefined) {
         context.addIssue({ code: 'custom', path: ['replay'], message: 'A partial replay needs a Workflow and exact source occurrence and attempt' });
       }
     } else if (replay && (source.sourceArtifactId !== undefined || source.visibleTeamId !== undefined

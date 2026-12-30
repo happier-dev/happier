@@ -26,7 +26,7 @@ import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, SessionTranscriptGetResultSchema } fr
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission } from '../callerContext.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES } from '../../executionRunActionPermissionMode.js';
 import { tryNormalizeExecutionBackendOptionValue, readReviewNarratorOptions } from '../../../inputs/inputOptions.js';
-import { ReviewEngineInventorySchema, refreshReviewNewRoundCostConsentV1, resolveReviewNarratorPolicy, reviewScopeForInput } from '../../../reviews/reviewEngines.js';
+import { resolveReviewNarratorPolicy, reviewScopeForInput } from '../../../reviews/reviewEngines.js';
 import { bytesToHex, randomBytes } from '@noble/hashes/utils.js';
 import { readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '../../../execution/runs/responseSchemas.js';
 import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewNarrationActionIdV1, type ActionId } from '../../actionIds.js';
@@ -800,16 +800,6 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           return { ok: true, result: { ...readRecord(started.result), ...privateTarget, reviewRound } };
         }
         if (!deps.reviewEnginesList) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-        // Retained graphs lack the fresh binding; a later round must still clear prior acknowledgement.
-        if ((reviewInput.reviewRound?.roundOrdinal ?? 1) > 1 || typeof reviewInput.newRoundCostConsent === 'boolean') {
-          if (reviewEngineInventory === undefined || reviewEngineInventory === null) {
-            const inventory = await readReviewEngineInventory();
-            if (!inventory.ok) return inventory.result;
-            reviewEngineInventory = inventory.inventory;
-          }
-          reviewInput = refreshReviewNewRoundCostConsentV1(reviewInput,
-            ReviewEngineInventorySchema.parse(reviewEngineInventory), reviewInput.newRoundCostConsent === true);
-        }
         const engineSelections = reviewInput.reviewers.flatMap((selection, index) => selection.kind === 'engine'
           ? [{ selection, index, reviewerId: reviewInput.reviewReviewerId ?? reviewReviewerIdForSelectionV1(index) }] : []);
         const admittedEngineSelections = [];
@@ -979,12 +969,6 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               };
             }
             const selectedOptions = selection.options ?? reviewInput.engines[engineId];
-            const costOption = selectedItem.costConsent?.optionKey;
-            const defaultCostConsent = inv.reviewEngineAdmission?.defaultCostConsent;
-            const costConsent = inv.reviewEngineAdmission?.workflowCostConsent
-              ?? (costOption && selectedOptions?.[costOption] === undefined ? defaultCostConsent : undefined);
-            const reviewer = costOption && costConsent !== undefined
-              ? { ...selection, options: { ...selectedOptions, [costOption]: costConsent } } : selection;
             const intent = engineInput.intent ?? 'review';
             const profile = engineInput.profileId || intent !== 'review' ? engineInput : selectedItem;
             return startExecutionRunWithSelection(
@@ -1020,8 +1004,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
                     }
                   : {}),
                 ...(!engineInput.intent || engineInput.intent === 'review' ? { intentInput: {
-                  ...intentInputBase, engineId, reviewers: [reviewer],
-                  engines: { [engineId]: reviewer.options ?? selectedOptions ?? {} },
+                  ...intentInputBase, engineId, reviewers: [selection],
+                  engines: { [engineId]: selectedOptions ?? {} },
                   reviewRound, reviewReviewerId: reviewerId,
                   reviewRoundSettlement: reviewInput.reviewRoundSettlement ?? (engineIds.length === 1 ? 'execution' : 'workflow'),
                   ...(importInput ? { savedReviewDocument: importInput.document } : {}),

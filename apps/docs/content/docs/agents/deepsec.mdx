@@ -99,11 +99,7 @@ Gateway, Connected Account, and admitted Machine-login routes. Leave the model b
 2.3.16, that is `gpt-5.5` for Codex and `claude-opus-4-8` for Claude.
 
 The per-engine `thinkingLevel` option selects DeepSec's reasoning effort. Leave it blank for DeepSec's default, `xhigh` in
-2.3.16. Every
-paid DeepSec review requires cost acknowledgement before it starts, including
-small changes and repository audits. Happier does not calculate a dollar
-estimate. `confirmedCostWarning` carries consent for that start, never a saved
-preference. A new review or round asks again.
+2.3.16.
 
 In unreleased 0.3 development source, DeepSec receives the review's instructions,
 including the instructions of the selected Role, as project information for its
@@ -120,8 +116,10 @@ investigation failed. Workflows can record those token counts and any
 provider-reported cost for their admitted Run. The Review result says when
 usage was unavailable.
 
-Repository audits scan and investigate the selected workspace, then export native
-JSON findings into the Run's temporary workspace for normalization. Set **Folder**
+A whole-repository audit can take a long time and incur significant model
+costs. Happier does not calculate a dollar estimate. Repository audits scan
+and investigate the selected workspace, then export native JSON findings into
+the Run's temporary workspace for normalization. Set **Folder**
 to investigate files under a repository-relative folder. **Parallel batches**
 sets how many batches DeepSec investigates at once. Leave it blank to run up to
 five batches at a time. The Review shows the batch number and total reported
@@ -131,7 +129,7 @@ report.
 
 In unreleased 0.3 development source, an interrupted standalone repository
 audit or Review workflow can retry investigation from the reviewer's saved scan.
-The retry runs on the same Machine after you approve the new paid Run. Deleting
+The retry runs on the same Machine. Deleting
 the Run's history removes its saved scan for Retry. A standalone review can
 start fresh if that scan is unavailable.
 

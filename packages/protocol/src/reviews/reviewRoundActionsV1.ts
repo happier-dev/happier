@@ -122,7 +122,7 @@ export const ReviewNativeNewRoundInputV1Schema = lazyZodSchema(() => z.strictObj
   /** Another Agent or model reads this round, starting fresh. Omission repeats the Run's own reviewer. */
   reviewer: z.optional(ReviewReviewerChangeV1Schema),
   scope: z.optional(ReviewNewRoundScopeV1Schema),
-  /** Fresh acknowledgement of the paid reviewers displayed for this launch. */
+  /** Legacy input retained for older clients and saved approvals. */
   costConsent: z.optional(z.boolean()),
   /** The Review the person continues. Only the device that sends the request reads it, to pick that Discussion's key. */
   continuedReviewId: z.optional(z.string().check(z.minLength(1))),

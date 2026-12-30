@@ -6879,7 +6879,7 @@ definition:
       .rejects.toMatchObject({ code: 'currentness_conflict' });
   });
   it.each(([undefined, false, true] as const).flatMap(consent => (['plain', 'e2ee'] as const).map(mode => ({ consent, mode }))))(
-    'carries fresh paid consent separately from retained options for direct Another round ($consent, $mode)', async ({ consent, mode }) => {
+    'accepts legacy consent without writing it into Another round ($consent, $mode)', async ({ consent, mode }) => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const { encryption, census } = await currentRunAccountFixture(mode);
     const priorKey = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, census, randomBytes });
@@ -6943,8 +6943,10 @@ definition:
       envelope: parseWorkflowStoredContentEnvelopeV1(admitted) });
     expect(opened).toMatchObject({ kind: 'available', content: { metadata: { title: 'Code review · Repository' }, inputs: { reviewInput,
       runPointer: { references: [request.input.runId, 'stable'] },
-      previousRoundContext: { runId, costConsent: consent === true },
+      previousRoundContext: { runId },
     } } });
+    if (opened.kind !== 'available') throw new Error('admitted_snapshot_unavailable');
+    expect(opened.content.inputs.previousRoundContext).not.toHaveProperty('costConsent');
   });
   it('reuses accepted placement for a Machine-only reviewer retry and carries the selected reviewers', async () => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
@@ -6996,7 +6998,7 @@ definition:
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: request.input.runId },
       envelope: parseWorkflowStoredContentEnvelopeV1(admitted) });
     expect(opened).toMatchObject({ kind: 'available', content: { workspaceTarget: accepted.workspaceTarget, inputs: { reviewInput,
-      previousRoundContext: { costConsent: false, reviewerIds: [definition.blocks[0]!.id] },
+      previousRoundContext: { reviewerIds: [definition.blocks[0]!.id] },
     } } });
   });
   it.each(['succeeded', 'cancelled', 'interrupted'] as const)('starts Another round from a %s source with accepted inputs and durable outcomes, and rejoins the same new Run', async state => {

@@ -5,7 +5,7 @@ import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isUn
 import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createActionExecuteFailureError, createApprovalNotSupportedFailureV1, REQUESTER_READMISSION_REQUIRED_REASON_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { hasOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
-import { isReviewAgentRunActionIdV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveBoundSessionSecretRequestTarget } from '@happier-dev/protocol/actions/executor/sessionSecretRequestTarget';
 import { decideApprovalRequestTransition, settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
@@ -556,15 +556,6 @@ export function createCliActionExecutorHarness(
     actionId?: string) => {
     const accountSettings = !context?.externalActionExecutionAuthorization && context?.surface !== 'rpc'
       ? originationSettingsProvider.getAccountSettings?.() : null;
-    // An encrypted guest's settings aren't on this computer. Their choice about costs is then unknown, and the Review asks.
-    const requester = actionId && isReviewAgentRunActionIdV1(actionId)
-      ? readRequesterAccountActionContext(context?.externalActionExecutionAuthorization) : undefined;
-    const paidAutomaticWorkV1 = actionId && isReviewAgentRunActionIdV1(actionId)
-      ? context?.externalActionExecutionAuthorization
-        ? requester?.accountSettingsContext ? requester.savedSecretOperationContext.readSnapshot()?.settings.paidAutomaticWorkV1 : undefined
-        : !context?.runtimeAccountId || context.runtimeAccountId === runtimeAccountId
-          ? accountSettings?.paidAutomaticWorkV1 : undefined
-      : undefined;
     const receivingRequesterDecision = actionId === 'approval.request.decide' && context?.requesterApprovalDecision;
     return {
       ...(context ?? {}),
@@ -577,7 +568,6 @@ export function createCliActionExecutorHarness(
       // A received Action already represents another origin. Do not recheck the
       // controller's Account preference, including on same-Account reception.
       ...(accountSettings ? { managedMachineCreationEnabled: accountSettings.managedMachineCreationEnabled } : {}),
-      ...(paidAutomaticWorkV1 === undefined ? {} : { paidAutomaticWorkV1 }),
       ...(params.serverId ? { serverId: params.serverId } : {}),
       ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
       ...(params.actionsSettingsProvider && !readExternalActionRequesterPolicy(actionId, context)
