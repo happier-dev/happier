@@ -22,6 +22,7 @@ import { accountSettingsWriteAuthorityFromStorage, readAccountSettingsV2Raw, rep
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { readWithCommandHomeWait } from '@/api/client/silentHomeWait';
 import { runConnectedAccountBindingStage } from '@/daemon/connectedServices/purposeBindings/bindingDiagnostics';
 
 type CatalogWrite = Readonly<{ record: ConnectedAccountCatalogRecordV1; expectedRevision: number | 'absent';
@@ -65,7 +66,8 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
     const method = body === undefined ? 'GET' : 'POST';
     const options = { headers: headersFor({ method, path, ...(body === undefined ? {} : { body }) }),
       ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true };
-    const response = body === undefined ? await axios.get<unknown>(`${base}${path}`, options)
+    const response = body === undefined
+      ? await readWithCommandHomeWait(base, input, timeout => axios.get<unknown>(`${base}${path}`, { ...options, timeout }))
       : await axios.post<unknown>(`${base}${path}`, body, options).catch((cause: unknown) => {
         throw Object.assign(new Error('Connected Account mutation outcome is unknown'), { code: 'outcome_unknown', cause });
       });

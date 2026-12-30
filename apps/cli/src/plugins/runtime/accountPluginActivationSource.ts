@@ -14,7 +14,7 @@ import type { PluginUiArtifactsManifestEntryV2 } from '@happier-dev/protocol/plu
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import {
-    assertIntentPage, postAvailability, readCurrentAccountPluginEnablementIntents, readCurrentAccountPluginIntent,
+    assertIntentPage, postAvailability, readAvailability, readCurrentAccountPluginEnablementIntents, readCurrentAccountPluginIntent,
     readNamedAccountPluginIntentReads, type AccountReadBinding,
 } from '@/plugins/availability/accountReads';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -81,7 +81,7 @@ async function readCurrentAccountPluginIntentCensus(input: AccountReadBinding & 
     const reads = new Map<string, PluginAvailabilityIntentReadActionOutputV1>();
     let cursor: string | undefined;
     do {
-        const page = PluginAvailabilityIntentsListActionOutputV1Schema.parse(await postAvailability(input,
+        const page = PluginAvailabilityIntentsListActionOutputV1Schema.parse(await readAvailability(input,
             PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], {
                 knownPluginIds: knownPluginIds.filter(id => !cursor || id > cursor).slice(0, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE + 1),
                 ...(cursor ? { cursor } : {}),

@@ -22,6 +22,7 @@ import { createHttpStatusError } from './httpStatusError';
 import { SignedHomeAuthorizationHttpError } from './homeAuthorizationHttpFailure';
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { classifyServerEndpointError } from './classifyServerEndpointError';
+import { readWithCommandHomeWait } from './silentHomeWait';
 import { admitCliReportedAccountMode, reactivateKeptAccountKeys } from './accountModeAdmission';
 import { invalidateAccountEncryptionCurrentnessAttempt, observeFreshAccountEncryptionCurrentnessInAttempt } from './accountEncryptionCurrentnessAttempt';
 import { requestOriginHeaders } from './requestOrigin';
@@ -264,15 +265,13 @@ async function performConditionalCurrentnessGet(params: Readonly<{
   const cached = cacheKey ? conditionalCurrentnessCache.get(cacheKey) : undefined;
   const send = async (ifNoneMatch?: string): Promise<AccountEncryptionCurrentnessHttpResponse> => {
     if (params.request) return await params.request();
-    return await axios.get(
-      `${params.serverBaseUrl}${params.path}`,
-      {
+    return await readWithCommandHomeWait(params.serverBaseUrl, params, timeout =>
+      axios.get(`${params.serverBaseUrl}${params.path}`, {
         headers: ifNoneMatch ? { ...params.headers, 'If-None-Match': ifNoneMatch } : params.headers,
-        ...(params.timeoutMs !== undefined ? { timeout: params.timeoutMs } : {}),
+        ...(timeout !== undefined ? { timeout } : {}),
         validateStatus: () => true,
         ...(params.signal ? { signal: params.signal } : {}),
-      },
-    );
+      }));
   };
   let response: AccountEncryptionCurrentnessHttpResponse;
   try {
