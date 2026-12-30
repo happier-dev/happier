@@ -6,11 +6,13 @@ import {
     encodePlainArtifactStoredContent,
 } from "@happier-dev/protocol";
 import { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from "@happier-dev/protocol/approvals/approvalArtifactKindV1";
+import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from "@happier-dev/protocol/artifacts/artifactListSelectionV1";
 import * as privateFiles from "@/storage/blob/files";
 import * as inTxModule from "@/storage/inTx";
 import { db } from "@/storage/db";
 import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { readArtifactStoredSizesInTx } from "./artifactStorageService";
 import { createArtifact } from "./artifactWriteService";
 import { artifactBlobRejectedUploadPrefix } from "@/storage/privateFiles/accountPrivateFileCustody";
 import {
@@ -43,6 +45,34 @@ describe("Artifact & Approval Consent Wave 5 performance cost contracts (W5-LOCA
 
     afterAll(async () => {
         if (harness) await harness.close();
+    });
+
+    it("projects stored sizes for a full Artifact page within the existing SQL budget", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const header = privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: "Listed" }));
+        const body = privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: "Private" }));
+        const dataEncryptionKey = privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER);
+        const admitted = Array.from({ length: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 }, () => randomUUID());
+        const unlisted = randomUUID();
+        await db.artifact.createMany({
+            data: [...admitted, unlisted].map(id => ({
+                id, accountId: owner.id, kind: "document", header, body, dataEncryptionKey,
+            })),
+        });
+
+        const aggregationQueries: string[] = [];
+        const client = await createDbMaintenanceClient("sqlite", undefined, { log: [{ emit: "event", level: "query" }] });
+        onDbClientQuery(client, event => {
+            if (/\bAS\s+"storedSizeBytes"/i.test(event.query)) aggregationQueries.push(event.query);
+        });
+        try {
+            const sizes = await client.$transaction(tx => readArtifactStoredSizesInTx(tx, admitted));
+            expect(sizes).toEqual(new Map(admitted.map(id => [id, header.length + body.length])));
+            expect(aggregationQueries.length).toBeGreaterThan(0);
+            expect(aggregationQueries.length).toBeLessThanOrEqual(2);
+        } finally {
+            await client.$disconnect();
+        }
     });
 
     it("W5-LOCAL-1: cleans B=20 orphan blobs via inReadSnapshot + 1 bounded-parallel DELETE wave (C<=8) + 1 single inTx", async () => {

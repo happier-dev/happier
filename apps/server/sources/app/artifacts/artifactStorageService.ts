@@ -545,10 +545,11 @@ export async function readArtifactStoredSizesInTx(tx: Tx, admittedIds: readonly 
     const { sql, identifier: name } = storageSql();
     const uniqueIds = [...new Set(admittedIds)];
     const sizes = new Map<string, number>();
-    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 4, fixedBindings: 0 })) {
+    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1 })) {
         const rows = await tx.$queryRaw<Array<{ artifactId: string; storedSizeBytes: ByteCount }>>(sql.sql`
+            WITH admitted AS (SELECT ${name("id")} FROM ${name("Artifact")} WHERE ${name("id")} IN (${sql.join([...chunk])}))
             SELECT ${name("artifactId")}, SUM(${name("contentBytes")}) AS ${name("storedSizeBytes")}
-            FROM (${artifactByteRows(sql.sql`a.${name("id")} IN (${sql.join([...chunk])})`)}) content
+            FROM (${artifactByteRows(sql.sql`a.${name("id")} IN (SELECT ${name("id")} FROM admitted)`)}) content
             GROUP BY ${name("artifactId")}`);
         for (const row of rows) sizes.set(row.artifactId, storageSize(row.storedSizeBytes));
     }
