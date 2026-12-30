@@ -2592,11 +2592,7 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(patch_hash=01d38f0b4454e697bf09142b118c767a26ddaa996d33dadaa92fefac636afc47)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
-  packages/analytics:
-    devDependencies:
-      '@happier-dev/protocol':
-        specifier: workspace:*
-        version: link:../protocol
+  packages/analytics: {}
 
   packages/audio-stream-native:
     devDependencies:
@@ -5883,6 +5879,25 @@ importers:
         version: 5.1.2(patch_hash=01d38f0b4454e697bf09142b118c767a26ddaa996d33dadaa92fefac636afc47)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/vercel-api: {}
+
+  packages/visitor-script:
+    dependencies:
+      '@happier-dev/analytics':
+        specifier: workspace:*
+        version: link:../analytics
+      '@happier-dev/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+    devDependencies:
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
+      jsdom:
+        specifier: ^31.0.1
+        version: 31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0)
+      playwright:
+        specifier: 1.65.2
+        version: 1.65.2
 
   packages/voice-realtime-bridge:
     dependencies:

@@ -34,8 +34,5 @@
     "typecheck:local": "node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json",
     "test": "../../apps/stack/bin/hstack-exec --script=test:local",
     "test:local": "vitest run --config ./vitest.config.ts"
-  },
-  "devDependencies": {
-    "@happier-dev/protocol": "workspace:*"
   }
 }

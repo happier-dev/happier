@@ -43,6 +43,7 @@ export const SHARED_PACKAGE_TEST_COMMANDS = [
   { id: 'cli-common', ciGroup: PUBLIC_SDK_CI_GROUP, ciSeconds: 1010, args: ['--filter', '@happier-dev/cli-common', '--silent', 'run', 'test'] },
   { id: 'release-runtime', ciSeconds: 2, args: ['--filter', '@happier-dev/release-runtime', '--silent', 'run', 'test'] },
   { id: 'analytics', ciSeconds: 2, args: ['--filter', '@happier-dev/analytics', '--silent', 'run', 'test'] },
+  { id: 'visitor-script', args: ['--filter', '@happier-dev/visitor-script', '--silent', 'run', 'test'] },
   { id: 'brand', ciSeconds: 2, args: ['--filter', '@happier-dev/brand', '--silent', 'run', 'test'] },
   { id: 'database-protocol', ciSeconds: 9, args: ['--filter', '@happier-dev/database-protocol', '--silent', 'run', 'test'] },
   {

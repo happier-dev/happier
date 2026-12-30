@@ -1,8 +1,7 @@
 import { deploymentPageAssetUrl, deploymentPageEnvironmentFromAnswer, deploymentPageFileBase, deploymentPageFileName } from '@happier-dev/protocol/deployments/deploymentPageFileAddressesV1';
 import { DeploymentPageEditRevisionV1Schema, type DeploymentPageEditRevisionV1 } from '@happier-dev/protocol/deployments/deploymentPageEditsV1';
-import { type AnalyticsVersionContext, type createAnalyticsClient, browserTrackingRefused } from './index.js';
+import { browserTrackingRefused, createDeploymentVersions, type AnalyticsVersionContext, type createAnalyticsClient } from '@happier-dev/analytics';
 import { createPageEditLoader, type PageEditResult, type PageEditSelection } from './pageEdits.js';
-import { createDeploymentVersions } from './versions.js';
 
 type Analytics = ReturnType<typeof createAnalyticsClient>;
 type Consent = 'allowed' | 'refused' | 'unknown';

@@ -1,4 +1,4 @@
-import { createAnalyticsClient, type AnalyticsClient } from './index.js';
+import { createAnalyticsClient, type AnalyticsClient } from '@happier-dev/analytics';
 import { initBrowserPageVersions } from './pageVersions.js';
 
 export { createPageEditLoader, type PageEditResult, type PageEditSelection } from './pageEdits.js';

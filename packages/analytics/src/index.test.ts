@@ -487,65 +487,6 @@ describe('browser analytics', () => {
       expect(observers.size).toBe(0);
     } finally { client.dispose(); vi.unstubAllGlobals(); }
   });
-
-  it('derives the canonical events URL from the served script URL and auto-tracks initial + SPA pageviews', async () => {
-    const { deriveEventsUrl, initBrowserAnalytics } = await import('./auto.js');
-    expect(deriveEventsUrl('https://t.acme.dev/v1/analytics/script.js')).toBe('https://t.acme.dev/v1/analytics/events');
-    expect(deriveEventsUrl('https://api.happier.dev/v1/hosted/analytics/script.js')).toBe('https://api.happier.dev/v1/hosted/analytics/events');
-    expect(deriveEventsUrl('https://t.acme.dev/other.js')).toBeUndefined();
-
-    const { window, events, fetch } = browser();
-    vi.stubGlobal('fetch', fetch);
-    const listeners = new Map<string, () => void>();
-    vi.stubGlobal('addEventListener', (type: string, fn: () => void) => {
-      listeners.set(type, fn);
-      window.addEventListener(type, fn);
-    });
-    vi.stubGlobal('removeEventListener', (type: string, fn: () => void) => {
-      window.removeEventListener(type, fn);
-    });
-    const fakeLocation = { pathname: '/landing', search: '?utm_source=newsletter&utm_campaign=launch&token=secret', href: 'https://app.acme.dev/landing' };
-    vi.stubGlobal('location', fakeLocation);
-    const fakeHistory = {
-      pushState(_state: unknown, _title: string, url?: string | URL | null) {
-        if (typeof url === 'string') {
-          const [p, s] = url.split('?');
-          fakeLocation.pathname = p ?? '/';
-          fakeLocation.search = s ? `?${s}` : '';
-        }
-      },
-      replaceState() {},
-    };
-    vi.stubGlobal('history', fakeHistory);
-
-    const attrs: Record<string, string> = { 'data-key': 'pub_script_123' };
-    const scriptEl = {
-      src: 'https://t.acme.dev/v1/analytics/script.js',
-      getAttribute: (name: string) => attrs[name] ?? null,
-    } as unknown as HTMLScriptElement;
-
-    const client = initBrowserAnalytics(scriptEl);
-    expect(client).toBeDefined();
-    try {
-      fakeHistory.pushState({}, '', '/pricing?utm_source=ignored');
-      await client!.flush();
-      expect(events).toHaveLength(2);
-      expect(events[0]).toMatchObject({
-        name: '$pageview',
-        path: '/landing', utm_source: 'newsletter', utm_campaign: 'launch',
-        referrer: 'referrer.example.test',
-      });
-      expect(events[1]).toMatchObject({
-        name: '$pageview',
-        path: '/pricing',
-        properties: expect.objectContaining({ navigationType: 'spa' }),
-      });
-      expect(events[1].referrer).toBeUndefined();
-    } finally {
-      client?.dispose();
-      vi.unstubAllGlobals();
-    }
-  });
 });
 
 it('never sends events from a disposed client, even after optIn', async () => {

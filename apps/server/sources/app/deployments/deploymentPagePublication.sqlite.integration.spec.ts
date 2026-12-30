@@ -56,7 +56,7 @@ describe('Deployment page publication', () => {
     it('reopens the encrypted draft and serves its exact prepared bytes only after a guarded publish', async () => {
         const chromiumPath = process.env.HAPPIER_TEST_CHROMIUM_EXECUTABLE;
         const installed = chromiumPath && await build({
-            entryPoints: [fileURLToPath(new URL('../../../../../packages/analytics/src/auto.ts', import.meta.url))],
+            entryPoints: [fileURLToPath(new URL('../../../../../packages/visitor-script/src/auto.ts', import.meta.url))],
             conditions: ['happier-source'], bundle: true, write: false, format: 'iife',
         });
         let collectorUrl: string | undefined;

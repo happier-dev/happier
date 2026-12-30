@@ -151,8 +151,10 @@ if the salt is missing.
 
 Both self-hosted collectors (`GET /v1/analytics/script.js`) and Happier Cloud
 (`GET /v1/hosted/analytics/script.js`) serve the canonical minified browser
-bundle backed by `@happier-dev/analytics` (`<script defer src=".../script.js" data-key="pub_..."></script>`),
-handling UTM capture, SPA referrer suppression, Web Vitals RUM, DNT/GPC, and
+bundle built from [the private visitor script](../visitor-script/src/auto.ts). The tag uses
+the public `@happier-dev/analytics` client and supports
+`<script defer src=".../script.js" data-key="pub_..."></script>`,
+UTM capture, SPA referrer suppression, Web Vitals RUM, DNT/GPC, and
 `pagehide` `sendBeacon` delivery.
 
 `POST /v1/hosted/analytics/query` takes

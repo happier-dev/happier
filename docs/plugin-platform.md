@@ -274,7 +274,9 @@ Removing an Environment's collector assignment stops new Product Analytics
 ingestion. The collector deletes the Environment's Analytics partition when it
 reconciles the change. Active assignments use a separate retention window of 365
 days by default. See the [analytics client guide](../packages/analytics/README.md)
-for the collector's limits, privacy Actions, and ClickHouse configuration.
+for the collector's limits, privacy Actions, and ClickHouse configuration. Both
+collectors serve the same bundle from the [private visitor script](../packages/visitor-script/src/auto.ts),
+which imports the analytics client through its public entry point.
 Daemon storage owns quotas and row/byte
 limits; ingestion starts no retention or maintenance work. Repeated-query evidence does not prove an ORM
 association problem. General application log bodies are retained as supplied,

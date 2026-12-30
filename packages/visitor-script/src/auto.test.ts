@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
 import { expect, it } from 'vitest';
+import { deriveEventsUrl } from './auto.js';
 
 async function buildScript() {
   const { outputFiles } = await build({
@@ -31,6 +32,36 @@ function open(path: string, script: string, events: Record<string, unknown>[]) {
   return { window, client: window.happierAnalytics! };
 }
 
+it('derives the collector URL and captures initial and SPA pageviews', async () => {
+  expect(deriveEventsUrl('https://t.acme.dev/v1/analytics/script.js')).toBe('https://t.acme.dev/v1/analytics/events');
+  expect(deriveEventsUrl('https://api.happier.dev/v1/hosted/analytics/script.js')).toBe('https://api.happier.dev/v1/hosted/analytics/events');
+  expect(deriveEventsUrl('https://t.acme.dev/other.js')).toBeUndefined();
+
+  const script = await buildScript();
+  const events: Record<string, unknown>[] = [];
+  const { window, client } = open('/landing?utm_source=newsletter&utm_campaign=launch&token=secret', script, events);
+  try {
+    window.history.pushState({}, '', '/pricing?utm_source=ignored');
+    await client.flush();
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({
+      name: '$pageview',
+      path: '/landing',
+      utm_source: 'newsletter',
+      utm_campaign: 'launch',
+      referrer: 'referrer.example.test',
+    });
+    expect(events[1]).toMatchObject({
+      name: '$pageview',
+      path: '/pricing',
+      properties: expect.objectContaining({ navigationType: 'spa' }),
+    });
+    expect(events[1]?.referrer).toBeUndefined();
+  } finally {
+    client.dispose();
+    window.close();
+  }
+});
 
 it('counts Back and Forward restorations once each without repeating campaign attribution', async () => {
   const script = await buildScript();
