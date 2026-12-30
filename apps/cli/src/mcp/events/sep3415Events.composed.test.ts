@@ -2003,7 +2003,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it('keeps the oversized push warning and saved cursor while admitting later events', async () => {
+  it.each(['corrected event', 'later event', 'heartbeat watermark'] as const)('keeps the oversized push warning until replay progresses through a %s', async (recovery) => {
     const sourceConfig = { serverId: 'pager-mcp', eventName: 'alert.fired' };
     const descriptor = { name: sourceConfig.eventName, delivery: ['push'] } satisfies McpEventDefinitionV1;
     const subscriptionId = 'trig-push-halt';
@@ -2091,19 +2091,42 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       await vi.waitFor(() => expect(statuses.filter((status) => status.admissionStatus)).toHaveLength(2));
       expect(admitted).toEqual(['push-1', 'push-2']);
       const statusWhileHalted = statuses.at(-1);
+      const reconnectStatusStart = statuses.length;
 
       await pair.server.notification({ method: 'notifications/events/terminated', params: { _meta } });
       await vi.waitFor(() => expect(streamAttempts).toHaveLength(2));
       expect(streamAttempts[1]!.cursor).toBe(event.cursor);
-      expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual([event.cursor]);
+      const replayRequestId = streamAttempts[1]!.requestId;
+      const replayMeta = { 'io.modelcontextprotocol/subscriptionId': String(replayRequestId) };
+      await pair.server.notification({
+        method: 'notifications/events/active',
+        params: { cursor: event.cursor, truncated: false, _meta: replayMeta },
+      });
+      await pair.server.notification({
+        method: 'notifications/events/heartbeat',
+        params: { cursor: event.cursor, _meta: replayMeta },
+      });
 
-      await pair.emitEventNotification(
-        { ...oversized, data: event.data },
-        { relatedRequestId: streamAttempts[1]!.requestId },
-      );
-      await vi.waitFor(() => expect(checkpointStore.cursors.get(subscriptionId)).toBe(oversized.cursor));
-      expect(admitted).toEqual(['push-1', 'push-2', 'push-oversized']);
-      expect(statuses.at(-1)).toMatchObject({ state: 'observing', code: 'none' });
+      const recoveredEvent = recovery === 'corrected event'
+        ? { ...oversized, data: event.data }
+        : { ...event, eventId: 'push-3', cursor: 'cur-push-3' };
+      const recoveryCursor = recovery === 'heartbeat watermark' ? 'cur-replay-watermark' : recoveredEvent.cursor;
+      if (recovery === 'heartbeat watermark') {
+        await pair.server.notification({
+          method: 'notifications/events/heartbeat',
+          params: { cursor: recoveryCursor, _meta: replayMeta },
+        });
+      } else {
+        await pair.emitEventNotification(recoveredEvent, { relatedRequestId: replayRequestId });
+      }
+      await vi.waitFor(() => expect(statuses.at(-1)).toMatchObject({ state: 'observing', cursor: recoveryCursor }));
+      expect(statuses.slice(reconnectStatusStart)).toEqual([
+        expect.objectContaining({ state: 'observing', cursor: recoveryCursor }),
+      ]);
+      expect(admitted).toEqual(recovery === 'heartbeat watermark'
+        ? ['push-1', 'push-2']
+        : ['push-1', 'push-2', recoveredEvent.eventId]);
+      expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual([event.cursor, recoveryCursor]);
       expect(statusWhileHalted).toMatchObject({
         state: 'attention', code: 'mcp_event_payload_too_large', cursor: event.cursor,
         admissionStatus: { observedDelta: 1, admittedDelta: 1 },
@@ -2154,8 +2177,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     const manager = createSep3415EventObserverManager({
       resolveTransport: () => transport,
       checkpointStore,
+      maxPayloadBytes: 512,
       admitOccurrence: async ({ eventId, observationReceivedAt }) => {
-        if (capacityBlocked) {
+        if (capacityBlocked && eventId === 'capacity-replay') {
           const refusal = { kind: 'blocked', reason: 'capacity', checkpointSafe: false } as const;
           return {
             kind: 'unsettled', reason: 'temporarily_unavailable',
@@ -2183,26 +2207,41 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         { subscriptionId, ...sourceConfig, mode: 'stream', enabled: true, initialBackoffMs: 1 },
       ]);
       await vi.waitFor(() => expect(attempts).toHaveLength(1));
-      await pair.emitEventNotification(event, { relatedRequestId: attempts[0]!.requestId });
+      await pair.emitEventNotification(
+        { ...event, data: { huge: 'z'.repeat(1024) } },
+        { relatedRequestId: attempts[0]!.requestId },
+      );
+      await vi.waitFor(() => expect(statuses.at(-1)).toMatchObject({
+        state: 'attention', code: 'mcp_event_payload_too_large',
+      }));
+      const firstMeta = { 'io.modelcontextprotocol/subscriptionId': String(attempts[0]!.requestId) };
+      await pair.server.notification({ method: 'notifications/events/terminated', params: { _meta: firstMeta } });
       await vi.waitFor(() => expect(attempts).toHaveLength(2));
       expect(attempts[1]!.cursor).toBe('cur-before');
+      await pair.emitEventNotification(event, { relatedRequestId: attempts[1]!.requestId });
+      await vi.waitFor(() => expect(attempts).toHaveLength(3));
+      expect(attempts[2]!.cursor).toBe('cur-before');
       expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-before']);
 
-      const _meta = { 'io.modelcontextprotocol/subscriptionId': String(attempts[1]!.requestId) };
+      const replayRequestId = attempts[2]!.requestId;
+      const _meta = { 'io.modelcontextprotocol/subscriptionId': String(replayRequestId) };
       await pair.server.notification({ method: 'notifications/events/active', params: { cursor: 'cur-before', _meta } });
       await pair.server.notification({ method: 'notifications/events/heartbeat', params: { cursor: 'cur-before', _meta } });
       capacityBlocked = false;
-      await pair.emitEventNotification(event, { relatedRequestId: attempts[1]!.requestId });
+      await pair.emitEventNotification(event, { relatedRequestId: replayRequestId });
       await vi.waitFor(() => expect(checkpointStore.cursors.get(subscriptionId)).toBe(event.cursor));
 
       const refusalIndex = statuses.findIndex(({ code }) => code === 'capacityBlocked');
-      const admittedIndex = statuses.findIndex(({ admissionStatus }) => admissionStatus?.admittedDelta === 1);
+      const admittedIndex = statuses.findIndex(({ state, admissionStatus }) => (
+        state === 'observing' && admissionStatus?.admittedDelta === 1
+      ));
       expect(refusalIndex).toBeGreaterThanOrEqual(0);
       expect(admittedIndex).toBeGreaterThan(refusalIndex);
       expect(statuses[refusalIndex]?.state).toBe('backingOff');
       expect(statuses.slice(refusalIndex, admittedIndex).map(({ code }) => code))
         .toEqual(Array(admittedIndex - refusalIndex).fill('capacityBlocked'));
       expect(statuses.at(-1)).toMatchObject({ state: 'observing', code: 'none' });
+      expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-before', event.cursor]);
     } finally {
       await manager.dispose();
       await pair.close();
