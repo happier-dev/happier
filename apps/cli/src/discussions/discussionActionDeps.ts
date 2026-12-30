@@ -34,7 +34,7 @@ import { DiscussionMessageContentV1StoredSchema, isDiscussionArtifactEditProposa
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DiscussionAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
-import { DiscussionInitialParticipantsV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { DISCUSSION_AUDIENCE_ACCEPT_V1, DiscussionInitialParticipantsV1Schema, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/discussions/access';
 import { hasResourceAccessLevelV1, type ResourceRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -551,7 +551,9 @@ export function createDiscussionActionDeps(options: Readonly<{
         taskThread = await readTaskThread();
         let retryLocalId: string | undefined;
         if (taskThread === null && actionId === 'discussion.post' && !workflowReturn && !protectedDiscussionContext) {
-          const localId = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].parse(parsed.data).localId ?? omittedLocalId('post');
+          const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].parse(parsed.data);
+          if (post.reviewedAudience !== undefined) return failure('discussion_audience_changed');
+          const localId = post.localId ?? omittedLocalId('post');
           const createInput = projectDiscussionTaskFirstPostV1(parsed.data, localId);
           const created = await discussionAction({ actionId: 'discussion.create', input: createInput, context, signal });
           const value = DiscussionCreateResultV1Schema.safeParse(created);
@@ -567,6 +569,12 @@ export function createDiscussionActionDeps(options: Readonly<{
       }
       const bound = bindDiscussionActionHttpRequestV1(actionId, actionInput);
 
+      if (actionId === 'discussion.participants.list') {
+        const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(actionInput);
+        const value = DiscussionParticipantsListResponseV1Schema.parse(await request(bound, undefined, undefined,
+          args.includeAudience ? { accept: DISCUSSION_AUDIENCE_ACCEPT_V1 } : undefined));
+        return value.discussionId === args.discussionId ? value : failure('discussion_not_found');
+      }
       if (actionId === 'discussion.list') {
         const value = DiscussionListResponseV1Schema.parse(await request(bound));
         const discussions = await Promise.all(value.discussions.map(row => projectSummary(row)));
@@ -808,7 +816,7 @@ export function createDiscussionActionDeps(options: Readonly<{
           ...buildDiscussionAttachmentBindingsV1(args.content, key.mode === 'plain' ? 'plain' : 'encrypted'),
           ...(args.replyTarget === undefined ? {} : { replyTarget: args.replyTarget }) };
         const postRequest = buildDiscussionMutationRequestBodyV1({
-          kind: 'post', ...intent, localId: args.localId ?? omittedLocalId('post'),
+          kind: 'post', ...intent, localId: args.localId ?? omittedLocalId('post'), reviewedAudience: args.reviewedAudience,
           content: sealSessionStoredContent({ ...cryptoContext(key), payload: args.content }),
           authoredContent: args.content,
           ...(key.mode === 'e2ee' ? { requestEqualityEvidenceV1: { kind: 'e2eeTag',

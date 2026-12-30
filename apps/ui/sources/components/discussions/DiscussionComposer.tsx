@@ -195,6 +195,8 @@ export function DiscussionComposer(props: Readonly<{
     invited?: Readonly<{ participants: readonly DiscussionInitialParticipantV1[]; accounts: ReadonlyMap<string, TranscriptAccountActor> }>;
     /** What this draft is about (the passage it comments on, the message it answers), in the composer's badge row. */
     contextItems?: readonly AgentInputAttachmentsRowItem[];
+    /** Whether the draft holds files or other added material beside its words. */
+    onCarriesMaterialChange?: (carries: boolean) => void;
     /** Opened for writing (a comment just started): the field takes the caret once, when it can. */
     focusOnOpen?: boolean;
 } & DiscussionComposerPresentation>): React.ReactElement {
@@ -602,6 +604,8 @@ export function DiscussionComposer(props: Readonly<{
     // To already says who answers (the default, or nobody); the line would contradict it.
     const addressingHint = phone || !hintFits || !props.discussionId || props.placeholder !== undefined || recipients?.summaryDetail !== undefined ? undefined : <Text testID="session-discussion-composer-hint" style={styles.hint} numberOfLines={1}>{t('session.collaboration.discussion.composer.mentionHint')}</Text>;
     const externalDraftHasPrivateContent = hasEntryDrafts || attachments.agentInputAttachments.length > 0;
+    const { onCarriesMaterialChange } = props;
+    React.useEffect(() => { onCarriesMaterialChange?.(externalDraftHasPrivateContent); }, [externalDraftHasPrivateContent, onCarriesMaterialChange]);
     // Internal | <source>, at the footer's small control size just before Send (lab polish-1130 §5).
     const audienceChoice = props.audienceChoice;
     const externalAudienceLabel = audienceChoice?.externalLabel;

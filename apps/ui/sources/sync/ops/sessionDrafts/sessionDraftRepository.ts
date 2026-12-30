@@ -16,7 +16,7 @@ import { CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/protocol
 import { SessionDraftDocumentV1Schema, SessionDraftSessionMessagingValueV1Schema, isMeaningfulSessionDraftRecipientValueV1, type SessionDraftDocumentV1, type SessionDraftExpectedRevisionV1, type SessionDraftSessionMessagingValueV1, type StrictJsonValue } from '@happier-dev/protocol/drafts/sessionDrafts';
 import { DiscussionSelectionSourceV1Schema, type DiscussionSelectionSourceV1 } from '@happier-dev/protocol/discussions/content';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema, type DiscussionAnchorV1, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
-import { DiscussionInitialParticipantsV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
+import { DiscussionReviewedAudienceV1Schema, DiscussionInitialParticipantsV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import { SYNCED_SESSION_AUTHORING_FIELD_IDS_V2, SyncedSessionAuthoringValueV2Schema, type SyncedSessionAuthoringValueV2 } from '@happier-dev/protocol/sessions/authoring/index';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { ProjectOpenDraftDocumentV2Schema, type ProjectOpenDraftDocumentV2 } from '@happier-dev/protocol/projects/openProjectDraftV1';
@@ -135,6 +135,8 @@ export type SessionDiscussionDraftMutationAttempt = Readonly<{ retryOnReconnect?
         replyTarget?: DiscussionReplyTargetV1;
         currentness: SessionDraftCurrentness;
         heldComposer?: z.infer<typeof heldDiscussionComposerSchema>;
+        /** Device-local receipt, or null when the Home refused this review. */
+        reviewedAudience?: string | null;
     }
 )>;
 export type SessionDiscussionDraftMutationAttemptInput =
@@ -1157,6 +1159,9 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
                     discussionId: expectedAddress.discussionId,
                     localId: value.localId.trim(),
                     ...(value.heldComposer === undefined ? {} : { heldComposer: createStoredReadSchema(heldDiscussionComposerSchema).parse(value.heldComposer) }),
+                    ...(value.reviewedAudience === undefined ? {} : {
+                        reviewedAudience: DiscussionReviewedAudienceV1Schema.safeParse(value.reviewedAudience).data ?? null,
+                    }),
                     ...(value.replyTarget === undefined ? {} : { replyTarget: createStoredReadSchema(DiscussionReplyTargetV1Schema).parse(value.replyTarget) }),
                     ...(value.retryOnReconnect === true ? { retryOnReconnect: true } : {}),
                     currentness,
@@ -2199,15 +2204,20 @@ export class SessionDraftRepository {
         retryOnReconnect: boolean;
         keepComposerOnReconnect?: true;
         participants?: readonly DiscussionInitialParticipantV1[];
+        reviewedAudience?: string | null;
     }>): boolean {
         const replica = this.readReplica(params.scope, params.address);
         const attempt = replica?.localSupplement.discussionMutationAttempt;
         if (!replica || !attempt || (attempt.kind === 'create' ? attempt.creationLocalId : attempt.localId) !== params.localId) return false;
-        if ((attempt.retryOnReconnect === true) === params.retryOnReconnect) return false;
+        const reviewedAudienceChanged = attempt.kind === 'post' && params.reviewedAudience !== undefined
+            && attempt.reviewedAudience !== params.reviewedAudience;
+        if (!reviewedAudienceChanged && (attempt.retryOnReconnect === true) === params.retryOnReconnect) return false;
         const { retryOnReconnect: _previous, ...submitted } = attempt;
         const nextAttempt: SessionDiscussionDraftMutationAttempt = {
             ...submitted,
             ...(submitted.kind === 'create' && params.participants ? { participants: params.participants } : {}),
+            ...(submitted.kind === 'post' && params.reviewedAudience !== undefined
+                ? { reviewedAudience: params.reviewedAudience } : {}),
             ...(params.retryOnReconnect ? { retryOnReconnect: true } : {}),
         };
         const next = { ...replica, localSupplement: { ...replica.localSupplement, discussionMutationAttempt: nextAttempt } };

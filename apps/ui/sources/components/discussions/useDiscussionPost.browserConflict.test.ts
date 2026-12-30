@@ -35,6 +35,60 @@ afterEach(async () => {
     await records.clearBrowserRecords();
 });
 
+it('reopens a refused reviewed post and sends its original content and ID after fresh review', async () => {
+    await prepareSessionDraftPersistenceStorage();
+    const writes: Array<{ localId: string; content: unknown; reviewedAudience?: string }> = [];
+    const retained = summary(discussionId, null, 0);
+    const makeRepository = () => createDiscussionRepository({ scope, address: home, client: client({
+        get: async () => ({ kind: 'succeeded', value: { v: 1, serverId: home.serverId, discussion: retained } }),
+        post: async input => {
+            writes.push({ localId: input.localId, content: input.content, reviewedAudience: input.reviewedAudience });
+            if (input.reviewedAudience === 'before-invite') return { kind: 'failed', errorCode: 'discussion_audience_changed' };
+            const accepted = { ...message(1, input.localId), content: input.content };
+            return { kind: 'succeeded', value: { v: 1, serverId: home.serverId, message: accepted, messageSeq: 1 } };
+        },
+    }) });
+    const mount = (repository: ReturnType<typeof makeRepository>) => renderHook(() => {
+        const snapshot = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
+        const draft = useDiscussionDraft({ scope, address: draftAddress });
+        const post = useDiscussionPost({ scope, discussionId, repository, mutations: snapshot.mutations,
+            messages: snapshot.threads[discussionId]?.messages ?? [], draft, draftAddress, canPost: true,
+            recipientSelection: { prepareContent: content => content } });
+        return { draft, post };
+    });
+
+    const first = makeRepository();
+    const firstHook = await mount(first);
+    const content = buildDiscussionContent('Selected material', []);
+    try {
+        await act(async () => { firstHook.getCurrent().draft.setText('Selected material'); });
+        await act(async () => { await firstHook.getCurrent().post.send(content, undefined, { reviewedAudience: 'before-invite' }); });
+        expect(firstHook.getCurrent().post.mutation).toMatchObject({ status: 'failed', errorCode: 'discussion_audience_changed' });
+        expect(firstHook.getCurrent().draft.text).toBe('Selected material');
+        await flushSessionDraftLocally({ scope });
+    } finally {
+        await firstHook.unmount();
+        first.clear();
+    }
+    resetSessionDraftRepositoryForTests();
+
+    const reopened = makeRepository();
+    const reopenedHook = await mount(reopened);
+    try {
+        await vi.waitFor(() => expect(reopenedHook.getCurrent().post.mutation)
+            .toMatchObject({ localId: writes[0]?.localId, status: 'failed', errorCode: 'discussion_audience_changed' }));
+        expect(reopenedHook.getCurrent().draft.text).toBe('Selected material');
+        await act(async () => { await reopenedHook.getCurrent().post.send(content); });
+        expect(writes).toHaveLength(1);
+        await act(async () => { await reopenedHook.getCurrent().post.retryReviewedAudience('after-invite'); });
+        expect(writes).toEqual([writes[0], { ...writes[0], reviewedAudience: 'after-invite' }]);
+        await vi.waitFor(() => expect(reopenedHook.getCurrent().draft.pendingMutationAttempt).toBeNull());
+    } finally {
+        await reopenedHook.unmount();
+        reopened.clear();
+    }
+});
+
 it('queues the first reply from an existing Discussion opened offline and commits it once', async () => {
     await prepareSessionDraftPersistenceStorage();
     let online = false;

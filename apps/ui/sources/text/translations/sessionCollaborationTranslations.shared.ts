@@ -54,6 +54,13 @@ participants: { title: "Participants", loading: "Checking who’s here…", here
         mentioned: 'You were mentioned', unreadConversations: 'Unread Discussions',
         messageCount: ({ count }: { count: number }, formatNumber: FormatNumber) => count === 1 ? '1 message' : `${formatNumber(count)} messages`,
         viaAgent: 'Via Agent', externalSender: 'Someone outside Happier', viaExternal: ({ conversation }: { conversation: string }) => `Via ${conversation}`, guestReply: ({ name }: { name: string }) => `${name} will see your name and your reply through the public link.`, guestReplyEveryone: 'Everyone with the link will see your name and your reply.', guestReplyClosed: 'The public link is closed. Guests no longer see replies.',
+        reviewedAudience: {
+            visibleTo: ({ who }: { who: string }) => `Visible to ${who}`, onlyYou: 'Visible to only you',
+            more: ({ count }: { count: number }) => `${count} more`, others: 'other people with access',
+            future: 'anyone who joins the Team later', link: 'people with the review link',
+            homeReadable: 'This Home can read it', unavailable: 'Couldn’t check who can read this',
+            changed: 'Not sent. More people can read this now.',
+        },
         outwardReply: ({ conversation }: { conversation: string }) => `Your reply is also sent to ${conversation}, outside Happier.`, collaborator: 'Collaborator', contentUnavailable: 'Message unavailable',
         rename: 'Rename Discussion', archive: 'Archive Discussion', restore: 'Restore Discussion', draftDetails: 'Rename it, archive it or save it as a pattern once it starts.',
         selection: { copy: 'Copy', askAgent: 'Ask Agent', sendToSession: 'Send to Session', handoffError: 'The selected messages could not be added to the Session composer.', makeTask: "Make a task", makeTaskError: "The task couldn’t be opened. Your selection is still here." },

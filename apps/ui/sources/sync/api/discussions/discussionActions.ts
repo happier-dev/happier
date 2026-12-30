@@ -62,7 +62,7 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import { prepareDiscussionExecutableParticipantInvitation, type DiscussionExecutableParticipantInviteInput } from './executableParticipantInvitation';
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { DiscussionSecondOpinionStartInputV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
-import { DiscussionInitialParticipantsV1Schema, DiscussionParticipantsListResponseV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
+import { DISCUSSION_AUDIENCE_ACCEPT_V1, DiscussionInitialParticipantsV1Schema, DiscussionParticipantsListResponseV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import { projectDiscussionSecondOpinionPreviewInputV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import { DiscussionCandidatesListInputV1Schema, DiscussionCandidatesListResultV1Schema, projectDiscussionInviteCandidatesV1 } from '@happier-dev/protocol/discussions/actions';
 import { DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionExactMessagesRequestV1Schema,
@@ -463,7 +463,9 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     taskThread = await readThread();
                     let retryLocalId: string | undefined;
                     if (!taskThread && actionId === 'discussion.post' && !hasProtectedDiscussionActionContextV1(context)) {
-                        const localId = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].parse(targeted).localId ?? randomUUID();
+                        const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].parse(targeted);
+                        if (post.reviewedAudience !== undefined) return failure('discussion_audience_changed');
+                        const localId = post.localId ?? randomUUID();
                         const created = await execute({ actionId: 'discussion.create', input: projectDiscussionTaskFirstPostV1(targeted, localId), context, signal });
                         const value = DiscussionCreateResultV1Schema.safeParse(created);
                         if (value.success) return DiscussionPostResultV1Schema.parse({ ...envelope,
@@ -675,7 +677,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 const mentionedAccountIds = args.mentionedAccountIds ?? attention.mentionedAccountIds;
                 const mentionedSessionIds = args.mentionedSessionIds ?? attention.mentionedSessionIds;
                 body = buildDiscussionMutationRequestBodyV1({ kind: 'post', localId: args.localId ?? randomUUID(), content: sealed.content,
-                    authoredContent: content,
+                    authoredContent: content, reviewedAudience: args.reviewedAudience,
                     mentionedAccountIds, mentionedSessionIds, replyTarget: args.replyTarget,
                     requestEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.replyTarget })) });
                 const references = readDiscussionAttachmentReferencesV1(content);
@@ -741,6 +743,8 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 && listRead.anchorDocArtifactId === undefined && listRead.anchorCanvasArtifactId === undefined
                 && listRead.publicReviewArtifactId === undefined
                 && listRead.creationLocalId === undefined && listRead.anchorTask === undefined;
+            const audiencePreview = actionId === 'discussion.participants.list'
+                && DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input).includeAudience === true;
             const postAccept = actionId === 'discussion.post' || actionId === 'discussion.reply' ? DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1 : undefined;
             const payload = byteUpload ? await requestDiscussionAttachmentUpload(dispatchOptions, byteUpload.metadata, byteUpload.segments, signal, postAccept)
                 : await readJson(dispatchOptions, actionId, input, signal, body,
@@ -748,7 +752,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                         : archiveDemand ? DISCUSSION_LIST_ARCHIVE_ACCEPT_V1
                         : messageRead ? DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1
                         : actionId === 'discussion.settings.get' || actionId === 'discussion.settings.set' ? DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1
-                        : postAccept);
+                        : audiencePreview ? DISCUSSION_AUDIENCE_ACCEPT_V1 : postAccept);
             assertCurrent();
             if (actionId === 'discussion.settings.get' || actionId === 'discussion.settings.set') {
                 const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
@@ -834,6 +838,12 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     if (current) return { ...result, ...current };
                 }
                 return result;
+            }
+            if (actionId === 'discussion.participants.list') {
+                const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+                const roster = DiscussionParticipantsListResponseV1Schema.parse(payload);
+                if (roster.discussionId !== args.discussionId) throw refusal('discussion_not_found');
+                return roster;
             }
             return discussionActionOutputSchemaV1(actionId).parse(payload);
         } catch (error) {
@@ -1295,11 +1305,12 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
             }, signal, undefined, attachmentSources);
         }
         if ('publicReview' in input.content && input.content.publicReview) {
+            if (input.reviewedAudience !== undefined) return { kind: 'failed', errorCode: 'discussion_audience_changed' };
             return replyThroughPublicLink({ discussionId: input.discussionId, localId: input.localId, content: input.content,
                 replyTarget: input.replyTarget, publicReviewLink: input.publicReviewLink }, signal);
         }
         const addressed = readDiscussionMentionedParticipantIdsV1(input.content).mentionedSessionIds;
-        if (addressed.length > 0) {
+        if (input.reviewedAudience === undefined && addressed.length > 0) {
             const roster = await run('discussion.participants.list', { discussionId: input.discussionId }, signal);
             if (roster.kind !== 'succeeded') return roster;
             const admitted = new Set(roster.value.participants.flatMap(row => row.participant.kind === 'session'
@@ -1313,6 +1324,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
             }
         }
         if ('kind' in input.content && input.content.kind === 'doc_passage_comment') {
+            if (input.reviewedAudience !== undefined) return { kind: 'failed', errorCode: 'discussion_audience_changed' };
             if (!input.localId) return { kind: 'failed' as const, errorCode: 'discussion_invalid_content' };
             return run('doc.comment.reply', { target: input.content.passage, content: input.content.content, localId: input.localId,
                 discussionRef: { serverId: options.scope.serverId, discussionId: input.discussionId },
@@ -1320,6 +1332,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
                     discussion: { serverId: options.scope.serverId, discussionId: input.discussionId }, messageId: input.replyTarget.messageId } } : {}) }, signal, undefined, input.attachmentSources);
         }
         if ('kind' in input.content && input.content.kind === 'doc_edit_proposal') {
+            if (input.reviewedAudience !== undefined) return { kind: 'failed', errorCode: 'discussion_audience_changed' };
             if (!input.localId) return { kind: 'failed' as const, errorCode: 'discussion_invalid_content' };
             return run('doc.edit.propose', { ...input.content.proposal, localId: input.localId,
                 discussionRef: { serverId: options.scope.serverId, discussionId: input.discussionId },
@@ -1328,6 +1341,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
         }
         return run(input.replyTarget ? 'discussion.reply' : 'discussion.post', {
             discussionId: input.discussionId, localId: input.localId, content: input.content,
+            reviewedAudience: input.reviewedAudience,
             mentionedAccountIds: input.mentionedAccountIds === undefined ? undefined : [...input.mentionedAccountIds],
             mentionedSessionIds: input.mentionedSessionIds === undefined ? undefined : [...input.mentionedSessionIds], replyTarget: input.replyTarget,
         }, signal, undefined, input.attachmentSources, undefined, mutationKeyContext);
@@ -1490,7 +1504,8 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
         archive: (discussionId: string, signal?: AbortSignal) => run('discussion.archive', { discussionId }, signal),
         restore: (discussionId: string, signal?: AbortSignal) => run('discussion.restore', { discussionId }, signal),
         readState: (discussionId: string, lastReadSeq: number, signal?: AbortSignal) => run('discussion.read_state.set', { discussionId, lastReadSeq }, signal),
-        participants: (discussionId: string, signal?: AbortSignal) => run('discussion.participants.list', { discussionId }, signal),
+        participants: (discussionId: string, signal?: AbortSignal, includeAudience?: true) =>
+            run('discussion.participants.list', { discussionId, ...(includeAudience ? { includeAudience } : {}) }, signal),
         setParticipantPolicy: (input: DiscussionActionInputV1ById['discussion.participant.policy.set'], signal?: AbortSignal) => run('discussion.participant.policy.set', input, signal),
         invite,
         async inviteExecutableParticipant(input: DiscussionExecutableParticipantInviteInput, signal?: AbortSignal): Promise<DiscussionExecutableParticipantInviteOutcome> {

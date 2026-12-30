@@ -138,6 +138,8 @@ import { useDiscussionComposerSnapshot } from '@/sync/ops/discussions/useDiscuss
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { describeDiscussionAudience, useDiscussionReviewedAudience, type DiscussionReviewedAudience } from './discussionAudience';
 import { resolveAccountActorPresentation, resolveAccountActorWrittenName } from '@/sync/domains/account/accountActorPresentation';
 import { formatSessionPresenceViewerNames } from '@/components/sessions/collaboration/sessionPresenceNames';
 import { STALE_PRESENCE_OPACITY } from '@/components/sessions/collaboration/SessionViewerFacepile';
@@ -254,6 +256,8 @@ const styles = StyleSheet.create((theme) => ({
     deliveryStatus: { color: theme.colors.text.secondary, fontSize: 12 },
     error: { color: theme.colors.text.destructive, textAlign: 'center' },
     retry: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14 },
+    audienceReview: { gap: theme.space.s8, paddingTop: theme.space.s4 },
+    audienceReviewActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     retryText: { color: theme.colors.accent.blue, fontWeight: '600' },
     fieldHint: { color: theme.colors.text.destructive },
     composerNote: { color: theme.colors.text.secondary, paddingHorizontal: theme.space.s20 },
@@ -1252,12 +1256,18 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         router, setDraftPassage, sourceRefused, threadRoot, viewer]);
     const { onMessagePosted } = props;
     const onPosted = React.useCallback(() => { setNobodyFor(null); onMessagePosted?.(); }, [onMessagePosted]);
-    const { mutation, composerBlocked, composerDisabled, sendDisabled, dismissRefusal, send, defaultResponderUnavailable,
+    const { mutation, composerBlocked, composerDisabled, sendDisabled, dismissRefusal, readAudience, retryReviewedAudience, send, defaultResponderUnavailable,
         dismissDefaultResponderNotice } = useDiscussionPost({ scope: props.scope,
         discussionId, repository, mutations: snapshot.mutations, messages, draft, draftAddress,
         canPost: discussion?.capabilities.postMessages === true && !replyDestinationUnavailable, threadStatus: thread?.status, recipientSelection,
         publicReviewName: formatAccountDisplayName(viewerProfile ?? {}) ?? t('teams.role.owner'),
         onObservedSuccess: onPosted });
+    // Files and an excerpt can reach readers their writer didn't think of: who that is stands by the composer, and a post
+    // the Home refused because more people can read it now is reviewed again where it waits.
+    const [draftCarriesMaterial, setDraftCarriesMaterial] = React.useState(false);
+    const refusedPostLocalId = mutation?.status === 'failed' && mutation.errorCode === 'discussion_audience_changed' ? mutation.localId : null;
+    const { audience: reviewedAudience, retry: retryAudience } = useDiscussionReviewedAudience({ readAudience,
+        subject: refusedPostLocalId ?? (postable && (draftCarriesMaterial || draftPassage) ? 'draft' : null) });
     const guestName = guestReply ? guestReply.name ?? t('teams.role.guest') : null;
     const guestComment = useDiscussionGuestComposer({ guestName, disabled: sendDisabled, send });
     const discussionAddress = React.useMemo(() => discussionId ? ({ serverId: props.target.address.serverId, discussionId }) : null, [props.target.address.serverId, discussionId]);
@@ -1698,10 +1708,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         canReply: discussion?.archivedAt === null && discussion.capabilities.postMessages,
         viewer, mutation, source: props.source, mentionedSessionTitles, mentionedSessionAgentIds, rosterPresentations, clockEnabled: threadViewed && !accessRevoked,
         openQuotedMessage, replyToMessage, dismissRefusal, resolveTaskSource: taskSources.resolve, newestSendableAnswerId,
+        refusedAudience: refusedPostLocalId === null ? null : reviewedAudience,
     }), [requesterApprovalsByMessage, proposalDocReads, proposalClient, shownProposalDocs,
         managedRuns.metadataByRunId, managedRuns.callerAccessByRunId, managedRuns.supportsAnotherRoundByRunId, managedRuns.retry, workflowInvocations.errors, workflowInvocations.byInvocationId,
         discussion?.archivedAt, discussion?.capabilities.postMessages, viewer, mutation, plainItemReply, props.source, mentionedSessionTitles, mentionedSessionAgentIds, rosterPresentations, threadViewed, accessRevoked,
-        openQuotedMessage, replyToMessage, dismissRefusal, taskSources.resolve, newestSendableAnswerId, messageId]);
+        openQuotedMessage, replyToMessage, dismissRefusal, taskSources.resolve, newestSendableAnswerId, messageId, refusedPostLocalId, reviewedAudience]);
     // The canonical Legend adapter admits only a primitive dataVersion. Adapt
     // actual context changes to that key; do not serialize the entire history.
     const rowContextVersion = React.useRef({ context: rowContext, revision: 0 });
@@ -1933,6 +1944,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             onRetryDelivery={isCommittedDisplayMessage(item.message) && repository.canRetryDelivery(item.message)
                 ? repository.retryDelivery : undefined}
             onDismissMutation={pendingMutation ? dismissRefusal : undefined}
+            audienceReview={pendingMutation && pendingMutation.localId === refusedPostLocalId ? <DiscussionAudienceReview
+                audience={reviewedAudience} viewerAccountId={props.scope.accountId} onRetry={retryAudience}
+                onSend={receipt => void retryReviewedAudience(receipt)} onEdit={dismissRefusal} /> : undefined}
             onInviteMissing={canManageParticipants ? inviteMissing : undefined}
             clockEnabled={presenceEligible}
             attachmentReader={attachmentReader}
@@ -2187,6 +2201,16 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     title={outwardReply ? t('session.collaboration.discussion.outwardReply', { conversation: outwardReply.conversationDisplayName })
                         : describeDiscussionGuestReply(publicReviewLink, guestName ?? '')}
                 /></View> : null}
+            {refusedPostLocalId === null && reviewedAudience.status === 'ready' ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard
+                    testID="session-discussion-visible-to" size="line" kind="empty" iconName="eye" accessibilitySemantics="status"
+                    title={describeDiscussionAudience(reviewedAudience.preview, props.scope.accountId)}
+                    reason={reviewedAudience.preview.homeReadable ? t('session.collaboration.discussion.reviewedAudience.homeReadable') : undefined}
+                /></View>
+                : refusedPostLocalId === null && reviewedAudience.status === 'unavailable' ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard
+                    testID="session-discussion-visible-to-unavailable" size="line" kind="warning" accessibilitySemantics="status"
+                    title={t('session.collaboration.discussion.reviewedAudience.unavailable')}
+                    action={{ testID: 'session-discussion-visible-to-retry', label: t('common.retry'), onPress: retryAudience }}
+                /></View> : null}
             {discussion.archivedAt !== null
                 ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard testID="session-discussion-archived" size="line" kind="unavailable" iconName="archive" title={t('session.collaboration.discussion.archivedNotice')} /></View>
                 : discussion.capabilities.postMessages
@@ -2201,8 +2225,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         composer={externalComment || (discussion.archivedAt === null && discussion.capabilities.postMessages) ? { scope: props.scope, accountLifetime: props.accountLifetime, address: props.target.address, discussionId,
             roster, onRefreshParticipants: refreshRoster, ensureParticipantRoster: participantManagement.ensureRoster, availability: 'available',
             disabled: composerDisabled,
-            isSendDisabled: sendDisabled || replyDestinationUnavailable,
-            onSend: (content, attachments) => void send(content, attachments, { askNobody }), onChange: draft.setComposer, draftAddress,
+            isSendDisabled: sendDisabled || replyDestinationUnavailable || reviewedAudience.status === 'loading' || reviewedAudience.status === 'unavailable',
+            onSend: (content, attachments) => void send(content, attachments, { askNobody, reviewedAudience: reviewedAudience.status === 'ready' ? reviewedAudience.receipt : undefined }),
+            onCarriesMaterialChange: setDraftCarriesMaterial, onChange: draft.setComposer, draftAddress,
             prepareParticipantMentions, extraActionChips: runChips, recipients: guestComment ? undefined : recipientSelection, externalComment: guestComment, placeholder: guestComment?.placeholder, contextItems, ...props.composerPresentation } : null}
     />;
 }
@@ -2326,6 +2351,8 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     onRetryMutation: (localId: string) => void;
     onRetryDelivery?: DiscussionRepository['retryDelivery'];
     onDismissMutation?: () => void;
+    /** Takes the recovery's place for a post more people could read than its writer had seen. */
+    audienceReview?: React.ReactNode;
     /** Invites the people a refused message names and sends it; only for somebody who may invite. */
     onInviteMissing?: (localId: string) => void;
     clockEnabled: boolean;
@@ -2558,8 +2585,8 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 key={approval.artifact.id} approval={approval} serverId={props.serverId}
                 requesterAccountActor={message.requesterAccountActor} returnHref={props.returnHref} />)}
             {pendingMutation && !isTransientMutationStatus(pendingMutation) && props.pendingMutationLabel ? <Text testID={`session-discussion-message-status-${message.localId}`} accessibilityLiveRegion="polite" style={pendingMutation.status === 'failed' ? styles.error : styles.deliveryStatus}>{props.pendingMutationLabel}</Text> : null}
-            {pendingMutation && props.onDismissMutation ? <MutationRecovery mutation={pendingMutation} onRetry={() => void props.onRetryMutation(pendingMutation.localId)} onDismiss={props.onDismissMutation}
-                onInviteMissing={props.onInviteMissing && pendingMutation.missingAccountIds ? () => props.onInviteMissing!(pendingMutation.localId) : undefined} /> : null}
+            {props.audienceReview ?? (pendingMutation && props.onDismissMutation ? <MutationRecovery mutation={pendingMutation} onRetry={() => void props.onRetryMutation(pendingMutation.localId)} onDismiss={props.onDismissMutation}
+                onInviteMissing={props.onInviteMissing && pendingMutation.missingAccountIds ? () => props.onInviteMissing!(pendingMutation.localId) : undefined} /> : null)}
             {reactable && quickReactOpen ? <MessageQuickReactionPopover testID={`session-discussion-quick-react-${message.id}`} open
                 anchorRef={phoneActions ? decisionAnchorRef : reactionAnchorRef} quickReactions={DISCUSSION_QUICK_REACTIONS}
                 accountLifetime={props.accountLifetime}
@@ -2618,6 +2645,24 @@ const DiscussionMessageTimestamp = React.memo(function DiscussionMessageTimestam
         {formatShortRelativeTimeAt(props.createdAt, nowMs)}
     </Text>;
 });
+
+/** The same post, ready to go once its writer has seen who else can read it now; Edit takes the words back. */
+function DiscussionAudienceReview(props: Readonly<{ audience: DiscussionReviewedAudience; viewerAccountId: string;
+    onSend: (receipt: string) => void; onEdit: () => void; onRetry: () => void }>) {
+    const { audience } = props;
+    return <View testID="session-discussion-audience-review" style={styles.audienceReview}>
+        {audience.status === 'ready' ? <Text testID="session-discussion-audience-review-readers" accessibilityLiveRegion="polite" style={styles.meta}>
+            {describeDiscussionAudience(audience.preview, props.viewerAccountId)}</Text>
+            : audience.status === 'unavailable' ? <Text accessibilityLiveRegion="polite" style={styles.meta}>{t('session.collaboration.discussion.reviewedAudience.unavailable')}</Text> : null}
+        <View style={styles.audienceReviewActions}>
+            {audience.status === 'unavailable'
+                ? <RoundButton testID="session-discussion-audience-review-retry" size="small" title={t('common.retry')} onPress={props.onRetry} />
+                : <RoundButton testID="session-discussion-audience-review-send" size="small" title={t('common.send')} disabled={audience.status !== 'ready'}
+                    onPress={() => { if (audience.status === 'ready') props.onSend(audience.receipt); }} />}
+            <RoundButton testID="session-discussion-audience-review-edit" size="small" display="secondary" title={t('common.edit')} onPress={props.onEdit} />
+        </View>
+    </View>;
+}
 
 function MutationRecovery(props: Readonly<{ mutation: DiscussionRepositoryMutation; onRetry: () => void; onDismiss: () => void;
     onInviteMissing?: () => void }>) {

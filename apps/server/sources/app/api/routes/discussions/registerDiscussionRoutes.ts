@@ -36,7 +36,7 @@ import { z } from "zod/mini";
 import { type Fastify } from "../../types";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessGrantSetRequestV1Schema, DiscussionAccessGrantRemoveRequestV1Schema, DiscussionAccessGrantMutationResponseV1Schema, DiscussionLeaveResponseV1Schema, DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitInputV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from "@happier-dev/protocol/discussions/access";
-import { DiscussionInviteRequestV1Schema, DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionOwnerTransferRequestV1Schema, DiscussionParticipantRouteParamsV1Schema, DiscussionParticipantsListResponseV1Schema, DiscussionRemoveParticipantRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema } from "@happier-dev/protocol/discussions/participants";
+import { DISCUSSION_AUDIENCE_ACCEPT_V1, DiscussionInviteRequestV1Schema, DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionOwnerTransferRequestV1Schema, DiscussionParticipantRouteParamsV1Schema, DiscussionParticipantsListResponseV1Schema, DiscussionRemoveParticipantRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema } from "@happier-dev/protocol/discussions/participants";
 import { listDiscussionGrants, setDiscussionGrant, removeDiscussionGrant, listDiscussionParticipants, inviteDiscussionParticipant, removeDiscussionParticipant, setDiscussionParticipantPolicy, leaveDiscussion, transferDiscussionOwner, readDiscussionRecipientCensus, commitDiscussionRecipientKeyEnvelopes } from "@/app/discussions/accessService";
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewInputV1Schema,
     DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
@@ -71,6 +71,7 @@ export function statusForDiscussionFailure(error: DiscussionFailureCode): Discus
             return 403;
         case "discussion_archived":
         case "discussion_idempotency_conflict":
+        case "discussion_audience_changed":
         case "discussion_task_share_required":
         case "discussion_task_thread_exists":
         case "discussion_owner_transfer_required":
@@ -474,8 +475,14 @@ export function registerDiscussionRoutes(app: Fastify) {
         preHandler: app.authenticate, config: { allowApiToken: true, rateLimit }, errorHandler: discussionRouteErrorHandler,
         schema: { params: DiscussionRouteDiscussionParamsV1Schema, response: { 200: DiscussionParticipantsListResponseV1Schema, 304: z.undefined(), ...DiscussionErrorResponses } },
     }, async (request, reply) => {
-        const result = await listDiscussionParticipants({ actorAccountId: request.userId, discussionId: request.params.discussionId, authentication: readSessionAccessAuthenticationFromRequest(request) });
+        reply.header('Vary', 'Accept');
+        const result = await listDiscussionParticipants({
+            actorAccountId: request.userId, discussionId: request.params.discussionId,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+            includeAudience: request.headers.accept === DISCUSSION_AUDIENCE_ACCEPT_V1,
+        });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
+        if (result.value.audiencePreview) return reply.header('Cache-Control', 'no-store').send(result.value);
         return sendJsonWithHttpEntityTag(request, reply, result.value);
     });
 

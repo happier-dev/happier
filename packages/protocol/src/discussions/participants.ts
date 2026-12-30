@@ -71,7 +71,20 @@ export const DiscussionRemoveParticipantResponseV1Schema = lazyZodSchema(() => z
 }));
 export type DiscussionRemoveParticipantResponseV1 = z.infer<typeof DiscussionRemoveParticipantResponseV1Schema>;
 
+export const DISCUSSION_AUDIENCE_ACCEPT_V1 = 'application/vnd.happier.discussion-audience.v1+json';
+export const DiscussionReviewedAudienceV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1)));
+export const DiscussionAudiencePreviewV1Schema = lazyZodSchema(() => z.strictObject({
+  reviewedAudience: z.nullable(DiscussionReviewedAudienceV1Schema),
+  homeReadable: z.boolean(),
+  namedReaders: z.array(z.strictObject({ accountId: z.string(), name: z.string() })),
+  hasUnnamedReaders: z.boolean(),
+  includesFutureTeamMembers: z.boolean(),
+  publicReviewReplies: z.optional(z.enum(['author_and_owner', 'everyone'])),
+}));
+export type DiscussionAudiencePreviewV1 = z.infer<typeof DiscussionAudiencePreviewV1Schema>;
+
 export const DiscussionParticipantsListResponseV1Schema = lazyZodSchema(() => z.extend(DiscussionAccessGrantsListResponseV1Schema, {
+  audiencePreview: z.optional(DiscussionAudiencePreviewV1Schema),
   participants: z.array(z.union([
     DiscussionSessionParticipantV1Schema, DiscussionModelParticipantV1Schema, DiscussionSharedModelParticipantV1Schema,
   ])),

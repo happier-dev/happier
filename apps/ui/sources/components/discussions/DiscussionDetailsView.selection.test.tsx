@@ -3516,6 +3516,64 @@ describe('DiscussionDetailsView selection', () => {
     }
   });
 
+  const readers = (receipt: string, names: readonly string[]) => (_id: string, _signal?: AbortSignal, includeAudience?: true) => Promise.resolve({
+    kind: 'succeeded',
+    value: DiscussionParticipantsListResponseV1Schema.parse({
+      discussionId: 'discussion-a', ownerAccountId: 'viewer', access: 'owner', grants: [], participants: [],
+      ...(includeAudience ? { audiencePreview: { reviewedAudience: receipt, homeReadable: false, hasUnnamedReaders: false,
+        includesFutureTeamMembers: names.length > 1,
+        namedReaders: [{ accountId: 'viewer', name: 'Sarah' }, ...names.map(name => ({ accountId: name, name }))] } } : {}),
+    }),
+  });
+
+  it('names who can read a draft with files, and sends what was reviewed', async () => {
+    const target = { kind: 'discussion' as const, address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' };
+    const post = { v: 1, parts: [{ t: 'text', text: 'The price list' }] };
+    readParticipants.mockReset().mockImplementation(readers('seen-once', ['Pasqual']));
+    const screen = await renderScreen(<DiscussionDetailsView target={target} active />);
+
+    // Ordinary text asks nothing about its readers.
+    expect(readParticipants.mock.calls.some(call => call[2] === true)).toBe(false);
+    expect(composerProps.current?.isSendDisabled).toBe(false);
+
+    await act(async () => { (composerProps.current?.onCarriesMaterialChange as (carries: boolean) => void)(true); });
+    expect(screen.findByTestId('session-discussion-visible-to')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('Visible to Pasqual');
+    await act(async () => { (composerProps.current?.onSend as (content: unknown) => void)(post); });
+    expect(repositoryPost).toHaveBeenLastCalledWith(expect.objectContaining({ reviewedAudience: 'seen-once' }));
+  });
+
+  it('sends nothing to somebody added in between, and lets the same post go out once its readers were reviewed again', async () => {
+    readParticipants.mockReset().mockImplementation(readers('seen-again', ['Pasqual', 'Lena']));
+    failedPost('discussion_audience_changed', 'retry');
+    const screen = await renderScreen(<DiscussionDetailsView active
+      target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }} />);
+    expect(screen.findByTestId('session-discussion-mutation-retry')).toBeNull();
+    expect(screen.getTextContent()).toContain('Not sent. More people can read this now.');
+    expect(screen.getTextContent()).toContain('Visible to Pasqual, Lena, and anyone who joins the Team later');
+    await press(screen, 'session-discussion-audience-review-send');
+    expect(repositoryRetry).toHaveBeenLastCalledWith('post-local-failed', undefined, { reviewedAudience: 'seen-again' });
+    await press(screen, 'session-discussion-audience-review-edit');
+    expect(draftState.releaseSubmittedAttempt).toHaveBeenCalled();
+    expect(repositoryDismiss).toHaveBeenCalledWith('post-local-failed');
+  });
+
+  it('holds a draft with files back while its readers cannot be checked, and asks again', async () => {
+    readParticipants.mockReset().mockImplementation(async (_id: string, _signal?: AbortSignal, includeAudience?: true) => includeAudience
+      ? { kind: 'failed', errorCode: 'offline' }
+      : { kind: 'succeeded', value: DiscussionParticipantsListResponseV1Schema.parse({
+        discussionId: 'discussion-a', ownerAccountId: 'viewer', access: 'owner', grants: [], participants: [] }) });
+    const screen = await renderScreen(<DiscussionDetailsView active
+      target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }} />);
+    await act(async () => { (composerProps.current?.onCarriesMaterialChange as (carries: boolean) => void)(true); });
+    expect(composerProps.current?.isSendDisabled).toBe(true);
+    const asked = readParticipants.mock.calls.filter(call => call[2] === true).length;
+    await press(screen, 'session-discussion-visible-to-retry');
+    expect(readParticipants.mock.calls.filter(call => call[2] === true).length).toBe(asked + 1);
+    await act(async () => { (composerProps.current?.onCarriesMaterialChange as (carries: boolean) => void)(false); });
+    expect(composerProps.current?.isSendDisabled).toBe(false);
+  });
+
   it('re-enables the composer after a definitive refusal, names the reason, and dismisses it with the draft intact', async () => {
     failedPost('discussion_invalid_mention', 'dismiss');
     draftState.text = 'Refused message';

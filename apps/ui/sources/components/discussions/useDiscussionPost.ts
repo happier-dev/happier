@@ -62,6 +62,7 @@ export function useDiscussionPost(input: Readonly<{
         repository.adoptPendingIntent({ kind: 'post', discussionId, localId: restoredPostAttempt.localId, content, onDefaultResponderUnavailable,
             ...readDiscussionMentionedParticipantIdsV1(content),
             ...(restoredPostAttempt.replyTarget ? { replyTarget: restoredPostAttempt.replyTarget } : {}),
+            ...(restoredPostAttempt.reviewedAudience === undefined ? {} : { reviewedAudience: restoredPostAttempt.reviewedAudience }),
             draftSubmission: { scope, address: draftAddress, currentness: restoredPostAttempt.currentness, keepComposerOnReconnect } }, restoredPostAttempt.retryOnReconnect);
         setLocalId(restoredPostAttempt.localId);
     }, [discussionId, draft.submitted, draftAddress, input.threadStatus, keepComposerOnReconnect, mutations, onDefaultResponderUnavailable, repository, restoredPostAttempt, scope]);
@@ -90,9 +91,19 @@ export function useDiscussionPost(input: Readonly<{
         repository.dismissFailure(mutation.localId);
         setLocalId(null);
     }, [draft, mutation, repository]);
+    const readAudience = React.useCallback((signal?: AbortSignal) =>
+        discussionId === null ? Promise.resolve(null) : repository.participants(discussionId, signal, true), [discussionId, repository]);
+    const retryReviewedAudience = React.useCallback(async (reviewedAudience: string, signal?: AbortSignal) => {
+        if (!canPost || editUnavailable || mutation?.status !== 'failed' || mutation.errorCode !== 'discussion_audience_changed') return;
+        await repository.retry(mutation.localId, signal, { reviewedAudience });
+    }, [canPost, editUnavailable, mutation, repository]);
     const send = React.useCallback(async (textContent: DiscussionMessageContentV1, attachments?: DiscussionAttachmentSendSubmission,
-        options?: Readonly<{ askNobody: boolean }>) => {
-        if (discussionId === null || !canPost || sendDisabled) { attachments?.settle('failed', 'canceled'); return; }
+        options?: Readonly<{ askNobody?: boolean; reviewedAudience?: string }>) => {
+        const reviewedAudience = options?.reviewedAudience;
+        if (discussionId === null || !canPost || sendDisabled || mutation?.errorCode === 'discussion_audience_changed') {
+            attachments?.settle('failed', 'canceled');
+            return;
+        }
         dismissDefaultResponderNotice();
         const replyTarget = draft.replyTarget ?? undefined;
         const answered = replyTarget?.kind === 'message' ? messages.find(item => item.id === replyTarget.messageId) : undefined;
@@ -106,14 +117,16 @@ export function useDiscussionPost(input: Readonly<{
         const uuid = randomUUID();
         const id = options?.askNobody ? buildDiscussionNobodyLocalId(uuid) : uuid;
         const draftSubmission = draft.captureSubmittedCurrentness({ kind: 'post', discussionId, localId: id,
+            ...(reviewedAudience === undefined ? {} : { reviewedAudience }),
             ...(replyTarget ? { replyTarget } : {}) }, { content, composed: textContent, retainedCurrentness: deferredCurrentness });
         latestSubmission.current = id;
         setLocalId(id);
         await repository.post({ discussionId, localId: id, content, onDefaultResponderUnavailable, ...readDiscussionMentionedParticipantIdsV1(content),
+            ...(reviewedAudience === undefined ? {} : { reviewedAudience }),
             ...(replyTarget ? { replyTarget } : {}), draftSubmission: { ...draftSubmission, keepComposerOnReconnect },
             ...(attachments ? { attachmentSources: attachments.sources, settleAttachments: attachments.settle } : {}) });
     }, [canPost, sendDisabled, discussionId, dismissDefaultResponderNotice, dismissRefusal, draft, keepComposerOnReconnect, messages, mutation, onDefaultResponderUnavailable, publicReviewName, recipientSelection, repository]);
-    return { mutation, composerBlocked, composerDisabled, sendDisabled, dismissRefusal, send,
+    return { mutation, composerBlocked, composerDisabled, sendDisabled, dismissRefusal, readAudience, retryReviewedAudience, send,
         defaultResponderUnavailable: notice !== null && notice.repository === repository && notice.draftKey === draftKey
             && notice.localId === latestSubmission.current,
         dismissDefaultResponderNotice };

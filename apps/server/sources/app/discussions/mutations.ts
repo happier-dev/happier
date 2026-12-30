@@ -17,6 +17,7 @@ import { computeSessionMutationEqualityPlainDigestV1, SessionMutationEqualityEvi
 import type { PublicShareReviewCommentInputV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { backgroundDeliveryAuthentication, teamReachAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { allowsReviewedDiscussionAudienceInTx } from './reviewedAudience';
 import { evaluateCurrentResourceContextForSessionsInTx, type ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
@@ -863,7 +864,14 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     if (!admitted.ok) return admitted;
     let producer = admitted.value;
     const intent = messageIntent(context.storageMode, parsed.data);
-    if ('error' in intent) return discussionFailure(intent.error);
+    if ('error' in intent) {
+        if (parsed.data.reviewedAudience !== undefined
+            && parsed.data.content.t !== (context.storageMode === 'plain' ? 'plain' : 'encrypted')
+            && !await readMessageByLocalIdInTx(tx, discussion.id, parsed.data.localId)) {
+            return discussionFailure('discussion_audience_changed');
+        }
+        return discussionFailure(intent.error);
+    }
     // Decline releases the original return; it is never a public reply outcome.
     const originalOutcome = returnProgress?.outcome;
     if (originalOutcome?.kind === 'declined') return discussionFailure('discussion_post_denied');
@@ -948,6 +956,10 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
             ids.push(returnedTo);
             ids.sort();
         }
+    }
+    if (parsed.data.reviewedAudience !== undefined && !await allowsReviewedDiscussionAudienceInTx(tx, context, discussion,
+        input.actorAccountId, parsed.data.reviewedAudience, addressed.value.addressedSessionIds)) {
+        return discussionFailure('discussion_audience_changed');
     }
     const at = new Date();
     const anchor = DiscussionAnchorV1Schema.safeParse(discussion.anchorV1);

@@ -2,6 +2,7 @@ import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
 import { readDiscussionAccessGrantsForAccountErasureInTx } from "./accountErasureGrants";
 export { readDiscussionAccessGrantsForAccountErasureInTx } from "./accountErasureGrants";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { projectDiscussionAudiencePreviewInTx } from './reviewedAudience';
 import { isDeepStrictEqual } from "node:util";
 import { modelParticipantLaunchesEqual, projectDiscussionModelParticipantDisplayV1 } from "@happier-dev/protocol/discussions/modelParticipantLaunch";
 import * as privacyKit from "privacy-kit";
@@ -153,10 +154,18 @@ export async function applyInitialDiscussionGrantsInTx(tx: Tx, input: Readonly<{
 }
 
 /** Everyone entitled to the resource may inspect its explicit grant roster. */
+function readDiscussionRosterContextInTx(tx: Tx, input: DiscussionActorInput, includeDiscussionRow = false) {
+    return resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: input.actorAccountId,
+        authentication: input.authentication, includeActorAudience: true, includeDiscussionRow });
+}
+
 export async function listDiscussionGrantsInTx(tx: Tx, input: DiscussionActorInput): Promise<DiscussionResult<DiscussionAccessGrantsListResponseV1>> {
-    const context = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: input.actorAccountId,
-        authentication: input.authentication, includeActorAudience: true });
-    if (!context) return discussionFailure("discussion_not_found");
+    const context = await readDiscussionRosterContextInTx(tx, input);
+    return context ? discussionSuccess(await projectDiscussionGrantsInTx(tx, input, context)) : discussionFailure("discussion_not_found");
+}
+
+async function projectDiscussionGrantsInTx(tx: Tx, input: DiscussionActorInput, context: DiscussionContext):
+    Promise<DiscussionAccessGrantsListResponseV1> {
     const storedGrants = await tx.discussionGrant.findMany({ where: { discussionId: input.discussionId }, include: {
         team: { select: { name: true } }, teamGroup: { select: { name: true, teamId: true } },
     } });
@@ -198,8 +207,8 @@ export async function listDiscussionGrantsInTx(tx: Tx, input: DiscussionActorInp
         ? await projectResourceGrantRecipientReadiness(context.access, context.explicitGrantFacts, grantRows,
             audience => readDiscussionRecipientFactsInTx(tx, input.discussionId, audience))
         : grantRows;
-    return discussionSuccess({ discussionId: input.discussionId, ownerAccountId: context.ownerAccountId,
-        access: context.access.level, accountActors, grants });
+    return { discussionId: input.discussionId, ownerAccountId: context.ownerAccountId,
+        access: context.access.level, accountActors, grants };
 }
 
 /** Grant-entry and revocation share one private-state baseline and AccountChange publication path. */
@@ -499,9 +508,11 @@ export async function removeDiscussionParticipantInTx(tx: Tx, input: DiscussionA
 }
 
 /** Human membership remains the grant roster; executable participants expose their actual Session identity. */
-export async function listDiscussionParticipantsInTx(tx: Tx, input: DiscussionActorInput): Promise<DiscussionResult<DiscussionParticipantsListResponseV1>> {
-    const grants = await listDiscussionGrantsInTx(tx, input);
-    if (!grants.ok) return grants;
+export async function listDiscussionParticipantsInTx(tx: Tx, input: DiscussionActorInput & { includeAudience?: boolean }):
+    Promise<DiscussionResult<DiscussionParticipantsListResponseV1>> {
+    const context = await readDiscussionRosterContextInTx(tx, input, input.includeAudience);
+    if (!context) return discussionFailure("discussion_not_found");
+    const grants = await projectDiscussionGrantsInTx(tx, input, context);
     const rows = await tx.discussionParticipant.findMany({ where: { discussionId: input.discussionId, removedAt: null }, orderBy: { participantSlotId: "asc" } });
     const participants: DiscussionParticipantsListResponseV1["participants"] = [];
     for (const row of rows) {
@@ -521,7 +532,12 @@ export async function listDiscussionParticipantsInTx(tx: Tx, input: DiscussionAc
         if (!parsed.success) return discussionFailure("discussion_invalid_content");
         participants.push(parsed.data);
     }
-    return discussionSuccess({ ...grants.value, participants });
+    const audiencePreview = input.includeAudience && context.discussionRow && !context.discussionRow.archivedAt
+        && context.keyReadiness && context.access.level !== 'view' && !context.plainReplyBlockedByItemMode
+        ? await projectDiscussionAudiencePreviewInTx(tx, context, context.discussionRow, input.actorAccountId, grants.accountActors,
+            rows.flatMap(row => row.sessionId === null ? [] : [row.sessionId]))
+        : undefined;
+    return discussionSuccess({ ...grants, participants, ...(audiencePreview ? { audiencePreview } : {}) });
 }
 
 function projectModelParticipant(row: Readonly<{ participantSlotId: string; modelLaunch: unknown; sessionId: string | null;
@@ -817,7 +833,7 @@ export async function eraseDiscussionAccessGrantsForAccountInTx(tx: Tx, input: R
 export function listDiscussionGrants(input: DiscussionActorInput) {
     return captureReadSnapshot(tx => listDiscussionGrantsInTx(tx, input));
 }
-export function listDiscussionParticipants(input: DiscussionActorInput) {
+export function listDiscussionParticipants(input: Parameters<typeof listDiscussionParticipantsInTx>[1]) {
     return captureReadSnapshot(tx => listDiscussionParticipantsInTx(tx, input));
 }
 export function setDiscussionGrant(input: Parameters<typeof setDiscussionGrantInTx>[1]) { return inTx(tx => setDiscussionGrantInTx(tx, input)); }

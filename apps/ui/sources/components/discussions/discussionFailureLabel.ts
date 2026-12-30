@@ -56,6 +56,7 @@ export function discussionFailureLabel(errorCode: string | undefined, inSession 
         case 'discussion_invalid_mention': return t('session.collaboration.discussion.invalidMention');
         case 'discussion_invalid_content': return t('session.collaboration.discussion.invalidContent');
         case 'public_share_unavailable': return t('session.collaboration.discussion.guestReplyClosed');
+        case 'discussion_audience_changed': return t('session.collaboration.discussion.reviewedAudience.changed');
         case 'discussion_archived': return t('session.collaboration.discussion.archivedNotice');
         case 'discussion_encryption_mode_mismatch': return t('session.collaboration.discussion.locked');
         case 'discussion_idempotency_conflict': return t('session.collaboration.discussion.idempotencyConflict');

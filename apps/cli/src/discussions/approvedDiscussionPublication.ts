@@ -284,7 +284,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
     if ('operation' in params.request) {
       if (actionId === 'discussion.post') {
         const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].safeParse(actionInput);
-        if (!post.success || !('anchorTask' in post.data)) return null;
+        if (!post.success || !('anchorTask' in post.data) || post.data.reviewedAudience !== undefined) return null;
         const localId = post.data.localId ?? deriveApprovedDiscussionMutationLocalId({ requestId: origin.requestId, purpose: 'post' });
         actionInput = projectDiscussionTaskFirstPostV1(post.data, localId);
         actionId = 'discussion.create';
@@ -334,6 +334,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       await admitCliDiscussionForMutation({ ...params, row: summary });
       const key = await openCliDiscussionKey(params.credentials, summary);
       const body = params.request.request;
+      if (body.reviewedAudience !== input.data.reviewedAudience) return null;
       const content = DiscussionMessageContentV1Schema.parse(openSessionStoredContent({ ...crypto(key), content: body.content }));
       if ((body.docEditProposal === true) !== isDiscussionArtifactEditProposalContentV1(content)) return null;
       if (serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...messageIntent(input.data) })

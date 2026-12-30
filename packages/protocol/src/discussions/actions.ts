@@ -58,7 +58,7 @@ import { SessionMessageReplyMutationResultV1Schema } from '../sessions/messages/
 import { SessionTargetV1Schema } from '../actions/sessionTargetV1.js';
 import { MessageReactionChangeV1Schema, OpenedDiscussionMessageReactionV1Schema } from '../expressions/reactionsV1.js';
 import { DiscussionAccountParticipantRefV1Schema } from './references.js';
-import { DiscussionMessageWriteV1Schema, DiscussionAttentionTypeV1Schema, DiscussionPostDefaultResponderResponseV1Schema } from './api.js';
+import { DiscussionPostRequestV1Schema, DiscussionMessageWriteV1Schema, DiscussionAttentionTypeV1Schema, DiscussionPostDefaultResponderResponseV1Schema } from './api.js';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema } from './replyTargets.js';
 import { DiscussionListAnchorKindsV1Schema } from './listing/discussionListFilterV1.js';
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
@@ -127,6 +127,9 @@ export const DiscussionSettingsSetInputV1Schema = lazyZodSchema(() => z.strictOb
   ...DiscussionGetInputV1Schema.shape, settings: DiscussionSettingsV1Schema,
 }));
 export type DiscussionGetInputV1 = z.infer<typeof DiscussionGetInputV1Schema>;
+const DiscussionParticipantsListInputV1Schema = lazyZodSchema(() => z.extend(DiscussionGetInputV1Schema, {
+  includeAudience: z.optional(z.literal(true)),
+}));
 
 const DiscussionTaskOperandV1Schema = lazyZodSchema(() => z.strictObject({
   anchorTask: asProtocolZod(TriageEntryRefV1Schema),
@@ -195,6 +198,7 @@ export const DiscussionPostInputV1Schema = lazyZodSchema(() => z.strictObject({
   discussionId: DiscussionIdSchema,
   attachmentSources: z.optional(DiscussionAttachmentSourcesV1Schema),
   localId: DiscussionActionLocalIdSchema,
+  reviewedAudience: DiscussionPostRequestV1Schema.shape.reviewedAudience,
   content: DiscussionMessageContentV1Schema,
   mentionedAccountIds: z.optional(DiscussionMessageWriteV1Schema.shape.mentionedAccountIds),
   mentionedSessionIds: DiscussionMessageWriteV1Schema.shape.mentionedSessionIds,
@@ -437,7 +441,7 @@ export interface DiscussionActionInputSchemasV1 {
   readonly 'discussion.archive': typeof DiscussionLifecycleInputV1Schema;
   readonly 'discussion.restore': typeof DiscussionLifecycleInputV1Schema;
   readonly 'discussion.read_state.set': typeof DiscussionReadStateSetInputV1Schema;
-  readonly 'discussion.participants.list': typeof DiscussionGetInputV1Schema;
+  readonly 'discussion.participants.list': typeof DiscussionParticipantsListInputV1Schema;
   readonly 'discussion.candidates.list': typeof DiscussionCandidatesListInputV1Schema;
   readonly 'discussion.invite': typeof DiscussionInviteInputV1Schema;
   readonly 'discussion.participant.remove': typeof DiscussionParticipantRemoveInputV1Schema;
@@ -467,7 +471,7 @@ export const DISCUSSION_ACTION_INPUT_SCHEMAS_V1: DiscussionActionInputSchemasV1 
   'discussion.archive': DiscussionLifecycleInputV1Schema,
   'discussion.restore': DiscussionLifecycleInputV1Schema,
   'discussion.read_state.set': DiscussionReadStateSetInputV1Schema,
-  'discussion.participants.list': DiscussionGetInputV1Schema,
+  'discussion.participants.list': DiscussionParticipantsListInputV1Schema,
   'discussion.candidates.list': DiscussionCandidatesListInputV1Schema,
   'discussion.invite': DiscussionInviteInputV1Schema,
   'discussion.participant.remove': DiscussionParticipantRemoveInputV1Schema,
