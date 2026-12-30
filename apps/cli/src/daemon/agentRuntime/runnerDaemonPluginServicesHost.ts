@@ -135,7 +135,9 @@ export function projectRunnerDaemonPluginServicesFailure(
             : undefined;
     const code = error instanceof PluginPromptAssetConsumerError
         ? error.code
-        : typeof candidateCode === 'string' && /^[a-z][a-z0-9_]{0,127}$/u.test(candidateCode)
+        : typeof candidateCode === 'string' && (pluginError
+            ? RunnerDaemonPluginServicesPreparationCauseV1Schema.shape.code.safeParse(candidateCode).success
+            : /^[a-z][a-z0-9_]{0,127}$/u.test(candidateCode))
             ? candidateCode
             : RUNNER_PLUGIN_SERVICES_UNTYPED_FAILURE_CODE;
     const finiteCommandFailure = readFiniteCommandFailureDetailsV1(code, rawDetails);

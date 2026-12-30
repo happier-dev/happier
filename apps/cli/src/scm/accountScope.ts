@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
@@ -15,11 +16,11 @@ const requesterAccount = new AsyncLocalStorage<Readonly<{ accountId: string;
  */
 export function runWithScmAccountScope<T>(accountId: string | undefined, effect: () => T,
   executionAuthorization?: ExternalActionExecutionAuthorizationV1, workflowOriginSessionId?: string): T {
-  if (!accountId) throw Object.assign(new Error('SCM requester Account is unavailable'), { code: 'DIFF_UNAVAILABLE' });
+  if (!accountId) throw new PluginError({ code: 'DIFF_UNAVAILABLE', message: 'SCM requester Account is unavailable' });
   const current = requesterAccount.getStore();
   const authorization = executionAuthorization ?? (current?.accountId === accountId ? current.executionAuthorization : undefined);
   if (authorization && authorization.binding.accountId !== accountId) {
-    throw Object.assign(new Error('SCM requester Account does not match its admission'), { code: 'DIFF_UNAVAILABLE' });
+    throw new PluginError({ code: 'DIFF_UNAVAILABLE', message: 'SCM requester Account does not match its admission' });
   }
   return requesterAccount.run({ accountId, ...(authorization ? { executionAuthorization: authorization } : {}),
     ...(workflowOriginSessionId ? { workflowOriginSessionId } : {}) }, effect);
@@ -40,7 +41,7 @@ export function readScmExecutionAuthorization(): ExternalActionExecutionAuthoriz
 
 /** Unattributed development shelves remain untouched; they cannot be assigned by pathname. */
 export function resolveScmAccountStorageKey(accountId = readScmAccountScope()): string {
-  if (!accountId) throw Object.assign(new Error('SCM requester Account is unavailable'), { code: 'DIFF_UNAVAILABLE' });
+  if (!accountId) throw new PluginError({ code: 'DIFF_UNAVAILABLE', message: 'SCM requester Account is unavailable' });
   return createHash('sha256').update(accountId).digest('hex');
 }
 
