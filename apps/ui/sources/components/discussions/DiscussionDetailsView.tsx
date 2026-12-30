@@ -1535,7 +1535,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     }, [discussionTitleForDraft, participantProfiles.accounts, prepareSelection, props.scope.accountId, resolveAccountLabel, taskExecution.execute, taskExecution.isCurrent]);
     const selectionActions = React.useMemo<readonly TranscriptSelectionToolbarAction[]>(() => [
         ...(canAskAgent ? [{ testID: 'session-discussion-selection-ask-agent', label: t('session.collaboration.discussion.selection.askAgent'), primary: !canMakeTask, onPress: askAgentAboutSelection }] : []),
-        ...(canMakeTask ? [{ testID: 'session-discussion-selection-make-task', label: t('session.collaboration.discussion.selection.makeTask'), icon: 'list-checks', primary: true, onPress: makeTaskFromSelection }] : []),
+        ...(canMakeTask ? [{ testID: 'session-discussion-selection-make-task', label: t('session.collaboration.discussion.selection.makeTask'), icon: 'list-checks' as const, primary: true, onPress: makeTaskFromSelection }] : []),
     ], [askAgentAboutSelection, canAskAgent, canMakeTask, makeTaskFromSelection]);
     const sendSelectionToComposer = React.useCallback(async (selected: ReadonlyArray<TranscriptSelectionToolbarMessage>) => {
         const prepared = prepareSelection(selected);
