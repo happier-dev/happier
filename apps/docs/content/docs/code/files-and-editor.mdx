@@ -393,9 +393,20 @@ you already run. Happier doesn't include or host an editor server.
 3. Edit and save there. Your changes are saved to the same file. Choose
    **Close** to return to the ordinary viewer.
 
-The editor server has to reach the computer that holds the file over your
-private network (Tailscale). The server can read the file while it is open. Files with macros can't be opened in
-the connected editor.
+Your browser needs to open Collabora over HTTPS. Collabora needs to reach the
+computer holding the file over HTTPS on your private network (Tailscale). The editor server
+can read the file while it is open. Files with macros can't be opened in the
+connected editor.
+
+If you run Collabora in Docker, set these environment variables:
+
+- `aliasgroup1=https://computer.example.ts.net` uses the private HTTPS address
+  of the computer holding the file. Leave out the port so Happier can pick one.
+- `content_security_policy=frame-ancestors https://app.example.ts.net:19521;`
+  uses the address you open Happier at, including its port if it has one.
+- Add `--o:storage.wopi.alias_groups[@mode]=groups` and
+  `--o:security.enable_macros_execution=false` to `extra_params` to use the
+  allowlist and turn off macros.
 
 If the file changed in the meantime, Happier doesn't overwrite it. It shows your
 version beside the newest one, and you can save yours as a copy.
