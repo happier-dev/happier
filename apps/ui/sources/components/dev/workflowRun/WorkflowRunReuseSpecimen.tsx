@@ -17,7 +17,8 @@ const leavingOut = (...names: string[]): Scene['privateStart'] => ({ kind: 'read
 
 const SCENES = {
     team: { audience: TEAM, privateStart: leavingOut('Post it in #marketing', 'Update the budget sheet') },
-    chats: { audience: { ...NOBODY, discussion: { discussionId: 'numbers' } as Audience['discussion'], sessionIds: ['delivery', 'photos'],
+    chats: { audience: { ...NOBODY, discussion: { discussion: { serverId: 'shop', discussionId: 'numbers' }, messageId: 'monthly-report-request', throughSeq: 1 },
+        sessionIds: ['delivery', 'photos'],
         sessionLabels: ['Delivery prices 2026', 'Photos for the spring catalogue'] }, privateStart: leavingOut('Send the summary to Sam') },
     file: { audience: TEAM, privateStart: { kind: 'unavailable', reason: 'file_edition_unavailable', blockId: 'read', name: 'ads-november.csv' } },
     reference: { audience: TEAM, privateStart: { kind: 'unavailable', reason: 'unavailable_reference', blockId: 'read', name: 'Delivery prices 2026' } },

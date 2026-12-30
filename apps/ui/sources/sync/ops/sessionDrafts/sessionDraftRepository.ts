@@ -1228,7 +1228,7 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
     }
     const firstMessage = candidate.undeliveredFirstMessage;
     if (expectedAddress.kind === 'session' && isRecord(firstMessage)) {
-        const localId = z.string().min(1).safeParse(firstMessage.localId);
+        const localId = z.string().check(z.minLength(1)).safeParse(firstMessage.localId);
         const currentness = readCapturedDraftCurrentness(firstMessage.currentness, expectedAddress);
         const attachmentSourceIds = z.array(z.string()).safeParse(firstMessage.attachmentSourceIds);
         if (localId.success && currentness && attachmentSourceIds.success) {

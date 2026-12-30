@@ -1,5 +1,6 @@
 import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { act, renderHook } from '@/dev/testkit';
@@ -99,7 +100,7 @@ describe('mounted template release reader', () => {
             const execute = hook.getCurrent().execute?.();
             if (!execute) throw new Error('Expected the template start entry point');
             await act(async () => {
-                await expect(execute({ creationKey: 'garden-awaits-person', directory: { kind: 'managed' },
+                await expect(execute({ creationKey: SessionCreationKeyV1Schema.parse('garden-awaits-person'), directory: { kind: 'managed' },
                     executionTarget: { serverId: scope.serverId, machineId: 'garden-machine' },
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                 }, { surface: 'ui', authority: 'present_user', expectedAccountId: scope.accountId, actionRequestId: 'garden-start' }))

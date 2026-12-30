@@ -16,7 +16,7 @@ import { storage } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionSpawnNewActionExecutor } from '@/sync/ops/actions/sessionSpawnNewAction';
 import type { NewSessionDraftBotTemplateV1 } from '@/components/sessions/new/newSessionDraftSeed';
-import type { BotDraftNeed, BotDraftNeedInputs, BotTemplateDraftModel } from '@/components/sessions/bots/draft/botTemplateDraftModel';
+import type { BotDraftInstructions, BotDraftNeed, BotDraftNeedInputs, BotTemplateDraftModel } from '@/components/sessions/bots/draft/botTemplateDraftModel';
 import { readNewSessionDraftFromRepository, writeNewSessionBotTemplateToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { t } from '@/text';
@@ -260,7 +260,7 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
         status: failed ? 'unavailable' : preview ? 'ready' : 'loading',
         ...(failed ? { refusal: { reason: refusal ?? 'unavailable', ...(refusal ? {} : { retry: () => { void reload(); } }) } } : {}),
         name: content?.identity.name ?? '',
-        version: address.version, authorName: preview?.presentation?.ownerDisplayName,
+        version: address.version, authorName: preview?.presentation?.ownerDisplayName ?? undefined,
         changed, acknowledgeChange: () => setChanged(false),
         ...(content?.pet ? { pet: { name: content.pet.name,
             included: petsAvailable && setup.pet !== false,
@@ -275,14 +275,17 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
         repairAndSend: value => { if (askedAtSend) void repair(askedAtSend, value); },
         sendAnyway: () => resume(true),
     } : undefined;
+    const instructions: BotDraftInstructions | undefined = address ? {
+        value: address.instructions ?? (content ? readRoleInlineInstructionsV1(content.startsAs.role.instructions) : ''),
+        onChange: instructions => {
+            const previous = readAddress();
+            if (scope && previous) writeNewSessionBotTemplateToRepository({ scope, draftId, botTemplate: { ...previous, instructions } });
+        },
+    } : undefined;
     return {
         model, requestSend,
         requiredSoftware: content?.needs.software.filter(need => need.requirement === 'required'),
         execute: address ? execute : undefined,
-        instructions: address ? { value: address.instructions ?? (content ? readRoleInlineInstructionsV1(content.startsAs.role.instructions) : ''),
-            onChange: instructions => {
-                const previous = readAddress();
-                if (scope && previous) writeNewSessionBotTemplateToRepository({ scope, draftId, botTemplate: { ...previous, instructions } });
-            } } : undefined,
+        instructions,
     };
 }

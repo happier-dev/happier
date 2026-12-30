@@ -1417,12 +1417,14 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
             hook.getCurrent().handleSend();
             await flushHookEffects({ cycles: 1, turns: 1 });
         });
-        const options = handleCreateSession.mock.calls[0]?.[0];
-        if (!options?.afterCreated) throw new Error('expected the committed Session to own the first message');
+        const afterCreated = handleCreateSession.mock.calls[0]?.[0]?.afterCreated;
+        if (!afterCreated) throw new Error('expected the committed Session to own the first message');
         await act(async () => {
             const { readRecoverableAttachmentDrafts } = await import('@/components/sessions/attachments/recoverableAttachmentDrafts');
-            const failure: unknown = await options.afterCreated!({ sessionId: sessionTarget.sessionId, sessionTarget, launchAttempt })
-                .then(() => null, error => error);
+            const sendAfterCreation = async () => afterCreated({
+                sessionId: sessionTarget.sessionId, sessionTarget, effectiveSpawnServerId: scope.serverId, launchAttempt,
+            });
+            const failure = await sendAfterCreation().catch((error: unknown) => error);
             expect(failure).toMatchObject({ message: 'response lost' });
             expect(readRecoverableAttachmentDrafts(failure)).toMatchObject([{
                 source: { uri: 'file:///tmp/note.txt' },

@@ -95,14 +95,24 @@ describe('a sent message until its handover', () => {
     };
     const sent = { text: `ask ${token}`, mentions: [mention(4)], attachments: [attachment('sent')] };
 
-    it('keeps the first turn’s structured content on its retry draft', () => {
-        const repository = createSessionDraftRepository({
-            storage: createMemoryStorage(), cipher: plainCipher(), syncEnabled: false,
-        });
+    it('reopens the first turn’s structured content with its retry identity', async () => {
+        const storage = createMemoryStorage();
+        const repository = createSessionDraftRepository({ storage, cipher: plainCipher(), syncEnabled: false });
+        const sessionId = sessionAddress.sessionId;
         expect(repository.retainUndeliveredFirstMessage({
-            scope, sessionId: sessionAddress.sessionId, ...sent, localId: 'first-turn', attachmentSourceIds: [],
+            scope, sessionId, ...sent, localId: 'first-turn', attachmentSourceIds: [],
         })).toBe(true);
         expect(read(repository)).toEqual(sent);
+        await repository.flushSessionDraftLocally({ scope });
+
+        const reopened = createSessionDraftRepository({ storage, cipher: plainCipher(), syncEnabled: false });
+        await reopened.prepareLocalSessionDraftScope(scope);
+        expect(read(reopened)).toEqual(sent);
+        const retry = reopened.getOrCreateSessionMessagingDraftMutationAttempt({
+            scope, sessionId, currentness: reopened.captureSessionDraftCurrentness({ scope, address: sessionAddress }),
+            intent: { kind: 'send', target: sessionId },
+        });
+        expect(retry?.localId).toBe('first-turn');
     });
 
     it('clears the first-turn warning when an edited main message is accepted', () => {
