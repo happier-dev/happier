@@ -109,7 +109,8 @@ async function restoreOrders(values: readonly number[]) {
 it('sets a check from the numbers it shows, and opens that same check again', async () => {
     const orders = await restoreOrders([60, 62, 61, 64, 63, 47, 62, 65, 61, 60, 63, 62, 41, 40, 61, 62, 63, 64]);
     const app = await openApp();
-    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    // A Board card nobody renamed carries its widget's general name; the check carries the View's own.
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Data View' }));
     await app.until(() => app.find('view-check.would'));
     // Three days below, two of them in a row: it would have told twice.
     await app.type('view-check.limit-field', '50');
@@ -119,6 +120,8 @@ it('sets a check from the numbers it shows, and opens that same check again', as
     await app.press('view-check.submit');
     await app.until(() => automations.creates.length === 1 && !app.find('view-check.submit'));
     expect(automations.creates[0]).toMatchObject({ enabled: true, assignments: [expect.objectContaining({ machineId: MACHINE })] });
+    // Its saved name stays as it is when the limit changes, so it holds no limit.
+    expect(JSON.stringify(automations.creates[0])).toContain('"name":"Orders"');
 
     orders.answerSet([...automations.rows.keys()][0]!);
     await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));

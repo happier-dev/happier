@@ -14,7 +14,7 @@ import type { CheckSide } from './viewCheck';
 
 const SIDE_MARK = '\u0001';
 const LIMIT_MARK = '\u0002';
-const FIELD_HEIGHT_PX = 38;
+const FIELD_HEIGHT_PX = 34;
 /** A name up to this length fits one line of the narrowest phone in the title's size, so it is kept whole. */
 const WHOLE_NAME_CHARACTERS = 22;
 
@@ -51,7 +51,7 @@ export function CheckSentence(props: Readonly<{
                     <Icon name="caret-down" size={14} color={theme.colors.text.secondary} />
                 </Pressable>} />
         </View>;
-        if (part === LIMIT_MARK) return <View key="limit" style={styles.inline}>
+        if (part === LIMIT_MARK) return <View key="limit" style={[styles.inline, styles.box, { borderColor: box.borderColor, backgroundColor: box.backgroundColor }]}>
             <TextInput testID={`${props.testID}.limit-field`} accessibilityLabel={t('viewChecks.limit')} value={text}
                 onChangeText={next => {
                     const read = next.trim() === '' ? null : readTypedLimit(next);
@@ -59,8 +59,7 @@ export function CheckSentence(props: Readonly<{
                     onLimitChange(read);
                 }}
                 onFocus={() => setFocused(true)} onBlur={() => { setFocused(false); setDraft(null); }} inputMode="decimal" keyboardType="numbers-and-punctuation" autoCorrect={false} selectTextOnFocus
-                style={[styles.field, { width: Math.max(76, 34 + Math.max(2, text.length) * 16) },
-                    { borderColor: box.borderColor, backgroundColor: box.backgroundColor }]} />
+                style={[styles.field, { width: Math.max(76, 34 + Math.max(2, text.length) * 16) }]} />
         </View>;
         return part;
     })}</>;
@@ -77,6 +76,8 @@ const stylesheet = StyleSheet.create(theme => ({
     choice: { height: FIELD_HEIGHT_PX, flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingHorizontal: theme.space.s10,
         borderRadius: 9, backgroundColor: theme.colors.surface.inset },
     word: { ...Typography.variant('display'), color: theme.colors.text.primary },
-    field: { ...Typography.variant('display'), height: FIELD_HEIGHT_PX, paddingVertical: 0, paddingHorizontal: theme.space.s8, borderRadius: 9, borderWidth: 1,
+    // The box around the field carries its fill: inside a raised window a text input's own fill turns grey.
+    box: { borderRadius: 9, borderWidth: 1 },
+    field: { ...Typography.variant('display'), height: FIELD_HEIGHT_PX - 2, paddingVertical: 0, paddingHorizontal: theme.space.s8, borderWidth: 0, backgroundColor: 'transparent',
         color: theme.colors.text.primary, textAlign: 'center' },
 }));

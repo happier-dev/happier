@@ -44,9 +44,11 @@ export const CheckLimitChart = React.memo(function CheckLimitChart(props: Readon
     const { name, preview, side, limit, told, daily, onLimitChange } = props;
     const shown = React.useMemo(() => {
         const { from } = preview.previewRange;
-        const points = [...preview.periods.map(({ period, value }) => ({ period, value: value as number | null })),
+        const all = [...preview.periods.map(({ period, value }) => ({ period, value: value as number | null })),
             ...preview.missing.map(period => ({ period, value: null }))]
             .filter(({ period }) => period.to > from).sort((a, b) => a.period.from - b.period.from);
+        // It begins where the numbers do: a View younger than the look back would otherwise open on empty room.
+        const points = all.slice(Math.max(0, all.findIndex(({ value }) => value !== null)));
         return { points, ats: points.map(({ period }) => period.from),
             periods: preview.periods.filter(({ period }) => period.to > from) };
     }, [preview]);
