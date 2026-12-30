@@ -1376,8 +1376,8 @@ const PHONE_VIEWS = [['before', say('plugins.design.ui.before', 'Before')], ['sl
 
 /** The shared two-picture viewer in the editor's own colours. */
 export const DESIGN_COMPARISON_COLORS: HappierPictureComparisonColors = {
-    text: 'var(--dce-text)', secondaryText: 'var(--dce-text2)', inset: 'var(--dce-field)', edge: 'var(--dce-divider)',
-    mark: 'var(--dce-sel)', onMark: '#fff', handle: 'var(--dce-base)', onHandle: 'var(--dce-text)',
+    text: 'var(--dce-text)', secondaryText: 'var(--dce-text2)', inset: 'var(--dce-well)', edge: 'var(--dce-divider)',
+    mark: 'var(--dce-mark)', onMark: 'var(--dce-on-accent)', handle: '#fff', onHandle: '#222',
 };
 
 /** A proposal in the design's place: before and after, each change by name, and the person's decision. */

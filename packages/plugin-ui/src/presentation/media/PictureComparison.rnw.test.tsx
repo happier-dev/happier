@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { HappierPictureComparison, type HappierPictureComparisonProps } from './PictureComparison.js';
-import { pictureComparisonPlaceOnPage, pictureComparisonWindow } from './pictureComparisonFrame.js';
+import { pictureComparisonWindow } from './pictureComparisonFrame.js';
 
 const props: HappierPictureComparisonProps = {
   before: { label: 'Design', detail: 'version 4', size: { width: 390, height: 840 }, picture: 'data:image/png;base64,AA==' },
@@ -11,8 +11,8 @@ const props: HappierPictureComparisonProps = {
   view: 'side', testID: 'pair', sliderLabel: 'Compare the design and Built 3', maxHeight: 420,
   colors: { text: '#111', secondaryText: '#666', inset: '#eee', edge: '#ddd', mark: '#07f', onMark: '#fff', handle: '#fff', onHandle: '#222' },
   marks: [
-    { id: 'colour', label: '1', accessibilityLabel: '1: The shop has a fifth colour', place: { x: 0.5, y: 0.6, width: 0.1, height: 0.04 } },
-    { id: 'gap', label: '2', accessibilityLabel: '2: The line stands closer', place: { x: 0.1, y: 0.05, width: 0.6, height: 0.03 } },
+    { id: 'colour', label: '1', accessibilityLabel: '1: The shop has a fifth colour', at: { x: 0.74, y: 0.6 } },
+    { id: 'gap', label: '2', accessibilityLabel: '2: The line stands closer', at: { x: 0.94, y: 0.03 } },
   ],
 };
 const slider = (container: HTMLElement) => container.querySelector<HTMLElement>('[role=slider]')!;
@@ -27,7 +27,7 @@ describe('HappierPictureComparison', () => {
     const whole = layers()[0];
     await act(async () => view.container.querySelector<HTMLElement>('[aria-label="1: The shop has a fifth colour"]')!.click());
     expect(pressed).toHaveBeenCalledWith('colour');
-    await view.render(<HappierPictureComparison {...props} selectedMarkId="colour" onMarkPress={pressed} />);
+    await view.render(<HappierPictureComparison {...props} selectedMarkId="colour" look={{ x: 0, y: 0.85, width: 1 }} narrowestLook={0.8} onMarkPress={pressed} />);
     expect(layers()[0]).not.toEqual(whole);
     expect(layers()[0]).toEqual(layers()[1]);
     await view.unmount();
@@ -52,19 +52,20 @@ describe('HappierPictureComparison', () => {
     await view.unmount();
   });
 
-  it('keeps the window on the page and finds a place in a picture that begins further down', () => {
-    expect(pictureComparisonPlaceOnPage({ x: 0, y: 0.5, width: 1, height: 0.1 }, { width: 400, height: 800, top: 200 })).toEqual({ x: 0, y: 1.5, width: 1, height: 0.2 });
-    const corner = pictureComparisonWindow(0.625, { x: 0.95, y: 0.6, width: 0.05, height: 0.02 });
-    expect(corner.x + corner.width).toBeCloseTo(1);
-    expect(corner.y + corner.height).toBeCloseTo(0.625);
-    expect(corner.width).toBeLessThan(0.5);
+  it('shows exactly the closer look on the page, and all of a page in the middle of a wider frame', () => {
+    const look = pictureComparisonWindow(844 / 390, 0.8, { x: 0, y: 330 / 390, width: 1 });
+    expect([look.y * 390, look.height * 390]).toEqual([330, 487.5]);
+    const end = pictureComparisonWindow(0.625, 1, { x: 0.8, y: 0.6, width: 0.44 });
+    expect([end.x + end.width, end.y + end.height].map((value) => Number(value.toFixed(6)))).toEqual([1, 0.625]);
+    const whole = pictureComparisonWindow(2, 1);
+    expect(whole).toEqual({ x: -0.5, y: 0, width: 2, height: 2 });
   });
 
   it('keeps a long page in the height of its screen and scrolls both pictures together', async () => {
     const long = { width: 390, height: 1160, screen: 844 };
     const view = await mountThroughReactNativeWeb(<HappierPictureComparison {...props} before={{ ...props.before, size: long }} after={{ ...props.after, size: long }} />);
     const [before, after] = ['Design', 'Built 3'].map((name) => view.container.querySelector<HTMLElement>(`[role=figure][aria-label="${name}"]`)!);
-    expect(Number.parseFloat(before!.style.maxWidth)).toBeCloseTo(420 * 390 / 844, 0);
+    expect([...before!.querySelectorAll<HTMLElement>('div')].some(({ style }) => Math.abs(Number.parseFloat(style.width) - 420 * 390 / 844) < 1 && style.width.endsWith('px'))).toBe(true);
     const scroller = (side: HTMLElement) => [...side.querySelectorAll<HTMLElement>('div')].find((item) => getComputedStyle(item).overflowY === 'auto')!;
     const moved = vi.fn();
     scroller(after!).scroll = moved;
@@ -74,17 +75,13 @@ describe('HappierPictureComparison', () => {
     await view.unmount();
   });
 
-  it('puts a number at the corner of its place without covering it, whole inside the frame', async () => {
-    const places = [{ x: 0.05, y: 0.015, width: 0.08, height: 0.02 }, { x: 0.6, y: 0.4, width: 0.4, height: 0.05 }, { x: 0.3, y: 0.6, width: 0.2, height: 0.05 }];
-    const view = await mountThroughReactNativeWeb(<HappierPictureComparison {...props} view="after" marks={places.map((place, index) => ({ id: String(index), label: String(index + 1), accessibilityLabel: `n${index}`, place }))} />);
-    // 420 high: the frame is 195 wide, a number 24.
-    places.forEach((place, index) => {
-      const { left, top } = view.container.querySelector<HTMLElement>(`[aria-label="n${index}"]`)!.parentElement!.style;
-      const [x, y] = [Number.parseFloat(left) / 100 * 195, Number.parseFloat(top) / 100 * 420];
-      expect(Math.min(x, 195 - x, y, 420 - y)).toBeGreaterThanOrEqual(12);
-      const over = (at: number, from: number, size: number) => Math.min(at + 12, from + size) - Math.max(at - 12, from);
-      expect(Math.min(over(x, place.x * 195, place.width * 195), over(y, place.y * 420, place.height * 420))).toBeLessThan(6);
-    });
+  it('puts a number on its point, and lets it step back while the picture is drawn on', async () => {
+    const view = await mountThroughReactNativeWeb(<HappierPictureComparison {...props} view="after" />);
+    const number = () => view.container.querySelector<HTMLElement>('[aria-label="1: The shop has a fifth colour"]')!;
+    const { left, top } = number().parentElement!.style;
+    expect([left, top]).toEqual(['74%', '60%']);
+    await view.render(<HappierPictureComparison {...props} view="after" marksQuiet />);
+    expect(getComputedStyle(number().parentElement!).pointerEvents).toBe('none');
     await view.unmount();
   });
 

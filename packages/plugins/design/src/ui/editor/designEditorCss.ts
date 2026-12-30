@@ -57,13 +57,14 @@ export const DESIGN_EDITOR_CSS = `
 --dce-dot:color-mix(in srgb,var(--dce-text) 12%,transparent);
 --dce-rim:0 0 0 1px color-mix(in srgb,var(--dce-text) 8%,transparent),0 14px 40px rgba(0,0,0,.14),0 4px 12px rgba(0,0,0,.06);
 --dce-handle:var(--dce-base);
+--dce-mark:var(--happier-plugin-color-focus,var(--dce-sel));--dce-well:color-mix(in srgb,var(--dce-text) 4%,var(--dce-base));--dce-input:var(--dce-base);
 --dce-font:var(--happier-plugin-text-body-family,system-ui),system-ui,sans-serif;--dce-mono:var(--happier-plugin-text-code-family,ui-monospace),ui-monospace,monospace;
 --dce-ease:cubic-bezier(.2,0,0,1);
 position:relative;display:flex;flex-direction:column;width:100%;height:100%;min-height:0;overflow:hidden;background:var(--dce-base);color:var(--dce-text);
 font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce-body-line);-webkit-font-smoothing:antialiased;user-select:none}
 /* On light a floating surface is the page's white, held by its edge and shadow; on dark it stands one step above the page. */
 /* On dark the floating rim is a lighter top corner over a deeper shadow; on light, a breath darker edge (DESIGN.md Materials). */
-.dce[data-appearance=dark]{--dce-float:var(--happier-plugin-color-elevated-surface,var(--dce-base));--dce-rim:inset 0 1px 0 color-mix(in srgb,var(--dce-text) 9%,transparent),0 0 0 1px color-mix(in srgb,var(--dce-text) 11%,transparent),0 16px 44px rgba(0,0,0,.5),0 4px 12px rgba(0,0,0,.3)}
+.dce[data-appearance=dark]{--dce-well:var(--dce-canvas);--dce-input:var(--dce-canvas);--dce-float:var(--happier-plugin-color-elevated-surface,var(--dce-base));--dce-rim:inset 0 1px 0 color-mix(in srgb,var(--dce-text) 9%,transparent),0 0 0 1px color-mix(in srgb,var(--dce-text) 11%,transparent),0 16px 44px rgba(0,0,0,.5),0 4px 12px rgba(0,0,0,.3)}
 .dce[data-appearance=dark] .dce-seg button.on,.dce[data-appearance=dark] .dce-dir button.on{background:var(--dce-float);box-shadow:inset 0 1px 0 color-mix(in srgb,var(--dce-text) 8%,transparent),0 1px 2px rgba(0,0,0,.32)}
 /* On a dark floating surface the track sinks to the page and the thumb rises above the surface. */
 .dce[data-appearance=dark] :is(.dce-flt,.dce-sheet) .dce-seg{background:var(--dce-base)}
