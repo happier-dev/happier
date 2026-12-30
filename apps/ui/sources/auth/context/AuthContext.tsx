@@ -404,14 +404,8 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 onDeliberateSignOutPersistenceFailure,
             });
             const accountDirectoryCredentialsRemoved =
-                await TokenStorage.accountDirectoryAuthCredentials.clear();
-            const pendingAccountDirectoryAuthRemoved =
-                await TokenStorage.clearPendingAccountDirectoryAuth();
-            if (
-                !credentialsRemoved
-                || !accountDirectoryCredentialsRemoved
-                || !pendingAccountDirectoryAuthRemoved
-            ) {
+                await TokenStorage.accountDirectoryAuthCredentials.clear(!options.localOnly);
+            if (!credentialsRemoved || !accountDirectoryCredentialsRemoved) {
                 throw new Error('Failed to remove all local credentials');
             }
             getStorage().getState().clearSessionArchiveOperations();

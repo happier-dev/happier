@@ -1099,6 +1099,24 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         http.poll.mockImplementation(request => authorized(request));
         await act(async () => { await vi.advanceTimersByTimeAsync(1_000); await completion; });
     });
+    it('retries the accepted pairing when a credential poll fails', async () => {
+        http.poll.mockImplementationOnce(() => new Response(null, { status: 400 }));
+        const screen = await mount();
+        await scan(screen);
+        const accepted = observed('/v1/auth/pairing/request');
+        expect(accepted).toHaveLength(1);
+        expect(observed('/v2/auth/account/request').at(-1)?.body.publicKey).toBe(accepted[0]?.body.publicKey);
+
+        await screen.pressByTestIdAsync('restore-enrollment-retry');
+
+        await vi.waitFor(async () => {
+            const credentials = await TokenStorage.getCredentialsForServerUrl(home.canonicalServerUrl, { serverId: targetHomeId });
+            expect(Boolean(credentials)).toBe(true);
+        });
+        expect(observed('/v1/auth/pairing/request')).toHaveLength(1);
+        expect(observed('/v2/auth/account/request').at(-1)?.body.publicKey).toBe(accepted[0]?.body.publicKey);
+    });
+
     it.each([
         ['expired', 410, {}, 'connect.pairingQrExpired'],
         ['rejected', 200, { state: 'rejected' }, 'connect.pairingRejectedBody'],

@@ -186,6 +186,67 @@ it('presents typed Home unavailability in the terminal step without redirecting 
     await screen.unmount();
 });
 
+it('offers a new link when an opened terminal request expires before returning to the route', async () => {
+    const now = vi.spyOn(Date, 'now');
+    const openedAt = Date.now();
+    const address = 'https://terminal-expiry.example.test';
+    const request = terminalRequest(address, 'srv_accounts_entry');
+    request.pairing.createdAtMs = openedAt;
+    request.pairing.expiresAtMs = openedAt + 60_000;
+    const profiles = await import('@/sync/domains/server/serverProfiles');
+    profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+    const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+    const { getPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
+    const { clearTerminalConnectPresentation } = await import('@/auth/terminal/terminalConnectContinuation');
+    runtimeFetchSpy.mockImplementation(async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (path === '/v1/auth/request/status') return Response.json({ status: 'pending', supportsV2: true });
+        if (path === '/health') return Response.json({ status: 'ok' });
+        if (path === '/v1/features') return Response.json(createSignInServiceFeaturesResponse(address));
+        return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal('localStorage', createStorage());
+    vi.stubGlobal('sessionStorage', createStorage());
+    const initialUrl = new URL(buildTerminalConnectWebHref(request), 'https://app.example.test');
+    const location = { href: initialUrl.href, pathname: initialUrl.pathname, hash: initialUrl.hash, search: initialUrl.search };
+    vi.stubGlobal('window', {
+        addEventListener: () => undefined, removeEventListener: () => undefined, location,
+        history: { replaceState: vi.fn() }, sessionStorage: globalThis.sessionStorage,
+    });
+    vi.stubGlobal('document', { getElementById: () => null });
+    await upsertAndActivateServer({ serverUrl: 'https://saved.example.test', source: 'manual', scope: 'device' });
+    const entry = <InjectedAuthProvider credentials={null}><TerminalConnectScreen /></InjectedAuthProvider>;
+    try {
+        const screen = await renderScreen(entry);
+        await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-surface-title')?.props.children)
+            .toBe('terminal.signInToConnectTerminal'));
+        await screen.pressByTestIdAsync('terminal-connect-sign-in');
+        await vi.waitFor(() => expect(getPendingTerminalConnect()).toMatchObject(request));
+        await screen.unmount();
+
+        location.href = `https://app.example.test${location.pathname}`;
+        location.hash = '';
+        location.search = '';
+        now.mockReturnValue(request.pairing.expiresAtMs);
+        expect(getPendingTerminalConnect()).toBeNull();
+        const reopened = await renderScreen(entry);
+        try {
+            await vi.waitFor(() => expect(reopened.findByTestId('terminal-connect-surface-title')?.props.children)
+                .toBe('modals.authRequestExpired'));
+            expect(reopened.findByTestId('terminal-connect-sign-in')).toBeNull();
+            const { RESTORE_LINK_ENTRY_HREF } = await import('@/components/terminalConnect/terminalLinkProblem');
+            replaceSpy.mockClear();
+            await reopened.pressByTestIdAsync('terminal-connect-next');
+            expect(replaceSpy).toHaveBeenCalledWith(RESTORE_LINK_ENTRY_HREF);
+        } finally {
+            await reopened.unmount();
+        }
+    } finally {
+        clearTerminalConnectPresentation();
+        now.mockRestore();
+    }
+});
+
 it('retries opening terminal sign-in without rechecking the link or changing the selected service', async () => {
     runtimeFetchSpy.mockClear();
     const address = 'https://accounts.example.test';

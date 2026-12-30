@@ -693,7 +693,12 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 setContactRetry({
                     attemptId: attempt.id,
                     async run() {
-                        if (nextAttemptIdRef.current === attempt.id) await processInvite(link, true, undefined, acceptedWait);
+                        if (nextAttemptIdRef.current !== attempt.id) return;
+                        if (activeAttemptRef.current === attempt) {
+                            attempt.controller.abort();
+                            activeAttemptRef.current = null;
+                        }
+                        await processInvite(link, true, undefined, acceptedWait);
                     },
                 });
             };
@@ -1009,13 +1014,16 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     }
                 }
 
-                if (acceptedWait && (
-                    acceptedWait.destination?.kind !== 'https'
-                    || target.authenticatedCredentialDestination?.kind !== 'https'
-                    || acceptedWait.destination.applicationUrl !== target.authenticatedCredentialDestination.applicationUrl
-                )) {
-                    publishTerminalResult('wrong_target');
-                    return;
+                if (acceptedWait) {
+                    const accepted = acceptedWait.destination;
+                    const destination = target.authenticatedCredentialDestination;
+                    const sameDestination = accepted?.kind === 'https' && destination?.kind === 'https'
+                        ? accepted.applicationUrl === destination.applicationUrl
+                        : accepted?.kind === 'iroh' && destination?.kind === 'iroh' && accepted.endpointId === destination.endpointId;
+                    if (!sameDestination) {
+                        publishTerminalResult('wrong_target');
+                        return;
+                    }
                 }
 
                 let featureProbeFailureCount = 0;
@@ -1284,13 +1292,15 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     if (result.reason === 'client_certificate' && repairAtTarget(target, result.failure)) return;
                     if (result.reason === 'expired') {
                         publishTerminalResult('expired');
+                    } else if (result.reason === 'malformed_response') {
+                        retainContactRetry();
+                        publishTerminalResult(result.reason);
                     } else if (result.reason === NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE) {
                         publishTerminalResult('update_required');
                     } else if (
                         result.reason === 'rejected'
                         || result.reason === PAIRING_CONTENT_RELINK_REQUIRED
                         || result.reason === 'wrong_target'
-                        || result.reason === 'malformed_response'
                         || result.reason === 'unknown_pairing_envelope'
                         || result.reason === 'wrong_pairing_transcript'
                         || result.reason === 'update_required'

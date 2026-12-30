@@ -2769,7 +2769,13 @@ async function removeAccountDirectoryCredentialsForTarget(
     });
 }
 
-async function clearAccountDirectoryCredentials(): Promise<boolean> {
+async function rememberAccountDirectorySignOut(target: AccountDirectoryCredentialTarget): Promise<void> {
+    if (!await persistDeliberateSignOut({ endpoint: target.endpoint, serverIdentityId: target.serverIdentityId })) {
+        log.log('Could not remember the deliberate Account Service sign-out');
+    }
+}
+
+async function clearAccountDirectoryCredentials(deliberateSignOut: boolean): Promise<boolean> {
     return await serializeAccountDirectoryStorageMutation(async () => {
         const [credentialRead, pendingRead] = await Promise.all([
             readAccountDirectoryCredentialRecords(),
@@ -2784,6 +2790,15 @@ async function clearAccountDirectoryCredentials(): Promise<boolean> {
         const previousCredentials = credentialRead.kind === 'valid' ? credentialRead.value : [];
         if (!await writeAccountDirectoryCredentialRecords([])) return false;
         if (await writePendingAccountDirectoryAuthRecords([])) {
+            if (deliberateSignOut) {
+                const previousPending = pendingRead.kind === 'valid' ? pendingRead.value : [];
+                const signedOutTargets = new Map(
+                    [...previousCredentials, ...previousPending].map(record => [
+                        JSON.stringify([record.endpoint, record.serverIdentityId]), record,
+                    ] as const),
+                );
+                for (const target of signedOutTargets.values()) await rememberAccountDirectorySignOut(target);
+            }
             clearAccountDirectoryOAuthReturnCustody();
             return true;
         }
@@ -2932,9 +2947,7 @@ async function logoutAccountDirectoryTarget(
         );
         if (!await writeAccountDirectoryCredentialRecords(nextCredentials)) return false;
         if (await writePendingAccountDirectoryAuthRecords(nextPending)) {
-            if (normalized.serverIdentityId && !await persistDeliberateSignOut({
-                endpoint: normalized.endpoint, serverIdentityId: normalized.serverIdentityId,
-            })) log.log('Could not remember the deliberate Account Service sign-out');
+            await rememberAccountDirectorySignOut(normalized);
             if (accountDirectoryOAuthReturnCustody?.endpoint === normalized.endpoint
                 && accountDirectoryOAuthReturnCustody.serverIdentityId === normalized.serverIdentityId) clearAccountDirectoryOAuthReturnCustody();
             return true;
@@ -3250,7 +3263,7 @@ export interface AccountDirectoryAuthCredentialsFacade {
         retention?: AccountDirectoryCredentialRetention,
     ): Promise<boolean>;
     remove(target: AccountDirectoryCredentialTarget): Promise<boolean>;
-    clear(): Promise<boolean>;
+    clear(deliberateSignOut?: boolean): Promise<boolean>;
     logout(target: AccountDirectoryCredentialTarget): Promise<boolean>;
 }
 
@@ -3288,8 +3301,8 @@ export const accountDirectoryAuthCredentials: AccountDirectoryAuthCredentialsFac
         return await removeAccountDirectoryCredentialsForTarget(target);
     },
 
-    async clear(): Promise<boolean> {
-        return await clearAccountDirectoryCredentials();
+    async clear(deliberateSignOut = false): Promise<boolean> {
+        return await clearAccountDirectoryCredentials(deliberateSignOut);
     },
 
     async logout(

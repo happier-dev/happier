@@ -283,13 +283,13 @@ export function retainTerminalConnectPresentation(presentation: AdmittedTerminal
     pendingPresentation = presentation;
 }
 
-export function readTerminalConnectPresentation(request: ParsedTerminalConnectUrl | null): AdmittedTerminalConnect | null {
-    // A page mounted again without its link continues the unanswered one.
-    if (!request) return pendingPresentation;
-    return pendingPresentation?.request.publicKeyB64Url === request.publicKeyB64Url
-        && pendingPresentation.request.serverIdentityId === request.serverIdentityId
-        && pendingPresentation.request.pairing.secretB64Url === request.pairing?.secretB64Url
-        ? pendingPresentation : null;
+export function readTerminalConnectPresentation(request: ParsedTerminalConnectUrl | null): TerminalConnectPresentation | null {
+    if (!pendingPresentation) return null;
+    const retained = pendingPresentation.request;
+    if (request && (retained.publicKeyB64Url !== request.publicKeyB64Url
+        || retained.serverIdentityId !== request.serverIdentityId
+        || retained.pairing.secretB64Url !== request.pairing?.secretB64Url)) return null;
+    return isTerminalPairingExpired(retained.pairing) ? { kind: 'expired' } : pendingPresentation;
 }
 
 export function takeTerminalConnectRouteHandoff(): typeof routeHandoff {

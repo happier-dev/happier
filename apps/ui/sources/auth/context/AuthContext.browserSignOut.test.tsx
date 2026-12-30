@@ -22,9 +22,78 @@ let restoreStorage: (() => void) | undefined;
 afterEach(async () => {
     const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
     await disconnectActiveServerConnection();
+    const { forceCloseDatabase } = await import('fake-indexeddb');
+    const { openBrowserRecordDatabase } = await import('@/sync/domains/state/browserRecordStorage');
+    const browserRecords = await openBrowserRecordDatabase().catch(() => null);
+    if (browserRecords) {
+        const closed = new Promise<void>(resolve => browserRecords.addEventListener('close', () => resolve(), { once: true }));
+        forceCloseDatabase(browserRecords as unknown as Parameters<typeof forceCloseDatabase>[0]);
+        await closed;
+    }
+    const { resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    resetRuntimeFetch();
     restoreStorage?.();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+});
+
+it.each(['focused-home', 'all-credentials'] as const)('leaves locally with an unreachable Home for %s sign-out', async (scope) => {
+    const { IDBFactory, IDBKeyRange } = await import('fake-indexeddb');
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    const events = new EventTarget();
+    const homeUrl = 'https://offline-home.test';
+    vi.stubGlobal('window', {
+        location: { origin: homeUrl },
+        addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
+    });
+    vi.stubGlobal('document', {});
+    restoreStorage = installLocalStorageMock().restore;
+
+    const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    setRuntimeFetch(async () => new Response(null, { status: 503 }));
+    const profiles = await import('@/sync/domains/server/serverProfiles');
+    const profile = await profiles.upsertServerProfile({ serverUrl: homeUrl });
+    const home = { serverUrl: homeUrl, serverId: 'srv_offline_home' };
+    await profiles.setServerProfileIdentityForUrl(homeUrl, home.serverId);
+    await profiles.setActiveServerId(profile.id, { scope: 'device' });
+    const service = { endpoint: 'https://account-service.test', serverIdentityId: 'srv_account_service' };
+    const pendingService = { endpoint: 'https://other-account-service.test', serverIdentityId: 'srv_other_account_service' };
+    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const credentials = { token: createAccountTokenForTests('home-account') };
+    const serviceCredentials = { token: createAccountTokenForTests('service-account') };
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, home, credentials)).toBe(true);
+    expect(await TokenStorage.accountDirectoryAuthCredentials.set(service, serviceCredentials)).toBe(true);
+    expect(await TokenStorage.setPendingAccountDirectoryAuth({
+        ...pendingService, canonicalServerUrl: pendingService.endpoint,
+        credentialTarget: 'account_directory', purpose: 'account_directory',
+        provider: 'github', mode: 'keyless', proof: 'proof',
+        createdAt: Date.now(), expiresAt: Date.now() + 60_000,
+        entryIntent: { kind: 'enter', target: { kind: 'automatic' } },
+    })).toBe(true);
+    const { AuthProvider, getCurrentAuth } = await import('./AuthContext');
+    const screen = await renderScreen(<AuthProvider initialCredentials={credentials}><></></AuthProvider>);
+    try {
+        await act(async () => {
+            await expect(getCurrentAuth()!.logout({ scope })).resolves.toMatchObject({ kind: 'completed', homeSignOut: 'unconfirmed' });
+        });
+        expect(getCurrentAuth()!.isAuthenticated).toBe(false);
+        expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, home)).toBeNull();
+        expect(await TokenStorage.readHomeAutomaticSignInIntent(home)).toBe('signed_out');
+        if (scope === 'focused-home') {
+            expect(await TokenStorage.accountDirectoryAuthCredentials.get(service)).toEqual(serviceCredentials);
+            expect(await TokenStorage.readHomeAutomaticSignInIntent(service)).toBe('eligible');
+            expect(await TokenStorage.getPendingAccountDirectoryAuth(pendingService)).toMatchObject(pendingService);
+        } else {
+            expect(await TokenStorage.accountDirectoryAuthCredentials.get(service)).toBeNull();
+            expect(await TokenStorage.getPendingAccountDirectoryAuth(pendingService)).toBeNull();
+            expect(await TokenStorage.readHomeAutomaticSignInIntent(service)).toBe('signed_out');
+            expect(await TokenStorage.readHomeAutomaticSignInIntent(pendingService)).toBe('signed_out');
+        }
+    } finally {
+        await screen.unmount();
+    }
 });
 
 it('forgets only the signed-out Account’s Home lists and resumes its local work on web', async () => {
