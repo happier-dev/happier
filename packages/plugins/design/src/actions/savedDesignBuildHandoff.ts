@@ -4,6 +4,7 @@ import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/ac
 import { SessionInputHandoffResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/plugin-sdk';
 import { ProtocolComposerAttachmentAuthorValueV1Schema } from '@happier-dev/plugin-sdk/protocol';
+import type { ComposerAttachmentAuthorValueV1 } from '@happier-dev/plugin-sdk/ui';
 
 import { DesignBuildManifestV1Schema, DesignBuildNumberAddressV1Schema, DesignBuildObservationV1Schema, type DesignBuildManifestV1 } from '../artifacts/designBuildManifestV1.js';
 import { DesignPinnedFrameSchema } from '../artifacts/designExplore.js';
@@ -67,16 +68,31 @@ function observationSummary(words: string): string {
     return `${characters[200] === ' ' || lastSpace < 0 ? prefix : prefix.slice(0, lastSpace)}…`;
 }
 
+type SavedDesignBuild = z.infer<typeof savedDesignBuildAttachmentSchema>['savedBuild'];
+
+/** Written out because the attachment's JSON value is recursive, which an emitted declaration can't infer. */
+type PreparedSavedDesignBuildHandoff = {
+    source: DesignBuildManifestV1['source'];
+    savedBuild: SavedDesignBuild;
+    message: {
+        text: string;
+        attachments: {
+            attachmentLocalId: typeof DESIGN_MIX_ATTACHMENT_ID;
+            value: ComposerAttachmentAuthorValueV1;
+        }[];
+    };
+};
+
 export function prepareSavedDesignBuildHandoff(
     request: SavedDesignBuildRequest, manifest: DesignBuildManifestV1, { onOlderBuild = false } = {},
-) {
+): PreparedSavedDesignBuildHandoff {
     const view = manifest.views.find(item => item.id === request.viewId);
     if (!view) throw new PluginError({ code: 'artifact_design_build_picture_not_found' });
     const { source } = manifest;
 
     let text = DESIGN_BUILD_MESSAGE;
     let description: string | undefined;
-    let savedBuild: z.infer<typeof savedDesignBuildAttachmentSchema>['savedBuild'];
+    let savedBuild: SavedDesignBuild;
     if (request.intent === 'build_again') {
         const { ref, revision } = request.nextSelection;
         if (ref.serverId !== manifest.design.serverId || ref.artifactId !== manifest.design.artifactId
