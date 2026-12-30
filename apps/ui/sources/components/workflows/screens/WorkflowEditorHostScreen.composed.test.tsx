@@ -926,6 +926,52 @@ describe('unresolved editor create identity (FIX194)', () => {
         await reopened.unmount();
     });
 
+    it('reconciles an unacknowledged Team create after another destination refuses Save', async () => {
+        const serverId = editorAccount!.home.id;
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready',
+            features: createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }) } });
+        const source = { ...newSource('Original Team draft'), teamCreation: { serverId, teamId: workflowRouteTeam.id } };
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        const selectTeam = async (teamId: string) => {
+            await screen.pressByTestIdAsync('workflow-editor:create-owner.trigger');
+            const option = `workflow-editor:create-owner:${teamId}`;
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(option)).not.toBeNull());
+            await screen.pressByTestIdAsync(option);
+            await waitForHomeGovernance(() => expect(readBodyProps()?.createOwnerField).toMatchObject({
+                props: { owner: { kind: 'team', teamId } },
+            }));
+        };
+
+        loseArtifactCreateAcknowledgement = true;
+        await saveDirectlyFromUi();
+        expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'failed' });
+        const originalId = createdDefinitionId();
+        expect(createdRows().map(row => row.id)).toEqual([originalId]);
+
+        await selectTeam(workflowOtherTeam.id);
+        refuseArtifactCreate = true;
+        await saveDirectlyFromUi();
+        expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'failed' });
+        expect(definitionActions.create.mock.lastCall?.[0].owner).toEqual({ kind: 'team', teamId: workflowOtherTeam.id });
+        expect(createdDefinitionId()).not.toBe(originalId);
+        expect(createdRows().map(row => row.id)).toEqual([originalId]);
+
+        await selectTeam(workflowRouteTeam.id);
+        await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Final Team draft' }));
+        refuseArtifactCreate = false;
+        refuseArtifactRead = false;
+        await saveDirectlyFromUi();
+        expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved' });
+        expect(createdRows().map(row => row.id)).toEqual([originalId]);
+        expect(createdDefinitionId()).toBe(originalId);
+        expect(readBodyProps()!.currentWorkflowRef).toBe(originalId);
+        await screen.unmount();
+
+        const reopened = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: originalId }} />);
+        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get().name).toBe('Final Team draft'));
+        await reopened.unmount();
+    });
+
     it('saves the original after discarding a refused Copy in place', async () => {
         await renderRunEditor(<WorkflowEditorHostScreen source={newSource('Original workflow')} />);
         await saveDirectlyFromUi();
