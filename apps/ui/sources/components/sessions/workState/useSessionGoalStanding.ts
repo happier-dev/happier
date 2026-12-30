@@ -31,6 +31,7 @@ import {
     workflowRunStoreKey,
 } from '@/sync/store/domains/workflowRuns';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { findLast } from '@/utils/findLast';
 
 import { KEEP_GOING_DEFAULT_INPUTS, KEEP_GOING_WORKFLOW_REF } from './sessionGoalContinuation';
 
@@ -98,7 +99,7 @@ export function useSessionGoalStanding(params: Readonly<{
         const session = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
         if (!session) return null;
         const turnId = session.latestTurnId ?? session.sessionTurns?.latestTurnId ?? null;
-        const turn = turnId === null ? undefined : session.sessionTurns?.turns.findLast(value => value.turnId === turnId);
+        const turn = turnId === null ? undefined : findLast(session.sessionTurns?.turns ?? [], value => value.turnId === turnId);
         return {
             turn,
             turnId,
@@ -175,11 +176,11 @@ export function useSessionGoalStanding(params: Readonly<{
             if (opened) progressByInvocationId.set(row.id, opened.progress);
         }
         const structure = projectWorkflowInvocationStructure({ definition: detail.definition, invocations: indices, progressByInvocationId });
-        const decision = indices.findLast(row => row.lifecycle === 'completed' && structure.get(row.id)?.blockId === 'second-opinion-disagreed');
+        const decision = findLast(indices, row => row.lifecycle === 'completed' && structure.get(row.id)?.blockId === 'second-opinion-disagreed');
         const decisionProgress = decision && progressByInvocationId.get(decision.id);
         if (decision && !decisionProgress) return { invocationToRead: decision.id };
         if (decisionProgress?.container?.kind === 'if' && decisionProgress.container.selected === 'then') return { disagreed: true };
-        const complete = indices.findLast(row => structure.get(row.id)?.blockId === 'complete-goal' && row.lifecycle !== 'skipped');
+        const complete = findLast(indices, row => structure.get(row.id)?.blockId === 'complete-goal' && row.lifecycle !== 'skipped');
         if (!complete) return {};
         const completion = progressByInvocationId.get(complete.id);
         return completion ? { completion } : { invocationToRead: complete.id };
