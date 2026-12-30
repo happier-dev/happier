@@ -48,6 +48,7 @@ import { RemoteSshChecklistPromptCard } from './RemoteSshChecklistPromptCard';
 import { useSshHostKeyTrustSheet } from '@/components/ssh/SshHostKeyTrustSheet';
 import { RemoteSshChecklistCredentialsPhase } from './RemoteSshChecklistCredentialsPhase';
 import { RemoteSshChecklistPlanPhase } from './RemoteSshChecklistPlanPhase';
+import { RemoteSshHomeAppSignIn, type RemoteSshAppSignInProgress } from './RemoteSshHomeAppSignIn';
 import { RemoteSshChecklistExecutionPhase } from './RemoteSshChecklistExecutionPhase';
 import { RemoteSshChecklistCompletePhase } from './RemoteSshChecklistCompletePhase';
 import { resolveRemoteSshBootstrapFormState, buildRemoteSshBootstrapFormStateFromSshConfig } from './resolveRemoteSshBootstrapFormState';
@@ -314,9 +315,13 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         });
     }, []);
 
+    const [appSignInProgress, setAppSignInProgress] = React.useState<RemoteSshAppSignInProgress | null>(null);
     const {
+        activeTaskId,
         activeTaskSnapshot,
         adoptTask,
+        appSignInApproved,
+        appSignInPrompt,
         answerPasswordPrompt,
         cancel,
         completedMachineId,
@@ -331,6 +336,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         relayUrl: props.relayUrl,
         serviceMode: props.mode === 'remoteRelayHost' ? 'none' : 'user',
         intent: props.mode === 'remoteRelayHost' ? 'personalHome.create' : 'machineSetup',
+        signInInvokingApp: props.mode === 'remoteRelayHost' && runner.mode === 'tauri',
     });
 
     const runWithRemoteSshFormStateForExecution = React.useCallback(async <T,>(installRelayRuntime: boolean,
@@ -462,8 +468,9 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         checklist.publishSnapshot(activeTaskSnapshot);
     }, [activeTaskSnapshot, checklist.publishSnapshot, phase]);
 
+    const currentAppSignIn = appSignInProgress?.taskId === activeTaskId ? appSignInProgress : null;
     React.useEffect(() => {
-        if (phase !== 'execution') {
+        if (phase !== 'execution' || (appSignInApproved && currentAppSignIn?.pending)) {
             return;
         }
         const taskResult = activeTaskSnapshot?.result;
@@ -489,7 +496,8 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
             } as const;
 
             const homeName = currentRun?.host?.name ?? draft.host.trim();
-            const persistence = adoptCreatedPersonalHome(taskResult, homeName).then(async home => ({ home, result: await persistRemoteHostAfterRemoteSshCompletion({
+            const homeReady = currentAppSignIn ? Promise.resolve(currentAppSignIn.home) : adoptCreatedPersonalHome(taskResult, homeName);
+            const persistence = homeReady.then(async home => ({ home, result: await persistRemoteHostAfterRemoteSshCompletion({
                 managementEnabled: remoteHostsManagementEnabled,
                 secretMaterialEnabled: remoteHostsSecretMaterialEnabled,
                 scope: currentRun?.scope ?? null,
@@ -534,7 +542,9 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         }
     }, [
         activeTaskSnapshot?.result,
+        appSignInApproved,
         completedMachineId,
+        currentAppSignIn,
         draft,
         phase,
         privateKeyMaterialDraft,
@@ -893,19 +903,32 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
     }
 
     return (
-        <RemoteSshChecklistExecutionPhase
-            testID={props.testID}
-            copy={copy}
-            planItems={planItems}
-            executionById={checklist.executionById}
-            selectedIds={checklist.selectedIds}
-            expandedIds={checklist.expandedIds}
-            onToggleExpanded={checklist.toggleExpanded}
-            onCopyDiagnostics={(item) => handleCopyDiagnostics(item.id)}
-            promptBlock={promptBlock}
-            startErrorMessage={startErrorMessage}
-            activeTaskSnapshot={activeTaskSnapshot}
-            showHeading={showHeading}
-        />
+        <>
+            {activeTaskId && appSignInPrompt && (!activeTaskSnapshot?.result || appSignInApproved) ? (
+                <RemoteSshHomeAppSignIn
+                    key={activeTaskId}
+                    taskId={activeTaskId}
+                    descriptor={appSignInPrompt.descriptor}
+                    awaitingInput={appSignInPrompt.awaitingInput}
+                    suggestedName={runContextRef.current?.host?.name ?? draft.host.trim()}
+                    runner={runner}
+                    onProgress={setAppSignInProgress}
+                />
+            ) : null}
+            <RemoteSshChecklistExecutionPhase
+                testID={props.testID}
+                copy={copy}
+                planItems={planItems}
+                executionById={checklist.executionById}
+                selectedIds={checklist.selectedIds}
+                expandedIds={checklist.expandedIds}
+                onToggleExpanded={checklist.toggleExpanded}
+                onCopyDiagnostics={(item) => handleCopyDiagnostics(item.id)}
+                promptBlock={promptBlock}
+                startErrorMessage={startErrorMessage}
+                activeTaskSnapshot={activeTaskSnapshot}
+                showHeading={showHeading}
+            />
+        </>
     );
 });

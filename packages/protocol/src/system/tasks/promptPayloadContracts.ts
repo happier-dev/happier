@@ -1,5 +1,7 @@
 import type { SystemTaskJsonObject } from './spec.js';
 
+export const PERSONAL_HOME_APP_SIGN_IN_PROMPT_KIND = 'personal_home.app_sign_in.v1';
+
 export type ReleaseChannelSwitchForSetupPromptData = Readonly<{
   targetReleaseChannel: string;
   currentDefaultReleaseChannel: string | null;

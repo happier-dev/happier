@@ -124,7 +124,7 @@ export async function handleAuthCliCommand(context: CommandContext): Promise<voi
       ? readGuestAuthCarrierFailure(diagnostic.code, error.carrierFailure) : undefined;
     const exitCode = phase === 'wait' && diagnostic.code === 'AUTH_WAIT_INVALID_ARGUMENT' ? 2 : 1;
     if (phase === 'approve' && wantsJson(context.args)
-      && context.args.some((await import('./auth/approve')).isCliHomeQrApprovalLink)) {
+      && (await import('./auth/approve')).usesCliHomeQrApprovalInput(context.args.slice(2))) {
       await writeJsonStdout({ success: false, error: diagnostic });
       process.exit(exitCode);
     }

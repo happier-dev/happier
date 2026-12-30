@@ -398,10 +398,12 @@ export async function approveCliDirectHomeQr(input: Readonly<{
   invite: Extract<HomeQrInviteV2, { direction: 'requester_displays' }>;
   confirm: (facts: Readonly<{ deviceLabel: string | null; homeUrl: string; accountLabel: string; accountId: string }>) => Promise<boolean>;
   signal?: AbortSignal;
+  allowPhoneHandoff?: boolean;
 }>): Promise<Readonly<{ kind: 'completed' | 'handed_off' }>> {
   const { invite, signal } = input;
   const handOffToPhone = () => {
     signal?.throwIfAborted();
+    if (input.allowPhoneHandoff === false) throw new PresentUserApprovalRequiredError();
     presentPhoneApprovalInTerminal(buildCliHomeQrPairLink(invite));
     return { kind: 'handed_off' as const };
   };

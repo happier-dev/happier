@@ -617,12 +617,13 @@ export function createLiveRemoteSshManageHostTaskKind() {
     const { ssh, auth, knownHostsMode, channel, args, input, resultContract, signal, timeoutMs } = commandParams;
     const restoreOperation = resultContract === 'task' && args[0] === 'home' ? args[1] : undefined;
     const isRestoreTask = restoreOperation === 'restore' || restoreOperation === 'recover-restore';
+    const isApproval = resultContract === 'approval';
     const executor = systemTasks.createOpenSshHappierJsonExecutor({
       ssh,
       auth,
       knownHostsMode,
       channel: resolvePublicReleaseRingIdForLabel(channel),
-      runRemoteText: async ({ remoteCommand, signal: commandSignal, timeoutMs, onStdoutChunk, includeStdoutInError, input: commandInput }) => await (isRestoreTask
+      runRemoteText: async ({ remoteCommand, signal: commandSignal, timeoutMs, onStdoutChunk, includeStdoutInError, input: commandInput }) => await (isRestoreTask || isApproval
         ? runSshPosixCommandResult : runSshPosixText)({
         ssh, auth: auth as SshAuth, knownHostsPath: resolveKnownHostsPath(ssh, knownHostsMode), knownHostsMode,
         shellCommand: remoteCommand, signal: commandSignal, timeoutMs, onStdoutChunk, includeStdoutInError, input: commandInput,
@@ -645,7 +646,7 @@ export function createLiveRemoteSshManageHostTaskKind() {
     }
     const result = await executor.runHappierJson(
           args,
-          executionOptions as Parameters<typeof executor.runHappierJson>[1],
+          { ...executionOptions, ...(isApproval ? { allowJsonFailure: true, includeStdoutInError: false } : {}) },
     );
     if (!result || typeof result !== 'object' || Array.isArray(result)) {
       throw new systemTasks.SystemTaskExecutionError('invalid_cli_response', 'Remote Personal Home command returned invalid JSON.');

@@ -536,6 +536,82 @@ describe('createRemoteSshManageHostTaskKind', () => {
     }));
   });
 
+  it.each([
+    { signInInvokingApp: false, accountCreated: true, refuse: false },
+    { signInInvokingApp: true, accountCreated: true, refuse: false },
+    { signInInvokingApp: true, accountCreated: false, refuse: false },
+    { signInInvokingApp: true, accountCreated: false, refuse: 'present_user_required' },
+    { signInInvokingApp: true, accountCreated: false, refuse: 'ssh_connect_failed' },
+  ])('CX56 signs in the App on the just-created or retained Personal Home (%j)', async ({ signInInvokingApp, accountCreated, refuse }) => {
+    const descriptor = {
+      v: 1 as const,
+      homeServerIdentityId: 'srv_created_home',
+      canonicalServerUrl: 'http://127.0.0.1:43123',
+      revision: 1,
+      endpoints: [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }],
+    };
+    const link = 'happier:///pair?v=2&payload=fixture';
+    const calls: Parameters<NonNullable<Parameters<typeof createRemoteSshManageHostTaskKind>[0]['runPersonalHomeCommand']>>[0][] = [];
+    const kind = createRemoteSshManageHostTaskKind({
+      resolveHostTrust: async () => ({ status: 'trusted' }),
+      testConnection: async () => {},
+      installRemoteCli: async () => {},
+      runDaemonServiceCommand: async () => {},
+      runRelayRuntimeCommand: async () => {},
+      runPersonalHomeCommand: async (command) => {
+        calls.push(command);
+        const { args } = command;
+        if (args.includes('approve') && refuse === 'ssh_connect_failed') throw new SystemTaskExecutionError(refuse, 'Connection closed');
+        if (args.includes('approve')) return refuse
+          ? { success: false, error: { code: 'present_user_required', message: link } }
+          : { success: true };
+        if (args[0] !== 'home' || args[1] !== 'create') return { ok: true, data: {} };
+        return {
+          v: 1, ok: true, kind: 'personal_home_create',
+          data: {
+            status: 'complete', profileId: 'remote-profile', channel: 'stable', mode: 'user',
+            homeServerIdentityId: descriptor.homeServerIdentityId, canonicalServerUrl: descriptor.canonicalServerUrl,
+            accountCreated, descriptor, accountServiceLink: { kind: 'not_requested' },
+          },
+        };
+      },
+    });
+    const appPrompts: unknown[] = [];
+    const events: unknown[] = [];
+    const result = await kind.run({
+      params: {
+        action: 'personalHome.create', relayRuntime: { channel: 'stable', mode: 'user' },
+        ssh: { target: 'dev@example.test', auth: 'agent' },
+        ...(signInInvokingApp ? { signInInvokingApp } : {}),
+      },
+      emit: (event) => { events.push(event); },
+      prompt: async (prompt) => {
+        expect(calls.some(({ args }) => args[0] === 'home' && args[1] === 'create')).toBe(true);
+        appPrompts.push({ kind: prompt.kind, data: prompt.data });
+        return { link };
+      },
+    });
+    expect(result).toMatchObject({ personalHome: { status: 'complete', accountCreated, descriptor } });
+    expect(appPrompts).toEqual(signInInvokingApp ? [{
+      kind: 'personal_home.app_sign_in.v1', data: { descriptor },
+    }] : []);
+    const approvalCalls = calls.filter(({ args }) => args.includes('approve'));
+    if (!signInInvokingApp) {
+      expect(approvalCalls).toEqual([]);
+      return;
+    }
+    const create = calls.find(({ args }) => args[0] === 'home' && args[1] === 'create')!;
+    expect(approvalCalls).toEqual([expect.objectContaining({
+      ssh: create.ssh, auth: create.auth, knownHostsMode: create.knownHostsMode, channel: create.channel,
+      args: ['auth', 'approve', '--server', 'remote-profile', '--no-persist', '--request-json-stdin', '--confirm', '--json'],
+      input: link, resultContract: 'approval',
+    })]);
+    expect(result).toMatchObject({ personalHome: { appSignIn: refuse
+      ? { kind: 'failed', code: refuse }
+      : { kind: 'approved' } } });
+    expect(JSON.stringify({ result, events, appPrompts })).not.toContain(link);
+  });
+
   it('rejects secret-bearing or extra remote create fields instead of projecting them', async () => {
     const runPersonalHomeCommand = vi.fn(async () => ({
       v: 1, ok: true, kind: 'personal_home_create',

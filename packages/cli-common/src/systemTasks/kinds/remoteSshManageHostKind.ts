@@ -1,4 +1,5 @@
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { PERSONAL_HOME_APP_SIGN_IN_PROMPT_KIND } from '@happier-dev/protocol/system/tasks/promptPayloadContracts';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import type { HomeConnectionDescriptorV1, SystemTaskJsonObject, SystemTaskJsonValue } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
@@ -114,7 +115,7 @@ export type RemoteSshManageHostDeps = Readonly<{
     mode: 'user' | 'system';
     args: readonly string[];
     input?: string;
-    resultContract?: 'create' | 'json' | 'task';
+    resultContract?: 'create' | 'json' | 'task' | 'approval';
     timeoutMs?: number | null;
     signal?: AbortSignal;
   }>) => Promise<SystemTaskJsonObject>;
@@ -639,7 +640,7 @@ export function createRemoteSshManageHostTaskKind(
             timeoutMs: null,
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
-          const created = parseRemotePersonalHomeCreateResult(raw, { channel: runtimeChannel, mode: runtimeMode });
+          const { profileId, ...created } = parseRemotePersonalHomeCreateResult(raw, { channel: runtimeChannel, mode: runtimeMode });
           let pairing: DirectHomeQrResult | Readonly<{ kind: 'not_requested' }> = { kind: 'not_requested' };
           if (parsed.pairDevice) {
             if (!deps.runPersonalHomePairDevice) {
@@ -683,9 +684,39 @@ export function createRemoteSshManageHostTaskKind(
               }
             }
           }
+          let appSignIn: Readonly<{ kind: 'approved' } | { kind: 'failed'; code: string }> | undefined;
+          if (parsed.signInInvokingApp) {
+            appSignIn = { kind: 'failed', code: 'app_pairing_unavailable' };
+            try {
+              const answer = await ctx.prompt({
+                kind: PERSONAL_HOME_APP_SIGN_IN_PROMPT_KIND,
+                stepId: 'personal_home.app_sign_in',
+                message: 'Creating the remote Personal Home',
+                data: { descriptor: created.descriptor },
+              });
+              if (answer && typeof answer === 'object' && 'link' in answer && typeof answer.link === 'string' && answer.link) {
+                const approval = await deps.runPersonalHomeCommand({
+                  ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, mode: runtimeMode,
+                  args: ['auth', 'approve', '--server', profileId, '--no-persist', '--request-json-stdin', '--confirm', '--json'],
+                  resultContract: 'approval', input: answer.link, timeoutMs: null,
+                  ...(ctx.signal ? { signal: ctx.signal } : {}),
+                });
+                if (approval.success === true) {
+                  appSignIn = { kind: 'approved' };
+                } else {
+                  const code = isJsonObject(approval.error) ? approval.error.code : null;
+                  appSignIn = { kind: 'failed', code: typeof code === 'string' && /^[a-z][a-z0-9_]*$/iu.test(code)
+                    ? code : 'invalid_cli_response' };
+                }
+              }
+            } catch (error) {
+              appSignIn = { kind: 'failed', code: ctx.signal?.aborted ? 'cancelled'
+                : error instanceof SystemTaskExecutionError ? error.code : 'cli_command_failed' };
+            }
+          }
           return {
             action: parsed.action,
-            personalHome: { ...created, pairing, invokingClientEnrollment },
+            personalHome: { ...created, pairing, invokingClientEnrollment, ...(appSignIn ? { appSignIn } : {}) },
           } satisfies SystemTaskJsonObject;
         }
 
@@ -1087,6 +1118,7 @@ type RemoteSshManageHostParams = Readonly<{
   personalHomeOperation?: Readonly<{ archivePath?: string; outputPath?: string }>;
   pairDevice: boolean;
   enrollInvokingClient: boolean;
+  signInInvokingApp: boolean;
   replaceServices: boolean;
   switchChannel: boolean;
 }>;
@@ -1117,6 +1149,9 @@ function parseRemoteSshManageHostParams(params: unknown): RemoteSshManageHostPar
   }
   if (record.enrollInvokingClient !== undefined && typeof record.enrollInvokingClient !== 'boolean') {
     throw new SystemTaskExecutionError('invalid_params', 'enrollInvokingClient must be a boolean.');
+  }
+  if (record.signInInvokingApp !== undefined && typeof record.signInInvokingApp !== 'boolean') {
+    throw new SystemTaskExecutionError('invalid_params', 'signInInvokingApp must be a boolean.');
   }
   if (record.replaceServices !== undefined && typeof record.replaceServices !== 'boolean') {
     throw new SystemTaskExecutionError('invalid_params', 'replaceServices must be a boolean.');
@@ -1162,6 +1197,7 @@ function parseRemoteSshManageHostParams(params: unknown): RemoteSshManageHostPar
     serviceMode,
     pairDevice: record.pairDevice === true,
     enrollInvokingClient: record.enrollInvokingClient === true,
+    signInInvokingApp: record.signInInvokingApp === true,
     replaceServices: record.replaceServices === true,
     switchChannel: record.switchChannel === true,
     ...(relayRuntime ? { relayRuntime } : {}),
@@ -1220,6 +1256,7 @@ function parseRemotePersonalHomeCreateResult(
   expected: Readonly<{ channel: RemoteSshTaskChannel; mode: 'user' | 'system' }>,
 ): Readonly<{
   status: 'complete';
+  profileId: string;
   homeServerIdentityId: string;
   canonicalServerUrl: string;
   accountCreated: boolean;
@@ -1256,6 +1293,7 @@ function parseRemotePersonalHomeCreateResult(
   }
   return {
     status: 'complete',
+    profileId: data.profileId,
     homeServerIdentityId: data.homeServerIdentityId,
     canonicalServerUrl: data.canonicalServerUrl,
     accountCreated: data.accountCreated,

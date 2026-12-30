@@ -249,7 +249,7 @@ describe('auth approve request pairing context', () => {
   });
 
   it.each([
-    'interactive approval', 'fallback label', 'explicit confirmation', 'keyless', 'rootless data-key',
+    'interactive approval', 'fallback label', 'explicit confirmation', 'CX56 device link on stdin', 'CX56 present user refusal on stdin', 'keyless', 'rootless data-key',
     'other Account', 'wrong Home', 'decline', 'non-interactive',
     'invalid local invite', 'mismatched pair ID', 'mismatched expiry',
   ] as const)(
@@ -296,7 +296,8 @@ describe('auth approve request pairing context', () => {
       });
       vi.resetModules();
       const { writeCredentialsLegacy, writeCredentialsDataKey, writeCredentialsTokenOnly } = await import('@/persistence');
-      if (scenario === 'keyless') await writeCredentialsTokenOnly({ token });
+      const linkOnStdin = scenario.startsWith('CX56') || scenario === 'wrong Home' || scenario === 'other Account';
+      if (scenario === 'keyless' || linkOnStdin) await writeCredentialsTokenOnly({ token });
       else if (scenario === 'rootless data-key') {
         await writeCredentialsDataKey({ token, machineKey: key, publicKey: tweetnacl.box.keyPair.fromSecretKey(key).publicKey });
       }
@@ -314,7 +315,7 @@ describe('auth approve request pairing context', () => {
         }
         if (target.pathname === '/v1/account/profile') return Response.json({ id: 'fixture-account', username: 'fixture-user' });
         if (target.pathname === '/v1/account/encryption/currentness') {
-          return Response.json(createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', contentKeyFingerprint }));
+          return Response.json(createAccountEncryptionCurrentnessFixture(linkOnStdin ? { mode: 'plain' } : { mode: 'e2ee', contentKeyFingerprint }));
         }
         if (init?.method === 'POST') posts.push(target.pathname);
         if (target.pathname === '/v1/auth/pairing/start') {
@@ -322,6 +323,7 @@ describe('auth approve request pairing context', () => {
             direction: 'requester_displays', pairId: invite.pairId, expiresAtMs: invite.expiresAtMs,
             secretHash: Buffer.from(deriveHomeQrRendezvousVerifierV2(qrSecret)).toString('base64url'),
           });
+          if (scenario === 'CX56 present user refusal on stdin') return Response.json({ error: 'present_user_required' }, { status: 403 });
           if (scenario === 'other Account') return Response.json({ error: 'pair_id_conflict' }, { status: 409 });
           started = true;
           return Response.json({
@@ -352,12 +354,13 @@ describe('auth approve request pairing context', () => {
           const body = JSON.parse(String(init?.body));
           expect(body).toMatchObject({
             pairId: invite.pairId, homeServerIdentityId: home.homeServerIdentityId,
-            publicKey: Buffer.from(requesterPublicKey).toString('base64'), responseKind: 'dataKey',
+            publicKey: Buffer.from(requesterPublicKey).toString('base64'), responseKind: linkOnStdin ? 'tokenOnly' : 'dataKey',
           });
           const opened = openHomeQrProvisioningResponseV2({
             direction: invite.direction, pairId: invite.pairId, homeServerIdentityId: home.homeServerIdentityId,
             requesterPublicKey, qrSecret, issuedAtMs: invite.issuedAtMs, expiresAtMs: invite.expiresAtMs,
           }, Buffer.from(body.response, 'base64'), Date.now());
+          if (opened?.type === 'tokenOnly') openedContent = opened;
           if (opened?.type === 'dataKey') {
             openedContent = openAccountScopedBlobCiphertext({
               kind: 'account_settings', ciphertext, material: { type: 'dataKey', machineKey: opened.key },
@@ -369,8 +372,15 @@ describe('auth approve request pairing context', () => {
       }));
       const { handleAuthApprove } = await import('./approve');
       vi.spyOn(process, 'exit').mockImplementation((code): never => { throw new Error(`process.exit:${code}`); });
-      const args = ['--json', link, ...(!interactive && scenario !== 'non-interactive' ? ['--confirm'] : [])];
+      if (linkOnStdin) {
+        const input = new PassThrough();
+        vi.spyOn(process, 'stdin', 'get').mockReturnValue(input as unknown as typeof process.stdin);
+        input.end(`${link}\n`);
+      }
+      const args = ['--json', ...(linkOnStdin ? ['--request-json-stdin'] : [link]),
+        ...(!interactive && scenario !== 'non-interactive' ? ['--confirm'] : [])];
       const refusals: Partial<Record<typeof scenario, string>> = {
+        'CX56 present user refusal on stdin': 'present_user_required',
         keyless: 'TERMINAL_PROVISIONING_MATERIAL_INVALID',
         'rootless data-key': 're_link_required',
         'other Account': 'pair_id_conflict',
@@ -382,15 +392,17 @@ describe('auth approve request pairing context', () => {
         'mismatched expiry': 'HOME_QR_APPROVAL_ACKNOWLEDGMENT_MISMATCH',
       };
       const code = refusals[scenario];
-      if (scenario === 'non-interactive' || scenario === 'invalid local invite'
+      if (scenario === 'CX56 present user refusal on stdin' || scenario === 'non-interactive' || scenario === 'invalid local invite'
         || scenario === 'mismatched pair ID' || scenario === 'mismatched expiry') {
         const { handleAuthCliCommand } = await import('../auth');
         const stdout = captureStdoutJsonOutput();
         const commandArgs = ['auth', 'approve', ...args];
+        const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
         await expect(handleAuthCliCommand({ args: commandArgs, rawArgv: commandArgs, terminalRuntime: null }))
           .rejects.toThrow('process.exit:1');
         expect(stdout.json()).toMatchObject({ success: false, error: { code } });
-        expect(posts).toEqual(scenario === 'mismatched pair ID' || scenario === 'mismatched expiry'
+        expect(JSON.stringify(stderr.mock.calls)).not.toContain(link);
+        expect(posts).toEqual(scenario === 'CX56 present user refusal on stdin' || scenario === 'mismatched pair ID' || scenario === 'mismatched expiry'
           ? ['/v1/auth/pairing/start'] : []);
       } else if (code) {
         await expect(handleAuthApprove(args)).rejects.toMatchObject({
@@ -403,7 +415,7 @@ describe('auth approve request pairing context', () => {
         const stdout = captureStdoutJsonOutput();
         await expect(handleAuthApprove(args)).resolves.toBeUndefined();
         expect(stdout.json()).toEqual({ success: true });
-        expect(openedContent).toEqual(payload);
+        expect(openedContent).toEqual(linkOnStdin ? { type: 'tokenOnly' } : payload);
       }
       if (interactive) {
         expect(terminal.question).toContain(scenario === 'fallback label' ? 'Unknown device' : 'Fixture Browser');

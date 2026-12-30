@@ -41,12 +41,12 @@ export function createPersonalHomeCreateAction(account: LazyActionAccountContext
         if (!canSetUpPersonalHomeOverSsh()) return fail('personal_home_setup_unavailable');
         const runner = runnerOverride ?? getSystemTasksRunner();
         if (runner.mode !== 'tauri') return fail('personal_home_setup_unavailable');
+        const mountedChecklist = sshDraftSecrets !== undefined && context.surface === 'ui' && context.authority === 'present_user';
         const start = (form: RemoteSshBootstrapFormState, assertTargetCurrent = assertCurrent) => startRemoteSshBootstrapTask({
-            runner, relayUrl: account.endpointUrl, intent: 'personalHome.create',
+            runner, relayUrl: account.endpointUrl, intent: 'personalHome.create', signInInvokingApp: mountedChecklist,
             startSpec: async spec => (await startAdmittedRemoteHostSystemTask({ runner, assertCurrent: assertTargetCurrent, assertAccountCurrent: assertCurrent,
                 signal: context.signal, accountScope: lifetime.scope }, spec)).taskId,
         }, form);
-        const mountedChecklist = sshDraftSecrets !== undefined && context.surface === 'ui' && context.authority === 'present_user';
         const secrets = mountedChecklist ? sshDraftSecrets : undefined;
         const taskId = 'savedHostId' in input
             ? await withRemoteHostSshConfig(account, { hostId: input.savedHostId, expectedRevision: input.expectedHostRevision },

@@ -1,6 +1,6 @@
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import type { SystemTaskResult, SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
-import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { SystemTaskRunState, SystemTaskRunner } from '../types';
 import { resolvePreferredPublicReleaseRingLabelForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
@@ -14,6 +14,7 @@ export type RemoteSshTaskTarget = Readonly<{
     webappUrl?: string; publicRelayUrl?: string; serviceMode?: 'user' | 'none';
     enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
     intent?: 'machineSetup' | 'personalHome.create';
+    signInInvokingApp?: boolean;
     startSpec?: (spec: SystemTaskSpec) => Promise<string>;
 }>;
 
@@ -25,11 +26,18 @@ export async function adoptCreatedPersonalHome(result: SystemTaskResult | null |
     const data = result?.ok ? result.data : null;
     const personalHome = data && typeof data === 'object' && 'personalHome' in data ? data.personalHome : null;
     if (!personalHome || typeof personalHome !== 'object' || !('descriptor' in personalHome)) return null;
+    return await adoptCreatedPersonalHomeDescriptor(HomeConnectionDescriptorV1Schema.parse(personalHome.descriptor), suggestedName);
+}
+
+export async function adoptCreatedPersonalHomeDescriptor(
+    descriptor: HomeConnectionDescriptorV1,
+    suggestedName?: string,
+    signal?: AbortSignal,
+): Promise<ServerProfile> {
     return await adoptHomeProfile({
-        descriptor: HomeConnectionDescriptorV1Schema.parse(personalHome.descriptor),
-        source: 'manual', preserveUserLabel: true, descriptorAuthority: 'current_connection_observation',
+        descriptor, source: 'manual', preserveUserLabel: true, descriptorAuthority: 'current_connection_observation',
         ...(suggestedName ? { suggestedName } : {}),
-    });
+    }, signal);
 }
 
 /** One imperative task producer for the hook and the Action client. */
@@ -41,7 +49,8 @@ export async function startRemoteSshBootstrapTask(options: RemoteSshTaskTarget, 
     const startSpec = options.startSpec ?? ((spec: SystemTaskSpec) => options.runner.start(spec));
     return startSpec(options.intent === 'personalHome.create'
         ? buildRemoteSshManageHostSystemTaskSpec({ ...ssh, action: 'personalHome.create', channel,
-            relayRuntime: { channel, mode: 'user' }, enrollInvokingClient: true, serviceMode: 'none' })
+            relayRuntime: { channel, mode: 'user' }, enrollInvokingClient: true, serviceMode: 'none',
+            signInInvokingApp: options.signInInvokingApp })
         : buildRemoteSshBootstrapMachineSystemTaskSpec({ ...ssh, relayUrl: options.relayUrl, webappUrl: options.webappUrl,
             publicRelayUrl: options.publicRelayUrl, homeTarget: options.homeTarget, serviceMode: options.serviceMode,
             enrollmentIdentity: options.enrollmentIdentity, expectedAccountId: options.expectedAccountId,

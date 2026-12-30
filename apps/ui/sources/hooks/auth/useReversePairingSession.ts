@@ -82,6 +82,7 @@ function isTransientStatus(status: number): boolean {
 export function useReversePairingSession(params: Readonly<{
     enabled: boolean;
     targetProfileId: string | null;
+    renewOnExpiry?: boolean;
     repairAccountId?: string;
     beforeAdoption?: (signal: AbortSignal) => Promise<(() => void) | undefined>;
 }>): Readonly<{
@@ -581,7 +582,7 @@ export function useReversePairingSession(params: Readonly<{
         void start();
     }, [params.enabled, start]);
 
-    const renewExpired = presentation.phase === 'expired' && presentation.renew;
+    const renewExpired = params.renewOnExpiry !== false && presentation.phase === 'expired' && presentation.renew;
     React.useEffect(() => {
         if (!params.enabled || !renewExpired) return;
         const renewWhenVisible = () => {

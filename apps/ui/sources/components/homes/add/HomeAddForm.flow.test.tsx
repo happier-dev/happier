@@ -270,8 +270,8 @@ describe('Add a Home as a flow sheet', () => {
     await screen.unmount();
   });
 
-  it('goes on to sign in to the Home it made over SSH, saved as that server described it', async () => {
-    const host = createPersonalHomeOverSshHost();
+  it('keeps the SSH Home and opens sign-in when the server refuses App approval', async () => {
+    const host = createPersonalHomeOverSshHost({ appSignInFailure: 'present_user_required' });
     vi.stubGlobal('isTauri', true);
     vi.stubGlobal('__TAURI_INTERNALS__', host.internals);
     const chromes: Card[] = [];
@@ -292,7 +292,7 @@ describe('Add a Home as a flow sheet', () => {
     await screen.pressByTestIdAsync('add-home-sheet.primary');
 
     await vi.waitFor(() => expect(screen.findByTestId('already-use-happier.pane.home-sign-in')).not.toBeNull());
-    expect(host.setups()).toEqual([expect.objectContaining({ params: expect.not.objectContaining({ pairDevice: true }) })]);
+    expect(host.setups()).toEqual([expect.objectContaining({ params: expect.objectContaining({ signInInvokingApp: true }) })]);
     expect(chromes.at(-1)).toMatchObject({ screenKey: 'sign_in', title: 'How will you sign in to devbox?' });
     expect(chromes.at(-1)?.back).toBeUndefined();
     const { listServerProfiles } = await import('@/sync/domains/server/serverProfiles');

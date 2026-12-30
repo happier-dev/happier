@@ -35,6 +35,7 @@ export function buildRemoteSshManageHostSystemTaskSpec(params: Readonly<{
         mode?: 'user' | 'system';
     }>;
     enrollInvokingClient?: boolean;
+    signInInvokingApp?: boolean;
     personalHomeRelocation?: Readonly<{
         operationId: string;
         destinationMachineId: string;
@@ -90,6 +91,7 @@ export function buildRemoteSshManageHostSystemTaskSpec(params: Readonly<{
             ...(params.enrollInvokingClient !== undefined
                 ? { enrollInvokingClient: params.enrollInvokingClient }
                 : {}),
+            ...(params.signInInvokingApp ? { signInInvokingApp: true } : {}),
             ...(params.personalHomeRelocation
                 ? {
                     personalHomeRelocation: {

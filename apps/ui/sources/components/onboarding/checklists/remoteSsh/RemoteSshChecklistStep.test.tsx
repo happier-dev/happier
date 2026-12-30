@@ -615,14 +615,23 @@ describe('RemoteSshChecklistStep', () => {
     });
 
     it('routes the remote Personal Home plan through the canonical remote host action', async () => {
-        const runnerHarness = createRunner();
+        const runnerHarness = createRunner({
+            startBehavior: (spec, taskId) => spec.kind === 'local.ssh.discoverConfiguredHosts.v1' ? {
+                taskId,
+                snapshot: {
+                    taskId, status: 'succeeded', currentStepId: null, latestMessage: null,
+                    awaitingInput: false, cancelRequested: false, events: [],
+                    result: { protocolVersion: 1, taskId, ok: true, data: [] },
+                },
+            } : undefined,
+        });
         let primary: { onPress: (() => void) | (() => Promise<void>); disabled: boolean } | null = null;
 
         const screen = await renderScreen(React.createElement(RemoteSshChecklistStep, {
             testID: 'remote-ssh-step',
             mode: 'remoteRelayHost',
             relayUrl: 'https://relay.example.test',
-            runner: runnerHarness.runner,
+            runner: { ...runnerHarness.runner, mode: 'tauri' },
             initialDraft: {
                 username: 'dev',
                 host: 'example.test',
@@ -660,14 +669,18 @@ describe('RemoteSshChecklistStep', () => {
             await (requirePrimary().onPress as any)?.();
         });
 
-        expect(runnerHarness.startSpy).toHaveBeenCalledTimes(1);
-        const spec = runnerHarness.startSpy.mock.calls[0]?.[0] as SystemTaskSpec | undefined;
+        const setups = runnerHarness.startSpy.mock.calls
+            .map(([candidate]) => candidate as SystemTaskSpec)
+            .filter((candidate) => candidate.kind === 'remote.ssh.manageHost.v1');
+        expect(setups).toHaveLength(1);
+        const [spec] = setups;
         expect(spec).toMatchObject({
             kind: 'remote.ssh.manageHost.v1',
             params: {
                 action: 'personalHome.create',
                 relayRuntime: { mode: 'user' },
                 enrollInvokingClient: true,
+                signInInvokingApp: true,
                 ssh: { target: 'dev@example.test', auth: 'agent' },
             },
         });
