@@ -6,7 +6,7 @@ import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspac
 import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
-import { invokeTestInstanceHandler, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { createDeferred, invokeTestInstanceHandler, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
@@ -220,7 +220,9 @@ describe('/projects/results', () => {
 
         await act(async () => {
             const owner = storage.getState();
-            owner.updateArtifact({ ...owner.artifacts[id(1)]!, bodyVersion: 3, body: newerBody });
+            const held = owner.artifacts[id(1)];
+            if (!held?.isDecrypted) throw new Error('The opened result is not held');
+            owner.updateArtifact({ ...held, bodyVersion: 3, body: newerBody });
         });
         expect(textOf(page.findHostByTestId(row(1))!)).toContain(t('sessionWork.allResults.latest', { n: 3 }));
         expect(textOf(page.findHostByTestId('results:detail')!)).toContain(pinnedBody);
@@ -236,7 +238,7 @@ describe('/projects/results', () => {
     });
 
     it('shows the results the App already holds and says that the rest is still being read', async () => {
-        const list = Promise.withResolvers<void>();
+        const list = createDeferred<void>();
         fixture.inventory = [document(1, 'Held return'), document(2, 'Later return')];
         fixture.holdList = () => list.promise;
         act(() => storage.getState().addArtifact({ id: id(1), title: 'Held return', isDecrypted: true, sourceServerId: serverId(),
