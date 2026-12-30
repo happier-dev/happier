@@ -39,7 +39,7 @@ import { decodeMachineStoredContent } from '../../../../server/sources/storage/s
 import { db } from '../../../../server/sources/storage/db';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { createMachinePreset, readMachinePresetRecipientCensus } from '../../../../server/sources/app/machines/managed/machinePresetService';
-import { createMachinePool } from '../../../../server/sources/app/machines/pools/machinePoolService';
+import { createMachinePool, resolveMachinePool } from '../../../../server/sources/app/machines/pools/machinePoolService';
 import type { MachineDaemonPresenceSocketServer } from '../../../../server/sources/app/machines/machineDaemonPresence';
 import { openResourceDataKeyEnvelope, readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
@@ -236,6 +236,8 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
     seed.retire();
     const poolId = randomUUID();
     const exactId = randomUUID();
+    const sessionPoolId = randomUUID();
+    const otherSessionPoolId = randomUUID();
     const pooledId = randomUUID();
     const failurePresets = { 'missing-payload-root': randomUUID(), 'invalid-archive': randomUUID(), stderr: randomUUID(), 'missing-native-option': randomUUID() };
     const controller = { machineId: home.machineId, installationId: home.installationId };
@@ -286,6 +288,22 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
     } };
     await controllerHome.prepareControllerProvisioner(manifest);
     const controllerCredentials = readS0ControllerCredentials(home);
+    if (unprepared) {
+        for (const id of [sessionPoolId, otherSessionPoolId]) {
+            const name = await prepareCurrentE2eePrivateLabelForAccount(member.id,
+                { entity: 'machine_pool', field: 'name', id }, 'Session computers');
+            const saved = await createMachinePool({ accountId: member.id, io: presence,
+                authentication: { authenticationAuthority: 'present_user' }, input: { poolId: id, name,
+                    members: [{ presetId: exactId, priorityTier: 0, enabled: true, maximumMachines: 1, sessionsPerMachine: 1 }] } });
+            expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
+        }
+    }
+    const resolveSessionPool = (poolId: string, requestKey: string) => resolveMachinePool({
+        accountId: member.id, authentication: { authenticationAuthority: 'present_user' }, io: presence,
+        input: { poolId, requestKey, purpose: 'session' },
+    });
+    const projectFilesSource = { target: { serverId: home.serverId, machineId: memberMachineId }, directory: homeDirectory };
+    const savedChoices = { roleId: 'reviewer', title: 'Review these files', permissionMode: 'default' } as const;
     const ownerActions = createCliActionExecutorFromCredentials({ credentials: controllerCredentials,
         readCredentials: async () => controllerCredentials, serverId: home.serverId,
         serverIdentityId: home.serverId, serverApiUrl: home.baseUrl, machineId: home.machineId });
@@ -400,26 +418,49 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
         type FollowUpResult = { ok?: boolean; data?: { kind?: string; artifactId?: string }; error?: { code?: string;
             failureCause?: { phase?: string } } };
         let invokeFollowUp: ((newRequestId?: string) => Promise<FollowUpResult>) | undefined;
+        let invokeWithoutFiles: (() => Promise<FollowUpResult>) | undefined;
         const invokeAcquire = async (requestId: string) => {
             const accountCliHome = await mkdtemp(join(home.baseDir, 'account-cli-'));
             await seedCliDataKeyAuthForServer({
                 cliHome: accountCliHome, serverUrl: home.baseUrl, token: requester.token, ...requester.encryption,
             });
+            const selection = await resolveSessionPool(sessionPoolId, requestId);
+            if (!selection.ok || selection.value.kind !== 'start_preset') throw new Error(JSON.stringify(selection));
             const spawn = {
+                ...savedChoices,
                 directory: { kind: 'path', path: homeDirectory },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-                sessionPlacement: { kind: 'preset', homeId: home.serverId, presetId },
+                sessionPlacement: { kind: 'preset', homeId: selection.value.preset.homeId,
+                    presetId: selection.value.preset.id, poolId: selection.value.poolId,
+                    projectFiles: { kind: 'copy_once' }, projectFilesSource },
                 initialInput: { text: "Open the member's `literal` $draft" },
             };
             const sourceRuntime = fileURLToPath(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url));
             const entry = fileURLToPath(new URL('../../index.ts', import.meta.url));
             const env = { ...process.env, HAPPIER_HOME_DIR: accountCliHome, HAPPIER_SERVER_URL: home.baseUrl,
                 HAPPIER_CLI_INVOKER_NAME: 'happier', NO_COLOR: '1' };
-            const cli = await promisify(execFile)(process.execPath, [
-                '--conditions=happier-source', '--import', sourceRuntime, entry, 'actions', 'invoke', 'session.spawn_new',
-                '--input-json', JSON.stringify(spawn), '--request-id', requestId, '--yes', '--json',
-            ], { env }).catch(error => ({ stdout: typeof error.stdout === 'string' ? error.stdout : '' }));
-            const output = JSON.parse(cli.stdout) as { ok?: boolean; data?: { acquire?: unknown; command?: string }; error?: { code?: string; failureCause?: { phase?: string } } };
+            type AcquireOutput = { ok?: boolean; data?: { acquire?: unknown; command?: string };
+                error?: { code?: string; failureCause?: { phase?: string } } };
+            const startFromTerminal = async (sessionPlacement: Omit<typeof spawn.sessionPlacement, 'poolId'> & { poolId?: string },
+                cliRequestId: string): Promise<AcquireOutput> => {
+                const child = await promisify(execFile)(process.execPath, [
+                    '--conditions=happier-source', '--import', sourceRuntime, entry, 'actions', 'invoke', 'session.spawn_new',
+                    '--input-json', JSON.stringify({ ...spawn, sessionPlacement }), '--request-id', cliRequestId, '--yes', '--json',
+                ], { env }).catch(error => ({ stdout: typeof error.stdout === 'string' ? error.stdout : '' }));
+                return JSON.parse(child.stdout) as AcquireOutput;
+            };
+            const { poolId, ...exactPlacement } = spawn.sessionPlacement;
+            const selectedCount = await db.managedMachine.count({ where: { presetId: exactId } });
+            await expect(startFromTerminal({ ...exactPlacement, poolId }, randomUUID())).resolves.toMatchObject({
+                ok: false, error: { code: 'full_access_required' },
+            });
+            expect(await db.managedMachine.count({ where: { presetId: exactId } })).toBe(selectedCount);
+            for (const id of [sessionPoolId, otherSessionPoolId]) {
+                await expect(resolveSessionPool(id, randomUUID())).resolves.toMatchObject({
+                    ok: true, value: { kind: 'start_preset', poolId: id, preset: { id: exactId } },
+                });
+            }
+            const output = await startFromTerminal(exactPlacement, requestId);
             expect(output.ok, [output.error?.code, output.error?.failureCause?.phase].filter(Boolean).join(' / ')).toBe(true);
             followUpCommand = output.data?.command;
             expect(Boolean(followUpCommand?.startsWith('happier actions invoke session.spawn_new '))).toBe(true);
@@ -431,8 +472,20 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
                     .catch(error => ({ stdout: typeof error.stdout === 'string' ? error.stdout : '' }));
                 return JSON.parse(child.stdout) as FollowUpResult;
             };
+            const accepted = ManagedAcceptedV1Schema.parse(output.data?.acquire);
+            const withoutFilesRequestId = randomUUID();
+            invokeWithoutFiles = async () => {
+                const child = await promisify(execFile)(process.execPath, [
+                    '--conditions=happier-source', '--import', sourceRuntime, entry, 'actions', 'invoke', 'session.spawn_new',
+                    '--managed-id', accepted.managedId, '--request-id', withoutFilesRequestId, '--json', '--input-json',
+                    JSON.stringify({ ...spawn, creationKey: `manual:${withoutFilesRequestId}`, sessionPlacement: {
+                        kind: 'preset', homeId: exactPlacement.homeId, presetId: exactPlacement.presetId,
+                    } }),
+                ], { env }).catch(error => ({ stdout: typeof error.stdout === 'string' ? error.stdout : '' }));
+                return JSON.parse(child.stdout) as FollowUpResult;
+            };
             expect(await db.session.count({ where: { accountId: requester.accountId } })).toBe(0);
-            return { ok: true as const, result: ManagedAcceptedV1Schema.parse(output.data?.acquire) };
+            return { ok: true as const, result: accepted };
         };
         const injected = scenario === 'admin' ? fault : scenario;
         let guestStartupError: unknown;
@@ -567,6 +620,7 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
                 .toMatchObject({ accountId: member.id, accessClass: 'restricted' });
             expect(terminal).toMatchObject({ state: 'succeeded', actionId: 'machines.managed.acquire' });
             const managed = await db.managedMachine.findFirstOrThrow({ where: { enrolledMachineId: guest.machineId } });
+            expect(managed).toMatchObject({ machinePoolId: null, presetId: exactId, admittedInput: { enrollmentAccountId: member.id } });
             const open = await invokeFollowUp?.();
             expect(open?.ok, [open?.error?.code, open?.error?.failureCause?.phase].filter(Boolean).join(' / ')).toBe(true);
             expect(open?.data).toMatchObject({ kind: 'approval_request_created', artifactId: expect.any(String) });
@@ -587,6 +641,8 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
                 const artifactStore = createCliApprovalsArtifactStore({ credentials, serverId: home.serverId,
                     serverIdentityId: home.serverId, serverHttpBaseUrl: home.baseUrl });
                 let currentMachineId = home.machineId;
+                let reviewingCopy = true;
+                let reviewedCopyInput: unknown;
                 const app = createActionExecutor({
                     approvalsGet: artifactStore.approvalsGet, approvalsUpdate: artifactStore.approvalsUpdate,
                     isApprovalExecutionOriginCurrent: async ({ origin }) => origin.machineId === currentMachineId
@@ -600,6 +656,13 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
                             directory: { kind: 'path', path: homeDirectory },
                             initialInput: { text: "Open the member's `literal` $draft" },
                         });
+                        expect(admittedInput).toMatchObject(savedChoices);
+                        if (reviewingCopy) {
+                            reviewedCopyInput = admittedInput;
+                            // The guest fixture supports Session birth. Project Open transport has its own composed test.
+                            return { ok: false as const, errorCode: 'target_unavailable',
+                                error: 'Project Open is unavailable in this transport', effectAttempted: false };
+                        }
                         const result = await pressAsMember('session.spawn_new', admittedInput, guest.machineId, requester, [], context.actionRequestId);
                         return result.ok ? result.result : result;
                     },
@@ -623,8 +686,20 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
                     .resolves.toMatchObject({ ok: true });
                 expect(await invokeFollowUp?.(declinedRequestId)).toMatchObject({ ok: false, error: { code: 'approval_rejected' } });
                 expect(await db.session.count({ where: { accountId: requester.accountId } })).toBe(0);
+                const copyDecision = await app.execute('approval.request.decide', decide, press);
+                expect(copyDecision, JSON.stringify(copyDecision)).toMatchObject({
+                    ok: true, result: { status: 'failed', execution: { ok: false } },
+                });
+                expect(reviewedCopyInput, JSON.stringify(copyDecision)).toMatchObject({ ...savedChoices, sessionPlacement: {
+                    kind: 'machine', target: { serverId: home.serverId, machineId: guest.machineId },
+                    projectFiles: { kind: 'copy_once' }, projectFilesSource,
+                } });
+                const withoutFiles = await invokeWithoutFiles?.();
+                const withoutFilesId = withoutFiles?.data?.artifactId;
+                if (!withoutFilesId) throw new Error('Expected the separate Session approval without Project files');
+                reviewingCopy = false;
                 managedStartRead = undefined;
-                const decision = await app.execute('approval.request.decide', decide, press);
+                const decision = await app.execute('approval.request.decide', { artifactId: withoutFilesId, decision: 'approve' }, press);
                 expect(decision, decision.ok ? undefined : decision.errorCode).toMatchObject({ ok: true,
                     result: { status: 'executed', execution: { ok: true } } });
                 return decision.ok && decision.result && typeof decision.result === 'object'
@@ -633,7 +708,7 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
             expect(managedStartRead).toEqual({ status: 200 });
             expect(launchedSessionId, JSON.stringify(started)).toEqual(expect.any(String));
             expect(started).toMatchObject({ type: 'success', sessionId: launchedSessionId });
-            expect((await invokeFollowUp?.())?.ok).toBe(true);
+            expect((await invokeWithoutFiles?.())?.ok).toBe(true);
             expect(await db.session.count({ where: { accountId: requester.accountId } })).toBe(1);
             expect(await db.session.findUniqueOrThrow({ where: { id: launchedSessionId! } }))
                 .toMatchObject({ accountId: requester.accountId, encryptionMode: 'e2ee', managedCreationId: managed.id });

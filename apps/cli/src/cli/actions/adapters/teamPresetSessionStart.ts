@@ -95,7 +95,9 @@ export async function handleTeamPresetSessionStart(params: Readonly<{
       const target = { serverId: homeId, machineId: machineId };
       const result = await executor.requestRequesterAppSessionStart({
         ...start, executionTarget: target,
-        sessionPlacement: { kind: 'machine', target, ...(placement.projectFiles ? { projectFiles: placement.projectFiles } : {}) },
+        sessionPlacement: { kind: 'machine', target,
+          ...(placement.projectFiles ? { projectFiles: placement.projectFiles } : {}),
+          ...(placement.projectFilesSource ? { projectFilesSource: placement.projectFilesSource } : {}) },
         managedCreation: { homeId, managedId, ...(row.controller ? { controller: row.controller } : {}) },
       }, { surface: 'cli', authority: 'present_user', serverId: home.serverId, serverIdentityId: homeId,
         runtimeAccountId: requesterId, actionRequestId: params.requestId, signal });
@@ -124,7 +126,8 @@ export async function handleTeamPresetSessionStart(params: Readonly<{
 
   // Acquire only the computer. The Session draft stays local in the printed command.
   const acquired = await params.executeAcquire(MANAGED_ACQUIRE_ACTION_ID_V1, {
-    selection: { kind: 'preset', homeId, id: preset.id, revision: preset.revision },
+    selection: { kind: 'preset', homeId, id: preset.id, revision: preset.revision,
+      ...(placement.poolId ? { poolId: placement.poolId } : {}) },
   }, homeId);
   if (!acquired.ok) throwCliActionFailure(acquired);
   if (await tryHandleApprovalRequestCreated({ envelopeKind: 'actions_invoke', json: params.json,

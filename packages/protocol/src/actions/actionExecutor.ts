@@ -709,6 +709,7 @@ import type { SessionContinueWithReplayRpcParams } from '../sessions/continueWit
 import { SessionForkRpcParamsSchema } from '../sessions/fork.js';
 import { readRpcErrorCode } from '../rpc/errors.js';
 import {
+  admitSessionSpawnNewTargetedAuthoringInputV2,
   SessionSpawnNewInputV2Schema,
   SessionSpawnNewMachineActionInputV2Schema,
   SessionSpawnNewHomeActionInputV2Schema,
@@ -720,6 +721,7 @@ import {
   type SessionSpawnNewActionInputV2,
   type SessionSpawnNewInputV2,
 } from '../sessions/creation/sessionSpawnNewInputV2.js';
+import { sessionProjectFilesOpenChildrenV1 } from '../sessions/creation/sessionProjectFilesOpenV1.js';
 import {
   admitActionAgentStartV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, openPersonSessionStartV1, openSessionStartPresetV1, openStartRoleV1, hasConflictingCrewSessionStartV1, createCrewStartDocumentPortsV1, isCallerEngineV1, captureRowPresetSecretBindingsV1, prepareSessionStartActionInvocationV1, readSessionStartPresetV1,
   resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, limitAgentStartToCallerV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1, isTeamPresetStartDecidedByRequesterV1,
@@ -12023,7 +12025,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const { custodian, access: { effectiveAccessClass } } = selected.data;
       const requesterCredentialDisclosure = { ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester',
         accountId, machineId: target.machineId, custodian, effectiveAccessClass }), fullSignIn: false, effectiveAccessClass };
-      const prepared = await prepareApprovalRequest({ deps, actionId, input, actionArgs: input, context: proposalContext });
+      const children = sessionProjectFilesOpenChildrenV1(admitSessionSpawnNewTargetedAuthoringInputV2(input));
+      const prepared = await prepareApprovalRequest({ deps, actionId, input, actionArgs: input, context: proposalContext,
+        ...(children.length ? { hostReviewedChildren: { children } } : {}),
+      });
       if (!prepared) return approvalContextUnavailable();
       if ('ok' in prepared) return prepared;
       const created = await createActionApprovalRequest({ actionId, input, actionArgs: prepared.actionArgs,
