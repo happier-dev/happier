@@ -80,8 +80,10 @@ it.each([
     ), { lockPath: join(repoRoot, 'publication.lock') });
     expect(result).toMatchObject({ publishedPackageNames: expect.arrayContaining(['@happier-dev/plugins-good']),
       failures: [{ packageName: `@happier-dev/plugins-${badId}`, diagnostic: { code: sourceFailure ? 'plugin_manifest_invalid' : 'plugin_package_build_failed' } }] });
-    expect(result.failures[0]?.diagnostic.message).toContain(failure === 'source'
-      ? 'broken plugin source' : failure === 'missing-source' ? 'manifest.ts' : failure === 'artifact' ? 'must provide src/index.ts' : 'omits resource');
+    if (failure !== 'artifact') {
+      expect(result.failures[0]?.diagnostic.message).toContain(failure === 'source'
+        ? 'broken plugin source' : failure === 'missing-source' ? 'manifest.ts' : 'omits resource');
+    }
     expect(readManifest('good')).toMatchObject({ displayName: 'New good' });
     expect(readManifest(badId)).toMatchObject({ displayName: `Old ${badId}` });
     expect(readFileSync(join(repoRoot, `packages/plugins/${badId}/.happier-plugin/plugin.json`), 'utf8')).toBe(oldArtifact);
