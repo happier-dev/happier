@@ -1,3 +1,4 @@
+import { act } from 'react-test-renderer';
 import { expect, it, onTestFinished } from 'vitest';
 
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -5,6 +6,7 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { recordMachineRequestFailed, recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
 
 import { useOfficeComputerChoice } from './useOfficeComputerChoice';
 
@@ -28,5 +30,27 @@ it('offers the computers that are on, never the one that is off or another Accou
             .toEqual(['desktop', 'laptop']));
         await hook.rerender({ accountId: null });
         expect(hook.getCurrent()).toEqual([]);
+    } finally { await hook.unmount(); }
+});
+
+it('offers a computer that comes on, or answers again, while the file is open', async () => {
+    const network = await installSessionOpsNetworkBoundary();
+    onTestFinished(() => network.dispose());
+    const { id: serverId } = await network.addHome('https://office-choice-later.test', 'account-a');
+    const scope = { serverId, accountId: 'account-a' };
+    await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'away', activeAt: Date.now() }),
+        createMachineFixture({ id: 'later', active: false, activeAt: 0 })]);
+    const hook = await renderHook(() => useOfficeComputerChoice({ scope, away: 'away' }));
+    const offered = () => hook.getCurrent().map(computer => computer.machineId);
+    try {
+        expect(offered()).toEqual([]);
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const comesOn = [{ id: 'later', active: true, activeAt: Date.now() }];
+        await act(async () => storage.getState().applyMachineActivityUpdates(comesOn, { sourceServerId: serverId, sourceAccountId: 'account-a' }));
+        expect(offered()).toEqual(['later']);
+        await act(async () => recordMachineRequestFailed({ ...scope, machineId: 'later' }));
+        expect(offered()).toEqual([]);
+        await act(async () => recordMachineRequestSucceeded({ ...scope, machineId: 'later' }));
+        expect(offered()).toEqual(['later']);
     } finally { await hook.unmount(); }
 });
