@@ -352,6 +352,23 @@ describe('PluginSurfaceInteractionBoundary.web', () => {
         expect(screen.findByTestId('plugin-surface-offline-summary:surface-web-column')).toBeNull();
     });
 
+    it('keeps a companion quiet when it was live and then cannot act', async () => {
+        // Live 2026-12-30: the piece of a workbook above a sent message said "read-only until reconnection" while online.
+        const { PluginSurfaceInteractionBoundary } = await import('./PluginSurfaceInteractionBoundary.web');
+        const { PluginSurfaceCompanionContext } = await import('./pluginSurfaceInteractionAvailability');
+        const piece = (enabled: boolean) => (
+            <PluginSurfaceCompanionContext.Provider value>
+                <PluginSurfaceInteractionBoundary surfaceId="surface-web-piece" snapshotTitle="Prices" enabled={enabled} hasContent>
+                    <span data-testid="plugin-piece">rows</span>
+                </PluginSurfaceInteractionBoundary>
+            </PluginSurfaceCompanionContext.Provider>
+        );
+        const screen = await renderScreen(piece(true));
+        await screen.update(piece(false));
+        expect(screen.findByTestId('plugin-piece')).not.toBeNull();
+        expect(screen.findByTestId('plugin-surface-offline-summary:surface-web-piece')).toBeNull();
+    });
+
     it('keeps the page identity above the cold state, and leaves a live page and nested surfaces to their own header', async () => {
         // Live 2026-10-16 (PLUGVIS r2k/r2l): a plugin page on a remembered offline machine lost its title and
         // identity; only a back arrow and a floating machine chip were left above "This machine is offline".

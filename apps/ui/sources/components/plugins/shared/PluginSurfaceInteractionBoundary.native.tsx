@@ -185,7 +185,7 @@ export function PluginSurfaceInteractionBoundary(
                     style={styles.loadedRuntimeMarker}
                 />
             ) : null}
-            {!props.enabled && !resolving && !offlineNotice.nothingLoaded && !machineRecovery && !offlineClaim.claimed ? (
+            {!props.enabled && !companion && !resolving && !offlineNotice.nothingLoaded && !machineRecovery && !offlineClaim.claimed ? (
                 <View
                     testID={`plugin-surface-offline-summary:${props.surfaceId}`}
                     accessible

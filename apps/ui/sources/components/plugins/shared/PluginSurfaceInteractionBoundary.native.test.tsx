@@ -34,6 +34,22 @@ vi.mock('react-native', async () => {
 await import('./PluginSurfaceInteractionBoundary.native');
 
 describe('PluginSurfaceInteractionBoundary.native', () => {
+    it('keeps a companion quiet when it was live and then cannot act', async () => {
+        const { PluginSurfaceInteractionBoundary } = await import('./PluginSurfaceInteractionBoundary.native');
+        const { PluginSurfaceCompanionContext } = await import('./pluginSurfaceInteractionAvailability');
+        const piece = (enabled: boolean) => (
+            <PluginSurfaceCompanionContext.Provider value>
+                <PluginSurfaceInteractionBoundary surfaceId="surface-native-piece" snapshotTitle="Prices" enabled={enabled} hasContent>
+                    <></>
+                </PluginSurfaceInteractionBoundary>
+            </PluginSurfaceCompanionContext.Provider>
+        );
+        const screen = await renderScreen(piece(true));
+        await screen.update(piece(false));
+        expect(screen.findByTestId('plugin-surface-snapshot:surface-native-piece')).toBeTruthy();
+        expect(screen.findByTestId('plugin-surface-offline-summary:surface-native-piece')).toBeNull();
+    });
+
     it('shows owner-proven content on a cold offline mount while keeping it inaccessible', async () => {
         const { PluginSurfaceInteractionBoundary } = await import('./PluginSurfaceInteractionBoundary.native');
         const screen = await renderScreen(

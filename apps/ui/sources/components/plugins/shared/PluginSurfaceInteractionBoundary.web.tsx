@@ -175,7 +175,7 @@ export function PluginSurfaceInteractionBoundary(
                     action={offlineNotice.kind === 'unavailable' ? machineRecovery?.primary : undefined}
                     secondaryAction={offlineNotice.kind === 'unavailable' ? machineRecovery?.chooseMachine : undefined}
                 />
-            ) : !props.enabled && !resolving && !machineRecovery && !offlineClaim.claimed ? (
+            ) : !props.enabled && !companion && !resolving && !machineRecovery && !offlineClaim.claimed ? (
                 <div
                     data-testid={`plugin-surface-offline-summary:${props.surfaceId}`}
                     role="status"
