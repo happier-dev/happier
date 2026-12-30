@@ -236,6 +236,13 @@ Resource and Action's normal checks. Rendering it uses a per-platform frame on
 web, desktop, iOS and Android; where a renderer is unavailable, the item is kept
 and offered with a recovery action rather than deleted or rewritten.
 
+### Tasks of a session
+
+With the PRs & Issues plugin, **Tasks** shows the tasks linked to a session. It
+starts as a list; **Board** puts the same tasks in columns by status, and moving
+one changes its status as on the Tasks page. A task you may only read stays where
+it is. In a home without the plugin the widget says **Not set up**.
+
 Plugin authors can declare embedded Session content with
 `container: 'widget'` and `target: { kind: 'session' }`; see [Embedded Session widgets](/plugins/ui#embedded-session-widgets).
 

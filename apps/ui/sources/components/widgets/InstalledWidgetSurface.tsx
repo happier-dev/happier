@@ -476,7 +476,8 @@ export function ConfiguredWidgetRefusal(props: Readonly<{
     const repair = resolution.repair;
     // A missing plugin with no input of its own is the widget's whole plugin: say it as a neutral fact.
     if (repair?.kind === 'type_unavailable' && !repair.field) {
-        return <UnavailableWidgetFact testID={props.testID} kind="plugin" title={t('projects.widgets.pluginUnavailable')}
+        return <UnavailableWidgetFact testID={props.testID} kind="plugin"
+            title={t(resolution.reasonCode === 'plugin_not_installed' ? 'projects.widgets.pluginNotSetUp' : 'projects.widgets.pluginUnavailable')}
             reason={t('projects.widgets.pluginUnavailableReason')} diagnosticCode={resolution.reasonCode}
             {...(props.onManagePlugin ? { action: { label: t('sessionBoard.item.actions.managePlugin'),
                 onPress: props.onManagePlugin, testID: `${props.testID}-manage-plugin` } } : {})} />;

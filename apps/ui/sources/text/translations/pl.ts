@@ -21833,6 +21833,7 @@ settingsSession: {
         emptyArea: "Nie ma tu jeszcze widżetów.",
         layoutUnavailable: "Nie udało się wczytać układu widżetów. Twój układ nie został zastąpiony.",
         pluginUnavailable: "Wtyczka tego widżetu jest niedostępna.",
+        pluginNotSetUp: "Nie skonfigurowano",
         definitionUnavailable: "Ten widżet nie jest dla Ciebie dostępny.",
         definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} utworzył(a) ten widżet. Tylko ta osoba widzi, jak jest zbudowany.`,
         definitionUnavailableReason: "Tylko osoba, która go utworzyła, widzi, jak jest zbudowany.",

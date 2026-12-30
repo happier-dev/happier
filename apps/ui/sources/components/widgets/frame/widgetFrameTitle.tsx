@@ -11,14 +11,17 @@ import { resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
 import type { MountedWidgetDefinitionV1 } from '@/sync/domains/widgets/useWidgetDefinition';
 
 const selectTitleFacts = (value: AppShellPluginUiProjectionValue) =>
-    ({ pluginUiProjection: value.pluginUiProjection, phase: value.phase, accountLifetime: value.accountLifetime });
+    ({ pluginUiProjection: value.pluginUiProjection, phase: value.phase, accountLifetime: value.accountLifetime,
+        unavailableReasonCode: value.unavailableReasonCode, accountCensusPending: value.accountCensusPending,
+        hasEstablishingMembers: value.hasEstablishingMembers });
 
 /** Frame presentation over the title owner; the mounted body's existing read supplies its outcome. */
 export function useWidgetFrameTitle(instance: WidgetInstanceV1, candidate: Readonly<{ title: string }> | null | undefined): Readonly<{
     title: string | React.ReactElement;
     onDefinitionRead: (state: MountedWidgetDefinitionV1['state'], name?: string) => void;
 }> {
-    const { pluginUiProjection, phase, accountLifetime } = useAppShellPluginUiProjection(selectTitleFacts);
+    const inventory = useAppShellPluginUiProjection(selectTitleFacts);
+    const { pluginUiProjection, phase, accountLifetime } = inventory;
     const [read, setRead] = React.useState<Readonly<{
         reference: WidgetInstanceV1['definition'];
         accountLifetime: AppShellPluginUiProjectionValue['accountLifetime'];
@@ -32,7 +35,7 @@ export function useWidgetFrameTitle(instance: WidgetInstanceV1, candidate: Reado
     const title = resolveWidgetInstanceTitle(instance, candidate, {
         definitionState: currentRead?.state ?? 'loading',
         ...(currentRead?.name !== undefined ? { fallbackTitle: currentRead.name } : {}),
-        pluginUiProjection, projectionPending: phase === 'establishing',
+        pluginUiProjection, projectionPending: phase === 'establishing', installationInventory: inventory,
     });
     return { title: title ?? <WidgetFrameTitleSkeleton />, onDefinitionRead };
 }

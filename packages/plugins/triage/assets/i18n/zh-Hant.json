@@ -924,6 +924,7 @@
   "plugins.triage.surface.merge.queue.eta.one": "約 {count} 分鐘",
   "plugins.triage.surface.merge.queue.eta.other": "約 {count} 分鐘",
   "plugins.triage.prCard.title": "拉取請求",
+  "plugins.triage.sessionTasks.description": "所選工作階段的任務，以清單或看板顯示。",
   "plugins.triage.prCard.description": "所選工作階段的檢查、審查和合併狀態。",
   "plugins.triage.prGlance.noSession": "開啟一個工作階段以查看其拉取請求",
   "plugins.triage.prGlance.readFailed": "無法讀取此工作階段的拉取請求",

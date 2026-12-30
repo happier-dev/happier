@@ -21933,6 +21933,7 @@ settingsSession: {
         emptyArea: "ここにはまだウィジェットがありません。",
         layoutUnavailable: "ウィジェットのレイアウトを読み込めませんでした。レイアウトは置き換えられていません。",
         pluginUnavailable: "このウィジェットのプラグインは利用できません。",
+        pluginNotSetUp: "未設定",
         definitionUnavailable: "このウィジェットは利用できません。",
         definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} がこのウィジェットを作成しました。構成を見られるのはその人だけです。`,
         definitionUnavailableReason: "構成を見られるのは作成した人だけです。",

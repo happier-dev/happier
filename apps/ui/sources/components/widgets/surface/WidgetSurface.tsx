@@ -9,11 +9,11 @@ import { readWidgetDefinitionNetworkOverrideV1 } from '@happier-dev/protocol/wid
 
 import { ConfiguredInstalledWidgetSurface, ConfiguredWidgetRefusal, UnavailableInstalledWidget } from '@/components/widgets/InstalledWidgetSurface';
 import { BuiltinWidgetBody } from '@/components/sessions/companion/glances/BuiltinWidgetBody';
-import { describeAuthoredWidgetDefinitionV1, readWidgetDescriptor, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
+import { describeAuthoredWidgetDefinitionV1, readWidgetDescriptor, readWidgetPluginAbsence, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { DeclarativeWidgetDocument } from '@/components/widgets/DeclarativeWidgetDocument';
 import { WidgetMachineNoticeBoundary } from './WidgetMachineNotice';
 import { homeHasMachine } from '@/components/machines/add/machineAddPaths';
-import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
+import type { AppShellPluginUiSurfaceProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import type { WidgetPresentation } from '@/sync/domains/plugins/ui/widgetContract';
 import {
     isStaticAppBuiltinWidgetDescriptor,
@@ -61,7 +61,7 @@ export type WidgetSurfaceProps = Readonly<{
     groupBindings?: WidgetInputBindingsV1;
     descriptor: WidgetCandidate | null;
     instance: WidgetInstanceV1;
-    appRuntime: PluginUiProjectionCurrentness;
+    appRuntime: AppShellPluginUiSurfaceProjection;
     presentation: WidgetPresentation;
     size?: WidgetSizeV1;
     recordRevision: string;
@@ -268,7 +268,8 @@ function WidgetSurfaceBody(props: WidgetSurfaceProps): React.ReactElement {
             unresolved={{ state: 'loading', reasonCode: 'widget_projection_establishing' }} testID={props.testID} />;
         if (props.instance.definition.kind === 'installed' && props.appRuntime.unavailableReasonCode) return <UnavailableInstalledWidget
             unresolved={{ state: 'unavailable', reasonCode: props.appRuntime.unavailableReasonCode }} testID={props.testID} />;
-        return <ConfiguredWidgetRefusal resolution={{ status: 'unavailable', reasonCode: 'widget_type_unavailable', repair: { kind: 'type_unavailable' } }}
+        const reasonCode = readWidgetPluginAbsence(props.instance.definition, props.appRuntime) ?? 'widget_type_unavailable';
+        return <ConfiguredWidgetRefusal resolution={{ status: 'unavailable', reasonCode, repair: { kind: 'type_unavailable' } }}
             testID={props.testID} onManagePlugin={props.onManagePlugin} />;
     }
     return nativeBody ?? <InstalledInstanceBody {...props} descriptor={props.descriptor} />;

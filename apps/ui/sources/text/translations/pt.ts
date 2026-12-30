@@ -22114,6 +22114,7 @@ settingsSession: {
         emptyArea: "Ainda não há widgets aqui.",
         layoutUnavailable: "Não foi possível carregar o layout dos widgets. Seu layout não foi substituído.",
         pluginUnavailable: "O plugin deste widget está indisponível.",
+        pluginNotSetUp: "Não configurado",
         definitionUnavailable: "Este widget não está disponível para você.",
         definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} criou este widget. Só essa pessoa pode ver como ele é feito.`,
         definitionUnavailableReason: "Só quem o criou pode ver como ele é feito.",

@@ -162,6 +162,11 @@ export function TriageTaskStatusLabel(props: Readonly<{ entryRef: TriageEntryRef
   return label === null ? null : <Text variant="meta" tone={uncertain ? 'warning' : 'secondary'} value={label} numberOfLines={1} />;
 }
 
+export const TriageTaskStatusDropEditor = React.createContext<Readonly<{
+  transitionId: string;
+  consume(): void;
+}> | null>(null);
+
 /**
  * A task row's status glyph as its control (lab `tasks-list`, decision 3): when the selected connection declares the
  * one transition that completes the task, a press completes it in one write; otherwise the glyph opens the source's
@@ -187,6 +192,14 @@ export function TriageTaskRowStatusControl(props: Readonly<{
   const workflow = useTaskTransitionFields(write, address, disabled, sourceName);
   const declared = resolveTriageSourceTaskOperationV1(context.targetedContributions, address.entryRef.source, 'transition') !== undefined;
   const transitions = transitionRead?.transitions ?? task.transitions ?? [];
+  const dropped = React.useContext(TriageTaskStatusDropEditor);
+  const selectTransition = workflow.select;
+  React.useEffect(() => {
+    if (dropped === null) return;
+    dropped.consume();
+    const transition = transitions.find(candidate => candidate.id === dropped.transitionId);
+    if (declared && transition !== undefined) selectTransition(transition);
+  }, [declared, dropped, selectTransition, transitions]);
   const category = transitionRead === null ? task.category : triageTaskStatusCategoryV1(transitionRead.state);
   if (category === null || !declared || (transitions.length === 0 && !held)) {
     return category === null ? null : <TaskStatusGlyph category={category} />;

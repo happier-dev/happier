@@ -4,9 +4,9 @@ import { act } from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { resolveTodoReadinessV1 } from '@happier-dev/protocol/actions';
 import { projectInternalTaskScan, type TaskList } from '../../internalTasks/source.js';
-import { createPluginClientTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginClientTestkit, createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginClientTestkit, PluginUiTestkit, PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testing';
-import type { RenderSurface, PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
+import type { RenderSurface, PluginUiTargetedContributionsV1, PluginUiEntityDragDropStateV1, PluginUiUpdateEntityDragDropRequestV1 } from '@happier-dev/plugin-sdk/ui';
 import { defineUiSurface, WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import {
@@ -37,6 +37,7 @@ import { createTriageEphemeralSharedScopeOriginFixture } from '../window/ephemer
 import { invokeTriageMountedUiAction } from '../mountedActions.js';
 import { renderSurface as renderLatestWidget, TriageLatestWidget } from './latestWidget.js';
 import * as sections from '../list/sections.js';
+import { renderSurface as renderSessionTasksWidget } from './sessionTasksWidget.js';
 import { renderSurface as renderTasksWidget } from './tasksWidget.js';
 import * as mountedUiActionArtifact from '../../actions/mountedUi.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
@@ -46,6 +47,7 @@ import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuratio
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
 import { TriageMountedUiInputV1Schema, TriageMountedUiResultV1Schema } from '../../actions/mountedUiProtocol.js';
 import { TRIAGE_ENTRY_DETAIL_DESTINATION_V1, TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
+import { TriageEntryDragReferenceV1Schema, triageTaskStatusDropTargetRuntime } from '../list/entryDragDrop.js';
 import { readTriageTaskDraftLaunch } from '../taskDraftHandoff.js';
 
 /**
@@ -69,7 +71,7 @@ function createListHarness(withTasks = false, mineFacts: Readonly<Record<string,
     /** The first pull request's own facts, as its source reports them. */
     pullRequest: Readonly<{ snapshot?: Record<string, unknown>; sourceUpdatedAtMs?: number; needsYou?: boolean; otherRepository?: string }> = {},
     /** The source is set up for the person (an Account-data instance, as Reviews is) and lists no row yet. */
-    setupFree = false) {
+    setupFree = false, readInternalTasks?: () => Promise<TaskList>) {
     const { collections, control } = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
     control.sourceInstances.seed(toCorpusStoredValue({
         instanceTag: `a${'0'.repeat(42)}`,
@@ -166,6 +168,7 @@ function createListHarness(withTasks = false, mineFacts: Readonly<Record<string,
                 sourceInstances: collections.sourceInstances,
                 readSourceSnapshot: async () => ({ contributions: admitted }),
                 executeScan,
+                readInternalTasks,
                 nowMs: () => Date.now(),
             });
         },
@@ -183,26 +186,35 @@ async function mountWidget(
     executeAction: (input: unknown) => Promise<unknown>,
     publishCurrentUiContext?: (enrichment: unknown) => void,
     options: Readonly<{ navigationFailure?: PluginError; surface?: RenderSurface; targetedContributions?: PluginUiTargetedContributionsV1; frameHeader?: boolean;
+        target?: NonNullable<Parameters<typeof createSurfaceContextFixture>[0]>['target'];
         readSession?: PluginUiTestkitHostHandlers['readSession'];
+        drag?: Pick<PluginUiTestkitHostHandlers, 'updateEntityDragDrop' | 'watchEntityDragDrop'>;
         onOpen?: PluginUiTestkitHostHandlers['openSurface'];
         textScale?: number;
         /** The host's own facts about this mount's Run on Machine (its offline band speaks when it cannot answer). */
         machine?: Readonly<{ machineExecutionReady: boolean; machineConnectionPending?: boolean }> }> = {},
 ): Promise<PluginUiTestkit> {
     let fixture!: PluginUiTestkit;
+    const controls = options.drag && createPluginUiActionControlTestHost(async () => {
+        throw new Error('Opening transition fields should not execute a write');
+    });
     await act(async () => {
         fixture = await createPluginUiTestkit({
             identity: { instanceId: 'fixture-latest-widget', mountNonce: `mount-${mounted.length}` },
             authorPlugin: { id: 'happier.triage', version: '0.0.0' },
             surface: options.surface ?? renderLatestWidget,
             surfaceContext: createSurfaceContextFixture({
+                ...(options.target === undefined ? {} : { target: options.target }),
                 ...(options.targetedContributions === undefined ? {} : { targetedContributions: options.targetedContributions }),
                 ...(options.textScale === undefined ? {} : { textScale: options.textScale }),
                 ...options.machine,
             }),
             adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope.forExecutionOrigin('fixture'),
-                ...(options.frameHeader === true ? { paneHeader: true } : {}) }),
+                ...(options.frameHeader === true ? { paneHeader: true } : {}),
+                ...(controls === undefined ? {} : { overlays: true, actionBindings: controls }) }),
             handlers: {
+                ...options.drag,
+                ...(controls === undefined ? {} : { actionControl: controls.handler }),
                 publishCurrentUiContext: ({ enrichment }) => { publishCurrentUiContext?.(enrichment); },
                 executeAction: async ({ input }) => await executeAction(input),
                 ...(options.readSession ? { readSession: options.readSession } : {}),
@@ -812,4 +824,144 @@ describe('the New for you widget', () => {
         const cold = await mountWidget(scope, () => unanswered);
         await expect(cold.queryByText(TITLE)).resolves.toBeUndefined();
     });
+});
+
+
+it('starts Session tasks in List and switches to Board using only the admitted Session rows', async () => {
+    const scope = createTriageEphemeralSharedScopeOriginFixture();
+    const account = { serverId: 'home', accountId: 'account' };
+    const session = { ...account, sessionId: 'session-one' };
+    function task(id: string, title: string, linkedSession: typeof session) {
+        const todo = { id, title, done: false, state: 'unstarted' as const, ownerAccountId: account.accountId,
+            createdAt: 1, updatedAt: 2, linkedSessions: { [linkedSession.sessionId]: { title: 'Session', linkedAt: 2, session: linkedSession } } };
+        return { ...todo, readiness: resolveTodoReadinessV1(todo, { blockerState: () => undefined, hold: () => undefined }) };
+    }
+    const todos = [task('selected', 'Linked to this Session', session),
+        task('other', 'Linked to another Session', { ...session, sessionId: 'session-two' })];
+    const readTasks = (): TaskList => ({ status: 'ok', scope: account, todos, undoneOrder: [], completedOrder: [] });
+    const harness = createListHarness(false, {}, readTasks, { now: false }, 0, {}, false, async () => readTasks());
+    const widget = await mountWidget(scope, input => harness.executeAction(input), undefined, {
+        surface: renderSessionTasksWidget,
+        target: { kind: 'session', sessionId: session.sessionId, agentId: 'codex' },
+        targetedContributions: harness.targetedContributions,
+    });
+    expect(await widget.getByRole('button', { name: 'Linked to this Session' })).toBeDefined();
+    expect(await widget.queryByText('Linked to another Session')).toBeUndefined();
+    const stage = document.querySelector('[data-testid="triage-session-tasks.rows:stage"]');
+    const onLayout: unknown = stage === null ? undefined : Reflect.get(stage, '__reactLayoutHandler');
+    if (typeof onLayout !== 'function') throw new Error('Missing RNW Collection layout boundary');
+    await act(async () => { onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 480 } } }); });
+    expect(document.querySelector('[data-testid="triage-session-tasks.rows:column:unstarted"]')).toBeNull();
+    const chooseView = async (view: 'list' | 'board') => {
+        const segment = document.querySelector<HTMLElement>(`[data-testid="triage-session-tasks.${view}"]`);
+        if (!segment) throw new Error(`Missing ${view} view segment`);
+        await act(async () => { segment.click(); });
+    };
+    const reads = harness.reads;
+    await chooseView('board');
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-session-tasks.rows:column:unstarted"]')).not.toBeNull());
+    expect(await widget.getByText('Linked to this Session')).toBeDefined();
+    expect(await widget.queryByText('Linked to another Session')).toBeUndefined();
+    expect(harness.reads).toBe(reads);
+    await chooseView('list');
+    expect(await widget.getByRole('button', { name: 'Linked to this Session' })).toBeDefined();
+    await act(async () => { await widget.press(await widget.getByRole('button', { name: 'Linked to this Session' })); });
+    expect(opened).toEqual([TRIAGE_TASK_DETAIL_DESTINATION_V1]);
+});
+
+it('opens the Session Board field editor from the released column and keeps a view-only task immovable', async () => {
+    const account = { serverId: 'home', accountId: 'account' };
+    const session = { ...account, sessionId: 'session-one' };
+    const todos = ['editable', 'view-only'].map(id => {
+        const todo = { id, title: id, done: false, state: 'unstarted' as const, ownerAccountId: account.accountId,
+            createdAt: 1, updatedAt: 2, ...(id === 'view-only' ? { access: 'view' as const } : {}),
+            linkedSessions: { [session.sessionId]: { title: 'Session', linkedAt: 2, session } } };
+        return { ...todo, readiness: resolveTodoReadinessV1(todo, { blockerState: () => undefined, hold: () => undefined }) };
+    });
+    const readTasks = (): TaskList => ({ status: 'ok', scope: account, todos, undoneOrder: [], completedOrder: [] });
+    const harness = createListHarness(false, {}, readTasks, { now: false }, 0, {}, false, async () => readTasks());
+    const targetedContributions = {
+        ...harness.targetedContributions,
+        points: harness.targetedContributions.points.map(point => ({ ...point, protocols: point.protocols.map(protocol => ({
+            ...protocol,
+            contributions: protocol.contributions.map(entry => {
+                if (entry.contributor.pluginId !== INTERNAL_TASK_SOURCE_V1.pluginId
+                    || entry.contributor.contributionId !== INTERNAL_TASK_SOURCE_V1.localId) return entry;
+                return {
+                    ...entry,
+                    descriptor: { ...INTERNAL_TASK_DESCRIPTOR_V1, kinds: INTERNAL_TASK_DESCRIPTOR_V1.kinds.map(kind => {
+                        const capabilities = kind.taskCapabilities;
+                        return capabilities?.transitions === undefined ? kind : { ...kind, taskCapabilities: {
+                            ...capabilities, transitions: capabilities.transitions.map(transition => transition.id === 'completed'
+                                ? { ...transition, requiredFields: [{ id: 'resolution', label: 'Resolution note', kind: 'text' as const }] }
+                                : transition),
+                        } };
+                    }) },
+                    operations: [{
+                        point: { pointId: point.pointId, protocol: protocol.protocol },
+                        contributor: entry.contributor,
+                        role: 'transition',
+                        action: { pluginId: INTERNAL_TASK_SOURCE_V1.pluginId, localId: 'internal/tasks/transition-v1' },
+                    }],
+                };
+            }),
+        })) })),
+    } satisfies PluginUiTargetedContributionsV1;
+    const requests: PluginUiUpdateEntityDragDropRequestV1[] = [];
+    const publishByMount = new Map<string, (state: PluginUiEntityDragDropStateV1) => void>();
+    const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => harness.executeAction(input), undefined, {
+        surface: renderSessionTasksWidget,
+        target: { kind: 'session', sessionId: session.sessionId, agentId: 'codex' },
+        targetedContributions,
+        drag: {
+            updateEntityDragDrop: ({ request }) => { requests.push(request); return { accepted: true }; },
+            watchEntityDragDrop: ({ request, publish }) => {
+                publishByMount.set(request.mountId, publish);
+                return { dispose() { publishByMount.delete(request.mountId); } };
+            },
+        },
+    });
+    await vi.waitFor(() => expect(widget.getByText('editable')).resolves.toBeDefined());
+    expect(publishByMount.size).toBe(0);
+    const stage = document.querySelector('[data-testid="triage-session-tasks.rows:stage"]');
+    const onLayout: unknown = stage === null ? undefined : Reflect.get(stage, '__reactLayoutHandler');
+    if (typeof onLayout !== 'function') throw new Error('Missing RNW Collection layout boundary');
+    await act(async () => { onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 480 } } }); });
+    const board = document.querySelector<HTMLElement>('[data-testid="triage-session-tasks.board"]');
+    if (!board) throw new Error('Missing Board view option');
+    await act(async () => { board.click(); });
+    const release = async (label: string) => {
+        const sources = requests.filter(request => request.kind === 'mountSource');
+        expect(sources.map(source => TriageEntryDragReferenceV1Schema.parse(source.reference).entryRef.entryId)).toEqual(['editable']);
+        const source = sources[0]!;
+        const resolve = (target: Extract<PluginUiUpdateEntityDragDropRequestV1, { kind: 'mountTarget' }>) =>
+            triageTaskStatusDropTargetRuntime.resolve({
+                item: { kind: 'plugin', scope: account, contribution: { pluginId: 'happier.triage', localId: source.sourceId },
+                    reference: source.reference }, destination: null, targetInput: target.input ?? null, input: 'pointer',
+            });
+        const target = requests.filter(request => request.kind === 'mountTarget').find(request => {
+            const input = request.input;
+            return input != null && typeof input === 'object' && 'preview' in input
+                && input.preview != null && typeof input.preview === 'object' && 'target' in input.preview && input.preview.target === label;
+        });
+        expect(target).toBeDefined();
+        const admission = resolve(target!);
+        if (admission.status !== 'refused') throw new Error('Expected the native transition to require a decision');
+        const publish = publishByMount.get(source.mountId);
+        if (!publish) throw new Error('Missing mounted card subscription');
+        await act(async () => {
+            publish({ current: true, phase: 'carrying', admission, outcome: null, destinations: [] });
+            publish({ current: true, phase: 'settled', admission, outcome: { status: 'refused', reason: admission.reason }, destinations: [] });
+        });
+        return admission.reason;
+    };
+    await vi.waitFor(() => expect(publishByMount.size).toBeGreaterThan(1));
+    const refusal = await release('To do');
+    expect(navigationNotifications).toEqual([refusal.message]);
+    expect(document.querySelector('input[aria-label="Resolution note"]')).toBeNull();
+    const reads = harness.reads;
+    expect((await release('Done')).code).toContain('completed');
+    await vi.waitFor(() => expect(document.querySelector('input[aria-label="Resolution note"]')).not.toBeNull());
+    expect(document.querySelector('[data-testid="triage-session-tasks.rows:column:unstarted"]')?.textContent).toContain('editable');
+    expect(harness.reads).toBe(reads);
 });

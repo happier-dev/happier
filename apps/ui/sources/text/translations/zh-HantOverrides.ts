@@ -17595,6 +17595,7 @@ settingsSession: {
             emptyArea: "這裡還沒有小工具。",
             layoutUnavailable: "無法載入小工具版面。你的版面未被取代。",
             pluginUnavailable: "此小工具的外掛程式無法使用。",
+            pluginNotSetUp: "尚未設定",
             definitionUnavailable: "你無法使用此小工具。",
             definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} 建立了此小工具。只有對方能看到它的構成。`,
             definitionUnavailableReason: "只有建立者能看到它的構成。",

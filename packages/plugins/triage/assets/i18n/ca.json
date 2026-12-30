@@ -924,6 +924,7 @@
   "plugins.triage.surface.merge.queue.eta.one": "aproximadament 1 min",
   "plugins.triage.surface.merge.queue.eta.other": "aproximadament {count} min",
   "plugins.triage.prCard.title": "Pull request",
+  "plugins.triage.sessionTasks.description": "Les tasques de la sessió que triïs, en llista o en tauler.",
   "plugins.triage.prCard.description": "Comprovacions, revisions i estat de fusió de la sessió que triïs.",
   "plugins.triage.prGlance.noSession": "Obre una sessió per veure’n la pull request",
   "plugins.triage.prGlance.readFailed": "No s’ha pogut llegir la pull request d’aquesta sessió",

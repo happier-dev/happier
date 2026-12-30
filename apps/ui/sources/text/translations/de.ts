@@ -22144,6 +22144,7 @@ settingsSession: {
             emptyArea: "Hier sind noch keine Widgets.",
             layoutUnavailable: "Das Widget-Layout konnte nicht geladen werden. Dein Layout wurde nicht ersetzt.",
             pluginUnavailable: "Das Plugin dieses Widgets ist nicht verfügbar.",
+            pluginNotSetUp: 'Nicht eingerichtet',
             definitionUnavailable: "Dieses Widget ist für dich nicht verfügbar.",
             definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} hat dieses Widget erstellt. Nur diese Person sieht, wie es aufgebaut ist.`,
             definitionUnavailableReason: "Nur die Person, die es erstellt hat, sieht, wie es aufgebaut ist.",

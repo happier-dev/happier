@@ -202,6 +202,32 @@ it('settles the frame title from the installed body read without a second defini
     } finally { await screen.unmount(); await connection.dispose(); }
 });
 
+it('says Not set up for a requested widget whose plugin is absent from the current installation inventory', async () => {
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://widget-installation.test', accountId: 'viewer', request: createHomeHubArtifactHttpBoundary('viewer').request });
+    const scope = { ...getActiveServerAccountScope()!, owner: { kind: 'sessionBoard' as const, sessionId: 'session-a' } };
+    const runtime = { pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1 }, pluginBrowserProjection: null,
+        phase: 'current' as const, interactionEnabled: true, machineId: 'machine-a', serverId: scope.serverId,
+        platform: 'web' as const, accountLifetime: captureActiveServerAccountScopeLifetime(),
+        clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables() {}, reloadConnectedAccountProjection() {} };
+    const instance: WidgetInstanceV1 = { v: 1, id: 'session-task-list', definition: {
+        kind: 'installed', surface: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: 'session-tasks' },
+    }, bindings: {} };
+    try {
+        const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={runtime}>
+            <WidgetSurface scope={scope} instance={instance} descriptor={null} providedContext={{}} appRuntime={runtime}
+                recordRevision="missing:1" presentation="content" testID="missing-widget" />
+        </AppShellPluginUiProjectionValueProvider>);
+        expect(screen.tree.root.findAllByType(SurfaceStateCard).map(card => card.props.title)).toContain('Not set up');
+        const installed = { ...runtime, pluginUiProjection: { ...runtime.pluginUiProjection,
+            installedPackagesById: { [TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1]: widgetInstalledPackage(TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, "Triage") } } };
+        await screen.update(<AppShellPluginUiProjectionValueProvider value={installed}>
+            <WidgetSurface scope={scope} instance={instance} descriptor={null} providedContext={{}} appRuntime={installed}
+                recordRevision="missing:1" presentation="content" testID="missing-widget" />
+        </AppShellPluginUiProjectionValueProvider>);
+        expect(screen.tree.root.findAllByType(SurfaceStateCard).map(card => card.props.title)).not.toContain('Not set up');
+    } finally { await connection.dispose(); }
+});
+
 it('explains another Account\u2019s saved definition as a neutral durable fact with its host\u2019s About, never as a start-up state', async () => {
     const http = createHomeHubArtifactHttpBoundary('viewer');
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://private-definition.test', accountId: 'viewer', request: http.request });

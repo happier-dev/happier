@@ -39,6 +39,7 @@
     "./happier-plugin-ui/triage-entity-drag-drop-native": "./src/ui/list/entryDragDrop.ts",
     "./happier-plugin-ui/triage-latest-widget-native": "./src/ui/widget/latestWidget.tsx",
     "./happier-plugin-ui/triage-tasks-widget-native": "./src/ui/widget/tasksWidget.tsx",
+    "./happier-plugin-ui/triage-session-tasks-widget-native": "./src/ui/widget/sessionTasksWidget.tsx",
     "./happier-plugin-ui/triage-entry-picker-native": "./src/composer/entryPicker.tsx",
     "./happier-plugin-ui/triage-comparison-picker-native": "./src/ui/comparisonPicker.tsx",
     "./happier-plugin-ui/triage-entries-compact-native": "./src/composer/controlCompact.tsx",

@@ -21962,6 +21962,7 @@ settingsSession: {
         emptyArea: "Здесь пока нет виджетов.",
         layoutUnavailable: "Не удалось загрузить расположение виджетов. Ваше расположение не заменено.",
         pluginUnavailable: "Плагин этого виджета недоступен.",
+        pluginNotSetUp: "Не настроено",
         definitionUnavailable: "Этот виджет вам недоступен.",
         definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} создал(а) этот виджет. Только этот человек видит, как он устроен.`,
         definitionUnavailableReason: "Только тот, кто его создал, видит, как он устроен.",

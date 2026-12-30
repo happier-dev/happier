@@ -21644,6 +21644,7 @@ settingsSession: {
         emptyArea: "这里还没有小组件。",
         layoutUnavailable: "无法加载小组件布局。你的布局未被替换。",
         pluginUnavailable: "此小组件的插件不可用。",
+        pluginNotSetUp: "未设置",
         definitionUnavailable: "你无法使用此小组件。",
         definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} 创建了此小组件。只有对方能看到它的构成。`,
         definitionUnavailableReason: "只有创建者能看到它的构成。",

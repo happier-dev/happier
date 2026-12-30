@@ -22014,6 +22014,7 @@ settingsSession: {
         emptyArea: "Aún no hay widgets aquí.",
         layoutUnavailable: "No se pudo cargar la disposición de los widgets. Tu disposición no se ha reemplazado.",
         pluginUnavailable: "El plugin de este widget no está disponible.",
+        pluginNotSetUp: "Sin configurar",
         definitionUnavailable: "Este widget no está disponible para ti.",
         definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} creó este widget. Solo esa persona puede ver cómo está hecho.`,
         definitionUnavailableReason: "Solo quien lo creó puede ver cómo está hecho.",

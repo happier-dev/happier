@@ -21,7 +21,7 @@ import { sameTriageEntryReference } from '../../corpus/identity/components.js';
 import { settleTriageTaskDropResult } from './taskDropOutcome.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 
-import { TRIAGE_ENTRY_DRAG_SOURCE_ID_V1, TRIAGE_ENTRY_SESSION_DROP_TARGET_ID_V1,
+import { triageTaskStatusFieldsDropCode, TRIAGE_ENTRY_DRAG_SOURCE_ID_V1, TRIAGE_ENTRY_SESSION_DROP_TARGET_ID_V1,
   TRIAGE_PERSONAL_TASK_ORDER_TARGET_ID_V1, TRIAGE_TASK_STATUS_DROP_TARGET_ID_V1, TriageEntryDragReferenceV1Schema } from './entryDragDropProtocol.js';
 export { TRIAGE_ENTRY_DRAG_SOURCE_ID_V1, TRIAGE_ENTRY_SESSION_DROP_TARGET_ID_V1,
   TRIAGE_PERSONAL_TASK_ORDER_TARGET_ID_V1, TRIAGE_TASK_STATUS_DROP_TARGET_ID_V1, TRIAGE_ENTITY_DRAG_DROP_ARTIFACT_ID_V1,
@@ -37,10 +37,11 @@ export const TriageEntrySessionDropInputV1Schema = defineProtocolObject({
   preview: defineProtocolObject({ verb: text, target: text, consequence: text }, closed),
 }, closed);
 
-/** Only the visible source's offered, field-free native transitions are column destinations. */
+/** Only the visible source’s offered native transitions are column destinations. */
 const TaskStatusDropMetadata = defineProtocolObject({
   preview: defineProtocolObject({ verb: text, target: text }, closed),
   unavailableReason: text,
+  fieldsRequiredReason: text.optional(),
 }, closed);
 
 /** A row keeps same-group ordering and consumes its Collection column's status destination. */
@@ -56,7 +57,12 @@ export const triageTaskStatusDropTargetRuntime: PluginDropTargetRuntime = {
   settle: settleTriageTaskDropResult,
   resolve({ item, targetInput }) {
     const targetRecord = isRecord(targetInput) ? targetInput : null;
-    const target = TaskStatusDropMetadata.safeParse({ preview: targetRecord?.preview, unavailableReason: targetRecord?.unavailableReason });
+    const target = TaskStatusDropMetadata.safeParse({
+      preview: targetRecord?.preview,
+      unavailableReason: targetRecord?.unavailableReason,
+      ...(targetRecord && Object.hasOwn(targetRecord, 'fieldsRequiredReason')
+        ? { fieldsRequiredReason: targetRecord.fieldsRequiredReason } : {}),
+    });
     const reference = item.kind === 'plugin' && item.contribution.pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
       && item.contribution.localId === TRIAGE_ENTRY_DRAG_SOURCE_ID_V1
       ? TriageEntryDragReferenceV1Schema.safeParse(item.reference) : null;
@@ -65,12 +71,18 @@ export const triageTaskStatusDropTargetRuntime: PluginDropTargetRuntime = {
     } };
     // Indexing is the group producer's job; a pointer frame validates only this dragged entry's Action input.
     const candidates = targetRecord?.candidatesByEntry;
-    const candidate = TriageTransitionTaskActionInputV1Schema.safeParse(isRecord(candidates)
-      ? candidates[triageEntryRowKey(reference.data.entryRef)] : undefined);
+    const entryKey = triageEntryRowKey(reference.data.entryRef);
+    const candidate = TriageTransitionTaskActionInputV1Schema.safeParse(isRecord(candidates) ? candidates[entryKey] : undefined);
     if (!candidate.success || candidate.data.sourceInstanceId !== reference.data.sourceInstance.sourceInstanceId
       || !sameTriageEntryReference(candidate.data.entryRef, reference.data.entryRef)) return { status: 'refused', reason: {
       code: 'triage_task_status_unavailable', message: target.data.unavailableReason,
     } };
+    const fields = targetRecord?.fieldsByEntry;
+    if (isRecord(fields) && fields[entryKey] === true) return { status: 'refused',
+      reason: { code: triageTaskStatusFieldsDropCode(candidate.data.transitionId),
+        message: target.data.fieldsRequiredReason ?? target.data.unavailableReason },
+      preview: { ...target.data.preview, glyph: 'move' },
+    };
     return { status: 'allowed', effect: {
       actionId: `plugin:${TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1}/${TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1}`,
       input: candidate.data, preview: { ...target.data.preview, glyph: 'move' },

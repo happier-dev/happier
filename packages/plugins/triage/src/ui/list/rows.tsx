@@ -36,7 +36,7 @@ import {
   type TriageEntryDisplayTextV1,
 } from '../window/entryDisplay.js';
 import { readTriageTaskBlockerNameV1, type TriageListGroupIdV1, type TriageListItemV1, type TriageListRowSignalV1, type TriageListTaskFactsV1 } from './sections.js';
-import { TriageTaskRowStatusControl, useTriageTaskStatusLabel } from '../detail/taskFields.js';
+import { TriageTaskRowStatusControl, TriageTaskStatusDropEditor, useTriageTaskStatusLabel } from '../detail/taskFields.js';
 import { createTriageTaskColumnsV1, createTriageTaskListFactV1 } from './taskColumns.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 export { readTriageTaskDueV1, readTriageTaskProgressV1 } from './taskColumns.js';
@@ -44,7 +44,7 @@ export { readTriageTaskDueV1, readTriageTaskProgressV1 } from './taskColumns.js'
 const NO_SHARED_GROUP_REASONS: ReadonlyMap<TriageListGroupIdV1, string> = new Map();
 const NO_TASK_REREAD = async () => undefined;
 import type { TriageAgentStatusV1 } from '../detail/agentState.js';
-import { TRIAGE_ENTRY_DRAG_SOURCE_ID_V1, TRIAGE_ENTRY_SESSION_DROP_TARGET_ID_V1, TRIAGE_PERSONAL_TASK_ORDER_TARGET_ID_V1 } from './entryDragDropProtocol.js';
+import { readTriageTaskStatusFieldsDropCode, TRIAGE_ENTRY_DRAG_SOURCE_ID_V1, TRIAGE_ENTRY_SESSION_DROP_TARGET_ID_V1, TRIAGE_PERSONAL_TASK_ORDER_TARGET_ID_V1 } from './entryDragDropProtocol.js';
 import { isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { indexTriagePersonalTaskOrderV1 } from '../../internalTasks/listProjection.js';
 import { TriageSourceMark } from './sourceMark.js';
@@ -548,6 +548,29 @@ function readTriageRowSaysReasonV1(
   return !(row.detailKind === 'suggestion' && sharedGroupReasons.get(item.group) === row.detail);
 }
 
+function TriageStatusDragSource({ children, onApplied, ...props }:
+  Omit<React.ComponentProps<typeof DragSource>, 'sourceId' | 'onDropOutcome'> & { onApplied(): Promise<void> }) {
+  const host = usePluginHostApi();
+  const [transitionId, setTransitionId] = React.useState<string | null>(null);
+  const editor = React.useMemo(() => transitionId === null ? null : {
+    transitionId, consume: () => setTransitionId(null),
+  }, [transitionId]);
+  return <TriageTaskStatusDropEditor.Provider value={editor}>
+    <DragSource {...props} sourceId={TRIAGE_ENTRY_DRAG_SOURCE_ID_V1} onDropOutcome={outcome => {
+      if (outcome.status === 'applied') {
+        void onApplied();
+        return;
+      }
+      const fieldsTransition = outcome.status === 'refused' ? readTriageTaskStatusFieldsDropCode(outcome.reason.code) : null;
+      if (fieldsTransition !== null) {
+        setTransitionId(fieldsTransition);
+        return;
+      }
+      void host.notify(outcome.reason.message, { severity: 'warning' }).catch(() => undefined);
+    }}>{children}</DragSource>
+  </TriageTaskStatusDropEditor.Provider>;
+}
+
 /**
  * The PRs & Issues row anatomy: which already-projected word goes in which Collection slot. The entry is the
  * row's accessible NAME and only the entry; everything else a sighted reader takes from the row's surroundings is
@@ -569,6 +592,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
   taskItems?: readonly TriageListItemV1[];
   /** The Collection's actual Board grouping also owns same-column order anchors. */
   taskGroupOf?: (item: TriageListItemV1) => string | null;
+  widgetTaskPresentation?: 'list' | 'board';
   /** The mounted keyed projection supplies current names without replacing the anatomy. */
   readBlockerName?: (ref: TriageListItemV1['row']['entryRef']) => string | null;
   personalTaskOrder?: PersonalTaskOrder | null;
@@ -584,7 +608,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
   const { locale, targetedContributions } = useSurfaceContext();
   const { organizing = false, sharedGroupReasons = NO_SHARED_GROUP_REASONS, tasks = false, onTaskApplied = NO_TASK_REREAD, pinMarks = false } = input;
   const withSignal = !tasks;
-  const { sortFields, taskItems, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor, taskAudience = 'mine', sorted = false } = input;
+  const { sortFields, taskItems, taskGroupOf, widgetTaskPresentation, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor, taskAudience = 'mine', sorted = false } = input;
   // When readSourceDescriptor is already supplied by the shell, never JSON.stringify the
   // multi-hundred-KB targetedContributions payload on every mount. When omitted (fallback),
   // fingerprint only the small triage source descriptors that row anatomy actually reads.
@@ -721,12 +745,26 @@ export function useTriageListAnatomyV1(input: Readonly<{
     const blockerName = readBlockerName ?? ((blocker: TriageListItemV1['row']['entryRef']) =>
       readTriageTaskBlockerNameV1(taskItemsRef.current?.find(item => item.key === triageEntryRowKey(blocker))));
     const groupOf = taskGroupOf ?? ((item: TriageListItemV1) => item.group);
+    const statusControl = (item: TriageListItemV1) => {
+      const task = item.task ?? null;
+      const { row, locator } = item;
+      if (task === null || task.category === null || !task.transitions?.length
+        || row.stale || row.sourceInstanceId === null || locator == null) return null;
+      return <TriageTaskRowStatusControl task={task} onApplied={onTaskApplied} sourceName={descriptorOf(item)?.displayName}
+        address={{ entryRef: row.entryRef, sourceInstanceId: row.sourceInstanceId, lastKnownLocator: locator }} />;
+    };
     return {
       wrapItem: (item, children) => {
         const { row, locator } = item;
         if (!row.materialized || row.sourceInstanceId === null || locator == null) return children;
+        if (widgetTaskPresentation === 'list') return children;
         const encodedKey = encodedKeyOf(item);
         const { sessionDropInput, dragReference } = readWrapData(item, row.sourceInstanceId, locator);
+        if (widgetTaskPresentation) {
+          if (row.stale || !item.task?.transitions?.length) return children;
+          return <TriageStatusDragSource reference={dragReference} organizing onApplied={onTaskApplied}
+            testID={`triage-entry-drag:${encodedKey}`}>{children}</TriageStatusDragSource>;
+        }
         const sessionTarget = <DropTarget
           targetId={TRIAGE_ENTRY_SESSION_DROP_TARGET_ID_V1}
           input={sessionDropInput}
@@ -783,15 +821,10 @@ export function useTriageListAnatomyV1(input: Readonly<{
           : { icon: badge.mark, ...(badge.tone === undefined ? {} : { tone: badge.tone }) };
       },
       // A task's status glyph is its control when its selected connection offers a workflow (lab decision 3).
-      ...(tasks ? { leadingControl: (item: TriageListItemV1) => {
-        const task = item.task ?? null;
-        const { row, locator } = item;
-        // A stale or read-only row keeps its status mark. While selecting, the Collection draws its own mark here.
-        return task === null || task.category === null || (task.transitions?.length ?? 0) === 0
-          || row.stale || row.sourceInstanceId === null || locator == null ? glyph(item)
-          : <TriageTaskRowStatusControl task={task} onApplied={onTaskApplied} sourceName={descriptorOf(item)?.displayName}
-            address={{ entryRef: row.entryRef, sourceInstanceId: row.sourceInstanceId, lastKnownLocator: locator }} />;
-      } } : {}),
+      ...(tasks ? {
+        leadingControl: (item: TriageListItemV1) => statusControl(item) ?? glyph(item),
+        ...(widgetTaskPresentation ? { card: { headerRight: statusControl } } : {}),
+      } : {}),
       title: (item) => item.row.title,
       // The table says the designation quietly after the title ("Retry … #2481") and Where is the place alone.
       titleSuffix: (item) => item.row.designation,
@@ -900,5 +933,5 @@ export function useTriageListAnatomyV1(input: Readonly<{
         age: text('plugins.triage.surface.column.age', 'Age'),
       },
     };
-  }, [sortFields, fallbackContributionFingerprint, locale, localeCaches, onTaskApplied, organizing, pinMarks, sharedGroupReasons, tasks, taskAudience, text, withSignal, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor, sorted]);
+  }, [sortFields, fallbackContributionFingerprint, locale, localeCaches, onTaskApplied, organizing, pinMarks, sharedGroupReasons, tasks, taskAudience, text, withSignal, taskGroupOf, widgetTaskPresentation, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor, sorted]);
 }

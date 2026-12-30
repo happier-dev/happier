@@ -2,7 +2,7 @@ import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { readTriageListSortFieldsV1, selectTriageListSourcesV1 } from '../../projection/listSort.js';
 import * as React from 'react';
 import { createTriageListPublicationV1 } from '../list/publication.js';
-import { assignTriageTaskStatusGroups } from '../list/taskGroupMembership.js';
+import { triageTaskStatusGroups } from '../list/taskGroupMembership.js';
 import { useTriageTaskGroupDisclosure } from './taskGroupDisclosure.js';
 import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { planTriageListPreviewDemand, TriageListPreviewBadges } from '../list/previewBadges.js';
@@ -861,17 +861,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const groupAxis = React.useMemo(() => ({
     axis: taskAudience !== undefined ? [
       { key: 'pinned', title: text('plugins.triage.surface.section.pinned', 'Pinned') },
-      ...assignTriageTaskStatusGroups([
-        { key: 'started', title: text('plugins.triage.tasks.started', 'In progress') },
-        { key: 'unstarted', title: text('plugins.triage.tasks.unstarted', 'To do') },
-        { key: 'backlog', title: text('plugins.triage.tasks.backlog', 'Backlog') },
-        { key: 'completed', title: text('plugins.triage.tasks.completed', 'Done'),
-          description: text('plugins.triage.tasks.thisWeek', 'This week') },
-        { key: 'canceled', title: text('plugins.triage.tasks.canceled', 'Canceled') },
-      ], taskGroupItems, {
-        verb: text('plugins.triage.tasks.changeStatus', 'Change task status'),
-        unavailableReason: text('plugins.triage.tasks.statusDropUnavailable', 'This status needs a choice or is unavailable. Use the task’s status menu.'),
-      }),
+      ...triageTaskStatusGroups(taskGroupItems, text, text('plugins.triage.tasks.thisWeek', 'This week')),
       { key: 'everythingElse', title: text('plugins.triage.tasks.unclassified', 'Other states') },
     ] : triageReviewGroupAxis(text).map(group => {
       switch (group.key) {

@@ -235,6 +235,20 @@ type TriagePlugin = DefinedPlugin<
   DefinedContributionPointProtocolMap<typeof PLUGIN_TARGETED_CONTRIBUTION_POINT_DEFINITIONS>
 >;
 
+const SESSION_WIDGET_BINDING = {
+  inputs: { fields: [{ path: 'session', title: 'Session', widget: 'json' as const, required: true, optionsSourceId: 'sessions' }] },
+  inputSchema: {
+    type: 'object' as const,
+    properties: { session: {
+      type: 'object' as const,
+      properties: { serverId: { type: 'string' as const, minLength: 1 }, sessionId: { type: 'string' as const, minLength: 1 } },
+      required: ['serverId', 'sessionId'], additionalProperties: false,
+    } },
+    required: ['session'], additionalProperties: false,
+  },
+  sessionInputPath: 'session',
+};
+
 function createTriagePlugin(): TriagePlugin {
   const plugin = definePlugin({
     ...TRIAGE_ACCOUNT_DEFINITION,
@@ -587,6 +601,12 @@ function createTriagePlugin(): TriagePlugin {
         sizeDeclaration: { sizes: ['small', 'medium', 'wide', 'full', 'tall', 'large'], defaultSize: 'medium' },
         home: { default: 'available' },
       }, {
+        id: 'session-tasks', container: 'widget', target: { kind: 'session' }, renderer: 'session-tasks-widget',
+        title: { key: 'plugins.triage.tasks.title', fallback: 'Tasks' }, icon: 'task',
+        description: { key: 'plugins.triage.sessionTasks.description', fallback: 'The tasks of the session you choose, as a list or a board.' },
+        sizeDeclaration: { sizes: ['small', 'medium', 'wide', 'full', 'tall', 'large'], defaultSize: 'medium' },
+        ...SESSION_WIDGET_BINDING,
+      }, {
         // One Session-targeted contribution, mounted by the incumbent
         // right-sidebar Registry entry. Triage declares no mobile view, cockpit
         // destination or platform branch: the same entry serves desktop, the
@@ -616,17 +636,7 @@ function createTriagePlugin(): TriagePlugin {
         target: { kind: 'session' },
         sizeDeclaration: { sizes: ['medium', 'wide', 'full', 'tall', 'large'], defaultSize: 'medium' },
         resources: [{ pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1 }],
-        inputs: { fields: [{ path: 'session', title: 'Session', widget: 'json', required: true, optionsSourceId: 'sessions' }] },
-        inputSchema: {
-          type: 'object',
-          properties: { session: {
-            type: 'object',
-            properties: { serverId: { type: 'string', minLength: 1 }, sessionId: { type: 'string', minLength: 1 } },
-            required: ['serverId', 'sessionId'], additionalProperties: false,
-          } },
-          required: ['session'], additionalProperties: false,
-        },
-        sessionInputPath: 'session',
+        ...SESSION_WIDGET_BINDING,
         renderer: 'session-pull-request-widget',
         title: { key: 'plugins.triage.prCard.title', fallback: 'Pull request' },
         description: { key: 'plugins.triage.prCard.description', fallback: 'Checks, reviews and merge status for the session you choose.' },
@@ -662,6 +672,9 @@ function createTriagePlugin(): TriagePlugin {
         requiredHostMethods: ['executeAction', 'publishCurrentUiContext'],
       }, {
         id: 'tasks-widget', kind: 'reactNative', artifact: 'triage-tasks-widget-native',
+        requiredHostMethods: ['executeAction', 'openSurface'],
+      }, {
+        id: 'session-tasks-widget', kind: 'reactNative', artifact: 'triage-session-tasks-widget-native',
         requiredHostMethods: ['executeAction', 'openSurface'],
       }, {
         id: 'list-page',

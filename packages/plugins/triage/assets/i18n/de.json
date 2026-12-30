@@ -924,6 +924,7 @@
   "plugins.triage.surface.merge.queue.eta.one": "etwa 1 Min.",
   "plugins.triage.surface.merge.queue.eta.other": "etwa {count} Min.",
   "plugins.triage.prCard.title": "Pull Request",
+  "plugins.triage.sessionTasks.description": "Die Aufgaben der gewählten Session, als Liste oder Board.",
   "plugins.triage.prCard.description": "Prüfungen, Reviews und Merge-Status für die gewählte Session.",
   "plugins.triage.prGlance.noSession": "Öffne eine Session, um ihren Pull Request zu sehen",
   "plugins.triage.prGlance.readFailed": "Der Pull Request dieser Session konnte nicht gelesen werden",

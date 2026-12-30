@@ -1235,11 +1235,16 @@ export function useAppShellPluginUiProjection<T>(selector: (value: AppShellPlugi
  * activation, mounted Actions and Connected Account descriptors are AppShell diagnostics this value also
  * carries; selecting the currentness fields keeps their transitions from redrawing every hosted body.
  */
-function selectAppShellPluginUiProjectionCurrentness(value: AppShellPluginUiProjectionValue): PluginUiProjectionCurrentness {
+export type AppShellPluginUiSurfaceProjection = PluginUiProjectionCurrentness
+    & Pick<AppShellPluginUiProjectionValue, 'accountCensusPending' | 'hasEstablishingMembers'>;
+
+function selectAppShellPluginUiProjectionCurrentness(value: AppShellPluginUiProjectionValue): AppShellPluginUiSurfaceProjection {
     return {
         pluginUiProjection: value.pluginUiProjection,
         pluginBrowserProjection: value.pluginBrowserProjection,
         phase: value.phase,
+        accountCensusPending: value.accountCensusPending,
+        hasEstablishingMembers: value.hasEstablishingMembers,
         ...(value.unavailableReasonCode !== undefined ? { unavailableReasonCode: value.unavailableReasonCode } : {}),
         interactionEnabled: value.interactionEnabled,
         machineId: value.machineId,
@@ -1249,7 +1254,7 @@ function selectAppShellPluginUiProjectionCurrentness(value: AppShellPluginUiProj
     };
 }
 
-export function useAppShellPluginUiProjectionCurrentness(enabled = true): PluginUiProjectionCurrentness {
+export function useAppShellPluginUiProjectionCurrentness(enabled = true): AppShellPluginUiSurfaceProjection {
     return useAppShellPluginUiProjection(selectAppShellPluginUiProjectionCurrentness, enabled);
 }
 

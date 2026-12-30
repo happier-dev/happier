@@ -7,6 +7,7 @@ import { toTriageListWireRows } from '../../projection/listWindowWire.js';
 import { createTriageListWindowStore } from '../../projection/listWindowStore.js';
 import { createTriageListPublicationV1 } from './publication.js';
 import { planTriageListItemsV1 } from './sections.js';
+import { readTriageTaskStatusFieldsDropCode } from './entryDragDropProtocol.js';
 import { assignTriageTaskStatusGroup } from './taskGroupMembership.js';
 import { triageEntrySessionDropTargetRuntime, triageTaskStatusDropTargetRuntime } from './entryDragDrop.js';
 
@@ -121,4 +122,24 @@ it('settles Session linking from its own result schema, keeping failed and malfo
   expect(settle({ v: 1, status: 'linked' })).toEqual({ status: 'applied' });
   expect(settle({ v: 1, status: 'failed' })).toMatchObject({ status: 'unknown', reason: { code: 'triage_session_link_failed' } });
   expect(settle({ kind: 'applied' })).toMatchObject({ status: 'unknown' });
+});
+
+it('returns the exact offered transition to the fields editor without admitting a write', () => {
+  const completed = capability.transitions!.find(transition => transition.id === 'completed')!;
+  const items = taskItems([{ ...completed, requiredFields: [{ id: 'resolution', label: 'Resolution', kind: 'text' }] }]);
+  const group = assignTriageTaskStatusGroup({ key: 'completed', title: 'Done' }, items, {
+    ...vocabulary, fieldsRequiredReason: 'Enter the resolution.',
+  });
+  const item = items[0]!;
+  if (group.membership?.kind !== 'assignable') throw new Error('Expected the Board destination');
+  const admission = triageTaskStatusDropTargetRuntime.resolve({
+    item: { kind: 'plugin', scope: { serverId: 'home', accountId: 'account' },
+      contribution: { pluginId: 'happier.triage', localId: 'entry-reference' },
+      reference: { entryRef: item.row.entryRef, sourceInstance: { source: item.row.entryRef.source, sourceInstanceId: item.row.sourceInstanceId! },
+        lastKnownLocator: item.locator!, title: item.row.title, subtitle: item.row.scopeLabel } },
+    targetInput: group.membership.target.input ?? null, destination: null, input: 'pointer',
+  });
+  expect(admission).toMatchObject({ status: 'refused', reason: { message: 'Enter the resolution.' } });
+  if (admission.status !== 'refused') throw new Error('A drop that requires fields must leave the Task in its column');
+  expect(readTriageTaskStatusFieldsDropCode(admission.reason.code)).toBe(completed.id);
 });

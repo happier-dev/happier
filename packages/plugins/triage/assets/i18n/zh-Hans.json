@@ -924,6 +924,7 @@
   "plugins.triage.surface.merge.queue.eta.one": "约 {count} 分钟",
   "plugins.triage.surface.merge.queue.eta.other": "约 {count} 分钟",
   "plugins.triage.prCard.title": "拉取请求",
+  "plugins.triage.sessionTasks.description": "所选会话的任务，以列表或看板显示。",
   "plugins.triage.prCard.description": "所选会话的检查、评审和合并状态。",
   "plugins.triage.prGlance.noSession": "打开一个会话以查看其拉取请求",
   "plugins.triage.prGlance.readFailed": "无法读取此会话的拉取请求",

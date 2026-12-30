@@ -11,6 +11,7 @@ describe('Triage views exclude handlers; executables retain only their activatio
   it.each([
     ['latest-widget-native', 'src/ui/widget/latestWidget.tsx', 'renderSurface', true],
     ['tasks-widget-native', 'src/ui/widget/tasksWidget.tsx', 'renderSurface', true],
+    ['session-tasks-widget-native', 'src/ui/widget/sessionTasksWidget.tsx', 'renderSurface', true],
     ['entity-drag-drop-native', 'src/ui/list/entryDragDrop.ts', 'activate', false],
     ['account-runtime', 'src/accountRuntime.ts', 'activate', false],
   ] as const)('%s does not retain the plugin definition graph', async (id, entryPath, exportName, view) => {

@@ -24451,6 +24451,7 @@ const enProjects = {
       emptyArea: "No widgets here yet.",
       layoutUnavailable: "Widget layout couldn’t be loaded. Your layout hasn’t been replaced.",
       pluginUnavailable: "This widget’s plugin is unavailable.",
+      pluginNotSetUp: "Not set up",
       definitionUnavailable: "This widget isn’t available to you.",
       definitionUnavailableOwner: ({ owner }: { owner: string }) => `${owner} made this widget. Only they can see how it’s built.`,
       definitionUnavailableReason: "Only the person who made it can see how it’s built.",
