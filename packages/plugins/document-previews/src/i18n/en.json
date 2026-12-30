@@ -125,6 +125,7 @@
   "plugins.documentPreviews.officePage.font": "{font} isn’t on this computer, so another font stands in.",
   "plugins.documentPreviews.officePage.fonts": "{fonts} aren’t on this computer, so other fonts stand in.",
   "plugins.documentPreviews.officePage.quickView": "This is a simple view. Pointing at a place isn’t available here.",
+  "plugins.documentPreviews.officePage.viewerSlow": "The viewer took too long to load. This is a simple view.",
   "plugins.documentPreviews.officePage.slideNamed": "Slide {number}, {name}",
   "plugins.documentPreviews.officePage.thePicture": "{slide}, the picture",
   "plugins.documentPreviews.officePage.fromDevice": "From this device",

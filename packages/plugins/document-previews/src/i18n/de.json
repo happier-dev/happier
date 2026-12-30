@@ -79,6 +79,7 @@
   "plugins.documentPreviews.officePage.font": "{font} fehlt auf diesem Computer, daher steht hier eine andere Schrift.",
   "plugins.documentPreviews.officePage.fonts": "{fonts} fehlen auf diesem Computer, daher stehen hier andere Schriften.",
   "plugins.documentPreviews.officePage.quickView": "Das ist eine einfache Ansicht. Stellen lassen sich hier nicht auswählen.",
+  "plugins.documentPreviews.officePage.viewerSlow": "Die Anzeige hat zu lange zum Laden gebraucht. Das ist eine einfache Ansicht.",
   "plugins.documentPreviews.officePage.password": "Diese Datei hat ein Passwort",
   "plugins.documentPreviews.officePage.fontShown": "{font} gibt es hier nicht, gezeigt in {shown}.",
   "plugins.documentPreviews.officePage.moreRows": "und {count} weitere Zeilen",

@@ -84,6 +84,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         showChange: (index: number | ((shown: number) => number)) => Promise<void>;
         operate: (kind: ReviewOperation) => Promise<void>;
         checkReview: () => Promise<void>;
+        startViewer: () => Promise<void>;
         copyTrackedChanges: (pointer: TrackedCopyPointer) => Promise<TrackedCopySaveResult>;
     } | null>(null);
     const fileKey = JSON.stringify([file.ref, file.source, file.format, file.changeId,
@@ -269,7 +270,10 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             await Promise.all([startViewer(result), inspectReview(requested ?? undefined)]);
         }
 
+        /** The edition the viewer didn't open, kept for "Try again". */
+        let unopened: { bytes: Uint8Array; revision: string } | undefined;
         async function startViewer(edition: { bytes: Uint8Array; revision: string }) {
+            unopened = undefined;
             try {
                 if (!adapter) {
                     const create = await loadAdapter();
@@ -282,7 +286,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                         adapter.onParts(parts => publish({ parts })));
                 }
                 await adapter.open(edition.bytes);
-                if (signal.aborted) return;
+                if (signal.aborted || revision !== edition.revision) return;
                 if (!file.readOnlySnapshot && adapter.read && adapter.following) {
                     typingEdition = new AbortController();
                     typing = createOfficeTyping({ ...edition, adapter: { ...adapter, read: adapter.read, following: adapter.following },
@@ -292,6 +296,8 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 publish({ viewer: { status: 'ready' }, typing, find: adapter.find ?? null });
                 showReview(review);
             } catch (error) {
+                if (revision !== edition.revision) return;
+                unopened = edition;
                 publish({ viewer: { status: 'failed', code: documentFailureCode(error, 'office_viewer_unavailable') } });
             }
         }
@@ -365,6 +371,11 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 }
             },
             checkReview: () => refresh(),
+            async startViewer() {
+                if (!unopened) return;
+                publish({ viewer: { status: 'loading' } });
+                await startViewer(unopened);
+            },
             async copyTrackedChanges({ changeId, afterSha256 }) {
                 const make = options.current.makeTrackedCopy;
                 if (!make || !host.saveOpenableContent || !revision || observedSha256 !== afterSha256 || signal.aborted) return copyFailed;
@@ -441,5 +452,6 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         keep: () => active.current?.operate('keep') ?? Promise.resolve(),
         applyAgain: () => active.current?.operate('applyAgain') ?? Promise.resolve(),
         checkReview: () => active.current?.checkReview() ?? Promise.resolve(),
+        startViewer: () => active.current?.startViewer() ?? Promise.resolve(),
     };
 }

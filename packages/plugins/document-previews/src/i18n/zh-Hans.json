@@ -79,6 +79,7 @@
   "plugins.documentPreviews.officePage.font": "这台电脑上没有 {font}，因此用其他字体代替。",
   "plugins.documentPreviews.officePage.fonts": "这台电脑上没有 {fonts}，因此用其他字体代替。",
   "plugins.documentPreviews.officePage.quickView": "这是简易视图，无法在此选择位置。",
+  "plugins.documentPreviews.officePage.viewerSlow": "查看器加载时间过长。这是简易视图。",
   "plugins.documentPreviews.officePage.password": "此文件有密码",
   "plugins.documentPreviews.officePage.fontShown": "这里没有 {font}，以 {shown} 显示。",
   "plugins.documentPreviews.officePage.moreRows": "还有 {count} 行",

@@ -37,6 +37,13 @@ const phoneWidth = 480;
 const viewerSide = 20;
 const paneSide = 35;
 
+/** The library gives its worker a minute to answer, so that minute starts once the page has the worker's files.
+ *  A file that didn't come is asked for again by the worker, which reports it. */
+async function startupFiles(container: HTMLElement) {
+    await Promise.allSettled([...container.ownerDocument.querySelectorAll<HTMLMetaElement>('meta[name="happier-deferred-preload"]')]
+        .map(hint => fetch(hint.content)));
+}
+
 function storyParagraph(paragraph: number) {
     const { story, paraId } = docxParagraphAt(paragraph);
     return { story, paraId };
@@ -256,7 +263,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             publish(null);
             const [{ DocxEditor, defineDocxPlugin }, fonts] = await Promise.all([
                 import('@betteroffice/docx-react'), import('@betteroffice/fonts'),
-                import('@betteroffice/docx-react/styles.css'),
+                import('@betteroffice/docx-react/styles.css'), startupFiles(container),
             ]);
             opening.throwIfAborted();
             const phone = container.clientWidth <= phoneWidth;
@@ -367,7 +374,12 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                                 }
                             })().catch(finish);
                         },
-                        onError(error, info) { if (!info?.recoverable && active !== mount) staged.abort(error); },
+                        onError(error, info) {
+                            if (info?.recoverable || active === mount) return;
+                            // The library names this failure only in its message.
+                            staged.abort(/ did not answer .+ within \d+ms/u.test(error.message)
+                                ? new PluginError({ code: 'office_viewer_slow', message: error.message }) : error);
+                        },
                     }));
                 });
             } finally {

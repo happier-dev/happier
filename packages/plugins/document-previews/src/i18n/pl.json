@@ -79,6 +79,7 @@
   "plugins.documentPreviews.officePage.font": "Na tym komputerze nie ma czcionki {font}, dlatego zastępuje ją inna.",
   "plugins.documentPreviews.officePage.fonts": "Na tym komputerze nie ma czcionek {fonts}, dlatego zastępują je inne.",
   "plugins.documentPreviews.officePage.quickView": "To jest prosty widok. Nie można tu zaznaczyć miejsca.",
+  "plugins.documentPreviews.officePage.viewerSlow": "Przeglądarka dokumentu ładowała się zbyt długo. To jest prosty widok.",
   "plugins.documentPreviews.officePage.password": "Ten plik ma hasło",
   "plugins.documentPreviews.officePage.fontShown": "Nie ma tu czcionki {font}, pokazano {shown}.",
   "plugins.documentPreviews.officePage.moreRows": "i jeszcze wiersze: {count}",

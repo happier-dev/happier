@@ -221,17 +221,17 @@ function inspectArtifactHtmlDocumentV1(
     const paths = Object.keys(deferred);
     for (const element of elements) {
       if (element.tagName !== 'meta' || attr(element, 'name') !== 'happier-deferred-preload') continue;
-      const source = attr(element, 'content');
-      const path = source === undefined ? null : locate(source, bundle.entrypoint);
-      if (path === null) continue;
-      if (Object.hasOwn(deferred, path)) {
-        preload.add(path);
-        continue;
-      }
+      const hint = element.attrs.find(value => value.name === 'content');
+      const path = hint === undefined ? null : locate(hint.value, bundle.entrypoint);
+      if (hint === undefined || path === null) continue;
       // The hosted builder adds content hashes to emitted file names. A hint
       // may select a unique asset by its build-time name.
-      const matches = paths.filter(candidate => candidate.replace(/-[A-Z0-9]+(?=\.[^.\/]+$)/u, '') === path);
-      if (matches.length === 1) preload.add(matches[0]!);
+      const matches = Object.hasOwn(deferred, path) ? [path]
+        : paths.filter(candidate => candidate.replace(/-[A-Z0-9]+(?=\.[^.\/]+$)/u, '') === path);
+      if (matches.length !== 1) continue;
+      preload.add(matches[0]!);
+      // The page can wait for the file by the address its hint carries.
+      hint.value = virtualUrl(matches[0]!);
     }
   }
   const content = (element: Element): string => element.childNodes.filter((child): child is DefaultTreeAdapterTypes.TextNode => child.nodeName === '#text').map(child => child.value).join('');

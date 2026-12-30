@@ -217,7 +217,8 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
             {typed && typing && pointed && fieldInPlace ? <OfficeTypingInPlace key={JSON.stringify(editing?.place)}
                 typing={typing} state={typed} rect={pointed.look?.rect ?? around(pointed.rects)} look={pointed.look} /> : null}
         </div>
-        {viewer.status === 'failed' ? <p className="office-note">{copy('officePage.quickView')}</p>
+        {viewer.status === 'failed' ? <div className="office-note"><ErrorState layout="line" kind="unavailable" accessibilitySemantics="status" testID="office-viewer-failed"
+            title={copy(viewer.code === 'office_viewer_slow' ? 'officePage.viewerSlow' : 'officePage.quickView')} onRetry={office.startViewer} /></div>
             : fontSubstitutions.length > 0 ? <p className="office-note" data-testid="office-missing-fonts">{file.format === 'docx' ? <OfficeGlyph name="info" size={16} /> : null}<span>{fontSubstitutions.length === 1
                 ? copy('officePage.fontShown', { font: fontSubstitutions[0]!.wanted, shown: fontSubstitutions[0]!.shown })
                 : copy('officePage.fonts', { fonts: new Intl.ListFormat(locale).format(fontSubstitutions.map(font => font.wanted)) })}</span></p>

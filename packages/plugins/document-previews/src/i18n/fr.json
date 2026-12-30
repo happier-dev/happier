@@ -79,6 +79,7 @@
   "plugins.documentPreviews.officePage.font": "{font} n’est pas sur cet ordinateur ; une autre police la remplace.",
   "plugins.documentPreviews.officePage.fonts": "{fonts} ne sont pas sur cet ordinateur ; d’autres polices les remplacent.",
   "plugins.documentPreviews.officePage.quickView": "Ceci est un aperçu simple. On ne peut pas y sélectionner un endroit.",
+  "plugins.documentPreviews.officePage.viewerSlow": "L’affichage complet a mis trop de temps à se charger. Ceci est un aperçu simple.",
   "plugins.documentPreviews.officePage.password": "Ce fichier a un mot de passe",
   "plugins.documentPreviews.officePage.fontShown": "{font} n’est pas disponible ici, affichée en {shown}.",
   "plugins.documentPreviews.officePage.moreRows": "et {count} autres lignes",

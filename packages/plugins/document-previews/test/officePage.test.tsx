@@ -739,6 +739,33 @@ it.each([['<f>B4*2</f>', true], ['<f>B4*2</f><v>24</v>', false]] as const)(
         expect(Boolean(container.querySelector('[data-testid="document-preview-results-missing"]')?.textContent)).toBe(said);
     });
 
+it.each([['office_viewer_slow', 'took too long to load'], ['worker_unavailable', 'simple view']] as const)(
+    'says why the simple view stays after %s, and starts the viewer again without reading the file again', async (code, words) => {
+        const page = await setup();
+        window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+        page.open.mockRejectedValueOnce(Object.assign(new Error(), { code }));
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        mounted.push(root);
+        await act(async () => root.render(officeSurface({ file, loadAdapter: page.loadAdapter })({
+            surface: createSurfaceContextFixture({ colorScheme: 'light' }),
+            plugin: { id: 'com.acme.fixture', version: '1' },
+            signal: new AbortController().signal,
+            hostApi: { ...page.options.host,
+                async readResource() { throw new Error('Unexpected Resource read'); },
+                async watchContext() { return { async dispose() {} }; },
+            } as RenderContext['hostApi'],
+        })));
+        await settle(() => expect(container.querySelector('.office-note')?.textContent).toContain(words));
+        expect(container.querySelector('.office-quick')).not.toBeNull();
+        const reads = page.read.mock.calls.length;
+        await act(async () => { [...container.querySelectorAll<HTMLElement>('.office-note [role=button], .office-note button')].find(button => button.textContent === 'Retry')!.click(); });
+        await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe('ready'));
+        expect(page.open).toHaveBeenCalledTimes(2);
+        expect(page.read).toHaveBeenCalledTimes(reads);
+        expect(container.querySelector('.office-note')).toBeNull();
+    });
+
 it.each(['access_denied', 'tooLarge', 'office_password'] as const)('surfaces %s before starting the adapter', async code => {
     const page = await setup();
     if (code === 'access_denied') page.read.mockResolvedValueOnce({ status: 'unavailable', errorCode: code });

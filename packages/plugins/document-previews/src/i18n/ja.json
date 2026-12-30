@@ -79,6 +79,7 @@
   "plugins.documentPreviews.officePage.font": "このコンピューターに{font}がないため、別のフォントで表示しています。",
   "plugins.documentPreviews.officePage.fonts": "このコンピューターに{fonts}がないため、別のフォントで表示しています。",
   "plugins.documentPreviews.officePage.quickView": "これは簡易表示です。ここでは場所を選択できません。",
+  "plugins.documentPreviews.officePage.viewerSlow": "ビューアの読み込みに時間がかかりすぎました。これは簡易表示です。",
   "plugins.documentPreviews.officePage.password": "このファイルにはパスワードがかかっています",
   "plugins.documentPreviews.officePage.fontShown": "{font} がないため、{shown} で表示しています。",
   "plugins.documentPreviews.officePage.moreRows": "ほか{count}行",

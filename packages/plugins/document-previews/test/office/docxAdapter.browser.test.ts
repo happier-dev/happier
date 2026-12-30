@@ -58,7 +58,9 @@ async function withWordBrowser(
     const css = [...output.keys()].filter(file => file.endsWith('.css')).map(file => `<link rel="stylesheet" href="/${file}">`).join('');
     const entry = bundle.outputFiles!.find(file => basename(file.path).startsWith('stdin') && file.path.endsWith('.js'));
     if (!entry) throw new Error('Word entry is missing');
+    const engine = [...output.keys()].find(file => file.startsWith('docx_edit_bg') && file.endsWith('.wasm'));
     const html = `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">${css}
+        <meta name="happier-deferred-preload" content="/${engine}">
         <style>#word { position: relative; height: min(80vh, 760px); width: 100%; }</style>
         <div id="word"></div><script type="module" src="/${basename(entry.path)}"></script>`;
     const csp = buildWebAppContentSecurityPolicy({ html, pathname: '/' });
@@ -99,6 +101,25 @@ async function withWordBrowser(
         await new Promise<void>(done => server.close(() => done()));
     }
 }
+
+test('a letter opens after its engine took longer to download than the library waits for its worker', async () => {
+    const letter = await wordFixture('<w:p><w:r><w:t>Orders must be received by 27 March.</w:t></w:r></w:p>');
+    await withWordBrowser({ 'letter.docx': letter }, async page => {
+        let release!: () => void;
+        const arrived = new Promise<void>(done => { release = done; });
+        await page.route('**/docx_edit_bg*', async route => { await arrived; await route.continue(); });
+        await page.clock.install();
+        const asked = page.waitForRequest('**/docx_edit_bg*');
+        const opened = page.evaluate(async () => {
+            await window.word.adapter.open(new Uint8Array(await (await fetch('/letter.docx')).arrayBuffer()));
+            return true;
+        }).catch(error => String(error));
+        await asked;
+        await page.clock.fastForward(90_000);
+        release();
+        expect(await opened).toBe(true);
+    });
+}, 180_000);
 
 test('a phone shows the letter in its own size, opens it without pointing at anything, and saves the file\'s own paper', async () => {
     const letter = await wordFixture('<w:p><w:r><w:t>Dear shop owners, our spring collection is out of the kiln. There are six new pieces, and you find them on the next page.</w:t></w:r></w:p><w:p><w:r><w:t>Orders must be received by 27 March.</w:t></w:r></w:p>');

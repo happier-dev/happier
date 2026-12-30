@@ -26,8 +26,9 @@ export function createArtifactResourceClient() {
     let send: ((request: ArtifactHtmlResourceRequestV1) => void) | undefined;
     let disconnected = false;
     const pending = new Map<number, PendingResource>();
-    // Keep an early response only until the declared startup consumer takes it.
+    // Keep a declared startup file only until its worker takes it.
     const startup = new Map<string, Promise<ArrayBuffer>>();
+    const declared = new Set<string>();
     function sendResource(resource: PendingResource) {
         try {
             send?.(resource.request);
@@ -85,19 +86,26 @@ export function createArtifactResourceClient() {
         });
     }
 
+    function keepForStartup(path: string): Promise<ArrayBuffer> {
+        const bytes = requestBytes(path);
+        startup.set(path, bytes);
+        void bytes.catch(() => startup.delete(path));
+        return bytes;
+    }
+
     return {
         transport,
         preload(paths: readonly string[]) {
             for (const path of paths) {
-                const bytes = requestBytes(path);
-                startup.set(path, bytes);
-                void bytes.catch(() => startup.delete(path));
+                declared.add(path);
+                void keepForStartup(path);
             }
         },
         read(path: string, signal?: AbortSignal, consumer?: 'worker-script' | 'worker-resource'): Promise<ArrayBuffer> {
             if (signal?.aborted) return Promise.reject(signal.reason);
             if (disconnected) return Promise.reject(new ArtifactResourceError('artifact_lease_revoked'));
-            const bytes = startup.get(path);
+            // A page that starts its viewer again waits for the same file, and the new worker takes that answer.
+            const bytes = startup.get(path) ?? (!consumer && declared.has(path) ? keepForStartup(path) : undefined);
             if (!bytes) return requestBytes(path, signal);
             return new Promise<ArrayBuffer>((resolve, reject) => {
                 const abort = () => reject(signal?.reason);

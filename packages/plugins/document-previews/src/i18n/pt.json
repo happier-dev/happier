@@ -79,6 +79,7 @@
   "plugins.documentPreviews.officePage.font": "{font} não está neste computador, por isso aparece outra fonte.",
   "plugins.documentPreviews.officePage.fonts": "{fonts} não estão neste computador, por isso aparecem outras fontes.",
   "plugins.documentPreviews.officePage.quickView": "Esta é uma visualização simples. Aqui não é possível selecionar um local.",
+  "plugins.documentPreviews.officePage.viewerSlow": "O visualizador demorou demais para carregar. Esta é uma visualização simples.",
   "plugins.documentPreviews.officePage.password": "Este arquivo tem uma senha",
   "plugins.documentPreviews.officePage.fontShown": "{font} não está disponível aqui, mostrada em {shown}.",
   "plugins.documentPreviews.officePage.moreRows": "e mais {count} linhas",

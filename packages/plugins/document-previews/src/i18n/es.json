@@ -79,6 +79,7 @@
   "plugins.documentPreviews.officePage.font": "{font} no está en este ordenador, así que se muestra otra fuente.",
   "plugins.documentPreviews.officePage.fonts": "{fonts} no están en este ordenador, así que se muestran otras fuentes.",
   "plugins.documentPreviews.officePage.quickView": "Esta es una vista sencilla. Aquí no se puede seleccionar un lugar.",
+  "plugins.documentPreviews.officePage.viewerSlow": "El visor tardó demasiado en cargarse. Esta es una vista sencilla.",
   "plugins.documentPreviews.officePage.password": "Este archivo tiene contraseña",
   "plugins.documentPreviews.officePage.fontShown": "{font} no está aquí, se muestra en {shown}.",
   "plugins.documentPreviews.officePage.moreRows": "y {count} filas más",

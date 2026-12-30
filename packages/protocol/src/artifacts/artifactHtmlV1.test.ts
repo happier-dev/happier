@@ -9,6 +9,7 @@ import { readArtifactPublicNetworkPolicyV1 } from './artifactPublicNetworkPolicy
 import { readArtifactReturnedV1 } from './artifactReturnedV1.js';
 import { isPortableRelativePath } from '../filesystem/portablePathSegment.js';
 import { SESSION_WORK_OUTSIDE_SESSION_MESSAGE } from '../plugins/ui/sessionWorkResource.js';
+import { createArtifactResourceClient } from './artifactHtmlDeferredResourcesV1.js';
 import { ARTIFACT_HTML_RESOURCE_TRANSPORT_V1, ARTIFACT_HTML_RESOURCE_RESULT_V1, type ArtifactHtmlResourceTransportV1 } from './artifactHtmlResourceWireV1.js';
 
 const bundle = { v: 1 as const, entrypoint: 'index.html', files: { 'index.html': {
@@ -41,12 +42,30 @@ describe('Artifact HTML bundle V1', () => {
     transport.connect(request => requests.push(request));
     expect(requests.map(request => request.path)).toEqual([worker, wasm]);
 
-    const verify = browser.fetch('./assets/engine-TEST.wasm');
+    // The page finds the file itself by the address its hint now carries.
+    const hints = [...html.matchAll(/<meta name="happier-deferred-preload" content="([^"]*)">/gu)].map(match => match[1]!);
+    expect(hints[2]).toBe('./assets/absent.wasm');
+    const verify = browser.fetch(hints[1]!);
     const bytes = Uint8Array.of(0, 97, 115, 109).buffer;
     transport.receive({ kind: ARTIFACT_HTML_RESOURCE_RESULT_V1, id: requests[1]!.id, bytes });
     expect(new Uint8Array(await (await verify).arrayBuffer())).toEqual(new Uint8Array(bytes));
     expect(requests.map(request => request.path)).toEqual([worker, wasm]);
     transport.disconnect();
+  });
+
+  it('asks once for a declared file that the page waits for and its worker then takes, at each start', async () => {
+    const client = createArtifactResourceClient();
+    const requested: string[] = [];
+    client.transport.connect(request => {
+      requested.push(request.path);
+      queueMicrotask(() => client.transport.receive({ kind: ARTIFACT_HTML_RESOURCE_RESULT_V1, id: request.id, bytes: Uint8Array.of(1).buffer }));
+    });
+    client.preload(['engine.wasm']);
+    for (const start of [1, 2]) {
+      await client.read('engine.wasm');
+      expect(new Uint8Array(await client.read('engine.wasm', undefined, 'worker-resource'))).toEqual(Uint8Array.of(1));
+      expect(requested).toHaveLength(start);
+    }
   });
 
   it('shows the Session entry point outside a live Work mount', () => {

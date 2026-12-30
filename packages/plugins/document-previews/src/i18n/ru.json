@@ -79,6 +79,7 @@
   "plugins.documentPreviews.officePage.font": "На этом компьютере нет шрифта {font}, вместо него показан другой.",
   "plugins.documentPreviews.officePage.fonts": "На этом компьютере нет шрифтов {fonts}, вместо них показаны другие.",
   "plugins.documentPreviews.officePage.quickView": "Это упрощённый просмотр. Выбрать место здесь нельзя.",
+  "plugins.documentPreviews.officePage.viewerSlow": "Просмотр загружался слишком долго. Это упрощённый просмотр.",
   "plugins.documentPreviews.officePage.password": "Этот файл защищён паролем",
   "plugins.documentPreviews.officePage.fontShown": "Шрифта {font} здесь нет, показан {shown}.",
   "plugins.documentPreviews.officePage.moreRows": "и ещё строк: {count}",
