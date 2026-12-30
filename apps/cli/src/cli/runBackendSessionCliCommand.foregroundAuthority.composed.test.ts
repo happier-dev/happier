@@ -21,9 +21,12 @@ import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 
+import { ApiClient } from '@/api/api';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -58,6 +61,8 @@ import { createForegroundAgentRuntimeAdmissionOwner } from '@/daemon/agentRuntim
 import { installForegroundAgentCliFixture } from '@/daemon/agentRuntime/foregroundAdmission.testkit';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { prepareForegroundAgentRuntimeAdmission } from '@/daemon/agentRuntime/prepareForegroundAdmission';
+import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
+import { resolveConnectedServiceAuthForSpawn } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { projectCurrentAgentSessionView } from '@happier-dev/agents';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -84,7 +89,7 @@ type ForegroundAuthorityCase = Readonly<{
   unavailablePluginHome?: Readonly<{
     agent: 'claude' | 'codex' | 'opencode';
     options: readonly string[];
-    state?: 'old-version' | 'disabled' | 'organization-block' | 'redirected-policy' | 'new-sign-in' | 'ordinary-discovery';
+    state?: 'old-version' | 'disabled' | 'organization-block' | 'redirected-policy' | 'new-sign-in' | 'ordinary-discovery' | 'native-auth';
   }>;
   /** The admitted Session belongs to somebody else than this computer's owner. */
   anotherPersons?: boolean;
@@ -119,6 +124,8 @@ describe('foreground CLI runner authority scope', () => {
       { agent: 'claude', options: ['--auto'] },
       { agent: 'claude', options: ['--model', 'sonnet'] },
       { agent: 'claude', options: ['--yolo'] },
+      { agent: 'claude', options: ['--auth', 'native'], state: 'native-auth' },
+      { agent: 'claude', options: ['--auth=native'], state: 'native-auth' },
       { agent: 'opencode', options: ['--agent-mode', 'build'] },
       { agent: 'codex', options: ['--permission-mode=default'] },
       { agent: 'opencode', options: ['--permission-mode', 'default'] },
@@ -131,7 +138,9 @@ describe('foreground CLI runner authority scope', () => {
       ...[
         ['--json'], ['--print', 'hello'], ['--prompt=hello'], ['--tmux'],
         ['--existing-session', 'existing'], ['--resume', 'existing'], ['auth'],
-        ['--auth', 'native'], ['--profile', 'some-preset'], ['--project', 'some-project'], ['--account', 'another'],
+        ['--auth', 'default'], ['--auth=cs:fixture'], ['--auth=unknown'], ['--auth'], ['--connected-services', 'native'],
+        ['--auth-json', '{}'], ['--auth', 'native', '--auth=native'],
+        ['--profile', 'some-preset'], ['--project', 'some-project'], ['--account', 'another'],
         ['--server-url', 'TEST_HOME'], ['--unknown-native-option'], ['--permission-mode'], ['--permission-mode=unknown'], ['--', 'auth'],
       ].map(options => ({ agent: 'claude' as const, options, state: 'ordinary-discovery' as const })),
     ] satisfies NonNullable<ForegroundAuthorityCase['unavailablePluginHome']>[]).map(unavailablePluginHome => ({
@@ -274,10 +283,28 @@ describe('foreground CLI runner authority scope', () => {
     let serviceRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
     let accountPluginDisabled = false;
     let serviceContributions: Awaited<ReturnType<typeof resolveMergedContributionRegistry>> | undefined;
+    const nativePurpose = discoveryState === 'native-auth' ? createForegroundPurposeOwnerFixture({
+      consumer: { pluginId: 'happier.agent.claude', localId: 'claude' },
+      service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' },
+      purpose: 'model_upstream',
+      materializeAccount: async () => { throw new Error('Native authentication must not materialize a Connected Account'); },
+    }) : undefined;
     const legacyAdmissionOwner = legacyDeepSeek || unavailablePluginHome ? createForegroundAgentRuntimeAdmissionOwner({
       prepare: async (request, signal) => {
+        const credentials = serviceCredentials;
         const admitted = await prepareForegroundAgentRuntimeAdmission(request, {
           signal,
+          ...(nativePurpose && credentials ? {
+            activateSessionPurposeBindings: nativePurpose.owner.activateSessionPurposeBindings,
+            resolveConnectedServiceAuthForSpawn: async input => await resolveConnectedServiceAuthForSpawn({
+              ...input, credentials, api: await ApiClient.create(credentials),
+              activeServerDir: configuration.activeServerDir, baseDir: home,
+            }),
+            resolveDaemonSpawnHooks: async agentId => {
+              const entry = await fixture?.registry.acquireAgentCatalogEntry?.(agentId);
+              return await entry?.getDaemonSpawnHooks?.() ?? null;
+            },
+          } : {}),
           ...(discoveryState === 'new-sign-in' ? {
             isSessionAccountCurrent: async () => serviceCredentials !== null && sameStoredCredentials(serviceCredentials, await readStoredCredentials()),
           } : {}),
@@ -379,6 +406,14 @@ describe('foreground CLI runner authority scope', () => {
         }
         if (path === FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH) {
           const admission = ForegroundAgentRuntimeAdmissionRequestV1Schema.parse(JSON.parse(text));
+          if (discoveryState === 'native-auth') {
+            expect(admission.connectedServices).toMatchObject({ v: 2, bindingsByServiceId: {
+              'happier.agent.claude/anthropic': { source: 'native' },
+              'happier.agent.claude/claude-subscription': { source: 'native' },
+            } });
+            expect(Object.values(admission.connectedServices?.bindingsByServiceId ?? {})
+              .filter(binding => binding.source !== 'native')).toEqual([]);
+          }
           if (legacyAdmissionOwner) {
             if (serviceContributions && !serviceRuntime) {
               // The standalone terminal starts with local declarations. Only the daemon sees its active registry.
@@ -521,7 +556,21 @@ describe('foreground CLI runner authority scope', () => {
       else if (legacyDeepSeek || unavailablePluginHome) {
         fixture = await createAdmittedPluginRuntimeFixture({ happyHomeDir: home, controller: pluginReloadController,
           runtimeOptions: { pluginIds: [pluginId] } });
-        restoreAgentCli = await installForegroundAgentCliFixture(fixture.registry, home);
+        if (nativePurpose) {
+          const command = await writeExecutableShim({
+            dir: home,
+            fileName: process.platform === 'win32' ? 'claude-auth.cmd' : 'claude-auth',
+            contents: process.platform === 'win32'
+              ? '@echo off\r\nif "%1"=="--version" (echo 2.1.292 & exit /b 0)\r\necho {"loggedIn":true}\r\nexit /b 0\r\n'
+              : '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 2.1.292; exit 0; fi\nprintf \'%s\\n\' \'{"loggedIn":true}\'\nexit 0\n',
+          });
+          const key = resolveAgentCliOverrideEnvKey('claude');
+          const agentEnv = createEnvKeyScope([key]);
+          agentEnv.patch({ [key]: command });
+          restoreAgentCli = () => agentEnv.restore();
+        } else {
+          restoreAgentCli = await installForegroundAgentCliFixture(fixture.registry, home);
+        }
         accountPluginDisabled = discoveryState === 'disabled';
         if (accountPluginDisabled || discoveryState === 'organization-block') {
           if (discoveryState === 'organization-block') {

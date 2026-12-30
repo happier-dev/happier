@@ -27,6 +27,7 @@ import {
   type NativeForkSource,
 } from '@/session/shared/spawnSessionContract';
 
+import { parseConnectedServicesLaunchAuth } from './connectedServicesLaunchAuth';
 import { isRootPromptFlag, ROOT_PROMPT_FLAG } from './processArgs';
 
 export type RootPrompt = Readonly<{ index: number; argumentCount: number; text: string }>;
@@ -152,6 +153,7 @@ export function buildAgentCliSessionCommandBuildInput(params: Readonly<{
 const PERMISSION_MODE_FLAG = '--permission-mode';
 const AGENT_MODE_FLAG = '--agent-mode';
 const MODEL_FLAG = '--model';
+const AUTH_FLAG = '--auth';
 const AUTO_PERMISSION_FLAG = '--auto';
 const YOLO_PERMISSION_FLAG = '--yolo';
 const HELP_FLAGS = new Set(['-h', '--help']);
@@ -233,17 +235,27 @@ function readOpaqueIdentifierFlagValue(raw: unknown): string | undefined {
  * Positional text, native syntax, and context overrides need full discovery.
  */
 export function areForegroundSessionOptions(args: readonly string[]): boolean {
+  let hasAuth = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === AUTO_PERMISSION_FLAG || arg === YOLO_PERMISSION_FLAG) continue;
 
     const equals = splitEqualsFlag(arg);
     const flag = equals?.flag ?? arg;
-    if (flag !== PERMISSION_MODE_FLAG && flag !== AGENT_MODE_FLAG && flag !== MODEL_FLAG) return false;
+    if (flag !== PERMISSION_MODE_FLAG && flag !== AGENT_MODE_FLAG && flag !== MODEL_FLAG && flag !== AUTH_FLAG) return false;
 
     const raw = equals ? equals.value : args[index + 1];
     if (typeof raw !== 'string' || !normalizeOptionalFlagValue(raw)) return false;
     if (flag === PERMISSION_MODE_FLAG && !parsePermissionModeAlias(raw)) return false;
+    if (flag === AUTH_FLAG) {
+      if (hasAuth) return false;
+      try {
+        if (parseConnectedServicesLaunchAuth(raw).kind !== 'native') return false;
+      } catch {
+        return false;
+      }
+      hasAuth = true;
+    }
     if (!equals) index += 1;
   }
   return true;
@@ -363,7 +375,7 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    if (flag === '--auth' || flag === '--connected-services') {
+    if (flag === AUTH_FLAG || flag === '--connected-services') {
       if (connectedServicesAuthRaw !== undefined) {
         console.error(chalk.red('Choose only one of --auth or --connected-services.'));
         process.exit(1);
