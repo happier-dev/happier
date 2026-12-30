@@ -2,10 +2,18 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import Fastify, { type FastifyRequest } from "fastify";
 import type { Socket } from "socket.io";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
+import type { RuntimeTranscriptProjectionSession } from "@happier-dev/agent-session-host/projectRuntimeTranscriptEvent";
+import { SessionTurnsProjectionV1Schema } from "@happier-dev/protocol/sessions/turns/sessionTurnV1";
+import type { SessionTurnMutationV1 } from "@happier-dev/protocol/sessions/turns/sessionTurnMutationV1";
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { registerSessionTurnMutationRoute } from "@/app/api/routes/session/registerSessionTurnMutationRoute";
+import { countSessionPersonalAttentionRowsInTx } from "./queries";
+import { stageObservedExit } from "../../../../../cli/src/daemon/sessions/stageObservedExit";
 
 import { db } from "@/storage/db";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { inTx } from "@/storage/inTx";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { applySessionReadCursorOperation, applySessionTurnMutation, updateSessionAgentState, updateSessionMessageActivityProjection, updateSessionMetadata } from "@/app/session/sessionWriteService";
 import { createLegacyLayout0SessionInTx } from "@/app/session/create/createLegacyLayout0Session";
@@ -342,6 +350,126 @@ describe("private viewer read state (SQLite integration)", () => {
         expect(await db.accountSessionReadState.count({ where: identity })).toBe(1);
         expect(await db.accountSessionFollow.count({ where: identity })).toBe(0);
     });
+
+    it.each(["unread", "caught up", "open permission", "person stopped", "writer unavailable", "writer failed"] as const)(
+        "projects an observed exit into personal attention for a viewer who is %s",
+        async scenario => {
+            const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+            const session = await db.session.create({ data: {
+                accountId: owner.id, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "e2ee",
+                currentStorageState: "hosted", active: true,
+            } });
+            await inTx(tx => initializeSessionOwnerReadStateInTx(tx, {
+                accountId: owner.id, sessionId: session.id, lastViewedSessionSeq: 0,
+            }));
+            const identity = { accountId: owner.id, sessionId: session.id, authentication };
+            const read = () => loadSessionViewerProjection(identity);
+            const look = () => applyViewerReadCursorOperation({ ...identity, operation: { kind: "mark-read" } });
+            const inbox = () => inTx(tx => countSessionPersonalAttentionRowsInTx(tx, { accountId: owner.id, authentication, where: {} }));
+            const app = createAuthenticatedTestApp();
+            registerSessionTurnMutationRoute(app);
+            const send = async (payload: SessionTurnMutationV1) => {
+                const response = await app.inject({
+                    method: "POST", url: `/v1/sessions/${session.id}/turns/mutations`,
+                    headers: { "x-test-user-id": owner.id }, payload,
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            const hostLost = scenario !== "person stopped";
+            const hasMarker = hostLost && scenario !== "writer unavailable" && scenario !== "writer failed";
+            const headers = { "x-test-user-id": owner.id };
+            let failedWrite = scenario === "writer failed";
+            const writeMarker: NonNullable<RuntimeTranscriptProjectionSession["enqueueAgentMessageCommitted"]> = async (
+                _provider, body, options,
+            ) => {
+                if (failedWrite) throw new Error("Transcript storage temporarily unavailable");
+                expect(body).toMatchObject({ type: "turn_failed" });
+                expect(options.meta).toMatchObject({ runtimeIssueV1: { code: "session_host_lost" } });
+                const committed = await inTx(tx => writeSessionTranscriptMessageInTx(tx, {
+                    sessionId: session.id, writeAuthority: "hosted", sessionEncryptionMode: "e2ee", storagePolicy: "optional",
+                    content: { t: "encrypted", c: "ZmFrZSBjaXBoZXJ0ZXh0" }, localId: options.localId,
+                    sidechainId: null, messageRole: "event", createdAt: new Date(options.createdAt),
+                }));
+                if (!committed.ok) throw new Error("Failure marker was not committed");
+                return { persisted: true, delivered: true, committedSequence: committed.message.seq };
+            };
+            const now = Date.now();
+            const turnId = crypto.randomUUID();
+            try {
+                expect(await send({ v: 1, sessionId: session.id, turnId, action: "begin", mutationId: turnId,
+                    observedAt: now })).toMatchObject({ applied: true });
+                const appended = await inTx(tx => writeSessionTranscriptMessageInTx(tx, {
+                    sessionId: session.id, writeAuthority: "hosted", sessionEncryptionMode: "e2ee", storagePolicy: "optional",
+                    content: { t: "encrypted", c: "ZmFrZSBjaXBoZXJ0ZXh0" }, localId: crypto.randomUUID(),
+                    sidechainId: null, messageRole: "assistant", createdAt: new Date(now + 1),
+                }));
+                if (!appended.ok) throw new Error("Initial transcript row was not committed");
+                if (scenario === "caught up" || !hasMarker) {
+                    expect(await look()).toMatchObject({ ok: true, lastViewedSessionSeq: appended.message.seq });
+                    expect(await read()).toMatchObject({
+                        readState: { state: "tracking", lastViewedSessionSeq: appended.message.seq },
+                        attention: { needsAttention: false },
+                    });
+                }
+                if (scenario === "open permission") {
+                    await db.session.update({ where: { id: session.id }, data: { pendingPermissionRequestCount: 1 } });
+                    expect((await read())?.attention.reasons).toContain("permission_required");
+                }
+                // Runner presence is retired before the daemon stages the exact end.
+                await db.session.update({ where: { id: session.id }, data: { active: false } });
+                const observe = async (observedAt: number, expected: {
+                    applied: boolean;
+                    receipt: { decision: "applied" | "duplicate-terminal" };
+                }) => stageObservedExit({
+                    trackedSession: { pid: 41, sessionRunnerPid: 42, happySessionId: session.id, activeTurnId: turnId },
+                    hostLost, observedAt,
+                    enqueueExactTurnEnd: async mutation => expect(await send(mutation)).toMatchObject(expected),
+                    releaseMarkerEvidence: async () => {},
+                    withFailureTranscript: async (_exit, use) => {
+                        if (scenario === "writer unavailable") return;
+                        const response = await app.inject({
+                            method: "GET", url: `/v1/sessions/${session.id}/turns?turnIds=${turnId}`, headers,
+                        });
+                        expect(response.statusCode, response.body).toBe(200);
+                        await use({
+                            turns: SessionTurnsProjectionV1Schema.parse(response.json()),
+                            session: { sessionId: session.id, enqueueAgentMessageCommitted: writeMarker },
+                            appendAnchors: async mutation => { await send(mutation); },
+                        });
+                    },
+                });
+                await observe(now + 2, { applied: true, receipt: { decision: "applied" } });
+                expect(await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: session.id, turnId } } }))
+                    .toMatchObject({ status: hostLost ? "failed" : "cancelled" });
+                const markerSeq = appended.message.seq + 1;
+                if (hasMarker) {
+                    const turn = await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: session.id, turnId } } });
+                    expect.soft(JSON.parse(turn.transcriptAnchorsJson ?? "{}")).toMatchObject({ endSeqInclusive: markerSeq });
+                }
+                const reasons = (await read())?.attention.reasons;
+                if (hasMarker) {
+                    expect.soft(reasons).toContain("failed");
+                    expect.soft(await inbox()).toBe(1);
+                } else {
+                    expect(reasons).not.toContain("failed");
+                    expect(await inbox()).toBe(0);
+                }
+                if (scenario === "open permission") expect(reasons).not.toContain("permission_required");
+                expect(await look()).toMatchObject({ ok: true });
+                expect((await read())?.attention.reasons).not.toContain("failed");
+                expect(await inbox()).toBe(0);
+                failedWrite = false;
+                await observe(now + 2, { applied: false, receipt: { decision: "applied" } });
+                await observe(now + 3, { applied: false, receipt: { decision: "duplicate-terminal" } });
+                expect(await inbox()).toBe(0);
+                const markers = await db.sessionMessage.findMany({ where: { sessionId: session.id, messageRole: "event" } });
+                expect.soft(markers.map(marker => ({ localId: marker.localId, seq: marker.seq }))).toEqual(
+                    hasMarker ? [{ localId: `${turnId}:turn_failed`, seq: markerSeq }] : [],
+                );
+            } finally { await app.close(); }
+        },
+    );
 
     it("clears only the reading viewer's committed failure anchor and preserves it across unrelated updates and reload", async () => {
         const { owner, collaborator, session } = await createSharedSession({ seq: 5 });

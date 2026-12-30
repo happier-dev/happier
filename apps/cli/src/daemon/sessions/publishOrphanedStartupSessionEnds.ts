@@ -21,6 +21,7 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
   serverId: string;
   apiMachine: {
     prepareNativeOperation?: ApiMachineClient['prepareNativeOperation'];
+    withObservedExitFailureTranscript?: ApiMachineClient['withObservedExitFailureTranscript'];
     enqueueDaemonTerminalExactTurnEnd: (mutation: ExactSessionTurnEndMutationV1) => Promise<void>;
     captureMachineSessionTerminal: (sessionId: string) => Promise<MachineSessionTerminalCaptureResponseV1>;
     finalizeMachineSessionTerminal: (
@@ -92,6 +93,7 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
         },
         hostLost: !marker.hostedCommandEnded,
         observedAt: now(),
+        withFailureTranscript: params.apiMachine.withObservedExitFailureTranscript,
         enqueueExactTurnEnd: (mutation) => params.apiMachine.enqueueDaemonTerminalExactTurnEnd(mutation),
         releaseMarkerEvidence: async ({ turnId }) => {
           if (markerStays && turnId) {

@@ -179,6 +179,13 @@ import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1, readManagedWorkflowProjectFiles
 import { readDirectWorkflowPoolRepository } from '@/daemon/workflows/workflowRunRepository';
 import { prepareAcquiredFileDownload } from '@/machines/transfer/prepareWorkspaceFileExport';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
+import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
+import { deliverSessionTurnMutation } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
+import { resolveAcpSessionMessageRole } from '@/api/session/messageRole';
+import type { WithObservedExitFailureTranscript } from '@/daemon/sessions/stageObservedExit';
+import { sealSessionMessageContent } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { commitSessionStoredMessage, fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
+import { isSessionTranscriptKeptOutsideHomeV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import type { SessionRpcEncryption } from '@/daemon/sessionEncryption/withTrackedSessionRpc';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
@@ -7581,6 +7588,49 @@ export class ApiMachineClient {
             .catch(error => logger.warn('[API MACHINE] A scoped Session could not be authorized', { sessionId, error: serializeAxiosErrorForLog(error) }));
         return this.token;
     }
+
+    readonly withObservedExitFailureTranscript: WithObservedExitFailureTranscript = async (exit, use) => {
+        const { sessionId, turnId } = exit;
+        const installedAccountId = readAccountIdFromToken(this.token);
+        const runsFor = this.lifecycleDependencies.requesterSessionRuntime?.readSessionRequester?.(sessionId)?.accountId;
+        const requester = runsFor && runsFor === installedAccountId ? null : await this.resolveSessionRequester(sessionId);
+        try {
+            if (!requester && runsFor && runsFor !== installedAccountId) return;
+            const credentials = requester?.bootstrap.credentials ?? await readStoredCredentialsForServerId(this.machineRuntimeServerId);
+            if (!credentials || (!requester && credentials.token !== this.token)) return;
+            const token = credentials.token;
+            await runWithServerHttpBaseUrl(this.readMachineRuntimeServerHttpBaseUrl(), async () => {
+                const turns = await fetchSessionTurnsProjection({ token, sessionId, turnIds: [turnId] });
+                if (!turns) return;
+                const target = await resolveSessionTransportContext({
+                    reason: 'session-control', credentials, idOrPrefix: sessionId, exact: true,
+                });
+                if (!target.ok || target.rawSession.ownerAccountId !== readAccountIdFromToken(token)
+                    || isSessionTranscriptKeptOutsideHomeV1(target.rawSession.currentStorageState, target.rawSession.externalLinkedRuntimeBound)) return;
+                await use({
+                    turns,
+                    session: {
+                        sessionId,
+                        async enqueueAgentMessageCommitted(provider, body, options) {
+                            const payload = buildAcpAgentMessageEnvelope({ provider, body, meta: options.meta });
+                            const content = sealSessionMessageContent({ ...target, payload });
+                            const receipt = await commitSessionStoredMessage({
+                                token, sessionId, content, localId: options.localId, messageRole: resolveAcpSessionMessageRole(body),
+                            });
+                            return receipt.localId === options.localId && receipt.seq > 0
+                                ? { persisted: true, delivered: true, committedSequence: receipt.seq }
+                                : { persisted: false, delivered: false };
+                        },
+                    },
+                    async appendAnchors(mutation) {
+                        await deliverSessionTurnMutation({ token, socket: null, mutation });
+                    },
+                });
+            });
+        } finally {
+            await requester?.dispose();
+        }
+    };
 
     async enqueueDaemonTerminalExactTurnEnd(mutation: ExactSessionTurnEndMutationV1): Promise<void> {
         const entry = this.getDaemonTerminalSessionMutationOutbox(mutation.sessionId);

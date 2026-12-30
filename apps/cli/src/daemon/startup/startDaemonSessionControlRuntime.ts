@@ -3672,9 +3672,10 @@ export async function startDaemonSessionControlRuntime(
   const sparedHeldAgents = createSparedHeldAgentCustody({ ownerRemainder,
     // The unexpected exit deferred Turn settlement while the held Agent could be adopted.
     endTurn: async tracked => {
+      const machine = params.getApiMachineForSessions();
       await stageObservedExit({ trackedSession: tracked, hostLost: true, observedAt: Date.now(),
+        withFailureTranscript: machine?.withObservedExitFailureTranscript,
         enqueueExactTurnEnd: async (mutation) => {
-          const machine = params.getApiMachineForSessions();
           if (!machine?.enqueueDaemonTerminalExactTurnEnd) throw new Error('Daemon terminal mutation custody is unavailable');
           await machine.enqueueDaemonTerminalExactTurnEnd(mutation);
         },

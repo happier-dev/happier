@@ -136,7 +136,8 @@ export function createOnChildExited(params: Readonly<{
   spawnResourceCleanupByKey: SpawnResourceCleanupByKey;
   sessionAttachCleanupByKey: SessionAttachCleanupByKey;
   getApiMachineForSessions: () => Pick<ApiMachineClient,
-    'enqueueDaemonTerminalExactTurnEnd' | 'captureMachineSessionTerminal' | 'finalizeMachineSessionTerminal'> | null;
+    'enqueueDaemonTerminalExactTurnEnd' | 'captureMachineSessionTerminal' | 'finalizeMachineSessionTerminal'>
+    & Partial<Pick<ApiMachineClient, 'withObservedExitFailureTranscript'>> | null;
   beforeUnexpectedExitSettlement?: (
     trackedSession: TrackedSession,
     exit: ChildExit,
@@ -545,6 +546,7 @@ export function createOnChildExited(params: Readonly<{
           hostLost: isUnexpected,
           ...(!isUnexpected && typeof tracked.stopRequestedAtMs !== 'number' ? { publisherDisconnected: true as const } : {}),
           observedAt,
+          withFailureTranscript: apiMachineForSessions?.withObservedExitFailureTranscript,
           enqueueExactTurnEnd: async (mutation) => {
             if (!apiMachineForSessions?.enqueueDaemonTerminalExactTurnEnd) {
               throw new Error('Daemon terminal mutation custody is unavailable');

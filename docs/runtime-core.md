@@ -2954,10 +2954,15 @@ evidence. See [machine processes](cli-architecture.md#machine-processes-03-devel
 
 The daemon stages a confirmed unexpected host loss as an exact Turn failure with
 the `session_host_lost` runtime issue. Follow can deliver that failed outcome from
-the retained Turn. The Home gives that Turn the prompts it had accepted, because the
-host could not record them; where the answer ended stays unknown. The App transcript
-and `happier session history` say below the answer that it was cut off. A deliberate Stop settles an active Turn as cancelled through
-the existing Stop path. Outstanding questions retain their own lifecycle.
+the retained Turn. The Home gives that Turn the prompts it had accepted because the
+host could not record them. When the daemon can write the Session transcript, it
+commits the ordinary failed-turn row and publishes the acknowledged sequence as
+the Turn's end anchor. A reader who had caught up can then see the failure in the
+Session list and Inbox until they read that row. A Session without an available
+transcript writer still settles, with no new failure row. The App transcript and
+`happier session history` say the answer was cut off. A deliberate Stop settles
+an active Turn as cancelled through the existing Stop path. Outstanding questions
+retain their own lifecycle.
 
 Startup reattaches live runners through the existing Session markers. Dead-runner
 markers instead enter [orphan settlement](../apps/cli/src/daemon/sessions/publishOrphanedStartupSessionEnds.ts)
