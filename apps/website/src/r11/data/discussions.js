@@ -54,8 +54,8 @@ const composer = `<div class="drm__c"><span>Write to everyone here…</span><p><
 const room = (label, inner) => `<div class="aui drm" role="img" aria-label="${label}"><div class="drm__h"><b>Retry cap during deploys</b><small>4 people, 3 agents · Invited only</small></div>${inner}</div>`;
 const CHECKIN = room('A Discussion paused after 10 turns, with Continue, +10 and Stop above the composer.', `${line('Claude Code', 'claude', '10:52', 'Agreed on the time limit. I’d still like a test for the slow case.')}${line('Codex', 'codex', '10:53', 'Then we need one more run on staging. Shall I?')}
   <div class="drm__p"><p><b>Pauses here after 10 turns</b><small>Agents paused at turn 10 so nothing runs unattended.</small></p><span><em>Stop</em><em data-fill>+10</em><em data-go>Continue</em></span></div>${composer}`);
-const HANDOFF = room('Two selected messages in a Discussion with the action bar showing Copy, Ask Agent, Send to Session draft, and Save as decision.', `${line('Ana Silva', '#8b6cf6', '10:31', 'Is 5 attempts enough if the relay restarts mid-deploy?', true)}${line('Claude Code', 'claude', '10:37', 'A restart takes at most 2.6 s, and the client keeps trying for 12.4 s. Keep 5, and add jitter.', true)}${line('Mei Kato', '#1fa39a', '10:44', 'Whatever we land on goes into PAY-212.')}
-  <div class="drm__b"><small>2 messages selected</small><span><em>Copy</em><em data-fill>Ask Agent</em><em data-fill>Send to Session draft</em><em data-go>Save as decision</em></span></div>${composer}`);
+const HANDOFF = room('Two selected messages in a Discussion with the action bar showing Copy, Make a task and more.', `${line('Ana Silva', '#8b6cf6', '10:31', 'Is 5 attempts enough if the relay restarts mid-deploy?', true)}${line('Claude Code', 'claude', '10:37', 'A restart takes at most 2.6 s, and the client keeps trying for 12.4 s. Keep 5, and add jitter.', true)}${line('Mei Kato', '#1fa39a', '10:44', 'Whatever we land on goes into PAY-212.')}
+  <div class="drm__b"><small>2 messages selected</small><span><em>Copy</em><em data-go>Make a task</em><em>•••</em></span></div>${composer}`);
 
 /* ── Discussion Workflows (#workflows) ──────────────────────────────────────────────────────────────────────────────────
    The composer's five built-in Run… patterns, with the app's own one-line descriptions (rounds-run frame; protocol
@@ -546,10 +546,10 @@ export default {
           label: 'Talk into work',
           icon: 'sessions',
           title: 'Turn talk into work',
-          text: 'Select any set of messages to Copy, Ask Agent, or Send to Session (added to the Session’s draft, never auto-sent), or Save as decision to record what the team agreed on.',
+          text: 'Select a few messages and choose Make a task. They go along as quotes, and when an agent has finished, the result waits here as a draft that only you see until you post it. The same menu asks an agent, adds the messages to a Session’s draft, or saves a decision.',
           pic: {
             html: HANDOFF, ar: 1.3, w: 560,
-            alt: 'Two selected messages in a Discussion with the action bar showing Copy, Ask Agent, Send to Session draft, and Save as decision.',
+            alt: 'Two selected messages in a Discussion with the action bar showing Copy, Make a task and more.',
           },
         },
         {
