@@ -332,8 +332,7 @@ const { submitSessionDraft } = await import('@/components/sessions/composer/subm
 const { SessionComposerAgentInput } = await import('@/components/sessions/composer/SessionComposerAgentInput');
 const { SessionModelDiscoveryDetail } = await import('@/components/sessions/modelPicker/SessionModelDiscoveryDetail');
 const { ChatList } = await import('@/components/sessions/transcript/ChatList');
-const { clearSessionDraftValuesForSession } = await import('@/dev/testkit/sessionDraftRepositoryTestkit');
-const { getSessionComposerDraftSnapshot, flushSessionDraft, resetSessionDraftRepositoryForTests, writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+const { deleteSessionDraft, getSessionComposerDraftSnapshot, flushSessionDraft, resetSessionDraftRepositoryForTests, writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 await loadSyncSingletonForTests();
 const { sync } = await import('@/sync/sync');
 
@@ -397,7 +396,10 @@ function publishSessionOwnerMetadata(
 
 describe('SessionView composer typing', () => {
   // A draft outlives its mount: one a case keeps only on this device would conflict with the next case's Home.
-  afterEach(() => { if (!syncDraftCase) clearSessionDraftValuesForSession(runtime.accountScope, 's1'); });
+  afterEach(async () => {
+    const scope = runtime.accountScope;
+    if (!syncDraftCase && scope) await deleteSessionDraft({ scope, address: { kind: 'session', sessionId: 's1' } });
+  });
   // A sent message's row waits for its transcript row, which these fixtures don't send; left behind it starts reads in the next case.
   afterEach(() => { for (const row of storage.getState().sessionPending.s1?.messages ?? []) storage.getState().removePendingMessage('s1', row.id); });
 
