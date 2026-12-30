@@ -2,7 +2,7 @@ import { accountSettingsParse } from '../account/settings/accountSettings.js';
 import { projectStoredAccountLeveledSettingsV1 } from './leveledSettingsV1.js';
 import { loadManagedSessionDefaultsContextV1 } from '../projects/loadManagedSessionDefaultsContextV1.js';
 import { describe, expect, it } from 'vitest';
-import { ManagedDefaultsV1Schema, resolveLeveledSettingV1 } from './managedDefaults.js';
+import { ManagedDefaultsV1Schema, resolveLeveledSettingV1, resolveSessionBirthQuietReportV1 } from './managedDefaults.js';
 import { ManagedSessionDefaultsV1Schema } from './managedSessionDefaultsV1.js';
 
 const id = 'coordinationHelperQuietReport' as const;
@@ -82,6 +82,18 @@ describe('a work setting on several levels', () => {
     expect(resolveLeveledSettingV1(context)).toMatchObject({ status: 'unavailable', source: 'group', failure });
     expect(resolveLeveledSettingV1({ ...context, memberDefaults: quiet(3) }))
       .toMatchObject({ status: 'available', source: 'member', value: { afterMinutes: 3 } });
+  });
+
+  it('uses the readable Group at helper Session birth and falls back when none can be read', () => {
+    const newer = { settings: { [id]: { afterHours: 1 } } };
+    const context = {
+      teamDefaults: { team: {}, groups: { newer, readable: quiet(4) } },
+      groupIds: ['newer', 'readable'], homeDefaults: newer,
+    };
+    expect(resolveSessionBirthQuietReportV1(context))
+      .toMatchObject({ status: 'available', source: 'group', value: { afterMinutes: 4 }, groupConflict: false });
+    expect(resolveSessionBirthQuietReportV1({ ...context, groupIds: ['newer'] }))
+      .toMatchObject({ status: 'available', source: 'default', value: { afterMinutes: 10 } });
   });
 
   it('skips Groups that disagree and says so', () => {

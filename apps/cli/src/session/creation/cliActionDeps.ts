@@ -1150,7 +1150,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             || birthContext?.runtimeDescriptorV1?.agent.source === 'cloud' ? 'cloud' : 'local',
           get accountSettings() { return defaultsCustody?.settingsWithheld ? null : defaultsSettings; },
           rawAccountSettings: defaultsCustody?.settingsWithheld ? undefined : defaultsSnapshot?.rawSettings,
-          openedMachineMetadata, startContext: context, admittedInput: input.admittedInput,
+          openedMachineMetadata, startContext: context, admittedInput: input.admittedInput, helperSessionBirth: manager !== undefined,
           ...(context?.sessionCreationDefaults ? { capturedContext: context.sessionCreationDefaults.context,
             preparedQuietReport: context.sessionCreationDefaults.quietReport,
             authoredChoices: context.sessionCreationDefaults.authoredChoices,

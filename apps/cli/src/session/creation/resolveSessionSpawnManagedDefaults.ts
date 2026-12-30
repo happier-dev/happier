@@ -18,7 +18,7 @@ import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/co
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { buildManagedSessionDefaultsContext, resolveLeveledSettingV1, resolveManagedSessionDefaults, type ManagedSessionDefaultsContext, type ManagedConnectedServiceDefaultV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { buildManagedSessionDefaultsContext, resolveLeveledSettingV1, resolveManagedSessionDefaults, resolveSessionBirthQuietReportV1, type ManagedSessionDefaultsContext, type ManagedConnectedServiceDefaultV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { loadManagedSessionDefaultsContextV1, type ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { tryNormalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -153,6 +153,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   readPurposeCatalog?: () => Promise<ConnectedAccountCatalogSnapshotV1>;
   organizationPolicy: OrganizationPolicyLoadResult;
   capturedContext?: ManagedSessionDefaultsContext;
+  helperSessionBirth?: boolean;
   preparedQuietReport?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['quietReport'];
   unavailableDefaults?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['unavailableDefaults'];
   authoredChoices?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['authoredChoices'];
@@ -371,7 +372,9 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   return {
     resolveIsolation: () => resolveSessionSpawnIsolation(input, params.openedMachineMetadata, params.startContext, params.admittedWorkflowPlacement),
     placement: resolved.placement,
-    quietReport: params.preparedQuietReport ?? resolveLeveledSettingV1({ ...completedContext, id: 'coordinationHelperQuietReport' }),
+    quietReport: params.preparedQuietReport ?? (params.helperSessionBirth
+      ? resolveSessionBirthQuietReportV1(completedContext)
+      : resolveLeveledSettingV1({ ...completedContext, id: 'coordinationHelperQuietReport' })),
     ...(connectedServicesDefaultWarning ? { connectedServicesDefaultWarning } : {}),
     ...(captured.unavailableDefaults ? { unavailableDefaults: captured.unavailableDefaults } : {}),
     primaryTeamId: capturedContext.primaryTeamId,

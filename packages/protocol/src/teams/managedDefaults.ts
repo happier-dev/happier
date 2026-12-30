@@ -354,9 +354,9 @@ export function prepareTargetKeyedManagedSessionDefaults<Placement extends Manag
         layers, targetKey, agentTarget: projection.agentTarget, purposeKeys: collectManagedPurposeKeys(layers, targetKey),
       }, placement),
         quietReport: completion.admittedQuietReport ?? (completion.quietReportDefaults
-          ? resolveLeveledSettingV1({ ...completion.quietReportDefaults, id: 'coordinationHelperQuietReport',
+          ? resolveSessionBirthQuietReportV1({ ...completion.quietReportDefaults,
             nearer: nearer.map(({ source, defaults }) => ({ source, settings: defaults.settings })) })
-          : decideLeveledSettingV1(context, layers, 'coordinationHelperQuietReport')) };
+          : decideLeveledSettingV1(context, layers, 'coordinationHelperQuietReport', true)) };
     },
   };
 }
@@ -368,7 +368,7 @@ function createManagedSessionFieldDecision<Placement extends ManagedSessionReque
   const groups = layers.filter(layer => layer.source === 'group').flatMap(layer => layer.defaults ? [layer.defaults] : []);
   return function decide<T>(read: (defaults: NonNullable<Layer['defaults']>, source: Layer['source']) => T | undefined,
     equal: (left: T, right: T) => boolean = sameStrictJsonValue,
-    unavailable?: (failure: ActionExecuteFailure) => T,
+    unavailable?: (failure: ActionExecuteFailure, source: Layer['source']) => T | undefined,
     teamRequirement?: Readonly<{ value: T; lock: ManagedDefaultDecision<T>['lock'] }>): ManagedDefaultDecision<T> {
     const groupValues = groups.flatMap(group => { const value = read(group, 'group'); return value === undefined ? [] : [value]; });
     const first = groupValues[0];
@@ -382,7 +382,7 @@ function createManagedSessionFieldDecision<Placement extends ManagedSessionReque
     if (teamRequirement) return { ...teamRequirement, source: 'team', groupConflict };
     for (const layer of layers) {
       if (layer.source === 'group' && groupConflict) continue;
-      const value = layer.readFailure && unavailable ? unavailable(layer.readFailure)
+      const value = layer.readFailure && unavailable ? unavailable(layer.readFailure, layer.source)
         : layer.defaults ? read(layer.defaults, layer.source) : undefined;
       if (value !== undefined) return { value, source: layer.source, lock: null, groupConflict };
     }
@@ -423,16 +423,26 @@ function decideManagedSessionDefaults<Placement extends ManagedSessionRequestPla
 
 function decideLeveledSettingV1<Id extends LeveledSettingIdV1, Placement extends ManagedSessionRequestPlacementV1>(
   context: ManagedSessionDefaultsContext, layers: readonly ManagedSessionDefaultsLayerV1<Placement>[], id: Id,
+  skipUnreadableSharedLayers = false,
 ): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
+  const skipsUnreadable = (source: ManagedSessionDefaultsLayerV1<Placement>['source']) => skipUnreadableSharedLayers
+    && (source === 'personal-project' || source === 'project' || source === 'group' || source === 'team' || source === 'home');
   const fixed = readLeveledSettingChoiceV1(context.teamDefaults?.team.fixedSettings, id);
   const teamFailure = context.readFailures?.team;
+  const teamNeedsRepair = context.teamDefaultsStatus === 'repair_required';
   type Choice = NonNullable<ReturnType<typeof readLeveledSettingChoiceV1<Id>>> | { failure: ActionExecuteFailure };
-  const teamRequirement: Readonly<{ value: Choice; lock: ManagedDefaultDecision<Choice>['lock'] }> | undefined =
-    teamFailure ? { value: { failure: teamFailure }, lock: null }
-      : context.teamDefaultsStatus === 'repair_required' ? { value: { ok: false }, lock: null }
-        : fixed ? { value: fixed, lock: { organization: context.teamName ?? context.primaryTeamId ?? '' } } : undefined;
+  const requirement = teamFailure ? { value: { failure: teamFailure }, lock: null }
+    : teamNeedsRepair ? { value: { ok: false as const }, lock: null }
+      : fixed ? { value: fixed, lock: { organization: context.teamName ?? context.primaryTeamId ?? '' } } : undefined;
+  const teamRequirement = skipsUnreadable('team') && requirement
+    && ('failure' in requirement.value || !requirement.value.ok) ? undefined : requirement;
   const { value: choice, source, lock, groupConflict } = createManagedSessionFieldDecision(context, layers)<Choice>(
-    defaults => readLeveledSettingChoiceV1(defaults.settings, id), sameStrictJsonValue, failure => ({ failure }), teamRequirement);
+    (defaults, source) => {
+      if (source === 'team' && teamNeedsRepair && skipsUnreadable(source)) return undefined;
+      const choice = readLeveledSettingChoiceV1(defaults.settings, id);
+      return choice?.ok === false && skipsUnreadable(source) ? undefined : choice;
+    },
+    sameStrictJsonValue, (failure, source) => skipsUnreadable(source) ? undefined : { failure }, teamRequirement);
   if (!choice || source === 'none' || source === 'explicit' || source === 'machine') return {
     status: 'available', value: LEVELED_SETTINGS_V1[id].defaultValue as LeveledSettingValueV1<Id>,
     source: 'default', lock, groupConflict,
@@ -442,17 +452,29 @@ function decideLeveledSettingV1<Id extends LeveledSettingIdV1, Placement extends
     : { status: 'repair_required', value: undefined, source, lock, groupConflict };
 }
 
-/** Which value of one work setting counts, including the result if the edited Project clears its choice. */
-export function resolveLeveledSettingV1<Id extends LeveledSettingIdV1>(input: ManagedSessionDefaultsContext & Readonly<{
-  id: Id;
+type ResolveLeveledSettingInputV1 = ManagedSessionDefaultsContext & Readonly<{
   nearer?: readonly LeveledSettingNearerLayerV1[];
   inheritBelowProjectScope?: 'personal-project' | 'project';
-}>): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
-  const scope = LEVELED_SETTINGS_V1[input.id].scope;
+}>;
+
+function projectLeveledSettingLayersV1(input: ResolveLeveledSettingInputV1, id: LeveledSettingIdV1) {
+  const scope = LEVELED_SETTINGS_V1[id].scope;
   const nearerChoices = Object.fromEntries(input.nearer?.flatMap(({ source, settings, agentLocal }) =>
     agentLocal && scope === 'job' ? [] : [[source, { settings }]]) ?? []);
-  const { layers } = projectManagedSessionDefaultsLayers({ ...input, agentTargetKey: '', nearerChoices });
-  return decideLeveledSettingV1(input, layers, input.id);
+  return projectManagedSessionDefaultsLayers({ ...input, agentTargetKey: '', nearerChoices }).layers;
+}
+
+/** Which value of one work setting counts, including the result if the edited Project clears its choice. */
+export function resolveLeveledSettingV1<Id extends LeveledSettingIdV1>(input: ResolveLeveledSettingInputV1 & Readonly<{
+  id: Id;
+}>): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
+  return decideLeveledSettingV1(input, projectLeveledSettingLayersV1(input, input.id), input.id);
+}
+
+/** Shared defaults that could not be read cannot prevent a helper Session from starting. */
+export function resolveSessionBirthQuietReportV1(input: ResolveLeveledSettingInputV1) {
+  const id = 'coordinationHelperQuietReport';
+  return decideLeveledSettingV1(input, projectLeveledSettingLayersV1(input, id), id, true);
 }
 
 /** The editor's clear result: the same resolver, with its edited project layer

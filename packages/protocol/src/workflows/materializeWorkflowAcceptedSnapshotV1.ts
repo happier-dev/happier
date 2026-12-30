@@ -58,7 +58,7 @@ import { readWorkflowContextConsumerV1, readWorkflowSessionContentPlacementRefus
 import { normalizeAuthoredExecutableParticipantSelectionV1, type AuthoredAgentParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { mergeSessionStartAutomationsV1, prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRoutingV1 } from '../sessions/creation/resolveSessionStartV1.js';
 import type { SessionStartConnectedServiceRefusalV1 } from '../sessions/creation/sessionStartConnectedServicesV1.js';
-import { resolveLeveledSettingV1, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '../teams/managedDefaults.js';
+import { resolveLeveledSettingV1, resolveSessionBirthQuietReportV1, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '../teams/managedDefaults.js';
 import { HELPER_QUIET_REPORT_SETTING_ID, type LeveledSettingChoicesV1, type LeveledSettingValueV1 } from '../teams/leveledSettingsV1.js';
 import { SessionSpawnNewSelectionV2Schema, type SessionSpawnNewSelectionV2 } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
@@ -1397,15 +1397,18 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       const admitsQuietReport = ({ conversation }: WorkflowResolvedStepSelectionV1) => !frozen && purpose === 'run'
         && !input.deferQuietReport && !input.holdsOnlyRunKey && leaf.kind === 'step'
         && (!conversation || conversation.kind === 'fresh');
-      const chooseQuietForLaunch = async (choice: WorkflowResolvedStepSelectionV1, presetId: string | null | undefined = choice.profileId) => {
+      const chooseQuietForLaunch = async (choice: WorkflowResolvedStepSelectionV1, target: WorkflowRunExecutionTargetV1,
+        presetId: string | null | undefined = choice.profileId) => {
         if (choice.helperQuietReport || !admitsQuietReport(choice)) return { ok: true as const, selection: choice };
         // A detached Run, a chosen participant or a launch without routing may
         // skip Session setup. It uses the same workspace and setting chooser.
         const preset = presetId ? await readPreset(presetId) : undefined;
-        const quiet = projectHelperQuietReport(leaf.id, resolveLeveledSettingV1({
-          ...(input.keptQuietReportDefaults ?? await readManagedDefaults()), id: HELPER_QUIET_REPORT_SETTING_ID,
-          nearer: [...await readNearerSettings(), { source: 'preset', settings: preset && projectSessionStartPresetV1(preset)?.settings }],
-        }));
+        const defaults = {
+          ...(input.keptQuietReportDefaults ?? await readManagedDefaults()),
+          nearer: [...await readNearerSettings(), { source: 'preset' as const, settings: preset && projectSessionStartPresetV1(preset)?.settings }],
+        };
+        const quiet = projectHelperQuietReport(leaf.id, target.kind === 'session' ? resolveSessionBirthQuietReportV1(defaults)
+          : resolveLeveledSettingV1({ ...defaults, id: HELPER_QUIET_REPORT_SETTING_ID }));
         return quiet.ok ? { ok: true as const, selection: { ...choice, helperQuietReport: quiet.report } } : quiet;
       };
       const agentOverride = replay?.agentOverride?.sourceKey === sourceKey && replay.agentOverride.blockId === leaf.id
@@ -1624,7 +1627,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                       ? { codingPromptBehaviorOverrides: effectiveLaunch.data.codingPromptBehaviorOverrides } : {}),
                     conversation: { kind: 'fresh' },
                     ...(accepted?.selection.helperQuietReport ? { helperQuietReport: accepted.selection.helperQuietReport } : {}) };
-                const admittedQuiet = await chooseQuietForLaunch(launchSelection,
+                const admittedQuiet = await chooseQuietForLaunch(launchSelection, participantTarget,
                   value.kind === 'agent' && value.choice.kind === 'preset' ? value.choice.presetId : launch.profileId);
                 if (!admittedQuiet.ok) return admittedQuiet;
                 boundParticipants.selections.push({ value, participant, selection: admittedQuiet.selection, executionTarget: participantTarget,
@@ -1856,7 +1859,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             const roleAutomations = mergeSessionStartAutomationsV1(undefined, undefined, bound.role?.automations);
             if (roleAutomations?.length) bound.initialTriggers = roleAutomations;
           }
-          const admittedQuiet = await chooseQuietForLaunch(bound.selection);
+          const admittedQuiet = await chooseQuietForLaunch(bound.selection, bound.executionTarget);
           if (!admittedQuiet.ok) return admittedQuiet;
           const parsed = WorkflowAcceptedStepExecutionSelectionV1Schema.safeParse(admittedQuiet.selection);
           if (!parsed.success) return invalidInput(leaf.id);
@@ -1884,7 +1887,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         admittedPresetSecretBindingsV1 = boundParticipants.selections[0]?.admittedPresetSecretBindingsV1;
         initialTriggers = boundParticipants.selections[0]?.initialTriggers;
       }
-      const admittedQuiet = boundEngines || boundParticipants ? { ok: true as const, selection } : await chooseQuietForLaunch(selection);
+      const admittedQuiet = boundEngines || boundParticipants ? { ok: true as const, selection } : await chooseQuietForLaunch(selection, executionTarget);
       if (!admittedQuiet.ok) return admittedQuiet;
       const parsedSelection = WorkflowAcceptedStepExecutionSelectionV1Schema.safeParse(admittedQuiet.selection);
       if (!parsedSelection.success) return invalidInput(leaf.id);
