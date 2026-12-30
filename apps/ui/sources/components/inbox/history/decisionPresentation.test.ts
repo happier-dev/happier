@@ -5,7 +5,7 @@ import { projectDecisionHistory } from '@/activity/history/projectDecisionHistor
 import { normalizeAskUserQuestionInput } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { canCorrect } from '@/sync/ops/questionCorrection/questionCorrection';
-import { describeDecisionAnswer, describeReplacingAnswer, describeWholeDecision } from './decisionPresentation';
+import { describeDecisionAnswer, describeReplacingAnswer, describeWholeDecision, readDecisionPicture } from './decisionPresentation';
 
 it('remembers a decision with its answer, the corrected one once there is one', () => {
     const scope = { serverId: 'home', accountId: 'person' };
@@ -36,4 +36,17 @@ it('never shows, remembers or corrects an answer that was a secret, not even one
     expect(describeWholeDecision(row!)).toBe('Which shop? The big one');
     expect(JSON.stringify(row!.answer)).not.toContain('hunter2');
     expect(canCorrect(row!)).toEqual({ ok: false, reason: 'secret_answer' });
+});
+
+it('leads a decision with the picture of what was chosen, else with what the question was about', () => {
+    const picture = (artifactId: string) => ({ artifactId, bodyVersion: 1, description: artifactId });
+    const { questions } = normalizeAskUserQuestionInput({ questions: [{ id: 'behind', question: 'What goes behind the pieces?', selection: 'single', picture: picture('page'),
+        options: [{ id: 'colour', label: 'One colour each', picture: picture('colours') }, { id: 'grey', label: 'The same light grey', picture: picture('greys') }, { id: 'none', label: 'Nothing' }] }] })!;
+    const row = { questions, answer: { values: { behind: ['colour'] } } };
+    expect(readDecisionPicture(row)?.artifactId).toBe('colours');
+    const corrected = (value: string, status: 'arrived' | 'failed') => ({ status, localId: 'correction', at: 1, reason: { kind: 'unchanged' as const }, draft: { answers: { behind: [value] } } }) as never;
+    expect(readDecisionPicture(row, corrected('grey', 'arrived'))?.artifactId).toBe('greys');
+    expect(readDecisionPicture(row, corrected('grey', 'failed'))?.artifactId).toBe('colours');
+    expect(readDecisionPicture(row, corrected('none', 'arrived'))?.artifactId).toBe('page');
+    expect(readDecisionPicture({ questions: undefined })).toBeNull();
 });

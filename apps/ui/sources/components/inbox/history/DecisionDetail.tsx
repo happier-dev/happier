@@ -10,6 +10,7 @@ import { SaveMemoryDecisionSheet } from '@/components/memory/SaveMemoryDecisionS
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { areAllQuestionsAnswered, buildQuestionFormAnswers } from '@/components/tools/renderers/workflow/questionAnswers';
 import { readQuestionFormAnswers } from '@/components/tools/renderers/workflow/questionFormAnswers';
+import { QuestionKeptPicture } from '@/components/tools/renderers/workflow/QuestionAnswerMedia';
 import { QuestionFields } from '@/components/tools/renderers/workflow/QuestionFields';
 import type { QuestionFormState } from '@/components/tools/renderers/workflow/useQuestionForm';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -124,6 +125,7 @@ export const DecisionDetail = React.memo(function DecisionDetail(props: Decision
                             recorded={draft === null}
                             prominent
                             replaced={draft !== null || now !== null ? first : null}
+                            renderPicture={(picture, role, testID) => <QuestionKeptPicture serverId={row.source.scope.serverId} picture={picture} role={role} testID={testID} />}
                             onChange={(produce) => setDraft(current => current && produce(current))}
                             onSubmitKey={() => { if (!canSend) return false; void send(); return true; }}
                         />

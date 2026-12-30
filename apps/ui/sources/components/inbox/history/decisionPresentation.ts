@@ -1,7 +1,8 @@
 import * as React from 'react';
 
 import type { DecisionHistoryRow } from '@/activity/history/decisionHistoryTypes';
-import { describeRecordedAnswers } from '@/components/tools/renderers/workflow/askUserQuestionContent';
+import { describeRecordedAnswers, type QuestionArtifactReference } from '@/components/tools/renderers/workflow/askUserQuestionContent';
+import { readQuestionFormAnswers } from '@/components/tools/renderers/workflow/questionFormAnswers';
 import { useSessionDisplayNameSource } from '@/sync/store/hooks';
 import { useKnownAccountActor } from '@/components/account/useKnownAccountActor';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
@@ -68,6 +69,15 @@ export function describeCorrectedAnswer(row: DecisionHistoryRow, draft: Question
 export function describeReplacingAnswer(row: DecisionHistoryRow, latest: QuestionCorrection | undefined): string | null {
     const words = latest && latest.status !== 'failed' ? describeCorrectedAnswer(row, latest.draft) : null;
     return words === describeDecisionAnswer(row) ? null : words;
+}
+
+/** What a decision was about, as a picture: the choice that stands now, else the thing that was asked about. */
+export function readDecisionPicture(row: Pick<DecisionHistoryRow, 'questions' | 'answer'>, latest?: QuestionCorrection): QuestionArtifactReference | null {
+    const questions = row.questions ?? [];
+    const chosen = readQuestionFormAnswers(questions, latest && latest.status !== 'failed' ? latest.draft
+        : { answers: row.answer?.values, answerDetails: row.answer?.details }).selections;
+    const choice = questions.flatMap((question, index) => question.options.filter((option, at) => option.picture && chosen.get(index)?.has(at)))[0];
+    return choice?.picture ?? questions.find(question => question.picture)?.picture ?? null;
 }
 
 /** Question and answer in one line, as a lesson needs them; the corrected answer once there is one, and never a secret. */

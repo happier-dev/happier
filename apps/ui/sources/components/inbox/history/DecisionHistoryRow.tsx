@@ -5,13 +5,15 @@ import { HappierPressable, joinHappierFacts } from '@happier-dev/plugin-ui/prese
 
 import type { DecisionHistoryRow as Decision } from '@/activity/history/decisionHistoryTypes';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { useQuestionArtifactImage } from '@/components/tools/renderers/workflow/useQuestionArtifactImage';
 import { Icon } from '@/components/ui/icons/Icon';
+import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useLatestQuestionCorrection } from '@/sync/ops/questionCorrection/questionCorrection';
 import { t } from '@/text';
 import { useAutomationAnswererName, type LeadTrigger } from './automationAnswerer';
-import { describeAnswerer, describeDecisionAnswer, describeDecisionSubject, describeReplacingAnswer, useDecisionAnswerer } from './decisionPresentation';
+import { describeAnswerer, describeDecisionAnswer, describeDecisionSubject, describeReplacingAnswer, readDecisionPicture, useDecisionAnswerer } from './decisionPresentation';
 
 /** One decision: what was asked, what was answered (the correction beside the first answer), and who gave it. */
 export const DecisionHistoryRow = React.memo(function DecisionHistoryRow(props: Readonly<{
@@ -30,6 +32,9 @@ export const DecisionHistoryRow = React.memo(function DecisionHistoryRow(props: 
     const subject = describeDecisionSubject(row);
     const answer = describeDecisionAnswer(row);
     const byline = joinHappierFacts(describeAnswerer(answerer), corrected ? t('inbox.work.history.corrected') : null);
+    const picture = readDecisionPicture(row, latest) ?? undefined;
+    const image = useQuestionArtifactImage(row.source.scope.serverId, picture);
+    const pictured = picture !== undefined && image.phase !== 'unavailable';
     const quiet = row.status === 'canceled' || (row.kind === 'question' && row.status === 'denied') || (row.kind === 'question' && !row.answer);
     return (
         <HappierPressable
@@ -41,7 +46,8 @@ export const DecisionHistoryRow = React.memo(function DecisionHistoryRow(props: 
             style={(state) => [styles.card, (props.selected || state.hovered || state.pressed) && styles.cardLit, props.selected && styles.cardOpen]}
         >
             <View style={styles.tile}>
-                {row.agentId ? <AgentIcon agentId={row.agentId} size={28} />
+                {pictured ? (image.uri ? <SafeExpoImage testID="decision-history.picture" source={{ uri: image.uri }} contentFit="cover" alt={picture.description} style={styles.picture} /> : null)
+                    : row.agentId ? <AgentIcon agentId={row.agentId} size={28} />
                     : <Icon name={row.kind === 'approval' ? 'shield-check' : 'question'} size={24} color={theme.colors.text.secondary} />}
             </View>
             <View style={styles.words}>
@@ -52,6 +58,7 @@ export const DecisionHistoryRow = React.memo(function DecisionHistoryRow(props: 
                 {byline ? <Text numberOfLines={1} style={styles.quiet}>{byline}</Text> : null}
                 {props.showReason && row.reason ? <Text numberOfLines={2} style={styles.quiet}>{row.reason}</Text> : null}
             </View>
+            {pictured && row.agentId ? <AgentIcon agentId={row.agentId} size={18} /> : null}
             <Icon name="caret-right" size={15} color={theme.colors.text.tertiary} />
         </HappierPressable>
     );
@@ -63,7 +70,8 @@ const styles = StyleSheet.create((theme) => ({
         boxShadow: `inset 0 0 0 1px ${theme.colors.border.default}`, backgroundColor: theme.colors.edge.cardFill },
     cardLit: { backgroundColor: theme.colors.surface.hover },
     cardOpen: { boxShadow: `inset 0 0 0 1.5px ${theme.colors.text.primary}` },
-    tile: { width: { xs: 68, md: 86 }, height: { xs: 52, md: 64 }, borderRadius: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surface.inset },
+    tile: { width: { xs: 68, md: 86 }, height: { xs: 52, md: 64 }, borderRadius: 8, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', backgroundColor: theme.colors.surface.inset },
+    picture: { width: '100%', height: '100%' },
     words: { flex: 1, minWidth: 0 },
     quiet: { ...Typography.variant('body'), color: theme.colors.text.secondary },
     answer: { ...Typography.default('semiBold'), fontSize: { xs: 16, md: 17 }, lineHeight: { xs: 22, md: 24 }, letterSpacing: -0.25, color: theme.colors.text.primary },
