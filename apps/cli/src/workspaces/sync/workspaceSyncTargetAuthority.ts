@@ -1,4 +1,3 @@
-import { assertMachineCarrierEndpointIdentity } from '@/daemon/peer/iroh/machineCarrier';
 import { areWorkspaceSyncRelationshipDefinitionsEqual, deriveWorkspaceSyncConflictOperationId, HandoffTargetReplacementPreflightResultV1Schema, HandoffTargetReplacementPreflightV1Schema, ReadWorkspaceSyncFileResultV1Schema, WorkspaceSyncEntryExpectationV1Schema, WorkspaceSyncTargetEntryObserveV1Schema, WorkspaceSyncTargetBootstrapPrepareResultV1Schema, WorkspaceSyncTargetBootstrapPrepareV1Schema, WorkspaceSyncTargetBootstrapReleaseResultV1Schema, WorkspaceSyncTargetBootstrapReleaseV1Schema, WorkspaceSyncTargetConflictStageV1Schema, WorkspaceSyncConflictCaptureReleaseV1Schema, WorkspaceSyncTargetConflictApplyV1Schema, WorkspaceSyncTargetConflictApplyResultV1Schema, WorkspaceSyncTargetConflictRecoverV1Schema, WorkspaceSyncTargetConflictRecoverResultV1Schema, WorkspaceSyncTargetFileReadV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { deriveWorkspaceSyncTopology, resolveWorkspaceSyncExecutionMachineIdV1, resolveWorkspaceSyncEndpoint, resolveWorkspaceSyncRelationshipEndpointRoles, resolveWorkspaceSyncRelationshipTransferDirection } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
@@ -8,7 +7,6 @@ import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { logger } from '@/ui/logger';
 import { reportConflictMaterialCleanup } from './workspaceSyncConflictMaterialCleanup';
-import { isWorkspaceSyncRpcErrorCode } from '@/api/machine/workspaceSyncRpcErrors';
 import { normalizeWorkspaceRootPathV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { isWorkspaceSyncLocalNamespace, type WorkspaceSyncLocalManagedTarget } from './workspaceSyncExecutionNamespace';
 export { isWorkspaceSyncLocalNamespace, type WorkspaceSyncLocalManagedTarget } from './workspaceSyncExecutionNamespace';
@@ -585,10 +583,15 @@ type ConflictStageStep = 'prepare' | 'manifest' | 'blob' | 'materialize' | 'auth
  * its step. Typed refusals and cancellations pass through. The person sees only the code; the
  * daemon's local log keeps the redacted name and message.
  */
-function typeConflictStageFailure(error: unknown, step: ConflictStageStep, operationId: string): unknown {
+async function typeConflictStageFailure(error: unknown, step: ConflictStageStep, operationId: string): Promise<unknown> {
   if (readRpcErrorCode(error) !== undefined) return error;
-  if (error instanceof Error && (error.name === 'AbortError'
-    || ('code' in error && typeof error.code === 'string' && isWorkspaceSyncRpcErrorCode(error.code)))) return error;
+  if (error instanceof Error) {
+    if (error.name === 'AbortError') return error;
+    if ('code' in error && typeof error.code === 'string') {
+      const { isWorkspaceSyncRpcErrorCode } = await import('@/api/machine/workspaceSyncRpcErrors');
+      if (isWorkspaceSyncRpcErrorCode(error.code)) return error;
+    }
+  }
   const code = `conflict_stage_${step}_failed`;
   const nativeCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
     ? redactBugReportSensitiveText(error.code) : null;
@@ -2430,7 +2433,7 @@ export function createWorkspaceSyncTargetAuthority(
       });
     } catch (error) {
       stagedResolutions.delete(stagedKey);
-      const failure = typeConflictStageFailure(error,
+      const failure = await typeConflictStageFailure(error,
         (error && typeof error === 'object' ? payloadSteps.get(error) : undefined) ?? step, request.operationId);
       if (stagingDirectory) {
         await rm(stagingDirectory, { recursive: true, force: true }).catch((cleanupError: unknown) =>
@@ -2658,6 +2661,7 @@ export function createWorkspaceSyncTargetAuthority(
         throw authorityError('peer_unavailable', 'Workspace sync machine ingress belongs to another Account', 'retained_actor_mismatch');
       }
       if (request.authenticatedRemoteEndpointId !== undefined && actorAccountId && dependencies.readExpectedMachineEndpoint) {
+        const { assertMachineCarrierEndpointIdentity } = await import('@/daemon/peer/iroh/machineCarrier');
         const expected = await dependencies.readExpectedMachineEndpoint({
           operationId: entry.operationId, sourceMachineId: entry.sourceMachineId, actorAccountId,
           sourceCustodianAccountId: entry.sourceWriterTargetRouting?.source.sourceContext.machineAdmission.custodianAccountId,
