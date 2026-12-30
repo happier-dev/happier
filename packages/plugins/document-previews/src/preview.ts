@@ -10,7 +10,8 @@ export type DocumentFormat = 'docx' | 'xlsx' | 'pptx' | 'zip' | 'epub';
 export type PreviewPartLabel = string | { kind: 'document' } | { kind: 'chapter' | 'sheet' | 'slide'; number: number };
 export type PreviewPart = Readonly<{ id: string; label: PreviewPartLabel; kind?: 'folder' | 'symlink' | 'file' }>;
 export type PreviewPage =
-    | Readonly<{ kind: 'document'; bundle: ArtifactHtmlBundleV1 }>
+    /** `resultsMissing`: the sheet has formulas whose results the file doesn't hold; nothing here works them out. */
+    | Readonly<{ kind: 'document'; bundle: ArtifactHtmlBundleV1; resultsMissing?: true }>
     | Readonly<{ kind: 'text'; text: string; truncated: boolean }>
     | Readonly<{ kind: 'image'; uri: string }>
     | Readonly<{ kind: 'unsupported'; truncated?: boolean }>;

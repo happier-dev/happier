@@ -24,6 +24,7 @@
   "plugins.documentPreviews.limit": "已達到預覽上限",
   "plugins.documentPreviews.partUnsupported": "無法預覽此部分",
   "plugins.documentPreviews.truncated": "僅顯示此壓縮檔項目的前 {megabytes} MB。",
+  "plugins.documentPreviews.resultsMissing": "此檔案儲存時未包含公式的結果，因此這些儲存格是空的。",
   "plugins.documentPreviews.emptyArchive": "壓縮檔為空",
   "plugins.documentPreviews.noChapters": "沒有章節",
   "plugins.documentPreviews.emptyDocument": "沒有可預覽的內容",

@@ -24,6 +24,7 @@
   "plugins.documentPreviews.limit": "Vorschaulimit erreicht",
   "plugins.documentPreviews.partUnsupported": "Für diesen Teil ist keine Vorschau verfügbar",
   "plugins.documentPreviews.truncated": "Die ersten {megabytes} MB dieses Archiveintrags werden angezeigt.",
+  "plugins.documentPreviews.resultsMissing": "Diese Datei wurde ohne die Ergebnisse ihrer Formeln gespeichert, deshalb sind diese Zellen leer.",
   "plugins.documentPreviews.emptyArchive": "Archiv ist leer",
   "plugins.documentPreviews.noChapters": "Keine Kapitel",
   "plugins.documentPreviews.emptyDocument": "Kein Inhalt für die Vorschau",

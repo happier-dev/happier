@@ -24,6 +24,7 @@
   "plugins.documentPreviews.limit": "プレビューの上限に達しました",
   "plugins.documentPreviews.partUnsupported": "この部分はプレビューできません",
   "plugins.documentPreviews.truncated": "このアーカイブ項目の最初の {megabytes} MB を表示しています。",
+  "plugins.documentPreviews.resultsMissing": "このファイルには数式の結果が保存されていないため、該当するセルは空です。",
   "plugins.documentPreviews.emptyArchive": "アーカイブは空です",
   "plugins.documentPreviews.noChapters": "章がありません",
   "plugins.documentPreviews.emptyDocument": "プレビューできる内容がありません",

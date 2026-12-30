@@ -24,6 +24,7 @@
   "plugins.documentPreviews.limit": "Osiągnięto limit podglądu",
   "plugins.documentPreviews.partUnsupported": "Nie można wyświetlić podglądu tej części",
   "plugins.documentPreviews.truncated": "Wyświetlono pierwsze {megabytes} MB tego elementu archiwum.",
+  "plugins.documentPreviews.resultsMissing": "Ten plik zapisano bez wyników formuł, dlatego te komórki są puste.",
   "plugins.documentPreviews.emptyArchive": "Archiwum jest puste",
   "plugins.documentPreviews.noChapters": "Brak rozdziałów",
   "plugins.documentPreviews.emptyDocument": "Brak treści do wyświetlenia",

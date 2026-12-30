@@ -24,6 +24,7 @@
   "plugins.documentPreviews.limit": "Limite da prévia atingido",
   "plugins.documentPreviews.partUnsupported": "Não é possível visualizar esta parte",
   "plugins.documentPreviews.truncated": "Exibindo os primeiros {megabytes} MB deste item do arquivo.",
+  "plugins.documentPreviews.resultsMissing": "Este arquivo foi salvo sem os resultados das fórmulas, por isso essas células estão vazias.",
   "plugins.documentPreviews.emptyArchive": "O arquivo compactado está vazio",
   "plugins.documentPreviews.noChapters": "Nenhum capítulo",
   "plugins.documentPreviews.emptyDocument": "Nenhum conteúdo para visualizar",

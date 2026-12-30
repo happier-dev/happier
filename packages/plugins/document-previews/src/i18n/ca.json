@@ -24,6 +24,7 @@
   "plugins.documentPreviews.limit": "S’ha assolit el límit de previsualització",
   "plugins.documentPreviews.partUnsupported": "No es pot previsualitzar aquesta part",
   "plugins.documentPreviews.truncated": "Es mostren els primers {megabytes} MB d’aquesta entrada de l’arxiu.",
+  "plugins.documentPreviews.resultsMissing": "Aquest fitxer es va desar sense els resultats de les fórmules, per això aquestes cel·les són buides.",
   "plugins.documentPreviews.emptyArchive": "L’arxiu és buit",
   "plugins.documentPreviews.noChapters": "No hi ha capítols",
   "plugins.documentPreviews.emptyDocument": "No hi ha contingut per previsualitzar",

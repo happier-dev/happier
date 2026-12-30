@@ -322,7 +322,10 @@ export async function previewOffice(
                     return officeBundle(sheetPicture(current, { rows: rows ?? [], label: cell => cellText(cell, shared) },
                         await optional('xl/styles.xml'), await optional('xl/theme/theme1.xml')));
                 }
-                return officeDocument(sheetTable(rows, shared));
+                const page = officeDocument(sheetTable(rows, shared));
+                const resultsMissing = page.kind === 'document' && rows?.some(row => elements(row, 'c')
+                    .some(cell => element(cell, 'f') && !element(cell, 'v')));
+                return resultsMissing ? { ...page, resultsMissing } : page;
             } catch {
                 return { kind: 'unsupported' };
             }

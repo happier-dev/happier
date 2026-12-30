@@ -195,6 +195,21 @@ describe('mounted document preview', () => {
         expect(body).not.toContain('SUM(');
     });
 
+    it('says when a sheet holds formulas without their results, and only then', async () => {
+        const sheet = (cells: string) => `<worksheet><sheetData><row>${cells}</row></sheetData></worksheet>`;
+        const host = fileHost(zip([
+            ['xl/workbook.xml', '<workbook xmlns:r="urn:rel"><sheets><sheet name="Prices" r:id="rId1"/><sheet name="Saved" r:id="rId2"/></sheets></workbook>'],
+            ['xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>'],
+            ['xl/worksheets/sheet1.xml', sheet('<c r="A1"><v>5</v></c><c r="B1"><f>A1*2</f></c>')],
+            // A formula can come out empty: that result is saved.
+            ['xl/worksheets/sheet2.xml', sheet('<c r="A1"><f>A2*2</f><v>10</v></c><c r="B1" t="str"><f>IF(A1,"","x")</f><v></v></c>')],
+        ]), 'xlsx');
+        const result = await readDocumentPreview(host, ref, withFormat('xlsx'));
+        if (result.status !== 'ready') throw new Error('Expected a ready preview');
+        expect(await result.preview.select(result.preview.parts[0].id)).toMatchObject({ kind: 'document', resultsMissing: true });
+        expect(await result.preview.select(result.preview.parts[1].id)).not.toHaveProperty('resultsMissing');
+    });
+
     it('caps selected sheet HTML when cached cells repeatedly reference one shared string', async () => {
         const shared = 'a'.repeat(cap / 10);
         const cells = '<c t="s"><v>0</v></c>'.repeat(11);

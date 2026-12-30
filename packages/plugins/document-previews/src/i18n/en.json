@@ -18,6 +18,7 @@
   "plugins.documentPreviews.limit": "Preview limit reached",
   "plugins.documentPreviews.partUnsupported": "This part cannot be previewed",
   "plugins.documentPreviews.truncated": "Showing the first {megabytes} MB of this archive entry.",
+  "plugins.documentPreviews.resultsMissing": "This file was saved without the results of its formulas, so those cells are empty.",
   "plugins.documentPreviews.emptyArchive": "Archive is empty",
   "plugins.documentPreviews.noChapters": "No chapters",
   "plugins.documentPreviews.emptyDocument": "No previewable content",

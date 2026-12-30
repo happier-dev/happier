@@ -44,7 +44,11 @@ function SelectedPage({ preview, part, signal, DocumentPage }: Readonly<{
     if (page === undefined) return <LoadingState title={copy('opening')} />;
     const label = previewPartLabel(copy, part.label);
     if (page.kind === 'document') {
-        return <DocumentPage testID="document-preview-page" title={label} bundle={page.bundle} />;
+        const document = <DocumentPage testID="document-preview-page" title={label} bundle={page.bundle} />;
+        return page.resultsMissing ? <>
+            <Text tone="secondary" value={copy('resultsMissing')} testID="document-preview-results-missing" />
+            {document}
+        </> : document;
     }
     if (page.kind === 'image') {
         return <Image source={{ uri: page.uri }} resizeMode="contain" accessibilityLabel={label}

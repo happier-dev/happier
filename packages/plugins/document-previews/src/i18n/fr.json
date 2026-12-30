@@ -24,6 +24,7 @@
   "plugins.documentPreviews.limit": "Limite d’aperçu atteinte",
   "plugins.documentPreviews.partUnsupported": "Impossible de prévisualiser cette partie",
   "plugins.documentPreviews.truncated": "Les {megabytes} premiers Mo de cette entrée sont affichés.",
+  "plugins.documentPreviews.resultsMissing": "Ce fichier a été enregistré sans les résultats de ses formules, ces cellules sont donc vides.",
   "plugins.documentPreviews.emptyArchive": "L’archive est vide",
   "plugins.documentPreviews.noChapters": "Aucun chapitre",
   "plugins.documentPreviews.emptyDocument": "Aucun contenu à prévisualiser",

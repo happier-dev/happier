@@ -24,6 +24,7 @@
   "plugins.documentPreviews.limit": "已达到预览上限",
   "plugins.documentPreviews.partUnsupported": "无法预览此部分",
   "plugins.documentPreviews.truncated": "仅显示此压缩包条目的前 {megabytes} MB。",
+  "plugins.documentPreviews.resultsMissing": "此文件保存时未包含公式的结果，因此这些单元格为空。",
   "plugins.documentPreviews.emptyArchive": "压缩包为空",
   "plugins.documentPreviews.noChapters": "没有章节",
   "plugins.documentPreviews.emptyDocument": "没有可预览的内容",

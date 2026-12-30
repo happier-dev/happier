@@ -24,6 +24,7 @@
   "plugins.documentPreviews.limit": "Límite de vista previa alcanzado",
   "plugins.documentPreviews.partUnsupported": "No se puede previsualizar esta parte",
   "plugins.documentPreviews.truncated": "Se muestran los primeros {megabytes} MB de esta entrada.",
+  "plugins.documentPreviews.resultsMissing": "Este archivo se guardó sin los resultados de sus fórmulas, por eso esas celdas están vacías.",
   "plugins.documentPreviews.emptyArchive": "El archivo comprimido está vacío",
   "plugins.documentPreviews.noChapters": "No hay capítulos",
   "plugins.documentPreviews.emptyDocument": "No hay contenido para previsualizar",

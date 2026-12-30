@@ -24,6 +24,7 @@
   "plugins.documentPreviews.limit": "Limite dell’anteprima raggiunto",
   "plugins.documentPreviews.partUnsupported": "Impossibile visualizzare l’anteprima di questa parte",
   "plugins.documentPreviews.truncated": "Vengono mostrati i primi {megabytes} MB di questa voce dell’archivio.",
+  "plugins.documentPreviews.resultsMissing": "Questo file è stato salvato senza i risultati delle formule, quindi quelle celle sono vuote.",
   "plugins.documentPreviews.emptyArchive": "L’archivio è vuoto",
   "plugins.documentPreviews.noChapters": "Nessun capitolo",
   "plugins.documentPreviews.emptyDocument": "Nessun contenuto da visualizzare in anteprima",

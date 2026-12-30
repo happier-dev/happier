@@ -714,6 +714,31 @@ it.each(['load', 'start'] as const)('keeps the usable preview if the adapter can
     await settle(() => expect(page.view().viewer).toEqual({ status: 'failed', code: 'worker_unavailable' }));
 });
 
+it.each([['<f>B4*2</f>', true], ['<f>B4*2</f><v>24</v>', false]] as const)(
+    'says in the simple view why the result of %s is not there', async (cell, said) => {
+        const page = await setup();
+        window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+        page.open.mockRejectedValueOnce(Object.assign(new Error(), { code: 'worker_unavailable' }));
+        const files = unzipSync(workbook);
+        files[sheetPart] = strToU8(new TextDecoder().decode(files[sheetPart]).replace('</row>', `<c r="C4">${cell}</c></row>`));
+        page.read.mockResolvedValue({ status: 'ready', revision: 'rev1',
+            content: { kind: 'base64', base64: Buffer.from(zipSync(files)).toString('base64') } });
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        mounted.push(root);
+        await act(async () => root.render(officeSurface({ file, loadAdapter: page.loadAdapter })({
+            surface: createSurfaceContextFixture({ colorScheme: 'light' }),
+            plugin: { id: 'com.acme.fixture', version: '1' },
+            signal: new AbortController().signal,
+            hostApi: { ...page.options.host,
+                async readResource() { throw new Error('Unexpected Resource read'); },
+                async watchContext() { return { async dispose() {} }; },
+            } as RenderContext['hostApi'],
+        })));
+        await settle(() => expect(container.querySelector('.office-quick iframe')).not.toBeNull());
+        expect(Boolean(container.querySelector('[data-testid="document-preview-results-missing"]')?.textContent)).toBe(said);
+    });
+
 it.each(['access_denied', 'tooLarge', 'office_password'] as const)('surfaces %s before starting the adapter', async code => {
     const page = await setup();
     if (code === 'access_denied') page.read.mockResolvedValueOnce({ status: 'unavailable', errorCode: code });

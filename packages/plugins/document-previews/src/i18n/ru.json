@@ -24,6 +24,7 @@
   "plugins.documentPreviews.limit": "Достигнут предел предпросмотра",
   "plugins.documentPreviews.partUnsupported": "Предпросмотр этой части недоступен",
   "plugins.documentPreviews.truncated": "Показаны первые {megabytes} МБ этого элемента архива.",
+  "plugins.documentPreviews.resultsMissing": "Файл сохранён без результатов формул, поэтому эти ячейки пусты.",
   "plugins.documentPreviews.emptyArchive": "Архив пуст",
   "plugins.documentPreviews.noChapters": "Нет глав",
   "plugins.documentPreviews.emptyDocument": "Нет содержимого для предпросмотра",
