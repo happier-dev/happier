@@ -2863,6 +2863,16 @@ it.each([
   expect(checkout?.textContent).toContain(machineName);
 });
 
+it('leads a phone Back to Design Home from a repository Design opened by its address', async () => {
+  const { root, openSurface } = await mountStudio({ width: 390, subPath: REPO_PATH, async workAction(id) {
+    expect(id).toBe(DESIGN_ACTION_IDS.read);
+    return repoOpen(repoWork('Pricing', 91), '9');
+  } });
+  expect(repoHeadline(root).textContent).toBe('Pricing');
+  await act(async () => button(root, 'Back').click());
+  await vi.waitFor(() => expect(openSurface).toHaveBeenCalledWith(DESIGN_HOME_ID, undefined, expect.anything()));
+});
+
 it('keeps offline recovery on the exact checkout and consumes the canonical Project destination', async () => {
   const project = { projectKey: 'pricing-project', name: 'Pricing', checkout: {
     serverId: 'home', workspaceId: REPO.workspaceId, machineId: REPO.machineId, rootPath: '/projects/pricing',

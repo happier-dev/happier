@@ -616,6 +616,8 @@ export async function mountDesignPage(context: RenderContext) {
                 },
                 repoProjectName: project?.name,
                 repoMachineName: project?.checkout?.machineName,
+                // Opened from its address there is no earlier page: Back leads to Design Home, as in a Home Design.
+                ...(studioProject ? {} : { editorOptions: { onBack: goHome } }),
                 watchReturn: listener => {
                     onPanelActive = listener;
                     return () => { if (onPanelActive === listener) onPanelActive = undefined; };
