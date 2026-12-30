@@ -847,7 +847,7 @@ describe("Automation Conversation admission database boundary", () => {
         const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 4, directory: "/repo", prompt: "Answer the message" });
         if (recipe.workflow.t !== "plain") throw new Error("Expected a Plain Workflow fixture");
         const grant = await prepareAutomationKeptStartGrantV1({
-            mode: "plain", armingGrantId: randomUUID(),
+            mode: "plain", armingGrantId: randomUUID(), keepStartContent: false,
             computer: { homeId: SERVER_IDENTITY_ID, accountId: ACCOUNT_ID, machineId, installationId },
             settings: { sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 2,
                 sessionAgentStartAllowListsV1: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, actionsSettingsV1: DEFAULT_ACTIONS_SETTINGS_V1 },
