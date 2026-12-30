@@ -10,6 +10,7 @@ import { confirmForCapturedAccount } from '@/components/settings/apiTokens/confi
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -132,11 +133,11 @@ function CommunityReportPane(
   const decide = React.useCallback(
     async (operation: DecisionOperation) => {
       if (inFlightRef.current) return;
+      const listing = report.title || report.slug;
       let reason: string | null | undefined;
       if (operation === 'restrict') {
-        reason = await requestCommunityRestrictionReason(report.slug);
+        reason = await requestCommunityRestrictionReason(listing);
       } else {
-        const listing = report.slug;
         const prompt =
           operation === 'restore'
             ? {
@@ -202,7 +203,7 @@ function CommunityReportPane(
         setPending(null);
       }
     },
-    [context, onChanged, report.id, report.slug],
+    [context, onChanged, report.id, report.slug, report.title],
   );
 
   const triage = React.useCallback(() => {
@@ -213,7 +214,7 @@ function CommunityReportPane(
 
   const busy = pending !== null;
   return (
-    <>
+    <ItemList>
       <ItemGroup testID="home-community-report-pane">
         <Item
           title={communityReportKindLabel(report.kind)}
@@ -244,6 +245,7 @@ function CommunityReportPane(
           icon={<Icon name="sparkle" />}
           title={t('homeGovernance.communityReports.triage')}
           subtitle={t('homeGovernance.communityReports.triageDescription')}
+          subtitleLines={0}
           onPress={() => {
             void triage();
           }}
@@ -338,7 +340,7 @@ function CommunityReportPane(
           />
         )}
       </ItemGroup>
-    </>
+    </ItemList>
   );
 }
 
@@ -558,31 +560,35 @@ function CommunityReportsQueue(
                   action={snapshot.failure.retryable ? { testID: 'home-community-reports-retry', label: t('homeGovernance.retry'), onPress: refresh } : undefined}
                 />
               ) : null}
-              <CommunityListingVerificationControls context={context} onRestored={refresh} />
               {reports !== null && restricted.length > 0 ? (
-                <SelectionListFilterChips
-                  placement="inline"
-                  filters={[
-                    {
-                      id: 'open',
-                      testID: 'home-community-reports-filter:open',
-                      label: t('homeGovernance.communityReports.filterOpen'),
-                      count: String(reports.length),
-                      selected: !restrictedOnly,
-                      onToggle: () => setRestrictedChosen(false),
-                    },
-                    {
-                      id: 'restricted',
-                      testID: 'home-community-reports-filter:restricted',
-                      label: t('capabilities.store.community.mine.status.restricted'),
-                      selected: restrictedOnly,
-                      onToggle: () => setRestrictedChosen(!restrictedOnly),
-                    },
-                  ]}
-                />
+                <ItemGroup surface="none">
+                  <BareSectionContent>
+                    <SelectionListFilterChips
+                      placement="inline"
+                      filters={[
+                        {
+                          id: 'open',
+                          testID: 'home-community-reports-filter:open',
+                          label: t('homeGovernance.communityReports.filterOpen'),
+                          count: String(reports.length),
+                          selected: !restrictedOnly,
+                          onToggle: () => setRestrictedChosen(false),
+                        },
+                        {
+                          id: 'restricted',
+                          testID: 'home-community-reports-filter:restricted',
+                          label: t('capabilities.store.community.mine.status.restricted'),
+                          selected: restrictedOnly,
+                          onToggle: () => setRestrictedChosen(!restrictedOnly),
+                        },
+                      ]}
+                    />
+                  </BareSectionContent>
+                </ItemGroup>
               ) : null}
             </>
           )}
+          ListFooterComponent={<CommunityListingVerificationControls context={context} onRestored={refresh} />}
           initialNumToRender={6}
           maxToRenderPerBatch={4}
           windowSize={7}

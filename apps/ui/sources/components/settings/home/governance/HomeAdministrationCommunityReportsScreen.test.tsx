@@ -298,6 +298,10 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     const screen = await renderReports(await addHome());
     const rows = () => [...new Set(collectRenderedTestIds(screen.tree.toJSON()))].filter((id) => /^home-community-reports-row:[a-z-]+$/.test(id));
     expect(rows()).toHaveLength(REPORTS.length);
+    // The queue leads: its filter first, and the decisions that need no report after it.
+    const order = collectRenderedTestIds(screen.tree.toJSON());
+    expect(order.indexOf('home-community-reports-filter:restricted')).toBeLessThan(order.indexOf(rows()[0]!));
+    expect(order.indexOf('home-community-verification-grant')).toBeGreaterThan(order.lastIndexOf(rows().at(-1)!));
 
     await screen.pressByTestIdAsync('home-community-reports-filter:restricted');
     expect(rows()).toEqual(['home-community-reports-row:report-appeal']);
@@ -582,6 +586,8 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     const preview = textUnder(screen.findByTestId('home-community-report-restrict-preview'));
     expect(preview).toContain('Copies the claimed template');
     expect(preview).not.toContain('Initial reason');
+    // The preview is the notice its publisher gets, which names the listing by its title.
+    expect(preview).toContain('Pricing page kit');
     expect(harness.requestsFor(RESTRICT_PATH)).toHaveLength(0);
     await screen.pressByTestIdAsync('home-community-report-restrict-confirm');
     await finishDecision(screen, RESTRICT_PATH);
