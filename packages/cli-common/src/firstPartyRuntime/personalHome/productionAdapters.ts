@@ -29,6 +29,7 @@ import {
   assertRestoredPersonalHomeAllowlistedFilesReadable,
   finalizePersonalHomeRestoreWithLease,
   hasInitializedPersonalHome,
+  hasPersonalHomeRestoreDestinationData,
   inspectPersonalHomeRestoreRecovery,
   PersonalHomeRestoreError,
   recoverPersonalHomeRestoreWithLease,
@@ -481,10 +482,6 @@ export async function createCanonicalPersonalHomeOperations(params: Readonly<{
   });
 }
 
-async function holdsSomebodysHome(layout: PersonalHomeRuntimeLayout): Promise<boolean> {
-  return hasInitializedPersonalHome(layout, readPersonalHomeDataCountsFromSqlite);
-}
-
 /** Composes the destination-local relocation authority from the same canonical
  * layout, restore, SQLite, configuration and deletion owners used by ordinary
  * Personal Home operations. Remote coordinators never receive local paths. */
@@ -546,7 +543,7 @@ export async function createCanonicalPersonalHomeRelocationDestinationOwner(para
       return {
         layout,
         canonicalServerUrl: typeof configuration.canonicalServerUrl === 'string' ? configuration.canonicalServerUrl : null,
-        homeServerIdentityId: database && await holdsSomebodysHome(layout) ? (await readPersonalHomeIdentityValueFromSqlite(layout.databasePath)).homeServerIdentityId : null,
+        homeServerIdentityId: database && await hasInitializedPersonalHome(layout, readPersonalHomeDataCountsFromSqlite) ? (await readPersonalHomeIdentityValueFromSqlite(layout.databasePath)).homeServerIdentityId : null,
       };
     },
     preflightDestination: async () => {
@@ -554,7 +551,7 @@ export async function createCanonicalPersonalHomeRelocationDestinationOwner(para
       if ((await inspectPersonalHomeRestoreRecovery(layout)).status !== 'none') {
         throw new PersonalHomeRestoreError('recovery_required', 'Relocation destination has an unfinished Personal Home restore');
       }
-      if (await holdsSomebodysHome(layout)) {
+      if (await hasPersonalHomeRestoreDestinationData(layout, readPersonalHomeDataCountsFromSqlite)) {
         throw new PersonalHomeRestoreError(
           'destination_not_empty',
           'Relocation destination contains unrelated Personal Home data',
@@ -572,7 +569,6 @@ export async function createCanonicalPersonalHomeRelocationDestinationOwner(para
         archivePath: input.archivePath,
         operationLeaseHeld: true,
         expectedHomeServerIdentityId: input.expectedHomeServerIdentityId,
-        confirmOverwrite: !(await holdsSomebodysHome(layout)),
         isSchemaSupported: async (schemaVersion) => (await readInstalledMigrationCatalog(layout)).some((entry) => entry.name === schemaVersion),
         isHomeRunning: async () => (await params.readServiceStatus()).running,
         stopHome: params.quarantine,
@@ -626,7 +622,7 @@ export async function createCanonicalPersonalHomeRelocationDestinationOwner(para
           reason: `the canonical restore journal is ${recovery.status}${recovery.phase ? ` (${recovery.phase})` : ''}`,
         };
       }
-      if (recovery.status === 'none' && !(await holdsSomebodysHome(layout))) {
+      if (recovery.status === 'none' && !(await hasPersonalHomeRestoreDestinationData(layout, readPersonalHomeDataCountsFromSqlite))) {
         return { outcome: 'absent' };
       }
 

@@ -50,23 +50,27 @@ const result = await restorePersonalHomeBackup({
   runMigrations: async () => undefined,
   verifyStagedIdentity: async () => true,
   inspectConfigurationStorage: async () => ({ targetPath: configPath, incomingBytes: 32, rollbackBytes: 32 }),
-  requireRecoveryArchiveBeforeMutation: incumbent === 'initialized',
-  createRecoveryArchiveBeforeMutation: async () => {
-    const wasRunning = running;
-    await stopHome();
-    const archive = await createPersonalHomeBackupWithLease({
-      layout,
-      operationLeaseHeld: true,
-      outputPath: recoveryPath,
-      stagingDir: join(root, 'recovery-staging'),
+  ...(incumbent === 'initialized' ? {
+    prepareOccupiedDestination: async () => ({
       homeServerIdentityId: 'home-identity',
-      schemaVersion: '1',
-      happierVersion: '0.0.0',
-      configuration: {},
-      sqlite,
-    });
-    return { archive, wasRunning };
-  },
+      createRecoveryArchive: async () => {
+        const wasRunning = running;
+        await stopHome();
+        const archive = await createPersonalHomeBackupWithLease({
+          layout,
+          operationLeaseHeld: true,
+          outputPath: recoveryPath,
+          stagingDir: join(root, 'recovery-staging'),
+          homeServerIdentityId: 'home-identity',
+          schemaVersion: '1',
+          happierVersion: '0.0.0',
+          configuration: {},
+          sqlite,
+        });
+        return { archive, wasRunning };
+      },
+    }),
+  } : {}),
   prepareConfiguration: async () => {
     await fs.copyFile(configPath, rollbackArtifact);
     return {
