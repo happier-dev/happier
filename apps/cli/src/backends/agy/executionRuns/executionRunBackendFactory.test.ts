@@ -24,6 +24,9 @@ async function writeModeRecordingAgyFixture(dir: string, appDataDir: string): Pr
       fs.appendFileSync(${JSON.stringify(join(dir, 'launches.jsonl'))}, JSON.stringify({ args, overlaidSettings }) + '\\n');
       require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
         const request = JSON.parse(line);
+        if (request.method === 'initialize') {
+          fs.writeFileSync(${JSON.stringify(join(dir, 'capabilities.json'))}, JSON.stringify(request.params.clientCapabilities));
+        }
         if (request.method === 'session/set_mode') {
           fs.appendFileSync(${JSON.stringify(join(dir, 'modes.jsonl'))}, JSON.stringify(request.params.modeId) + '\\n');
         }
@@ -136,6 +139,31 @@ describe.skipIf(process.platform === 'win32')('agy executionRunBackendFactory', 
       const remainingEntries = await readdir(appDataDir);
       expect(remainingEntries.filter((entry) => entry.startsWith('.happier-run-'))).toEqual([]);
       expect(await readFile(userSettingsPath, 'utf8')).toBe(originalUserSettings);
+    });
+  });
+
+  it.each([true, false])('advertises form elicitation when the run can collect answers (%s)', async (interactive) => {
+    await withTempDir('agy-exec-elicitation-', async (dir) => {
+      const home = join(dir, 'home');
+      const appDataDir = join(home, '.gemini', 'antigravity-cli');
+      await mkdir(appDataDir, { recursive: true });
+      vi.stubEnv('HAPPIER_AGY_PATH', await writeModeRecordingAgyFixture(dir, appDataDir));
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('GEMINI_HOME', '');
+      const backend = createExecutionRunBackend({
+        cwd: dir,
+        runId: 'run_ask',
+        backendId: 'agy',
+        permissionMode: 'default',
+        ...(interactive ? { interactivePermissionHandler: { handleToolCall: async () => ({ decision: 'denied' as const }) } } : {}),
+      });
+      try {
+        await backend.startSession();
+        const capabilities = JSON.parse(await readFile(join(dir, 'capabilities.json'), 'utf8'));
+        expect(capabilities.elicitation?.form !== undefined).toBe(interactive);
+      } finally {
+        await backend.dispose();
+      }
     });
   });
 

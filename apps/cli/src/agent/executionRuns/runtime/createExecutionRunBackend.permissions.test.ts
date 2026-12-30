@@ -209,7 +209,7 @@ describe('createExecutionRunPermissionHandler', () => {
         interactiveHandler,
       });
 
-      for (const toolName of ['AskUserQuestion', 'ask_user_question', 'ask_question', 'request_user_input', 'ExitPlanMode', 'exit_plan_mode']) {
+      for (const toolName of ['AskUserQuestion', 'ask_user_question', 'ExitPlanMode', 'exit_plan_mode', 'AcpHistoryImport']) {
         await expect(handler.handleToolCall(`call-${toolName}`, toolName, { questions: [] })).resolves.toEqual({
           decision: 'denied',
         });
@@ -218,7 +218,7 @@ describe('createExecutionRunPermissionHandler', () => {
     },
   );
 
-  it('delegates ask_question to interactiveHandler as AskUserQuestion only in default mode', async () => {
+  it('delegates AskUserQuestion to the interactive handler in default mode', async () => {
     const interactiveHandler = {
       handleToolCall: vi.fn(async () => ({ decision: 'approved' as const, answers: { q1: ['yes'] } })),
     };
@@ -228,7 +228,7 @@ describe('createExecutionRunPermissionHandler', () => {
       interactiveHandler,
     });
 
-    await expect(handler.handleToolCall('ask-default', 'ask_question', { questions: [] })).resolves.toEqual({
+    await expect(handler.handleToolCall('ask-default', 'AskUserQuestion', { questions: [] })).resolves.toEqual({
       decision: 'approved',
       answers: { q1: ['yes'] },
     });

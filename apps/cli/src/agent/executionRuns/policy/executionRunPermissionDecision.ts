@@ -1,6 +1,7 @@
 import type { AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import { isDefaultWriteLikeToolName } from '@/agent/permissions/writeLikeToolNameHeuristics';
 import { isTrustedAlwaysAutoApproveToolName } from '@/agent/permissions/alwaysAutoApproveToolName';
+import { resolveAgentRequestKind } from '@/agent/permissions/requestKind';
 import { extractShellCommand } from '@/agent/permissions/permissionToolIdentifier';
 
 import { permissionModeForExecutionRunPolicy } from '@/agent/executionRuns/policy/permissionModeForExecutionRunPolicy';
@@ -17,19 +18,6 @@ const EXECUTION_RUN_EXACT_READ_ONLY_SHELL_COMMANDS = new Set([
   'git branch --show-current',
   'git rev-parse --show-toplevel',
 ]);
-
-const EXECUTION_RUN_INTERACTIVE_ONLY_TOOL_NAMES = new Set([
-  'askuserquestion',
-  'ask_user_question',
-  'ask_question',
-  'request_user_input',
-  'exitplanmode',
-  'exit_plan_mode',
-]);
-
-export function isExecutionRunInteractiveOnlyToolName(toolName: string): boolean {
-  return EXECUTION_RUN_INTERACTIVE_ONLY_TOOL_NAMES.has(String(toolName ?? '').trim().toLowerCase());
-}
 
 export function isExecutionRunWriteLikeToolName(toolName: string): boolean {
   const lower = String(toolName ?? '').trim().toLowerCase();
@@ -63,7 +51,7 @@ export function resolveExecutionRunPermissionDecision(args: Readonly<{
   if (shouldAlwaysApproveExecutionRunTool(args.toolName)) return 'approved_for_session';
 
   // Form-elicitation / question tools require structured answers; never auto-approve them headlessly.
-  if (isExecutionRunInteractiveOnlyToolName(args.toolName)) {
+  if (resolveAgentRequestKind(args.toolName) === 'user_action') {
     return 'denied';
   }
 
@@ -90,19 +78,15 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
   permissionMode: string;
   backendId: string;
   interactiveHandler?: AcpPermissionHandler;
-}>): AcpPermissionHandler {
+}>): AcpPermissionHandler & Readonly<{ canRequestUserInput: boolean }> {
+  const normalizedMode = permissionModeForExecutionRunPolicy(args.permissionMode);
+  const interactiveHandler = normalizedMode === 'default' ? args.interactiveHandler : undefined;
   return {
+    canRequestUserInput: interactiveHandler !== undefined,
     async handleToolCall(toolCallId, toolName, input) {
-      const rawMode = String(args.permissionMode ?? '').trim().toLowerCase();
-      const normalizedMode = permissionModeForExecutionRunPolicy(args.permissionMode);
-      if (isExecutionRunInteractiveOnlyToolName(toolName)) {
-        if (normalizedMode === 'default' && rawMode !== 'no_tools' && args.interactiveHandler) {
-          const delegatedToolName = String(toolName ?? '').trim().toLowerCase() === 'ask_question'
-            ? 'AskUserQuestion'
-            : toolName;
-          return args.interactiveHandler.handleToolCall(toolCallId, delegatedToolName, input, {
-            permissionMode: normalizedMode,
-          });
+      if (resolveAgentRequestKind(toolName) === 'user_action') {
+        if (interactiveHandler) {
+          return interactiveHandler.handleToolCall(toolCallId, toolName, input, { permissionMode: normalizedMode });
         }
         return { decision: 'denied' };
       }
@@ -111,8 +95,8 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
         && !shouldAlwaysApproveExecutionRunTool(toolName)
         && isExecutionRunWriteLikeToolName(toolName)
       ) {
-        if (!args.interactiveHandler) throw createExecutionRunInteractionUnavailableError();
-        return args.interactiveHandler.handleToolCall(toolCallId, toolName, input, {
+        if (!interactiveHandler) throw createExecutionRunInteractionUnavailableError();
+        return interactiveHandler.handleToolCall(toolCallId, toolName, input, {
           permissionMode: normalizedMode,
         });
       }

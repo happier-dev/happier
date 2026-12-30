@@ -181,7 +181,7 @@ describe('createExecutionRunBackend (configured ACP)', () => {
       machineId: 'machine-1',
       directory: '/tmp/workspace',
     });
-    expect(createConfiguredAcpBackendMock).toHaveBeenCalledWith({
+    expect(createConfiguredAcpBackendMock).toHaveBeenCalledWith(expect.objectContaining({
       cwd: '/tmp/workspace',
       backend: expect.objectContaining({ backendId: 'review-bot' }),
       launchEnv: { ACP_TOKEN: 'token-1' },
@@ -189,7 +189,7 @@ describe('createExecutionRunBackend (configured ACP)', () => {
         github: { command: 'github-mcp', args: ['--stdio'] },
       },
       permissionHandler: expect.any(Object),
-    });
+    }));
   });
 
   it('does not advertise resumability before the configured ACP backend proves it', async () => {
@@ -342,7 +342,7 @@ describe('createExecutionRunBackend (configured ACP)', () => {
     expect(onMessage).toHaveBeenCalledWith(handler);
   });
 
-  it('passes unsetEnv for inherited connected-service keys on customAcp execution runs unless overridden by launchEnv or ephemeral_task', async () => {
+  it('uses shared account isolation and release for configured ACP runs', async () => {
     vi.stubEnv('HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON', JSON.stringify([{ kind: 'profile', serviceId: 'openai', profileId: 'parent' }]));
     vi.stubEnv('HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON', JSON.stringify(['OPENAI_API_KEY', 'ACP_TOKEN']));
     vi.stubEnv('OPENAI_API_KEY', 'parent-secret');
@@ -364,24 +364,29 @@ describe('createExecutionRunBackend (configured ACP)', () => {
       readCredentialsMock.mockResolvedValue({ token: 'cred-1' });
       readSettingsMock.mockResolvedValue({ machineId: 'machine-1' });
       bootstrapAccountSettingsContextMock.mockResolvedValue({ settings: { acpCatalog: { backends: [] } } });
-      resolveCustomHappierToolsContextMock.mockResolvedValue({ mcpServers: {} });
+      resolveCustomHappierToolsContextMock.mockResolvedValue({ mcpServers: {}, cleanup: vi.fn() });
 
       const { createExecutionRunBackend } = await import('./createExecutionRunBackend');
+      const release = vi.fn(async () => {});
       const runBackend = createExecutionRunBackend({
         cwd: '/tmp/workspace',
         backendId: 'customAcp',
         backendTarget: { kind: 'configuredAcpBackend', backendId: 'review-bot' },
         permissionMode: 'read_only',
+        connectedServicesEnv: { OPENAI_API_KEY: 'run-key' },
+        connectedServicesCleanup: release,
       });
       await runBackend.startSession();
 
-      const callArg = createConfiguredAcpBackendMock.mock.calls[0]?.[0] as { unsetEnv?: string[] };
+      const callArg = createConfiguredAcpBackendMock.mock.calls[0]?.[0] as { unsetEnv?: string[]; env?: Record<string, string> };
       expect(callArg.unsetEnv).toEqual(expect.arrayContaining([
-        'OPENAI_API_KEY',
         'HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON',
         'HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON',
       ]));
-      expect(callArg.unsetEnv).not.toContain('ACP_TOKEN');
+      expect(callArg.env?.OPENAI_API_KEY).toBe('run-key');
+      expect(callArg.unsetEnv).not.toContain('OPENAI_API_KEY');
+      await Promise.all([runBackend.dispose(), runBackend.dispose()]);
+      expect(release).toHaveBeenCalledTimes(1);
 
       createConfiguredAcpBackendMock.mockClear();
       const ephemeralBackend = createExecutionRunBackend({

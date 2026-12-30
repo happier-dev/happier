@@ -13,6 +13,7 @@ export type ConfiguredAcpBackendOptions = AgentFactoryOptions & Readonly<{
   mcpServers?: Record<string, McpServerConfig>;
   permissionHandler?: AcpPermissionHandler;
   formElicitation?: boolean;
+  cancelTurnOnPermissionDenied?: boolean;
 }>;
 
 export function createConfiguredAcpBackend(options: ConfiguredAcpBackendOptions): AcpBackend {
@@ -34,6 +35,7 @@ export function createConfiguredAcpBackend(options: ConfiguredAcpBackendOptions)
     mcpServers: options.mcpServers,
     permissionHandler: options.permissionHandler,
     formElicitation: options.formElicitation,
+    cancelTurnOnPermissionDenied: options.cancelTurnOnPermissionDenied,
     transportHandler: resolveAcpCatalogTransportHandler(options.backend.transportProfile, options.backend.backendId),
     declaredSessionLoadSupport: options.backend.capabilities.supportsLoadSession,
   });
