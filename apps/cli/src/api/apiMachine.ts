@@ -6010,9 +6010,10 @@ export class ApiMachineClient {
             && reviewedAuthorization.token === authorization.token
             && isDeepStrictEqual(reviewedAuthorization.binding, authorization.binding);
         const rootActionId = isSessionProjectFilesOpen ? authorization.binding.actionId : 'projects.open';
+        const restrictedCopy = requesterAuthorization === authorization && readRestrictedProjectCopySourceSeal(authorization);
         if (!socket?.connected || !installation || !authorization || !requesterAuthorization || !admission || !envelope
             || requesterAuthorization.token !== authorization.token || !isDeepStrictEqual(requesterAuthorization.binding, authorization.binding)
-            || !requesterAuthorization.requesterAccountProjection || !requesterAuthorization.requesterHttpProjection
+            || (!restrictedCopy && (!requesterAuthorization.requesterAccountProjection || !requesterAuthorization.requesterHttpProjection))
             || request.machineId !== this.machine.id || authorization.binding.actionId !== rootActionId
             || authorization.binding.machineId !== this.machine.id
             || authorization.binding.installationId !== installation.installationId

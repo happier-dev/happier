@@ -1,4 +1,4 @@
-import { projectRequesterReviewKey, readRequesterReviewKey, readRequesterWorkspaceSyncRows, rebindRequestPluginCollectionQuery, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { projectRequesterReviewKey, readRequesterReviewKey, readRequesterWorkspaceSyncRows, readRestrictedProjectCopySourceSeal, rebindRequestPluginCollectionQuery, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { needsKnownAccountSettings, UNREAD_ACCOUNT_SETTINGS_FAILURE } from '@/settings/accountSettings/unreadAccountSettings';
@@ -42,7 +42,8 @@ import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
 import { configuration } from '@/configuration';
 import type { ResolveSpawnConnectedServicesTeamResourceCatalog } from '@/session/services/spawnConnectedServicesDefaults';
-import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
+import { isHomeAdmittedPresentUserHostInvocation, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
+import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isFilesystemActionId } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isScmRefineSavedSessionScopeV1, readExternalActionBindingAuthority, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -666,6 +667,17 @@ export function createCliActionHost(params: CliActionExecutorParams):
       && authorization.binding.sessionActionOrigin ? authorization.binding : null;
     const privateKey = params.externalActionMachineRequestPrivateKey;
     const admission = context?.machineAdmission;
+    // The verified receiver carrier identifies this copy. The App press admitted it,
+    // so the custodian's credential and saved Ask cannot decide for the requester.
+    const actionId = invocation?.actionId;
+    const restrictedCopyPress = context?.surface === 'ui' && authorization
+      && isProjectWorkspaceSyncOpenActionV1(actionId)
+      && readRestrictedProjectCopySourceSeal(authorization)
+      && readRetainedVerifiedExternalActionRequester(authorization)
+      && isHomeAdmittedPresentUserHostInvocation(context, actionId)
+      ? { actionId, requestId: authorization.binding.requestId, approvalRequired: false as const }
+      : undefined;
+    if (restrictedCopyPress) authority = 'present_user';
     const requesterAccount = authorization?.requesterAccountProjection;
     const requesterHttp = authorization?.requesterHttpProjection;
     // Voice Send reaches this receiver with the Session resolved from its signed Machine route.
@@ -903,7 +915,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
           ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) });
       } : undefined);
     if (authorization && reviewKey && !readRequesterReviewKey(authorization)) retainRequesterReviewKey(authorization, reviewKey);
-    const requesterPolicy = readExternalActionRequesterPolicy(invocation?.actionId, context);
+    const requesterPolicy = restrictedCopyPress ?? readExternalActionRequesterPolicy(actionId, context);
     // Requester projection can wrap a verified root. Keep its receipt paired with the authorization used for the effect.
     const previousRequester = context?.verifiedExternalActionRequester;
     const verifiedRequester = authorization && previousRequester && previousRequester.authorization !== authorization
@@ -912,6 +924,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       : undefined;
     return ({
     ...(context ?? {}),
+    ...(restrictedCopyPress ? { externalRequesterPolicy: restrictedCopyPress } : {}),
     ...(authorization ? { externalActionExecutionAuthorization: authorization } : {}),
     ...(verifiedRequester ? { verifiedExternalActionRequester: verifiedRequester } : {}),
     ...((currentWorkspaceWrites || context?.workspaceWrites) ? {

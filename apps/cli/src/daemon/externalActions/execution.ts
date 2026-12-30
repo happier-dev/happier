@@ -58,7 +58,7 @@ import { runWithServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
 import { fetchChangesAccountId } from "@/api/changes";
 import type { RequesterSessionRuntimeContext } from "@/daemon/sessionEncryption/requesterSessionCredentials";
 import { isGuestApiTokenActionCustody, projectInstalledCredentialsForCall, readRequesterDeploymentArtifactStore, startsOnComputerSignIn } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
-import { readRequesterAccountActionContext, rebindRequesterAccountActionContext, settleRequesterActionCleanup, type RequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+import { readRequesterAccountActionContext, readRestrictedProjectCopySourceSeal, rebindRequesterAccountActionContext, settleRequesterActionCleanup, type RequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPreflightCatalog';
 import { modelCatalogUnavailable, readNativeExecutionRunOfferedModel } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
@@ -1936,7 +1936,11 @@ resolveServerFeaturesSnapshot?: () =>
                   if (!ingress?.machineAdmission || !ingress.verifyMachineAdmissionCurrent) {
                     return { kind: 'refused', code: 'machine_admission_required' };
                   }
-                  return await apiMachineForSessions.callProjectOpen({ input, rpcContext: ingress,
+                  const authorization = context.externalActionExecutionAuthorization;
+                  const rpcContext = readRestrictedProjectCopySourceSeal(authorization)
+                    ? { ...ingress, callerInputAuthorization: authorization }
+                    : ingress;
+                  return await apiMachineForSessions.callProjectOpen({ input, rpcContext,
                     context: { ...context, machineAdmission: ingress.machineAdmission,
                       verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent } });
                 },
