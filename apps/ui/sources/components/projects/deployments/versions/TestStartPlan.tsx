@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { CheckRow } from './CheckRow';
@@ -123,13 +124,13 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
                         <CheckRow key={choice.id} testID={`visitor-start.in.${choice.id}`} title={labelOf(choice)} checked={!taken.has(choice.id)} disabled={disabled || (inTest.length <= 2 && !taken.has(choice.id))} onChange={(checked) => onTake(choice.id, !checked)} />
                     )) : null}
                 </StartLine>
-                <StartLine {...line('also')} title={t('visitorVersions.lineAlso')} value={plan.also.length > 0 ? plan.also.map((other) => other.title).join(', ') : t('visitorVersions.nothingElse')}>
+                <StartLine {...line('also')} title={t('visitorVersions.lineAlso')} value={plan.also.length > 0 ? joinList(plan.also.map((other) => other.title)) : t('visitorVersions.nothingElse')}>
                     {numbers.events.filter((candidate) => candidate.name !== plan.goal.event).map((candidate) => (
                         <CheckRow key={candidate.name} testID={`visitor-start.also.${candidate.name}`} title={candidate.title} detail={candidate.meaning} disabled={disabled} checked={plan.also.some((other) => other.event === candidate.name)}
                             onChange={(checked) => onChange({ ...plan, also: checked ? [...plan.also, { event: candidate.name, title: candidate.title }] : plan.also.filter((other) => other.event !== candidate.name) })} />
                     ))}
                 </StartLine>
-                <StartLine {...line('limits')} title={t('visitorVersions.lineLimits')} value={plan.limits.length > 0 ? plan.limits.map((limit) => limit.title).join(', ') : t('visitorVersions.nothingElse')}>
+                <StartLine {...line('limits')} title={t('visitorVersions.lineLimits')} value={plan.limits.length > 0 ? joinList(plan.limits.map((limit) => limit.title)) : t('visitorVersions.nothingElse')}>
                     {[...numbers.limitChoices, ...plan.limits.filter((limit) => !numbers.limitChoices.some((choice) => choice.id === limit.id))].map((choice) => {
                         const limit = plan.limits.find((candidate) => candidate.id === choice.id);
                         const shown = (value: number) => choice.kind === 'speed' ? speed(value) : number(value);
@@ -175,7 +176,7 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
 export function startNote(dates: TestDates | null): Readonly<{ text: string; long: boolean }> {
     if (!dates) return { text: t('visitorVersions.stopNote'), long: false };
     const weeks = Math.round((dates.newVisitorsUntilMs - dates.startsAtMs) / (7 * 86_400_000));
-    return weeks > LONG_TEST_WEEKS ? { text: t('visitorVersions.lengthLong', { time: weeksWords(weeks) }), long: true } : { text: `${weeksWords(weeks)}. ${t('visitorVersions.stopNote')}`, long: false };
+    return weeks > LONG_TEST_WEEKS ? { text: t('visitorVersions.lengthLong', { time: weeksWords(weeks) }), long: true } : { text: t('visitorVersions.stopNote'), long: false };
 }
 
 const styles = StyleSheet.create((theme) => ({

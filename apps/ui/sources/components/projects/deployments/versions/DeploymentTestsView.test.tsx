@@ -3,7 +3,7 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
-import { createVisitorChanges, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+import { createVisitorChanges, createVisitorReading, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 import type { DeploymentVersionView } from './deploymentVersionViews';
 
@@ -14,6 +14,7 @@ vi.mock('expo-router', () => router.module);
 
 const { t } = await import('@/text');
 const { DeploymentTestsView } = await import('./DeploymentTestsView');
+const { versionName, versionValueWords } = await import('./versionWords');
 
 afterEach(() => { standardCleanup(); router.resetParams(); });
 
@@ -28,7 +29,21 @@ it('says in the list what was chosen, instead of asking to start a finished test
         { change: { ...change!, key: first!.key }, version: ended(original.id) },
     ]} />);
     const words = screen.getTextContent();
-    expect(words).toContain(t('visitorVersions.chosenTitle', { version: 'A' }));
+    expect(words).toContain(t('visitorVersions.keptName', { name: versionName(kept) || versionValueWords(kept.value) }));
     expect(words).toContain(t('visitorVersions.stayedTitle'));
     expect(words).not.toContain(t('visitorVersions.waitsForStart'));
+});
+
+it('leaves a test the results already closed out of what waits for somebody', async () => {
+    const change = createVisitorChanges()[1]!;
+    const version = change.environments[0]!;
+    const comparison = { testId: 'test-1', round: 1, allocationRevision: 1, readAt: VISITOR_VERSIONS_NOW, case: 'too-few' as const, keepVersion: null, qualifyingVersions: [],
+        gaps: [], versions: [], arrival: [], display: [], goals: [], limits: [], cohorts: [] };
+    const over = (kind: 'ask' | 'record'): DeploymentVersionView => ({ ...version, test: { ...version.test!, state: 'decide', reading: { state: 'settled', choice: { kind }, comparison, measures: {} } } });
+    const page = (kind: 'ask' | 'record') => <DeploymentTestsView nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}} entries={[{ change, version: over(kind) }]} readings={{ [change.key]: createVisitorReading('too-few') }} />;
+    const screen = await renderScreen(page('ask'));
+    expect(screen.getTextContent()).toContain(t('visitorVersions.waitsForYou'));
+    await screen.update(page('record'));
+    expect(screen.getTextContent()).not.toContain(t('visitorVersions.waitsForYou'));
+    expect(screen.getTextContent()).toContain(t('visitorVersions.resFew'));
 });

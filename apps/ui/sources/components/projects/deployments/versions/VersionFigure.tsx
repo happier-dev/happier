@@ -71,7 +71,7 @@ export const VersionFigure = React.memo(function VersionFigure({ reading, versio
         <View testID={`visitor-test.figure.${versionId}`} accessible accessibilityLabel={[figure, suffix, basis].filter(Boolean).join('. ')} style={styles.root}>
             <View style={tight ? styles.stacked : styles.line}>
                 <Text style={[large ? styles.large : tight ? styles.small : styles.normal, winner ? styles.winner : null]} disableUiFontScaling>{figure}</Text>
-                {suffix ? <Text variant="body" style={styles.words}>{tight ? measureSuffix(kind, false) : suffix}</Text> : null}
+                {suffix ? <Text variant={tight ? 'meta' : 'body'} style={styles.words}>{suffix}</Text> : null}
             </View>
             {!runs && kind === 'rate' ? <Hundred value={value} widthPx={widthPx} winner={winner} /> : null}
             {close && !large ? <Text variant="body" style={[styles.words, tight ? styles.centered : null]}>{t('visitorVersions.resClose')}</Text>

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform, Pressable, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { LinearGradient } from 'expo-linear-gradient';
 
 import { webSliderInput } from '@/components/ui/forms/webSliderInput';
 import { Text, TextInput } from '@/components/ui/text/Text';
@@ -14,8 +15,10 @@ import { VersionPicture } from './VersionPicture';
 import { versionLetter } from './versionWords';
 
 const HANDLE_PX = 16;
-const BOARD_HEIGHT_PX = 128;
+const BOARD_HEIGHT_PX = 118;
 const DRAG_STEP = 5;
+/** Keeps the share readable on any page. */
+const SHADE = ['rgba(20, 14, 8, 0)', 'rgba(20, 14, 8, 0.72)'] as const;
 /** Badge and share beside each other; below it they stand under each other, in every part alike. */
 const CAPTION_ROW_PX = 104;
 
@@ -53,7 +56,7 @@ function shortName(choice: DeploymentVersionChoiceView, index: number): string {
 }
 
 /** The number itself: pressed twice it can be typed. */
-const SharePercent = React.memo(function SharePercent({ testID, share, label, disabled, onChange }: Readonly<{ testID: string; share: number; label: string; disabled?: boolean; onChange: (value: number) => void }>) {
+const SharePercent = React.memo(function SharePercent({ testID, share, label, disabled, onPicture, onChange }: Readonly<{ onPicture: boolean; testID: string; share: number; label: string; disabled?: boolean; onChange: (value: number) => void }>) {
     const [draft, setDraft] = React.useState<string | null>(null);
     const pressedAt = React.useRef(0);
     const leave = (keep: boolean) => {
@@ -72,7 +75,7 @@ const SharePercent = React.memo(function SharePercent({ testID, share, label, di
             if (now - pressedAt.current < 400) setDraft(String(share));
             pressedAt.current = now;
         }}>
-            <Text variant="heading" emphasis="semiBold" style={styles.percent}>{formatWithCachedNumberFormatter(share / 100, undefined, { style: 'percent' })}</Text>
+            <Text variant="heading" emphasis="semiBold" style={[styles.percent, onPicture ? styles.percentOnPicture : null]}>{formatWithCachedNumberFormatter(share / 100, undefined, { style: 'percent' })}</Text>
         </Pressable>
     );
 });
@@ -101,10 +104,11 @@ export const ShareBoard = React.memo(function ShareBoard({ choices, shares, onCh
                 return (
                     <React.Fragment key={choice.id}>
                         <View testID={`visitor-start.share.${choice.id}`} style={[styles.part, { flexGrow: share }]}>
-                            <View style={styles.clip}><View style={[styles.fit, choice.picture ? styles.wide : null]}><VersionPicture version={choice} heightPx={BOARD_HEIGHT_PX} /></View><View pointerEvents="none" style={styles.edge} /></View>
+                            <View style={styles.clip}><View style={[styles.fit, choice.picture ? styles.wide : null]}><VersionPicture version={choice} heightPx={BOARD_HEIGHT_PX} footPx={usable * Math.min(...shares) / 100 < CAPTION_ROW_PX ? 52 : 28} /></View><View pointerEvents="none" style={styles.edge} /></View>
+                            {choice.picture ? <LinearGradient pointerEvents="none" colors={SHADE} style={styles.shade} /> : null}
                             <View style={[styles.caption, usable * Math.min(...shares) / 100 < CAPTION_ROW_PX ? styles.captionNarrow : null]}>
-                                <VersionBadge original={choice.original} index={letterAt(choice, index)} />
-                                <SharePercent testID={`visitor-start.percent.${choice.id}`} share={share} label={shortName(choice, letterAt(choice, index))} disabled={disabled}
+                                <VersionBadge original={choice.original} index={letterAt(choice, index)} onPicture={Boolean(choice.picture)} />
+                                <SharePercent onPicture={Boolean(choice.picture)} testID={`visitor-start.percent.${choice.id}`} share={share} label={shortName(choice, letterAt(choice, index))} disabled={disabled}
                                     onChange={(value) => onChange(setShare(sharesRef.current, index, value))} />
                             </View>
                         </View>
@@ -139,14 +143,16 @@ export const ShareBoard = React.memo(function ShareBoard({ choices, shares, onCh
 
 const styles = StyleSheet.create((theme) => ({
     board: { flexDirection: 'row', alignItems: 'stretch' },
-    part: { flexBasis: 0, minWidth: 0, gap: theme.space.s8 },
+    part: { flexBasis: 0, minWidth: 0 },
     clip: { width: '100%',  height: BOARD_HEIGHT_PX, borderRadius: theme.borderRadius.lg, overflow: 'hidden', alignItems: 'center', backgroundColor: theme.colors.edge.cardFill },
     edge: { ...StyleSheet.absoluteFill, borderRadius: theme.borderRadius.lg, borderWidth: 1, borderColor: theme.colors.border.default },
     fit: { width: '100%' },
     /** A picture keeps its size and is cut; words fit their part. */
     wide: { minWidth: 172 },
-    caption: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
-    captionNarrow: { flexDirection: 'column', flexWrap: 'nowrap', alignItems: 'flex-start', gap: theme.space.s4 },
+    shade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 72, borderBottomLeftRadius: theme.borderRadius.lg, borderBottomRightRadius: theme.borderRadius.lg },
+    caption: { position: 'absolute', left: theme.space.s8, right: 0, bottom: theme.space.s6, flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    percentOnPicture: { color: '#FFFFFF' },
+    captionNarrow: { left: theme.space.s4, flexDirection: 'column', alignItems: 'flex-start', gap: theme.space.s4 },
     typed: { ...Typography.variant('heading', 'semiBold'), width: 56, height: 30, paddingVertical: 0, paddingHorizontal: theme.space.s6, borderRadius: theme.borderRadius.sm, borderWidth: 1, borderColor: theme.colors.border.strong, backgroundColor: theme.colors.surface.base, color: theme.colors.text.primary },
     percent: { color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
     handle: { width: HANDLE_PX, height: BOARD_HEIGHT_PX, alignItems: 'center', justifyContent: 'center', ...Platform.select({ web: { cursor: 'ew-resize', touchAction: 'none' } as object, default: {} }) },

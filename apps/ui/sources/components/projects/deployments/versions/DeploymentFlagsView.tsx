@@ -10,6 +10,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import type { DeploymentChangeView, DeploymentClosedEnvironmentView, DeploymentVersionDraftView, DeploymentVersionView } from './deploymentVersionViews';
@@ -18,6 +19,7 @@ import { flagQuietDays, flagTidy, type FlagTidy } from './flagTidy';
 import { FlagPile } from './FlagPile';
 import { servedChoice } from './servedChange';
 import { ShareBar } from './ShareBar';
+import { testWaits } from './testNow';
 import { VersionNotes } from './VersionNotes';
 import { VersionPicture } from './VersionPicture';
 import { VersionsEmpty } from './VersionsEmpty';
@@ -26,6 +28,8 @@ import { audienceWords, changeTitle, offForWords, versionTestHolds, versionValue
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 
 const COLUMN_PX = 132;
+/** Room for what a flag can do now, at the end of its row. */
+const ACTION_PX = 168;
 
 /** How many get it in one Environment: a bar for a share, two dots for people chosen by name. */
 const AudienceBar = React.memo(function AudienceBar({ version }: Readonly<{ version: DeploymentVersionView | undefined }>) {
@@ -61,21 +65,19 @@ const NO_DRAFTS: readonly DeploymentVersionDraftView[] = [];
 
 /** A change that has only words so far: a page that isn't there yet, and what it is about. */
 const DraftRow = React.memo(function DraftRow({ draft, phone, onOpen }: Readonly<{ draft: DeploymentVersionDraftView; phone: boolean; onOpen: (key: string, environmentId: string) => void }>) {
-    const { theme } = useUnistyles();
     const { key, environmentId, environmentName, sentence, choices } = draft;
     const names = choices.slice(1).flatMap((choice) => choice.name ? [choice] : []).slice(0, 2);
     return (
         <Pressable testID={`visitor-flags.draft.${key}.${environmentId}`} accessibilityRole="button" accessibilityLabel={`${changeTitle(draft)}. ${t('visitorVersions.notPublished')}. ${environmentName}`}
             onPress={() => onOpen(key, environmentId)} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.row, phone ? styles.rowPhone : null, hovered ? styles.rowHovered : null]}>
-            <View style={phone ? styles.picturePhone : styles.picture}><View style={[styles.unmade, phone ? styles.unmadePhone : null]}>
+            <View style={phone ? styles.picturePhone : styles.picture}><View style={styles.unmade}>
                 {names.map((choice) => <Text key={choice.id} variant="meta" style={styles.unmadeWords} numberOfLines={1}>{choice.name}</Text>)}
             </View></View>
             <View style={styles.main}><View style={styles.words}>
-                <Text variant="label" emphasis="semiBold" style={styles.title} numberOfLines={2}>{changeTitle(draft)}</Text>
+                <Text variant="heading" emphasis="semiBold" style={styles.name} numberOfLines={2}>{changeTitle(draft)}</Text>
                 {sentence ? <Text variant="body" style={styles.sentence} numberOfLines={2}>{sentence}</Text> : null}
-                <Text variant="meta" style={styles.sentence}>{environmentName}</Text>
+                <Text variant="meta" style={styles.sentence}>{`${t('visitorVersions.notPublished')} · ${environmentName}`}</Text>
             </View></View>
-            {phone ? null : <Icon name="caret-right" size={14} color={theme.colors.text.secondary} />}
         </Pressable>
     );
 });
@@ -142,36 +144,44 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
     });
     const row = (change: DeploymentChangeView, waits = false, quiet = false) => {
         const latest = shownVersion(change);
+        const tidy = flagTidy(change, nowMs, complete);
         const shown = latest && servedChoice(latest);
         const next = waits && latest ? FLAG_PLACES.find((place, index) => index > flagPosition(latest) && place !== 'chosen') : undefined;
+        const removes = tidy === 'removable' && onRemoveFromCode && !quiet;
+        const action = next ? <RoundButton testID={`visitor-flags.${change.key}.next`} size="small" display="secondary" title={latest?.test ? t('visitorVersions.openTest') : flagPlaceEffect(next).button} onPress={() => onOpen(change.key)} />
+            : removes ? <RoundButton testID={`visitor-flags.${change.key}.remove`} size="small" display="secondary" title={t('visitorVersions.removeFromCode')} onPress={() => onRemoveFromCode([change.key])} /> : null;
+        const line = quiet ? t('visitorVersions.quietFor', { days: flagQuietDays(change, nowMs) })
+            : removes && latest && flagState(latest) === 'everybody' ? t('visitorVersions.everybodySince', { when: formatCalendarDate(new Date(latest.publishedAtMs ?? latest.changedAtMs), undefined, nowMs) }) : change.sentence;
         return (
             <View key={change.key} style={[styles.row, phone ? styles.rowPhone : null]}>
                 <Pressable testID={`visitor-flags.${change.key}`} accessibilityRole="button"
                     accessibilityLabel={[changeTitle(change), ...change.environments.map((version) => `${version.environmentName}: ${audienceWords(version)}`)].join('. ')}
                     onPress={() => onOpen(change.key)}
                     style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.press, hovered ? styles.rowHovered : null]} />
-                <View pointerEvents="none" style={phone ? styles.picturePhone : styles.picture}>{shown ? <VersionPicture version={shown} heightPx={phone ? 52 : 70} /> : null}</View>
+                <View pointerEvents="none" style={phone ? styles.picturePhone : styles.picture}>{shown ? <VersionPicture version={shown} page /> : null}</View>
                 <View pointerEvents="box-none" style={styles.main}>
                     <View pointerEvents="none" style={styles.words}>
-                        <Text variant="label" emphasis="semiBold" style={styles.title} numberOfLines={2}>{changeTitle(change)}</Text>
-                        {quiet ? <Text variant="body" style={styles.sentence}>{t('visitorVersions.quietFor', { days: flagQuietDays(change, nowMs) })}</Text> : change.sentence ? <Text variant="body" style={styles.sentence} numberOfLines={2}>{change.sentence}</Text> : null}
+                        <Text variant="heading" emphasis="semiBold" style={styles.name} numberOfLines={2}>{changeTitle(change)}</Text>
+                        {line ? <Text variant="body" style={styles.sentence} numberOfLines={2}>{line}</Text> : null}
                         {phone ? <View style={styles.phoneBars}>{bars(change)}</View> : null}
                     </View>
-                    {next ? <View style={styles.next}><RoundButton testID={`visitor-flags.${change.key}.next`} size="small" display="secondary" title={latest?.test ? t('visitorVersions.openTest') : flagPlaceEffect(next).button} onPress={() => onOpen(change.key)} /></View> : null}
+                    {phone && action ? <View style={styles.next}>{action}</View> : null}
                 </View>
-                {phone ? null : <View pointerEvents="none" style={styles.bars}>{bars(change)}<Icon name="caret-right" size={14} color={theme.colors.text.secondary} /></View>}
+                {phone ? null : <View pointerEvents="none" style={styles.bars}>{bars(change)}</View>}
+                {phone ? null : <View pointerEvents="box-none" style={styles.action}>{action}</View>}
             </View>
         );
     };
-    const waiting = found.filter((change) => change.environments.some((version) => version.test?.state === 'decide'));
+    const waiting = found.filter((change) => change.environments.some((version) => testWaits(version.test)));
     const rest = found.filter((change) => !waiting.includes(change));
-    const pile = (wanted: FlagTidy) => rest.filter((change) => flagTidy(change, nowMs, complete) === wanted);
+    const many = changes.length >= MANY_VERSIONS;
+    // Few flags each carry their own button; many of them go together.
+    const pile = (wanted: FlagTidy) => !many ? [] : rest.filter((change) => flagTidy(change, nowMs, complete) === wanted);
     const removable = pile('removable'), unchanged = pile('unchanged');
     const some = rest.filter((change) => !removable.includes(change) && !unchanged.includes(change));
-    const many = changes.length >= MANY_VERSIONS;
-    const grouped = many || waiting.length > 0 || foundDrafts.length > 0;
+    // Few flags say it in their own row.
     const of = (wanted: readonly FlagState[]) => some.filter((change) => wanted.includes(flagState(shownVersion(change))));
-    const groups = grouped ? [
+    const groups = many ? [
         { id: 'some', title: t('visitorVersions.someSeeIt'), rows: of(['some', 'test']) },
         { id: 'nobody', title: t('visitorVersions.nobodySeesIt'), rows: of(['nobody']) },
         { id: 'everybody', title: t('visitorVersions.everybodySeesIt'), rows: of(['everybody']) },
@@ -180,7 +190,7 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
         const version = shownVersion(change);
         return (version && servedChoice(version)) ?? [];
     });
-    const head = (title: string, count: number, waits = false) => (
+    const head = (title: string, count: number, waits = false) => !many ? null : (
         <View style={styles.groupHead} accessibilityRole="header">
             {waits ? <View style={styles.waits} /> : null}
             <Text variant="label" emphasis="semiBold" style={styles.title}>{title}</Text>
@@ -189,8 +199,8 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
     );
     return (
         <ItemList testID="visitor-flags" pageColumn="wide">
-            <PageHeader title={t('visitorVersions.flags')} alwaysShowTitle description={t('visitorVersions.flagsPurpose')} actionsPlacement="page"
-                {...(onNew ? { primaryAction: { title: t('visitorVersions.newFlag'), testID: 'visitor-flags.new', onPress: onNew } } : {})} />
+            <PageHeader title={t('visitorVersions.flags')} {...(phone ? {} : { alwaysShowTitle: true, actionsPlacement: 'page' as const, description: t('visitorVersions.flagsPurpose') })}
+                {...(onNew ? { primaryAction: { title: t('visitorVersions.newFlag'), icon: 'plus', testID: 'visitor-flags.new', onPress: onNew } } : {})} />
             <ItemGroup surface="none" header="none"><BareSectionContent>
                 <View style={styles.list}>
                     {many ? <VersionsToolbar testID="visitor-flags" query={query} onQueryChange={setQuery} placeholder={t('visitorVersions.searchFlags')} anyLabel={t('visitorVersions.all')} filters={[
@@ -203,7 +213,7 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
                         primaryAction={{ label: t('visitorVersions.showAllFlags'), onPress: () => { setQuery(''); setState(null); setPerson(null); } }} /> : null}
                     {phone || found.length === 0 ? null : (
                         <View style={styles.heads}>
-                            {environments.map((environment) => <Text key={environment.id} variant="body" style={[styles.head, styles.column]} numberOfLines={1}>{environment.name}</Text>)}
+                            {environments.map((environment) => <Text key={environment.id} variant="body" style={[styles.head, styles.column]} numberOfLines={1}>{environment.name === environment.id ? '' : environment.name}</Text>)}
                         </View>
                     )}
                     {waiting.length > 0 ? <View style={styles.group}>{head(t('visitorVersions.waitsForYou'), waiting.length, true)}{waiting.map((change) => row(change, true))}</View> : null}
@@ -234,7 +244,7 @@ const styles = StyleSheet.create((theme) => ({
     waits: { width: 7, height: 7, borderRadius: 4, backgroundColor: theme.colors.state.warning.foreground },
     piles: { gap: theme.space.s10 },
     closed: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
-    heads: { flexDirection: 'row', justifyContent: 'flex-end', gap: theme.space.s20, paddingRight: 34 },
+    heads: { flexDirection: 'row', justifyContent: 'flex-end', gap: theme.space.s20, paddingRight: ACTION_PX + 20 },
     head: { color: theme.colors.text.secondary },
     column: { width: COLUMN_PX },
     row: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s20, paddingVertical: theme.space.s14, borderRadius: theme.borderRadius.lg },
@@ -242,15 +252,16 @@ const styles = StyleSheet.create((theme) => ({
     bars: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s20 },
     words: { gap: theme.space.s2 },
     next: { flexDirection: 'row' },
+    action: { width: ACTION_PX, flexDirection: 'row', justifyContent: 'flex-end' },
     rowPhone: { alignItems: 'flex-start', gap: theme.space.s14 },
     rowHovered: { backgroundColor: theme.colors.surface.hover },
     picture: { width: 124 },
     picturePhone: { width: 92 },
-    unmade: { height: 70, alignItems: 'center', justifyContent: 'center', padding: theme.space.s8, borderRadius: theme.borderRadius.lg, borderWidth: 1, borderStyle: 'dashed', borderColor: theme.colors.border.default },
-    unmadePhone: { height: 52 },
+    unmade: { aspectRatio: 320 / 236, alignItems: 'center', justifyContent: 'center', padding: theme.space.s8, borderRadius: theme.borderRadius.lg, borderWidth: 1, borderStyle: 'dashed', borderColor: theme.colors.border.default },
     unmadeWords: { color: theme.colors.text.secondary, textAlign: 'center' },
     main: { flex: 1, minWidth: 0, gap: theme.space.s8 },
     title: { color: theme.colors.text.primary },
+    name: { color: theme.colors.text.primary, fontSize: 16, lineHeight: 22, letterSpacing: -0.2 },
     sentence: { color: theme.colors.text.secondary },
     phoneBars: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s12, marginTop: theme.space.s8 },
     phoneColumn: { gap: theme.space.s4, flexGrow: 1, flexBasis: 100 },

@@ -28,10 +28,14 @@ function wordSize(text: string, widthPx: number, heightPx: number): number {
  * One version as it is known: its real picture, or the text or number itself, or the name it has in the code.
  * Nothing is drawn that somebody could take for a screenshot.
  */
-export const VersionPicture = React.memo(function VersionPicture({ version, heightPx, testID }: Readonly<{
+export const VersionPicture = React.memo(function VersionPicture({ version, heightPx, page = false, footPx = 0, testID }: Readonly<{
     version: Pick<DeploymentVersionChoiceView, 'value' | 'picture'>;
     /** A picture in a strip of its own height; otherwise it stands in its own proportions. */
     heightPx?: number;
+    /** Every version in a page's proportions, also words, where pictures lie on each other or stand in rows. */
+    page?: boolean;
+    /** Room at its lower edge for what lies on it: words stand above that. */
+    footPx?: number;
     testID?: string;
 }>) {
     const [width, setWidth] = React.useState(0);
@@ -48,10 +52,10 @@ export const VersionPicture = React.memo(function VersionPicture({ version, heig
     }
     const code = value.kind === 'branch' || value.kind === 'page';
     const words = versionValueWords(value);
-    const size = code ? Math.min(16, Math.max(10, width / 18)) : wordSize(words, width || 320, heightPx ?? (width || 320) / WORDS_RATIO);
+    const size = code ? Math.min(16, Math.max(10, width / 18)) : wordSize(words, width || 320, heightPx ?? (width || 320) / (page ? PICTURE_RATIO : WORDS_RATIO));
     return (
-        <View testID={testID} style={[styles.frame, styles.plain, code ? styles.code : null, height]} onLayout={onLayout}>
-            <View style={styles.center}>
+        <View testID={testID} style={[styles.frame, styles.plain, code ? styles.code : null, page ? styles.page : null, height]} onLayout={onLayout}>
+            <View style={[styles.center, footPx > 0 ? { paddingBottom: footPx } : null]}>
                 {width === 0 ? null : (
                     <Text style={[code ? styles.codeWords : styles.words, { fontSize: size, lineHeight: Math.round(size * 1.18), letterSpacing: code ? 0 : -size * 0.025 }]}
                         numberOfLines={code ? 2 : 5} disableUiFontScaling>{words}</Text>
@@ -72,6 +76,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     plain: { aspectRatio: WORDS_RATIO },
     code: { maxHeight: CODE_HEIGHT_PX, aspectRatio: undefined, height: CODE_HEIGHT_PX, backgroundColor: theme.colors.surface.inset },
+    page: { aspectRatio: PICTURE_RATIO, height: undefined, maxHeight: undefined },
     image: { width: '100%', height: '100%' },
     edge: {
         ...StyleSheet.absoluteFill,

@@ -42,7 +42,7 @@ export function flagPlaceName(place: FlagPlace, short = false): string {
     switch (place) {
         case 'nobody': return t('visitorVersions.nobody');
         case 'chosen': return t('visitorVersions.byName');
-        case 'everybody': return t('visitorVersions.everybody');
+        case 'everybody': return t(short ? 'visitorVersions.all' : 'visitorVersions.everybody');
         default: return short ? formatWithCachedNumberFormatter(SHARES[place]) : t('visitorVersions.ofHundred', { count: SHARES[place] });
     }
 }

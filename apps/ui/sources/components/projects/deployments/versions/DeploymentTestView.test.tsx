@@ -35,6 +35,7 @@ const { DeploymentDraftView } = await import('./DeploymentDraftView');
 const { DeploymentTestView } = await import('./DeploymentTestView');
 const { openTestStart } = await import('./openTestStart');
 const { TestStartPlan } = await import('./TestStartPlan');
+const { testAnswer } = await import('./testReading');
 const { settleDeploymentVersionActionResult } = await import('./deploymentVersionActionResult');
 const NOT_MADE = { links: [], nextStep: { kind: 'none' } } as const;
 
@@ -50,10 +51,23 @@ function show(version: DeploymentVersionView, found: TestComparison['case'], act
         nowMs={VISITOR_VERSIONS_NOW} onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
 }
 
+const OPERANDS: NonNullable<DeploymentVersionView['testReading']>['comparison'] = {
+    versions: [{ version: 'original', share: 5000, needed: null }, { version: 'b', share: 5000, needed: null }],
+    goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 1, step: { event: 'signup' } }, furtherGoals: [], limits: [],
+};
+const SETTLED: NonNullable<DeploymentVersionView['countedRounds']>[number]['comparison'] = {
+    testId: 'test-1', round: 1, allocationRevision: 1, readAt: VISITOR_VERSIONS_NOW, case: 'one-winner', keepVersion: 'b', qualifyingVersions: ['b'],
+    gaps: [], versions: [], arrival: [], display: [], goals: [], limits: [], cohorts: [],
+};
+
 /** A menu shows its rows one frame after its button. */
-async function choose(screen: Awaited<ReturnType<typeof renderScreen>>, trigger: string, row: string) {
+async function offers(screen: Awaited<ReturnType<typeof renderScreen>>, trigger: string, row: string) {
     await screen.pressByTestIdAsync(trigger);
     await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId(row)).not.toBeNull(); });
+}
+
+async function choose(screen: Awaited<ReturnType<typeof renderScreen>>, trigger: string, row: string) {
+    await offers(screen, trigger, row);
     await screen.pressByTestIdAsync(row);
 }
 
@@ -182,7 +196,7 @@ describe('a test with visitors', () => {
 
     it('goes on running when numbers go missing, and says so', async () => {
         const screen = await show(running, 'missing-evidence');
-        expect(screen.findByTestId('visitor-test.stop')).not.toBeNull();
+        await offers(screen, 'visitor-test.menu.trigger', 'visitor-test.stop');
         expect(screen.findByTestId('visitor-test.stay')).toBeNull();
         expect(screen.findByTestId('visitor-versions.note.trouble')).not.toBeNull();
     });
@@ -276,12 +290,12 @@ describe('a test with visitors', () => {
         const actions = createDeploymentVersionActions({ scope: { serverId: 'home', accountId: 'owner' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }, 'project');
         const screen = await renderScreen(<DeploymentTestView change={change} version={version} actions={actions}
             counted nowMs={VISITOR_VERSIONS_NOW} onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
-        expect(screen.findByTestId('visitor-test.stop')).not.toBeNull();
         expect(screen.findByTestId('visitor-test.keep.c')).not.toBeNull();
         expect(screen.findByTestId('visitor-test.keep.b')).toBeNull();
         if (control === 'stop') modal.spies.confirm.mockResolvedValueOnce(true);
         home.execute.mockResolvedValueOnce({ ok: true, result: { environmentId: version.environmentId, key: version.key, revision: version.revision + 1 } });
-        await screen.pressByTestIdAsync(`visitor-test.${control}`);
+        if (control === 'stop') await choose(screen, 'visitor-test.menu.trigger', 'visitor-test.stop');
+        else await screen.pressByTestIdAsync(`visitor-test.${control}`);
         const [id, input] = home.execute.mock.calls.at(-1)!;
         expect(id).toBe(action);
         const expected = { serverId: 'home', environmentId: version.environmentId, key: version.key, expectedRevision: version.revision };
@@ -330,7 +344,8 @@ describe('a test with visitors', () => {
         const before = await renderScreen(<DeploymentTestView {...props} version={{ ...running, test: { ...running.test!, countedCloseUnavailable: true } }} />);
         expect(before.getTextContent()).toContain('Nobody is counting this test any more.');
         modal.spies.confirm.mockResolvedValueOnce(true);
-        await before.pressByTestIdAsync('visitor-test.stop');
+        await choose(before, 'visitor-test.menu.trigger', 'visitor-test.stop');
+        await vi.waitFor(() => expect(stop).toHaveBeenCalled());
         expect(stop).toHaveBeenLastCalledWith(expect.objectContaining({ expectedRevision: running.revision }));
         await before.unmount();
         const shares = [{ versionId: 'c', percent: 40 }, { versionId: 'b', percent: 60 }];
@@ -347,17 +362,70 @@ describe('a test with visitors', () => {
         expect(keep).toHaveBeenLastCalledWith(expect.objectContaining({ versionId: 'b' }));
     });
 
+    it('takes a kept version back for everybody', async () => {
+        const turnOff = vi.fn<DeploymentVersionActions['turnOff']>(async () => ({ status: 'done' }));
+        const kept: DeploymentVersionView = { ...four, test: { ...four.test!, state: 'kept', keptVersionId: 'b', endedAtMs: VISITOR_VERSIONS_NOW } };
+        const screen = await show(kept, 'one-winner', { turnOff });
+        await screen.pressByTestIdAsync('visitor-test.back-to-original');
+        expect(turnOff).toHaveBeenCalledWith({ environmentId: 'env-production', key: 'signup-page', expectedRevision: 1 });
+        await screen.unmount();
+        const back = await show({ ...kept, off: true }, 'one-winner', { turnOff });
+        expect(back.findByTestId('visitor-test.back-to-original')).toBeNull();
+        expect(back.getTextContent()).toContain(t('visitorVersions.stayedTitle'));
+    });
+
+    it('says nothing about limits that were never compared', async () => {
+        const reading = createVisitorReading('collecting');
+        const props = { change, version: running, actions: createVisitorVersionActions(), counted: true, nowMs: VISITOR_VERSIONS_NOW, onBack: () => {}, onStart: () => {}, onTurnOnInsights: () => {}, onOpenApproval: () => {} };
+        const compared = await renderScreen(<DeploymentTestView {...props} reading={reading} />);
+        expect(compared.findByTestId('visitor-versions.note.limits')).not.toBeNull();
+        await compared.unmount();
+        const comparison = { ...reading.comparison, limits: reading.comparison.limits.map((limit) => ({ ...limit, contrasts: [] })) };
+        const screen = await renderScreen(<DeploymentTestView {...props} reading={{ ...reading, comparison }} />);
+        expect(screen.findByTestId('visitor-versions.note.limits')).toBeNull();
+    });
+
+    it.each([
+        { found: 'one-winner', keptVersionId: 'b', more: true }, { found: 'one-winner', keptVersionId: 'a', more: false },
+        { found: 'too-close', keptVersionId: 'b', more: false }, { found: 'too-few', keptVersionId: 'b', more: false },
+        { found: 'limit-exceeded', keptVersionId: 'b', more: false }, { found: 'uneven', keptVersionId: 'b', more: false },
+    ] as const)('promises more a week for $keptVersionId after $found: $more', async ({ found, keptVersionId, more }) => {
+        const screen = await show({ ...four, test: { ...over.test!, state: 'kept', keptVersionId } }, found);
+        const words = screen.getTextContent();
+        expect(words.includes('if it stays like in the test')).toBe(more);
+        if (!more && found !== 'one-winner') expect(words).toContain(testAnswer(createVisitorReading(found), four.choices, String)!.description);
+    });
+
+    it.each(['manual', 'automatic'] as const)('says what happens after the last day when the decision is %s', async (decision) => {
+        const { comparison: _comparison, ...reading } = createVisitorReading('collecting');
+        const screen = await show({ ...running, testReading: { decision, comparison: OPERANDS, ...reading } }, 'collecting');
+        const words = screen.getTextContent();
+        expect(words.includes('if no version is clearly better')).toBe(decision === 'automatic');
+        expect(words.includes('unless you keep a version')).toBe(decision === 'manual');
+    });
+
+    it('says that the results kept a version, not that somebody chose it', async () => {
+        const settled = { state: 'settled', choice: { kind: 'keep', versionId: 'b' }, comparison: SETTLED, measures: {} } as const;
+        const kept: DeploymentVersionView = { ...four, test: { ...over.test!, state: 'kept', keptVersionId: 'b', reading: settled } };
+        const screen = await show(kept, 'one-winner');
+        expect(screen.getTextContent()).toContain(t('visitorVersions.clearlyBetter', { version: 'B' }));
+        expect(screen.getTextContent()).not.toContain(t('visitorVersions.youChose', { version: 'B' }));
+        await screen.unmount();
+        const byHand = await show({ ...kept, test: { ...kept.test!, reading: { ...settled, choice: { kind: 'ask' } } } }, 'one-winner');
+        expect(byHand.getTextContent()).toContain(t('visitorVersions.youChose', { version: 'B' }));
+    });
+
     it('lets somebody keep a version without numbers, while it runs and after its result date', async () => {
         const keep = vi.fn<DeploymentVersionActions['keep']>(async () => ({ status: 'done' }));
         const props = { change, actions: { ...createVisitorVersionActions(), keep }, counted: false, nowMs: VISITOR_VERSIONS_NOW, onBack: () => {}, onStart: () => {}, onTurnOnInsights: () => {}, onOpenApproval: () => {} };
         const past = await renderScreen(<DeploymentTestView {...props} version={over} />);
-        expect(past.getTextContent()).toContain('Everybody gets today’s version until you choose.');
-        expect(past.findByTestId('visitor-test.stop')).toBeNull();
+        expect(past.getTextContent()).toContain(t('visitorVersions.overUntilYouChoose'));
+        expect(past.findByTestId('visitor-test.menu.trigger')).toBeNull();
         await past.pressByTestIdAsync('visitor-test.keep.b');
         expect(keep).toHaveBeenLastCalledWith(expect.objectContaining({ versionId: 'b' }));
         await past.pressByTestIdAsync('visitor-test.stay');
         expect(keep).toHaveBeenLastCalledWith(expect.objectContaining({ versionId: 'original' }));
-        past.unmount();
+        await past.unmount();
         modal.spies.confirm.mockResolvedValueOnce(true);
         const now = await renderScreen(<DeploymentTestView {...props} version={running} />);
         await choose(now, 'visitor-test.menu.trigger', 'visitor-test.keep.a');

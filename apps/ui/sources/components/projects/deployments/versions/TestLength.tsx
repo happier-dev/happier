@@ -100,7 +100,7 @@ export const TestLength = React.memo(function TestLength({ plan, traffic, estima
                 <Pressable {...headerProps} testID="visitor-start.length.open" style={styles.head}>
                     {weeks === null ? null : <View style={styles.weeks}><Weeks weeks={weeks} /></View>}
                     <View style={styles.words}>
-                        <Text variant="heading" emphasis="semiBold" style={long ? styles.long : styles.title}>{title}</Text>
+                        <Text variant="title" emphasis="semiBold" style={long ? styles.long : styles.title}>{title}</Text>
                         <Text variant="body" style={styles.quiet}>{dates ? t('visitorVersions.lengthDates', { last: dayWords(dates.newVisitorsUntilMs, nowMs), result: dayWords(dates.resultOnMs, nowMs) })
                             : traffic === 'loading' ? '' : t('visitorVersions.lengthPick')}</Text>
                     </View>

@@ -20,6 +20,7 @@ import { DeploymentFlagPage } from './DeploymentFlagPage';
 import { DeploymentTestsView, deploymentTestEntries } from './DeploymentTestsView';
 import { DeploymentTestPage } from './DeploymentTestPage';
 import type { DeploymentVersionActions, DeploymentVersionEffectResult } from './deploymentVersionViews';
+import { flagTidy } from './flagTidy';
 import { loadFlagCodeLines } from './loadFlagCodeLines';
 import { openFlagAgentSession } from './openFlagAgentSession';
 import { openFlagsRemoval } from './openFlagsRemoval';
@@ -110,17 +111,20 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     }
     const complete = read.closedEnvironments.length === 0 && read.failure === null;
     const closed = read.closedEnvironments.find((candidate) => candidate.environmentId === environmentId);
+    const openName = closed ? items.flatMap((change) => change.environments).find((candidate) => candidate.environmentId !== environmentId)?.environmentName : undefined;
+    const removable = new Set(items.filter((candidate) => flagTidy(candidate, nowMs, complete) === 'removable').map((candidate) => candidate.key));
     if (changeKey === undefined) {
         const here = closed ? undefined : items.flatMap((change) => change.environments).find((candidate) => candidate.environmentId === environmentId);
-        if (closed && (lens === 'tests' || items.length + drafts.length === 0)) return <ClosedEnvironment environment={closed} />;
+        if (closed && (lens === 'tests' || items.length + drafts.length === 0)) return <ClosedEnvironment environment={closed} openName={openName} />;
         return lens === 'tests'
-            ? <DeploymentTestsView entries={entries} readings={readings} nowMs={nowMs} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined} />
+            ? <DeploymentTestsView entries={entries} readings={readings} nowMs={nowMs} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined} onTakeOut={(key) => removeFlags([key])} removable={removable} />
             : <DeploymentFlagsView changes={items} drafts={drafts} nowMs={nowMs} closedEnvironments={read.closedEnvironments} complete={complete} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined}
                 onOpenDraft={(key, id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', key))}
                 onRemoveFromCode={removeFlags} onAskAgent={(keys) => void askAgent('askPrompt', keys)}
                 {...(here ? { onSetUpGroups: () => void openAppServerKey(lifetime, { id: environmentId, name: here.environmentName }) } : {})} />;
     }
-    if (closed) return <ClosedEnvironment environment={closed} action={{ label: t(lens === 'tests' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: back }} />;
+    // The list of tests is closed with it; the list of flags still shows the other Environments.
+    if (closed) return <ClosedEnvironment environment={closed} openName={openName} {...(lens === 'flags' && items.length + drafts.length > 0 ? { action: { label: t('visitorVersions.flags'), onPress: back } } : {})} />;
     const draft = lens === 'flags' && !version ? drafts.find((candidate) => candidate.key === changeKey && candidate.environmentId === environmentId) : undefined;
     if (draft) {
         return <TestMaking key={`${environmentId}:${changeKey}`} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} made={draft}>
@@ -145,6 +149,7 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     const selected = historical ? historicalVersion(version, frozen) : version;
     const readOnly = historical || settled?.choice.kind === 'record';
     return <DeploymentTestPage key={`${changeKey}:${round ?? ''}`} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} change={change} version={selected} actions={actions} counted={counted} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
+        onTakeOut={() => removeFlags([changeKey])}
         reading={settled ?? latest.reading} readOnly={readOnly}
         onStart={() => void openTestStart({ change, version, actions, counted, numberSource, onOpenApproval: openApproval })}
         onTurnOnInsights={() => open(deploymentInsightsPath(address, 'enable'))} />;

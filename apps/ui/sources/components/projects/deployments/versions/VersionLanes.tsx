@@ -15,6 +15,7 @@ import { versionName, versionSpokenName } from './versionWords';
 
 /** Below this a lane has room for its badge and its share, not for a name. */
 const NAMED_LANE_PX = 132;
+const GRID_GAP_PX = 14;
 
 /** What stands under a version; `strong` is the figure in it that is read first. */
 export type VersionLaneLine = Readonly<{ text: string; strong?: string }>;
@@ -26,7 +27,7 @@ export function shareLine(share: number, takesNew: boolean): VersionLaneLine {
 }
 
 /** All visitors above, the versions below, and as many of them running into each version as it gets. */
-export const VersionLanes = React.memo(function VersionLanes({ choices, shares, arriving = shares, active, line, weights, winnerId, replaced = false, below, foot, testID }: Readonly<{
+export const VersionLanes = React.memo(function VersionLanes({ choices, shares, arriving = shares, active, line, weights, winnerId, replaced = false, below, foot, perWeek = null, grid, testID }: Readonly<{
     choices: readonly DeploymentVersionChoiceView[];
     /** In the order of `choices`, out of 100. */
     shares: readonly number[];
@@ -44,20 +45,30 @@ export const VersionLanes = React.memo(function VersionLanes({ choices, shares, 
     below?: (version: DeploymentVersionChoiceView, index: number, laneWidthPx: number) => React.ReactNode;
     /** What can be opened from a version, last in its lane. */
     foot?: (version: DeploymentVersionChoiceView, narrow: boolean) => React.ReactNode;
+    /** How many visitors a week are shared out here, once they were counted. */
+    perWeek?: number | null;
+    /** A phone's answer: two beside each other, these first, and nobody is shared out any more. */
+    grid?: readonly string[];
     testID?: string;
 }>) {
     const [width, setWidth] = React.useState(0);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
-    const boxes = versionLaneBoxes(choices.length, width, weights);
+    const half = Math.floor((width - GRID_GAP_PX) / 2);
+    const boxes = grid ? choices.map(() => ({ width: half })) : versionLaneBoxes(choices.length, width, weights);
+    const place = (id: string) => { const at = grid?.indexOf(id) ?? -1; return at < 0 ? choices.length : at; };
+    const lanes = choices.map((version, index) => ({ version, index }));
+    if (grid) lanes.sort((a, b) => place(a.version.id) - place(b.version.id) || a.index - b.index);
     const narrow = width > 0 && boxes.some((box) => box.width < NAMED_LANE_PX);
+    const count = perWeek === null ? null : formatWithCachedNumberFormatter(perWeek);
+    const [before, after] = count === null ? [t('visitorVersions.yourVisitors'), ''] : t('visitorVersions.visitorsPerWeek', { count }).split(count, 2);
     return (
         <View testID={testID} onLayout={onLayout}>
-            <Text variant="body" style={styles.source}>{t('visitorVersions.yourVisitors')}</Text>
+            {grid ? null : <><Text variant="body" style={styles.source}>{before}{count === null ? null : <Text variant="body" emphasis="semiBold" style={styles.strong}>{count}</Text>}{after}</Text>
             <View style={styles.stream}>
                 {width > 0 ? <VisitorStream shares={arriving} widthPx={width} weights={weights} active={active} /> : null}
-            </View>
-            <View style={styles.lanes}>
-                {choices.map((version, index) => {
+            </View></>}
+            <View style={[styles.lanes, grid ? styles.lanesGrid : null]}>
+                {lanes.map(({ version, index }) => {
                     const name = versionName(version);
                     const words = line(version, index);
                     const [before, after] = words === null ? ['', ''] : words.strong === undefined ? [words.text, ''] : words.text.split(words.strong, 2);
@@ -70,7 +81,7 @@ export const VersionLanes = React.memo(function VersionLanes({ choices, shares, 
                         </Text>
                     );
                     return (
-                        <View key={version.id} testID={testID ? `${testID}.${version.id}` : undefined} style={[styles.lane, { flexGrow: weights?.[index] ?? 1 }]} accessible={!below && !foot}
+                        <View key={version.id} testID={testID ? `${testID}.${version.id}` : undefined} style={grid ? { width: half } : [styles.lane, { flexGrow: weights?.[index] ?? 1 }]} accessible={!below && !foot}
                             accessibilityLabel={[versionSpokenName(version, index), words?.text].filter(Boolean).join('. ')}>
                             <View style={version.id === winnerId ? styles.winner : null}><VersionPicture version={version} /></View>
                             <View style={[styles.caption, narrow ? styles.captionNarrow : null]}>
@@ -92,6 +103,7 @@ const styles = StyleSheet.create((theme) => ({
     source: { color: theme.colors.text.secondary, textAlign: 'center' },
     stream: { height: VISITOR_STREAM_HEIGHT_PX, marginTop: theme.space.s4, marginBottom: theme.space.s6 },
     lanes: { flexDirection: 'row', gap: VERSION_LANE_GAP_PX, alignItems: 'flex-start' },
+    lanesGrid: { flexWrap: 'wrap', columnGap: GRID_GAP_PX, rowGap: theme.space.s24 },
     lane: { flexShrink: 1, flexBasis: 0, minWidth: 0 },
     winner: { borderRadius: theme.borderRadius.lg + 3, borderWidth: 2, borderColor: theme.colors.state.success.foreground, margin: -3, padding: 1 },
     caption: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minHeight: 24, marginTop: theme.space.s10 },

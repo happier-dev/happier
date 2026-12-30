@@ -60,6 +60,28 @@ export function measureSuffix(kind: TestMeasure['kind'], soFar: boolean): string
 
 const spokenFigure = (kind: TestMeasure['kind'], unit: string, value: number) => [measureFigure(kind, unit, value), measureSuffix(kind, false)].filter(Boolean).join(' ');
 
+const WEEK_DAYS = 7;
+
+/** Visitors a week in this test, from its whole days; null before the first one is over. */
+export function visitorsPerWeek(comparison: TestComparison): number | null {
+    const days = comparison.cohorts.filter((cohort) => cohort.evidence === 'known' && cohort.at + 86_400_000 <= comparison.readAt);
+    if (days.length === 0) return null;
+    const came = days.reduce((sum, cohort) => sum + cohort.versions.reduce((all, version) => all + version.assigned, 0), 0);
+    const perWeek = came / days.length * WEEK_DAYS;
+    return perWeek >= 1000 ? Math.round(perWeek / 100) * 100 : Math.round(perWeek);
+}
+
+/** How much more of the main goal a version brings in a week, as far as the test can say; null when it brings none or isn't counted per visitor. */
+export function moreAWeek(reading: DeploymentTestReading, versionId: string, originalId: string): Readonly<{ goal: string; count: string }> | null {
+    const goal = reading.comparison.goals.find((candidate) => candidate.purpose === 'main');
+    if (!goal || goal.direction !== 'higher' || measureOf(reading, goal.id).kind !== 'rate') return null;
+    const at = (id: string) => goal.versions.find((entry) => entry.version === id)?.value ?? null;
+    const now = at(versionId), before = at(originalId), perWeek = visitorsPerWeek(reading.comparison);
+    if (now === null || before === null || perWeek === null) return null;
+    const more = Math.round((now - before) * perWeek);
+    return more < 1 ? null : { goal: measureOf(reading, goal.id).title, count: formatWithCachedNumberFormatter(more >= 20 ? Math.round(more / 10) * 10 : more) };
+}
+
 /** What speaks against the numbers while the test still runs. */
 export function readingTrouble(comparison: TestComparison): boolean {
     return comparison.case === 'uneven' || comparison.case === 'display-gap' || comparison.case === 'missing-evidence';
@@ -116,6 +138,7 @@ export function testAnswer(reading: DeploymentTestReading, choices: readonly Dep
     const people = formatWithCachedNumberFormatter(Math.min(now?.n ?? 0, before?.n ?? 0));
     const measured = goal && now?.value != null && before?.value != null
         ? { goal: measureOf(reading, goal.id).title, now: spokenFigure(kind, goal.unit, now.value), before: spokenFigure(kind, goal.unit, before.value), people } : null;
+    const more = best && originalId ? moreAWeek(reading, best, originalId) : null;
     const answer = (title: string, description: string, rest: Partial<TestAnswer> = {}): TestAnswer =>
         ({ title, description, versionId: best, winner: false, keep: null, next: 'again', ...rest });
     const limit = (judgment: 'worse' | 'uncertain') => {
@@ -124,7 +147,7 @@ export function testAnswer(reading: DeploymentTestReading, choices: readonly Dep
         return found ? measureOf(reading, found.id).title : '';
     };
     switch (comparison.case) {
-        case 'one-winner': return answer(t('visitorVersions.resWinner', { version: name }), measured ? t('visitorVersions.descBetter', measured) : '', { winner: true, keep: 'keep', next: 'round' });
+        case 'one-winner': return answer(t('visitorVersions.resWinner', { version: name }), [measured ? t('visitorVersions.descBetter', measured) : '', more ? t('visitorVersions.moreAWeek', { count: more.count }) : ''].filter(Boolean).join(' '), { winner: true, keep: 'keep', next: 'round' });
         case 'several-winners': return answer(t('visitorVersions.resWinners', { versions: comparison.qualifyingVersions.map(letter).sort().join(', ') }),
             [measured ? t('visitorVersions.descBetter', measured) : '', t('visitorVersions.descWinners', { version: name })].filter(Boolean).join(' '), { winner: true, keep: 'keep', next: 'round' });
         case 'too-close': return answer(t('visitorVersions.resClose'), measured ? t('visitorVersions.descClose', measured) : '');

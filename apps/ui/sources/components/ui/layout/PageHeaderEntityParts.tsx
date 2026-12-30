@@ -72,6 +72,8 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
     openRequested?: boolean;
     /** Observes the menu lifetime, for operations that demand resources only while it is open. */
     onOpenChange?: (open: boolean) => void;
+    /** A phone page whose operations are its one control: a button with these words opens the menu instead of the ⋯. */
+    triggerLabel?: string;
     /** The gap to the neighbouring header action, when one sits beside it: their finger frames split it. */
     interactiveTargetGapPx?: number;
 }>) {
@@ -135,7 +137,10 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
             // Grouped operations read as groups: a hairline between categories, never a heading.
             separateCategories={new Set(props.actions.map((action) => action.category)).size > 1}
             popoverPortalWebTarget="body"
-            trigger={({ toggle }) => (
+            trigger={({ toggle }) => props.triggerLabel !== undefined ? (
+                <RoundButton testID={props.triggerTestID ?? (props.testID ? `${props.testID}.trigger` : undefined)} display="secondary" title={props.triggerLabel}
+                    expanded={open} onPress={toggle} />
+            ) : (
                 <IconButton
                     testID={props.triggerTestID ?? (props.testID ? `${props.testID}.trigger` : undefined)}
                     onPress={toggle}

@@ -1,3 +1,6 @@
+import { t } from '@/text';
+import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
 import type { DeploymentVersionTestView, DeploymentVersionView } from './deploymentVersionViews';
 
 /** What a running test's two dates mean now: the Home follows them without anybody pressing. */
@@ -11,4 +14,40 @@ export function testNow(test: DeploymentVersionTestView, nowMs: number): Deploym
 export function versionNow(version: DeploymentVersionView, nowMs: number): DeploymentVersionView {
     const test = version.test && testNow(version.test, nowMs);
     return test === version.test ? version : { ...version, test };
+}
+
+/** What the finished numbers did by themselves, for a test started with "By the results"; null when a person decides. */
+export function choiceByResults(test: DeploymentVersionTestView | null): 'kept' | 'nothingKept' | null {
+    const choice = test?.reading?.state === 'settled' ? test.reading.choice : null;
+    if (choice?.kind === 'record') return test?.state === 'decide' ? 'nothingKept' : null;
+    return choice?.kind === 'keep' && test?.state === 'kept' && test.keptVersionId === choice.versionId ? 'kept' : null;
+}
+
+/** The test is over and stays open until a person chooses. */
+export function testWaits(test: DeploymentVersionTestView | null): boolean {
+    return test?.state === 'decide' && choiceByResults(test) === null;
+}
+
+const DAY_MS = 86_400_000;
+export const testDayWords = (atMs: number) => formatWithCachedDateTimeFormatter(atMs, undefined, { day: 'numeric', month: 'long' });
+
+/** How far a running test is and when it ends: "9 of 28 days. New visitors until 9 June, result on 16 June." A row says only how far. Null without dates. */
+export function testProgressWords(test: DeploymentVersionTestView, nowMs: number, row = false): string | null {
+    const { startedAtMs, newVisitorsUntilMs: until, resultOnMs } = test;
+    if (startedAtMs === null || until === null || resultOnMs === null) return null;
+    const last = testDayWords(until), result = testDayWords(resultOnMs);
+    if (nowMs >= until) return row ? t('visitorVersions.untilWithResult', { last: result }) : t('visitorVersions.lastVisitorsLine', { last, result });
+    const number = (days: number) => formatWithCachedNumberFormatter(days);
+    const all = Math.max(1, Math.round((until - startedAtMs) / DAY_MS)), gone = Math.min(all, Math.max(0, Math.floor((nowMs - startedAtMs) / DAY_MS)));
+    const far = gone === 0 ? t('visitorVersions.justStarted') : t('visitorVersions.daysGone', { gone: number(gone), all: number(all) });
+    return row ? far : [far,
+        last === result ? t('visitorVersions.untilWithResult', { last }) : t('visitorVersions.runningUntil', { last, result })].join(' ');
+}
+
+/** What a finished test ran for: the whole days between its start and its end. */
+export function testDaysRun(test: DeploymentVersionTestView): Readonly<{ gone: string; all: string }> | null {
+    const { startedAtMs, newVisitorsUntilMs, endedAtMs } = test;
+    if (startedAtMs === null || newVisitorsUntilMs === null || endedAtMs === null) return null;
+    const all = Math.max(1, Math.round((newVisitorsUntilMs - startedAtMs) / DAY_MS));
+    return { gone: formatWithCachedNumberFormatter(Math.min(all, Math.max(0, Math.floor((endedAtMs - startedAtMs) / DAY_MS)))), all: formatWithCachedNumberFormatter(all) };
 }

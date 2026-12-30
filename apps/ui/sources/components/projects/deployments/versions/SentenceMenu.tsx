@@ -7,6 +7,8 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 
 export type SentenceSize = 'heading' | 'body';
+const SIZES = { heading: { variant: 'title', emphasis: 'regular' }, body: { variant: 'body', emphasis: 'regular' } } as const;
+const HEADLINE = { fontSize: 20, lineHeight: 28 };
 
 /** A word of a sentence that opens its other choices. */
 export const SentenceMenu = React.memo(function SentenceMenu({ testID, label, value, items, selectedId, onSelect, search, searchPlaceholder, size = 'heading' }: Readonly<{
@@ -29,7 +31,7 @@ export const SentenceMenu = React.memo(function SentenceMenu({ testID, label, va
             trigger={({ toggle }) => (
                 <Pressable testID={testID} accessibilityRole="button" aria-expanded={open} accessibilityLabel={`${label}: ${value}`} onPress={toggle}
                     style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.word, size === 'body' ? styles.wordBody : null, hovered || open ? styles.wordOpen : null]}>
-                    <Text variant={size === 'heading' ? 'heading' : 'body'} emphasis="semiBold" style={styles.value} numberOfLines={1}>{value}</Text>
+                    <Text {...SIZES[size]} emphasis="semiBold" style={[styles.value, size === 'heading' ? HEADLINE : null]} numberOfLines={1}>{value}</Text>
                     <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />
                 </Pressable>
             )} />
@@ -53,9 +55,9 @@ export function SentenceLine({ text, slots, size = 'heading' }: Readonly<{ text:
                 const name = slotName(part);
                 if (name) {
                     const closing = closingMark(parts[index + 1]);
-                    return [<View key={name} style={styles.slot}>{slots[name]}{closing ? <Text variant={size === 'heading' ? 'heading' : 'body'} style={styles.prose}>{closing}</Text> : null}</View>];
+                    return [<View key={name} style={styles.slot}>{slots[name]}{closing ? <Text {...SIZES[size]} style={[styles.prose, size === 'heading' ? HEADLINE : null]}>{closing}</Text> : null}</View>];
                 }
-                return part.slice(index > 0 && slotName(parts[index - 1]!) ? closingMark(part).length : 0).trim().split(/\s+/).filter(Boolean).map((word, at) => <Text key={`${index}-${at}`} variant={size === 'heading' ? 'heading' : 'body'} style={styles.prose}>{word}</Text>);
+                return part.slice(index > 0 && slotName(parts[index - 1]!) ? closingMark(part).length : 0).trim().split(/\s+/).filter(Boolean).map((word, at) => <Text key={`${index}-${at}`} {...SIZES[size]} style={[styles.prose, size === 'heading' ? HEADLINE : null]}>{word}</Text>);
             })}
         </View>
     );
