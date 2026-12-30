@@ -48,6 +48,16 @@ it('leaves a test the results already closed out of what waits for somebody', as
     expect(screen.getTextContent()).toContain(t('visitorVersions.resFew'));
 });
 
+it('says in the list when only new visitors get today’s version until somebody chooses', async () => {
+    const change = createVisitorChanges()[1]!;
+    const version = change.environments[0]!;
+    const page = (endsAtMs?: number) => <DeploymentTestsView nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}} entries={[{ change, version: { ...version, test: { ...version.test!, state: 'decide', ...(endsAtMs === undefined ? {} : { endsAtMs }) } } }]} />;
+    const screen = await renderScreen(page());
+    expect(screen.getTextContent()).toContain(t('visitorVersions.untilYouChoose'));
+    await screen.update(page(VISITOR_VERSIONS_NOW + 86_400_000));
+    expect(screen.getTextContent()).toContain(t('visitorVersions.newUntilYouChoose'));
+});
+
 it('lists a Project test in each Environment where it runs and preserves the Insights scope', () => {
     const change = createVisitorChanges()[1]!;
     const production = { ...change.environments[0]!, environmentId: 'production' };

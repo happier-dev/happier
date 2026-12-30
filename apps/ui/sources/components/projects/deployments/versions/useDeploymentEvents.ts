@@ -43,7 +43,8 @@ export type DeploymentEventView = {
     lastArrivedAtMs: number | null;
     waitsForFirst: boolean;
     missing: { address: string; sinceMs: number } | null;
-    place: { address: string } | null;
+    /** Where it is counted, and the saved change that counts it. */
+    place: { address: string; key: string } | null;
     uses: readonly { kind: 'funnel' | 'test' | 'check' | 'product'; id: string; title: string }[];
 };
 

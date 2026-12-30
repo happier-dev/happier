@@ -21,6 +21,18 @@ export function testPaused(test: DeploymentVersionTestView | null): boolean {
     return test?.state === 'running' && test.enrollmentPaused === true;
 }
 
+const DAY_MS = 86_400_000;
+
+/** The first day of a running test: people are arriving, and there is nothing to read from them yet. */
+export function testJustBegun(test: DeploymentVersionTestView | null, nowMs: number): boolean {
+    return test?.state === 'running' && test.startedAtMs !== null && nowMs - test.startedAtMs < DAY_MS;
+}
+
+/** Until when whoever has a version keeps it after the result; null when everybody gets the original with the result. */
+export function versionsKeptUntil(test: DeploymentVersionTestView | null, nowMs: number): number | null {
+    return test?.endsAtMs !== undefined && nowMs < test.endsAtMs ? test.endsAtMs : null;
+}
+
 /** What the finished numbers did by themselves, for a test started with "By the results"; null when a person decides. */
 export function choiceByResults(test: DeploymentVersionTestView | null): 'kept' | 'nothingKept' | null {
     const choice = test?.reading?.state === 'settled' ? test.reading.choice : null;
@@ -33,7 +45,6 @@ export function testWaits(test: DeploymentVersionTestView | null): boolean {
     return test?.state === 'decide' && choiceByResults(test) === null;
 }
 
-const DAY_MS = 86_400_000;
 export const testWeekdayWords = (atMs: number) => formatWithCachedDateTimeFormatter(atMs, undefined, { weekday: 'long', day: 'numeric', month: 'long' });
 export const testDayWords = (atMs: number) => formatWithCachedDateTimeFormatter(atMs, undefined, { day: 'numeric', month: 'long' });
 

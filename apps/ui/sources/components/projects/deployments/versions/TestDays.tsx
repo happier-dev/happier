@@ -12,14 +12,17 @@ const DAY_MS = 86_400_000;
 const HEIGHT = 62;
 
 /** The days of a test: who came on each, whose time is over, and the two dates ahead. */
-export const TestDays = React.memo(function TestDays({ cohorts, startedAtMs, newVisitorsUntilMs, resultOnMs, day }: Readonly<{
+export const TestDays = React.memo(function TestDays({ cohorts, startedAtMs, newVisitorsUntilMs, resultOnMs, endsAtMs, day }: Readonly<{
     cohorts: TestComparison['cohorts'];
     startedAtMs: number;
     newVisitorsUntilMs: number | null;
     resultOnMs: number | null;
+    /** The day the whole experiment ends, when this test is one of its rounds. */
+    endsAtMs?: number;
     day: (atMs: number) => string;
 }>) {
     const { theme } = useUnistyles();
+    const whole = endsAtMs === undefined ? null : t('visitorVersions.wholeEnds', { end: day(endsAtMs) });
     const stripes = React.useId();
     const [width, setWidth] = React.useState(0);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
@@ -37,7 +40,7 @@ export const TestDays = React.memo(function TestDays({ cohorts, startedAtMs, new
     return (
         <View testID="visitor-test.days" onLayout={onLayout} accessible accessibilityLabel={[day(startedAtMs),
             newVisitorsUntilMs === null ? null : `${t('visitorVersions.newUntilHere')} ${day(newVisitorsUntilMs)}`,
-            resultOnMs === null ? null : `${t('visitorVersions.theResult')} ${day(resultOnMs)}`].filter(Boolean).join(', ')}>
+            resultOnMs === null ? null : `${t('visitorVersions.theResult')} ${day(resultOnMs)}`, whole].filter(Boolean).join(', ')}>
             {width === 0 ? <View style={styles.space} /> : (
                 <Svg width={width} height={HEIGHT}>
                     <Defs><Pattern id={stripes} width={5} height={5} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -68,6 +71,7 @@ export const TestDays = React.memo(function TestDays({ cohorts, startedAtMs, new
                     </View>
                 )}
             </View>
+            {whole === null ? null : <Text variant="meta" style={[styles.words, styles.whole]}>{whole}</Text>}
         </View>
     );
 });
@@ -76,6 +80,7 @@ const styles = StyleSheet.create((theme) => ({
     space: { height: HEIGHT },
     dates: { flexDirection: 'row', justifyContent: 'space-between', marginTop: theme.space.s8, minHeight: 38 },
     until: { position: 'absolute', alignItems: 'flex-end' },
+    whole: { marginTop: theme.space.s8, textAlign: 'right' },
     result: { alignItems: 'flex-end' },
     date: { color: theme.colors.text.primary },
     words: { color: theme.colors.text.secondary },

@@ -29,7 +29,7 @@ import { TestSteps, testSteps } from './TestSteps';
 import { GoalCheckLine, type GoalCheck } from './GoalCheckLine';
 import { KeptBand } from './KeptBand';
 import { RoundsApart, roundsApart } from './RoundsApart';
-import { choiceByResults, testDayWords, testDaysRun, testPaused, testProgressWords, testWeekdayWords } from './testNow';
+import { choiceByResults, testDayWords, testDaysRun, testJustBegun, testPaused, testProgressWords, testWeekdayWords, versionsKeptUntil } from './testNow';
 import type { DeploymentTestLink } from './useDeploymentTestLinks';
 import { testVersionChoices } from './testVersionChoices';
 import { useVersionEffect } from './useVersionEffect';
@@ -122,7 +122,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     const original = choices.find((choice) => choice.original) ?? choices[0]!;
     // Turned off after it was kept: everybody has the original again.
     const kept = test?.state !== 'kept' ? null : version.off ? original : choices.find((choice) => choice.id === test.keptVersionId) ?? null;
-    const found = React.useMemo(() => reading ? testAnswer(reading, choices, formatDay) : null, [choices, reading]);
+    const found = React.useMemo(() => reading ? testAnswer(reading, choices, formatDay, test?.shares) : null, [choices, reading, test?.shares]);
     // A finding while visitors are still being shared out is a warning; the answer waits for its date.
     const answer = inTest || awaitingClose ? null : found;
     const over = answer !== null || kept !== null || stopped || choose;
@@ -150,12 +150,15 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
         });
         if (confirmed) await keep(versionId);
     }, [keep]);
+    // On its first day the shares stand where the numbers will be.
+    const begun = testJustBegun(test, nowMs);
+    const read = begun ? null : reading;
     const line = React.useCallback((choice: DeploymentVersionChoiceView, index: number): VersionLaneLine | null => {
-        if (reading) return null;
+        if (read) return null;
         if (running) return shareLine(percents[index]!, takesNew);
         if (kept ? choice.id === kept.id : choice.original) return { text: t('visitorVersions.everybody') };
         return { text: t(over ? 'visitorVersions.nobody' : 'visitorVersions.onlyBeforeStart') };
-    }, [kept, over, percents, reading, running, takesNew]);
+    }, [kept, over, percents, read, running, takesNew]);
 
     const originalId = original.id;
     const originalWasTested = tested.has(originalId);
@@ -176,17 +179,18 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
         : choices.map((choice) => choice.original || choice.id === aboutId ? 1.65 : 1), [aboutId, choices, over, reading]);
     // Its numbers were never compared, so no version is called close.
     const endedEarly = reading?.comparison.case === 'stopped';
-    const below = React.useMemo(() => reading ? (choice: DeploymentVersionChoiceView, _: number, laneWidthPx: number) => (
-        <VersionFigure reading={reading} versionId={choice.id} widthPx={laneWidthPx} winner={choice.id === winnerId}
+    const below = React.useMemo(() => read ? (choice: DeploymentVersionChoiceView, _: number, laneWidthPx: number) => (
+        <VersionFigure reading={read} versionId={choice.id} widthPx={laneWidthPx} winner={choice.id === winnerId}
             over={over} size={!over ? 'normal' : aboutId === null ? 'even' : choices.length < 3 || choice.original || choice.id === aboutId ? 'large' : 'normal'}
-            close={over && !endedEarly && !choice.original && choice.id !== aboutId && !reading.comparison.qualifyingVersions.includes(choice.id)} />
-    ) : undefined, [aboutId, choices.length, endedEarly, over, reading, winnerId]);
+            close={over && !endedEarly && !choice.original && choice.id !== aboutId && !read.comparison.qualifyingVersions.includes(choice.id)} />
+    ) : undefined, [aboutId, choices.length, endedEarly, over, read, winnerId]);
 
     const designLink = React.useMemo(() => links.some((link) => link.kind === 'design')
         ? (choice: DeploymentVersionChoiceView, narrow: boolean) => <VersionDesignLink links={links} versionId={choice.id} short={narrow} /> : undefined, [links]);
 
     // The last numbers are on their way, or Insights is away while the Home keeps trying.
     const closeAway = test?.countedCloseRefusal === 'analytics_store_unavailable';
+    const keepsUntil = versionsKeptUntil(test, nowMs);
     const everybody = kept !== null && audienceWords(version) === t('visitorVersions.everybody');
     const byResults = kept !== null && !kept.original && choiceByResults(test) === 'kept';
     const title = awaitingClose ? t(closeAway ? 'visitorVersions.closeAway' : 'visitorVersions.closePending') : kept ? kept.original ? t('visitorVersions.stayedTitle') : t(everybody ? 'visitorVersions.chosenTitle' : byResults ? 'visitorVersions.clearlyBetter' : 'visitorVersions.youChose', { version: letterOf(kept.id) })
@@ -195,9 +199,9 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     // Only a version the finished numbers named as better is promised to bring more.
     const more = kept && !kept.original && reading && answer?.winner && answer.versionId === kept.id ? moreAWeek(reading, kept.id, originalId) : null;
     const nothingWorse = Boolean(kept && reading?.comparison.limits.length && reading.comparison.limits.every((limit) => limit.contrasts.some((contrast) => contrast.version === kept.id && contrast.judgment === 'within')));
-    const status = awaitingClose ? t(closeAway ? 'visitorVersions.closeAwayBody' : 'visitorVersions.closePendingBody') : byResults ? [answer?.description, t(everybody && nothingWorse ? 'visitorVersions.keptByResults' : 'visitorVersions.keptByResultsPlain', { version: letterOf(kept!.id) })].filter(Boolean).join(' ')
+    const status = awaitingClose ? t(keepsUntil === null ? closeAway ? 'visitorVersions.closeAwayBody' : 'visitorVersions.closePendingBody' : closeAway ? 'visitorVersions.closeAwayNew' : 'visitorVersions.closePendingNew') : byResults ? [answer?.description, t(everybody && nothingWorse ? 'visitorVersions.keptByResults' : 'visitorVersions.keptByResultsPlain', { version: letterOf(kept!.id) })].filter(Boolean).join(' ')
         : kept ? more ? t('visitorVersions.moreIfItStays', more) : answer?.description
-        : choose ? [answer?.description ?? (test.countedCloseUnavailable ? closeWords(test.countedCloseRefusal) : null), canChoose ? t('visitorVersions.overUntilYouChoose') : null].filter(Boolean).join(' ')
+        : choose ? [answer?.description ?? (test.countedCloseUnavailable ? closeWords(test.countedCloseRefusal) : null), keepsUntil !== null ? t(canChoose ? 'visitorVersions.overKeepsVersions' : 'visitorVersions.overKeepsToEnd', { end: formatDay(keepsUntil) }) : canChoose ? t('visitorVersions.overUntilYouChoose') : null].filter(Boolean).join(' ')
         : running && test ? testProgressWords(test, nowMs, false, roundsApart(version).length > 0) ?? t('visitorVersions.startedAt', { when: formatMoment(test.startedAtMs ?? version.changedAtMs, nowMs) })
         : stopped ? ran && reading ? t('visitorVersions.stoppedAfter', ran) : t('visitorVersions.stoppedLine', { when: formatMoment(test?.endedAtMs ?? version.changedAtMs, nowMs) })
             : t('visitorVersions.readyLine');
@@ -206,15 +210,17 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
         const came = reading?.comparison.versions.reduce((sum, entry) => sum + entry.assigned, 0) ?? 0;
         if (reading && found && readingTrouble(reading.comparison)) notes.push({ id: 'trouble', icon: 'warning-circle', text: `${found.title}. ${found.description}` });
         const chance = [
-            ...(reading ? [came < 100 ? t('visitorVersions.firstVisitors') : t('visitorVersions.peopleSoFar', { people: formatWithCachedNumberFormatter(Math.round(came / 100) * 100) }),
+            ...(reading ? [begun || came < 100 ? t('visitorVersions.firstVisitors') : t('visitorVersions.peopleSoFar', { people: formatWithCachedNumberFormatter(Math.round(came / 100) * 100) }),
                 test?.resultOnMs ? t('visitorVersions.chanceUntil', { result: formatDay(test.resultOnMs) }) : t('visitorVersions.chance'),
-                ...(reading.comparison.cohorts.some((cohort) => cohort.versions.some((entry) => entry.waiting > 0)) ? [t('visitorVersions.stripedDays')] : [])] : []),
-            ...(!beforeLastDay ? reading ? [] : [t('visitorVersions.newGetToday')] : [test?.newVisitorsUntilMs ? t(version.testReading?.decision === 'automatic' ? 'visitorVersions.afterLastDayResults' : 'visitorVersions.afterLastDay', { last: formatDay(test.newVisitorsUntilMs) }) : paused ? '' : t('visitorVersions.keepsTheirs')]),
+                ...(!begun && reading.comparison.cohorts.some((cohort) => cohort.versions.some((entry) => entry.waiting > 0)) ? [t('visitorVersions.stripedDays')] : [])] : []),
+            ...(!beforeLastDay ? reading ? [] : [t('visitorVersions.newGetToday')] : [test?.newVisitorsUntilMs ? keepsUntil !== null ? t(version.testReading?.decision === 'automatic' ? 'visitorVersions.afterLastDayToEnd' : 'visitorVersions.afterLastDayWhole', { last: formatDay(test.newVisitorsUntilMs), end: formatDay(keepsUntil) }) : t(version.testReading?.decision === 'automatic' ? 'visitorVersions.afterLastDayResults' : 'visitorVersions.afterLastDay', { last: formatDay(test.newVisitorsUntilMs) }) : paused ? '' : t('visitorVersions.keepsTheirs')]),
         ].filter(Boolean).join(' ');
         // Paused without a last day, the line under the title says it all.
         if (chance) notes.push({ id: 'chance', icon: 'hourglass', text: chance });
         const limits = reading?.comparison.limits ?? [];
-        if (reading && limits.length > 0 && limits.every((limit) => limit.contrasts.length > 0 && limit.contrasts.every((contrast) => contrast.judgment === 'within'))) {
+        if (reading && begun) {
+            if (limits.length > 0) notes.push({ id: 'limits', icon: 'check-circle', text: t('visitorVersions.checksLimits', { limits: joinList(limits.map((limit) => measureOf(reading, limit.id).title)) }) });
+        } else if (reading && limits.length > 0 && limits.every((limit) => limit.contrasts.length > 0 && limit.contrasts.every((contrast) => contrast.judgment === 'within'))) {
             notes.push({ id: 'limits', icon: 'check-circle', text: t('visitorVersions.withinLimits', { limits: joinList(limits.map((limit) => measureOf(reading, limit.id).title)) }) });
         }
     }
@@ -282,7 +288,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
                     {...(menu.length > 0 && !(running && phone) ? { menu: <PageHeaderMenu testID="visitor-test.menu" actions={menu} /> } : {})} />
                 <ItemGroup surface="none" header="none"><BareSectionContent><View style={styles.body}>
                     <VersionEffectLine note={note} onOpenApproval={onOpenApproval} />
-                    <TestSteps steps={steps} at={over ? 'decided' : running ? 'running' : making} chosen={kept !== null || stopped} />
+                    <TestSteps steps={steps} at={over ? 'decided' : running ? 'running' : making} chosen={kept !== null || stopped || choiceByResults(test) === 'nothingKept'} />
                     {!readOnly && (stopped || kept?.original) ? <View style={styles.choices}><RoundButton testID="visitor-test.again" style={phone ? styles.choicePhone : undefined} display="secondary" title={t('visitorVersions.tryAgain')} onPress={onStart} /></View> : null}
                     {kept && !kept.original ? <>
                         {readOnly ? null : <View style={styles.choices}>
@@ -315,12 +321,12 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
                         </View>
                     ) : null}
                     <VersionLanes testID="visitor-test.version" choices={choices} shares={percents} arriving={arriving} active={takesNew} line={line} weights={weights} winnerId={winnerId} replaced={kept !== null && !kept.original} below={below} foot={designLink} perWeek={perWeek} grid={grid} onOpen={setOpenId} openId={openId} />
-                    {reading && running && reading.comparison.cohorts.length > 0 ? <TestDays cohorts={reading.comparison.cohorts} startedAtMs={test?.startedAtMs ?? reading.comparison.cohorts[0]!.at}
-                        newVisitorsUntilMs={test?.newVisitorsUntilMs ?? null} resultOnMs={test?.resultOnMs ?? null} day={formatDay} /> : null}
+                    {reading && running && (begun || reading.comparison.cohorts.length > 0) ? <TestDays cohorts={begun ? [] : reading.comparison.cohorts} startedAtMs={test?.startedAtMs ?? reading.comparison.cohorts[0]!.at}
+                        newVisitorsUntilMs={test?.newVisitorsUntilMs ?? null} resultOnMs={test?.resultOnMs ?? null} endsAtMs={test?.endsAtMs} day={formatDay} /> : null}
                     {readOnly ? null : <RoundsApart version={version} />}
                     {check && kept && !kept.original && !readOnly ? <GoalCheckLine check={check} environmentName={environmentName} /> : null}
                     <VersionNotes notes={notes} />
-                    {reading ? <TestNumbers reading={reading} choices={choices} over={over} winnerId={winnerId} replaced={kept !== null && !kept.original} days={days} day={formatDay} spokenDay={testWeekdayWords} notKept={behindNotKept} {...(behind ? { behind } : {})} /> : null}
+                    {reading ? <TestNumbers reading={reading} choices={choices} over={over} winnerId={winnerId} replaced={kept !== null && !kept.original} days={days} day={formatDay} spokenDay={testWeekdayWords} notKept={behindNotKept} begun={begun} {...(behind ? { behind } : {})} /> : null}
                     <TestLinks links={links} />
                 </View></BareSectionContent></ItemGroup>
             </ItemList>

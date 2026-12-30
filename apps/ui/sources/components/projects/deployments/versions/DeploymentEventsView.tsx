@@ -16,7 +16,7 @@ import type { DeploymentEventView } from './useDeploymentEvents';
 import { MANY_VERSIONS, VersionsToolbar } from './VersionsToolbar';
 
 /** What the app tells Insights, how often it comes and what counts on it. */
-export const DeploymentEventsView = React.memo(function DeploymentEventsView({ events, nowMs, pictures, incomplete = false, onRetry, onAdd, onOpenUse, onOpenTests, onPointAgain, onUseInTest }: Readonly<{
+export const DeploymentEventsView = React.memo(function DeploymentEventsView({ events, nowMs, pictures, incomplete = false, onRetry, onAdd, onOpenUse, onOpenTests, onPointAgain, onMakePartOfCode, onUseInTest, onTellMe }: Readonly<{
     events: readonly DeploymentEventView[];
     nowMs: number;
     /** Pictures of the pages, by address. */
@@ -29,7 +29,9 @@ export const DeploymentEventsView = React.memo(function DeploymentEventsView({ e
     onOpenTests?: () => void;
     /** The part this event was read from is gone from its page. */
     onPointAgain?: (event: DeploymentEventView) => void;
+    onMakePartOfCode?: (event: DeploymentEventView) => void;
     onUseInTest?: () => void;
+    onTellMe?: (event: DeploymentEventView) => void;
 }>) {
     const phone = useDeviceType() === 'phone';
     const [query, setQuery] = React.useState('');
@@ -37,7 +39,7 @@ export const DeploymentEventsView = React.memo(function DeploymentEventsView({ e
     const found = events.filter((event) => `${eventMeaning(event) ?? ''} ${event.name}`.toLocaleLowerCase().includes(wanted));
     const [waited] = React.useState(() => new Set<string>());
     for (const event of events) if (event.waitsForFirst) waited.add(event.name);
-    const add = onAdd ? { title: t('visitorVersions.addEvent'), testID: 'visitor-events.add', onPress: onAdd } : undefined;
+    const add = onAdd ? { title: t('visitorVersions.addEvent'), icon: 'plus' as const, testID: 'visitor-events.add', onPress: onAdd } : undefined;
     return (
         <ItemList testID="visitor-events" pageColumn="wide">
             <PageHeader title={t('visitorVersions.events')} alwaysShowTitle description={t('visitorVersions.eventsPurpose')} actionsPlacement="page" primaryAction={events.length > 0 ? add : undefined} />
@@ -49,7 +51,7 @@ export const DeploymentEventsView = React.memo(function DeploymentEventsView({ e
                         {events.length >= MANY_VERSIONS ? <VersionsToolbar testID="visitor-events" query={query} onQueryChange={setQuery} placeholder={t('visitorVersions.searchEvents')} anyLabel={t('visitorVersions.all')} filters={[]} /> : null}
                         {found.length === 0 ? <EmptyState testID="visitor-events.none" layout="centered" title={t('visitorVersions.noEventFound')} primaryAction={{ label: t('visitorVersions.showAll'), onPress: () => setQuery('') }} /> : null}
                         {found.map((event, index) => <EventRow key={event.name} event={event} nowMs={nowMs} first={index === 0} phone={phone} picture={event.place ? pictures?.get(event.place.address)?.uri : undefined}
-                            arrivedNow={!event.waitsForFirst && waited.has(event.name)} onOpenUse={onOpenUse} onOpenTests={onOpenTests} onPointAgain={onPointAgain} onUseInTest={onUseInTest} />)}
+                            arrivedNow={!event.waitsForFirst && waited.has(event.name)} onOpenUse={onOpenUse} onOpenTests={onOpenTests} onPointAgain={onPointAgain} onMakePartOfCode={onMakePartOfCode} onUseInTest={onUseInTest} onTellMe={onTellMe} />)}
                     </View>
                 )}
             </BareSectionContent></ItemGroup>
@@ -58,5 +60,5 @@ export const DeploymentEventsView = React.memo(function DeploymentEventsView({ e
 });
 
 const styles = StyleSheet.create((theme) => ({
-    list: { paddingBottom: theme.space.s40 },
+    list: { paddingTop: theme.space.s12, paddingBottom: theme.space.s40 },
 }));

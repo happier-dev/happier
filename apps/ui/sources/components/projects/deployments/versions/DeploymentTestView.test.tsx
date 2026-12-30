@@ -8,7 +8,7 @@ import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createVisitorChanges, createVisitorReading, createVisitorStartNumbers, createVisitorTest, createVisitorTestDates, createVisitorVersion, createVisitorVersionActions, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 import { setShare } from './ShareBoard';
-import { testDaysRun, versionNow } from './testNow';
+import { testDayWords, testDaysRun, versionNow } from './testNow';
 import type { DeploymentVersionActions, DeploymentVersionDraftView, DeploymentVersionView } from './deploymentVersionViews';
 import type { TestComparison } from './testReading';
 
@@ -497,6 +497,49 @@ describe('a test with visitors', () => {
         expect(none.getTextContent()).toContain(t('visitorVersions.stoppedTitle'));
     });
 
+    it('shows the shares on the first day of a test, and no numbers of the first few people', async () => {
+        const today: DeploymentVersionView = { ...running, test: { ...running.test!, startedAtMs: VISITOR_VERSIONS_NOW - 3_600_000 } };
+        const first = await show(today, 'collecting');
+        expect(first.getTextContent()).toContain(t('visitorVersions.share', { percent: '25%' }));
+        expect(first.getTextContent()).toContain(t('visitorVersions.checksLimits', { limits: 'Orders' }));
+        expect(first.getTextContent()).not.toContain(t('visitorVersions.withinLimits', { limits: 'Orders' }));
+        await first.unmount();
+        const later = await show(running, 'collecting');
+        expect(later.getTextContent()).not.toContain(t('visitorVersions.share', { percent: '25%' }));
+        expect(later.getTextContent()).toContain(t('visitorVersions.withinLimits', { limits: 'Orders' }));
+    });
+
+    it('says that whoever has a version keeps it until the whole experiment ends', async () => {
+        const endsAtMs = VISITOR_VERSIONS_NOW + 5 * 86_400_000;
+        const keeps = t('visitorVersions.overKeepsVersions', { end: testDayWords(endsAtMs) });
+        const between = await show({ ...over, test: { ...over.test!, endsAtMs } }, 'one-winner');
+        expect(between.getTextContent()).toContain(keeps);
+        expect(between.getTextContent()).not.toContain(t('visitorVersions.overUntilYouChoose'));
+        await between.unmount();
+        // With nobody to ask, the end alone counts.
+        const reader = await renderScreen(<DeploymentTestView change={change} version={{ ...over, test: { ...over.test!, endsAtMs } }} actions={createVisitorVersionActions()} counted readOnly reading={createVisitorReading('one-winner')}
+            nowMs={VISITOR_VERSIONS_NOW} onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
+        expect(reader.getTextContent()).toContain(t('visitorVersions.overKeepsToEnd', { end: testDayWords(endsAtMs) }));
+        await reader.unmount();
+        // While it runs, the end stands under its days, apart from the result.
+        const end = running.test!.resultOnMs! + 14 * 86_400_000, whole = t('visitorVersions.wholeEnds', { end: testDayWords(end) });
+        const round = await show({ ...running, test: { ...running.test!, endsAtMs: end } }, 'collecting');
+        expect(round.findByTestId('visitor-test.days')?.props.accessibilityLabel).toContain(whole);
+        expect(round.getTextContent()).toContain(whole);
+        await round.unmount();
+        const ended = await show({ ...over, test: { ...over.test!, endsAtMs: VISITOR_VERSIONS_NOW - 1 } }, 'one-winner');
+        expect(ended.getTextContent()).toContain(t('visitorVersions.overUntilYouChoose'));
+    });
+
+    it('gives the least number of visitors when the shares are unequal', async () => {
+        const shares = over.test!.shares.map((share, index) => ({ ...share, percent: index === 0 ? 70 : 10 }));
+        const uneven = await show({ ...over, test: { ...over.test!, shares } }, 'too-close');
+        expect(uneven.getTextContent()).toContain('from at least');
+        await uneven.unmount();
+        const even = await show(over, 'too-close');
+        expect(even.getTextContent()).not.toContain('from at least');
+    });
+
     it('says that the results kept a version, not that somebody chose it', async () => {
         const settled = { state: 'settled', choice: { kind: 'keep', versionId: 'b' }, comparison: SETTLED, measures: {} } as const;
         const kept: DeploymentVersionView = { ...four, test: { ...over.test!, state: 'kept', keptVersionId: 'b', reading: settled } };
@@ -549,7 +592,22 @@ describe('other shares while a test runs', () => {
         // 4,000 visitors in four weeks; a tenth needs 2.8 times as many.
         expect(planTestAnew(two, null, shares, 0)).toMatchObject({ dates: { newVisitorsUntilMs: 12 * 7 * DAY, resultOnMs: 12 * 7 * DAY + after },
             counted: { comparison: { versions: [{ version: 'original', share: 9000, needed: 10_000 }, { version: 'b', share: 1000, needed: 1112 }] } } });
-        expect(planTestAnew({ ...two, testReading: undefined }, null, shares, 0)).toEqual({ dates: { newVisitorsUntilMs: 4 * 7 * DAY, resultOnMs: 4 * 7 * DAY + after }, counted: null });
+        expect(planTestAnew({ ...two, testReading: undefined }, null, shares, 0)).toEqual({ dates: { newVisitorsUntilMs: 4 * 7 * DAY, resultOnMs: 4 * 7 * DAY + after }, tooLate: false, counted: null });
+    });
+
+    it('never moves the result past the end of the whole experiment, and says when no time is left', async () => {
+        const DAY = 86_400_000, after = two.test!.resultOnMs! - two.test!.newVisitorsUntilMs!;
+        const shares = [{ versionId: 'original', percent: 90 }, { versionId: 'b', percent: 10 }];
+        const until = (endsAtMs: number) => ({ ...two, test: { ...two.test!, endsAtMs } });
+        expect(planTestAnew(until(40 * DAY), null, shares, 0).dates).toEqual({ newVisitorsUntilMs: 40 * DAY - after, resultOnMs: 40 * DAY });
+        expect(planTestAnew(until(after), null, shares, 0)).toMatchObject({ dates: null, tooLate: true });
+        const endsAtMs = Date.now() + after - DAY;
+        const screen = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+        await act(async () => { openChangeShares({ change, version: until(endsAtMs), reading: null, actions: { start: async () => ({ status: 'done' }) }, onOpenApproval: () => {} }); });
+        await screen.pressByTestIdAsync('visitor-shares.few');
+        expect(screen.getTextContent()).toContain(t('visitorVersions.noTimeAnew', { end: testDayWords(endsAtMs) }));
+        expect(screen.findByTestId('visitor-shares.save')!.props.disabled).toBe(true);
+        await screen.pressByTestIdAsync('visitor-shares.cancel');
     });
 
     it('says what happens to everybody so far before it starts anew, and nothing changed when the last visits still count', async () => {

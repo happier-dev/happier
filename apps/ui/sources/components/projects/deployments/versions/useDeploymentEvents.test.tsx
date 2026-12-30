@@ -89,7 +89,7 @@ describe('Deployment Events', () => {
         transport.listVersionRows.mockResolvedValue({ ok: true, value: { items: [version(environmentId, 'offer', { pageEvents })] } });
         const hook = await fixture(async () => ({ events: [], hasMore: false }));
         await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'ready', items: [{
-            name: 'offer_opened', meaning: 'Offer opened', source: 'page', place: { address },
+            name: 'offer_opened', meaning: 'Offer opened', source: 'page', place: { address, key: 'offer' },
             total: 0, lastArrivedAtMs: null, waitsForFirst: true, missing: null,
         }] }));
     });
@@ -101,7 +101,7 @@ describe('Deployment Events', () => {
             typeof input === 'object' && input !== null && 'pageEventObservations' in input
                 ? { events: [], hasMore: false, pageEventObservations: [{ ruleId: 'show-offer', sinceMs: 100 }] }
                 : { events: [arrival('offer_opened', lastArrivedAtMs), arrival(missingName, 100),
-                    arrival('$version_shown', 101)], hasMore: false, pageEventObservations: [] }
+                    arrival('$version_shown', 101), arrival('$version', 101)], hasMore: false, pageEventObservations: [] }
         ));
         await vi.waitFor(() => expect(hook.getCurrent().items).toMatchObject([{ name: 'offer_opened',
             lastArrivedAtMs: 100, waitsForFirst: false, missing: { address, sinceMs: 100 } }]));

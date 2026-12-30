@@ -9,9 +9,9 @@ import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import type { DeploymentChangeView, DeploymentVersionChoiceView, DeploymentVersionView } from './deploymentVersionViews';
-import { testPaused } from './testNow';
+import { testJustBegun, testPaused } from './testNow';
 import type { DeploymentTestReading, TestAnswer } from './testReading';
-import { visitorsPerWeek } from './testReading';
+import { sharesAreEven, visitorsPerWeek } from './testReading';
 import { VersionFigure } from './VersionFigure';
 import { shareLine, VersionLanes, type VersionLaneLine } from './VersionLanes';
 import { VersionPicture } from './VersionPicture';
@@ -55,7 +55,7 @@ export function doneTestLine({ version, reading, answer, words }: Pick<Entry, 'v
 }
 
 /** A test that runs: the versions large, how many get each and what they brought so far. */
-export const RunningTestCard = React.memo(function RunningTestCard({ change, version, reading, words, onOpen }: Entry) {
+export const RunningTestCard = React.memo(function RunningTestCard({ change, version, reading, words, nowMs, onOpen }: Entry & Readonly<{ nowMs: number }>) {
     const { theme } = useUnistyles();
     return (
         <Pressable testID={`visitor-tests.${change.key}`} accessibilityRole="button" accessibilityLabel={`${changeTitle(change)}. ${words}`}
@@ -65,7 +65,7 @@ export const RunningTestCard = React.memo(function RunningTestCard({ change, ver
                 <Text variant="body" style={styles.quiet}>{words}</Text>
                 <View style={styles.chevron}><Icon name="caret-right" size={14} color={theme.colors.text.secondary} /></View>
             </View>
-            <RunningTestLanes version={version} reading={reading} />
+            <RunningTestLanes version={version} reading={testJustBegun(version.test, nowMs) ? null : reading} />
         </Pressable>
     );
 });
@@ -94,7 +94,8 @@ export const WaitingTestCard = React.memo(function WaitingTestCard({ change, ver
     const front = version.choices.find((choice) => choice.id === answer?.versionId) ?? otherThan(version, original);
     const goal = reading?.comparison.goals.find((candidate) => candidate.purpose === 'main');
     const people = goal ? Math.min(...goal.versions.map((entry) => entry.n)) : 0;
-    const near = people >= 100 ? Math.round(people / 100) * 100 : people;
+    const even = sharesAreEven(version.test?.shares ?? []);
+    const near = people >= 100 ? Math[even ? 'round' : 'floor'](people / 100) * 100 : people;
     return (
         <Pressable testID={`visitor-tests.${change.key}`} accessibilityRole="button" accessibilityLabel={`${t('visitorVersions.waitsForYou')}. ${changeTitle(change)}. ${answer?.title ?? words}`} onPress={() => onOpen(change.key)} style={styles.waiting}>
             <View style={styles.waitsHead}><View style={styles.waits} /><Text variant="heading" emphasis="semiBold" style={styles.title}>{t('visitorVersions.waitsForYou')}</Text></View>
@@ -102,7 +103,7 @@ export const WaitingTestCard = React.memo(function WaitingTestCard({ change, ver
             <View style={styles.waitingWords}>
                 <Text variant="heading" emphasis="semiBold" style={styles.cardTitle}>{answer?.title ?? t('visitorVersions.chooseTitle')}</Text>
                 <Text variant="body" style={styles.title}>{changeTitle(change)}</Text>
-                <Text variant="body" style={styles.quiet}>{near > 0 ? t('visitorVersions.eachVisitors', { people: formatWithCachedNumberFormatter(near) }) : words}</Text>
+                <Text variant="body" style={styles.quiet}>{near > 0 ? t(even ? 'visitorVersions.eachVisitors' : 'visitorVersions.eachVisitorsLeast', { people: formatWithCachedNumberFormatter(near) }) : words}</Text>
             </View>
             {reading ? <VersionStrip choices={version.choices} reading={reading} winnerId={answer?.winner ? answer.versionId : null} /> : null}
         </Pressable>
@@ -131,7 +132,7 @@ export const DoneTestRow = React.memo(function DoneTestRow({ change, version, re
                         <Text variant="label" emphasis="semiBold" style={styles.title} numberOfLines={2}>{changeTitle(change)}</Text>
                         <Text variant="body" style={styles.quiet}>{line}</Text>
                     </View>
-                    {reading ? <VersionStrip choices={choices} reading={reading} winnerId={kept && !kept.original ? kept.id : null} replaced={kept !== undefined && !kept.original} /> : null}
+                    {reading ? <View style={phone ? null : styles.doneNumbers}><VersionStrip choices={choices} reading={reading} winnerId={kept && !kept.original ? kept.id : null} replaced={kept !== undefined && !kept.original} /></View> : null}
                 </View>
                 {phone ? null : <Text variant="meta" style={styles.quiet}>{formatWithCachedDateTimeFormatter(endedAtMs, undefined, { month: 'short' })}</Text>}
             </Pressable>
@@ -166,7 +167,8 @@ const styles = StyleSheet.create((theme) => ({
     divided: { borderTopWidth: 1, borderTopColor: theme.colors.border.divider },
     small: { width: 132 },
     smallPhone: { width: 104 },
-    doneWords: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s16, rowGap: theme.space.s8 },
+    doneWords: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 },
+    doneNumbers: { flexShrink: 0, maxWidth: '50%' },
     doneWordsPhone: { gap: theme.space.s8 },
     left: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8, marginLeft: 148, marginTop: -theme.space.s6, marginBottom: theme.space.s12 },
     leftPhone: { marginLeft: 118 },

@@ -2,6 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
@@ -17,7 +19,7 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { testAnswer, type DeploymentTestReading, type TestAnswer } from './testReading';
 import { DoneTestRow, ReadyTestCard, RunningTestCard, WaitingTestCard } from './TestListCards';
-import { testPaused, testProgressWords, testWaits } from './testNow';
+import { testPaused, testProgressWords, testWaits, versionsKeptUntil } from './testNow';
 import { TestRow } from './TestRow';
 import { VersionsEmpty } from './VersionsEmpty';
 import { changeTitle, versionLetter, versionTestRuns, versionValueWords } from './versionWords';
@@ -42,7 +44,7 @@ function testStateLine(version: DeploymentVersionView, nowMs: number, row: boole
         const kept = version.choices.findIndex((choice) => choice.id === test.keptVersionId);
         return kept < 0 || version.choices[kept]!.original ? t('visitorVersions.stayedTitle') : t('visitorVersions.chosenTitle', { version: versionLetter(kept) });
     }
-    if (test && testWaits(test)) return t('visitorVersions.untilYouChoose');
+    if (test && testWaits(test)) return t(versionsKeptUntil(test, nowMs) === null ? 'visitorVersions.untilYouChoose' : 'visitorVersions.newUntilYouChoose');
     return test?.state === 'planned' ? t('visitorVersions.planned') : t('visitorVersions.readyRow');
 }
 
@@ -50,7 +52,7 @@ function testStateLine(version: DeploymentVersionView, nowMs: number, row: boole
 export function describeDeploymentTest(version: DeploymentVersionView, reading: DeploymentTestReading | null, nowMs: number, row: boolean): Readonly<{ answer: TestAnswer | null; words: string }> {
     const { test } = version;
     const answers = test?.state === 'decide' || test?.state === 'kept' || (!test?.reading && test?.resultOnMs != null && nowMs >= test.resultOnMs);
-    return { answer: reading && answers ? testAnswer(reading, version.choices, (atMs) => formatCalendarDate(new Date(atMs), undefined, nowMs)) : null, words: testStateLine(version, nowMs, row) };
+    return { answer: reading && answers ? testAnswer(reading, version.choices, (atMs) => formatCalendarDate(new Date(atMs), undefined, nowMs), test?.shares) : null, words: testStateLine(version, nowMs, row) };
 }
 
 type TestGroup = 'waits' | 'running' | 'planned' | 'done';
@@ -78,7 +80,7 @@ const LARGE_TESTS = 9;
 const LARGE_RUNNING = 3;
 
 /** All tests of one Environment. */
-export const DeploymentTestsView = React.memo(function DeploymentTestsView({ entries, readings = NO_READINGS, nowMs, visible, onOpen, onNew, onTakeOut, removable }: Readonly<{
+export const DeploymentTestsView = React.memo(function DeploymentTestsView({ entries, readings = NO_READINGS, nowMs, visible, onOpen, onNew, onChangePage, onTakeOut, removable }: Readonly<{
     entries: readonly DeploymentTestEntry[];
     /** Numbers by change key, as far as they were read. */
     readings?: Readonly<Record<string, DeploymentTestReading>>;
@@ -86,6 +88,8 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
     visible: boolean;
     onOpen: (key: string) => void;
     onNew?: () => void;
+    /** Opens the live page to change it there. */
+    onChangePage?: () => void;
     /** Hands the version that wasn't kept to an agent; only for changes in `removable`. */
     onTakeOut?: (key: string) => void;
     removable?: ReadonlySet<string>;
@@ -114,6 +118,7 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
     return (
         <ItemList testID="visitor-tests" pageColumn="wide">
             <PageHeader title={t('visitorVersions.tests')} {...(phone ? {} : { alwaysShowTitle: true, actionsPlacement: 'page' as const })}
+                {...(onChangePage && !phone ? { actions: <RoundButton testID="visitor-tests.changePage" display="secondary" leading={<Icon name="lightning" size={14} />} title={t('visitorVersions.changePage')} onPress={onChangePage} /> } : {})}
                 {...(onNew ? { primaryAction: { title: t('visitorVersions.newTest'), icon: 'plus', testID: 'visitor-tests.new', onPress: onNew } } : {})} />
             <ItemGroup surface="none" header="none"><BareSectionContent><View style={styles.list}>
                 {many ? <VersionsToolbar testID="visitor-tests" query={query} onQueryChange={setQuery} placeholder={t('visitorVersions.searchTests')} anyLabel={t('visitorVersions.all')} filters={[
@@ -133,10 +138,10 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
                     </View>
                 )) : <>
                     {ready.length > 0 ? <View style={styles.ready}>{ready.map((entry) => <ReadyTestCard key={entry.change.key} {...partsOf(entry)} />)}</View> : null}
-                    {running.map((entry) => <RunningTestCard key={entry.change.key} {...partsOf(entry)} />)}
+                    {running.map((entry) => <RunningTestCard key={entry.change.key} {...partsOf(entry)} nowMs={nowMs} />)}
                     {waiting.length + done.length > 0 ? (
                         <View style={phone ? styles.lowPhone : styles.low}>
-                            {waiting.length > 0 ? <View style={phone ? null : done.length > 0 ? styles.waitingSide : styles.waitingAlone}>{waiting.map((entry) => <WaitingTestCard key={entry.change.key} {...partsOf(entry)} />)}</View> : null}
+                            {waiting.length > 0 ? <View style={phone ? styles.waitingPhone : done.length > 0 ? styles.waitingSide : styles.waitingAlone}>{waiting.map((entry) => <WaitingTestCard key={entry.change.key} {...partsOf(entry)} />)}</View> : null}
                             {done.length > 0 ? (
                                 <View style={phone ? null : styles.done}>
                                     <View style={styles.doneHead} accessibilityRole="header"><Text variant="heading" emphasis="semiBold" style={styles.title}>{t('visitorVersions.done')}</Text></View>
@@ -156,6 +161,7 @@ const styles = StyleSheet.create((theme) => ({
     ready: { gap: theme.space.s16 },
     low: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s40 },
     lowPhone: { gap: theme.space.s32 },
+    waitingPhone: { gap: theme.space.s32 },
     waitingSide: { width: 340, flexShrink: 1, gap: theme.space.s32 },
     waitingAlone: { width: '100%', maxWidth: 340, gap: theme.space.s32 },
     done: { flex: 1, minWidth: 0 },

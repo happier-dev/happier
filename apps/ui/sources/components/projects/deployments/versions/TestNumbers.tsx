@@ -32,7 +32,7 @@ export type TestNumberParts = Readonly<{
 const TWO_CARDS_PX = 720;
 
 /** Everything the test counted: one number at a time by the day, then who they were, how they got there, and what must not get worse. */
-export const TestNumbers = React.memo(function TestNumbers({ reading, choices, over, winnerId, replaced, days, day, spokenDay, behind, notKept = false }: Readonly<{
+export const TestNumbers = React.memo(function TestNumbers({ reading, choices, over, winnerId, replaced, days, day, spokenDay, behind, notKept = false, begun = false }: Readonly<{
     reading: DeploymentTestReading;
     choices: readonly DeploymentVersionChoiceView[];
     over: boolean;
@@ -45,6 +45,8 @@ export const TestNumbers = React.memo(function TestNumbers({ reading, choices, o
     behind?: TestNumberParts;
     /** This round was saved without what stands behind its numbers. */
     notKept?: boolean;
+    /** Its first day isn’t over. */
+    begun?: boolean;
 }>) {
     const [width, setWidth] = React.useState(0);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
@@ -63,7 +65,7 @@ export const TestNumbers = React.memo(function TestNumbers({ reading, choices, o
         </View>
     );
     const whys = [way, limits].filter((card): card is React.ReactElement => card !== null);
-    const early = !over && reading.comparison.cohorts.length < 1;
+    const early = !over && (begun || reading.comparison.cohorts.length < 1);
     return (
         <View testID="visitor-test.numbers" onLayout={onLayout}>
             <Text variant="heading" emphasis="semiBold" style={styles.title} accessibilityRole="header">{t('visitorVersions.allNumbers')}</Text>

@@ -72,9 +72,9 @@ function ChangeSharesSheet({ change, version, reading, actions, onOpenApproval, 
     React.useEffect(() => {
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'shares', title: t('visitorVersions.changeShares'), subtitle: t('visitorVersions.changeSharesBody'),
             footer: <ModalCardFooterActions cancel={{ onPress: onClose, testID: 'visitor-shares.cancel' }} note={null}>
-                <RoundButton testID="visitor-shares.save" title={t(same || fresh ? 'common.save' : 'visitorVersions.startAnew')} loading={busy !== null} disabled={same} onPress={() => void saveRef.current()} />
+                <RoundButton testID="visitor-shares.save" title={t(same || (fresh && !plan.tooLate) ? 'common.save' : 'visitorVersions.startAnew')} loading={busy !== null} disabled={same || plan.tooLate} onPress={() => void saveRef.current()} />
             </ModalCardFooterActions> });
-    }, [busy, fresh, onClose, same, setChrome]);
+    }, [busy, fresh, onClose, plan.tooLate, same, setChrome]);
     return (
         <View style={[styles.body, { paddingHorizontal: gutter }]}>
             <View style={styles.board}>
@@ -98,8 +98,11 @@ function ChangeSharesSheet({ change, version, reading, actions, onOpenApproval, 
                             people === null ? t('visitorVersions.anewBody') : people > 0 ? t('visitorVersions.anewPeople', { people: formatWithCachedNumberFormatter(people) }) : null,
                             testPaused(test) ? t('visitorVersions.anewPauseEnds') : null,
                         ].filter(Boolean).join(' ')}</Text>
+                        {test.endsAtMs === undefined ? null : <Text variant="body" style={styles.text}>{t('visitorVersions.wholeEnds', { end: testDayWords(test.endsAtMs) })}</Text>}
                     </View>
                 </View>
+            ) : plan.tooLate && test?.endsAtMs !== undefined ? (
+                <Text testID="visitor-shares.tooLate" variant="body" style={styles.text}>{t('visitorVersions.noTimeAnew', { end: testDayWords(test.endsAtMs) })}</Text>
             ) : null}
             <VersionEffectLine note={note} onOpenApproval={(approvalId) => { onClose(); onOpenApproval(approvalId); }} />
         </View>

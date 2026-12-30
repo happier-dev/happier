@@ -56,6 +56,8 @@ export type DeploymentVersionTestView = Readonly<{
     newVisitorsUntilMs: number | null;
     enrollmentPaused?: true;
     resultOnMs: number | null;
+    /** The whole experiment ends here: until then whoever has a version keeps it between two rounds. */
+    endsAtMs?: number;
     endedAtMs: number | null;
     keptVersionId: string | null;
     reading?: DeploymentVersionTestReadingV1;

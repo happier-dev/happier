@@ -19,13 +19,16 @@ export function hasDeploymentEventArrival(
 }
 
 export type DeploymentEventReference = Readonly<{ name: string; use: DeploymentEventView['uses'][number] }>;
+/** A page event with the saved change that counts it. */
+export type DeploymentPageEventDeclaration = DeploymentVersionPageEventV1 & Readonly<{ key: string }>;
+
 export function deploymentVersionEvents(changes: readonly DeploymentChangeView[], environmentId: string | null) {
-    const declarations: DeploymentVersionPageEventV1[] = [];
+    const declarations: DeploymentPageEventDeclaration[] = [];
     const references: DeploymentEventReference[] = [];
     for (const change of changes) {
         const version = change.environments.find(row => row.environmentId === environmentId);
         if (!version) continue;
-        if (version.pageEvents) declarations.push(...version.pageEvents);
+        if (version.pageEvents) declarations.push(...version.pageEvents.map((event) => ({ ...event, key: change.key })));
         const comparison = version.testReading?.comparison;
         if (!comparison) continue;
         const use = { kind: 'test' as const, id: change.key, title: change.title ?? change.key };
@@ -60,7 +63,7 @@ export function projectDeploymentEvents(
     arrivals: readonly DeploymentEventArrival[],
     funnels: readonly DeploymentTelemetryNamedFunnelV1[],
     references: readonly DeploymentEventReference[] = [],
-    declarations: readonly DeploymentVersionPageEventV1[] = [],
+    declarations: readonly DeploymentPageEventDeclaration[] = [],
     missingByRule?: ReadonlyMap<string, number>,
 ): DeploymentEventView[] {
     const items = new Map<string, DeploymentEventView>();
@@ -78,9 +81,9 @@ export function projectDeploymentEvents(
     for (const { name, count, days, lastArrivedAtMs } of arrivals) {
         Object.assign(itemFor(name), { total: count, days, lastArrivedAtMs, waitsForFirst: false });
     }
-    for (const { name, meaning, address, ruleId } of declarations) {
+    for (const { name, meaning, address, ruleId, key } of declarations) {
         const item = itemFor(name);
-        Object.assign(item, { meaning, source: 'page', place: { address } });
+        Object.assign(item, { meaning, source: 'page', place: { address, key } });
         const sinceMs = missingByRule?.get(ruleId);
         if (sinceMs !== undefined && (item.lastArrivedAtMs === null || item.lastArrivedAtMs <= sinceMs)
             && (item.missing === null || item.missing.sinceMs < sinceMs)) {
@@ -98,5 +101,5 @@ export function projectDeploymentEvents(
         eventUses.set(JSON.stringify([use.kind, use.id]), use);
     }
     for (const [name, eventUses] of uses) itemFor(name).uses = [...eventUses.values()];
-    return [...items.values()].filter(item => !item.name.startsWith('$version_'));
+    return [...items.values()].filter(({ name }) => name !== '$version' && !name.startsWith('$version_'));
 }

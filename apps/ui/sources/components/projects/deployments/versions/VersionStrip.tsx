@@ -16,7 +16,7 @@ export const VersionStrip = React.memo(function VersionStrip({ choices, reading,
     replaced?: boolean;
 }>) {
     const goal = reading.comparison.goals.find((candidate) => candidate.purpose === 'main');
-    if (!goal) return null;
+    if (!goal || goal.versions.every((entry) => entry.value === null)) return null;
     const { kind } = measureOf(reading, goal.id);
     const suffix = measureSuffix(kind, false);
     return (

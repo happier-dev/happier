@@ -192,6 +192,21 @@ export type VisitorVersionsCopy = Readonly<{
     lastVisitorsLine: string;
     visitorsPerWeek: string;
     eachVisitors: string;
+    changePage: string;
+    newUntilYouChoose: string;
+    wholeEnds: string;
+    noTimeAnew: string;
+    closePendingNew: string;
+    closeAwayNew: string;
+    overKeepsVersions: string;
+    overKeepsToEnd: string;
+    afterLastDayWhole: string;
+    afterLastDayToEnd: string;
+    checksLimits: string;
+    descBetterLeast: string;
+    descCloseLeast: string;
+    descFewLeast: string;
+    eachVisitorsLeast: string;
     keptName: string;
     noDifference: string;
     stoppedRow: string;
@@ -361,6 +376,25 @@ export type VisitorVersionsCopy = Readonly<{
     perWeek: string;
     addEvent: string;
     addEventBody: string;
+    whatCounted: string;
+    pointAtIt: string;
+    pointAtItBody: string;
+    orSayIt: string;
+    sayEvent: string;
+    countedOne: string;
+    drawnAsk: string;
+    drawnSending: string;
+    drawnTotal: string;
+    drawnPay: string;
+    onlyServer: string;
+    onlyServerBody: string;
+    pressedPay: string;
+    moneyThere: string;
+    serverAdds: string;
+    ordinaryChange: string;
+    letAgentAdd: string;
+    countOnServerPrompt: string;
+    countInCodePrompt: string;
     countLabel: string;
     countOnce: string;
     countOften: string;
@@ -669,6 +703,17 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             lastVisitorsLine: fillTranslation<{ last: string; result: string }>(copy.lastVisitorsLine),
             visitorsPerWeek: fillTranslation<{ count: string | number }>(copy.visitorsPerWeek),
             eachVisitors: fillTranslation<{ people: string }>(copy.eachVisitors),
+            noTimeAnew: fillTranslation<{ end: string }>(copy.noTimeAnew),
+            wholeEnds: fillTranslation<{ end: string }>(copy.wholeEnds),
+            overKeepsToEnd: fillTranslation<{ end: string }>(copy.overKeepsToEnd),
+            overKeepsVersions: fillTranslation<{ end: string }>(copy.overKeepsVersions),
+            afterLastDayToEnd: fillTranslation<{ last: string; end: string }>(copy.afterLastDayToEnd),
+            afterLastDayWhole: fillTranslation<{ last: string; end: string }>(copy.afterLastDayWhole),
+            checksLimits: fillTranslation<{ limits: string }>(copy.checksLimits),
+            descBetterLeast: fillTranslation<{ goal: string; now: string; before: string; people: string }>(copy.descBetterLeast),
+            descCloseLeast: fillTranslation<{ goal: string; now: string; before: string; people: string }>(copy.descCloseLeast),
+            descFewLeast: fillTranslation<{ people: string }>(copy.descFewLeast),
+            eachVisitorsLeast: fillTranslation<{ people: string }>(copy.eachVisitorsLeast),
             keptName: fillTranslation<{ name: string }>(copy.keptName),
             peopleSoFar: fillTranslation<{ people: string }>(copy.peopleSoFar),
             afterLastDay: fillTranslation<{ last: string }>(copy.afterLastDay),
@@ -715,6 +760,9 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             resultNoticeWorse: fillTranslation<{ change: string }>(copy.resultNoticeWorse),
             resultNoticeFew: fillTranslation<{ change: string }>(copy.resultNoticeFew),
             whyShare: fillTranslation<{ count: number }>(copy.whyShare),
+            drawnTotal: fillTranslation<{ amount: string }>(copy.drawnTotal),
+            countOnServerPrompt: fillTranslation<{ sentence: string }>(copy.countOnServerPrompt),
+            countInCodePrompt: fillTranslation<{ meaning: string; name: string; address: string }>(copy.countInCodePrompt),
         },
     } as const;
 }

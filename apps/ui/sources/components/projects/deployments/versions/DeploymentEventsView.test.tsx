@@ -26,9 +26,9 @@ it('says when the first one of a waiting event arrives, and offers it to a test'
 });
 
 it('opens what counts on an event, and brings many tests together', async () => {
-    const openUse = vi.fn(), openTests = vi.fn(), pointAgain = vi.fn();
+    const openUse = vi.fn(), openTests = vi.fn(), pointAgain = vi.fn(), inCode = vi.fn();
     const events = createVisitorEvents();
-    const screen = await renderScreen(<DeploymentEventsView events={events} nowMs={VISITOR_VERSIONS_NOW} onOpenUse={openUse} onOpenTests={openTests} onPointAgain={pointAgain} />);
+    const screen = await renderScreen(<DeploymentEventsView events={events} nowMs={VISITOR_VERSIONS_NOW} onOpenUse={openUse} onOpenTests={openTests} onPointAgain={pointAgain} onMakePartOfCode={inCode} />);
     await screen.pressByTestIdAsync('visitor-events.newsletter_signed_up.test.sign-up');
     expect(openUse).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'test', id: 'sign-up' }));
     expect(screen.findByTestId('visitor-events.order_placed.test.test-0')).toBeNull();
@@ -37,6 +37,8 @@ it('opens what counts on an event, and brings many tests together', async () => 
     expect(screen.findByTestId('visitor-events.basket_added.missing')).not.toBeNull();
     await screen.pressByTestIdAsync('visitor-events.basket_added.again');
     expect(pointAgain).toHaveBeenCalledWith(events.find((event) => event.name === 'basket_added'));
+    await screen.pressByTestIdAsync('visitor-events.basket_added.code');
+    expect(inCode).toHaveBeenCalledWith(events.find((event) => event.name === 'basket_added'));
 });
 
 it('keeps what arrived when something about it could not be read, with one way to try again', async () => {

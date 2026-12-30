@@ -17,9 +17,12 @@ function sizeOf(shares: readonly number[]): number {
 /**
  * What other shares do to a running test: the same goal and the same smallest difference, so the visitors it needs grow
  * and shrink with the shares alone. Whole weeks, because weekdays differ. Without a planned size it runs as long as before.
+ * The day the whole experiment ends stays: the result never comes after it.
  */
 export function planTestAnew(version: Pick<DeploymentVersionView, 'test' | 'testReading'>, seen: TestComparison | null, shares: Shares, nowMs: number): Readonly<{
     dates: Readonly<{ newVisitorsUntilMs: number; resultOnMs: number }> | null;
+    /** The whole experiment ends before anybody new could be counted. */
+    tooLate: boolean;
     /** The same questions with the new shares; null when this person can't read what the test looks for. */
     counted: Counted | null;
 }> {
@@ -33,10 +36,12 @@ export function planTestAnew(version: Pick<DeploymentVersionView, 'test' | 'test
         comparison: { ...testReading.comparison, versions: planned.map((entry) => ({ version: entry.version, share: percentOf(entry.version) * 100,
             needed: total === null ? null : Math.ceil(total * percentOf(entry.version) / 100) })) },
     } : null;
-    if (!test || test.startedAtMs === null || test.newVisitorsUntilMs === null || test.resultOnMs === null) return { dates: null, counted };
+    if (!test || test.startedAtMs === null || test.newVisitorsUntilMs === null || test.resultOnMs === null) return { dates: null, tooLate: false, counted };
     const before = Math.max(1, Math.round((test.newVisitorsUntilMs - test.startedAtMs) / WEEK_MS));
     const perWeek = (seen && visitorsPerWeek(seen)) || (needed === null ? 0 : needed / before);
     const weeks = total === null || perWeek === 0 ? before : Math.max(1, Math.ceil(total / perWeek));
-    const newVisitorsUntilMs = nowMs + weeks * WEEK_MS;
-    return { dates: { newVisitorsUntilMs, resultOnMs: newVisitorsUntilMs + test.resultOnMs - test.newVisitorsUntilMs }, counted };
+    const after = test.resultOnMs - test.newVisitorsUntilMs;
+    const newVisitorsUntilMs = Math.min(nowMs + weeks * WEEK_MS, test.endsAtMs === undefined ? Infinity : test.endsAtMs - after);
+    if (newVisitorsUntilMs <= nowMs) return { dates: null, tooLate: true, counted };
+    return { dates: { newVisitorsUntilMs, resultOnMs: newVisitorsUntilMs + after }, tooLate: false, counted };
 }

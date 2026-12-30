@@ -26,7 +26,7 @@ export function eventMeaning(event: Pick<DeploymentEventView, 'name' | 'meaning'
 }
 
 /** Where it happens, what it means, how often it comes and what counts on it. */
-export const EventRow = React.memo(function EventRow({ event, nowMs, first, phone, picture, arrivedNow, onOpenUse, onOpenTests, onPointAgain, onUseInTest }: Readonly<{
+export const EventRow = React.memo(function EventRow({ event, nowMs, first, phone, picture, arrivedNow, onOpenUse, onOpenTests, onPointAgain, onMakePartOfCode, onUseInTest, onTellMe }: Readonly<{
     event: DeploymentEventView;
     nowMs: number;
     /** The first row of the list has no line above it. */
@@ -39,17 +39,23 @@ export const EventRow = React.memo(function EventRow({ event, nowMs, first, phon
     onOpenUse?: (use: EventUse) => void;
     onOpenTests?: () => void;
     onPointAgain?: (event: DeploymentEventView) => void;
+    onMakePartOfCode?: (event: DeploymentEventView) => void;
     onUseInTest?: () => void;
+    onTellMe?: (event: DeploymentEventView) => void;
 }>) {
     const { theme } = useUnistyles();
     const quiet = theme.colors.text.secondary;
     const meaning = eventMeaning(event);
     const count = readDeploymentEventWeek(event);
     const tests = event.uses.filter((use) => use.kind === 'test');
-    const links: EventLink[] = event.missing && onPointAgain ? [{ key: 'again', icon: 'cursor', title: t('visitorVersions.pointAgain'), onPress: () => onPointAgain(event) }] : [
+    const links: EventLink[] = event.missing && (onPointAgain || onMakePartOfCode) ? [
+        ...(onPointAgain ? [{ key: 'again', icon: 'cursor-click' as const, title: t('visitorVersions.pointAgain'), onPress: () => onPointAgain(event) }] : []),
+        ...(onMakePartOfCode ? [{ key: 'code', icon: 'code' as const, title: t('visitorVersions.makePartOfCode'), onPress: () => onMakePartOfCode(event) }] : []),
+    ] : [
         ...event.uses.filter((use) => use.kind !== 'test' || tests.length < 3).map((use): EventLink => ({ key: `${use.kind}.${use.id}`, icon: USE_ICONS[use.kind], title: use.title, ...(onOpenUse ? { onPress: () => onOpenUse(use) } : {}) })),
         ...(tests.length < 3 ? [] : [{ key: 'tests', icon: USE_ICONS.test, title: t('visitorVersions.testCount', { count: tests.length }), ...(onOpenTests ? { onPress: onOpenTests } : {}) }]),
         ...(arrivedNow && event.uses.length === 0 && onUseInTest ? [{ key: 'use', icon: USE_ICONS.test, title: t('visitorVersions.useInTest'), onPress: onUseInTest }] : []),
+        ...(arrivedNow && event.uses.length === 0 && onTellMe ? [{ key: 'tell', icon: USE_ICONS.check, title: t('visitorVersions.tellMe'), onPress: () => onTellMe(event) }] : []),
     ];
     const quietWeek = event.waitsForFirst || arrivedNow || event.missing;
     const words = (

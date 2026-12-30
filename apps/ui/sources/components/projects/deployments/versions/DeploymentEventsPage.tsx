@@ -6,7 +6,11 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 
 import { deploymentInsightsPath } from '../deploymentInsightsNavigation';
+import { useDeploymentLiveAddress } from '../useDeploymentLiveAddress';
+import { useDeploymentProject } from '../useDeploymentProject';
+import { useDeploymentEnvironmentRecord } from '../useDeploymentReads';
 import { DeploymentEventsView } from './DeploymentEventsView';
+import { useAddEvent } from './useAddEvent';
 import { useDeploymentPagePictures, useDeploymentPictureMachineId } from './useDeploymentPagePictures';
 import { useDeploymentEvents } from './useDeploymentEvents';
 
@@ -21,6 +25,12 @@ export function DeploymentEventsPage({ lifetime, demand, projectSourceId, enviro
     const address = React.useMemo(() => ({ id: environmentId, projectSourceId }), [environmentId, projectSourceId]);
     const read = useDeploymentEvents(lifetime, { projectSourceId, environmentId }, demand);
     const { items } = read;
+    const project = useDeploymentProject(lifetime, projectSourceId, demand);
+    const environment = useDeploymentEnvironmentRecord(project.controller, environmentId, demand).snapshot.value;
+    const { address: live } = useDeploymentLiveAddress(project.controller, environmentId, environment?.runtimeTargetLink?.activeDeploymentId ?? null, demand);
+    const mayDeploy = environment?.environment.capabilities.deploy === true;
+    const liveUrl = live?.url;
+    const event = useAddEvent(lifetime, { projectSourceId, environmentId });
     const nowMs = React.useMemo(() => Date.now(), [items]);
     const pictureMachineId = useDeploymentPictureMachineId(lifetime.scope.serverId, projectSourceId);
     const pageAddresses = React.useMemo(() => [...new Set(items.flatMap(({ place }) => place ? [place.address] : []))], [items]);
@@ -38,5 +48,6 @@ export function DeploymentEventsPage({ lifetime, demand, projectSourceId, enviro
     return <DeploymentEventsView events={items} nowMs={nowMs} pictures={pictures} incomplete={read.status === 'unavailable'} onRetry={read.failure?.retryable ? read.retry : undefined}
         onOpenUse={(use) => open(use.kind === 'test' ? deploymentInsightsPath(address, 'tests', use.id) : deploymentInsightsPath(address, 'product'))}
         onOpenTests={() => open(deploymentInsightsPath(address, 'tests'))}
+        {...(mayDeploy ? { onPointAgain: event.pointAgain, onMakePartOfCode: event.makePartOfCode, onTellMe: event.tellMe, ...(liveUrl ? { onAdd: () => event.add(liveUrl) } : {}) } : {})}
         onUseInTest={() => open(deploymentInsightsPath(address, 'newTest'))} />;
 }

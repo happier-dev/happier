@@ -9,7 +9,6 @@ import { useOpenPageEditor } from '@/components/browser/pageEditor/openPageEdito
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
 
 import { deploymentInsightsPath } from '../deploymentInsightsNavigation';
@@ -25,6 +24,7 @@ import { VisitorChangeComposer } from './newChange/VisitorChangeComposer';
 import { useVisitorChangeDrafts } from './newChange/useVisitorChangeDraft';
 import { openTestStart } from './openTestStart';
 import { useDeploymentPagePictures, useDeploymentPictureMachineId } from './useDeploymentPagePictures';
+import { presentPageEditorOpening } from './presentPageEditorOpening';
 import { useShownPageChange } from './useShownPageChange';
 import { useDeploymentPages } from './useDeploymentPages';
 import { useDeploymentChanges, useDeploymentVersionActions } from './useDeploymentVersions';
@@ -89,10 +89,7 @@ export function DeploymentNewChangePage({ lifetime, projectSourceId, environment
         if (result?.status === 'done') open(deploymentInsightsPath(address, 'tests', change.key));
     }, [actions, address, counted, open, requestApproval, router, serverId]);
     const changePage = React.useCallback(async (pageAddress: string) => {
-        const result = await openEditor({ projectSourceId, environmentId, address: pageAddress });
-        if (result.kind === 'approvalNeeded') requestApproval(result.approvalId);
-        else if (result.kind === 'refused' && result.failure) alertActionExecutionFailure(result.failure, { title: t('pageEditor.notOpened') });
-        else if (result.kind !== 'ok') void Modal.alert(t('pageEditor.notOpened'), t('pageEditor.notOpenedBody'));
+        presentPageEditorOpening(await openEditor({ projectSourceId, environmentId, address: pageAddress }), requestApproval);
     }, [environmentId, openEditor, projectSourceId, requestApproval]);
     const buildDesign = React.useCallback(async (designId: string) => {
         const result = await buildFinishedDesign(designId, { lifetime, projectSourceId, environmentId, navigateToSession });

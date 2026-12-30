@@ -127,7 +127,7 @@ export const TestGoals = React.memo(function TestGoals({ reading, grouped, group
                         );
                     })}
                 </View>
-                {shown?.series && source ? (
+                {shown?.series && shown.series.length >= FIRST_LINE_DAY && source ? (
                     <View style={styles.line}>
                         <TestLine series={shown.series} cohorts={source.comparison.cohorts} choices={choices} kind={kind} unit={chosen.unit} days={days} focusId={over && (winnerId !== null || reading.comparison.case !== 'stopped') ? besideId : null}
                             title={title} day={day} spokenDay={spokenDay} replaced={replaced} />
@@ -147,7 +147,7 @@ const styles = StyleSheet.create((theme) => ({
     tabs: { flexGrow: 0, borderBottomWidth: 1, borderBottomColor: theme.colors.border.divider },
     tabRow: { flexDirection: 'row' },
     tab: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, gap: theme.space.s2, paddingTop: theme.space.s14, paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12 },
-    tabPhone: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', width: 148 },
+    tabPhone: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', minWidth: 148 },
     tabNext: { borderLeftWidth: 1, borderLeftColor: theme.colors.border.divider },
     tabHover: { backgroundColor: theme.colors.surface.hover },
     rule: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 2.5, backgroundColor: 'transparent' },

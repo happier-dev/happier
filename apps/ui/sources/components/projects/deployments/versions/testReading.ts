@@ -157,9 +157,18 @@ const GAP_WORDS = {
     'answer-refused': 'visitorVersions.gapRefused',
 } as const;
 
+type TestShares = readonly Readonly<{ percent: number }>[];
+
+/** Every version got as many visitors as the others; without that, a number for each is only the least of them. */
+export function sharesAreEven(shares: TestShares): boolean {
+    const percents = shares.map((share) => share.percent);
+    return Math.max(...percents) - Math.min(...percents) <= 1;
+}
+
 /** What the test brought back, in one sentence and what it stands on. Null while it is still collecting. */
-export function testAnswer(reading: DeploymentTestReading, choices: readonly DeploymentVersionChoiceView[], day: (atMs: number) => string): TestAnswer | null {
+export function testAnswer(reading: DeploymentTestReading, choices: readonly DeploymentVersionChoiceView[], day: (atMs: number) => string, shares: TestShares = []): TestAnswer | null {
     const { comparison } = reading;
+    const even = shares.length === 0 || sharesAreEven(shares);
     const letter = (id: string) => versionLetter(choices.findIndex((choice) => choice.id === id));
     const originalId = choices.find((choice) => choice.original)?.id;
     const challengers = choices.filter((choice) => !choice.original).map((choice) => choice.id);
@@ -182,11 +191,11 @@ export function testAnswer(reading: DeploymentTestReading, choices: readonly Dep
         return found ? measureOf(reading, found.id).title : '';
     };
     switch (comparison.case) {
-        case 'one-winner': return answer(t('visitorVersions.resWinner', { version: name }), [measured ? t('visitorVersions.descBetter', measured) : '', more ? t('visitorVersions.moreAWeek', { count: more.count }) : ''].filter(Boolean).join(' '), { winner: true, keep: 'keep', next: 'round' });
+        case 'one-winner': return answer(t('visitorVersions.resWinner', { version: name }), [measured ? t(even ? 'visitorVersions.descBetter' : 'visitorVersions.descBetterLeast', measured) : '', more ? t('visitorVersions.moreAWeek', { count: more.count }) : ''].filter(Boolean).join(' '), { winner: true, keep: 'keep', next: 'round' });
         case 'several-winners': return answer(t('visitorVersions.resWinners', { versions: comparison.qualifyingVersions.map(letter).sort().join(', ') }),
-            [measured ? t('visitorVersions.descBetter', measured) : '', t('visitorVersions.descWinners', { version: name })].filter(Boolean).join(' '), { winner: true, keep: 'keep', next: 'round' });
-        case 'too-close': return answer(t('visitorVersions.resClose'), measured ? t('visitorVersions.descClose', measured) : '');
-        case 'too-few': return answer(t('visitorVersions.resFew'), t('visitorVersions.descFew', { people }));
+            [measured ? t(even ? 'visitorVersions.descBetter' : 'visitorVersions.descBetterLeast', measured) : '', t('visitorVersions.descWinners', { version: name })].filter(Boolean).join(' '), { winner: true, keep: 'keep', next: 'round' });
+        case 'too-close': return answer(t('visitorVersions.resClose'), measured ? t(even ? 'visitorVersions.descClose' : 'visitorVersions.descCloseLeast', { ...measured, now: measured.before, before: measured.now }) : '');
+        case 'too-few': return answer(t('visitorVersions.resFew'), t(even ? 'visitorVersions.descFew' : 'visitorVersions.descFewLeast', { people }));
         case 'limit-uncertain': return answer(t('visitorVersions.resLimitOpen', { version: name }), t('visitorVersions.descLimitOpen', { limit: limit('uncertain') }), { keep: 'anyway' });
         case 'limit-exceeded': return answer(t('visitorVersions.resLimitBroken', { version: name }), t('visitorVersions.descLimitBroken', { limit: limit('worse') }), { keep: 'anyway' });
         case 'uneven': return answer(t('visitorVersions.resUneven'), t('visitorVersions.descUneven'));

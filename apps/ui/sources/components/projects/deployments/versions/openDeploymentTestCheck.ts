@@ -32,7 +32,7 @@ const SHOWN_WEEKS = 12;
  * What the test looked for, as a chart of the whole Environment in weeks: who did it, or how often it happened. After the choice
  * everybody has the same version, so there is no comparison to repeat. Null when a chart would count something else.
  */
-export function deploymentTestCheckGoal(goal: NonNullable<DeploymentVersionView['mainGoal']>,
+export function deploymentTestCheckGoal(goal: Pick<NonNullable<DeploymentVersionView['mainGoal']>, 'kind' | 'step'>,
     { serverId, environmentId, title, nowMs }: Readonly<{ serverId: string; environmentId: string; title: string | null; nowMs: number }>): DeploymentTestCheckGoal | null {
     if ((goal.kind !== 'rate' && goal.kind !== 'frequency') || !goal.step || goal.step.propertyFilter) return null;
     const { event } = goal.step;

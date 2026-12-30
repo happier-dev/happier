@@ -4,6 +4,7 @@ import type { DeploymentReadDemandV1 } from '@happier-dev/deployments';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useOpenPageEditor } from '@/components/browser/pageEditor/openPageEditor';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -29,6 +30,8 @@ import { openFlagAgentSession } from './openFlagAgentSession';
 import { openFlagsRemoval } from './openFlagsRemoval';
 import { openTestStart } from './openTestStart';
 import { TestMaking } from './TestMaking';
+import { presentPageEditorOpening } from './presentPageEditorOpening';
+import { useAddEvent } from './useAddEvent';
 import { useChangeOnPage } from './useChangeOnPage';
 import { useDeploymentTestReading } from './useDeploymentTestReading';
 import { useDeploymentTestReadings } from './useDeploymentTestReadings';
@@ -87,6 +90,11 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     const items = React.useMemo(() => changes.map((change) => ({ ...change, environments: change.environments.map((version) => versionNow(version, nowMs)) })), [changes, nowMs]);
     const entries = React.useMemo(() => deploymentTestEntries(items, environmentId), [environmentId, items]);
     const { address: live } = useDeploymentLiveAddress(project.controller, environmentId, environment.snapshot.value?.runtimeTargetLink?.activeDeploymentId ?? null, demand);
+    const openEditor = useOpenPageEditor(lifetime);
+    const liveUrl = live?.url;
+    const event = useAddEvent(lifetime, { projectSourceId, environmentId });
+    const onAddEvent = mayDeploy && liveUrl ? () => event.add(liveUrl) : undefined;
+    const changePage = mayDeploy && liveUrl ? () => void openEditor({ projectSourceId, environmentId, address: liveUrl }).then((result) => presentPageEditorOpening(result, requestApproval)) : undefined;
     const counted = Boolean(environment.snapshot.value?.environment.telemetryPlacement);
     const readingAddress = React.useMemo(() => ({ projectSourceId, environmentId }), [projectSourceId, environmentId]);
     const numberSource = { lifetime, projectSourceId, demand };
@@ -127,7 +135,7 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
         // The empty page of flags asks the question of New flag.
         if (lens === 'flags' && mayDeploy && items.length + drafts.length === 0) return <DeploymentNewChangePage lifetime={lifetime} projectSourceId={projectSourceId} environmentId={environmentId} kind="flag" first open={open} />;
         return lens === 'tests'
-            ? <DeploymentTestsView entries={entries} readings={readings} nowMs={nowMs} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined} onTakeOut={(key) => removeFlags([key])} removable={removable} />
+            ? <DeploymentTestsView entries={entries} readings={readings} nowMs={nowMs} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined} onChangePage={changePage} onTakeOut={(key) => removeFlags([key])} removable={removable} />
             : <DeploymentFlagsView changes={items} drafts={drafts} nowMs={nowMs} closedEnvironments={read.closedEnvironments} complete={complete} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined}
                 onOpenDraft={(key, id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', key))}
                 onRemoveFromCode={removeFlags} onAskAgent={(keys) => void askAgent('askPrompt', keys)}
@@ -154,7 +162,7 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
         return <TestMaking key={changeKey} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} made={version}>
             {(making) => <DeploymentFlagPage lifetime={lifetime} projectSourceId={projectSourceId} pageAddress={live?.url ?? null} change={change} making={making} closedEnvironments={read.closedEnvironments} complete={complete} environmentId={environmentId} actions={actions} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
                 onSelectEnvironment={(id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', changeKey))}
-                onTryWithVisitors={() => void openTestStart({ change, version, actions, counted, numberSource, fromFlag: change.environments.filter((candidate) => candidate !== version), onOpenApproval: openApproval })}
+                onTryWithVisitors={() => void openTestStart({ change, version, actions, counted, numberSource, fromFlag: change.environments.filter((candidate) => candidate !== version), onOpenApproval: openApproval, onAddEvent })}
                 onRemoveFromCode={() => removeFlags([changeKey])}
                 onOpenTest={() => open(deploymentInsightsPath(address, 'tests', changeKey))} />}
         </TestMaking>;
@@ -168,7 +176,7 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     return <DeploymentTestPage key={`${changeKey}:${round ?? ''}`} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} round={round} change={change} version={selected} actions={actions} counted={counted} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
         onTakeOut={() => removeFlags([changeKey])}
         reading={settled ?? latest.reading} readOnly={readOnly}
-        onStart={() => void openTestStart({ change, version, actions, counted, numberSource, onOpenApproval: openApproval })}
+        onStart={() => void openTestStart({ change, version, actions, counted, numberSource, onOpenApproval: openApproval, onAddEvent })}
         onTurnOnInsights={() => open(deploymentInsightsPath(address, 'enable'))} />;
 }
 
