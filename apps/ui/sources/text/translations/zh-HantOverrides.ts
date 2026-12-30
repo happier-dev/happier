@@ -1,3 +1,4 @@
+import { reviewOneByOne } from './features/reviewOneByOne.zh-Hant';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { machineRepairTranslations } from './machineRepairTranslations';
 import { leveledSettingsTranslations } from './leveledSettingsTranslations';
@@ -2232,6 +2233,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     ...scmComparisonTranslations['zh-Hant'],
     ...walkthroughTranslations['zh-Hant'],
     ...walkthroughStartTranslations['zh-Hant'],
+    ...reviewOneByOne,
     ...reviewWalkthroughTranslations['zh-Hant'],
     ...commitProposalTranslations['zh-Hant'],
     ...walkthroughSettingsTranslations['zh-Hant'],
@@ -9695,9 +9697,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             assumptionsTitle: '假設',
             status: {
                 untriaged: '待處理',
-                accept: '實作修正',
-                reject: '忽略',
-                defer: '稍後決定',
+                accept: '修正',
+                reject: '維持原樣',
+                defer: '稍後',
                 needsRefinement: '要求釐清',
             },
             refinementPlaceholder: '需要釐清什麼？',

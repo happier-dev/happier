@@ -80,6 +80,9 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { filterReviewChangesComments, reviewChangesCommentEngineIds } from './reviewChangesComments';
 import { ReviewEarlierOpenFindings } from './ReviewEarlierOpenFindings';
+import { ReviewOneByOne, type ReviewWalkMessage } from '@/components/reviews/oneByOne/ReviewOneByOne';
+import { reviewWalkRowIds } from '@/components/reviews/oneByOne/reviewWalk';
+import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { ReviewFindingsList, ReviewFindingsLoading, type ReviewFindingsRowSelection } from './ReviewFindingsList';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -504,6 +507,8 @@ type ReviewDetailHostProps = Readonly<({ artifact: DecryptedArtifact; reviewId?:
   focusThreadId?: string;
   /** The step a tester tried to open the QA tab at, as the address carries it. */
   step?: string;
+  /** The address asks for the undecided findings one at a time instead of the page. */
+  oneByOne?: boolean;
   onDeleted?: () => void;
   /**
    * `embedded`: the Review is a section of another page (a pull request, FINALISE B3). It draws the round's quality
@@ -622,6 +627,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const lastOrdinal = record?.rounds.at(-1)?.ordinal ?? 1;
   const [selected, setSelected] = React.useState<number | null>(null);
   const selectedRound = selected ?? props.roundOrdinal ?? lastOrdinal;
+  const openOneByOne = React.useCallback(() => {
+    router.push(reviewViewRoute(artifact.id, { serverId: scope?.serverId, roundOrdinal: selectedRound, oneByOne: true }) as never);
+  }, [router, artifact.id, scope?.serverId, selectedRound]);
   const embedded = props.presentation === 'embedded';
   const [openFinding, setOpenFinding] = React.useState<string | null>(props.focusThreadId ?? null);
   const [changesView, setChangesView] = React.useState<'files' | 'walkthrough'>('files');
@@ -831,12 +839,18 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const findings = useReviewFindingsModel<ReviewFindingsMember>({ members: questionRuns.members, record: findingRound, openedReviewers,
     reviewerCount: round?.reviewerIds.length ?? 0, scope, accountLifetime: binding,
     serverId: scope?.serverId ?? null, sessionId: null, canAct: canEdit, pending: comments.pending,
-    onDecideComment: decide, onReplyComment: keepQuestion, onRefreshComments: comments.refresh, onReopenComment: reopen, onBulkDecideComments: comments.decideMany });
+    onDecideComment: decide, onUndoDecision: comments.undoDecision, onReplyComment: keepQuestion, onRefreshComments: comments.refresh,
+    onReopenComment: reopen, onBulkDecideComments: comments.decideMany });
   const findingsFailurePresentation = findings.failure ? presentActionExecutionFailure(findings.failure) : null;
+  const retryApply = findings.implement.retryInSession;
   const findingsErrorNotice = findings.error ? <SurfaceStateCard kind="error" size="line" title={t('common.error')}
     reason={findings.error} diagnosticCode={findings.failure?.errorCode}
     diagnosticDetail={findingsFailurePresentation?.technicalDetails.filter(detail => detail.key !== 'code')
-      .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined} /> : null;
+      .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined}
+    // A message the Session hasn't confirmed is kept there: Retry sends that one again, never a second one.
+    action={retryApply ? { testID: 'review-detail:implement-retry', label: t('common.retry'), onPress: () => {
+      void retryApply().then(sessionId => { if (sessionId && scope) router.push(buildScopedSessionRouteHref({ sessionId, serverId: scope.serverId }) as never); });
+    } } : undefined} /> : null;
   const findingById = React.useMemo(() => new Map(findings.rows.map(row => [row.rowId, row])), [findings.rows]);
   const commentById = React.useMemo(() => new Map(comments.comments.map(comment => [comment.id, comment])), [comments.comments]);
   const tryIt = useReviewTryIt({ outcomes: round?.reviewerOutcomes, reviewers: selectedRoundProjection?.reviewers, rows: findings.rows, commentById });
@@ -930,10 +944,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const implementationComposer = useWorkflowRunComposerModal({
     open: implementation.composerProps !== null, props: implementation.composerProps, accountLifetime: binding, waitForStart: true,
   });
-  const implementFindings = React.useCallback(async () => {
+  const implementRows = React.useCallback(async (selected?: readonly string[]) => {
     if (!scope) return;
-    const selectedRowIds = [...selectionStore.getSnapshot().selectedKeys];
-    const selected = selectedRowIds.length > 0 ? selectedRowIds : undefined;
     const eligible = findings.implement.eligible(selected);
     const count = eligible.length;
     const workspace = capture ? { machineId: capture.target.machineId, path: capture.input.cwd }
@@ -972,7 +984,22 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         source: { kind: 'inline', definition: toWorkflowRunDefinition(definition) },
       }, { project });
     }
-  }, [binding, capture, commentById, findings.implement, record, router, scope, selectionStore, startImplementation]);
+  }, [binding, capture, commentById, findings.implement, record, router, scope, startImplementation]);
+  const implementFindings = React.useCallback(() => {
+    const selected = [...selectionStore.getSnapshot().selectedKeys];
+    return implementRows(selected.length > 0 ? selected : undefined);
+  }, [implementRows, selectionStore]);
+  const prepareWalkMessage = React.useCallback(async (rowIds: readonly string[]): Promise<ReviewWalkMessage | null> => {
+    const draft = await findings.implement.prepareDraft(rowIds);
+    if (!draft || !binding) return null;
+    const { seed } = draft;
+    const placement = 'placement' in seed ? seed.placement : undefined;
+    return {
+      text: seed.prompt ?? draft.prompt, findingsApart: 'forgeEvidence' in seed && seed.forgeEvidence !== undefined,
+      folder: placement?.kind === 'exactTarget' ? placement.directory : null,
+      start: async text => { await openSessionAuthoringAction({ seed: { ...seed, prompt: text } }, binding); },
+    };
+  }, [binding, findings.implement.prepareDraft]);
   // A phone pushes an opened finding as its own page (lab `detail-finding-390`: back to the Review, "High · 3 of 6");
   // wider layouts open it in place. On the pushed page the row stays open, and Back is the way out.
   const phone = useDeviceType() === 'phone';
@@ -1174,6 +1201,54 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       fixCheck: reviewFindingFixCheck(comment, implementationRunIds) }),
       ...(comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? [] : [])];
   };
+  if (props.oneByOne && canEdit && !embedded && !pushedFindingId) {
+    const leave = () => {
+      if (router.canGoBack()) router.back();
+      else router.replace(reviewViewRoute(artifact.id, { serverId: scope?.serverId, roundOrdinal: selectedRound }) as never);
+    };
+    const walkTitle = record.title || t('detailsSurface.review.title');
+    // What the walk goes through is fixed when it opens, so it opens once every finding is here.
+    if (comments.status !== 'loaded' || comments.cursor) return <ItemList testID="review-one:loading">
+      {homeNotice}
+      <PageHeader title={walkTitle} alwaysShowBack />
+      {comments.status === 'failed' || comments.loadMoreFailed ? <ReviewCommentReadControls comments={comments} retryTestID="review-detail:comments-retry"
+        moreTestID="review-findings-load-more-comments" /> : <ReviewFindingsLoading />}
+    </ItemList>;
+    const conversationOf = (row: (typeof findings.rows)[number]) => {
+      const opened = findings.openedConversation?.rowId === row.rowId ? findings.openedConversation : null;
+      return { followUp: row.followUp ?? opened?.followUp ?? null, askContext: row.askContext ?? opened?.askContext ?? null };
+    };
+    const acceptedRowIds = findings.implement.eligible().map(row => row.rowId);
+    return <>
+      <ReviewOneByOne key={selectionKey} title={walkTitle} round={lastOrdinal > 1 ? t('reviewWalkthrough.detail.round', { round: selectedRound }) : undefined}
+        rows={findings.rows} onShow={setOpenFinding} notice={homeNotice} failure={findingsErrorNotice}
+        onDecide={findings.onDecide} onDecideMany={findings.onDecideMany} onUndo={findings.onUndoDecision}
+        onOpenFinding={openDuplicateFinding} onDone={leave}
+        askable={rowId => { const row = findingById.get(rowId); const followUp = row ? conversationOf(row).followUp : null; return followUp === null ? null : true; }}
+        talking={rowId => (findingById.get(rowId)?.threadEntries.length ?? 0) > 0 || findings.pendingQuestionByRowId[rowId] !== undefined}
+        findingFacts={rowId => { const row = findingById.get(rowId); return row ? findingFacts(row) : []; }}
+        acceptedRowIds={acceptedRowIds} prepare={prepareWalkMessage}
+        sendBlocked={findings.implement.destinationDisabled || retryApply !== null} sending={findings.implement.busy} onElsewhere={() => { void implementRows(acceptedRowIds); }}
+        renderFinding={(rowId, asking) => {
+          const row = findingById.get(rowId);
+          if (!row) return null;
+          const comment = commentById.get(rowId);
+          const { followUp, askContext } = conversationOf(row);
+          return <ReviewFindingPageBody rowId={rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
+            reviewContext={scope ? { reviewId: record.reviewId, commentId: rowId, serverId: scope.serverId } : undefined}
+            seenBefore={findingHistory} attribution={null} reviewers={asking ? row.reviewers : []} original={row.original} density="page" divided={false}
+            decision={row.decision} decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable} decisionNote={null}
+            decisionHistory={comment ? <>
+              <FindingSuggestionReasons findingId={rowId} suggestions={reviewFindingSuggestions(comment, suggestionReviewers)} showGuidance={row.decision === 'undecided' && row.decidable}
+                titleForComment={titleForComment} onOpenFinding={openDuplicateFinding} />
+              <ReviewTryItFindingLink comment={comment} serverId={serverIdForRow} />
+            </> : null}
+            onDecide={findings.onDecide} followUp={asking ? followUp : null} threadEntries={row.threadEntries} pendingQuestion={findings.pendingQuestionByRowId[rowId] ?? null}
+            expanded onToggleExpanded={toggleFinding} askContext={askContext} onAsk={findings.onAsk} ask={message => findings.onAsk(rowId, message)} />;
+        }} />
+      {implementationComposer}
+    </>;
+  }
   if (pushedFindingId) {
     const index = findings.rows.findIndex(row => row.rowId === pushedFindingId);
     const row = findings.rows[index]!;
@@ -1269,6 +1344,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
               revealRequest={!phone && linkedFindingReveal?.key === openFinding && linkedFindingReveal !== handledFindingReveal
                 ? linkedFindingReveal : undefined}
               selection={comments.cursor ? undefined : listSelection}
+              onOneByOne={!embedded && canEdit && !comments.cursor && reviewWalkRowIds(findings.rows).length > 0
+                ? openOneByOne : undefined}
               renderRow={renderFindingRow} />
             // A settled round that found nothing says so in one line (the glance already says "Nothing to fix").
             // A running round that found nothing yet says so too (U8 R6 RN2). A failed round says it

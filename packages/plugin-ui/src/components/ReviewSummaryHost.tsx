@@ -149,8 +149,8 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   ] } : qualityGlance;
   const decisionWord = (decision: ReturnType<typeof readReviewFindingDecisionV1>) => {
     switch (decision) {
-      case 'accept': return text('happier.plugin-ui.review.decision.accept', 'Implement fix');
-      case 'reject': return text('happier.plugin-ui.review.decision.reject', 'Ignored');
+      case 'accept': return text('happier.plugin-ui.review.decision.accept', 'Fix it');
+      case 'reject': return text('happier.plugin-ui.review.decision.reject', 'Leave it');
       case 'defer': return text('happier.plugin-ui.review.decision.defer', 'Later');
       default: return text('happier.plugin-ui.review.decision.undecided', 'Undecided');
     }

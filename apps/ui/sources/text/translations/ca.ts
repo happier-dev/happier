@@ -1,3 +1,4 @@
+import { reviewOneByOne } from './features/reviewOneByOne.ca';
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
@@ -2471,6 +2472,7 @@ export const ca: TranslationStructure = {
     ...walkthroughTranslations.ca,
     ...walkthroughSettingsTranslations.ca,
     ...walkthroughStartTranslations.ca,
+    ...reviewOneByOne,
     ...reviewWalkthroughTranslations.ca,
     ...commitProposalTranslations.ca,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.ca,
@@ -10476,9 +10478,9 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             }) => `[${status}] [${severity}/${category}] ${title}`,
             status: {
                 untriaged: 'Pendent',
-                accept: 'Implementa la correcció',
-                reject: 'Ignora',
-                defer: 'Decideix-ho més tard',
+                accept: 'Corregeix',
+                reject: 'Deixa-ho',
+                defer: 'Més tard',
                 needsRefinement: 'Demana aclariment',
             },
             refinementPlaceholder: 'Què necessita aclariment?',

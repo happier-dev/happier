@@ -4,7 +4,7 @@ import * as React from 'react';
 import { ReviewDetailSpecimen } from '@/components/dev/reviews/ReviewDetailSpecimen';
 import { ReviewTryItSpecimen } from '@/components/dev/reviews/ReviewTryItSpecimen';
 
-/** Dev-only: the Review page. `?scene=findings|submit|newround|newround-saved|round2|nomachine|runs|loading|failed|quality-lowest|quality-median|quality-partial|qa-failed|qa-passed|qa-told|qa-told-failed|qa-blocked|qa-norec|qa-partial|qa-targets|qa-testers|qa-testers2`. */
+/** Dev-only: the Review page. `?scene=findings|submit|newround|newround-saved|round2|nomachine|runs|loading|failed|quality-lowest|quality-median|quality-partial|one|one-send|one-arrived|one-nofolder|qa-failed|qa-passed|qa-told|qa-told-failed|qa-blocked|qa-norec|qa-partial|qa-targets|qa-testers|qa-testers2`. */
 export default function ReviewDetailDevScreen() {
     const params = useLocalSearchParams<{ scene?: string }>();
     if (typeof params.scene === 'string' && params.scene.startsWith('qa-')) return <ReviewTryItSpecimen scene={params.scene} />;

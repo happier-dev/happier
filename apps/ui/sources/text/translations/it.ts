@@ -1,3 +1,4 @@
+import { reviewOneByOne } from './features/reviewOneByOne.it';
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
@@ -2451,6 +2452,7 @@ export const it: TranslationStructure = {
     ...walkthroughTranslations.it,
     ...walkthroughSettingsTranslations.it,
     ...walkthroughStartTranslations.it,
+    ...reviewOneByOne,
     ...reviewWalkthroughTranslations.it,
     ...commitProposalTranslations.it,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.it,
@@ -11325,9 +11327,9 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       }) => `[${status}] [${severity}/${category}] ${title}`,
       status: {
         untriaged: "In sospeso",
-        accept: "Implementa correzione",
-        reject: "Ignora",
-        defer: "Decidi più tardi",
+        accept: "Correggi",
+        reject: "Lascia così",
+        defer: "Più tardi",
         needsRefinement: "Chiedi chiarimenti",
       },
       refinementPlaceholder: "Cosa richiede chiarimenti?",

@@ -1,3 +1,4 @@
+import { reviewOneByOne } from './features/reviewOneByOne.ru';
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
@@ -2470,6 +2471,7 @@ export const ru: TranslationStructure = {
     ...walkthroughTranslations.ru,
     ...walkthroughSettingsTranslations.ru,
     ...walkthroughStartTranslations.ru,
+    ...reviewOneByOne,
     ...reviewWalkthroughTranslations.ru,
     ...commitProposalTranslations.ru,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.ru,
@@ -11643,8 +11645,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       status: {
         untriaged: "Ожидает решения",
         accept: "Исправить",
-        reject: "Игнорировать",
-        defer: "Решить позже",
+        reject: "Оставить",
+        defer: "Позже",
         needsRefinement: "Запросить уточнение",
       },
       refinementPlaceholder: "Что нужно уточнить?",

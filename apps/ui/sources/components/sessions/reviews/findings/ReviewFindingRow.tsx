@@ -52,7 +52,7 @@ export const REVIEW_FINDING_DECISIONS: readonly ReviewFindingDecision[] = ['acce
  */
 export type ReviewFindingRowDensity = 'page' | 'card';
 
-/** The shipped decision words (Pending, Implement fix, Ignore, Decide later), one owner for every surface. */
+/** The shipped decision words (Pending, Fix it, Leave it, Later), one owner for every surface. */
 export function reviewFindingDecisionLabel(decision: ReviewFindingDecision | 'undecided'): string {
     switch (decision) {
         case 'undecided': return t('session.reviewFindings.status.untriaged');

@@ -775,7 +775,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Review the findings and choose the fixes',
-                detail: 'Open the review. Each finding shows where it is, how it was verified and which reviewers agree. Choose Implement fix, Ignore or Decide later for each one, then implement only the fixes you chose.',
+                detail: 'Open the review. Each finding shows where it is, how it was verified and which reviewers agree. Choose Fix it, Leave it or Later for each one, or go through them one by one, then implement only the fixes you chose.',
                 featureSlug: '/features/reviews',
                 featureLabel: 'Code reviews',
                 shot: {
@@ -784,7 +784,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     size: [2880, 4004],
                     crop: [756, 1596, 2003, 1388],
                     mcrop: [770, 1625, 1100, 850],
-                    alt: 'A verified blocker in a review: where it is, the suggested fix, how it was verified, and Implement fix, Ignore and Decide later.',
+                    alt: 'A verified blocker in a review: where it is, the suggested fix, how it was verified, and Fix it, Leave it and Later.',
                 },
             },
             {

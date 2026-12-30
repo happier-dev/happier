@@ -95,8 +95,8 @@ type CardMember = ReviewFindingsMember & Readonly<{
 
 /**
  * A review's result, result first (lab R1/R2): the summary, who reviewed, the findings most severe
- * first with where they are, what changed after a question, a decision under each (Implement fix ·
- * Ignore · Decide later) and a thread for questions (Ask about this), then one primary that
+ * first with where they are, what changed after a question, a decision under each (Fix it ·
+ * Leave it · Later) and a thread for questions (Ask about this), then one primary that
  * implements exactly the chosen fixes, verified first.
  *
  * One component, every place a review result shows: the run pane mounts it as the page (`page`),

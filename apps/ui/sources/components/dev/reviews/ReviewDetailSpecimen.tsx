@@ -35,6 +35,8 @@ import type { ReviewFindingAskContext } from '@/components/sessions/reviews/find
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { ReviewOneByOne } from '@/components/reviews/oneByOne/ReviewOneByOne';
+import { ReviewFindingPageBody } from '@/components/sessions/reviews/findings/ReviewFindingRow';
 import { t } from '@/text';
 
 /**
@@ -469,6 +471,7 @@ export function ReviewDetailSpecimen(
   if (scene === 'summary' || scene === 'summary-clear' || scene === 'summary-running') {
     return <ReviewSummaryScene state={scene} />;
   }
+  if (scene.startsWith('one')) return <ReviewWalkScene scene={scene} />;
   if (scene === 'loading') return <ReviewDetailState kind="loading" />;
   if (scene === 'failed')
     return <ReviewDetailState kind="failed" onRetry={() => undefined} />;
@@ -574,6 +577,7 @@ export function ReviewDetailSpecimen(
         <ReviewFindingsList
           rows={rows}
           selection={{ store: selectionStore }}
+          onOneByOne={() => undefined}
           renderRow={(rowId, divided, selection) => {
             const fixture = byId.get(rowId)!;
             const checkerVerdict = rows.find(row => row.rowId === rowId)?.checkerVerdict;
@@ -695,4 +699,33 @@ function ReviewSummaryScene({ state }: Readonly<{ state: 'summary' | 'summary-cl
       </View>
     </View>
   );
+}
+
+const WALK_MESSAGE = 'Fix the 3 review findings attached here. Check first that each one is still there, and leave everything else as it is.';
+/** `one`: the walk from its first card. `one-send`: everything decided. `one-arrived`: a finding came while it was open. */
+function ReviewWalkScene({ scene }: Readonly<{ scene: string }>) {
+  const [decisions, setDecisions] = React.useState<Readonly<Record<string, ReviewFindingDecision | 'undecided'>>>(() => Object.fromEntries(
+    FIXTURES.map(({ finding, decision }) => [finding.id, scene === 'one-send' ? decision === 'undecided' ? finding.id === 'f4' ? 'defer' : 'accept' : decision
+      : 'undecided'])));
+  const [arrived, setArrived] = React.useState(false);
+  React.useEffect(() => { if (scene === 'one-arrived') setArrived(true); }, [scene]);
+  const fixtures = scene === 'one-arrived' && !arrived ? FIXTURES.filter(({ finding }) => finding.id !== 'f2') : FIXTURES;
+  const rows = fixtures.map(({ finding, reviewers }) => ({ rowId: finding.id, finding, reviewers, decision: decisions[finding.id] ?? 'undecided' as const,
+    decisionEditable: true, decidable: true, fixed: false, undoDecisionRevision: 1 }));
+  const decide = (ids: readonly string[], decision: ReviewFindingDecision | 'undecided') =>
+    setDecisions(current => ({ ...current, ...Object.fromEntries(ids.map(id => [id, decision])) }));
+  const folder = scene === 'one-nofolder' ? null : '/Users/nora/code/shop';
+  return <ReviewOneByOne title="Fix settings modal remount" rows={rows} onShow={() => undefined} askable={() => true} talking={() => false}
+    findingFacts={id => id === 'f3' ? ['Already there before this change'] : []}
+    renderFinding={(rowId, asking) => {
+      const fixture = FIXTURES.find(({ finding }) => finding.id === rowId)!;
+      return <ReviewFindingPageBody rowId={rowId} finding={fixture.finding} attribution={null} reviewers={asking ? fixture.reviewers : []} original={null}
+        density="page" divided={false} decision={decisions[rowId] ?? 'undecided'} decisionDisabled={false} decisionNote={null} onDecide={() => undefined}
+        followUp={asking ? FOLLOW_UP : null} threadEntries={[]} pendingQuestion={null} expanded onToggleExpanded={() => undefined}
+        askContext={ASK_CONTEXT} onAsk={ask} ask={ask} />;
+    }}
+    onDecide={(id, decision) => decide([id], decision)} onDecideMany={async (ids, decision) => { decide(ids, decision); return { failed: [] }; }}
+    onUndo={async id => { decide([id], 'undecided'); return true; }} onOpenFinding={() => undefined} onDone={() => undefined}
+    acceptedRowIds={rows.filter(row => row.decision === 'accept').map(row => row.rowId)} sendBlocked={false} sending={false} onElsewhere={() => undefined}
+    prepare={async () => ({ text: WALK_MESSAGE, findingsApart: true, folder, start: async () => undefined })} />;
 }

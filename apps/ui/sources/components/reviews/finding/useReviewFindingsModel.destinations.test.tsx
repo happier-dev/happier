@@ -221,6 +221,17 @@ it('opens the draft on the computer and in the folder that was reviewed', async 
     serveComments([first, second]);
     const hook = await mountModel(true, undefined, [first, second]);
     try {
+        expect(hook.getCurrent().implement).toHaveProperty('prepareDraft', expect.any(Function));
+        await act(async () => {
+            const preview = await hook.getCurrent().implement.prepareDraft();
+            expect(preview).toMatchObject({
+                commentIds: [first.id, second.id],
+                seed: { placement: { kind: 'exactTarget', serverId, machineId: 'reviewed-machine', directory: '/repo/pull-request' } },
+            });
+            expect(preview?.prompt).toContain(first.body);
+        });
+        expect(effects.push).not.toHaveBeenCalled();
+        expect(homes.requests.some(request => request.method === 'POST' && request.path.includes('/messages'))).toBe(false);
         await act(async () => { expect(await hook.getCurrent().implement.runInNewSession()).toBe(true); });
         const draft = readDraft(effects.push.mock.calls[0]?.[0].params.draftId);
         expect(draft).toMatchObject({ selectedMachineId: 'reviewed-machine', selectedPath: '/repo/pull-request' });

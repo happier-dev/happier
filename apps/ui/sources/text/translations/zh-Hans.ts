@@ -1,3 +1,4 @@
+import { reviewOneByOne } from './features/reviewOneByOne.zh-Hans';
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
@@ -2448,6 +2449,7 @@ export const zhHans: TranslationStructure = {
     ...scmComparisonTranslations['zh-Hans'],
     ...walkthroughTranslations['zh-Hans'],
     ...walkthroughStartTranslations['zh-Hans'],
+    ...reviewOneByOne,
     ...reviewWalkthroughTranslations['zh-Hans'],
     ...commitProposalTranslations['zh-Hans'],
     ...walkthroughSettingsTranslations['zh-Hans'],
@@ -10781,9 +10783,9 @@ export const zhHans: TranslationStructure = {
       }) => `[${status}] [${severity}/${category}] ${title}`,
       status: {
         untriaged: "待处理",
-        accept: "实现修复",
-        reject: "忽略",
-        defer: "稍后决定",
+        accept: "修复",
+        reject: "保持原样",
+        defer: "稍后",
         needsRefinement: "请求澄清",
       },
       refinementPlaceholder: "需要澄清什么？",

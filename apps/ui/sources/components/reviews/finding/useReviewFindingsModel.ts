@@ -20,7 +20,7 @@ import { isReviewFindingFoundAgainReplyV1, projectReviewFindingRoundStatusV1, re
     type ReviewFindingRoundContextV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
 
 import { selectSessionRunActionOwner } from '@/components/sessions/shell/sessionViewStableSession';
-import { createReviewCommentReplyMutationId } from '@/sync/domains/reviews/comments/reviewRunComments';
+import { createReviewCommentReplyMutationId, readOwnReviewFindingDecisionUndo } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { useStorage } from '@/sync/domains/state/storage';
 import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -116,6 +116,8 @@ function isPersonsReply(entry: ReviewFindingThreadEntryView): boolean {
     return entry.kind === 'comment' && entry.comment.author.kind === 'user';
 }
 
+type PreparedReviewApply = Extract<ReturnType<typeof ReviewFindingsApplyResultV1Schema.parse>, { status: 'prepared' }>;
+
 /** Where the reviewed code is, when this person can start a Session there; otherwise the draft keeps its usual place. */
 function reviewedPlacementSeed(scope: ServerAccountScope, workspace: ReviewCommentV1['workspace'],
     capture: ReviewFindingRoundContextV1['comparisonCapture']) {
@@ -124,6 +126,16 @@ function reviewedPlacementSeed(scope: ServerAccountScope, workspace: ReviewComme
     const machine = folder?.path ? resolveServerScopedMachine(getStorage().getState(), scope.serverId, folder.machineId) : null;
     return folder?.path && machine && filterVisibleMachines([machine]).length > 0
         ? buildProjectNewSessionSeed({ serverId: scope.serverId, machineId: folder.machineId, rootPath: folder.path }) : {};
+}
+
+function buildReviewApplyDraft(result: PreparedReviewApply, scope: ServerAccountScope,
+    roundCapture: ReviewFindingRoundContextV1['comparisonCapture']) {
+    const placement = reviewedPlacementSeed(scope, result.workspace, roundCapture);
+    const cards = result.evidence ? { ...placement, forgeEvidence: result.evidence,
+        prompt: t('runPage.review.implementFixesRequest', { count: result.evidence.items.length }) } : null;
+    // Findings too large or too many for cards keep the complete text in the field.
+    const seed = cards && readPluginNewSessionSeedV1(cards) ? cards : { ...placement, prompt: result.prompt };
+    return { seed, prompt: result.prompt, commentIds: result.commentIds };
 }
 
 /** Questions go to every reviewer named, so any of them that can't take one decides. */
@@ -173,6 +185,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     pending: Readonly<Record<string, ReviewTriageStatus>>;
     selectedRowIds?: readonly string[];
     onDecideComment: (target: ReviewFindingDecisionTarget, decision: ReviewFindingDecision) => Promise<boolean>;
+    onUndoDecision?: (commentId: string, expectedServerRevision: number) => Promise<boolean>;
     /** Keeps a question with its finding, as the person's own reply. */
     onReplyComment?: (target: ReviewFindingDecisionTarget, body: string, clientMutationId?: string) => Promise<void>;
     /** Reads the finding's replies again, so an answer that was saved shows before its Run counts as ended without one. */
@@ -368,7 +381,17 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         }
     }, [onDecideComment, recordFailure, rootById, rowById]);
 
-    const { onReopenComment } = params;
+    const { onReopenComment, onUndoDecision } = params;
+    const undoDecision = React.useCallback(async (rowId: string, expectedServerRevision: number): Promise<boolean> => {
+        if (!canActRef.current || !onUndoDecision || !rootById.has(rowId)) return false;
+        setError(null);
+        try {
+            return await onUndoDecision(rowId, expectedServerRevision);
+        } catch (error) {
+            recordFailure(error);
+            return false;
+        }
+    }, [onUndoDecision, recordFailure, rootById]);
     const reopen = React.useCallback((rowId: string) => {
         const root = rootById.get(rowId);
         if (!root || !canActRef.current || !onReopenComment) return;
@@ -586,27 +609,40 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     }, [accountLifetime, followUpExecution.executeValue, followUpExecution.isCurrent, isApplying, pendingApply, recordFailure]);
 
     /** The Review Action prepares one fresh prompt; each destination keeps its own admission and approval. */
-    const applyPreparedPrompt = React.useCallback(async (destination: 'newSession' | 'clipboard', rowIds?: readonly string[]): Promise<boolean> => {
-        const commentIds = commentIdsForRows(rowIds);
+    const withPreparedApply = React.useCallback(async <T>(
+        destination: 'draft' | 'prompt',
+        rowIds: readonly string[] | undefined,
+        consume: (result: PreparedReviewApply, lifetime: ServerAccountScopeLifetime,
+            webWrite: ReturnType<typeof reserveClipboardTextFromUi>) => T | Promise<T>,
+    ): Promise<T | null> => {
         const capturedLifetime = accountLifetime;
-        if ((destination === 'newSession' && !canActRef.current) || !reviewId || !scope || !capturedLifetime?.isCurrent()
-            || hasPendingDecisions || acceptedCount === 0) return false;
-        // WebKit takes the pending Blob in this gesture. The admitted Clipboard
-        // Action delivers the text after the Review Action has prepared it.
-        const webWrite = destination === 'clipboard' ? reserveClipboardTextFromUi() : null;
+        if ((destination === 'draft' && !canActRef.current) || !reviewId || !scope || !capturedLifetime?.isCurrent()
+            || hasPendingDecisions || acceptedCount === 0) return null;
+        const commentIds = commentIdsForRows(rowIds);
+        // WebKit reserves the pending Blob during the gesture.
+        const webWrite = destination === 'prompt' ? reserveClipboardTextFromUi() : null;
         setError(null);
         setIsApplying(true);
         try {
             const result = ReviewFindingsApplyResultV1Schema.parse(await followUpExecution.executeValue('review.apply',
-                { reviewId, destination: destination === 'newSession' ? 'draft' : 'prompt', ...(commentIds === undefined ? {} : { commentIds }) }));
-            if (result.status !== 'prepared') return false;
+                { reviewId, destination, ...(commentIds === undefined ? {} : { commentIds }) }));
+            return result.status === 'prepared' && capturedLifetime.isCurrent()
+                ? await consume(result, capturedLifetime, webWrite) : null;
+        } catch (error) {
+            if (followUpExecution.isCurrent()) recordFailure(error, t('session.reviewFindings.errors.applyAcceptedFailed'));
+            return null;
+        } finally {
+            await webWrite?.refuse();
+            setIsApplying(false);
+        }
+    }, [acceptedCount, accountLifetime, followUpExecution.executeValue, followUpExecution.isCurrent,
+        hasPendingDecisions, recordFailure, reviewId, scope, commentIdsForRows]);
+
+    const applyPreparedPrompt = React.useCallback(async (destination: 'newSession' | 'clipboard', rowIds?: readonly string[]) =>
+        (await withPreparedApply(destination === 'newSession' ? 'draft' : 'prompt', rowIds, async (result, lifetime, webWrite) => {
             if (destination === 'newSession') {
-                const placement = reviewedPlacementSeed(scope, result.workspace, roundCapture);
-                const cards = result.evidence ? { ...placement, forgeEvidence: result.evidence,
-                    prompt: t('runPage.review.implementFixesRequest', { count: result.evidence.items.length }) } : null;
-                // Findings too large or too many for cards keep the complete text in the field.
-                const seed = cards && readPluginNewSessionSeedV1(cards) ? cards : { ...placement, prompt: result.prompt };
-                const opened = await openSessionAuthoringAction({ seed }, capturedLifetime,
+                const { seed } = buildReviewApplyDraft(result, lifetime.scope, roundCapture);
+                const opened = await openSessionAuthoringAction({ seed }, lifetime,
                     { executeAction: followUpExecution.execute, isCurrent: followUpExecution.isCurrent });
                 return opened.kind === 'opened';
             }
@@ -614,15 +650,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 executorOptions: { writeReservedClipboardText: webWrite.write },
             } : undefined);
             return true;
-        } catch (error) {
-            if (followUpExecution.isCurrent()) recordFailure(error, t('session.reviewFindings.errors.applyAcceptedFailed'));
-            return false;
-        } finally {
-            await webWrite?.refuse();
-            setIsApplying(false);
-        }
-    }, [acceptedCount, accountLifetime, followUpExecution.execute, followUpExecution.executeValue,
-        followUpExecution.isCurrent, hasPendingDecisions, recordFailure, reviewId, roundCapture, scope, commentIdsForRows]);
+        })) ?? false, [followUpExecution.execute, followUpExecution.executeValue, followUpExecution.isCurrent, roundCapture, withPreparedApply]);
 
     const questions = React.useMemo(() => members.flatMap(member => member.questions
         .filter(question => question.status !== 'superseded').map(question => ({ member, question }))), [members]);
@@ -650,6 +678,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             : { available: false as const, reason: describeReviewFollowUpFailure('review_follow_up_resume_unavailable') } };
     }, [askContextOf, canFollowUp, openedSourcesByRowId, reviewerSessionId, serverId, settledFindingId, unavailableFollowUp]);
     const scopeServerId = scope?.serverId;
+    const scopeAccountId = scope?.accountId;
     const baseRowViews = React.useMemo(() => {
         const reviewContextFor = (comment: ReviewCommentV1 | null | undefined) =>
             scopeServerId && comment?.reviewId
@@ -677,8 +706,10 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             fixed: isReviewFindingFixedV1(row.comment.state, undefined),
             // The commit its fix recorded when it resolved the finding ("Fixed in a5c09e2").
             fixCommit: readReviewFindingFixCommitV1(row.comment, undefined),
-            // A fixed finding has nothing left to decide: no decision control (and so no Implement fix).
+            // A fixed finding has nothing left to decide: no decision control (and so no Fix it).
             decisionEditable: canAct && !isReviewFindingFixedV1(row.comment.state, undefined),
+            undoDecisionRevision: canAct && onUndoDecision && scopeAccountId
+                ? readOwnReviewFindingDecisionUndo(row.comment, scopeAccountId)?.serverRevision ?? null : null,
             decidable: true, reviewers,
             attribution: findingAttribution(reviewerCount, reviewers),
             original: noOriginal, followUp: rowMembers.length > 0 ? followUpOf(rowMembers) : null,
@@ -705,6 +736,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             fixed: rowFixed(row, NO_PENDING),
             fixCommit: noFixCommit,
             decisionEditable: canAct && !rowFixed(row, NO_PENDING),
+            undoDecisionRevision: null,
             decidable: row.sources.some(source => source.comment !== null),
             reviewers: rowMembers.map(member => ({ label: member.reviewerLabel, backendId: member.backendId })),
             attribution: findingAttribution(reviewerCount, rowMembers.map(member => ({ label: member.reviewerLabel, backendId: member.backendId }))),
@@ -717,7 +749,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             reopened: false,
         };
     });
-    }, [accountLifetime, askContextOf, canAct, canFollowUp, draftRunId, memberByRunId, nativeSourcesByRowId, record, reviewerCount, rows, scopeServerId, sealedRows, serverId, threadEntriesByRowId]);
+    }, [accountLifetime, askContextOf, canAct, canFollowUp, draftRunId, memberByRunId, nativeSourcesByRowId, onUndoDecision,
+        record, reviewerCount, rows, scopeAccountId, scopeServerId, sealedRows, serverId, threadEntriesByRowId]);
 
     const previousRows = React.useRef<readonly (Omit<(typeof baseRowViews)[number], 'fixCommit'> & Readonly<{ fixCommit: ReturnType<typeof readReviewFindingFixCommitV1> }>)[]>([]);
     const rowViews = React.useMemo(() => {
@@ -729,8 +762,10 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             const fixed = root ? isReviewFindingFixedV1(root.state, pending[row.rowId])
                 : merged ? rowFixed(merged, pending) : row.fixed;
             const fixCommit = root ? readReviewFindingFixCommitV1(root, pending[row.rowId]) : row.fixCommit;
-            return decision === row.decision && fixed === row.fixed && fixCommit === row.fixCommit ? row
-                : { ...row, decision, fixed, fixCommit, decisionEditable: canAct && !fixed };
+            const undoDecisionRevision = pending[row.rowId] === undefined ? row.undoDecisionRevision : null;
+            return decision === row.decision && fixed === row.fixed && fixCommit === row.fixCommit
+                && undoDecisionRevision === row.undoDecisionRevision ? row
+                : { ...row, decision, fixed, fixCommit, undoDecisionRevision, decisionEditable: canAct && !fixed };
         });
         const retained = retainKeyedRows(previousRows.current, next, row => row.rowId);
         previousRows.current = retained;
@@ -768,6 +803,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         followUp,
         pendingQuestionByRowId,
         onDecide: decide,
+        onUndoDecision: undoDecision,
         onDecideMany: bulkDecide,
         onReopen: reopen,
         onAsk: askAboutRow,
@@ -786,6 +822,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             retryInSession: pendingApply?.accountLifetime === accountLifetime ? retryApply : null,
             runInNewSession: (rowIds?: readonly string[]) => applyPreparedPrompt('newSession', rowIds),
             copyPrompt: (rowIds?: readonly string[]) => applyPreparedPrompt('clipboard', rowIds),
+            prepareDraft: (rowIds?: readonly string[]) => withPreparedApply('draft', rowIds,
+                (result, lifetime) => buildReviewApplyDraft(result, lifetime.scope, roundCapture)),
             busy: isApplying,
             disabled: !sessionId || acceptedCount === 0 || hasPendingDecisions || isApplying,
             destinationDisabled: acceptedCount === 0 || hasPendingDecisions || isApplying,

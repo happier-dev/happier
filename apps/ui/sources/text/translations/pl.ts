@@ -1,3 +1,4 @@
+import { reviewOneByOne } from './features/reviewOneByOne.pl';
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
@@ -2469,6 +2470,7 @@ export const pl: TranslationStructure = {
     ...walkthroughTranslations.pl,
     ...walkthroughSettingsTranslations.pl,
     ...walkthroughStartTranslations.pl,
+    ...reviewOneByOne,
     ...reviewWalkthroughTranslations.pl,
     ...commitProposalTranslations.pl,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.pl,
@@ -10931,9 +10933,9 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       }) => `[${status}] [${severity}/${category}] ${title}`,
       status: {
         untriaged: "Oczekuje",
-        accept: "Wprowadź poprawkę",
-        reject: "Ignoruj",
-        defer: "Zdecyduj później",
+        accept: "Napraw",
+        reject: "Zostaw",
+        defer: "Później",
         needsRefinement: "Poproś o wyjaśnienie",
       },
       refinementPlaceholder: "Co wymaga wyjaśnienia?",

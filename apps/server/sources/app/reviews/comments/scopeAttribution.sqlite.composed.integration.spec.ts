@@ -672,6 +672,50 @@ it('preserves the actual human dismissal and revision through native Stop and a 
             expect(projectReviewRunTriage([final])).toEqual({ findings: [{ id: 'clawpatch-1', status: 'reject', comment: 'Inspected and rejected by the person.' }] });
             expect(JSON.parse(await readFile(join(native.state, 'findings', 'one.json'), 'utf8'))).toMatchObject({ status: 'open' });
             expect((await records.read(reviewId))?.rounds.map(round => round.state)).toEqual(['completed', 'cancelled', 'completed']);
+
+            const { act } = await import('react-test-renderer');
+            const { useReviewComments } = await import('../../../../../ui/sources/components/sessions/reviews/findings/useReviewRunComments');
+            const { makeShareEligibleForTest } = await import('@/testkit/shareEligibility.testkit');
+            const { inTx } = await import('@/storage/inTx');
+            const { setArtifactAccessGrantInTx } = await import('@/app/artifacts/artifactAccessService');
+            const home = createHomeHubArtifactHttpBoundary(account.id);
+            const fixture = await createSessionFilesViewFixture({ serverUrl: origin, accountId: account.id, credentials: { token },
+                serverIdentityId: await getOrCreateServerIdentityId(), machine: null, request: (url, init) => {
+                    const path = new URL(String(url)).pathname;
+                    if (path.startsWith('/v1/reviews/') || path.startsWith('/v1/artifacts') || path.startsWith('/v1/account/encryption'))
+                        return fetch(url, init);
+                    return home.request(url, init);
+                } });
+            let model!: ReturnType<typeof useReviewComments>;
+            function Client() {
+                model = useReviewComments({ reviewId, scope: { serverId: fixture.scope.serverId, accountId: account.id }, enabled: true });
+                return null;
+            }
+            const screen = await fixture.render(React.createElement(Client));
+            try {
+                const shown = () => model.comments.find(comment => comment.id === finding.id);
+                await vi.waitFor(() => expect(shown()).toMatchObject(decisionOf(human)));
+                expect(typeof model.undoDecision).toBe('function');
+                await act(async () => { expect(await model.undoDecision(finding.id, human.serverRevision)).toBe(true); });
+                const undone = await read();
+                expect(undone).toMatchObject({ state: 'open', reviewTriageStatus: 'needs_refinement', serverRevision: human.serverRevision + 1 });
+                await act(async () => { expect(await model.decide(finding.id, 'accept')).toBe(true); });
+                const ownNewChoice = await read();
+                const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+                await makeShareEligibleForTest(account.id, [editor.id]);
+                expect(await inTx(tx => setArtifactAccessGrantInTx(tx, { actorAccountId: account.id, artifactId: reviewId,
+                    principal: { kind: 'account', accountId: editor.id }, accessLevel: 'edit' }))).toMatchObject({ ok: true });
+                const editorToken = await createAccountTokenForTests(editor.id, { kind: 'account', authority: 'present_user' });
+                const edit = createCliReviewCommentActionExecutorFromCredentials({ credentials: { token: editorToken, encryption: null } });
+                const edited = ReviewCommentTransitionResponseV1Schema.parse(await edit('reviews.comments.transition',
+                    buildReviewTriageTransitionRequestV1({ comment: ownNewChoice, decision: 'defer', clientMutationId: randomUUID() }))).comment;
+                expect(edited.transitions.at(-1)).toMatchObject({ transitionedBy: { kind: 'user', userId: editor.id }, reviewTriageStatus: 'defer' });
+                await act(async () => { await model.refresh(); });
+                expect(shown()).toMatchObject(decisionOf(edited));
+                expect(await model.undoDecision(finding.id, ownNewChoice.serverRevision)).toBe(false);
+                expect(await model.undoDecision(finding.id, edited.serverRevision)).toBe(false);
+                expect(await read()).toEqual(edited);
+            } finally { await screen.unmount(); standardCleanup(); await fixture.dispose(); }
         });
     }, { authentication: 'real' });
 });

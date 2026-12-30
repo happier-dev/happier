@@ -1,3 +1,4 @@
+import { reviewOneByOne } from './features/reviewOneByOne.en';
 import { EXTERNAL_ACTION_ADMISSION_UNAVAILABLE_MESSAGE } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
@@ -11876,9 +11877,9 @@ const enSession = {
     }) => `[${status}] [${severity}/${category}] ${title}`,
     status: {
       untriaged: 'Pending',
-      accept: 'Implement fix',
-      reject: 'Ignore',
-      defer: 'Decide later',
+      accept: 'Fix it',
+      reject: 'Leave it',
+      defer: 'Later',
       needsRefinement: 'Ask for clarification',
     },
     refinementPlaceholder: 'What needs clarification?',
@@ -28007,6 +28008,7 @@ export const en: TranslationStructure = {
   ...walkthroughTranslations.en,
   ...walkthroughSettingsTranslations.en,
   ...walkthroughStartTranslations.en,
+  ...reviewOneByOne,
   ...reviewWalkthroughTranslations.en,
   ...commitProposalTranslations.en,
   sessionRemotePermissionGrants: enSessionRemotePermissionGrants,

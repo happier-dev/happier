@@ -28,6 +28,7 @@ import {
 import { t } from '@/text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ItemLoadStateRows, type ItemLoadState } from '@/components/ui/lists/ItemLoadStateRows';
 import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
@@ -106,6 +107,8 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
      */
     followsSection?: boolean;
     hasMore?: boolean;
+    /** Opens the findings that still wait for a decision one at a time; absent when none does. */
+    onOneByOne?: () => void;
     revealRequest?: Readonly<{ key: string; onlyAtStart?: boolean; onHandled?: () => void }>;
     testID?: string;
   }>,
@@ -206,9 +209,11 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
         accessibilityLabel={t('runPage.review.findings')}
       />
       </View>
-      {selection && precisePointer && !selecting ? <View style={styles.selectControl}>
-        <TextLinkButton testID="review-findings:select-mode" tone="strong"
-          label={t('sessionsList.selectionSelect')} onPress={() => selection.store.enter()} />
+      {(props.onOneByOne || (selection && precisePointer)) && !selecting ? <View style={styles.selectControl}>
+        {props.onOneByOne ? <RoundButton testID="review-findings:one-by-one" size="small" display="secondary"
+          title={t('reviewOneByOne.open')} onPress={props.onOneByOne} /> : null}
+        {selection && precisePointer ? <View><TextLinkButton testID="review-findings:select-mode" tone="strong"
+          label={t('sessionsList.selectionSelect')} onPress={() => selection.store.enter()} /></View> : null}
       </View> : null}
       </View>
       {props.hasMore && active !== 'all' ? <SurfaceStateCard testID="review-detail:filtered-within-loaded"
@@ -271,7 +276,9 @@ const styles = StyleSheet.create((theme) => ({
   selectControl: {
     marginTop: HAPPIER_SEGMENTED_METRICS.trackPaddingPx,
     minHeight: HAPPIER_SEGMENTED_METRICS.pills.labelSlotPx + 2 * (HAPPIER_SEGMENTED_METRICS.pills.paddingVerticalPx + 1),
-    justifyContent: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s12,
   },
   rows: { paddingHorizontal: theme.space.s16 },
   // A severity's name is a short word: its placeholder bar keeps a short title's length (as a page title's does).

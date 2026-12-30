@@ -420,16 +420,49 @@ export function ensureReviewRunComments(params: ReviewRunCommentsTarget & Readon
     return loadReviewRunComments(params);
 }
 
+const UNDO_DECISION_MUTATION_PREFIX = 'review-finding-decision-undo:';
+
+type ReviewFindingDecisionWriteTarget = ReviewRunCommentsTarget & Readonly<{
+    commentId: string;
+    execute?: ReviewCommentUiActionExecutor;
+}>;
+
+type ReviewFindingDecisionWrite = ReviewFindingDecisionWriteTarget & Readonly<{ decision: ReviewTriageStatus }>;
+
+/** The latest explicit decision can be undone by its author while that revision is still current. */
+export function readOwnReviewFindingDecisionUndo(comment: ReviewCommentV1, accountId: string):
+    Readonly<{ serverRevision: number; decision: ReviewTriageStatus }> | null {
+    if (!comment.findingIdentity || comment.parentCommentId || comment.flags.redacted || comment.tombstone
+        || comment.state === 'resolved') return null;
+    const latestIndex = comment.transitions.length - 1;
+    const latest = comment.transitions[latestIndex];
+    if (!latest || latest.transitionedBy.kind !== 'user' || latest.transitionedBy.userId !== accountId
+        || !latest.reviewTriageStatus || latest.reviewTriageStatus === 'needs_refinement'
+        || latest.clientMutationId?.startsWith(UNDO_DECISION_MUTATION_PREFIX)) return null;
+    const previous = comment.transitions.findLast((transition, index) => index < latestIndex && transition.reviewTriageStatus !== undefined);
+    const decision = readReviewFindingDecisionV1(previous?.reviewTriageStatus, latest.fromState);
+    return { serverRevision: comment.serverRevision, decision: decision === 'undecided' ? 'needs_refinement' : decision };
+}
+
+export function undoReviewRunFindingDecision(params: ReviewFindingDecisionWriteTarget & Readonly<{
+    expectedServerRevision: number;
+}>): Promise<boolean> {
+    const comment = readReviewRunComments(params).comments.find(item => item.id === params.commentId);
+    if (!comment || comment.serverRevision !== params.expectedServerRevision) return Promise.resolve(false);
+    const undo = readOwnReviewFindingDecisionUndo(comment, params.scope.accountId);
+    return undo ? writeReviewRunFindingDecision({ ...params, decision: undo.decision }, undo.serverRevision) : Promise.resolve(false);
+}
+
 /**
  * Records a finding's decision on its comment. Resolves `true` once the server confirms it; on a
  * conflict or failure the comments are reloaded (so the latest decision shows), then the original
  * failure reaches the caller. The write queue remains available for its next decision.
  */
-export function decideReviewRunFinding(params: ReviewRunCommentsTarget & Readonly<{
-    commentId: string;
-    decision: ReviewTriageStatus;
-    execute?: ReviewCommentUiActionExecutor;
-}>): Promise<boolean> {
+export function decideReviewRunFinding(params: ReviewFindingDecisionWrite): Promise<boolean> {
+    return writeReviewRunFindingDecision(params);
+}
+
+function writeReviewRunFindingDecision(params: ReviewFindingDecisionWrite, undoRevision?: number): Promise<boolean> {
     const entry = entryFor(params);
     const execute = resolveReviewCommentExecutor(params.scope, params.execute);
     const writeKey = commentWriteKey(params.scope, params.commentId);
@@ -440,19 +473,20 @@ export function decideReviewRunFinding(params: ReviewRunCommentsTarget & Readonl
     const write = previous.then(async () => {
         const comment = entry.snapshot.comments.find((item) => item.id === params.commentId);
         try {
+            // A queued undo still addresses the choice the person saw, even when a newer write has settled.
+            if (undoRevision !== undefined && comment?.serverRevision !== undoRevision) return false;
             if (!comment) throw new Error('review_comment_reference_unavailable');
             const request = buildReviewTriageTransitionRequestV1({
                 comment,
                 decision: params.decision,
-                clientMutationId: `review-finding-decision:${randomUUID()}`,
+                clientMutationId: `${undoRevision === undefined ? 'review-finding-decision:' : UNDO_DECISION_MUTATION_PREFIX}${randomUUID()}`,
             });
             const sameDecision = readReviewFindingDecisionV1(comment.reviewTriageStatus, comment.state) === params.decision
                 || (params.decision === 'needs_refinement' && comment.reviewTriageStatus === params.decision);
-            if (sameDecision && request.toState === comment.state) {
-                return;
-            }
+            if (sameDecision && request.toState === comment.state) return true;
             const response = await execute('reviews.comments.transition', request) as ReviewCommentTransitionResponseV1;
             recordReviewCommentWrites([response.comment], params.scope);
+            return true;
         } catch (error) {
             if (entries.has(keyOf(entry.target))) await loadReviewRunComments({ ...entry.target, execute }).catch(() => undefined);
             throw error;
@@ -465,8 +499,8 @@ export function decideReviewRunFinding(params: ReviewRunCommentsTarget & Readonl
         }
     });
     // Failed writes settle this caller, while later decisions still enter the same queue.
-    chain.write = write.catch(() => undefined);
-    return write.then(() => true);
+    chain.write = write.then(() => undefined, () => undefined);
+    return write;
 }
 
 export type ReviewCommentReplyIdentity = Readonly<{ parentCommentId: string; clientMutationId: string }>;

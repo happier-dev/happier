@@ -1,3 +1,4 @@
+import { reviewOneByOne } from './features/reviewOneByOne.ja';
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
@@ -2615,6 +2616,7 @@ export const ja: TranslationStructure = {
     ...walkthroughTranslations.ja,
     ...walkthroughSettingsTranslations.ja,
     ...walkthroughStartTranslations.ja,
+    ...reviewOneByOne,
     ...reviewWalkthroughTranslations.ja,
     ...commitProposalTranslations.ja,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.ja,
@@ -11405,9 +11407,9 @@ localTailscale: {
       }) => `[${status}] [${severity}/${category}] ${title}`,
       status: {
         untriaged: "未決定",
-        accept: "修正を実装",
-        reject: "無視",
-        defer: "後で決める",
+        accept: "直す",
+        reject: "そのまま",
+        defer: "あとで",
         needsRefinement: "説明を求める",
       },
       refinementPlaceholder: "何を確認したいですか？",

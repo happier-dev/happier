@@ -1,3 +1,4 @@
+import { reviewOneByOne } from './features/reviewOneByOne.de';
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
@@ -2212,6 +2213,7 @@ export const de: TranslationStructure = {
     ...walkthroughTranslations.de,
     ...walkthroughSettingsTranslations.de,
     ...walkthroughStartTranslations.de,
+    ...reviewOneByOne,
     ...reviewWalkthroughTranslations.de,
     ...commitProposalTranslations.de,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.de,
@@ -11148,9 +11150,9 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             }) => `[${status}] [${severity}/${category}] ${title}`,
             status: {
                 untriaged: 'Offen',
-                accept: 'Fix umsetzen',
-                reject: 'Ignorieren',
-                defer: 'Später entscheiden',
+                accept: 'Beheben',
+                reject: 'So lassen',
+                defer: 'Später',
                 needsRefinement: 'Um Klärung bitten',
             },
             refinementPlaceholder: 'Was muss geklärt werden?',
