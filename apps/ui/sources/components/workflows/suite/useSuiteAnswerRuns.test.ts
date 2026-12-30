@@ -1,5 +1,6 @@
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import type { WorkflowAnswerRecordingV1, WorkflowRunStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { BrowserRequestRulesV1Schema } from '@happier-dev/protocol/browser/requestRules/v1';
+import type { WorkflowAnswerRecordingV1, WorkflowRunStateV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -9,6 +10,7 @@ import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAc
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import type { SuiteOutsideServices } from '@/sync/domains/workflows/workflowSuiteStartingState';
 
 const actions = vi.hoisted(() => ({ calls: [] as { actionId: string; input: Record<string, unknown>; project?: unknown }[],
     answer: (_actionId: string, _input: Record<string, unknown>): unknown => undefined }));
@@ -37,6 +39,7 @@ const { sync } = await import('@/sync/syncEngine');
 
 const SUITE = '00000000-0000-4000-8000-00000000000a';
 const EARLIER = '00000000-0000-4000-8000-00000000000b';
+const NEWEST = '00000000-0000-4000-8000-00000000000c';
 const scope = { serverId: 'home', accountId: 'alice' };
 const PLACE = { serverId: 'home', machineId: 'laptop', directory: '/work/ledger' };
 const DEFINITION: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, purpose: 'suite', blocks: [
@@ -51,14 +54,15 @@ const DEFINITION: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {},
 ] };
 let lifetime: ServerAccountScopeLifetime;
 /** What the Home knows of the suite's newest Run. */
-let run: { id: string; state: WorkflowRunStateV1; revision: number; answerRecording?: WorkflowAnswerRecordingV1 } | null = null;
+let run: { id: string; state: WorkflowRunStateV1; revision: number; createdAt?: string; answerRecording?: WorkflowAnswerRecordingV1; outsideServiceOrigins?: string[] | null } | null = null;
+let previousRuns: WorkflowRunSummaryV1[] = [];
 
 const summary = () => createWorkflowRunSummaryFixture({ ownerAccountId: 'alice', origin: { kind: 'direct' }, sourceArtifactId: SUITE, machineId: 'laptop',
     // The Home always says which reading of the Run's progress this is.
     stepProgressCurrentness: { recordId: 'root', attempt: '0', contentRevision: String(run!.revision) }, availability: { pause: false, cancel: run!.state === 'running' }, ...run! });
 function home(actionId: string, input: Record<string, unknown>): unknown {
     switch (actionId) {
-        case 'workflow.run.list': return { ok: true, result: { runs: run ? [summary()] : [], metadataByRunId: {} } };
+        case 'workflow.run.list': return { ok: true, result: { runs: run ? [summary(), ...previousRuns] : previousRuns, metadataByRunId: {} } };
         case 'workflow.run.start': run = { id: String(input.runId), state: 'running', revision: 1 }; return { ok: true, result: { run: summary(), admission: 'created' } };
         case 'workflow.run.get': return { ok: true, result: { run: summary(), callerAccess: { canEdit: true }, definition: DEFINITION, authoredDefinition: DEFINITION, checkpoint: null, acceptedContext: {
             startedBy: 'user', source: { kind: 'inline' }, inputs: {}, machineId: 'laptop', executionTarget: { kind: 'detached_run' }, materializedLeaves: [], frozenChildren: {},
@@ -73,10 +77,11 @@ function arrive(next: Partial<NonNullable<typeof run>>) {
     getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(summary())], scope);
 }
 const inputsOf = (actionId: string) => actions.calls.filter(call => call.actionId === actionId).map(call => call.input);
-const open = (suiteId: string | null = SUITE) => renderHook(() => useSuiteAnswerRuns(suiteId, PLACE, lifetime));
+const open = (suiteId: string | null = SUITE, services?: SuiteOutsideServices) =>
+    renderHook(() => useSuiteAnswerRuns(suiteId, PLACE, lifetime, services));
 
 beforeEach(() => {
-    actions.calls = []; actions.answer = home; run = null;
+    actions.calls = []; actions.answer = home; run = null; previousRuns = [];
     // The Home's Project rows come from the fixture below.
     vi.spyOn(sync, 'acquireAccountInventories').mockReturnValue(() => {});
     getStorage().setState({ profileScope: scope, workflowRunsById: {}, workflowRunDetailsById: {}, workflowRunListWindows: {} });
@@ -110,10 +115,50 @@ it('finds the recording that goes on when the page is opened again, with the ser
     await vi.waitFor(() => expect(hook.getCurrent()!.latest).toMatchObject({ id: EARLIER, serviceId: 'maps', startedHere: false, recording: { status: 'recording', count: 2 } }));
 });
 
-it('leaves an ordinary Run of the suite alone, and a suite that nobody saved can’t record', async () => {
-    run = { id: EARLIER, state: 'running', revision: 3 };
+it('shows only origins from the latest Run that are outside the saved request rules', async () => {
+    run = { id: EARLIER, state: 'succeeded', revision: 2, outsideServiceOrigins: ['https://earlier.example'] };
+    previousRuns = [summary()];
+    run = { id: NEWEST, state: 'succeeded', revision: 3, createdAt: '2026-09-09T10:00:00.000Z', outsideServiceOrigins: [
+        'https://api.covered.example', 'https://assets.example:8443', 'https://covered.example', 'https://saved.example',
+    ] };
+    const { services } = BrowserRequestRulesV1Schema.parse({ v: 1, services: [
+        { id: 'saved', name: 'Saved', origins: ['https://saved.example'], mode: 'block' },
+        { id: 'wildcard', name: 'Covered subdomains', origins: ['https://*.covered.example'], mode: 'passThrough' },
+    ] });
+    const hook = await open(SUITE, services);
+    const rows = [
+        { id: expect.any(String), name: 'assets.example', origins: ['https://assets.example:8443'], mode: 'passThrough' },
+        { id: expect.any(String), name: 'covered.example', origins: ['https://covered.example'], mode: 'passThrough' },
+    ];
+    await vi.waitFor(() => expect(hook.getCurrent()!.outsideServices).toEqual(rows));
+    expect(hook.getCurrent()!.latest).toBeNull();
+    const shown = hook.getCurrent()!.outsideServices;
+
+    // A Run control reply advances the parent but carries no opened root progress.
+    const { stepProgressCurrentness: _previousProgress, outsideServiceOrigins: _previousOrigins, ...control } = summary();
+    await act(async () => getStorage().getState().upsertWorkflowRuns([
+        workflowRunRowFromSummary({ ...control, revision: control.revision + 1 }),
+    ], scope));
+    expect(hook.getCurrent()!.outsideServices).toBe(shown);
+
+    // Opening newer progress brings in another origin at the same parent revision.
+    const opened = createWorkflowRunSummaryFixture({ ...summary(), revision: control.revision + 1,
+        stepProgress: null, stepProgressCurrentness: { recordId: 'root', attempt: '0', contentRevision: '4' },
+        outsideServiceOrigins: [...run.outsideServiceOrigins!, 'https://later.example'].sort(),
+    });
+    await act(async () => getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(opened)], scope));
+    expect(hook.getCurrent()!.outsideServices).toEqual([...shown,
+        { id: expect.any(String), name: 'later.example', origins: ['https://later.example'], mode: 'passThrough' },
+    ]);
+});
+
+it('leaves a legacy Run of the suite alone, and a suite that nobody saved can’t record', async () => {
+    run = { id: EARLIER, state: 'succeeded', revision: 2, outsideServiceOrigins: ['https://earlier.example'] };
+    previousRuns = [summary()];
+    run = { id: NEWEST, state: 'succeeded', revision: 3, createdAt: '2026-09-09T10:00:00.000Z' };
     const hook = await open();
     await vi.waitFor(() => expect(inputsOf('workflow.run.list')).not.toHaveLength(0));
     expect(hook.getCurrent()!.latest).toBeNull();
+    expect(hook.getCurrent()!.outsideServices).toEqual([]);
     expect((await open(null)).getCurrent()).toBeNull();
 });

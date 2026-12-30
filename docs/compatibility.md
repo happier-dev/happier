@@ -2027,6 +2027,16 @@ the added correspondence and older stored readers cannot recover it. The
 inspected `../0.2` frontier `24731ff73c` has no Workflow progress module. No
 database migration, wire epoch, or mixed-development adapter is introduced.
 
+## Suite Run outside services (unreleased 0.3)
+
+A suite Run can retain the outside HTTP and HTTPS origins its managed Browser
+pages request. The optional `outsideServiceOrigins` field lives in the existing
+account-mode root progress envelope. Authorized Run list and detail reads open it
+for the suite's reader. Runs saved without the field contribute no suggestions.
+Existing strict development readers need matching 0.3 builds to read records
+and summaries carrying the field. This uses the existing storage format and
+requires no database migration.
+
 ## Workflow terminal failure codes (unreleased 0.3)
 
 The installed daemon's Workflow storage transition accepts optional `errorCode`

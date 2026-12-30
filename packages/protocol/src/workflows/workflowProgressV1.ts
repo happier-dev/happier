@@ -10,6 +10,7 @@ import { WorkflowListedRepositorySourceV1Schema, WorkflowRepositoryDigestV1Schem
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { BrowserHttpOriginV1Schema } from '../browser/url.js';
 import { WorkflowAddressedReadingV1Schema, WorkflowCheckReadingV1Schema } from './workflowReadingV1.js';
 import { WorkflowTargetUnavailableReasonV1Schema } from './workflowTargetUnavailableReasonV1.js';
 import { WorkflowPaidWorkObservationV1Schema } from './workflowRunStorageV1.js';
@@ -317,6 +318,7 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   stepProgress: z.optional(z.nullable(WorkflowRunStepProgressV1Schema)),
   stepProgressCurrentness: z.optional(z.nullable(WorkflowRunStepProgressCurrentnessV1Schema)),
   answerRecording: z.optional(z.nullable(WorkflowAnswerRecordingV1Schema)),
+  outsideServiceOrigins: z.optional(z.nullable(z.array(BrowserHttpOriginV1Schema))),
   /** Opened root progress. Null clears the wait; omission supplies no root observation. */
   startWaitReason: z.optional(z.nullable(z.literal(WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1))),
   /** Authorized attention-list projection; null clears a hold, omission preserves a prior observation. */
@@ -811,6 +813,7 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   /** Authenticated ordered destination rows stored separately from this root envelope. */
   destinationSnapshotDigest: z.optional(z.string().check(z.regex(/^[0-9a-f]{64}$/))),
   answerRecording: z.optional(WorkflowAnswerRecordingV1Schema),
+  outsideServiceOrigins: z.optional(z.array(BrowserHttpOriginV1Schema)),
   /** Evaluated Notify me conditions keyed by the exact physical result, retained only on the mutable root. */
   resultProvenance: z.optional(WorkflowResultProvenanceV1Schema),
   /** Private condition state copied from the preceding retained successful Run and updated on this root. */
@@ -871,6 +874,9 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   }
   if (value.observedAgentTurns !== undefined && !isRoot) {
     context.addIssue({ code: 'custom', path: ['observedAgentTurns'], message: 'Agent turn count belongs to the root frame' });
+  }
+  if (value.outsideServiceOrigins !== undefined && !isRoot) {
+    context.addIssue({ code: 'custom', path: ['outsideServiceOrigins'], message: 'Outside service origins belong to the root frame' });
   }
   if (value.answerRecording !== undefined && !isRoot) {
     context.addIssue({ code: 'custom', path: ['answerRecording'], message: 'Answer recording belongs to the root frame' });
@@ -1102,6 +1108,7 @@ export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject
   discussionReplyTo: z.optional(WorkflowDiscussionOriginV1Schema),
   wait: z.optional(WorkflowWaitMetadataV1Schema),
   answerRecording: z.optional(WorkflowAnswerRecordingV1Schema),
+  outsideServiceOrigins: z.optional(z.array(BrowserHttpOriginV1Schema)),
   resultProvenance: z.optional(WorkflowResultProvenanceV1Schema),
   alertConditionStates: z.optional(WorkflowAlertConditionStatesV1Schema),
   checkReading: z.optional(WorkflowCheckReadingV1Schema),

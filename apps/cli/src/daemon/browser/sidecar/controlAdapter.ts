@@ -3,7 +3,7 @@ import { BROWSER_HOVERED_LINK_BINDING, buildBrowserHoveredLinkScript } from '@ha
 import type { BrowserDaemonViewV1 } from '@happier-dev/protocol/browser/control/v1';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { BrowserEventV1Schema, BrowserTitleChangedEventV1Schema } from '@happier-dev/protocol/browser/events/v1';
-import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
+import { BrowserHttpUrlV1Schema, readBrowserOutsideServiceOrigin } from '@happier-dev/protocol/browser/url';
 import type { BrowserEventV1, BrowserCommandDispatchResultV1, BrowserCommandErrorCodeV1, BrowserCommandV1, BrowserSidecarErrorCodeV1, BrowserProfileV1, BrowserViewTargetV1, BrowserPlatformV1 } from '@happier-dev/protocol';
 import type { SurfaceInputControl } from '../../surfaces/inputControl';
 import { isBrowserSidecarCdpCommandNotDispatched, type BrowserSidecarCdpTransportError } from './cdpTransport';
@@ -256,6 +256,7 @@ type BoundView = BrowserSidecarCdpPageHandle & {
     frameId?: string;
     captureScoped?: true;
     detachLifetime?: () => void;
+    detachOutsideServices?: () => void;
 };
 
 type InitialDocumentResult = 'committed' | 'runtime_unavailable' | 'view_closed' | 'stale_navigation';
@@ -406,6 +407,7 @@ export function createBrowserSidecarCdpControlAdapter(
 
     function unbindView(view: BoundView, sourceDestroyed = false, unavailableReason?: string): BrowserEventV1 {
         view.detachLifetime?.();
+        view.detachOutsideServices?.();
         settleDocument(view, 'view_closed');
         const event: BrowserEventV1 = { eventId: `cdp:${++eventSequence}`, occurredAt: Date.now(),
             browserSessionId: view.browserSessionId, viewId: view.viewId, navigationGeneration: view.state.navigationGeneration,
@@ -942,12 +944,33 @@ export function createBrowserSidecarCdpControlAdapter(
         const key = browserViewKey(command);
         const previous = boundViews.get(key);
         let targetToClose: string | undefined;
+        let detachOutsideServices: (() => void) | undefined;
+        const observeOrigin = scope.observeOutsideServiceOrigin;
+        const appOrigin = observeOrigin ? URL.parse(url)?.origin : undefined;
         try {
             const page = await input.transport.openPage({
                 ...scope,
                 url,
                 focus: command.focus ?? true,
-                ...(!lifetime && beforeNavigation.size ? { beforeNavigate: async (handle, navigationScope) => {
+                ...(!lifetime && (beforeNavigation.size || observeOrigin) ? { beforeNavigate: async (handle, navigationScope) => {
+                    if (observeOrigin && handle.sessionId) {
+                        detachOutsideServices = input.transport.subscribeCdpEvents?.(event => {
+                            if (event.sessionId !== handle.sessionId || event.method !== 'Network.requestWillBeSent'
+                                || input.resolveInputControl?.(command)?.isObservationHeld()) return;
+                            const origin = readBrowserOutsideServiceOrigin(recordValue(event.params?.request)?.url);
+                            if (origin && origin !== appOrigin && origin !== readBrowserOutsideServiceOrigin(event.params?.documentURL)) {
+                                observeOrigin(origin);
+                            }
+                        });
+                        if (detachOutsideServices) {
+                            try {
+                                await input.transport.dispatchPageCommand({ ...navigationScope, ...handle, method: 'Network.enable' });
+                            } catch {
+                                detachOutsideServices();
+                                detachOutsideServices = undefined;
+                            }
+                        }
+                    }
                     await Promise.all([...beforeNavigation].map(listener => listener(command, handle, navigationScope)));
                 } } : {}),
             });
@@ -989,6 +1012,9 @@ export function createBrowserSidecarCdpControlAdapter(
             if (previous) openedView.state = { ...openedView.state,
                 navigationGeneration: previous.state.navigationGeneration + 1 + openedView.state.navigationGeneration };
             previous?.detachLifetime?.();
+            previous?.detachOutsideServices?.();
+            openedView.detachOutsideServices = detachOutsideServices;
+            detachOutsideServices = undefined;
             if (previous) settleDocument(previous, 'stale_navigation');
             boundViews.set(key, openedView);
             terminalViews.delete(key);
@@ -1027,6 +1053,7 @@ export function createBrowserSidecarCdpControlAdapter(
         } catch {
             return cdpFailure(command);
         } finally {
+            detachOutsideServices?.();
             releaseCdpListener();
             if (targetToClose) await closeUnboundPage(targetToClose);
         }
@@ -1069,6 +1096,7 @@ export function createBrowserSidecarCdpControlAdapter(
             const view = boundViews.get(key);
             if (!view) return;
             view.detachLifetime?.();
+            view.detachOutsideServices?.();
             settleDocument(view, 'view_closed');
             boundViews.delete(key);
             emitLifecycle({ type: 'unbound', browserSessionId: view.browserSessionId, viewId: view.viewId, transferred: true });

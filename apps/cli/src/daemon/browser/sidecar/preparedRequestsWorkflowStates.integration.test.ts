@@ -53,7 +53,7 @@ function actionContext(surface: 'agent' | 'cli', browserRequestRulesRun?: Runtim
 type Recording = Parameters<NonNullable<Parameters<typeof createWorkflowCoordinator>[0]['retainAnswerRecording']>>[0];
 
 describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across Workflow dispatches', () => {
-  async function setup(approvalDeps?: Partial<ActionExecutorDeps>, machineAdmission?: RuntimeActionExecuteArgs['context']['machineAdmission']) {
+  async function setup(approvalDeps?: Partial<ActionExecutorDeps>, machineAdmission?: RuntimeActionExecuteArgs['context']['machineAdmission'], outsideServices = false) {
     const root = await mkdtemp(join(tmpdir(), 'happier-probe-'));
     if (managedBrowserToolsRoot) vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedBrowserToolsRoot);
     const leaked: string[] = [];
@@ -74,6 +74,22 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         return;
       }
       leaked.push(q.url ?? '');
+      if (q.url === '/outside-services') {
+        const port = (sealed.address() as AddressInfo).port;
+        const addresses = [
+          '/same-origin',
+          `http://127.0.0.1:${port}/loopback`,
+          `http://one.suite-fixture.test:${port}/one?secret=hidden`,
+          `http://one.suite-fixture.test:${port}/again`,
+          `http://two.suite-fixture.test:${port}/two`,
+        ];
+        r.setHeader('content-type', 'text/html');
+        r.end(`<!doctype html><link rel="icon" href="data:,"><body><script>
+          Promise.all(${JSON.stringify(addresses)}.map(url => fetch(url, {mode: 'no-cors'})))
+            .then(() => {document.body.textContent = 'services reached'});
+        </script>`);
+        return;
+      }
       if (q.url?.startsWith('/record-')) r.setHeader('content-type', 'text/html');
       if (q.url === '/record-second') r.setHeader('X-Api-Key', 'fixture-late-credential');
       r.end(q.url?.startsWith('/record-') ? '<link rel="icon" href="data:,">real service' : 'real service');
@@ -86,7 +102,9 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       resolveManagedCandidate: resolvePreparedRequestsChromium,
       createLaunchOwnerFactory: options => createBrowserSidecarLaunchOwnerControlAdapterFactory({ ...options,
         spawnProcess: (file, args) => {
-          chromium = spawn(file, [...args], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
+          chromium = spawn(file, [...args, ...(outsideServices ? [
+            '--no-proxy-server', '--host-resolver-rules=MAP *.suite-fixture.test 127.0.0.1',
+          ] : [])], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
           return chromium;
         } }),
     })({ machineId: 'machine' });
@@ -994,6 +1012,69 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       } finally { await t.close(); }
     },
   );
+
+  it('records only the distinct outside origins reached by a suite without rules', async () => {
+    const t = await setup(undefined, undefined, true);
+    try {
+      const browser = automaticBrowserActions(t);
+      const child = t.def([
+        t.leaf('open', 'browser.view.open', { kind: 'openView', platform: 'web', engineOverride: 'managed', target: {
+          kind: 'externalUrl', targetId: 'app', url: t.address.replace('localhost', 'app.suite-fixture.test') + '/outside-services',
+        } }),
+        browser.list,
+      ], { purpose: 'test' });
+      const snapshot = await t.accept(t.def([
+        { kind: 'workflow', id: 'member', workflowRef: t.childRef, input: {} },
+      ], { purpose: 'suite' }), child, undefined, randomUUID());
+      t.inspectOpenView((browserId, viewId) => t.readBody(browserId, viewId, 'services reached'));
+
+      const accountId = 'workflow-requester';
+      const machineId = 'machine';
+      const runId = randomUUID();
+      const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+      const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+        acceptedSnapshot: snapshot,
+      }));
+      const home = createWorkflowRunStorageTestkit({ accountId, machineId, runId, origin: { kind: 'direct' }, acceptedEnvelope });
+      const coordinate = createProductionWorkflowRunCoordinator({
+        token: 'token', accountId, machineId, storage: home,
+        execution: {
+          credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+          serverId: 'home', machineAdmissionTransport: vi.fn() as never,
+          resolveExistingSessionConversation: async () => null,
+          detachedRun: { actionExecutor: t.executor, resolveSessionConversation: async () => null } as never,
+          action: { executor: t.executor, buildContext: async params => ({ ...buildWorkflowActionContext(params), bypassApprovals: true }),
+            observeRun: async () => { throw new Error('unexpected observation'); } },
+        },
+        resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+        resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+        isAcceptedAuthorizationCurrent: async () => true,
+        workspaceScm: {
+          realizeWorktree: async () => { throw new Error('unexpected worktree'); },
+          inspectLocation: async () => ({ canonicalPath: t.root,
+            inspection: { rootPath: t.root, isGitRepository: true, isWorktree: false, branch: 'main', committedRevision: 'abc' } }),
+          verifyRecordedWorkspace: async () => 'available',
+        },
+      });
+      const result = await coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope, accountCurrentness: witness });
+      expect(result, JSON.stringify({ result, requests: t.leaked })).toMatchObject({ state: 'succeeded' });
+      expect(t.leaked).toEqual(expect.arrayContaining(['/same-origin', '/loopback', '/one?secret=hidden', '/again', '/two']));
+      const row = home.rows().find(row => row.index.parentRecordId === null)!;
+      expect(openWorkflowProgressSnapshotV1({
+        mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: row.index.id,
+          sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
+          memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt },
+        destinationEnvelopes: row.destinationEnvelopes,
+      })).toMatchObject({ kind: 'available', content: {
+        outsideServiceOrigins: [
+          t.address.replace('localhost', 'one.suite-fixture.test'),
+          t.address.replace('localhost', 'two.suite-fixture.test'),
+        ],
+      } });
+    } finally { await t.close(); }
+  });
 
   function automaticBrowserActions(t: Awaited<ReturnType<typeof setup>>) {
     const { browserSessionId, viewId, commandId, ...open } = t.open();

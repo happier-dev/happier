@@ -1,3 +1,4 @@
+import { compileBrowserRequestOriginDecisionV1 } from '@happier-dev/protocol/browser/requestRules/v1';
 import * as React from 'react';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -5,7 +6,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { projectWorkflowCaptureMetadata } from '@/sync/domains/workflows/workflowCaptureMetadata';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
-import { readSuiteStartingState } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import { readSuiteStartingState, type SuiteOutsideServices } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { useWorkflowRun } from '@/sync/store/hooks';
 
 import { useWorkflowRunWindow } from '../library/workflowLibraryReads';
@@ -15,9 +16,15 @@ import type { SuiteAnswerRun, SuiteAnswerRuns } from './useSuiteAnswerRecording'
 import type { SuitePlace } from './suiteStartingStateSources';
 
 const ignoreFailure = () => {};
+const NO_OUTSIDE_SERVICES: SuiteOutsideServices = [];
 
-/** The Runs of a saved suite that record answers, through the ordinary start, stop and reads of a Run. Null for a suite that isn't saved on the Home. */
-export function useSuiteAnswerRuns(suiteId: string | null, place: SuitePlace | null, accountLifetime: ServerAccountScopeLifetime | null | undefined): SuiteAnswerRuns | null {
+/** Outside services and answer recording from the newest Run of a suite saved on the Home. */
+export function useSuiteAnswerRuns(
+    suiteId: string | null,
+    place: SuitePlace | null,
+    accountLifetime: ServerAccountScopeLifetime | null | undefined,
+    services: SuiteOutsideServices = NO_OUTSIDE_SERVICES,
+): (SuiteAnswerRuns & Readonly<{ outsideServices: SuiteOutsideServices }>) | null {
     const activeLifetime = useActiveServerAccountScopeLifetime(accountLifetime === undefined);
     const lifetime = accountLifetime === undefined ? activeLifetime : accountLifetime;
     const { rows } = useWorkflowRunWindow(`source:${suiteId ?? ''}`, { enabled: suiteId !== null, ...(accountLifetime === undefined ? {} : { accountLifetime }) });
@@ -29,6 +36,19 @@ export function useSuiteAnswerRuns(suiteId: string | null, place: SuitePlace | n
     const newest = rows[0]?.summary ?? null;
     const own = startedRow?.summary ?? null;
     const summary = own !== null && (newest === null || newest.id === own.id || newest.createdAt <= own.createdAt) ? own : newest;
+    const origins = summary?.outsideServiceOrigins;
+    const outsideServices = React.useMemo((): SuiteOutsideServices => {
+        if (!origins?.length) return NO_OUTSIDE_SERVICES;
+        const existing = compileBrowserRequestOriginDecisionV1({ v: 1, services: [...services] });
+        const savedIds = new Set(services.map(service => service.id));
+        const discovered = origins.flatMap(origin => {
+            if (existing(origin)) return [];
+            let id = `observed:${encodeURIComponent(origin)}`;
+            while (savedIds.has(id)) id += ':';
+            return [{ id, name: new URL(origin).hostname, origins: [origin], mode: 'passThrough' as const }];
+        });
+        return discovered.length === 0 ? NO_OUTSIDE_SERVICES : discovered;
+    }, [origins, services]);
     const recording = summary?.answerRecording;
     const startedHere = summary !== null && summary.id === started?.runId;
     const knownService = startedHere ? started.serviceId : recording?.status === 'saved' ? recording.serviceId : null;
@@ -53,5 +73,6 @@ export function useSuiteAnswerRuns(suiteId: string | null, place: SuitePlace | n
         await createWorkflowRunDetailActions({ accountLifetime: lifetime }).cancelCurrentRun({ runId, expectedRevision: summary.revision }, lifetime.isCurrent);
     });
     const cancelStart = runNow.pendingStop?.cancel ?? null;
-    return React.useMemo(() => suiteId === null || place === null ? null : { latest, start, cancelStart, stop }, [cancelStart, latest, place, start, stop, suiteId]);
+    return React.useMemo(() => suiteId === null || place === null ? null : { latest, outsideServices, start, cancelStart, stop },
+        [cancelStart, latest, outsideServices, place, start, stop, suiteId]);
 }

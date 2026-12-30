@@ -467,7 +467,7 @@ export const WorkflowRunCallerAccessV1Schema = lazyZodSchema(() => z.strictObjec
   canEdit: z.boolean(),
   historyOnly: z.optional(z.literal(true)),
 }));
-const workflowRunMembershipPrivateFields = ['where', 'sourceWorkflow', 'startedBy', 'heldStep', 'stepProgress', 'stepProgressCurrentness', 'answerRecording', 'startWaitReason', 'usageSummary'] as const satisfies readonly (keyof WorkflowRunSummaryV1)[];
+const workflowRunMembershipPrivateFields = ['where', 'sourceWorkflow', 'startedBy', 'heldStep', 'stepProgress', 'stepProgressCurrentness', 'answerRecording', 'outsideServiceOrigins', 'startWaitReason', 'usageSummary'] as const satisfies readonly (keyof WorkflowRunSummaryV1)[];
 
 /** Project a trusted, possibly opened Run row to the public membership contract. */
 export function projectWorkflowRunMembershipV1(run: WorkflowRunSummaryV1): Omit<WorkflowRunSummaryV1, typeof workflowRunMembershipPrivateFields[number]> {

@@ -261,11 +261,12 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
     async function openPage(pageInput: BrowserSidecarCdpOpenPageInput): Promise<BrowserSidecarCdpOpenedPage> {
         const scope = { signal: pageInput.signal, deadlineMs: pageInput.deadlineMs };
         if (scope.signal?.aborted) throw new BrowserSidecarCdpRequestAbortedError('not_dispatched');
+        const navigateAfterAttach = prepared !== undefined || pageInput.beforeNavigate !== undefined;
         // Drain an issued creation response on cancellation. Its target ID is needed to close the page.
         const createTargetResult = await sendCommand({
             deadlineMs: scope.deadlineMs,
             method: 'Target.createTarget',
-            params: { url: prepared ? 'about:blank' : pageInput.url,
+            params: { url: navigateAfterAttach ? 'about:blank' : pageInput.url,
                 ...(pageInput.browserContextId ? { browserContextId: pageInput.browserContextId } : {}),
                 ...(!pageInput.focus ? { background: true } : {}) },
         });
@@ -276,8 +277,8 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
 
         try {
             const { sessionId } = await attachPage(targetId, scope);
-            if (prepared) await pageInput.beforeNavigate?.({ targetId, sessionId }, scope);
-            const navigation = prepared ? recordValue(await sendCommand({
+            await pageInput.beforeNavigate?.({ targetId, sessionId }, scope);
+            const navigation = navigateAfterAttach ? recordValue(await sendCommand({
                 ...scope, sessionId, method: 'Page.navigate', params: { url: pageInput.url },
             })) : undefined;
 
@@ -289,7 +290,7 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
                 });
             }
             if (scope.signal?.aborted) throw new BrowserSidecarCdpRequestAbortedError('unknown');
-            // With prepared requests, Page.navigate can finish before the view starts observing CDP events.
+            // With pre-navigation setup, Page.navigate can finish before the view starts observing CDP events.
             const initialNavigationAborted = navigation?.isDownload === true || navigation?.errorText === 'net::ERR_ABORTED';
             return { targetId, sessionId, ...(initialNavigationAborted ? { initialNavigationAborted: true } : {}) };
         } catch (error) {

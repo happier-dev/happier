@@ -182,6 +182,7 @@ export type WorkflowCoordinatorInvocation = Readonly<{
   contentRevision?: string;
   blockKind?: WorkflowProgressEnvelopeV1['blockKind'];
   answerRecording?: WorkflowProgressEnvelopeV1['answerRecording'];
+  outsideServiceOrigins?: WorkflowProgressEnvelopeV1['outsideServiceOrigins'];
   review?: WorkflowProgressEnvelopeV1['review'];
   resultProvenance?: WorkflowProgressEnvelopeV1['resultProvenance'];
   alertConditionStates?: WorkflowProgressEnvelopeV1['alertConditionStates'];
@@ -254,6 +255,7 @@ export type WorkflowCoordinatorStore = Readonly<{
     /** A dispatched Action reported a terminal result after Stop swept the admitted row. */
     retainStoppedActionSettlement?: true;
     answerRecording?: WorkflowProgressEnvelopeV1['answerRecording'];
+    outsideServiceOrigins?: WorkflowProgressEnvelopeV1['outsideServiceOrigins'];
     review?: WorkflowProgressEnvelopeV1['review'];
     resultProvenance?: WorkflowProgressEnvelopeV1['resultProvenance'];
     alertConditionStates?: WorkflowProgressEnvelopeV1['alertConditionStates'];
@@ -1519,6 +1521,10 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         ? { observedAgentTurns: turnObservation.ids.size } : {};
       let settlePurposeFailure: ((facts: WorkflowPurposeFailureFacts) => ReturnType<typeof readWorkflowPurposeFailure>) | undefined;
       const browserRun = createWorkflowBrowserRun(runId);
+      const outsideServiceOrigins = definition.purpose === 'suite' ? new Set<string>() : undefined;
+      const observeOutsideServiceOrigin = outsideServiceOrigins
+        ? (origin: string) => { outsideServiceOrigins.add(origin); }
+        : undefined;
       const dispatchedBrowserSets: ExecutionContext['dispatchedBrowserSets'] = new Map();
       const changedSuite = source?.kind === 'inline' && source.sourceArtifactId !== undefined
         && definition.purpose === 'suite' && !executionSeed;
@@ -1616,7 +1622,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
             ...(deps.onReviewEntered ? { onReviewEntered: (input: Parameters<NonNullable<typeof deps.onReviewEntered>>[0]) => holds.track(() => deps.onReviewEntered!(input)) } : {}),
             allocateInvocationRecordId: deps.allocateInvocationRecordId ?? randomUUID },
           settlesCaughtFailures: false, admissionGate: new KeyedAdmissionGate(), signal, holds, turnObservation, browserRun, dispatchedBrowserSets,
-          hasBrowserSet, browserPreparations, browserPreparationScope: browserPreparations.root, answerRecording,
+          hasBrowserSet, browserPreparations, browserPreparationScope: browserPreparations.root, answerRecording, observeOutsideServiceOrigin,
         } satisfies ExecutionContext, holds.controller.signal);
         // Failed/stopped containers may never revisit their children. Recover
         // those committed leaf publications before traversing the frontier.
@@ -1800,6 +1806,18 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         if (!handedOverRecording) discardRecording();
         signal?.removeEventListener('abort', discardRecording);
         await settlePreparedBrowsers(browserRun);
+        if (outsideServiceOrigins?.size) {
+          try {
+            const root = await trackedStore.readByLogicalInvocation(rootOwnerKey);
+            if (root) {
+              await trackedStore.commitFact({ key: root.key, lifecycle: root.lifecycle,
+                outsideServiceOrigins: [...new Set([...(root.outsideServiceOrigins ?? []), ...outsideServiceOrigins])].sort(),
+              });
+            }
+          } catch {
+            logger.warn('[workflows] Browser outside service origins could not be published.');
+          }
+        }
         if (!handedOverRecording && changedSuite) {
           const prior = await trackedStore.readInvocationBindingRow(rootOwnerKey).catch(() => undefined);
           if (recording || prior?.progress.answerRecording?.status === 'recording') {
@@ -1844,6 +1862,7 @@ type ExecutionContext = Readonly<{
   settlesCaughtFailures: boolean;
   browserRun: ReturnType<typeof createWorkflowBrowserRun>;
   answerRecording?: WorkflowBrowserActionContext['answerRecording'];
+  observeOutsideServiceOrigin?: WorkflowBrowserActionContext['observeOutsideServiceOrigin'];
   hasBrowserSet: boolean;
   browserPreparations: ReturnType<typeof createWorkflowBrowserPreparations>;
   browserPreparationScope: ExecutionContext['browserPreparations']['root'];
@@ -4659,6 +4678,7 @@ async function executeActionBlock(
       ...(selected.inputRoles ? { inputRoles: selected.inputRoles } : {}),
       ...(effectSignal ? { signal: effectSignal } : {}) })), actionRequestId,
       browserRequestRulesRun: { workspace: actionWorkspace,
+        ...(context.observeOutsideServiceOrigin ? { observeOutsideServiceOrigin: context.observeOutsideServiceOrigin } : {}),
         ...(context.sourceKey === '$root' && context.answerRecording ? { answerRecording: context.answerRecording } : {}),
         ...(suiteRules ? { suiteRules } : {}),
         ...(ownsBrowserOpen ? { automaticBrowser: context.browserRun.automatic } : {}),

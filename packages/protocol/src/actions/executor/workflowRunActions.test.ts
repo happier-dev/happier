@@ -8998,6 +8998,7 @@ definition:
         recordId: rootId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
       content: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
         blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootId,
+        outsideServiceOrigins: ['https://outside.example:8443'],
         stepProgress: { completed: 1, total: 3, currentLoop: { completed: 1, total: 4 } } },
     } });
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async (operation) => {
@@ -9015,13 +9016,15 @@ definition:
     expect(result).toMatchObject({ runs: [{ id: runId,
       where: { machineId: 'machine-a', directory: '/repo',
         ...(sessionPlacement === undefined ? {} : { sessionPlacement }) }, startedBy: 'user',
+      outsideServiceOrigins: ['https://outside.example:8443'],
       stepProgressCurrentness: { recordId: rootId, attempt: '0', contentRevision: '4' },
       stepProgress: { completed: 1, total: 3, currentLoop: { completed: 1, total: 4 } } },
-      { id: unreadableId, where: null, startedBy: null, stepProgress: null, stepProgressCurrentness: null }],
+      { id: unreadableId, where: null, startedBy: null, stepProgress: null, stepProgressCurrentness: null, outsideServiceOrigins: null }],
       metadataByRunId: { [unreadableId]: { kind: 'unavailable', reason: 'content_unavailable' } } });
     // FIN M3: a readable unnamed snapshot uses its frozen step, while Where remains available.
     expect(result.metadataByRunId[runId]).toMatchObject({ kind: 'available', value: { title: 'work' } });
     const detail = await owner.execute({ actionId: 'workflow.run.get', input: { runId }, context: {} });
+    expect(detail.run.outsideServiceOrigins).toEqual(['https://outside.example:8443']);
     expect(detail.run.stepProgress).toEqual(result.runs[0]?.stepProgress);
     expect(detail.run.stepProgressCurrentness).toEqual(result.runs[0]?.stepProgressCurrentness);
   });

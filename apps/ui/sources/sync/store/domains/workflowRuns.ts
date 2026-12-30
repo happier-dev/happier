@@ -8,6 +8,7 @@ import type { AutomationDefinitionRun } from '@/sync/domains/automations/automat
 
 import type { StoreGet, StoreSet } from './_shared';
 import { markChangedStorageKeys } from '@/sync/domains/state/storageSubscriptions';
+import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
@@ -793,6 +794,10 @@ function selectCurrentSummaryProjection(
         if (!sameStrictJsonValue(summary[key], progressSource[key])) {
             summary = { ...summary, [key]: progressSource[key] };
         }
+    }
+    const outsideServiceOrigins = retainIfEqual(stored.summary.outsideServiceOrigins, progressSource.outsideServiceOrigins);
+    if (summary.outsideServiceOrigins !== outsideServiceOrigins) {
+        summary = { ...summary, outsideServiceOrigins };
     }
     const { observedAgentTurns } = progressSource;
     if (summary.observedAgentTurns !== observedAgentTurns) {

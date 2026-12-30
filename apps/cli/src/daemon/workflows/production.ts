@@ -559,6 +559,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       ...(progress.review ? { review: progress.review } : {}), logicalInvocationRecordId: progress.logicalInvocationRecordId,
       ...(progress.resultProvenance ? { resultProvenance: progress.resultProvenance } : {}),
       ...(progress.answerRecording ? { answerRecording: progress.answerRecording } : {}),
+      ...(progress.outsideServiceOrigins ? { outsideServiceOrigins: progress.outsideServiceOrigins } : {}),
       ...(progress.alertConditionStates ? { alertConditionStates: progress.alertConditionStates } : {}),
       ...(progress.checkReading === undefined ? {} : { checkReading: progress.checkReading }),
       runId: index.runId, blockId: progress.invocationPath.blockId,
@@ -1113,6 +1114,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
             || key === 'workspace' || key === 'sharedConversationInvocationRecordId')
         || (fact.answerRecording !== undefined && Object.keys(fact).every(key => key === 'key'
           || key === 'lifecycle' || key === 'answerRecording'))
+        || (fact.outsideServiceOrigins !== undefined && Object.keys(fact).every(key => key === 'key'
+          || key === 'lifecycle' || key === 'outsideServiceOrigins'))
         || (fact.alertConditionStates !== undefined || fact.checkReading !== undefined)
           && Object.keys(fact).every(key => key === 'key' || key === 'lifecycle'
             || key === 'alertConditionStates' || key === 'checkReading'));
@@ -1409,6 +1412,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
           refreshed.resultProvenance?.[id]?.notificationCondition === 'matched'
           || refreshed.resultProvenance?.[id]?.notificationCondition === provenance.notificationCondition))
         && (fact.answerRecording === undefined || sameStrictJsonValue(refreshed.answerRecording, fact.answerRecording))
+        && (fact.outsideServiceOrigins === undefined || sameStrictJsonValue(refreshed.outsideServiceOrigins, fact.outsideServiceOrigins))
         && (stepProgress === undefined || sameStrictJsonValue(this.persisted.get(fact.key)?.progress.stepProgress, stepProgress))
         && (loopProgress === undefined || sameStrictJsonValue(this.persisted.get(fact.key)?.progress.loopProgress, loopProgress))
         && workspaceMatches

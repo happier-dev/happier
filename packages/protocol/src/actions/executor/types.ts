@@ -731,6 +731,7 @@ export type ActionExecutorContext = Readonly<{
   liveQuestionAnswer?: true;
   /** Host-local Browser ownership ends at the owning Workflow invocation settlement boundary. */
   browserRequestRulesRun?: Readonly<{
+    observeOutsideServiceOrigin?: (origin: string) => void;
     suiteRules?: Readonly<{ browserSessionId: string; rules: BrowserRequestRulesV1 }>;
     /** Root-owned, host-local outside service recording. */
     answerRecording?: Readonly<{

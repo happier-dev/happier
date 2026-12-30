@@ -23,6 +23,7 @@ export type BrowserCommandScope = Readonly<{
   callerSessionId?: string;
   /** Stamped only for direct Browser Actions of an admitted Workflow Run. */
   workflowAction?: true;
+  observeOutsideServiceOrigin?: (origin: string) => void;
   sessionHome?: Readonly<{ sessionId: string; serverId: string }>;
   requester?: Readonly<{
     actorAccountId?: string;
@@ -34,7 +35,7 @@ export type BrowserCommandScope = Readonly<{
 /** Carry admitted custody to profile selection without forwarding credentials to CDP. */
 export function browserCommandScope(context?: Pick<RpcActionExecutorContext,
   'signal' | 'authorization' | 'externalActionExecutionAuthorization' | 'machineAdmission' | 'requesterSessionBootstrap'
-    | 'authenticatedLocalRootCustody' | 'defaultSessionId' | 'serverIdentityId'>): BrowserCommandScope {
+    | 'authenticatedLocalRootCustody' | 'defaultSessionId' | 'serverIdentityId' | 'browserRequestRulesRun'>): BrowserCommandScope {
   const requester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
   const signedRoot = readRetainedVerifiedExternalActionRequester(context?.externalActionExecutionAuthorization)?.authorization.binding;
   const localRoot = context?.externalActionExecutionAuthorization === undefined ? context?.authenticatedLocalRootCustody : undefined;
@@ -47,7 +48,9 @@ export function browserCommandScope(context?: Pick<RpcActionExecutorContext,
   const homeSessionId = signedRoot?.browserSessionPolicy?.sessionId ?? callerSessionId;
   const homeId = signedRoot?.serverIdentityId ?? context?.requesterSessionBootstrap?.homeServerIdentityId
     ?? context?.serverIdentityId ?? localRoot?.serverIdentityId;
+  const observeOutsideServiceOrigin = context?.browserRequestRulesRun?.observeOutsideServiceOrigin;
   return { signal: context?.signal,
+    ...(observeOutsideServiceOrigin ? { observeOutsideServiceOrigin } : {}),
     ...(sessionBrowserAccess ? { sessionBrowserAccess } : {}),
     ...(sessionBrowserPolicy ? { sessionBrowserPolicy } : {}),
     ...(callerSessionId ? { callerSessionId } : {}),
