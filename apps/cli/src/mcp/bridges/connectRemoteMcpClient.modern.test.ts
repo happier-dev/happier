@@ -5,13 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { Client, ProtocolError, SdkErrorCode } from "@modelcontextprotocol/client";
 import { Client as LegacyClient } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport as LegacyStdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ResourceUpdatedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { MCP_EVENTS_EXTENSION_ID, MCP_SUBSCRIPTION_ID_META_KEY, McpSubscriptionAcknowledgedNotificationSchema, McpSubscriptionUpdatedNotificationSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { MCP_EVENTS_EXTENSION_ID, MCP_PROTOCOL_VERSION_2025_11_25, MCP_SUBSCRIPTION_ID_META_KEY, McpSubscriptionAcknowledgedNotificationSchema, McpSubscriptionUpdatedNotificationSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
 
 import { createMcpClientSep3415Transport, createSep3415EventObserverManager } from '@/mcp/events/sep3415EventObserver';
 import { resolveNodeBackedMcpServerCommand } from '@/mcp/runtime/resolveNodeBackedMcpServerCommand';
@@ -19,6 +20,10 @@ import { createStableDeclaredMcpTransportConnector } from '@/plugins/runtime/inv
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { createStablePluginMcpHost, type DeclaredTransportConnector } from '@/plugins/runtime/invocation/services/mcp';
 import { connectRemoteMcpClient, createRemoteMcpOutputRedaction } from './connectRemoteMcpClient';
+import { runMcpStdioBridgeLifecycle } from '@/mcp/runtime/runMcpStdioBridgeLifecycle';
+import { serveMcpStdio } from '@/mcp/sdk/protocolBoundary';
+import { createForwardingMcpServer } from './forwardingMcpServer';
+import { createOutboundMcpHttpTransport } from './outboundMcpHttpTransport';
 import { createOutboundMcpStdioTransport } from './outboundMcpTransport';
 
 const version = '2026-07-28';
@@ -63,7 +68,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 `;
 
 async function withMcpEndpoint(
-  mode: 'modern' | 'event-catalog' | 'legacy' | 'newer' | 'unauthorized' | 'discovery-failed',
+  mode: 'modern' | 'tool-catalog' | 'event-catalog' | 'legacy' | 'newer' | 'unauthorized' | 'discovery-failed',
   run: (url: string, wire: string[], events: EventEmitter) => Promise<void>,
 ) {
   const wire: string[] = [];
@@ -117,7 +122,7 @@ async function withMcpEndpoint(
       if (body.method === 'server/discover') return respond(200, {
         result: {
           resultType: 'complete', supportedVersions: [version], capabilities: {
-            tools: {}, resources: { subscribe: true },
+            tools: mode === 'tool-catalog' ? { listChanged: true } : {}, resources: { subscribe: true },
             ...(mode === 'event-catalog' ? { extensions: { [MCP_EVENTS_EXTENSION_ID]: { listChanged: true } } } : {}),
           },
           _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'modern-fixture', version: '1' } },
@@ -159,6 +164,12 @@ async function withMcpEndpoint(
                   : { error: { code: -32603, message: 'Provider watch ended' } }),
               })}\n\n`);
             },
+          });
+        }
+        if (body.params.notifications?.toolsListChanged === true) {
+          events.emit('tools-catalog-opened', {
+            end: () => { reply.end(); },
+            closed: once(reply, 'close'),
           });
         }
         if (body.params.notifications?.eventsListChanged === true) {
@@ -437,6 +448,77 @@ it.each(['success', 'eof'] as const)('reopens a provider watch after %s while it
     } finally {
       for (const controller of controllers) controller.abort();
       await client.close();
+    }
+  });
+}, 30_000);
+
+it.each(['catalog EOF', 'transport close'] as const)('scopes %s to the connection work it ends', async terminal => {
+  await withMcpEndpoint('tool-catalog', async (url, _wire, peer) => {
+    const clientInfo = { name: 'forwarding-bridge', version: '1' };
+    const upstream = new Client(clientInfo);
+    const transport = createOutboundMcpHttpTransport(new URL(url), { clientInfo, capabilities: {} });
+    await upstream.connect(transport);
+    const server = createForwardingMcpServer({
+      upstream: operation => operation(upstream),
+      listen: transport.listen,
+      forwardResources: true,
+    });
+    upstream.setNotificationHandler('notifications/resources/updated', async ({ params }) => {
+      await server.server.sendResourceUpdated({ uri: params.uri });
+    });
+
+    const [wire, clientWire] = InMemoryTransport.createLinkedPair();
+    const bridgeEvents = new EventEmitter();
+    const serving = serveMcpStdio(() => server, {
+      transport: wire,
+      onerror: error => { bridgeEvents.emit('feed-failed', error); },
+    });
+    const lifecycle = runMcpStdioBridgeLifecycle({
+      stdin: new EventEmitter(),
+      signals: new EventEmitter(),
+      start: async () => ({ transport: wire }),
+      closeServer: () => serving.close(),
+      closeUpstream: () => upstream.close(),
+    });
+    const client = new Client({ name: 'legacy-catalog-client', version: '1' }, {
+      supportedProtocolVersions: [MCP_PROTOCOL_VERSION_2025_11_25],
+    });
+    const clientEvents = new EventEmitter();
+    client.setNotificationHandler('notifications/resources/updated', ({ params }) => {
+      clientEvents.emit('update', params.uri);
+    });
+    const clientClosed = new Promise<'closed'>(resolve => { client.onclose = () => resolve('closed'); });
+    const uri = 'test://second';
+    try {
+      const opening = once(peer, 'tools-catalog-opened');
+      await client.connect(clientWire);
+      const [catalog] = await opening;
+      await client.subscribeResource({ uri });
+      expect((await client.request({ method: 'tools/list' })).tools).toEqual([fixtureTool]);
+      const initialUpdate = once(clientEvents, 'update');
+      peer.emit(`update:${uri}`);
+      await expect(initialUpdate).resolves.toEqual([uri]);
+
+      if (terminal === 'transport close') {
+        await wire.close();
+        await clientClosed;
+        await catalog.closed;
+        await expect.poll(() => peer.listenerCount(`update:${uri}`)).toBe(0);
+        await expect(client.request({ method: 'tools/list' })).rejects.toThrow('Not connected');
+        return;
+      }
+
+      // Wait until the bridge has consumed the EOF before exercising the other request.
+      const failed = once(bridgeEvents, 'feed-failed');
+      catalog.end();
+      await failed;
+      const nextUpdate = once(clientEvents, 'update');
+      peer.emit(`update:${uri}`);
+      await expect(Promise.race([nextUpdate, clientClosed])).resolves.toEqual([uri]);
+      expect((await client.request({ method: 'tools/list' })).tools).toEqual([fixtureTool]);
+    } finally {
+      await client.close();
+      await lifecycle;
     }
   });
 }, 30_000);

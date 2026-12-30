@@ -168,7 +168,6 @@ export function serveMcpStdio(factory: McpServerFactory, options: ServeStdioOpti
   const feeds = new Map<string, AbortController>();
   let product: McpServer | Server | undefined;
   let source: McpSubscriptionSource | undefined;
-  let serving: StdioServerHandle | undefined;
   const reportError = (error: unknown) => {
     const cause = error instanceof Error ? error : new Error(String(error));
     if (options.onerror) options.onerror(cause);
@@ -201,10 +200,6 @@ export function serveMcpStdio(factory: McpServerFactory, options: ServeStdioOpti
         } catch (error) {
           if (controller.signal.aborted) return;
           reportError(error);
-          if (filters.get(legacyCatalog)?.has(key)) {
-            await serving?.close().catch(reportError);
-            return;
-          }
           refusal = subscriptionRefusal(error);
         }
         if (feeds.get(key) !== controller) return;
@@ -265,7 +260,7 @@ export function serveMcpStdio(factory: McpServerFactory, options: ServeStdioOpti
     },
     async close() { closeFeeds(); await wire.close(); },
   };
-  serving = serveStdio(async context => {
+  return serveStdio(async context => {
     product = await factory(context);
     source = subscriptionSources.get(product);
     if (context.era === 'legacy' && source) {
@@ -274,5 +269,4 @@ export function serveMcpStdio(factory: McpServerFactory, options: ServeStdioOpti
     }
     return product;
   }, { ...options, transport });
-  return serving;
 }
