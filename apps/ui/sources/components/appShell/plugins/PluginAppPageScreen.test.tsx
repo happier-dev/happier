@@ -545,7 +545,7 @@ function daemonProjection(input: Readonly<{
     const entries: Record<string, unknown> = {
         ...(input.omitPage ? {} : { [`surfacePlacement:${primaryPluginId}:${primaryLocalId}`]: placementEntry(primaryPluginId, primaryLocalId) }),
         [`reactNativeBundle:${primaryPluginId}:notes-renderer`]: bundleEntry(primaryPluginId),
-        ...(input.tasksView ? { [`surfacePlacement:${NOTES_PLUGIN_ID}:tasks`]: placementEntry(NOTES_PLUGIN_ID, 'tasks') } : {}),
+        ...(input.tasksView ? { [`surfacePlacement:${primaryPluginId}:tasks`]: placementEntry(primaryPluginId, 'tasks') } : {}),
     };
     if (input.reviewCompanion) {
         const page = placementEntry(NOTES_PLUGIN_ID, 'notes-companion');
@@ -1382,6 +1382,20 @@ describe('plugin app page host route (EU-5b)', () => {
             expect(back.props.label).toBe('PRs & Issues');
             await back.props.onPress();
             expect(routerReplacements.at(-1)).toBe(root);
+            await detail.unmount();
+
+            // Tasks is a second view of the same page: its Back says Tasks and leads to that list.
+            const { INTERNAL_TASK_SOURCE_V1 } = await import('@happier-dev/triage-protocol/v1');
+            const taskPath = 'tasks,mine/' + buildTriageEntryRouteSegmentV1({
+                source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId: 'ship',
+            });
+            const task = await renderPage({ pluginId, localId, subPath: taskPath, view: 'tasks',
+                projection: daemonProjection({ primaryPage: { pluginId, localId, label: 'PRs & Issues' }, headerStyle: 'toolbar', tasksView: true }),
+                wrap: wrap(`${root}/${taskPath.split('/').map(encodeURIComponent).join('/')}`) });
+            const taskBack = task.findByTestId('workspace-destination-header')!.findByType(DefaultBackButton);
+            expect(taskBack.props.label).toBe('Tasks');
+            await taskBack.props.onPress();
+            expect(routerReplacements.at(-1)).toBe(`${root}/${encodeURIComponent('tasks,mine')}?view=tasks`);
         } finally {
             window.mockRestore();
             releaseRead();

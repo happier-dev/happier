@@ -554,14 +554,16 @@ export function PluginPageContent(props: Readonly<{
     const rootPath = props.routePathFor('', null);
     const mainScreen = useIsAppDestinationRootPath(rootPath) && !pageBackStep && !phoneEntry;
     const hosted = useDestinationInstanceKey() !== null;
-    const pageLabel = page?.label;
+    // Back names and opens the list the entry stands in: Tasks and PRs & Issues are two views of one page.
+    const { entryDismissHref } = props;
+    const backLabel = chromeTitle ?? undefined;
     const takeEntryBack = React.useCallback(() => {
         if (consumePageBack()) return;
         if (router.canGoBack()) router.back();
-        else router.replace(rootPath as Parameters<typeof router.replace>[0]);
-    }, [consumePageBack, rootPath, router]);
-    const headerFallbackLeft = React.useCallback(() => <DefaultBackButton label={pageLabel} onPress={takeEntryBack} />,
-        [pageLabel, takeEntryBack]);
+        else router.replace((entryDismissHref ?? rootPath) as Parameters<typeof router.replace>[0]);
+    }, [consumePageBack, entryDismissHref, rootPath, router]);
+    const headerFallbackLeft = React.useCallback(() => <DefaultBackButton label={backLabel} onPress={takeEntryBack} />,
+        [backLabel, takeEntryBack]);
     // A phone's main screen opened from More, and not kept on the bar, leads back from its head: the same rule and the
     // same Back as the App's own such screens.
     const destinationBack = usePhoneDestinationBack('plugin-app-page:back');
