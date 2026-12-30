@@ -26,7 +26,7 @@ import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/d
 import { hasDeploymentEnvironmentContentPatchV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentPatchV1';
 import type { ActionOperationDomainRefV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, type DeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, type DeploymentTransportActionIdV1, type DeploymentVersionWriteActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentHostedTelemetrySetStorageInputV1Schema, type DeploymentHostedTelemetrySetStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type { DeploymentBindingsSetInputV1, DeploymentBindingsPreparedInputV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import type { DeploymentBindingsSetStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
@@ -54,6 +54,7 @@ import { acquireRequesterAccountEncryptionCurrentness, type RequesterEnvironment
 type DeploymentStoragePreparation = DeploymentEnvironmentCreationReviewV1 & Readonly<{
   templateBindingCaptures?: readonly DeploymentBindingSavedSecretRevisionV1[];
 }>;
+type DeploymentStorageAuthorizationActionId = DeploymentTransportActionIdV1 | DeploymentVersionWriteActionIdV1;
 type DeploymentEnvironmentRef = Extract<ActionOperationDomainRefV1, { kind: 'deploymentEnvironment' }>;
 type ObserveTeardownSubject = (label: string, reference: DeploymentEnvironmentRef) => void;
 type PreviewReadAdmissions = ReturnType<typeof DeploymentPreviewArtifactReadAdmissionsV1Schema.parse>;
@@ -299,13 +300,13 @@ export function createCliDeploymentActionDeps(params: Readonly<{
   function request(actionId: 'deployments.environments.get', input: DeploymentActionInputV1,
     context: ActionExecutorContext, authorizationActionId: 'deployments.environments.update'): Promise<DeploymentEnvironmentGetResultV1 | ActionExecuteFailure>;
   function request(actionId: DeploymentTransportActionIdV1, input: DeploymentActionInputV1,
-    context: ActionExecutorContext, authorizationActionId?: DeploymentTransportActionIdV1,
+    context: ActionExecutorContext, authorizationActionId?: DeploymentStorageAuthorizationActionId,
     creationReview?: DeploymentStoragePreparation, approvalMetadata?: false, observers?: DeploymentRequestObservers): Promise<DeploymentActionOutputV1 | ActionExecuteFailure>;
   function request(actionId: 'deployments.environments.get', input: DeploymentActionInputV1,
-    context: ActionExecutorContext, authorizationActionId: DeploymentTransportActionIdV1,
+    context: ActionExecutorContext, authorizationActionId: DeploymentStorageAuthorizationActionId,
     creationReview: undefined, approvalMetadata: true): Promise<DeploymentApprovalEnvironmentResultV1 | ActionExecuteFailure>;
   async function request(actionId: DeploymentTransportActionIdV1, input: DeploymentActionInputV1,
-    context: ActionExecutorContext, authorizationActionId: DeploymentTransportActionIdV1 = actionId,
+    context: ActionExecutorContext, authorizationActionId: DeploymentStorageAuthorizationActionId = actionId,
     creationReview?: DeploymentStoragePreparation, approvalMetadata = false, observers?: DeploymentRequestObservers): Promise<DeploymentActionOutputV1 | DeploymentApprovalEnvironmentResultV1 | ActionExecuteFailure> {
     let issued = false;
     let method = 'POST';
