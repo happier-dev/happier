@@ -38,8 +38,10 @@ export function describeStorageCategoryFacts(category: StorageCategory, policy: 
 }
 
 const STORAGE_DAY_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
+const STORAGE_DAY_OF_ANOTHER_YEAR_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = { ...STORAGE_DAY_FORMAT_OPTIONS, year: 'numeric' };
 
-/** "Oct 17": a day as the Trash empties on it, in the reader's language. */
+/** "Oct 17", or "Oct 17, 2027" outside the current year, in the reader's language. */
 export function formatStorageDay(at: number): string {
-    return formatWithCachedDateTimeFormatter(at, undefined, STORAGE_DAY_FORMAT_OPTIONS);
+    const thisYear = new Date(at).getFullYear() === new Date().getFullYear();
+    return formatWithCachedDateTimeFormatter(at, undefined, thisYear ? STORAGE_DAY_FORMAT_OPTIONS : STORAGE_DAY_OF_ANOTHER_YEAR_FORMAT_OPTIONS);
 }
