@@ -26,6 +26,8 @@ import { ListPresentationProvider } from '../../../../apps/ui/sources/components
 import { ModalProvider } from '../../../../apps/ui/sources/modal';
 import { captureActiveServerAccountScopeLifetime } from '../../../../apps/ui/sources/sync/domains/scope/activeServerAccountScope';
 import { readPluginAccountAvailability } from '../../../../apps/ui/sources/sync/domains/plugins/availability/projection';
+import { acquirePluginSelectedArtifactLease, createPluginArtifactPersistentSource } from '../../../../apps/ui/sources/sync/domains/plugins/availability/artifactLease';
+import { derivePluginUiPersistentArtifactKey, type PluginUiPersistentArtifactStore } from '../../../../apps/ui/sources/sync/domains/plugins/ui/artifactByteCache';
 import { acquirePluginReactNativeArtifactLease } from '../../../../apps/ui/sources/sync/domains/plugins/availability/reactNativeArtifactLease';
 import { resolveSavedServerProfileByUrl } from '../../../../apps/ui/sources/sync/domains/server/serverProfiles';
 
@@ -141,19 +143,60 @@ it('runs Account provisioner options and acquire, then refuses both roles when t
         const slot = hosted.release.uiSlots.find(candidate => candidate.artifactId === 'account-runtime' && candidate.platform === 'web');
         if (!slot?.artifactGraph) throw new Error('Selected Account artifact graph unavailable');
         const artifactSlot = { pluginId: contribution.pluginId, contributionId: slot.contributionId, tier: slot.tier, platform: slot.platform };
-        await waitFor(() => reader.readCurrentHostedPublicationTarget(artifactSlot).kind === 'available');
-        // Selection records desired custody. The real UI lease verifies daemon bytes and publishes the Account archive.
-        const acquired = await acquirePluginReactNativeArtifactLease({ reader, accountLifetime: lifetime,
-          artifactGraph: slot.artifactGraph, cacheIdentity: { pluginId: contribution.pluginId, contributionId: slot.contributionId,
-            artifactId: slot.artifactId, artifactDigest: slot.artifactDigest, platform: slot.platform },
+        const isHosted = () => {
+          const publication = reader.readCurrentHostedPublicationTarget(artifactSlot);
+          return publication.kind === 'unavailable' && publication.code === 'artifact_already_hosted';
+        };
+        await waitFor(() => reader.readCurrentHostedPublicationTarget(artifactSlot).kind === 'available' || isHosted());
+        const leaseInput = { reader, accountLifetime: lifetime, artifactGraph: slot.artifactGraph,
+          cacheIdentity: { pluginId: contribution.pluginId, contributionId: slot.contributionId,
+            artifactId: slot.artifactId, artifactDigest: slot.artifactDigest, platform: slot.platform } };
+        const acquired = await acquirePluginReactNativeArtifactLease({ ...leaseInput,
           daemon: { machineId: machine.target.machineId, serverId: ui!.serverId } });
-        expect(acquired, JSON.stringify(acquired)).toMatchObject({ kind: 'available' });
+        expect(acquired.kind).toBe('available');
         if (acquired.kind !== 'available') throw new Error(acquired.code);
         try {
-          expect(acquired.accountHosting).toBeDefined();
-          const publication = await acquired.accountHosting;
-          expect(publication, JSON.stringify(publication)).toMatchObject({ kind: 'published' });
+          // The installing daemon and the App may both be able to publish these bytes.
+          if (acquired.accountHosting) {
+            expect(await acquired.accountHosting).toMatchObject({ kind: 'published' });
+          } else {
+            expect(reader.readCurrentHostedPublicationTarget(artifactSlot)).toMatchObject({
+              kind: 'unavailable', code: 'artifact_already_hosted',
+            });
+          }
         } finally { acquired.lease.dispose(); }
+        await waitFor(isHosted);
+
+        // Start with an empty device cache and no daemon byte route.
+        const records = new Map<string, Parameters<PluginUiPersistentArtifactStore['write']>[0]>();
+        const store: PluginUiPersistentArtifactStore = {
+          read: async (identity) => records.get(derivePluginUiPersistentArtifactKey(identity)) ?? null,
+          write: async (record) => {
+            records.set(derivePluginUiPersistentArtifactKey(record.persistentIdentity), record);
+            return 'persisted';
+          },
+          remove: async (identity) => { records.delete(derivePluginUiPersistentArtifactKey(identity)); },
+          removeAccount: async () => { records.clear(); },
+        };
+        const persistent = { scope: lifetime.scope, isCurrent: () => lifetime.isCurrent(), store,
+          removePersistentArtifact: store.remove };
+        const cold = await acquirePluginReactNativeArtifactLease({ ...leaseInput, persistent });
+        if (cold.kind !== 'available') throw new Error(cold.code);
+        try {
+          expect(cold.lease.sourceKind).toBe('accountHosted');
+          expect(await cold.lease.readFile(slot.artifactGraph.entry)).toMatchObject({ kind: 'available' });
+        } finally { cold.lease.dispose(); }
+
+        // Recreate the lease with only the persistent byte source, as when Home
+        // and the daemon are unreachable and the selection is already known.
+        const offline = await acquirePluginSelectedArtifactLease({ reader: readPluginAccountAvailability(lifetime.scope),
+          accountLifetime: lifetime, slot: artifactSlot, artifactGraph: slot.artifactGraph,
+          sources: [createPluginArtifactPersistentSource({ scope: persistent })] });
+        if (offline.kind !== 'available') throw new Error(offline.code);
+        try {
+          expect(offline.lease.sourceKind).toBe('persistentCache');
+          expect(await offline.lease.readFile(slot.artifactGraph.entry)).toMatchObject({ kind: 'available' });
+        } finally { offline.lease.dispose(); }
       }
 
     }
