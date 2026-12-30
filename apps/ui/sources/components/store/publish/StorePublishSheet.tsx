@@ -112,6 +112,7 @@ function PublicationCardPreview({ card }: Readonly<{ card: PublicationCard }>) {
         <SafeExpoImage source={{ uri: card.coverUri }} contentFit="cover" style={styles.cover} testID="store.publish.preview.cover" />
       ) : undefined}
       mark={card.coverUri ? undefined : <StoreItemMark facts={{ kind: card.kind, title: card.title, listing: true }} size={40} />}
+      factsStart={card.newListing ? t('capabilities.store.community.publish.newListing') : null}
       factsEnd={card.newListing ? t('capabilities.store.community.listing.likes', { count: 0, shown: '0' }) : null}
       testID="store.publish.preview.card"
     />
@@ -333,8 +334,11 @@ export function StorePublishSheet(
           statusTestID="store.publish.notice"
         >
           <RoundButton
-            title={t(toFile ? 'capabilities.store.community.publish.saveFile'
-              : listingSlug ? 'capabilities.store.community.publish.newVersion' : 'capabilities.store.community.publish.primary')}
+            title={toFile ? t('capabilities.store.community.publish.saveFile')
+              : listingSlug ? t('capabilities.store.community.publish.newVersion')
+              : selectedDestination?.kind === 'account_service'
+                ? t('capabilities.store.community.publish.primaryTo', { name: selectedDestination.label })
+                : t('capabilities.store.community.publish.primary')}
             testID="store.publish.primary"
             disabled={!canPublish}
             loading={phase.kind === 'publishing'}
@@ -362,6 +366,7 @@ export function StorePublishSheet(
     publishedSlug,
     restricted,
     router,
+    selectedDestination,
     setChrome,
     title,
     toFile,

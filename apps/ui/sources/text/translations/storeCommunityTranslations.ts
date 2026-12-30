@@ -92,6 +92,8 @@ export type StoreCommunityTranslation = Readonly<{
     newVersionNotice: (params: Name) => string;
     restrictedVersionNotice: string;
     primary: string;
+    primaryTo: (params: Name) => string;
+    newListing: string;
     liveTitle: (params: Name) => string;
     liveSubtitle: string;
     openListing: string;
@@ -286,6 +288,8 @@ const en: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `This becomes a new version of “${name}”. It is public and not encrypted.`,
     restrictedVersionNotice: 'This new version is not encrypted. It stays restricted during review and can become public if the listing is restored.',
     primary: 'Publish',
+    primaryTo: ({ name }) => `Publish to ${name}`,
+    newListing: 'New',
     liveTitle: ({ name }) => `“${name}” is live`,
     liveSubtitle:
       'Anyone can find, use and remix it. Change its details any time in My listings; changing the content publishes a new version.',
@@ -484,6 +488,8 @@ const ca: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `Això serà una versió nova de “${name}”. És pública i no està xifrada.`,
     restrictedVersionNotice: 'Aquesta versió nova no està xifrada. Continua restringida durant la revisió i es pot fer pública si es restaura la fitxa.',
     primary: 'Publica',
+    primaryTo: ({ name }) => `Publica a ${name}`,
+    newListing: 'Nou',
     liveTitle: ({ name }) => `«${name}» ja és en línia`,
     liveSubtitle:
       'Tothom el pot trobar, fer servir i remesclar. Canvia’n els detalls quan vulguis a Els meus anuncis; si en canvies el contingut, es publica una versió nova.',
@@ -681,6 +687,8 @@ const de: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `Dies wird eine neue Version von „${name}“. Sie ist öffentlich und nicht verschlüsselt.`,
     restrictedVersionNotice: 'Diese neue Version ist nicht verschlüsselt. Sie bleibt während der Prüfung eingeschränkt und kann öffentlich werden, wenn der Eintrag wiederhergestellt wird.',
     primary: 'Veröffentlichen',
+    primaryTo: ({ name }) => `In ${name} veröffentlichen`,
+    newListing: 'Neu',
     liveTitle: ({ name }) => `„${name}“ ist online`,
     liveSubtitle:
       'Jeder kann es finden, nutzen und remixen. Ändere die Details jederzeit unter Meine Einträge; ändert sich der Inhalt, wird eine neue Version veröffentlicht.',
@@ -878,6 +886,8 @@ const es: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `Esto será una nueva versión de “${name}”. Es pública y no está cifrada.`,
     restrictedVersionNotice: 'Esta nueva versión no está cifrada. Sigue restringida durante la revisión y puede hacerse pública si se restaura la ficha.',
     primary: 'Publicar',
+    primaryTo: ({ name }) => `Publicar en ${name}`,
+    newListing: 'Nuevo',
     liveTitle: ({ name }) => `«${name}» ya está publicado`,
     liveSubtitle:
       'Cualquiera puede encontrarlo, usarlo y remezclarlo. Cambia sus detalles cuando quieras en Mis publicaciones; si cambias el contenido, se publica una versión nueva.',
@@ -1075,6 +1085,8 @@ const fr: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `Ceci devient une nouvelle version de “${name}”. Elle est publique et non chiffrée.`,
     restrictedVersionNotice: 'Cette nouvelle version n’est pas chiffrée. Elle reste restreinte pendant l’examen et peut devenir publique si la fiche est rétablie.',
     primary: 'Publier',
+    primaryTo: ({ name }) => `Publier dans ${name}`,
+    newListing: 'Nouveau',
     liveTitle: ({ name }) => `« ${name} » est en ligne`,
     liveSubtitle:
       'Tout le monde peut le trouver, l’utiliser et le remixer. Modifiez ses détails à tout moment dans Mes fiches ; changer le contenu publie une nouvelle version.',
@@ -1272,6 +1284,8 @@ const it: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `Questa diventa una nuova versione di “${name}”. È pubblica e non cifrata.`,
     restrictedVersionNotice: 'Questa nuova versione non è cifrata. Rimane soggetta a restrizioni durante la verifica e può diventare pubblica se la scheda viene ripristinata.',
     primary: 'Pubblica',
+    primaryTo: ({ name }) => `Pubblica in ${name}`,
+    newListing: 'Nuovo',
     liveTitle: ({ name }) => `«${name}» è online`,
     liveSubtitle:
       'Chiunque può trovarlo, usarlo e remixarlo. Cambia i dettagli quando vuoi in Le mie schede; modificare il contenuto pubblica una nuova versione.',
@@ -1469,6 +1483,8 @@ const ja: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `「${name}」の新しいバージョンになります。公開され、暗号化されません。`,
     restrictedVersionNotice: 'この新しいバージョンは暗号化されません。審査中は公開が制限され、掲載が復元されると公開されることがあります。',
     primary: '公開',
+    primaryTo: ({ name }) => `${name}に公開`,
+    newListing: '新着',
     liveTitle: ({ name }) => `「${name}」を公開しました`,
     liveSubtitle:
       '誰でも見つけて、使って、リミックスできます。詳細は「自分の掲載」からいつでも変更できます。内容を変更すると新しいバージョンが公開されます。',
@@ -1666,6 +1682,8 @@ const pl: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `To będzie nowa wersja „${name}”. Jest publiczna i nieszyfrowana.`,
     restrictedVersionNotice: 'Ta nowa wersja nie jest szyfrowana. Pozostaje objęta ograniczeniami podczas weryfikacji i może stać się publiczna po przywróceniu wpisu.',
     primary: 'Opublikuj',
+    primaryTo: ({ name }) => `Opublikuj w ${name}`,
+    newListing: 'Nowe',
     liveTitle: ({ name }) => `„${name}” jest już opublikowane`,
     liveSubtitle:
       'Każdy może to znaleźć, używać i remiksować. Zmieniaj szczegóły w dowolnej chwili w Moich wpisach; zmiana treści publikuje nową wersję.',
@@ -1891,6 +1909,8 @@ const pt: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `Isto se torna uma nova versão de “${name}”. Ela é pública e não é criptografada.`,
     restrictedVersionNotice: 'Esta nova versão não é criptografada. Ela permanece restrita durante a análise e pode se tornar pública se a listagem for restaurada.',
     primary: 'Publicar',
+    primaryTo: ({ name }) => `Publicar em ${name}`,
+    newListing: 'Novo',
     liveTitle: ({ name }) => `“${name}” está no ar`,
     liveSubtitle:
       'Qualquer pessoa pode encontrar, usar e remixar. Altere os detalhes quando quiser em Minhas listagens; mudar o conteúdo publica uma nova versão.',
@@ -2088,6 +2108,8 @@ const ru: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `Это станет новой версией «${name}». Она публичная и не зашифрована.`,
     restrictedVersionNotice: 'Эта новая версия не зашифрована. Доступ к ней ограничен на время проверки, но она может стать общедоступной после восстановления публикации.',
     primary: 'Опубликовать',
+    primaryTo: ({ name }) => `Опубликовать в ${name}`,
+    newListing: 'Новое',
     liveTitle: ({ name }) => `«${name}» опубликовано`,
     liveSubtitle:
       'Каждый может найти, использовать и ремиксовать. Меняйте детали в любое время в разделе «Мои публикации»; изменение содержимого публикует новую версию.',
@@ -2305,6 +2327,8 @@ const zhHans: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `这将成为“${name}”的新版本。它是公开的，且未加密。`,
     restrictedVersionNotice: '此新版本未加密。审核期间会保持受限，如果条目恢复，则可能会公开。',
     primary: '发布',
+    primaryTo: ({ name }) => `发布到${name}`,
+    newListing: '新上架',
     liveTitle: ({ name }) => `「${name}」已上线`,
     liveSubtitle:
       '任何人都能找到、使用和二次创作。可随时在“我的条目”中修改详情；修改内容会发布新版本。',
@@ -2492,6 +2516,8 @@ const zhHant: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `這將成為「${name}」的新版本。它是公開的，且未加密。`,
     restrictedVersionNotice: '這個新版本未加密。審查期間會維持限制，如果項目恢復上架，則可能會公開。',
     primary: '發佈',
+    primaryTo: ({ name }) => `發佈到${name}`,
+    newListing: '新上架',
     liveTitle: ({ name }) => `「${name}」已上線`,
     liveSubtitle:
       '任何人都能找到、使用和二次創作。可隨時在「我的項目」中修改詳細資料；修改內容會發佈新版本。',

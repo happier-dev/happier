@@ -926,6 +926,7 @@ describe('Publish to Store', () => {
         await screen.pressByTestIdAsync(`store.publish.destination:account-service:${cloudIdentityId}`);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Community Creator'));
         expect(screen.getTextContent()).not.toContain('Home Creator');
+        expect(screen.getTextContent()).toContain(t('capabilities.store.community.publish.primaryTo', { name: 'Happier Community (Cloud)' }));
       }
       expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false);
       await screen.pressByTestIdAsync('store.publish.primary');
