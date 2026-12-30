@@ -230,6 +230,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     browser_request_rules_unsupported: { repair: 'none', accessibilitySemantics: 'alert' },
     browser_request_unanswered: { repair: 'none', accessibilitySemantics: 'alert' },
     test_inbox_invalid_pattern: { repair: 'none', accessibilitySemantics: 'alert' },
+    project_environment_binding_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     test_inbox_service_missing: { repair: 'none', accessibilitySemantics: 'alert' },
     test_inbox_service_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     legacy_conversion_unsupported: { repair: 'none', accessibilitySemantics: 'alert' },
