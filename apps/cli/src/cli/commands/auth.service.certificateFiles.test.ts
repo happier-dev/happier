@@ -200,6 +200,10 @@ it.each([
   [ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1, 403, undefined],
   ['/v1/account-directory/me', 401, undefined],
   ['/v1/account-directory/me', 403, '{}'],
+  ['/v1/account-directory/me', 200, '<html>Sign in to the gateway</html>'],
+  ['/v1/account-directory/me', 204, undefined],
+  ['/v1/account-directory/me', 401, '{"error":"invalid_token","upstream":"gateway"}'],
+  ['/v1/account-directory/me', 403, '{"error":"provider-required"}'],
 ] as const)('keeps the saved sign-in on an ambiguous %s %i and reuses it after recovery', async (refusedPath, status, body) => {
   let denied = false;
   await withCertificateGateway({ refuse: path => denied && path === refusedPath ? { status, ...(body === undefined ? {} : { body }) } : undefined },

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { ACCOUNT_DIRECTORY_ERROR_CODES_V1 } from '@happier-dev/protocol/auth/accountDirectory';
-import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, AccountDirectoryHomesResponseV1Schema, AccountDirectoryMeResponseV1Schema, HomeLoginAssertionResponseV1Schema, HomeLoginCredentialPayloadV1Schema, HomeLoginRedemptionResultV1Schema, HOME_LOGIN_HTTP_PATH_V1, buildAccountDirectoryHomeLoginAssertionHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, AccountDirectoryHomesResponseV1Schema, AccountDirectoryMeResponseV1Schema, AccountDirectoryRouteErrorResponseV1Schema, type AccountDirectoryMeResponseV1, HomeLoginAssertionResponseV1Schema, HomeLoginCredentialPayloadV1Schema, HomeLoginRedemptionResultV1Schema, HOME_LOGIN_HTTP_PATH_V1, buildAccountDirectoryHomeLoginAssertionHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
@@ -189,7 +189,7 @@ async function jsonRequest(url: string, init: RequestInit, fetchImpl?: typeof fe
 }
 
 type StoredAccountServiceCredentialValidation =
-  | Readonly<{ kind: 'valid' }>
+  | Readonly<{ kind: 'valid'; subject: AccountDirectoryMeResponseV1 }>
   | Readonly<{ kind: 'rejected' }>
   | Readonly<{ kind: 'account_service_unavailable' }>
   | Readonly<{ kind: 'cancelled' }>;
@@ -206,15 +206,25 @@ async function validateStoredAccountServiceCredential(input: Readonly<{
       headers: { Authorization: `Bearer ${input.credential.token}` },
       signal: input.signal,
     }, input.fetchImpl);
-    if (response.ok) return { kind: 'valid' };
-    if (response.status === 401 || response.status === 403) {
-      const refusal: unknown = await response.json().catch(() => null);
+    if (response.ok || response.status === 401 || response.status === 403) {
+      const body: unknown = await response.json().catch(() => null);
       if (input.signal?.aborted) return { kind: 'cancelled' };
-      const error = refusal && typeof refusal === 'object' && 'error' in refusal ? refusal.error : null;
-      // A gateway in front of the service can answer 401 or 403 too; only the service's own refusal ends the sign-in.
-      if (response.status === 401
-        ? error === ACCOUNT_DIRECTORY_ERROR_CODES_V1.invalidToken
-        : error === 'not-eligible' || error === 'provider-required') return { kind: 'rejected' };
+      if (response.ok) {
+        const subject = AccountDirectoryMeResponseV1Schema.safeParse(body);
+        if (subject.success) return { kind: 'valid', subject: subject.data };
+      } else if (response.status === 401) {
+        const refusal = AccountDirectoryRouteErrorResponseV1Schema.safeParse(body);
+        if (refusal.success && refusal.data.error === ACCOUNT_DIRECTORY_ERROR_CODES_V1.invalidToken) {
+          return { kind: 'rejected' };
+        }
+      } else if (body && typeof body === 'object' && 'error' in body) {
+        // Match the Account eligibility prehandler's response bodies before clearing a saved sign-in.
+        const fields = Object.keys(body).length;
+        if ((body.error === 'not-eligible' && fields === 1)
+          || (body.error === 'provider-required' && fields === 2 && 'provider' in body && typeof body.provider === 'string')) {
+          return { kind: 'rejected' };
+        }
+      }
     }
     return { kind: 'account_service_unavailable' };
   } catch (error) {
@@ -673,6 +683,7 @@ export async function runCliAccountServiceSetupEntry(
     CliAccountServiceAuthenticationOutcome,
     { kind: 'authenticated' }
   > | null = null;
+  let storedAccountSubject: AccountDirectoryMeResponseV1 | undefined;
   if (storedCredential) {
     const renewal = await renewAccountServiceCredential({
       requestOrigin,
@@ -699,6 +710,7 @@ export async function runCliAccountServiceSetupEntry(
         ...(input.signal ? { signal: input.signal } : {}),
       });
       if (validation.kind === 'valid') {
+        storedAccountSubject = validation.subject;
         existingAuthentication = {
           kind: 'authenticated',
           target: { endpoint: service.endpoint, serverIdentityId: service.serverIdentityId },
@@ -865,7 +877,7 @@ export async function runCliAccountServiceSetupEntry(
     authenticateExactMethod,
     runDirectoryJourney: async ({ credential, signal }) => {
       try {
-        const accountSubject = AccountDirectoryMeResponseV1Schema.parse(await jsonRequest(
+        const accountSubject = storedAccountSubject ?? AccountDirectoryMeResponseV1Schema.parse(await jsonRequest(
           endpointUrl(requestOrigin, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1),
           { headers: { Authorization: `Bearer ${credential.token}` }, signal },
           accountServiceFetch,

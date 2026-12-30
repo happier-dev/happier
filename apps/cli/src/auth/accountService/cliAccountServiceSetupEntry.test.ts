@@ -807,6 +807,7 @@ describe('production CLI Account Service approval continuation', () => {
       continueMachineAndService: harness.continueMachineAndService,
     })).resolves.toMatchObject({ kind: 'home_entered', homeServerIdentityId: home.homeServerIdentityId });
 
+    expect(requests.filter(path => path === '/v1/account-directory/me')).toHaveLength(1);
     expect(requests.filter(path => path === '/v1/account-directory/homes')).toHaveLength(1);
     expect((await listServerProfiles()).find(
       (profile) => profile.homeConnectionDescriptor?.homeServerIdentityId === home.homeServerIdentityId,
@@ -910,14 +911,8 @@ describe('production CLI Account Service approval continuation', () => {
       timeoutMs: 10_000,
       continueMachineAndService: harness.continueMachineAndService,
     })).resolves.toMatchObject({ kind: 'home_entered', homeServerIdentityId: home.homeServerIdentityId });
-    // A stored credential is first validated through `/me`; the directory
-    // read then captures that same endpoint's persisted mode for label opening.
-    const redirectCount = redirectPath === '/v1/account-directory/me' ? 2 : 1;
-    expect(requests.filter(path => path === redirectPath)).toHaveLength(redirectCount * 2);
-    expect(redirectedRequests).toEqual(Array.from({ length: redirectCount }, () => ({
-      authorizationPresent: false,
-      bodyPresent: false,
-    })));
+    expect(requests.filter(path => path === redirectPath)).toHaveLength(2);
+    expect(redirectedRequests).toEqual([{ authorizationPresent: false, bodyPresent: false }]);
     expect(harness.continueMachineAndService).toHaveBeenCalledOnce();
   });
 
