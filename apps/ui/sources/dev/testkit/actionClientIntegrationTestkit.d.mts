@@ -455,6 +455,7 @@ export function readProjectSourcesCatalog(lifetime: ProjectSetupScopeLifetime, e
 }>;
 export const projectSetupStorage: Readonly<{getState(): Readonly<{
     profileScope?: ProjectSetupScope | null;
+    settings: Readonly<{ analyticsOptOut: boolean }>;
     applySessions: import('../../sync/store/domains/sessions.js').SessionsDomain['applySessions'];
     applyMachines: import('../../sync/store/domains/machines.js').MachinesDomain['applyMachines'];
 }>}>;

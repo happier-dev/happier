@@ -47,7 +47,7 @@ describe('authenticated Resource demand', () => {
             getMany: unused, async get() { return null; }, set: unused, delete: unused, consistency: unused, list: unused, transaction: unused };
         for (const migration of captureMigrations) await migration.up(fixture.db);
         const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
-            services: { storage: { daemon: daemonStorage, account: accountStorage } } });
+            services: { storage: { ephemeral: daemonStorage, daemonSession: daemonStorage, daemon: daemonStorage, account: accountStorage } } });
         const lifetime = new AbortController();
         const project = { serverId: 'home', machineId: 'machine', projectId: 'project' };
         const source = { kind: 'worktree', ...project, workspaceId: 'worktree' } as const;

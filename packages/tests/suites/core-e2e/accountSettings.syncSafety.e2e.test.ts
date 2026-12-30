@@ -159,8 +159,9 @@ describe('core e2e: account settings sync safety', () => {
     const { allowRealActionServerSocketBoundary, connectUiActionClient, projectSetupStorage } = await import('@happier-tests/ui-action-client');
     const { apiSocket } = await import('../../../../apps/ui/sources/sync/api/session/apiSocket');
     const { hasPushedSelfContainedAccountSettingsCursor } = await import('../../../../apps/ui/sources/sync/engine/socket/kvUpdateDispatcher');
-    const { tracking } = await import('../../../../apps/ui/sources/track');
-    if (!tracking) throw new Error('The first tab did not initialize analytics');
+    const { tracking: loadedTracking } = await import('../../../../apps/ui/sources/track');
+    if (!loadedTracking) throw new Error('The first tab did not initialize analytics');
+    const tracking = loadedTracking;
     const socketBoundary = allowRealActionServerSocketBoundary(home.baseUrl);
     onTestFinished(() => socketBoundary.dispose());
     const credentials = { token: firstTab.token };
