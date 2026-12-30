@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -47,6 +48,17 @@ async function setup() {
 }
 
 describe('pieces and agents in the views of a Session’s work', () => {
+    it('keeps a piece, its mark and its time in one row however narrow the pane is', async () => {
+        const { WorkPieceRow } = await import('./WorkPieceRow');
+        const { projection } = await setup();
+        const prices = projection.pieces.find(({ title }) => title === 'Prices')!;
+        const screen = await renderScreen(<WorkPieceRow piece={prices} workers={projection.agents.filter(({ title }) => title === 'writer')} onOpen={() => {}} />);
+        const measured = () => screen.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function');
+        expect(measured()).toHaveLength(2);
+        await act(async () => { measured().forEach((node, index) => node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: index === 0 ? 220 : 60, height: 50 } } })); });
+        expect(JSON.stringify(measured()[1]!.props.style)).not.toContain('absolute');
+    });
+
     it('shows each piece once with whoever is on it, and an agent as a card only where it has none or Agents is chosen', async () => {
         const { SessionWorkBoard } = await import('./SessionWorkBoard');
         const { SessionWorkSourcesProvider } = await import('./sessionWorkSources');

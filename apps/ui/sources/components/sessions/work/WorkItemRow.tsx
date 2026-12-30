@@ -226,6 +226,7 @@ export const WorkRowShell = React.memo((props: Readonly<{
     accessibilityLabel: string;
     selected?: boolean;
     hostFill?: HappierWorkRowShellProps['hostFill'];
+    oneRow?: HappierWorkRowShellProps['oneRow'];
     expanded?: HappierWorkRowShellProps['expanded'];
     controlRef?: HappierWorkRowShellProps['controlRef'];
     accessibilityActions?: HappierWorkRowShellProps['accessibilityActions'];
@@ -244,6 +245,7 @@ export const WorkRowShell = React.memo((props: Readonly<{
             accessibilityLabel={props.accessibilityLabel}
             selected={props.selected}
             hostFill={props.hostFill}
+            oneRow={props.oneRow}
             expanded={props.expanded}
             controlRef={props.controlRef}
             accessibilityActions={props.accessibilityActions}

@@ -233,6 +233,8 @@ export type HappierWorkRowShellProps = Readonly<{
   onFocusChange?: HappierPressableProps['onFocusChange'];
   onContextMenu?: HappierPressableProps['onContextMenu'];
   children: ReactNode;
+  /** The mark, the text and the row's end stand beside each other at any width; the text is cut short instead of moving under them. */
+  oneRow?: boolean;
   /** Omitted inside a mounted plugin surface: the environment's theme. */
   theme?: HappierWorkTheme;
   /** Omitted inside a mounted plugin surface: the environment's text. */
@@ -283,7 +285,7 @@ export const HappierWorkRowShell = memo(function HappierWorkRowShell(props: Happ
   const widths = useRef<{ row: number | null; trailing: number }>({ row: null, trailing: 0 });
   const resolveStacked = (row: number | null, trailingWidth: number) => {
     // One line by definition: an inline row truncates its facts rather than stacking.
-    if (row === null || inline) return false;
+    if (row === null || inline || props.oneRow) return false;
     const trailingSpan = hasTrailing
       ? trailingWidth + HAPPIER_WORK_PANE_METRICS.rowPaddingPx + (page ? PAGE_ROW_PADDING_PX : HAPPIER_WORK_PANE_METRICS.rowInsetPx) : 0;
     return row - level * LEVEL_INDENT_PX - 2 * rowPadding - markSpan - trailingSpan < HAPPIER_WORK_MAP_LANE_MIN_WIDTH;

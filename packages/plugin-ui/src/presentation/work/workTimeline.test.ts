@@ -29,4 +29,21 @@ describe('focusHappierWorkTimeline', () => {
     expect(buildHappierWorkTimeline(input).lines).toHaveLength(1);
     expect(buildHappierWorkTimeline({ ...input, separate: true }).lines).toHaveLength(8);
   });
+
+  it('folds helpers put under a lead with whoever it began, and claims no beginner for them', () => {
+    const put = (key: string, underKey: string, startedAtMs: number) => ({ ...branch(key, 'lead', startedAtMs), starterKey: null, underKey });
+    const many = (count: number, name: string, make: (key: string, at: number) => ReturnType<typeof branch> | ReturnType<typeof put>) =>
+      Array.from({ length: count }, (_, at) => make(`${name}-${at}`, at));
+    const folded = (branches: HappierWorkTimelineInput<string>['branches']) => buildHappierWorkTimeline({ ...job([]), branches,
+      fold: { columns: 13, apart: new Set(['screen-3']) } }).lines.map(({ key, members, startFromKey }) => [key, members.length, startFromKey]);
+    const leads = [put('screens', 'lead', 1), put('looks', 'lead', 2), put('texts', 'lead', 3)];
+    expect(folded([...leads, ...many(33, 'screen', (key, at) => put(key, 'screens', 10 + at)), ...many(14, 'look', (key, at) => put(key, 'looks', 50 + at)),
+      ...many(53, 'text', (key, at) => put(key, 'texts', 70 + at))])).toEqual([
+      ['screens', 1, null], ['looks', 1, null], ['texts', 1, null], ['screen-0', 32, null], ['screen-3', 1, null], ['look-0', 14, null], ['text-0', 53, null],
+    ]);
+    // Some it began itself, some were put under it: one line, begun by nobody in particular.
+    expect(folded([...many(20, 'own', (key, at) => branch(key, 'lead', 10 + at)), ...many(20, 'put', (key, at) => put(key, 'lead', 40 + at))]))
+      .toEqual([['own-0', 40, null]]);
+    expect(folded(many(20, 'own', (key, at) => branch(key, 'lead', 10 + at)))).toEqual([['own-0', 20, 'lead']]);
+  });
 });

@@ -193,4 +193,6 @@ it('draws a helper of this lead that never worked and never wrote, with no start
     })!;
     expect(timeline.branches.filter(({ key }) => key.startsWith('session:')).map(({ key, agentId, starterKey, startedAtMs }) => [key, agentId, starterKey, startedAtMs]))
         .toEqual([['session:helper', null, 'session:lead', 2], ['session:replacement', 'claude', null, 3]]);
+    // Who it stands under is all that is known of its beginning.
+    expect(timeline.branches.find(({ key }) => key === 'session:replacement')?.underKey).toBe(lead.key);
 });

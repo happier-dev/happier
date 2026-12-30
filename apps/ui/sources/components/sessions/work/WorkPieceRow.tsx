@@ -125,7 +125,7 @@ export const WorkPieceRow = React.memo(function WorkPieceRow(props: Readonly<{
         <WorkRowChoice itemKey={piece.key} name={piece.title} canChoose={canChooseWork(piece)} inset={HAPPIER_WORK_PANE_METRICS.rowInsetPx}>{row => (
         <View style={[selection === null ? null : styles.besideCheck, row.chosen || row.hovered ? [styles.chosen, { backgroundColor: row.chosen ? theme.colors.selected : theme.colors.hover }] : null]}>
         {props.ruled && !row.chosen && !row.hovered ? <View style={styles.rule} pointerEvents="none" /> : null}
-        <WorkRowShell testID={`session-work-piece:${piece.key}`} accessibilityLabel={label}
+        <WorkRowShell testID={`session-work-piece:${piece.key}`} accessibilityLabel={label} oneRow
             onPress={row.choose ?? (() => onOpen(piece, workers))}
             trailingAccessory={time === null && !working ? undefined : (
                 <View style={styles.end} accessible={false} importantForAccessibility="no-hide-descendants">

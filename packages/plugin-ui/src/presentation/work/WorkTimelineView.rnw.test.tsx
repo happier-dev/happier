@@ -10,11 +10,11 @@ import { HappierWorkTimelineView, type HappierWorkTimelineItem } from './WorkTim
 const branch = (key: string, starterKey: string | null, startedAtMs: number | null, end: HappierWorkTimelineBranch['end']): HappierWorkTimelineBranch =>
   ({ key, title: key, agentId: null, starterKey, startedAtMs, end });
 
-function mount(branches: readonly HappierWorkTimelineBranch[], onPress = vi.fn()) {
+function mount(branches: readonly HappierWorkTimelineBranch[], { onPress = vi.fn(), width = 390, formatTime = (at: number) => `t${at}` } = {}) {
   const timeline = buildHappierWorkTimeline<never>({ lead: { key: 'lead', title: 'Lead', agentId: null, startedAtMs: 0 }, branches, events: [] });
   const view = mountThroughReactNativeWeb(
     <HappierUiEnvironmentProvider environment={projectHappierUiEnvironment(createSurfaceContext({}))}>
-      <HappierWorkTimelineView timeline={timeline} size="pane" live width={390} formatTime={(at) => `t${at}`} unknownTimeLabel="Time unknown"
+      <HappierWorkTimelineView timeline={timeline} size="pane" live width={width} formatTime={formatTime} unknownTimeLabel="Time unknown"
         describe={(item: HappierWorkTimelineItem<never>) => ({ title: [item.key] })} renderMark={() => null}
         readPress={(item) => (item.kind === 'finished' ? () => onPress(item.line.key) : undefined)}
         accessibilityLabel="Timeline" testIDPrefix="timeline" />
@@ -43,6 +43,16 @@ describe('Work timeline', () => {
     try {
       for (const row of rows()) row.click();
       expect(onPress.mock.calls).toEqual([['codes']]);
+    } finally { view.unmount(); }
+  });
+
+  it('keeps a narrow pane\'s words whole beside many lines', () => {
+    const { view, rows } = mount(Array.from({ length: 14 }, (_, index) => branch(`h${index}`, 'lead', index + 1, { kind: 'ongoing' })),
+      { width: 250, formatTime: () => '10:55 AM' });
+    try {
+      const lines = Number.parseFloat((rows()[0]!.previousElementSibling as HTMLElement).style.width);
+      const time = Number.parseFloat((rows()[0]!.firstElementChild as HTMLElement).style.width);
+      expect(250 - lines - time).toBeGreaterThanOrEqual(100);
     } finally { view.unmount(); }
   });
 });

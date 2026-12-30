@@ -110,7 +110,8 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
         }
         const arrivals = incoming.flatMap(message => {
             const follow = readStoredSessionInputAdmissionReceipt(message.inputAdmissionReceipt)?.followDeliveryV1;
-            if (!follow || isRunFollowOriginalV1(follow.original)
+            // That a person wrote to a helper isn't something the helper told: `personInputs` says it.
+            if (!follow || ('event' in follow && follow.event.kind === 'person_wrote') || isRunFollowOriginalV1(follow.original)
                 || deriveSessionFollowOriginalOccurrenceKeyV1(follow.original) !== message.acceptedFollowOriginalKey) return [];
             return [{ message, original: follow.original }];
         });

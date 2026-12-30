@@ -212,7 +212,7 @@ describe('Work primitives for plugin authors', () => {
     unmount();
   });
 
-  it('commits nothing when a mounted row measures a width that keeps its controls beside the text', async () => {
+  it.each([{ oneRow: false }, { oneRow: true }])('commits nothing when a mounted row measures a width that keeps its controls beside the text (one row: $oneRow)', async ({ oneRow }) => {
     // A long Inbox or Work list mounts many rows at once: a measurement that does not change the
     // row's arrangement must not re-render it (it only matters when the row has to stack).
     const { HappierWorkRowShell } = authorBarrel;
@@ -220,7 +220,7 @@ describe('Work primitives for plugin authors', () => {
     const mounted = mountThroughReactNativeWeb(
       inSurface(
         <Profiler id="row" onRender={() => { commits += 1; }}>
-          <HappierWorkRowShell testID="work.row" accessibilityLabel="Row" density="page" onPress={() => {}}
+          <HappierWorkRowShell testID="work.row" accessibilityLabel="Row" density="page" oneRow={oneRow} onPress={() => {}}
             trailingAccessory={<span>Review</span>} trailingMeta="20m">
             <span>Row</span>
           </HappierWorkRowShell>
@@ -237,10 +237,10 @@ describe('Work primitives for plugin authors', () => {
       commits = 0;
       for (const node of measured) layout(node, node.contains(byTestId(mounted.container, 'work.row')) ? 1200 : 120);
       expect(commits).toBe(0);
-      // A narrow row still stacks its controls under the mark's line.
+      // A narrow row still stacks its controls under the mark's line, unless it is to stay one row.
       const rowNode = measured.find(node => node.contains(byTestId(mounted.container, 'work.row')))!;
       layout(rowNode, 200);
-      expect(commits).toBe(1);
+      expect(commits).toBe(oneRow ? 0 : 1);
     } finally {
       mounted.unmount();
     }

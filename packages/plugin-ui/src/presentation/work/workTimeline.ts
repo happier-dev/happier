@@ -14,6 +14,8 @@ export type HappierWorkTimelineEnd =
 
 export type HappierWorkTimelineBranch = HappierWorkTimelineActor & Readonly<{
     starterKey: string | null;
+    /** Who it stands under now. Only where nobody knows its starter, and only to fold it with theirs: it is no claim that they began it. */
+    underKey?: string;
     end: HappierWorkTimelineEnd;
 }>;
 
@@ -37,7 +39,8 @@ export type HappierWorkTimelineInput<TOpen> = Readonly<{
     /** Each has a line of its own, also those that began together. */
     separate?: boolean;
     /**
-     * Where more lines than this run beside each other, those with the same starter become one, whenever they began.
+     * Where more lines than this run beside each other, those with the same starter become one, whenever they began;
+     * who has none that is known goes with those of whoever it stands under.
      * `apart` keeps its own line: who failed, waits for a person or stands at a limit is never hidden in one.
      */
     fold?: Readonly<{ columns: number; apart: ReadonlySet<string> }>;
@@ -72,19 +75,21 @@ const minimumGroupSize = 8;
 /** Those that began together, from one starter. With `apart` also those that began at different times, but for these. */
 function groupStarts(branches: readonly HappierWorkTimelineBranch[], apart?: ReadonlySet<string>): HappierWorkTimelineBranch[][] {
     // Whoever began others keeps a line, so theirs have one to leave from.
-    const starters = apart && new Set(branches.map(({ starterKey }) => starterKey));
+    const homeOf = ({ starterKey, underKey }: HappierWorkTimelineBranch) => starterKey ?? (apart && underKey) ?? null;
+    const starters = apart && new Set(branches.map(homeOf));
     const groups: HappierWorkTimelineBranch[][] = [];
     const byStarter = new Map<string, Map<number, HappierWorkTimelineBranch[]>>();
     for (const branch of branches) {
-        const { starterKey, startedAtMs } = branch;
-        if (starterKey === null || startedAtMs === null || apart?.has(branch.key) || starters?.has(branch.key)) {
+        const { startedAtMs } = branch;
+        const homeKey = homeOf(branch);
+        if (homeKey === null || startedAtMs === null || apart?.has(branch.key) || starters?.has(branch.key)) {
             groups.push([branch]);
             continue;
         }
-        let byTime = byStarter.get(starterKey);
+        let byTime = byStarter.get(homeKey);
         if (!byTime) {
             byTime = new Map();
-            byStarter.set(starterKey, byTime);
+            byStarter.set(homeKey, byTime);
         }
         const time = apart ? 0 : startedAtMs;
         const group = byTime.get(time);
@@ -225,7 +230,8 @@ function layOutTimeline<TOpen>(input: HappierWorkTimelineInput<TOpen>, groups: r
             depth: depths.get(first.key) ?? null,
             startRow: rowIndices.get(start)!,
             endRow: finish ? rowIndices.get(finish)! : null,
-            startFromKey: first.starterKey,
+            // One line says who began it only where that holds for all of it.
+            startFromKey: members.every(({ starterKey }) => starterKey === first.starterKey) ? first.starterKey : null,
             returnToKey: end.kind === 'returned' ? end.recipientKey : null,
         });
     }

@@ -26,6 +26,9 @@ function toBranch(item: WorkItem): HappierWorkTimelineBranch {
 
 const sessionKey = (id: string) => `session:${id}`;
 
+/** Nobody recorded who began a Session that was put under a lead later; who it stands under is known. */
+const standsUnder = (item: WorkItem | undefined, lead: HappierWorkTimelineActor) => item ? { underKey: item.parentKey ?? lead.key } : undefined;
+
 export function projectSessionWorkTimeline(input: Readonly<{
     active: boolean;
     lead: HappierWorkTimelineActor;
@@ -37,7 +40,7 @@ export function projectSessionWorkTimeline(input: Readonly<{
     if (history === null || history.kind === 'unavailable') return null;
     const nonSessions = [...projection.workflows, ...projection.backgroundRuns, ...projection.agents].map(toBranch);
     if (history.kind === 'older_home') {
-        return { lead, branches: [...projection.sessions.map(toBranch), ...projection.archivedSessions.map(toBranch), ...nonSessions], events: [] };
+        return { lead, branches: [...[...projection.sessions, ...projection.archivedSessions].map(item => ({ ...toBranch(item), ...standsUnder(item, lead) })), ...nonSessions], events: [] };
     }
 
     const sessionWork = new Map([...projection.sessions, ...projection.archivedSessions].map(item => [item.key, item]));
@@ -106,14 +109,14 @@ export function projectSessionWorkTimeline(input: Readonly<{
         const reply = returned.get(member.sessionId);
         branches.push({
             key, title: sessionWork.get(key)?.title ?? null, agentId: firstAgent, startedAtMs: member.startedAt,
-            starterKey: member.starterSessionId === null ? null : sessionKey(member.starterSessionId),
+            ...(member.starterSessionId === null ? { starterKey: null, ...standsUnder(sessionWork.get(key), lead) } : { starterKey: sessionKey(member.starterSessionId) }),
             end: reply ? { kind: 'returned', atMs: reply.observedAt, recipientKey: sessionKey(reply.recipient.sessionId) }
                 : member.endedAt !== null ? { kind: 'ended', atMs: member.endedAt } : { kind: 'ongoing' },
         });
     }
     // Turns, exchanges and births say nothing of a Session that was put under this lead and never worked. It is still one of the helpers.
     const told = new Set([lead.key, ...branches.map(({ key }) => key)]);
-    branches.push(...projection.sessions.filter(({ key }) => !told.has(key)).map(item => ({ ...toBranch(item), agentId: item.agentId })));
+    branches.push(...projection.sessions.filter(({ key }) => !told.has(key)).map(item => ({ ...toBranch(item), ...standsUnder(item, lead), agentId: item.agentId })));
     // The line that comes back already tells its last reply.
     const replies = new Set([...returned.values()].map(reply => `exchange:${reply.recipient.messageId}`));
     return { lead: historicalLead, branches: [...branches, ...nonSessions], events: events.filter(({ key }) => !replies.has(key)) };

@@ -113,6 +113,13 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
             inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', sessionRelationship: 'owner',
                 actorAccountId: owner.id, verifiedPresentUser: true },
         } });
+        const wroteToHelper = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'next_turn',
+            original: { sourceSessionId: helper.id, sourceMessage: { localId: incomingId, seq: 1 } }, event: { kind: 'person_wrote' } });
+        await db.sessionMessage.create({ data: { sessionId: lead.id, seq: 4, messageRole: 'user',
+            content: { t: 'plain', v: { role: 'user', text: 'a person wrote to the helper' } },
+            acceptedFollowOriginalKey: deriveSessionFollowOriginalOccurrenceKeyV1(wroteToHelper.original),
+            inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine', followDeliveryV1: wroteToHelper },
+        } });
         const indexPlan = await db.$queryRaw<Array<{ detail: string }>>`EXPLAIN QUERY PLAN
             SELECT id, originSessionId, createdAt, archivedAt FROM Session WHERE originSessionId IN (${lead.id}, ${helper.id})`;
         expect(indexPlan.map(step => step.detail)).toEqual([expect.stringContaining('SEARCH Session USING INDEX Session_originSessionId_idx')]);
@@ -153,6 +160,9 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
                         recipient: { sessionId: replacement!.id, messageId: returned.id, seq: 1 } }),
                     { kind: 'withheld', sessionId: lead.id },
                 ]));
+                // The helper told its lead once; that a person wrote to it is no second report.
+                expect(history.pages.flatMap(page => page.exchanges).filter(exchange => exchange.kind === 'delivered' && exchange.recipient.sessionId === lead.id))
+                    .toHaveLength(1);
                 expect(JSON.stringify(history)).not.toMatch(new RegExp(`${hidden.id}|hidden-turn|body stays in chat|other-account-model|broker-request-model`));
                 const projection = projectSessionWorkTimeline({ active: true, history, projection: work,
                     lead: { key: `session:${lead.id}`, title: 'Lead', agentId: null, startedAtMs: null } })!;

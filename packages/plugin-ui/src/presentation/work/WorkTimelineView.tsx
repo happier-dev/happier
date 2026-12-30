@@ -71,6 +71,8 @@ const OFFSTAGE_MARK = 20;
 /** A row's words reach this far past their column, so a press fills around them. */
 const TEXT_INSET = 8;
 const TIME_GAP = 10;
+/** Room for the longest single word of a row, so a narrow pane breaks between words and never inside them. */
+const WORDS_MIN = 104;
 
 function orderItems<TOpen>(timeline: HappierWorkTimeline<TOpen>, live: boolean): readonly HappierWorkTimelineItem<TOpen>[] {
   const starts = new Map<number, HappierWorkTimelineLine[]>();
@@ -157,8 +159,13 @@ function HappierWorkTimelineViewInner<TOpen>(props: HappierWorkTimelineViewProps
   const metrics = METRICS[props.size];
   const page = props.size === 'page';
   const items = useMemo(() => orderItems<TOpen>(timeline, live), [live, timeline]);
+  // Times share one column as wide as the longest of them: "7:27 PM" needs more room than "19:27".
+  const times = items.map(({ atMs }, index) => atMs === null ? '—' : props.formatTime(atMs, items[index - 1]?.atMs ?? null));
+  const timeWidth = Math.max(metrics.timeWidth, Math.max(...times.map(({ length }) => length)) * (props.size === 'page' ? 7.4 : 6.8));
   // The picture leaves the words the larger part of the width, and never less than half however many lines run at once.
-  const fit = props.width * (timeline.columnCount >= MANY_COLUMNS ? 0.5 : 0.4) / timeline.columnCount;
+  const share = props.width * (timeline.columnCount >= MANY_COLUMNS ? 0.5 : 0.4);
+  const besideWords = props.width - metrics.textGap - timeWidth - TIME_GAP - WORDS_MIN;
+  const fit = Math.max(props.width * 0.15, Math.min(share, besideWords)) / timeline.columnCount;
   const column = Math.min(
     timeline.columnCount >= MANY_COLUMNS && props.size !== 'page' ? MANY_COLUMNS_WIDTH : metrics.column,
     fit >= DENSE_COLUMN ? Math.floor(fit) : fit,
@@ -230,9 +237,6 @@ function HappierWorkTimelineViewInner<TOpen>(props: HappierWorkTimelineViewProps
 
   const known = items.flatMap(({ atMs }) => atMs === null ? [] : [atMs]);
   const span = known.length > 1 ? known.at(-1)! - known[0]! : 0;
-  // Times share one column as wide as the longest of them: "7:27 PM" needs more room than "19:27".
-  const times = items.map(({ atMs }, index) => atMs === null ? '—' : props.formatTime(atMs, items[index - 1]?.atMs ?? null));
-  const timeWidth = Math.max(metrics.timeWidth, Math.max(...times.map(({ length }) => length)) * (props.size === 'page' ? 7.4 : 6.8));
   const gapAfter = (index: number) => {
     const here = items[index]!;
     const next = items[index + 1];
