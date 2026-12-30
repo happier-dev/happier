@@ -113,6 +113,18 @@ export function isHostedVoiceConversationStopCause(value: unknown): value is Hos
 }
 
 const seconds = z.number().check(z.int(), z.minimum(0));
+
+export const hostedVoiceFundingSplitSchema = z.object({
+    monthlySeconds: seconds,
+    packSeconds: seconds,
+});
+export type HostedVoiceFundingSplit = Readonly<z.infer<typeof hostedVoiceFundingSplitSchema>>;
+
+export const hostedVoiceSessionCompletionSchema = z.object({
+    ok: z.literal(true),
+    durationSeconds: seconds,
+    fundingSplit: z.optional(hostedVoiceFundingSplitSchema),
+});
 export const hostedVoicePackOfferSchema = z.object({
     minutes: z.int().check(z.positive()),
     amountMinor: z.int().check(z.positive()),

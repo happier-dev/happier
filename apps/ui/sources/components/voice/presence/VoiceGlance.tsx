@@ -52,6 +52,7 @@ import {
 } from './VoiceStatusLine';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import {
+  formatHappierVoiceDuration,
   formatHappierVoiceResetDate,
   type HappierVoiceMinutes,
   useHappierVoiceMinutes,
@@ -543,9 +544,9 @@ const VoiceGlanceQuotaRecovery = React.memo(function VoiceGlanceQuotaRecovery(
   const minutes = props.quota ? props.quota.minutes : liveMinutes;
   const actionsLayout = { stopped: true, sheet, style: sheet ? stylesheet.stoppedControlsSheet : undefined, testID: props.testID };
   const stopped = voice.quotaRecovery === 'stopped';
-  const body = minutes && minutes.monthlyIncludedMinutes > 0 && Number.isFinite(minutes.resetsAtMs)
+  const body = minutes?.month && Number.isFinite(minutes.resetsAtMs)
     ? t('settingsVoice.pages.minutes.usedUpBody', {
-        minutes: minutes.monthlyIncludedMinutes,
+        duration: formatHappierVoiceDuration(minutes.month.includedSeconds),
         date: formatHappierVoiceResetDate(minutes.resetsAtMs),
       })
     : t('settingsVoice.pages.minutes.usedUpBodyShort');

@@ -39,7 +39,8 @@ const { getStorage } = await import('@/sync/domains/state/storage');
 const { resetAccountPlanResourceForTests } =
   await import('@/sync/domains/plans/accountPlanResource');
 const { t } = await import('@/text');
-const { VoiceStatusCard } = await import('./VoiceStatusCard');
+const { VoiceStatusCard, VoiceStatusCardView } = await import('./VoiceStatusCard');
+const { projectHappierVoiceMinutes } = await import('@/voice/minutes/happierVoiceMinutes');
 
 const registry = createDefaultVoiceProviderRegistry();
 
@@ -169,7 +170,7 @@ describe('VoiceStatusCard', () => {
 
     expect(homes.requestsFor('/v1/account/plan')).toHaveLength(0);
     expect(text(screen, 'voice-status-card.facts')).toContain(
-      t('settingsVoice.pages.minutes.minLeft', { minutes: 78 }),
+      t('settingsVoice.pages.minutes.minLeft', { duration: '78\u00a0min' }),
     );
     expect(
       screen.findAllByTestId('voice-status-card.meter.month'),
@@ -178,7 +179,7 @@ describe('VoiceStatusCard', () => {
       screen.findAllByTestId('voice-status-card.meter.pack'),
     ).not.toHaveLength(0);
     expect(text(screen, 'voice-status-card.meter')).toContain(
-      t('settingsVoice.pages.minutes.monthLegend', { left: 18, total: 30 }),
+      t('settingsVoice.pages.minutes.monthLegend', { left: '18', total: '30\u00a0min' }),
     );
     const actions = screen.root.findAll(
       (node) =>
@@ -264,7 +265,7 @@ describe('VoiceStatusCard', () => {
     await act(async () => { await Promise.resolve(); });
 
     expect(screen.findAllByTestId('voice-status-card.meter')).toHaveLength(0);
-    expect(screen.getTextContent()).toContain('20 min per conversation');
+    expect(screen.getTextContent()).toContain('20\u00a0min per conversation');
   });
 
   it('shows the monthly reset when a self-hosted session quota prevents starting Voice', async () => {
@@ -276,11 +277,21 @@ describe('VoiceStatusCard', () => {
       depletionCause: 'monthly_session_limit',
     };
     const screen = await render(voiceIn('hosted'), exhausted, null);
-    const resetDate = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }).format(new Date(resetsAt));
+    const resetDate = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }).format(new Date(resetsAt)).replace(/ /g, '\u00a0');
 
     expect(text(screen, 'voice-status-card.quiet')).toContain(resetDate);
     expect(text(screen, 'voice-status-card.quiet')).not.toContain(t('settingsVoice.pages.minutes.stoppedAtZero'));
     expect(homes.requestsFor('/v1/account/plan')).toHaveLength(0);
+  });
+
+  it('says after a call how much the month and a pack paid, and nothing when the Home did not say', async () => {
+    const card = (lastCall?: Readonly<{ monthlySeconds: number; packSeconds: number }>) => renderScreen(
+      <VoiceStatusCardView mode="hosted" minutes={projectHappierVoiceMinutes(balance({}), lastCall)} planName="Plus"
+        onAddMinutes={() => {}} testID="card" />,
+    );
+    expect(text(await card({ monthlySeconds: 192, packSeconds: 45 }), 'card.last-call'))
+      .toBe('Last call: 4\u00a0min\u00a0from\u00a0this\u00a0month · 45\u00a0s\u00a0from\u00a0a\u00a0pack');
+    expect((await card()).findAllByTestId('card.last-call')).toHaveLength(0);
   });
 
   it('shows the next pack expiry in the hosted balance meter', async () => {
@@ -364,7 +375,7 @@ describe('VoiceStatusCard', () => {
     expect(text(screen, 'voice-status-card.facts')).toBe('MacBook Pro');
     expect(text(screen, 'voice-status-card.quiet')).toBe(
       t('settingsVoice.pages.minutes.remainingOnPlan', {
-        minutes: 78,
+        duration: '78\u00a0min',
         plan: 'Plus',
       }),
     );

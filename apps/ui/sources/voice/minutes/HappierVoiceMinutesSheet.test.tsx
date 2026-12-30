@@ -40,8 +40,8 @@ const { getStorage } = await import('@/sync/domains/state/storage');
 const { invalidateAccountPlan, resetAccountPlanResourceForTests } =
   await import('@/sync/domains/plans/accountPlanResource');
 const { t } = await import('@/text');
-const { HappierVoiceMinutesSheet } = await import('./HappierVoiceMinutesSheet');
-const { formatHappierVoiceResetDate } = await import('./happierVoiceMinutes');
+const { HappierVoiceMinutesSheet, HappierVoiceMinutesSheetBody } = await import('./HappierVoiceMinutesSheet');
+const { formatHappierVoiceResetDate, projectHappierVoiceMinutes } = await import('./happierVoiceMinutes');
 const checkoutId = '9e6d11a5-a9e1-4f2c-8d55-300a20f21746';
 const checkoutUrl = 'https://polar.example.test/checkout/abc';
 
@@ -72,6 +72,15 @@ function balance(remainingMinutes: number): HostedVoiceBalance {
 }
 
 describe('HappierVoiceMinutesSheet', () => {
+  it('says on the stage how the last call was paid', async () => {
+    const screen = await renderScreen(
+      <HappierVoiceMinutesSheetBody screen="add" added={null} planName="Plus" split packMinutes={75} busy={false} error={null}
+        minutes={projectHappierVoiceMinutes(balance(0), { monthlySeconds: 30, packSeconds: 0 })} checked={false} resume={false}
+        onPickPack={() => {}} onPay={() => {}} onCheckAgain={() => {}} onFinish={() => {}} onClose={() => {}} />,
+    );
+    expect(screen.getTextContent()).toContain('Last call: 30\u00a0s\u00a0from\u00a0this\u00a0month');
+  });
+
   const originalPlatform = Platform.OS;
   const initialStorage = getStorage().getState();
   const initialApplied = getAppliedActiveServerSnapshot();
@@ -204,7 +213,7 @@ describe('HappierVoiceMinutesSheet', () => {
     expect(screen.getTextContent()).toContain(
       t('settingsVoice.pages.minutes.addedTitle', { minutes: 240 }),
     );
-    expect(screen.getTextContent()).toContain(formatHappierVoiceResetDate(Date.parse('2027-03-19T12:00:00Z')));
+    expect(screen.getTextContent()).toContain(formatHappierVoiceResetDate(Date.parse('2027-03-19T12:00:00Z')).replace(/\u00a0/g, ' '));
     // "This pack" is the pack just bought, not what is left of every pack.
     const recap = screen.root.find((node) => node.props.testID === 'voice-minutes-added-recap' && Array.isArray(node.props.entries));
     expect(recap.props.entries).toContainEqual(expect.objectContaining({

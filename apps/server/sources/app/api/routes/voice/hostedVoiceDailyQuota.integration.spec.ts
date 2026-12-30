@@ -88,7 +88,7 @@ it.each([
             payload: { leaseId: overnight.leaseId, providerConversationId: overnight.sessionId },
         });
         expect(completed.statusCode, completed.body).toBe(200);
-        expect(completed.json()).toEqual({ ok: true, durationSeconds: 10 });
+        expect(completed.json()).toMatchObject({ ok: true, durationSeconds: 10 });
 
         // Today's settled seconds replace the overnight reservation. The old, expired
         // lease never settled and its prior day's attestation must leave today's headroom alone.
@@ -105,7 +105,7 @@ it.each([
             method: "POST", url: "/v1/voice/session/complete", headers: { "x-test-user-id": owner.id },
             payload: { leaseId: closedBefore.leaseId, providerConversationId: closedBefore.sessionId },
         });
-        expect(settledAfter.json()).toEqual({ ok: true, durationSeconds: 60 });
+        expect(settledAfter.json()).toMatchObject({ ok: true, durationSeconds: 60 });
         const nextDay = await mint(homeCap ? other.id : owner.id);
         expect(nextDay.json()).toMatchObject({ allowed: true, reservedSeconds: 330 });
     } finally {

@@ -34,7 +34,7 @@ import { getActiveServerSnapshot, readActiveServerTransportFields } from '@/sync
 import { resolveActiveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { storage } from '@/sync/domains/state/storage';
-import { invalidateHostedVoiceBalance } from '@/sync/domains/voice/hostedVoiceBalanceResource';
+import { invalidateHostedVoiceBalance, recordHostedVoiceCompletion } from '@/sync/domains/voice/hostedVoiceBalanceResource';
 import {
   readLocalConversationVoiceSettings,
   readVoiceSettingsInput,
@@ -233,7 +233,6 @@ export function createBundledHostedConversationService(input: Readonly<{
     state = 'terminal';
     if (getPersistenceStorage().getString(OPEN_LEASE_KEY) === leaseId) getPersistenceStorage().delete(OPEN_LEASE_KEY);
     leaseId = null;
-    invalidateHostedVoiceBalance(admittedBalanceAccount);
   };
 
   const complete: VoiceHostedConversationService['complete'] = async (request) => {
@@ -254,7 +253,10 @@ export function createBundledHostedConversationService(input: Readonly<{
     settlementPromise = completeHappierVoiceSession(admittedCredentials, {
       leaseId: completingLeaseId,
       providerConversationId,
-    }, { request: admittedRequest }).then(markSettled).finally(() => { settlementPromise = null; });
+    }, { request: admittedRequest }).then((fundingSplit) => {
+      markSettled();
+      recordHostedVoiceCompletion(admittedBalanceAccount, fundingSplit);
+    }).finally(() => { settlementPromise = null; });
     await settlementPromise;
   };
 
@@ -271,7 +273,10 @@ export function createBundledHostedConversationService(input: Readonly<{
     if (settlementPromise) return await settlementPromise;
     if (!admittedCredentials || !admittedRequest) throw hostedConversationUnavailable('hosted_conversation_authentication_required');
     settlementPromise = releaseHappierVoiceSession(admittedCredentials, { leaseId: releasingLeaseId }, { request: admittedRequest })
-      .then(markSettled)
+      .then(() => {
+        markSettled();
+        invalidateHostedVoiceBalance(admittedBalanceAccount);
+      })
       .catch(error => {
         if (input.purpose !== 'dictation') {
           recordVoiceRuntimeFailure(HAPPIER_HOSTED_VOICE_PROVIDER_ID, 'provider_error', 'provider_error', 'hosted_conversation_release_failed');

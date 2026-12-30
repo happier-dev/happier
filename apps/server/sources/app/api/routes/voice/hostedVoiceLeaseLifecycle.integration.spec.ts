@@ -482,7 +482,7 @@ it("holds a stale unsettled reservation against monthly and Pack credit until se
         expect(await balance()).toMatchObject({ remainingSeconds: 0, packRemainingSeconds: 0 });
 
         // Settlement releases exactly the 45 unused seconds, from Pack after the monthly 60.
-        expect(await complete(stale.leaseId, "stale-bridge")).toEqual({ ok: true, durationSeconds: 75 });
+        expect(await complete(stale.leaseId, "stale-bridge")).toMatchObject({ ok: true, durationSeconds: 75 });
         expect(await balance()).toMatchObject({ remainingSeconds: 45, packRemainingSeconds: 45 });
         expect(await db.voicePackCreditEntry.findUnique({ where: { key: `voice:lease:${stale.leaseId}` } }))
             .toMatchObject({ seconds: -15 });
@@ -496,7 +496,7 @@ it("holds a stale unsettled reservation against monthly and Pack credit until se
         vi.setSystemTime(capped.expiresAtMs);
         expect((await cappedCallback("close", { sessionId: "capped-bridge", durationSeconds: 9_999,
             startedAtMs: cappedStartedAtMs, endedAtMs: Date.now() })).statusCode).toBe(200);
-        expect(await complete(capped.leaseId, "capped-bridge")).toEqual({ ok: true, durationSeconds: 45 });
+        expect(await complete(capped.leaseId, "capped-bridge")).toMatchObject({ ok: true, durationSeconds: 45 });
         expect(await balance()).toMatchObject({ remainingSeconds: 0, packRemainingSeconds: 0 });
     } finally {
         vi.useRealTimers();

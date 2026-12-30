@@ -1,3 +1,4 @@
+import type { HostedVoiceFundingSplit } from "@happier-dev/protocol/voice/hostedVoice";
 import { markAccountChangedForPlanInTx } from "@/app/plans/accountPlanState";
 import { log } from "@/utils/logging/log";
 import { db } from "@/storage/db";
@@ -5,7 +6,7 @@ import { inHostedVoiceWrite } from "@/app/voice/inHostedVoiceWrite";
 import { isPrismaErrorCode } from "@/storage/prisma";
 import { endRunningHostedVoiceLease, wakeHostedVoiceConversationAfterCommit } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { splitHostedVoiceCharge } from "@/app/voice/hostedVoiceBillingSeconds";
-import { recordVoicePackDebitInTx } from "@/app/voice/voicePackLedger";
+import { readVoicePackDebitSeconds, recordVoicePackDebitInTx } from "@/app/voice/voicePackLedger";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import { VoiceProviderConversationIdentityCollisionError, assertVoiceProviderConversationIdentityExactMatch, createVoiceProviderConversationIdentity } from "./voiceProviderConversationIdentity";
 
@@ -16,9 +17,18 @@ class VoiceCompletionConflictError extends Error {
     }
 }
 
+type CompletedVoiceSession = Readonly<{ ok: true; durationSeconds: number; fundingSplit?: HostedVoiceFundingSplit }>;
+
 export type VoiceSessionCompletionResult =
-    | Readonly<{ ok: true; durationSeconds: number }>
+    | CompletedVoiceSession
     | Readonly<{ ok: false; reason: "not_found" | "upstream_error" }>;
+
+function completedVoiceSession(durationSeconds: number, fundingSplit?: HostedVoiceFundingSplit): CompletedVoiceSession {
+    if (fundingSplit && (fundingSplit.monthlySeconds > 0 || fundingSplit.packSeconds > 0)) {
+        return { ok: true, durationSeconds, fundingSplit };
+    }
+    return { ok: true, durationSeconds };
+}
 
 const completedConversationSelect = {
     accountId: true,
@@ -26,6 +36,7 @@ const completedConversationSelect = {
     providerConversationId: true,
     providerConversationKey: true,
     durationSeconds: true,
+    billedUnits: true,
     grantedBy: true,
     grantPeriodKey: true,
 } as const;
@@ -54,6 +65,7 @@ export async function readVoiceSessionCompletionLease(userId: string, leaseId: s
             periodKey: true,
             providerBindingNonce: true,
             reservedSeconds: true,
+            packReservedSeconds: true,
             providerConversationId: true,
             conversation: { select: completedConversationSelect },
         },
@@ -66,6 +78,7 @@ export async function completeVoiceSession(input: Readonly<{
     leaseId: string;
     providerConversationId: string;
     lease?: Awaited<ReturnType<typeof readVoiceSessionCompletionLease>>;
+    includeFundingSplit?: true;
     /** The person ends this call from another device: a running call ends and settles in one write. */
     endRunning?: boolean;
 }>): Promise<VoiceSessionCompletionResult> {
@@ -76,6 +89,22 @@ export async function completeVoiceSession(input: Readonly<{
         return { ok: false, reason: "not_found" };
     }
     const providerIdentity = createVoiceProviderConversationIdentity({ providerId, providerConversationId });
+    const replayCompletion = async ({ durationSeconds, billedUnits }: Readonly<{
+        durationSeconds: number;
+        billedUnits: number | null;
+    }>): Promise<CompletedVoiceSession> => {
+        if (!input.includeFundingSplit || billedUnits == null) return completedVoiceSession(durationSeconds);
+        try {
+            // Funding is already settled. A lease without a pack reservation cannot have a pack debit.
+            const packSeconds = lease.packReservedSeconds > 0
+                ? await readVoicePackDebitSeconds(lease.accountId, lease.id)
+                : 0;
+            return completedVoiceSession(durationSeconds, { monthlySeconds: billedUnits, packSeconds });
+        } catch {
+            log({ module: "voice" }, "Failed to read the settled Voice pack debit");
+            return completedVoiceSession(durationSeconds);
+        }
+    };
 
     // A completed row is already provider-attested durable truth. Retry it from storage so a
     // lost response does not become an upstream failure if the provider is later unavailable.
@@ -98,7 +127,7 @@ export async function completeVoiceSession(input: Readonly<{
             ) {
                 return { ok: false, reason: "not_found" as const };
             }
-            return { ok: true, durationSeconds: completedForLease.durationSeconds };
+            return replayCompletion(completedForLease);
         }
         if (
             completedForLease &&
@@ -153,17 +182,7 @@ export async function completeVoiceSession(input: Readonly<{
                         providerConversationKey: providerIdentity.providerConversationKey,
                     },
                 },
-                select: {
-                    id: true,
-                    accountId: true,
-                    leaseId: true,
-                    providerId: true,
-                    providerConversationId: true,
-                    providerConversationKey: true,
-                    durationSeconds: true,
-                    grantedBy: true,
-                    grantPeriodKey: true,
-                },
+                select: { ...completedConversationSelect, id: true, leaseId: true },
             });
             if (existingForConversationByKey) {
                 assertVoiceProviderConversationIdentityExactMatch({
@@ -218,7 +237,7 @@ export async function completeVoiceSession(input: Readonly<{
             const existingForConversation = existingForConversationByKey ?? existingForLease ?? null;
             // A concurrent completion can commit after the initial replay read.
             if (hasCanonicalVoiceSettlement(existingForConversation, providerIdentity.providerConversationKey)) {
-                return { kind: "completed" as const, durationSeconds: existingForConversation.durationSeconds };
+                return { replay: existingForConversation };
             }
 
             let durationSeconds: number;
@@ -264,6 +283,7 @@ export async function completeVoiceSession(input: Readonly<{
                 throw new VoiceCompletionConflictError();
             }
 
+            let fundingSplit: HostedVoiceFundingSplit | undefined;
             if (existingForConversation?.providerConversationKey === null) {
                 const upgradeLegacyConversation = await tx.voiceConversation.updateMany({
                     where: {
@@ -303,8 +323,8 @@ export async function completeVoiceSession(input: Readonly<{
                     throw new VoiceCompletionConflictError();
                 }
             } else if (!existingForConversation) {
-                const { monthlySeconds, packSeconds } = splitHostedVoiceCharge(currentLease, durationSeconds);
-                await recordVoicePackDebitInTx(tx, currentLease.accountId, currentLease.id, packSeconds,
+                fundingSplit = splitHostedVoiceCharge(currentLease, durationSeconds);
+                await recordVoicePackDebitInTx(tx, currentLease.accountId, currentLease.id, fundingSplit.packSeconds,
                     currentLease.createdAt);
                 await tx.voiceConversation.create({
                     data: {
@@ -316,7 +336,7 @@ export async function completeVoiceSession(input: Readonly<{
                         startedAt,
                         endedAt,
                         durationSeconds,
-                        billedUnits: monthlySeconds,
+                        billedUnits: fundingSplit.monthlySeconds,
                         providerUsage: currentLease.providerUsage ?? undefined,
                         grantedBy: currentLease.grantedBy,
                         grantPeriodKey: currentLease.periodKey,
@@ -325,13 +345,12 @@ export async function completeVoiceSession(input: Readonly<{
                 await markAccountChangedForPlanInTx(tx, currentLease.accountId);
             }
             if (endedNow) wakeHostedVoiceConversationAfterCommit(tx, [currentLease]);
-            return {
-                kind: "completed" as const,
-                durationSeconds,
-            };
+            return existingForConversation
+                ? { replay: existingForConversation }
+                : completedVoiceSession(durationSeconds, input.includeFundingSplit ? fundingSplit : undefined);
         }, { accountId: userId, leaseId });
         if (typeof result === "string") return { ok: false, reason: result };
-        return { ok: true, durationSeconds: result.durationSeconds };
+        return "replay" in result ? replayCompletion(result.replay) : result;
     } catch (e) {
         if (e instanceof VoiceProviderConversationIdentityCollisionError) {
             log({ module: "voice" }, "Voice provider conversation identity collision");
@@ -352,6 +371,7 @@ export async function completeVoiceSession(input: Readonly<{
                     providerConversationId: true,
                     providerConversationKey: true,
                     durationSeconds: true,
+                    billedUnits: true,
                 },
             }).catch(() => null);
             if (
@@ -362,7 +382,7 @@ export async function completeVoiceSession(input: Readonly<{
                 winner.providerConversationId === providerIdentity.providerConversationId &&
                 winner.providerConversationKey === providerIdentity.providerConversationKey
             ) {
-                return { ok: true, durationSeconds: winner.durationSeconds };
+                return replayCompletion(winner);
             }
             return { ok: false, reason: "not_found" as const };
         }

@@ -1622,6 +1622,12 @@ to reject stale reports. An already finalized lease can replay its settlement.
 An unfinished lease with no durable bridge attestation expires without charging
 its reservation. Bridge replicas consume the same Home lease state.
 
+`POST /v1/voice/session/complete` still returns the settled `durationSeconds`. It
+can also return `fundingSplit` with `monthlySeconds` and `packSeconds`, the
+charged seconds in each bucket, including on replay. Unmetered calls and legacy
+settlements without recorded charges omit the split. Older Homes return only the
+settled duration.
+
 The existing authenticated release endpoint can also expire a reservation
 before the bridge claims it. The bridge checks Home at claim, so even a
 previously issued token cannot open a released lease. Its owner can mint a

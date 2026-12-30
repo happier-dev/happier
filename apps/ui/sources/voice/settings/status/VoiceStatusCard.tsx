@@ -18,6 +18,9 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
 import {
+  formatHappierVoiceDuration,
+  formatHappierVoiceLastCall,
+  formatHappierVoiceMonthPair,
   formatHappierVoicePackExpiry,
   formatHappierVoiceResetDate,
   happierVoiceAddMinutesLabel,
@@ -82,7 +85,7 @@ function VoiceStatusCardBody(
   const minutes = useHappierVoiceMinutes(presented);
   const usesPlanName = props.mode === 'hosted'
     ? hasNoVoiceMinutesOnPlan(minutes)
-    : (minutes?.leftMinutes ?? 0) > 0;
+    : (minutes?.remainingSeconds ?? 0) > 0;
   const planName = useHappierVoicePlanName(presented && usesPlanName);
   return (
     <VoiceStatusCardView
@@ -111,8 +114,8 @@ export function VoiceStatusCardView(
   const concurrent = minutes?.maxConcurrentSessions ?? 0;
   const phone = useDeviceType() === 'phone';
   const hosted = props.mode === 'hosted';
-  const left = minutes?.leftMinutes ?? 0;
-  const sessionLimit = minutes?.sessionLimitMinutes;
+  const leftSeconds = minutes?.remainingSeconds ?? 0;
+  const sessionLimitSeconds = minutes?.sessionLimitSeconds;
   const noMinutesOnPlan = hasNoVoiceMinutesOnPlan(minutes);
   const urgent =
     minutes !== null &&
@@ -130,9 +133,9 @@ export function VoiceStatusCardView(
               : t('settingsVoice.pages.minutes.noMinutesYourPlan'),
           ]
         : [
-            sessionLimit === undefined
-              ? t('settingsVoice.pages.minutes.minLeft', { minutes: left })
-              : t('settingsVoice.pages.minutes.perConversation', { minutes: sessionLimit }),
+            sessionLimitSeconds === undefined
+              ? t('settingsVoice.pages.minutes.minLeft', { duration: formatHappierVoiceDuration(leftSeconds) })
+              : t('settingsVoice.pages.minutes.perConversation', { duration: formatHappierVoiceDuration(sessionLimitSeconds) }),
             ...(concurrent > 0
               ? [
                   t('settingsVoice.pages.minutes.atATime', {
@@ -146,14 +149,15 @@ export function VoiceStatusCardView(
     ? minutes?.depletionCause === 'monthly_session_limit'
       ? t('settingsVoice.pages.minutes.monthlySessionLimitReached', { date: formatHappierVoiceResetDate(minutes.resetsAtMs) })
       : null
-    : left > 0
+    : leftSeconds > 0
       ? planName
         ? t('settingsVoice.pages.minutes.remainingOnPlan', {
-            minutes: left,
+            duration: formatHappierVoiceDuration(leftSeconds),
             plan: planName,
           })
-        : t('settingsVoice.pages.minutes.remaining', { minutes: left })
+        : t('settingsVoice.pages.minutes.remaining', { duration: formatHappierVoiceDuration(leftSeconds) })
       : null;
+  const lastCall = hosted ? formatHappierVoiceLastCall(minutes) : null;
   // One action, Happier Voice only, and only when the server says a top-up can be bought: the primary at 0, a
   // quiet secondary while minutes remain.
   const action =
@@ -161,7 +165,7 @@ export function VoiceStatusCardView(
       <RoundButton
         testID={`${props.testID}.add-minutes`}
         size="small"
-        display={left === 0 ? 'default' : 'secondary'}
+        display={leftSeconds === 0 ? 'default' : 'secondary'}
         title={happierVoiceAddMinutesLabel(minutes)}
         onPress={props.onAddMinutes}
       />
@@ -201,12 +205,17 @@ export function VoiceStatusCardView(
             </View>
             {phone ? null : action}
           </View>
-          {hosted && minutes !== null && sessionLimit === undefined && !noMinutesOnPlan ? (
+          {hosted && minutes !== null && sessionLimitSeconds === undefined && !noMinutesOnPlan ? (
             <MinutesMeter minutes={minutes} testID={`${props.testID}.meter`} />
           ) : null}
           {quiet ? (
             <Text style={styles.quiet} testID={`${props.testID}.quiet`}>
               {quiet}
+            </Text>
+          ) : null}
+          {lastCall ? (
+            <Text style={styles.quiet} testID={`${props.testID}.last-call`}>
+              {lastCall}
             </Text>
           ) : null}
           {/* A phone keeps only a short value beside the title; the action moves beneath (lab v12 390). */}
@@ -229,29 +238,24 @@ function MinutesMeter(
   const fill = low
     ? theme.colors.state.attention.foreground
     : theme.colors.text.primary;
-  const capacity = minutes.monthlyIncludedMinutes + minutes.packMinutes;
-  // A small segment never shrinks below a tenth of the bar, so a short pack still reads as a segment.
-  const weight = (value: number) => Math.max(value, capacity * 0.1);
+  const { month, packRemainingSeconds, packMeterWeight } = minutes;
   const legend = [
-    ...(minutes.monthlyIncludedMinutes > 0
+    ...(month
       ? [
           {
             key: 'month',
             swatch: fill,
-            text: t('settingsVoice.pages.minutes.monthLegend', {
-              left: minutes.monthlyLeftMinutes,
-              total: minutes.monthlyIncludedMinutes,
-            }),
+            text: t('settingsVoice.pages.minutes.monthLegend', formatHappierVoiceMonthPair(month)),
           },
         ]
       : []),
-    ...(minutes.packMinutes > 0
+    ...(packRemainingSeconds > 0
       ? [
           {
             key: 'pack',
             swatch: theme.colors.text.secondary,
             text: t('settingsVoice.pages.minutes.packLegend', {
-              minutes: minutes.packMinutes,
+              duration: formatHappierVoiceDuration(packRemainingSeconds),
             }),
           },
         ]
@@ -260,26 +264,24 @@ function MinutesMeter(
   return (
     <View testID={props.testID} style={styles.meter}>
       <View style={styles.bars}>
-        {minutes.monthlyIncludedMinutes > 0 ? (
+        {month ? (
           <MeterBar
             testID={`${props.testID}.month`}
             tone={tone}
             fillColor={fill}
             height={4}
-            fillFraction={
-              minutes.monthlyLeftMinutes / minutes.monthlyIncludedMinutes
-            }
-            style={{ flex: weight(minutes.monthlyIncludedMinutes) }}
+            fillFraction={month.fillFraction}
+            style={{ flex: month.meterWeight }}
           />
         ) : null}
-        {minutes.packMinutes > 0 ? (
+        {packRemainingSeconds > 0 ? (
           <MeterBar
             testID={`${props.testID}.pack`}
             tone="neutral"
             fillColor={theme.colors.text.secondary}
             height={4}
             fillFraction={1}
-            style={{ flex: weight(minutes.packMinutes) }}
+            style={{ flex: packMeterWeight }}
           />
         ) : null}
       </View>

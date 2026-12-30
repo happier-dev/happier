@@ -6,6 +6,7 @@ import { earliestPossiblyUnexpiredPrepaidLotPurchase, prepaidLotBalance, prepaid
 const POLAR_VOICE_PACK_KEY_PREFIX = "polar:voice-pack:";
 const POLAR_VOICE_PACK_KEY_END = "polar:voice-pacl";
 const polarVoicePackKey = (orderId: string) => `${POLAR_VOICE_PACK_KEY_PREFIX}${orderId}`;
+const voiceLeaseDebitKey = (leaseId: string) => `voice:lease:${leaseId}`;
 
 export type PolarVoicePackOrder = Readonly<{
     id: string;
@@ -80,8 +81,16 @@ export async function readVoicePackBalanceInTx(tx: Tx, accountId: string, now: D
 export async function recordVoicePackDebitInTx(tx: Tx, accountId: string, leaseId: string, seconds: number,
     admittedAt: Date): Promise<void> {
     if (seconds === 0) return;
-    await tx.voicePackCreditEntry.create({ data: { key: `voice:lease:${leaseId}`, accountId, seconds: -seconds,
+    await tx.voicePackCreditEntry.create({ data: { key: voiceLeaseDebitKey(leaseId), accountId, seconds: -seconds,
         createdAt: admittedAt } });
+}
+
+export async function readVoicePackDebitSeconds(accountId: string, leaseId: string): Promise<number> {
+    const debit = await db.voicePackCreditEntry.findUnique({
+        where: { key: voiceLeaseDebitKey(leaseId), accountId },
+        select: { seconds: true },
+    });
+    return debit ? -debit.seconds : 0;
 }
 
 function readRevokedSeconds(grant: number, refund: NonNullable<PolarVoicePackOrder["refund"]>): number {
