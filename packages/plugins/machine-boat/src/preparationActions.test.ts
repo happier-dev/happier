@@ -245,6 +245,7 @@ describe('Boat native preparation through public Actions', () => {
       expect(native.hasGuest()).toBe(true);
       const remove = () => archiveManagedMachinePreset({ expectedRevision: row.revision, storage,
         withCustody: (_preset, run) => run(custody),
+        withShareWithdrawal: (_preset, run) => run(),
         resolveCleanup: async () => ({ invoke: (role, body) => role === 'preparationDestroy'
           ? kit.invokeAction('prepare-destroy', MachineProvisionerPreparationDestroyInputV1Schema.parse(body), { surface: 'plugin' })
           : kit.invokeAction('prepare-inspect', MachineProvisionerPreparationInspectInputV1Schema.parse(body), { surface: 'plugin' }) }),
