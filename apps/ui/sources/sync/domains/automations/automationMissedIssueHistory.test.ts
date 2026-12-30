@@ -65,7 +65,7 @@ function createIssueReader() {
         } },
     } } as unknown as PluginInvocationContext;
     const host: TriageActionHost = {
-        executeAction: (action, input, options) => registeredTriageActionHandler(action)(input, {
+        executeAction: async (action, input, options) => registeredTriageActionHandler(action)(input, {
             ...context, signal: options?.signal ?? signal,
         }),
     };
