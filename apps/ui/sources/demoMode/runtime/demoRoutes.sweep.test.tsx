@@ -10,6 +10,7 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { installWebLayoutBridge } from '@/dev/testkit/render/measureWebLayout';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { presentArtifactGone } from '@/components/artifacts/presentLockedArtifact';
 import { buildDiscussionStorageRouteHref } from '@/components/discussions/discussionRoutes';
 import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { BUILT_IN_ROLE_IDS_V1, BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
@@ -599,7 +600,7 @@ function rendersExpectedMissingRecord(route: string, params: Readonly<Record<str
         case 'settings/profiles/detail/[profileId]':
             return params.profileId === missingRecordId
                 && body.querySelector('[data-testid="settings.profiles.detail.notFound"]') !== null
-                && content.includes(t('profilesPage.notFoundTitle'));
+                && content.includes(presentArtifactGone().title);
         case 'settings/server/groups/[groupId]':
             return params.groupId === missingRecordId
                 && body.querySelector('[data-testid="settings.homes.group.missing"]') !== null
