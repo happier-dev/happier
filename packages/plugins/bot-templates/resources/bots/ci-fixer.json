@@ -133,6 +133,19 @@
       "request": "Why did the latest check fail?",
       "reply": "The Linux job failed while reading the test fixture after the path changed in #2481. I reproduced it and drafted the fixture-path change for review."
     },
+    "moreExamples": {
+      "label": "Another check",
+      "items": [
+        {
+          "request": "Is the checkout test flaky or broken?",
+          "reply": "Flaky. It passed and failed on the same commit twice this week, each time waiting for the cart total. I’d wait for the total instead of a fixed second. The change is one line, ready for you to look at."
+        },
+        {
+          "request": "The build fails on Windows only. Why?",
+          "reply": "The script joins the path with “/”, and the Windows job is the only one that compares it as text. The last passing run was before #2467. I drafted the fix there and haven’t pushed anything."
+        }
+      ]
+    },
     "firstTask": "Explain the last failing run on your branch."
   }
 }

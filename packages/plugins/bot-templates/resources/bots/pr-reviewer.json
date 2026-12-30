@@ -133,6 +133,18 @@
       "request": "Review #2481 Retry reconnect with backoff",
       "reply": "#2481 is close. In reconnect.ts:88 the backoff never resets after a successful connect, so the sixth drop waits 64 s. I drafted the comment; it sends only when you say so."
     },
+    "moreExamples": {
+      "items": [
+        {
+          "request": "What should I look at first?",
+          "reply": "#2490. It changes how sign-in is stored and has no test for an expired sign-in. #2488 only renames files. I drafted one comment for #2490, on the line that skips the check."
+        },
+        {
+          "request": "Does #2475 do what the issue asks?",
+          "reply": "Almost. The issue asks for the retry on uploads and downloads, and the change covers uploads only. Everything it does cover is tested. I drafted a question for the author."
+        }
+      ]
+    },
     "firstTask": "Review the newest pull request waiting on you."
   }
 }

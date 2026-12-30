@@ -9,16 +9,17 @@ export const botTemplateFaceSeed = (identity: BotTemplateContentV1['identity']) 
 
 /**
  * A template's face wherever the template itself is shown (header, What you get): the pet that travels with it when it
- * has one, otherwise its seeded face. Still, as every template identity is.
+ * has one, otherwise its seeded face. Still, as every template identity is, until it is asked something.
  */
 export function BotTemplateFace(props: Readonly<{
     identity: BotTemplateContentV1['identity'];
     pet?: BotTemplateContentV1['pet'];
     size: number;
+    working?: boolean;
 }>) {
     const face = props.identity.face ?? null;
     const seed = botTemplateFaceSeed(props.identity);
     return props.pet
         ? <PortablePetFace pet={props.pet} seed={seed} face={face} size={props.size} motion={false} />
-        : <SessionBotFace facts={{ seed, face }} size={props.size} motion={false} />;
+        : <SessionBotFace facts={{ seed, face }} size={props.size} mood={props.working ? 'working' : undefined} motion={props.working ? undefined : false} />;
 }

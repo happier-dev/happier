@@ -5,7 +5,8 @@ import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/s
 
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import { BotTemplatePinnedFooter, BotTemplateWhatItDoes } from '@/components/sessions/bots/templates/BotTemplatePageLayout';
-import { BotTemplateExampleWell, BotTemplateFirstTask } from '@/components/sessions/bots/templates/BotTemplatePreview';
+import { BotTemplateExampleRequest, BotTemplateExampleWell } from '@/components/sessions/bots/templates/BotTemplateExample';
+import { BotTemplateFirstTask } from '@/components/sessions/bots/templates/BotTemplatePreview';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PAGE_HEADER_MARK_SLOT_SIZE_PX, PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
@@ -35,7 +36,9 @@ export function OwnWordsBotDetail(props: Readonly<{ words: string; face: Session
       <BotTemplateWhatItDoes description={props.words} />
       <ItemGroup title={t('botTemplateRecipient.workedExample')} surface="none"
         titleAccessory={<Text variant="meta" style={styles.byline}>{t('botTemplates.nothingRunYet')}</Text>}>
-        <BotTemplateExampleWell caption={t('botTemplates.whatYouWrote')} request={props.words} requestLabel={t('botTemplates.whatYouWrote')} />
+        <BotTemplateExampleWell>
+          <BotTemplateExampleRequest caption={t('botTemplates.whatYouWrote')} request={props.words} requestLabel={t('botTemplates.whatYouWrote')} />
+        </BotTemplateExampleWell>
       </ItemGroup>
       <ItemGroup title={t('botTemplates.tryItWith')}><BotTemplateFirstTask task={props.words} /></ItemGroup>
     </ItemList>

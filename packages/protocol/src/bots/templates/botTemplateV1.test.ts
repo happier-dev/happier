@@ -249,6 +249,20 @@ describe('Bot template release boundary', () => {
     expect(getArtifactUseTargetV1(releasedResource).publicLinkAllowed).toBe(false);
   });
 
+  it('preserves additional worked examples through the strict release reader', () => {
+    const release = { ...metadata, v: 1, content: content() };
+    expect(readBotTemplateReleaseV1(release).content).toEqual(release.content);
+
+    const items = [{ request: 'Request A', reply: 'Reply A' }, { request: 'Request B', reply: 'Reply B' }];
+    const readWithExamples = (moreExamples: unknown) =>
+      readBotTemplateReleaseV1({ ...release, content: { ...release.content, moreExamples } });
+    expect(readWithExamples({ items }).content.moreExamples).toEqual({ items });
+    const withLabel = { label: 'Example label', items };
+    expect(readWithExamples(withLabel).content.moreExamples).toEqual(withLabel);
+    expect(() => readWithExamples({ items, extra: true })).toThrowError('invalid_request');
+    expect(() => readWithExamples({ items: [{ ...items[0], extra: true }] })).toThrowError('invalid_request');
+  });
+
   it('rejects source bindings, invalid bundles, duplicate keys and future content instead of silently dropping them', () => {
     const current = content();
     expect(BotTemplateContentV1Schema.safeParse({ ...current, sourceSessionId: 'private' }).success).toBe(false);

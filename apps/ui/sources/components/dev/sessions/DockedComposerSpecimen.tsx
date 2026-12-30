@@ -7,7 +7,7 @@ import type { Message } from '@happier-dev/session-core/messages';
 import { NewBotDraftHeader } from '@/components/sessions/bots/NewBotDraftHeader';
 import { AllBotsAction } from '@/components/sessions/bots/draft/AllBotsAction';
 import { BotDraftFootLine } from '@/components/sessions/bots/draft/BotDraftFootLine';
-import { BotDraftNeedsStrip, botDraftNeedsSpeak, UndeliveredFirstMessageNotice } from '@/components/sessions/bots/draft/BotDraftNeedsStrip';
+import { botDraftCardNotice, UndeliveredFirstMessageNotice } from '@/components/sessions/bots/draft/BotDraftNeedsStrip';
 import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
 import { projectAgentInputAttachmentRowItem } from '@/components/sessions/agentInput/agentInputContracts';
 import { createComposerTextStore } from '@/components/sessions/agentInput/composerTextStore';
@@ -37,7 +37,7 @@ import { Text } from '@/components/ui/text/Text';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { t } from '@/text';
 
-import { BOT_DRAFT_STATES } from './botDraftStates';
+import { BOT_DRAFT_STARTS, BOT_DRAFT_STATES } from './botDraftStates';
 
 /**
  * Dev-only: the docked new-session composer (a plain draft and a Bot draft) over a busy page, through its real owners:
@@ -95,7 +95,7 @@ function Dock(props: Readonly<{ kind: 'bot' | 'session'; state?: string }>) {
   const progress = useSharedValue(1);
   const { dockRef, panelRef, cardTop, measureCardTop } = useDockedCardTop();
   const [state, setState] = React.useState(props.state);
-  const template = props.kind === 'bot' && state ? BOT_DRAFT_STATES[state] : undefined;
+  const template = props.kind === 'bot' && state ? BOT_DRAFT_STATES[state] ?? (BOT_DRAFT_STARTS[state] ? BOT_DRAFT_STATES.needs : undefined) : undefined;
   const [prompt, setPrompt] = React.useState(template ? 'Read the last failed checks on my branches and tell me why they failed.' : '');
   const [instructions, setInstructions] = React.useState('Find why a check failed before changing anything. Say it in one sentence, then propose the smallest fix.');
   const nameStore = React.useMemo(
@@ -164,12 +164,13 @@ function Dock(props: Readonly<{ kind: 'bot' | 'session'; state?: string }>) {
                   value={prompt}
                   onChangeText={setPrompt}
                   onSend={noop}
+                  isSendDisabled={Boolean(state && BOT_DRAFT_STARTS[state]?.waiting)}
                   panelHostRef={panelRef}
                   placeholder={
                     bot ? t('bots.create.placeholder') : t('session.inputPlaceholder')
                   }
                   attachmentRowItems={template ? [] : ATTACHMENTS}
-                  cardNotice={state === 'undelivered' ? <UndeliveredFirstMessageNotice /> : template && botDraftNeedsSpeak(template) ? <BotDraftNeedsStrip template={template} /> : undefined}
+                  cardNotice={state === 'undelivered' ? <UndeliveredFirstMessageNotice /> : botDraftCardNotice({ template, start: state ? BOT_DRAFT_STARTS[state] : undefined })}
                   statusTrailingActions={bot ? undefined : actions}
                   collapseEmptyStatusRow={bot}
                   autocompleteKinds={[]}
@@ -186,7 +187,7 @@ function Dock(props: Readonly<{ kind: 'bot' | 'session'; state?: string }>) {
       </View>
       {props.kind === 'bot' && props.state ? (
         <View testID="docked-specimen-states" style={styles.states}>
-          {[...Object.keys(BOT_DRAFT_STATES), 'undelivered'].map((key) => (
+          {[...Object.keys(BOT_DRAFT_STATES), ...Object.keys(BOT_DRAFT_STARTS), 'undelivered'].map((key) => (
             <TextLinkButton key={key} testID={`docked-specimen-state-${key}`} size="meta" label={key} tone={key === state ? 'strong' : 'quiet'}
               onPress={() => setState(key)} />
           ))}

@@ -6,6 +6,10 @@ import type { BotTemplateReleaseV1 } from '@happier-dev/protocol/bots/templates/
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { act } from '@/dev/testkit';
+import type { ReactTestInstance } from 'react-test-renderer';
+import type { BotDraftNeed, BotTemplateTryModel } from '@/components/sessions/bots/draft/botTemplateDraftModel';
+import { t } from '@/text';
 import { UserMessageBubble } from '@/components/sessions/transcript/UserMessageBubble';
 import { BotTemplateFace } from './BotTemplateFace';
 import { BotTemplatePreview } from './BotTemplatePreview';
@@ -137,10 +141,86 @@ describe('BotTemplatePreview', () => {
         const screen = await renderScreen(<BotTemplatePreview content={content} />);
         const bubble = screen.findAll((node) => node.type === UserMessageBubble);
         expect(bubble.map((node) => node.props.testID)).toEqual(['bot-template-example-request']);
-        expect(bubble[0]!.findAll((node) => node.props.children === content.workedExample.request)).not.toHaveLength(0);
         const reply = screen.findByTestId('bot-template-example-reply');
         expect(reply).not.toBeNull();
         expect(reply!.findAll((node) => node.type === BotTemplateFace)).toHaveLength(1);
-        expect(reply!.findAll((node) => node.props.children === content.workedExample.reply)).not.toHaveLength(0);
+        expect(screen.getTextContent()).toContain(content.workedExample.request);
+        expect(screen.getTextContent()).toContain(content.workedExample.reply);
+        // One example and nobody to ask: there is nothing to press.
+        expect(screen.findByTestId('bot-template-try-another')).toBeNull();
+        expect(screen.findByTestId('bot-template-try')).toBeNull();
+    });
+
+    it('shows the next example on request, and only one of them to assistive technology', async () => {
+        const content = { ...release.content, workedExample: { request: 'First request', reply: 'First reply' },
+            moreExamples: { label: 'Another check', items: [{ request: 'Second request', reply: 'Second reply' }] } };
+        const screen = await renderScreen(<BotTemplatePreview content={content} />);
+        const current = () => [...new Set(screen.findAll((node) => typeof node.props.markdown === 'string' && !isHidden(node)).map((node) => node.props.markdown))];
+        expect(current()).toEqual(['First request', 'First reply']);
+        await screen.pressByTestIdAsync('bot-template-try-another');
+        expect(current()).toEqual(['Second request', 'Second reply']);
+        await screen.pressByTestIdAsync('bot-template-try-another');
+        expect(current()).toEqual(['First request', 'First reply']);
+    });
+
+    it('asks a question of the person\'s own once, shows its answer in place of the example, and goes back', async () => {
+        const content = { ...release.content, workedExample: { request: 'First request', reply: 'First reply' } };
+        const ask = vi.fn();
+        const at = (state: BotTemplateTryModel['state']) => <BotTemplatePreview content={content} tryIt={{ agentName: 'Claude', state, ask }} />;
+        const screen = await renderScreen(at({ kind: 'idle' }));
+        // Nothing to send until something is written.
+        expect(screen.findByTestId('bot-template-try-ask')).toBeNull();
+        await act(async () => { screen.changeTextByTestId('bot-template-try', '  Is the login test broken? '); });
+        await screen.pressByTestIdAsync('bot-template-try-ask');
+        expect(ask).toHaveBeenCalledExactlyOnceWith('Is the login test broken?');
+        expect(screen.findByTestId('bot-template-try')?.props.value).toBe('');
+
+        await screen.update(at({ kind: 'asking', question: 'Is the login test broken?' }));
+        expect(screen.findByTestId('bot-template-try-thinking')).not.toBeNull();
+        // One question at a time.
+        await act(async () => { screen.changeTextByTestId('bot-template-try', 'And now?'); });
+        expect(screen.findByTestId('bot-template-try-ask')?.props.disabled).toBe(true);
+        await act(async () => { screen.changeTextByTestId('bot-template-try', ''); });
+
+        await screen.update(at({ kind: 'answered', question: 'Is the login test broken?', answer: 'It waits for the clock.' }));
+        expect(screen.getTextContent()).toContain('It waits for the clock.');
+        await screen.pressByTestIdAsync('bot-template-try-another');
+        expect(screen.findByTestId('bot-template-try-exchange')).toBeNull();
+        expect(screen.findByTestId('bot-template-example-reply')).not.toBeNull();
+    });
+
+    it('says why a question couldn\'t be asked, and asks the same one again', async () => {
+        const ask = vi.fn();
+        const at = (state: BotTemplateTryModel['state']) => <BotTemplatePreview content={release.content} tryIt={{ agentName: 'Claude', state, ask }} />;
+        const screen = await renderScreen(at({ kind: 'idle' }));
+        await act(async () => { screen.changeTextByTestId('bot-template-try', 'Is it broken?'); });
+        await screen.pressByTestIdAsync('bot-template-try-ask');
+        await screen.update(at({ kind: 'failed', question: 'Is it broken?', reason: 'invalid_output' }));
+        expect(screen.getTextContent()).toContain(t('session.startFailure.cause.invalid_output'));
+        await screen.pressByTestIdAsync('bot-template-try-again');
+        expect(ask.mock.calls).toEqual([['Is it broken?'], ['Is it broken?']]);
+    });
+
+    it('gives a need from its own row, and takes it back there', async () => {
+        const onRepair = vi.fn(), onRemove = vi.fn();
+        const need: BotDraftNeed = { key: 'mcp:mcp', kind: 'mcp', name: 'Review server', requirement: 'optional', state: 'missing', canRepair: true };
+        const at = (entry: BotDraftNeed) => <BotTemplatePreview content={release.content} setup={{ needs: [entry], onRepair }} />;
+        const row = 'bot-template-need:mcpServers:mcp';
+        const screen = await renderScreen(at(need));
+        await screen.pressByTestIdAsync(`${row}:give`);
+        expect(onRepair).toHaveBeenCalledExactlyOnceWith('mcp:mcp');
+        // Only what can be given here offers it: the other row has no state.
+        expect(screen.findByTestId('bot-template-need:mcpServers:remote:give')).toBeNull();
+        await screen.update(at({ ...need, state: 'working' }));
+        expect(screen.findByTestId(`${row}:give`)).toBeNull();
+        await screen.update(at({ ...need, state: 'ready', connectedAs: 'nora-littlekiln', onRemove }));
+        expect(screen.getTextContent()).toContain('nora-littlekiln');
+        await screen.pressByTestIdAsync(row);
+        expect(onRemove).toHaveBeenCalledOnce();
     });
 });
+
+function isHidden(node: ReactTestInstance): boolean {
+    for (let at: ReactTestInstance | null = node; at; at = at.parent) if (at.props['aria-hidden'] === true) return true;
+    return false;
+}

@@ -149,6 +149,18 @@
       "request": "What should we update first?",
       "reply": "The three test-tooling patch releases can go together. The runtime major changes its config format, so I’d handle it separately. I’ll run the project’s tests before asking you to open a PR."
     },
+    "moreExamples": {
+      "items": [
+        {
+          "request": "Can we take the new major version?",
+          "reply": "Not with the others. It drops an option your build config still uses in two places. I’d change those two first, run the tests, then update it in a pull request of its own."
+        },
+        {
+          "request": "Why is this package held back?",
+          "reply": "Your update policy pins it, with a note about a crash in 4.2. Version 4.3 lists that crash as fixed. I can try it with your tests and show you the result before anything opens."
+        }
+      ]
+    },
     "firstTask": "List what is out of date and propose the first group."
   }
 }

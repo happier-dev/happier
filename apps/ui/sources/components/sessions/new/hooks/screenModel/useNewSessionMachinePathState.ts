@@ -113,7 +113,7 @@ function readLastUsedCloudMachineId(
     }) ?? null;
 }
 
-function resolveAutomaticNewSessionMachineId(input: Readonly<{
+export function resolveAutomaticNewSessionMachineId(input: Readonly<{
     scope?: MachineReachabilityScope | null;
     machines: ReadonlyArray<Machine>;
     recentMachinePaths: ReadonlyArray<Readonly<{ machineId: string; path: string }>>;

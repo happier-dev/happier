@@ -90,6 +90,18 @@
       "request": "Which questions need an answer?",
       "reply": "Four have an answer in the help pages. One reports a reproducible sync failure. I drafted the four replies and a triage summary with the reproduction."
     },
+    "moreExamples": {
+      "items": [
+        {
+          "request": "Somebody can’t sign in. What do I say?",
+          "reply": "The help page on sign-in covers it: the code runs out after ten minutes. I drafted two sentences with the link, and ask which app they use in case that isn’t it."
+        },
+        {
+          "request": "Is this one a bug?",
+          "reply": "Yes, I think. Three people describe the same steps, and the help pages don’t explain it. I wrote down the steps and the versions for you, and drafted a reply that says you’re looking into it."
+        }
+      ]
+    },
     "firstTask": "Draft replies to the last five questions for you to approve."
   }
 }

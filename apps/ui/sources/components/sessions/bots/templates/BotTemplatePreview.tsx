@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { BotTemplateContentV1, BotTemplateSkillV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { decodeBase64 } from '@/encryption/base64';
 import { readSkillFrontmatterV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
@@ -16,15 +16,16 @@ import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { FileViewerBody } from '@/components/workspaces/files/file/FileViewerBody';
 import { Text } from '@/components/ui/text/Text';
-import { UserMessageBubble, userMessageBubbleAlignerStyle } from '@/components/sessions/transcript/UserMessageBubble';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { formatCronSentence } from '@/components/workflows/triggers/formatTriggerSummary';
-import { SheetHeadBand } from '@/modal/components/card/SheetHeadBand';
-import { BotTemplateFace } from './BotTemplateFace';
+import { BotTemplateExample } from './BotTemplateExample';
 import { AutomationPicture, PagePicture, RulePicture, TEMPLATE_PICTURE_PX } from './BotTemplatePictures';
+import type { BotDraftNeed, BotTemplateTryModel } from '@/components/sessions/bots/draft/botTemplateDraftModel';
 import { SetupNeedMark } from './SetupNeedMark';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
@@ -38,7 +39,13 @@ export type BotTemplatePreviewProps = Readonly<{
     upkeepStartsOff?: boolean;
     /** The page's summary already stands beside these sections under "What you get". */
     summaryBeside?: boolean;
+    /** What can be given right here, and how it stands; without it the rows only say what is needed. */
+    setup?: BotTemplateGiveSetup;
+    /** Asks this template a question of the person's own; absent when nothing can answer here. */
+    tryIt?: BotTemplateTryModel;
 }>;
+
+export type BotTemplateGiveSetup = Readonly<{ needs: readonly BotDraftNeed[]; onRepair: (key: string) => void }>;
 
 type SkillFile = BotTemplateSkillV1['entries'][number];
 
@@ -158,45 +165,6 @@ function TextCard(props: Readonly<{ children: React.ReactNode }>) {
     return <View style={styles.textCard}>{props.children}</View>;
 }
 
-/** The example's face: the Bot beside what it answers. */
-const EXAMPLE_FACE_PX = 34;
-
-/** A request on the example's quiet well, under the words that say whose it is (lab agents-at-work story 5). */
-export function BotTemplateExampleWell(props: Readonly<{ caption: string; request: string; requestLabel: string; children?: React.ReactNode }>) {
-    return <View testID="bot-template-example" style={styles.exampleWell}>
-        <View style={styles.exampleTexture}><SheetHeadBand /></View>
-        <Text variant="meta" style={styles.exampleCaption}>{props.caption}</Text>
-        <View style={userMessageBubbleAlignerStyle}>
-            <UserMessageBubble testID="bot-template-example-request">
-                <Text variant="reading" selectable accessibilityLabel={`${props.requestLabel}: ${props.request}`}>{props.request}</Text>
-            </UserMessageBubble>
-        </View>
-        {props.children}
-    </View>;
-}
-
-/** The worked example as the conversation it stands for: the person's request, then the Bot's reply beside its face. */
-export function BotTemplateExampleRows({ example, identity, pet }: Readonly<{
-    example: BotTemplateContentV1['workedExample'];
-    identity: BotTemplateContentV1['identity'];
-    pet?: BotTemplateContentV1['pet'];
-}>) {
-    if (!example) return null;
-    return <ItemGroup title={t('botTemplateRecipient.workedExample')} surface="none">
-        <BotTemplateExampleWell caption={t('botTemplates.forExample')} request={example.request} requestLabel={t('botTemplateRecipient.exampleRequest')}>
-            <View testID="bot-template-example-reply" style={styles.exampleReply}>
-                <BotTemplateFace identity={identity} pet={pet} size={EXAMPLE_FACE_PX} />
-                <View style={styles.exampleReplyCard}>
-                    <Text variant="reading" selectable style={styles.ink}
-                        accessibilityLabel={`${t('botTemplateRecipient.exampleReply')}: ${example.reply}`}>
-                        {example.reply}
-                    </Text>
-                </View>
-            </View>
-        </BotTemplateExampleWell>
-    </ItemGroup>;
-}
-
 /** What it is asked first, once it is the person's. */
 export function BotTemplateFirstTask({ task }: Readonly<{ task: string }>) {
     return <Item testID="bot-template-first-task" title={task} titleLines={0} subtitle={t('botTemplates.firstTaskHint')}
@@ -210,13 +178,24 @@ export const SETUP_NEED_KINDS = [
 ] as const;
 
 /** A need in the preview says what kind it is and what it is for; what happens without it is one press away. */
-function previewNeedLine(need: Need, kindLabel: string, withoutIt: boolean) {
-    const line = [kindLabel, need.requirement === 'optional' ? t('botTemplateRecipient.optional') : null, need.purpose].filter(Boolean).join(' · ');
+function previewNeedLine(need: Need, kindLabel: string, withoutIt: boolean, given?: BotDraftNeed) {
+    const line = given?.state === 'working' ? t('botTemplates.needWaiting')
+        : [kindLabel, need.requirement === 'optional' ? t('botTemplateRecipient.optional') : null,
+            (given?.state === 'ready' ? given.connectedAs : undefined) ?? need.purpose].filter(Boolean).join(' · ');
     return withoutIt && need.skipConsequence ? `${line}\n${t('botTemplates.needWithout', { consequence: need.skipConsequence })}` : line;
 }
 
-/** Everything the Bot needs, by its own mark (lab agents-at-work story 5). MCP definitions stay visible, never folded. */
-function PreviewNeeds({ content }: Readonly<{ content: BotTemplateContentV1 }>) {
+/** The draft's own key for a template's need. */
+const NEED_KEY_KIND = { software: 'software', connectedAccounts: 'account', mcpServers: 'mcp' } as const;
+
+/** Given: the row's own mark for it, inked like the choice it is. */
+function GivenMark() {
+    const { theme } = useUnistyles();
+    return <View style={styles.givenMark}><Icon name="check" size={ICON_SIZE.xs} color={theme.colors.surface.base} /></View>;
+}
+
+/** Everything the Bot needs, by its own mark (lab agents-at-work story 5), given right here where that is possible. */
+function PreviewNeeds({ content, setup }: Readonly<{ content: BotTemplateContentV1; setup?: BotTemplateGiveSetup }>) {
     const [withoutIt, setWithoutIt] = React.useState(false);
     const needs = SETUP_NEED_KINDS.flatMap(({ kind, label }) => content.needs[kind].map((need: Need) => ({ kind, label, need })));
     const channels = content.needs.channels ?? [];
@@ -224,20 +203,37 @@ function PreviewNeeds({ content }: Readonly<{ content: BotTemplateContentV1 }>) 
     return <ItemGroup title={t('botTemplates.whatItNeeds')} action={all.some(need => need.skipConsequence) ? <TextLinkButton testID="bot-template-needs-without"
         size="body" label={withoutIt ? t('usage.showLess') : t('botTemplates.needsWithout')} expanded={withoutIt}
         onPress={() => setWithoutIt(value => !value)} /> : undefined}>
-        {all.length > 0 ? needs.flatMap(({ kind, label, need }) => [
-            <Item key={`${kind}:${need.key}`} testID={`bot-template-need:${kind}:${need.key}`} title={need.name} subtitle={previewNeedLine(need, t(label), withoutIt)}
-                subtitleLines={0} mode="info" showChevron={false}
-                icon={<SetupNeedMark size="column" kind={kind === 'software' ? 'software' : kind === 'mcpServers' ? 'mcp' : 'account'}
-                    serviceId={'serviceId' in need ? need.serviceId : undefined} />} />,
-            ...('definition' in need ? [<SectionContentRow key={`${kind}:${need.key}:definition`} continuesRow inset="text">
-                <CodeBlockView code={JSON.stringify(need.definition, null, 2)} language="json" wrap />
-            </SectionContentRow>] : []),
-        ]) : <Item testID="bot-template-needs-empty" title={t('botTemplates.needsNothing')}
+        {all.length > 0 ? needs.flatMap(({ kind, label, need }) => {
+            const given = setup?.needs.find(entry => entry.key === `${NEED_KEY_KIND[kind]}:${need.key}`);
+            const testID = `bot-template-need:${kind}:${need.key}`;
+            const takeBack = given?.state === 'ready' ? given.onRemove : undefined;
+            return [
+                <Item key={`${kind}:${need.key}`} testID={testID} title={need.name} subtitle={previewNeedLine(need, t(label), withoutIt, given)}
+                    subtitleLines={0} showChevron={false} rightElement={given && setup ? <NeedState need={given} testID={testID} onRepair={setup.onRepair} /> : undefined}
+                    {...(takeBack ? { onPress: takeBack, accessibilityLabel: t('botTemplates.needRemove', { name: need.name }) } : { mode: 'info' as const })}
+                    icon={<SetupNeedMark size="column" kind={kind === 'software' ? 'software' : kind === 'mcpServers' ? 'mcp' : 'account'}
+                        serviceId={'serviceId' in need ? need.serviceId : undefined} />} />,
+                ...('definition' in need ? [<SectionContentRow key={`${kind}:${need.key}:definition`} continuesRow inset="text">
+                    <CodeBlockView code={JSON.stringify(need.definition, null, 2)} language="json" wrap />
+                </SectionContentRow>] : []),
+            ];
+        }) : <Item testID="bot-template-needs-empty" title={t('botTemplates.needsNothing')}
             subtitle={t('botTemplates.needsNothingHint')} icon={<Icon name="check-circle" />} showChevron={false} mode="info" />}
         {channels.map(need => <Item key={need.key} testID={`bot-template-need:channels:${need.key}`}
             title={need.name} subtitle={previewNeedLine(need, t('botTemplateRecipient.conversations'), withoutIt)} subtitleLines={0}
             icon={<SetupNeedMark kind="channel" size="column" />} mode="info" showChevron={false} />)}
     </ItemGroup>;
+}
+
+/** Where a need stands, at the end of its row: to give, on its way, or given. What has to be typed is asked on the draft. */
+function NeedState({ need, testID, onRepair }: Readonly<{ need: BotDraftNeed; testID: string; onRepair: (key: string) => void }>) {
+    const { theme } = useUnistyles();
+    if (need.state === 'ready') return <GivenMark />;
+    if (need.state === 'working') return <ActivitySpinner size="small" color={theme.colors.text.secondary} />;
+    if (!need.canRepair || need.inputs) return null;
+    return <RoundButton testID={`${testID}:give`} size="small" display="secondary" title={t(need.alreadyConnected ? 'botTemplates.needGive' : 'botTemplates.needConnect')}
+        accessibilityLabel={need.alreadyConnected ? t('botTemplates.giveNamed', { name: need.name }) : t('botTemplates.connectNamed', { name: need.name })}
+        onPress={() => onRepair(need.key)} />;
 }
 
 /** Required needs say what they are for; optional ones say what happens without them (preview and setup alike). */
@@ -252,17 +248,17 @@ export function botTemplateNeedLine(need: Need) {
  * as a person decides: its first task, what it needs, then everything it carries, complete, before
  * anything is created (MCP definitions stay visible, never folded).
  */
-export function BotTemplatePreview({ content, onDownloadFile, showNeeds = true, upkeepStartsOff, summaryBeside }: BotTemplatePreviewProps) {
+export function BotTemplatePreview({ content, onDownloadFile, showNeeds = true, upkeepStartsOff, summaryBeside, setup, tryIt }: BotTemplatePreviewProps) {
     const instructions = readRoleInlineInstructionsV1(content.startsAs.role.instructions);
     return <>
-        <BotTemplateExampleRows example={content.workedExample} identity={content.identity} pet={content.pet} />
+        <BotTemplateExample content={content} tryIt={tryIt} />
         {/* Both sections keep their place when empty, so every template reads the same way (lab r2 install-preview). */}
         <ItemGroup title={t('botTemplates.tryItWith')}>
             {content.firstTask ? <BotTemplateFirstTask task={content.firstTask} />
                 : <Item testID="bot-template-first-task-empty" title={t('botTemplates.noFirstTask')}
                     subtitle={t('botTemplates.noFirstTaskHint')} icon={<Icon name="sparkle" />} showChevron={false} mode="info" />}
         </ItemGroup>
-        {showNeeds ? <PreviewNeeds content={content} /> : null}
+        {showNeeds ? <PreviewNeeds content={content} setup={setup} /> : null}
         <BotTemplateSuggestedAutomationRows workflows={content.pausedWorkflows}
             accounts={content.needs.connectedAccounts.map(need => need.serviceId)} upkeepStartsOff={upkeepStartsOff} />
         <ItemGroup title={summaryBeside ? undefined : t('botTemplates.whatYouGet')} testID="bot-template-parts">
@@ -307,33 +303,11 @@ const styles = StyleSheet.create((theme) => ({
     quiet: { color: theme.colors.text.secondary },
     opened: { gap: theme.space.s10 },
     starter: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    givenMark: { width: 18, height: 18, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.text.primary },
     textCard: {
         paddingVertical: theme.space.s12,
         paddingHorizontal: theme.space.s12,
         borderRadius: theme.borderRadius.lg,
-        borderWidth: StyleSheet.hairlineWidth,
-        borderColor: theme.colors.border.subtle,
-        backgroundColor: theme.colors.edge.floatingFill,
-    },
-    exampleWell: {
-        gap: theme.space.s8,
-        padding: theme.space.s16,
-        borderRadius: theme.parts.card.radius,
-        overflow: 'hidden',
-        backgroundColor: theme.colors.surface.inset,
-    },
-    // The brand's dots rise from the well's lower edge, behind the conversation.
-    exampleTexture: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 150, transform: [{ scaleY: -1 }] },
-    exampleCaption: { alignSelf: 'flex-end', color: theme.colors.text.secondary },
-    exampleReply: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s10 },
-    // An answer's own paper: its corner beside the face is the one it speaks from.
-    exampleReplyCard: {
-        flexShrink: 1,
-        maxWidth: 340,
-        paddingVertical: theme.space.s12,
-        paddingHorizontal: theme.space.s14,
-        borderRadius: 14,
-        borderBottomLeftRadius: 4,
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: theme.colors.border.subtle,
         backgroundColor: theme.colors.edge.floatingFill,

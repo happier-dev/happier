@@ -74,6 +74,18 @@
       "request": "Let people archive completed discussions.",
       "reply": "I drafted the archive flow and acceptance criteria. Should archiving affect the whole discussion or each person’s list? Once we settle that I can start the build session."
     },
+    "moreExamples": {
+      "items": [
+        {
+          "request": "Add a weekly summary email.",
+          "reply": "I drafted what it holds, when it goes out and when it stays quiet. Two questions are open: does everybody get it at first, and what happens in a week without news?"
+        },
+        {
+          "request": "Is this small enough to build?",
+          "reply": "Split it. Exporting one list is clear and can start now. Exporting everything needs a decision about files. I moved that to a second spec, so the first can begin when you agree."
+        }
+      ]
+    },
     "firstTask": "Turn one sentence into a spec with you."
   }
 }

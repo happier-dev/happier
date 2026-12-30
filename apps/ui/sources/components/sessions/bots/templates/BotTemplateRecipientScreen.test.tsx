@@ -11,7 +11,9 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { BotTemplateReleaseV1Schema, projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { Modal } from '@/modal';
+import type { ConnectSheetContentProps } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { BotTemplateRecipientScreen } from './BotTemplateRecipientScreen';
+import { BotTemplatePreview, type BotTemplateGiveSetup } from './BotTemplatePreview';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -77,7 +79,7 @@ describe('recipient template page', () => {
         await screen.unmount();
     });
 
-    it('aaw-ao- opens the Bot of a template as one ordinary draft with its first message, and returns to it with the edits', async () => {
+    it('gives the sole usable account in the window and merges setup into the same draft on reopen', async () => {
         const hydratedMachine = createMachineFixture({ id: 'garden-machine', activeAt: Date.now() });
         const machine = createPlainMachineRowFixture({ id: 'garden-machine', accountId: 'artifact-account', machine: hydratedMachine });
         home = await createPlainArtifactHomeFixture('https://template-draft-reopen.test', { currentAccount: true, serverFeatures: botFeatures,
@@ -92,12 +94,34 @@ describe('recipient template page', () => {
             } });
         storage.setState({ isSessionDraftsReady: true });
         storage.getState().applyMachines([hydratedMachine], false, { sourceServerId: home.home.id });
+        const account = (accountId: string, displayName: string, status: 'connected' | 'needs_reauth') => ({
+            ref: { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId },
+            revisionSemantics: 'revisioned' as const, credentialRevision: `csr_${accountId.padEnd(22, '0')}`,
+            status, kind: 'token' as const, authenticationModeId: 'fine-grained-pat', configurationReady: true,
+            configurationRevision: null, displayName, scopes: [],
+        });
+        const publishAccounts = (...connected: ReturnType<typeof account>[]) => {
+            storage.getState().applyProfile({ ...storage.getState().profile, id: 'artifact-account', connectedAccountsV4: [
+                account('signed-out', 'Signed Out', 'needs_reauth'), ...connected,
+            ] });
+        };
+        const work = account('garden-work', 'Garden Work', 'connected');
+        const personal = account('garden-home', 'Garden Home', 'connected');
+        publishAccounts(work);
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
             content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
         role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
           workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true, engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } }, skills: [] },
 
-                firstTask: 'Tell me what to plant this week.', memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
+                firstTask: 'Tell me what to plant this week.', memoryRules: [], needs: {
+                    software: [{ key: 'git', name: 'Git', recipe: { pluginId: 'com.example.tools', recipeId: 'git', revision: '1' },
+                        requirement: 'required', purpose: 'Read the garden log', skipConsequence: 'No history' }],
+                    connectedAccounts: [{ key: 'issues', name: 'Issues', serviceId: 'github', requirement: 'required',
+                        purpose: 'Read garden issues', skipConsequence: 'Cannot read issues' }],
+                    mcpServers: [{ key: 'search', name: 'Search', requirement: 'optional', purpose: 'Search the index',
+                        skipConsequence: 'Search unavailable', definition: { name: 'search', transport: 'stdio',
+                            stdio: { command: { kind: 'literal', value: 'search-mcp' }, args: [] }, env: {}, inputs: [] } }],
+                } } });
         const artifact = { v: 1 as const, state: 'released' as const, release };
         home.boundary.replaceStoredRow({ id: 'reopen-template', ownerAccountId: 'artifact-account', access: 'owner',
             publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -118,6 +142,21 @@ describe('recipient template page', () => {
         </InjectedAuthProvider>;
         const screen = await renderScreen(tree(0));
         await vi.waitFor(() => expect(screen.findByTestId('bot-template-make-own')).not.toBeNull());
+        const needRow = (view: typeof screen, key: string) =>
+            (view.root.findByType(BotTemplatePreview).props.setup as BotTemplateGiveSetup | undefined)?.needs.find(need => need.key === key);
+        const accountRow = 'bot-template-need:connectedAccounts:issues';
+        const mcpRow = 'bot-template-need:mcpServers:search';
+        expect(needRow(screen, 'software:git')).toMatchObject({ state: 'unknown', canRepair: false });
+        expect(needRow(screen, 'account:issues')).toMatchObject({ state: 'missing', alreadyConnected: true });
+        await screen.pressByTestIdAsync(`${accountRow}:give`);
+        expect(Modal.show).not.toHaveBeenCalled();
+        expect(needRow(screen, 'account:issues')).toMatchObject({ state: 'ready', connectedAs: 'Garden Work' });
+        await screen.pressByTestIdAsync(accountRow);
+        expect(needRow(screen, 'account:issues')?.state).toBe('missing');
+        await screen.pressByTestIdAsync(`${accountRow}:give`);
+        await screen.pressByTestIdAsync(`${mcpRow}:give`);
+        expect(needRow(screen, 'mcp:search')?.state).toBe('ready');
+        expect(createdDrafts()).toHaveLength(0);
         await screen.pressByTestIdAsync('bot-template-make-own');
         await vi.waitFor(() => expect(onDraftOpened).toHaveBeenCalledOnce());
         expect(createdDrafts()).toHaveLength(1);
@@ -127,21 +166,35 @@ describe('recipient template page', () => {
             initialSessionFacts: { bot: { kind: 'bot' } },
             // The template's suggested Agent is the new Bot's starting choice (REAL-USER-PASS F5).
             agentTarget: { kind: 'agent', identity: { localId: 'codex' } },
-            botTemplate: { source: { kind: 'artifact', artifactId: 'reopen-template' }, version: '1.0.0', revision: { headerVersion: 1, bodyVersion: 1 } } });
+            botTemplate: { source: { kind: 'artifact', artifactId: 'reopen-template' }, version: '1.0.0', revision: { headerVersion: 1, bodyVersion: 1 },
+                setup: { accounts: [{ key: 'issues', selection: { action: 'connect', binding: { profileId: 'garden-work' } } }],
+                    mcpServers: [{ key: 'search', selection: { action: 'bind', inputs: {} } }] } } });
         await act(async () => { writeNewSessionDraftToRepository({ scope, draftId, draft: { ...opened, sessionName: 'My herb keeper',
             input: 'Only the herbs.' } }); });
-        await screen.pressByTestIdAsync('bot-template-make-own');
+        await screen.unmount();
+        publishAccounts(work, personal);
+        const reopened = await renderScreen(tree(1));
+        await vi.waitFor(() => expect(reopened.findByTestId('bot-template-make-own')).not.toBeNull());
+        expect(needRow(reopened, 'account:issues')?.state).toBe('missing');
+        await reopened.pressByTestIdAsync(`${accountRow}:give`);
+        const sheet = vi.mocked(Modal.show).mock.lastCall?.[0]?.props as ConnectSheetContentProps | undefined;
+        expect(sheet?.request).toMatchObject({ scope, service: personal.ref.service, intent: 'link' });
+        await act(async () => sheet?.onResult({ kind: 'selected', account: personal.ref }));
+        expect(needRow(reopened, 'account:issues')?.connectedAs).toBe('Garden Home');
+        await reopened.pressByTestIdAsync('bot-template-make-own');
         await vi.waitFor(() => expect(onDraftOpened).toHaveBeenCalledTimes(2));
         expect(createdDrafts()).toHaveLength(1);
         expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({ sessionName: 'My herb keeper', input: 'Only the herbs.',
-            botTemplate: { version: '1.0.0' } });
-        await screen.unmount();
+            botTemplate: { version: '1.0.0',
+                setup: { accounts: [{ key: 'issues', selection: { binding: { profileId: 'garden-home' } } }],
+                    mcpServers: [{ key: 'search', selection: { action: 'bind' } }] } } });
+        await reopened.unmount();
         const { captureNewSessionDraftLaunchCurrentness, clearCapturedNewSessionDraftAfterLaunch } = await import('@/components/sessions/new/modules/newSessionDraftLifecycle');
         await act(async () => {
             captureNewSessionDraftLaunchCurrentness({ scope, draftId, launchUserAttemptId: 'first-template-create' });
             await clearCapturedNewSessionDraftAfterLaunch({ scope, draftId, launchUserAttemptId: 'first-template-create' });
         });
-        const again = await renderScreen(tree(1));
+        const again = await renderScreen(tree(2));
         await vi.waitFor(() => expect(again.findByTestId('bot-template-make-own')).not.toBeNull());
         await again.pressByTestIdAsync('bot-template-make-own');
         await vi.waitFor(() => expect(onDraftOpened).toHaveBeenCalledTimes(3));

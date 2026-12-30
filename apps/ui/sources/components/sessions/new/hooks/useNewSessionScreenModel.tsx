@@ -1,3 +1,4 @@
+import { useBotDraftComputerChoices } from '@/components/sessions/bots/draft/useBotDraftComputerChoices';
 import { useBotTemplateDraft } from '@/components/sessions/bots/templates/useBotTemplateDraft';
 import { crewHomeFolderNotice } from '@/components/sessions/new/startAs/crewHomeFolderNotice';
 import { putWayRequest } from '@/components/sessions/new/starters/composerStarters';
@@ -5271,6 +5272,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         handOffLaunchToBackground,
         providerLaunchError,
         agentLaunchRefusal,
+        botStartRefusal,
         startFailureLine: actionStartFailureLine,
         profileLaunchFailure,
         retryProviderLaunch,
@@ -5285,6 +5287,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
         cancelManagedMachineCreation,
     } = useNewSessionCreateSessionAction({
         executeBotTemplateStart: templateDraft.execute,
+        botDraftConfigurationKey: isBotDraft && persistedDraft?.botTemplate
+            ? stableJsonStringify({
+                source: persistedDraft.botTemplate.source, version: persistedDraft.botTemplate.version, revision: persistedDraft.botTemplate.revision,
+                setup: persistedDraft.botTemplate.setup, instructions: persistedDraft.botTemplate.instructions,
+            })
+            : undefined,
         teamCredentialPresentation,
         sharedModelConnection,
         managedDefaultsContext: creationDefaultsContext,
@@ -5415,6 +5423,18 @@ export function useNewSessionScreenModel(input?: Readonly<{
         return () => { if (launchHandOffRef.current === handOffLaunchToBackground) launchHandOffRef.current = null; };
     }, [handOffLaunchToBackground, launchHandOffRef]);
     releaseFailedCreationThenRef.current = releaseFailedCreationThen;
+    const selectedComputerOffline = selectedMachineReachability !== 'unknown' && !selectedMachineOnline && !selectedMachineStartsOnSend;
+    const botDraftOffline = isBotDraft && selectedMachineId !== null && selectedComputerOffline;
+    const botDraftStartNotice = isBotDraft && (botDraftOffline || Boolean(botStartRefusal));
+    const botStartComputers = useBotDraftComputerChoices({
+        account: newSessionLayoutPresented && newSessionRouteIsFocused && botDraftStartNotice
+            && (!persistedDraft?.botTemplate || templateDraft.requiredSoftware !== undefined) ? temporaryComputerTargetBinding ?? null : null,
+        selectedMachineId,
+        backendTargetKey: selectedBackendTargetKey,
+        agentId: selectedBackendEntry?.agentId ?? staticAgentId ?? null,
+        requiredSoftware: templateDraft.requiredSoftware,
+        use: commitExactMachineTarget,
+    });
 
     // Send needs both contracts: a published artifact for the chosen platform
     // (eligibility) and an exact, current, compatible Team credential provider
@@ -5877,33 +5897,34 @@ export function useNewSessionScreenModel(input?: Readonly<{
         embeddedHost?.onOpenStartedSession,
     );
     const composerConnectionStatus = React.useMemo(() => {
+        const status = botDraftOffline && connectionStatus?.recovery === 'machine' ? undefined : connectionStatus;
         if (launchWaitingStatus) return launchWaitingStatus;
         if (cloudAccountMissing && cloudUi && cloudAccountPickerKey) return {
             text: t('newSession.cloudWhere.accountRequired'), wrapText: true, isPulsing: false,
             color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
             action: { label: t('projects.sources.chooseAccount'), onPress: openCloudAccountPicker },
         };
-        if (!connectionStatus && !launchStatus.line && crewFolderNotice) return { text: crewFolderNotice, wrapText: true, isPulsing: false,
+        if (!status && !launchStatus.line && crewFolderNotice) return { text: crewFolderNotice, wrapText: true, isPulsing: false,
             color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
             action: { label: t('session.composerBanners.promptLink.chooseFolder'), onPress: () => requestComposerPicker('folder') } };
-        if (!connectionStatus && !launchStatus.line && configuredModelMissing) return {
+        if (!status && !launchStatus.line && configuredModelMissing) return {
             text: t('newSession.modelMissingFromCatalogMessage', { model: configuredModelMissing }), wrapText: true, isPulsing: false,
             color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
             action: { label: t('session.providerBinding.chooseModelAction'), onPress: () => requestComposerPicker('model') } };
-        if (!connectionStatus && !launchStatus.line && selectedPoolOverfull) return {
+        if (!status && !launchStatus.line && selectedPoolOverfull) return {
             text: t('machinePools.resolvedOverfull'), wrapText: true, isPulsing: false,
             color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
             action: { label: t('sessionHandoff.failure.chooseAnotherMachine'), onPress: changeManagedMachine } };
         const needsCloudEnvironment = cloudSelected && !cloudAuthoring.ready && launchStatus.line?.kind === 'blocked'
             && launchStatus.line.text === cloudAuthoring.reason;
-        if (!launchStatus.line || (connectionStatus?.recovery === 'machine' && actionStartFailureLine?.refusalSource !== 'pool')
-            || (connectionStatus && !agentLaunchRefusal && !startFailureLine && !needsCloudEnvironment)) return connectionStatus;
+        if (!launchStatus.line || (status?.recovery === 'machine' && actionStartFailureLine?.refusalSource !== 'pool')
+            || (status && !agentLaunchRefusal && !startFailureLine && !needsCloudEnvironment)) return status;
         return launchStatus.line.kind === 'blocked'
             ? { ...presentAgentSessionStartBlockLine(launchStatus.line, theme.colors.state.warning),
                 wrapText: needsCloudEnvironment || launchStatus.line.wrapText }
             : { text: launchStatus.line.text, color: theme.colors.text.secondary,
                 dotColor: theme.colors.status.connecting, isPulsing: true };
-    }, [actionStartFailureLine, agentLaunchRefusal, startFailureLine, changeManagedMachine, cloudAccountMissing, cloudAccountPickerKey, cloudAuthoring.ready, cloudAuthoring.reason, cloudSelected, cloudUi, configuredModelMissing, connectionStatus, crewFolderNotice,
+    }, [actionStartFailureLine, agentLaunchRefusal, botDraftOffline, startFailureLine, changeManagedMachine, cloudAccountMissing, cloudAccountPickerKey, cloudAuthoring.ready, cloudAuthoring.reason, cloudSelected, cloudUi, configuredModelMissing, connectionStatus, crewFolderNotice,
         launchStatus.line, launchWaitingStatus, openCloudAccountPicker, requestComposerPicker, selectedPoolOverfull, theme, translateCloud]);
     const crewStatusBadge = useNewSessionCrewStatusBadge({ crew: previewCrew, crewId: previewCrewId, serverId: targetServerId,
         accountLifetime: roleAccountLifetime, keepRunningAsBot: selectedCrewId !== null && keepRunningAsBot === true });
@@ -6504,7 +6525,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             serverId: targetServerId ?? null,
             machineName: managedMachineSelection?.selection.kind === 'one-off' && !selectedMachine
                 ? null : simplePanelProps.machineName ?? null,
-            offline: selectedMachineReachability !== 'unknown' && selectedMachineOnline === false && !selectedMachineStartsOnSend,
+            offline: selectedComputerOffline && !botDraftOffline,
             startRefusal: selectedMachineStartRefusal,
             managedPresence: selectedMachineManagedPresence,
             override: isolationOverride, progress: managedMachineCreationProgress,
@@ -6520,6 +6541,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
         botCreation: isBotDraft
             ? { nameStore: sessionNameStore, onSessionNameChange, face: botDraftFace, onFaceChange: onBotFaceChange,
                 template: templateDraft.model,
+                ...(botDraftStartNotice ? { start: {
+                    computerName: composerMachineName,
+                    ...(botDraftOffline ? { offline: true as const } : {}),
+                    ...(botStartRefusal ? { refusal: botStartRefusal } : {}),
+                    computers: botStartComputers,
+                } } : {}),
                 instructions: templateDraft.instructions ?? {
                     value: launchInstructionsDraft?.markdown ?? '',
                     onChange: markdown => onInstructionsDraftChange({ title: getInstructionsDraft()?.title ?? '', markdown }),

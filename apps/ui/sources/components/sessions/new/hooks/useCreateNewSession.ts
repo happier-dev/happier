@@ -99,8 +99,9 @@ import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExe
 import { bindPluginUiNewSessionPostCreateActionV1, bindPluginUiNewSessionStartRefusalV1, rearmPluginUiNewSessionStartPrerequisiteV1 } from '@happier-dev/protocol/plugins/ui';
 import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isSessionInputClearlyRefusedV1 } from '@happier-dev/protocol/sessions/creation/sessionInputRefusalV1';
-import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMachineAdmissionUnavailable, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { isDeferredApprovalResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import type { BotDraftStartModel } from '@/components/sessions/bots/draft/botTemplateDraftModel';
 import { alertActionFailure, formatActionFailureDetails, readableActionFailure, readSafeFailureDetails, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 import type { AgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
@@ -362,6 +363,7 @@ export type HandleCreateSessionOptions = Readonly<{
 type LaunchErrorScopeParams = Readonly<{
     draftId?: string | null;
     draftScope?: ServerAccountScope | null;
+    botDraftConfigurationKey?: string;
     selectedMachineId: string | null;
     targetServerId?: string | null;
     allowedTargetServerIds?: ReadonlyArray<string>;
@@ -396,6 +398,7 @@ type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
     | Readonly<{ kind: 'connectedAccount'; purpose: QualifiedConnectedAccountPurposeV1; intent: string }>
     | Readonly<{ kind: 'provider'; error: ProviderErrorV1 }>
     | Readonly<{ kind: 'agent'; refusal: AgentLaunchRefusal }>
+    | Readonly<{ kind: 'botStart'; failure: Parameters<typeof alertActionFailure>[0]; retryable: boolean; intent: string }>
     | Readonly<{ kind: 'start'; failure: Parameters<typeof alertActionFailure>[0]; retryable: boolean;
         poolRecovery?: Pick<AgentSessionStartBlockLine, 'action' | 'secondaryAction'> }>
     | (ProfileLaunchFailure & Readonly<{ kind: 'profile'; profile: AIBackendProfile | null }>)
@@ -501,15 +504,17 @@ function buildLaunchErrorScopeKey(
         params.agentType,
         resolveBackendTargetKeyV2(backendTarget),
         normalizeLaunchScopePart(params.selectedProfileId),
-        ...(kind === 'preparation' || kind === 'agent' || kind === 'start' || kind === 'connectedAccount' ? [params.draftScope?.serverId, params.draftScope?.accountId, params.draftId] : []),
+        ...(kind === 'preparation' || kind === 'agent' || kind === 'start' || kind === 'connectedAccount' || kind === 'botStart' ? [params.draftScope?.serverId, params.draftScope?.accountId, params.draftId] : []),
+        ...(kind === 'botStart' ? [params.botDraftConfigurationKey] : []),
         ...(kind === 'provider' ? [modelRef
             ? sessionModelSelectionKey(sessionModelPickerValueFromRef(modelRef)) : params.modelMode] : []),
     ]);
 }
 
 function readCurrentLaunchFailure(failure: NewSessionLaunchFailure | null,
-    params: LaunchErrorScopeParams & Readonly<{ profileMap: ReadonlyMap<string, AIBackendProfile> }>): NewSessionLaunchFailure | null {
+    params: LaunchErrorScopeParams & Parameters<typeof readLaunchIntent>[0] & Readonly<{ profileMap: ReadonlyMap<string, AIBackendProfile> }>): NewSessionLaunchFailure | null {
     if (!failure || failure.scopeKey !== buildLaunchErrorScopeKey(params, undefined, failure.kind)) return null;
+    if (failure.kind === 'botStart' && failure.intent !== readLaunchIntent(params)) return null;
     if (failure.kind !== 'profile') return failure;
     const profile = params.selectedProfileId
         ? params.profileMap.get(params.selectedProfileId) ?? getBuiltInProfile(params.selectedProfileId) ?? null : null;
@@ -534,6 +539,7 @@ export function useCreateNewSession(params: Readonly<{
     router: { push: (options: any) => void; replace: (path: any, options?: any) => void };
 
     selectedMachineId: string | null;
+    botDraftConfigurationKey?: string;
     executeBotTemplateStart?: (leaveRequiredNeedsOpen?: true, personWillSendFirstInput?: true) => SessionSpawnNewActionExecutor;
     /** The authored folder; with `directoryKind: 'managed'` it is only remembered, never launched in. */
     selectedPath: string;
@@ -714,6 +720,7 @@ export function useCreateNewSession(params: Readonly<{
     launchPreparationFailure: 'target_changed' | null;
     providerLaunchError: ProviderErrorV1 | null;
     agentLaunchRefusal: AgentLaunchRefusal | null;
+    botStartRefusal: BotDraftStartModel['refusal'];
     /** Why the last start from this composer failed, for the line above it. */
     startFailureLine: NewSessionActionFailureLine | null;
     profileLaunchFailure: ProfileLaunchFailure | null;
@@ -1941,6 +1948,16 @@ export function useCreateNewSession(params: Readonly<{
         // Set once this launch opened its committed Session: from then on the Session itself (its
         // start-failure banner and first message) says why it did not start, so no dialog repeats it.
         let presentedSessionHref: string | null = null;
+        const botStartIntent = current.authoringDraft?.initialSessionFacts?.bot ? readLaunchIntent(current) : null;
+        const showBotStartRefusal = (failure: Parameters<typeof alertActionFailure>[0], retryable: boolean): boolean => {
+            if (botStartIntent === null || launchOutlivesSurfaceRef.current || presentedSessionHref || !mountedRef.current) return false;
+            const scopeKey = buildLaunchErrorScopeKey(current, undefined, 'botStart');
+            const latest = latestParamsRef.current;
+            if (scopeKey === buildLaunchErrorScopeKey(latest, undefined, 'botStart') && botStartIntent === readLaunchIntent(latest)) {
+                setLaunchFailure({ kind: 'botStart', failure: readableActionFailure(failure), retryable, intent: botStartIntent, scopeKey });
+            }
+            return true;
+        };
         // While the launch has a surface it speaks there; once handed off it reports to the composer's line
         // and never interrupts the next prompt. The draft keeps the text either way.
         const launchDialogs = {
@@ -2938,7 +2955,9 @@ export function useCreateNewSession(params: Readonly<{
                         retryable: false,
                     });
                     endLaunchAttempt(launchAttempt.attemptId);
-                    launchDialogs.alert(t('common.error'), t('errors.errorWithCode', { message: t('newSession.agentUnavailable'), code: 'agent_unavailable' }));
+                    showStartFailure({ ...startFailureTitle('agent_unavailable'),
+                        reason: t('newSession.agentUnavailable'), code: 'agent_unavailable',
+                    }, false);
                     current.setIsCreating(false);
                     return;
                 }
@@ -3275,6 +3294,7 @@ export function useCreateNewSession(params: Readonly<{
                     ...readSessionSpawnFailureTechnicalDetails(spawnFailure),
                     ...(launchFailureCause ? { causePhase: launchFailureCause.phase, reason: launchFailureCause.failureReason } : {}),
                 };
+                const hasCommittedSession = Boolean(createdSessionId || (spawnFailure && 'sessionId' in spawnFailure && spawnFailure.sessionId));
                 const poolFailure = spawnFailure && readSessionSpawnMultiProviderPoolFailure(spawnFailure);
                 if (spawnFailure && poolFailure) {
                     endLaunchAttempt(launchAttempt.attemptId);
@@ -3343,6 +3363,14 @@ export function useCreateNewSession(params: Readonly<{
                     current.setIsCreating(false);
                     return;
                 }
+                const describeSpawnFailure = (refusal: NonNullable<typeof spawnFailure>, requestId: string) => {
+                    const { errorCode: code, failureCause } = projectSessionSpawnNewRefusalFailureV1(refusal);
+                    return { ...startFailureTitle(code), code, failureCause, context: spawnFailureContext, requestId,
+                        reason: resolveSessionSpawnNewResultFailureMessage(
+                            refusal, undefined, 'details', current.sharedModelConnection, staticAgentId ?? current.agentType,
+                        ),
+                    };
+                };
                 if (spawnFailure?.code === 'machine_offline') {
                     launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
                         phase: 'spawning', error: new Error(spawnFailure.code), retryable: spawnFailure.retryable,
@@ -3356,6 +3384,13 @@ export function useCreateNewSession(params: Readonly<{
                         }
                     }
                     if (!launcherLeftForDestination) {
+                        const requestId = (!actionResult.ok ? actionResult.requestId : undefined)
+                            ?? readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
+                            ?? launchAttempt.attemptId;
+                        if (!hasCommittedSession && showBotStartRefusal(describeSpawnFailure(spawnFailure, requestId), spawnFailure.retryable && launcherCanRetry)) {
+                            current.setIsCreating(false);
+                            return;
+                        }
                         showDaemonUnavailableAlert({
                             titleKey: 'errors.daemonUnavailableTitle',
                             bodyKey: 'newSession.daemonRpcUnavailableBody',
@@ -3509,13 +3544,13 @@ export function useCreateNewSession(params: Readonly<{
                     if (spawnFailure.code !== 'cancelled' && !launcherLeftForDestination && !presentSessionSpawnNewAgentIsolationFailure(spawnFailure,
                         href => current.router.push(href), launchDialogs.alert,
                         requestId)) {
-                        const failure = projectSessionSpawnNewRefusalFailureV1(spawnFailure);
-                        showStartFailure({ ...startFailureTitle(failure.errorCode),
-                            reason: resolveSessionSpawnNewResultFailureMessage(spawnFailure, undefined, 'details', current.sharedModelConnection, staticAgentId ?? current.agentType),
-                            code: failure.errorCode, failureCause: failure.failureCause,
-                            context: spawnFailureContext,
-                            requestId,
-                        }, spawnFailure.retryable);
+                        const failure = describeSpawnFailure(spawnFailure, requestId);
+                        const isTargetRefusal = agentRefusalCode !== null || Boolean(refusalLaunchError?.spawnFailure || refusalLaunchError?.childExit)
+                            || isRpcMachineAdmissionUnavailable(failure.code, failure.failureCause);
+                        if (!isTargetRefusal || hasCommittedSession
+                            || !showBotStartRefusal(failure, spawnFailure.retryable && launcherCanRetry)) {
+                            showStartFailure(failure, spawnFailure.retryable);
+                        }
                     }
                     current.setIsCreating(false);
                     return;
@@ -3530,8 +3565,6 @@ export function useCreateNewSession(params: Readonly<{
                         current.setIsCreating(false);
                         return;
                     }
-                    // A lost answer already became a pending result, so any other failure here is the Machine's own
-                    // refusal, however far its operation record got: the composer says why.
                     if (!observedCanonicalSettlement && actionResult.errorCode === 'action_operation_result_unavailable'
                         && adoptCanonicalActionOperationSettlement()) {
                         if (mountedRef.current) {
@@ -4157,16 +4190,29 @@ export function useCreateNewSession(params: Readonly<{
         : null, [visibleLaunchFailure]);
     const retryProviderLaunch = React.useCallback(() => {
         const kind = readCurrentLaunchFailure(launchFailure, latestParamsRef.current)?.kind;
-        if (kind !== 'provider' && kind !== 'start') return;
+        if (kind !== 'provider' && kind !== 'start' && kind !== 'botStart') return;
         void handleCreateSession(lastCreateOptionsRef.current);
     }, [handleCreateSession, launchFailure]);
+    const showStartFailureDetails = React.useMemo(() => {
+        if (visibleLaunchFailure?.kind !== 'start' && visibleLaunchFailure?.kind !== 'botStart') return undefined;
+        const { code, context, failureCause, requestId } = visibleLaunchFailure.failure;
+        return code ? () => showActionFailureDetails({ code, failureCause,
+            context: { ...context, ...(requestId ? { requestId } : {}) } }) : undefined;
+    }, [visibleLaunchFailure]);
+    const botStartRefusal = React.useMemo((): BotDraftStartModel['refusal'] => {
+        if (visibleLaunchFailure?.kind !== 'botStart') return undefined;
+        return {
+            reason: visibleLaunchFailure.failure.reason ?? t('newSession.failedToStart'),
+            showDetails: showStartFailureDetails,
+            retry: visibleLaunchFailure.retryable ? retryProviderLaunch : undefined,
+        };
+    }, [retryProviderLaunch, showStartFailureDetails, visibleLaunchFailure]);
     const startFailureLine = React.useMemo((): NewSessionActionFailureLine | null => {
         if (visibleLaunchFailure?.kind !== 'start') return null;
         const { failure, retryable, poolRecovery } = visibleLaunchFailure;
         const { code } = failure;
-        const details = code ? { label: t('approvals.technicalDetails'), testID: 'new-session-start-failure-details',
-            onPress: () => showActionFailureDetails({ code, failureCause: failure.failureCause,
-                context: { ...failure.context, ...(failure.requestId ? { requestId: failure.requestId } : {}) } }) } : undefined;
+        const details = showStartFailureDetails ? { label: t('approvals.technicalDetails'), testID: 'new-session-start-failure-details',
+            onPress: showStartFailureDetails } : undefined;
         const uncertain = code !== null && isActionOutcomeUnknownErrorCodeV1(code);
         const retry = retryable && !uncertain
             ? { label: t('common.retry'), testID: 'new-session-start-failure-retry', onPress: retryProviderLaunch } : undefined;
@@ -4176,7 +4222,7 @@ export function useCreateNewSession(params: Readonly<{
             text: uncertain ? t('toolView.pending.unknownDescription') : failure.reason ?? t('newSession.failedToStart'), wrapText: true,
             action: action ?? details,
             secondaryAction: poolRecovery?.secondaryAction ?? (action ? details : undefined) };
-    }, [retryProviderLaunch, visibleLaunchFailure]);
+    }, [retryProviderLaunch, showStartFailureDetails, visibleLaunchFailure]);
 
     const retryWithOwnAccount = React.useCallback(() => {
         const current = latestParamsRef.current;
@@ -4314,7 +4360,7 @@ export function useCreateNewSession(params: Readonly<{
         backgroundable: true,
     }) : undefined;
 
-    return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, launchPreparationFailure, providerLaunchError, agentLaunchRefusal, startFailureLine, profileLaunchFailure, retryProviderLaunch, useOwnAccountForThisStart, managedMachineCreationProgress, preparingManagedPreset, retainedManagedMachine,
+    return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, launchPreparationFailure, providerLaunchError, agentLaunchRefusal, botStartRefusal, startFailureLine, profileLaunchFailure, retryProviderLaunch, useOwnAccountForThisStart, managedMachineCreationProgress, preparingManagedPreset, retainedManagedMachine,
         retryManagedMachineCreation: 'send', retryManagedMachineSetup, continueWithoutManagedMachineSetup,
         releaseFailedCreationThen, cancelManagedMachineCreation };
 }

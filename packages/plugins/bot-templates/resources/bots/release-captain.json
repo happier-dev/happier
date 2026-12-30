@@ -136,6 +136,18 @@
       "request": "What is blocking v1.8?",
       "reply": "The notes are drafted. The macOS build is still running and #2478 needs a review. I’ll wait for both and your go-ahead before tagging."
     },
+    "moreExamples": {
+      "items": [
+        {
+          "request": "What changed since the last tag?",
+          "reply": "23 merged pull requests: four things people will notice, nine fixes, and the rest inside. I put the four first in the notes and linked each to its source. One has no description yet."
+        },
+        {
+          "request": "Can we release today?",
+          "reply": "Not yet. The checklist still misses the upgrade test, and one fix isn’t on the release branch. Both could be done by this afternoon. I tag only when you say go."
+        }
+      ]
+    },
     "firstTask": "Draft the notes for everything merged since the last tag."
   }
 }

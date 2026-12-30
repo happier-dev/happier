@@ -415,10 +415,10 @@ export function readExecutionRunOwnTaskIdV1(value: ExecutionRunTaskSourceV1): 's
   return ExecutionRunOwnTaskIdV1Schema.safeParse(taskId).data;
 }
 
-/** The own tasks nobody started. A person asks for the other two, so they stay visible and keep the caller's runner. */
+/** The own tasks nobody started. A person asks for the foreground tasks, which keep the caller's runner. */
 export function readExecutionRunBackgroundTaskIdV1(value: ExecutionRunTaskSourceV1) {
   const task = readExecutionRunOwnTaskIdV1(value);
-  return task === 'deploy_suggestion' || task === 'session_replay_summary' ? undefined : task;
+  return task === 'deploy_suggestion' || task === 'session_replay_summary' || task === 'bot_template_try' ? undefined : task;
 }
 
 export const ExecutionRunAgentIntentInputV1Schema = lazyZodSchema(() => z.strictObject({

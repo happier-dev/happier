@@ -3,11 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { act, renderScreen } from '@/dev/testkit';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
-import type { BotDraftNeed, BotTemplateDraftModel } from './botTemplateDraftModel';
+import type { BotDraftNeed, BotDraftStartModel, BotTemplateDraftModel } from './botTemplateDraftModel';
 
 installSettingsViewCommonModuleMocks();
 
-const { BotDraftNeedsStrip, botDraftNeedsSpeak } = await import('./BotDraftNeedsStrip');
+const { BotDraftNeedsStrip, botDraftCardNotice, botDraftNeedsSpeak } = await import('./BotDraftNeedsStrip');
 const { BotDraftFootLine } = await import('./BotDraftFootLine');
 
 const github: BotDraftNeed = { key: 'github', kind: 'account', name: 'GitHub', serviceId: 'github', requirement: 'required', state: 'missing', canRepair: true };
@@ -23,6 +23,26 @@ function model(overrides: Partial<BotTemplateDraftModel> = {}) {
 }
 
 describe('a Bot draft made from a template', () => {
+  it('aaw-ao- says why its computer could not start it and offers the ones that can, in place', async () => {
+    const use = vi.fn();
+    const start: BotDraftStartModel = { computerName: 'Studio', refusal: { reason: 'Claude is signed out there.' },
+      computers: [{ key: 'nora', name: 'Nora’s laptop', use }] };
+    const screen = await renderScreen(<>{botDraftCardNotice({ template: model(), start })}</>);
+    expect(screen.getTextContent()).toContain('Claude is signed out there.');
+    expect(screen.findByTestId('bot-draft-need-github')).toBeNull();
+    await screen.pressByTestIdAsync('bot-draft-start-use-nora');
+    expect(use).toHaveBeenCalledOnce();
+  });
+
+  it('aaw-ao- keeps what the Bot needs on the strip while its computer is fine, and the question after Send always', async () => {
+    const fine = await renderScreen(<>{botDraftCardNotice({ template: model(), start: { computerName: 'Studio', computers: [] } })}</>);
+    expect(fine.findByTestId('bot-draft-start')).toBeNull();
+    expect(fine.findByTestId('bot-draft-need-github')).not.toBeNull();
+    const asked = await renderScreen(<>{botDraftCardNotice({ template: model({ askedAtSend: 'github' }), start: { computerName: 'Studio', offline: true, computers: [] } })}</>);
+    expect(asked.findByTestId('bot-draft-start')).toBeNull();
+    expect(asked.findByTestId('bot-draft-needs-ask')).not.toBeNull();
+  });
+
   it('aaw-ao- offers each missing need while the person writes, and nothing once all are there', async () => {
     const template = model({ needs: [github, pnpm, telegram] });
     const screen = await renderScreen(<BotDraftNeedsStrip template={template} />);

@@ -26,6 +26,10 @@ export type BotDraftNeed = Readonly<{
   canRepair: boolean;
   /** Absent when there is nothing to type. A ready need that keeps them can be changed until Send. */
   inputs?: BotDraftNeedInputs;
+  /** The Account has one already, so it is given rather than connected. */
+  alreadyConnected?: true;
+  /** The account it uses, by its own name. */
+  connectedAs?: string;
   onRemove?: () => void;
 }>;
 
@@ -57,6 +61,36 @@ export type BotTemplateDraftModel = Readonly<{
   askedAtSend: string | null;
   repairAndSend: (value?: Readonly<Record<string, unknown>>) => void;
   sendAnyway: () => void;
+}>;
+
+/** Where a Bot draft starts, when that needs saying: its computer is off, the sent message waits for it, or it refused the start. */
+export type BotDraftStartModel = Readonly<{
+  computerName: string;
+  offline?: true;
+  /** The Home holds the first message and starts the Bot by itself once the computer is on. */
+  startsWhenOn?: true;
+  /** The first message is sent and the Home holds it for this computer. `withdraw` takes it back into the draft. */
+  waiting?: Readonly<{ machineId: string; withdraw: () => void }>;
+  /** Why the last start was refused, in words. The draft and its first message are still there. */
+  refusal?: Readonly<{
+    reason: string;
+    showDetails?: () => void;
+    /** Retry on the chosen computer using the draft's existing launch attempt. */
+    retry?: () => void;
+  }>;
+  /** Other computers that were checked and can do it. `use` chooses one: a waiting message moves there, any other the person sends. */
+  computers: readonly Readonly<{ key: string; name: string; use: () => void }>[];
+}>;
+
+/** One question to a template before it is the person's: one question, one answer. */
+export type BotTemplateTryModel = Readonly<{
+  agentName: string;
+  state:
+    | Readonly<{ kind: 'idle' }>
+    | Readonly<{ kind: 'asking'; question: string }>
+    | Readonly<{ kind: 'answered'; question: string; answer: string }>
+    | Readonly<{ kind: 'failed'; question: string; /** The Run's own error code. */ reason: string }>;
+  ask: (question: string) => void;
 }>;
 
 /** The Bot's own instructions, written beside its first message. */

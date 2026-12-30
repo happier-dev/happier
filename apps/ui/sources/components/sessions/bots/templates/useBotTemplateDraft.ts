@@ -3,17 +3,13 @@ import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bot
 import { BotTemplateInstantiateResultV1Schema,
     BotTemplateStartRefusalDetailsV1Schema, type BotTemplateSavedSetupV1,
     type BotTemplateSetupSelectionsV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
-import type { BotTemplateContentV1, BotTemplateMcpNeedV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import type { BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { prepareBotTemplateSetupV1 } from '@happier-dev/protocol/bots/templates/botTemplateOperations';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectSessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
-import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { useFeatureDecisions } from '@/hooks/server/useFeatureDecision';
 import { Modal } from '@/modal';
-import type { ValueRefV1 } from '@happier-dev/protocol/valueRefs/valueRefV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import { storage } from '@/sync/domains/state/storage';
@@ -25,34 +21,16 @@ import { readNewSessionDraftFromRepository, writeNewSessionBotTemplateToReposito
 import { subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { t } from '@/text';
 import { useBotTemplateRecipient } from './useBotTemplateRecipient';
-import { selectBotTemplateMcpSecretInput } from './selectBotTemplateMcpSecretInput';
+import { EMPTY_BOT_TEMPLATE_SETUP, useBotTemplateNeeds } from './useBotTemplateNeeds';
 import { parseRecipeInputEdit, recipeInputEditor, recipeInputs, useBotTemplateSoftwareSetup } from './useBotTemplateSoftwareSetup';
 import { BotTemplateSetupDraftPatchSchema, useBotTemplateDraftCommands } from './useBotTemplateDraftCommands';
 
 const PET_FEATURES = ['pets.companion', 'pets.sync'] as const;
 const NO_SOFTWARE_NEEDS: BotTemplateContentV1['needs']['software'] = [];
-const EMPTY_SETUP: BotTemplateSetupSelectionsV1 = { software: [], accounts: [], mcpServers: [] };
 type ResumeSend = (leaveRequiredNeedsOpen?: true) => Promise<void>;
 type HeldSend = Readonly<{ send: ResumeSend; reject(): void }>;
 type NeedValue = BotDraftNeedInputs['value'];
 type SetupNeed = BotDraftNeed & Readonly<{ needKey: string }>;
-
-function mcpInputFields(need: BotTemplateMcpNeedV1) {
-    return need.definition.inputs.flatMap((input, index) => input.secret ? [] : [{
-        key: input.key,
-        hint: { path: `input${index}`, title: input.label, description: input.purpose, widget: 'text' as const, required: input.required },
-    }]);
-}
-
-function readMcpTextBindings(fields: ReturnType<typeof mcpInputFields>, value: NeedValue): Record<string, ValueRefV1> | null {
-    const entries: [string, ValueRefV1][] = [];
-    for (const { key, hint } of fields) {
-        const text = value[hint.path];
-        if (typeof text === 'string' && text !== '') entries.push([key, { t: 'literal', v: text }]);
-        else if (hint.required) return null;
-    }
-    return Object.fromEntries(entries);
-}
 
 export function useBotTemplateDraft({ address: openedAddress, draftId, scope, serverId, machineId, computer }: Readonly<{
     address?: NewSessionDraftBotTemplateV1;
@@ -75,10 +53,11 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
     const { preview, failed, refusal, reload, execution } = useBotTemplateRecipient(openedAddress?.source, serverId ?? undefined);
     const [changed, setChanged] = React.useState(false);
     const [sendHeld, setSendHeld] = React.useState(false);
-    const [working, setWorking] = React.useState<string | null>(null);
+    const working = React.useState<string | null>(null);
+    const [, setWorking] = working;
     const heldSend = React.useRef<HeldSend | null>(null);
-    const setup = address?.setup ?? EMPTY_SETUP;
-    const readSetup = React.useCallback(() => readAddress()?.setup ?? EMPTY_SETUP, [readAddress]);
+    const setup = address?.setup ?? EMPTY_BOT_TEMPLATE_SETUP;
+    const readSetup = React.useCallback(() => readAddress()?.setup ?? EMPTY_BOT_TEMPLATE_SETUP, [readAddress]);
     const changeSetup = React.useCallback((next: BotTemplateSetupSelectionsV1) => {
         const previous = readAddress();
         if (scope && previous) writeNewSessionBotTemplateToRepository({ scope, draftId, botTemplate: { ...previous, setup: next } });
@@ -109,7 +88,7 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
     const scopedStart = useServerScopedMachine(serverId, hasUpkeep ? machineId : null,
         machine => machine?.access?.sessionStart === 'scoped');
     const changeSoftware = React.useCallback((software: BotTemplateSetupSelectionsV1['software']) => {
-        changeSetup({ ...(readAddress()?.setup ?? EMPTY_SETUP), software });
+        changeSetup({ ...(readAddress()?.setup ?? EMPTY_BOT_TEMPLATE_SETUP), software });
     }, [changeSetup, readAddress]);
     const software = useBotTemplateSoftwareSetup({ needs: content?.needs.software ?? NO_SOFTWARE_NEEDS,
         value: setup.software, onChange: changeSoftware, machineId, machineOnline: computer.state === 'ready',
@@ -138,64 +117,40 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
             return true;
         },
     });
-    const needs: readonly SetupNeed[] = React.useMemo(() => {
+    const isCurrent = React.useCallback(() => activeRelease.current === releaseKey && execution.isCurrent(), [releaseKey, execution.isCurrent]);
+    const updateNeeds = React.useCallback((update: (current: BotTemplateSetupSelectionsV1) => BotTemplateSetupSelectionsV1) => {
+        changeSetup(update(readSetup()));
+    }, [changeSetup, readSetup]);
+    const connections = useBotTemplateNeeds({ content, setup, onChange: updateNeeds,
+        execution: { binding: execution.binding, ready: execution.ready, isCurrent }, working });
+    const softwareNeeds: readonly SetupNeed[] = React.useMemo(() => {
         if (!content) return [];
-        return [
-            ...content.needs.software.map((need, index): SetupNeed => {
-                const fact = software.facts[index];
-                const selection = setup.software.find(item => item.key === need.key)?.selection;
-                const recipe = software.recipeFor(need);
-                const defaults = recipeInputs(recipe);
-                const defaultsValid = software.isSelectionValid(need.key, { action: 'install', inputs: defaults });
-                const install = selection?.action === 'install' ? selection : undefined;
-                const selectedValid = install && software.isSelectionValid(need.key, install);
-                const foundWithDefaults = fact?.status === 'found' && defaultsValid
-                    && (!install || sameStrictJsonValue(install.inputs, defaults));
-                const editor = recipe && !foundWithDefaults ? recipeInputEditor(recipe, install ? install.inputs : defaults) : null;
-                return {
-                    key: `software:${need.key}`, needKey: need.key, kind: 'software', name: need.name, purpose: need.purpose, requirement: need.requirement,
-                    state: selectedValid || (need.requirement === 'optional' && foundWithDefaults) ? 'ready'
-                        : fact?.status === 'found' && editor ? 'needsInput'
-                        : fact?.status === 'found' && (software.catalogPending || foundWithDefaults) ? 'checking'
-                        : fact?.status === 'missing' ? 'missing' : 'unknown',
-                    canRepair: Boolean(recipe) && execution.ready && computer.state === 'ready',
-                    ...(editor ? { inputs: { hints: editor.hints, value: editor.value, isComplete: value => {
-                        const inputs = parseRecipeInputEdit(value, install?.inputs);
-                        return inputs !== undefined && software.isSelectionValid(need.key, { action: 'install', inputs });
-                    } } } : {}),
-                };
-            }),
-            ...content.needs.connectedAccounts.map((need): SetupNeed => ({
-                key: `account:${need.key}`, needKey: need.key, kind: 'account', name: need.name, purpose: need.purpose, serviceId: need.serviceId,
-                requirement: need.requirement, state: working === `account:${need.key}` ? 'working'
-                    : setup.accounts.some(item => item.key === need.key && item.selection.action === 'connect') ? 'ready' : 'missing',
-                canRepair: execution.ready && Boolean(resolveQualifiedConnectedAccountServiceKey(need.serviceId)),
-            })),
-            ...content.needs.mcpServers.map((need): SetupNeed => {
-                const selection = setup.mcpServers.find(item => item.key === need.key)?.selection;
-                const inputs = selection?.action === 'bind' ? selection.inputs : {};
-                const fields = mcpInputFields(need);
-                const value = Object.fromEntries(fields.flatMap(({ key, hint }) => {
-                    const input = inputs[key];
-                    return input?.t === 'literal' ? [[hint.path, input.v] as const] : [];
-                }));
-                const missing = need.definition.inputs.some(input => input.required && !inputs[input.key]);
-                return {
-                    key: `mcp:${need.key}`, needKey: need.key, kind: 'mcp', name: need.name, purpose: need.purpose, requirement: need.requirement,
-                    state: working === `mcp:${need.key}` ? 'working'
-                        : selection?.action === 'bind' && !missing ? 'ready' : 'missing',
-                    canRepair: execution.ready,
-                    ...(need.requirement === 'optional' && selection?.action === 'bind' && fields.length === 0
-                        ? { onRemove: () => {
-                            const current = readSetup();
-                            changeSetup({ ...current, mcpServers: current.mcpServers.filter(item => item.key !== need.key) });
-                        } } : {}),
-                    ...(fields.length ? { inputs: { hints: { fields: fields.map(({ hint }) => hint) }, value,
-                        isComplete: value => readMcpTextBindings(fields, value) !== null } } : {}),
-                };
-            }),
-        ];
-    }, [changeSetup, computer.state, content, execution.ready, readSetup, software, setup.accounts, setup.mcpServers, setup.software, working]);
+        return content.needs.software.map((need, index): SetupNeed => {
+            const fact = software.facts[index];
+            const selection = setup.software.find(item => item.key === need.key)?.selection;
+            const recipe = software.recipeFor(need);
+            const defaults = recipeInputs(recipe);
+            const defaultsValid = software.isSelectionValid(need.key, { action: 'install', inputs: defaults });
+            const install = selection?.action === 'install' ? selection : undefined;
+            const selectedValid = install && software.isSelectionValid(need.key, install);
+            const foundWithDefaults = fact?.status === 'found' && defaultsValid
+                && (!install || sameStrictJsonValue(install.inputs, defaults));
+            const editor = recipe && !foundWithDefaults ? recipeInputEditor(recipe, install ? install.inputs : defaults) : null;
+            return {
+                key: `software:${need.key}`, needKey: need.key, kind: 'software', name: need.name, purpose: need.purpose, requirement: need.requirement,
+                state: selectedValid || (need.requirement === 'optional' && foundWithDefaults) ? 'ready'
+                    : fact?.status === 'found' && editor ? 'needsInput'
+                    : fact?.status === 'found' && (software.catalogPending || foundWithDefaults) ? 'checking'
+                    : fact?.status === 'missing' ? 'missing' : 'unknown',
+                canRepair: Boolean(recipe) && execution.ready && computer.state === 'ready',
+                ...(editor ? { inputs: { hints: editor.hints, value: editor.value, isComplete: value => {
+                    const inputs = parseRecipeInputEdit(value, install?.inputs);
+                    return inputs !== undefined && software.isSelectionValid(need.key, { action: 'install', inputs });
+                } } } : {}),
+            };
+        });
+    }, [computer.state, content, execution.ready, software, setup.software]);
+    const needs = React.useMemo(() => [...softwareNeeds, ...connections.needs], [softwareNeeds, connections.needs]);
     const nextRequiredNeed = needs.find(need => need.requirement === 'required' && need.state !== 'ready')?.key;
     const checkingRequiredSoftware = needs.some(need => need.kind === 'software' && need.requirement === 'required' && need.state === 'checking');
     const askedAtSend = sendHeld && !checkingRequiredSoftware ? nextRequiredNeed ?? null : null;
@@ -209,69 +164,22 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
     React.useEffect(() => {
         if (sendHeld && !nextRequiredNeed) resume();
     }, [sendHeld, nextRequiredNeed, resume]);
-    const repair = async (key: string, value?: NeedValue) => {
-        const row = needs.find(need => need.key === key);
-        if (!row?.canRepair || row.state === 'working') return;
-        const needKey = row.needKey;
-        let next: BotTemplateSetupSelectionsV1;
-        if (row.kind === 'software') {
-            const need = content?.needs.software.find(item => item.key === needKey);
-            if (!need || activeRelease.current !== releaseKey || !execution.isCurrent()) return;
-            const selected = readSetup().software.find(item => item.key === needKey)?.selection;
-            const inputs = value === undefined ? undefined : parseRecipeInputEdit(value, selected?.action === 'install' ? selected.inputs : undefined);
-            const install = value === undefined ? software.defaultInstall(need)
-                : inputs === undefined ? null : { action: 'install' as const, inputs };
-            if (!install || value !== undefined && !software.isSelectionValid(needKey, install)) return;
-            next = { ...readSetup(), software: [
-                ...readSetup().software.filter(item => item.key !== needKey), { key: needKey, selection: install },
-            ] };
-        } else if (row.kind === 'account' && row.serviceId) {
-            const service = parseQualifiedPluginContributionKey(resolveQualifiedConnectedAccountServiceKey(row.serviceId));
-            if (!service || !execution.binding) return;
-            setWorking(key);
-            try {
-                const outcome = await presentConnectSheet({ scope: execution.binding.scope, service, intent: 'link' });
-                if (activeRelease.current !== releaseKey || !execution.isCurrent() || outcome.kind === 'dismissed') return;
-                next = { ...readSetup(), accounts: [
-                    ...readSetup().accounts.filter(item => item.key !== needKey),
-                    { key: needKey, selection: { action: 'connect', binding: { source: 'connected', selection: 'profile', profileId: outcome.account.accountId } } },
-                ] };
-            } finally {
-                if (activeRelease.current === releaseKey) setWorking(null);
-            }
-        } else if (row.kind === 'mcp') {
-            const need = content?.needs.mcpServers.find(item => item.key === needKey);
-            const binding = execution.binding;
-            if (!need || !binding) return;
-            const selected = readSetup().mcpServers.find(item => item.key === needKey)?.selection;
-            let inputs = { ...(selected?.action === 'bind' ? selected.inputs : {}) };
-            if (value !== undefined) {
-                const fields = mcpInputFields(need);
-                const typed = readMcpTextBindings(fields, value);
-                if (!typed) return;
-                for (const { key } of fields) delete inputs[key];
-                inputs = { ...inputs, ...typed };
-            }
-            const missing = need.definition.inputs.filter(input => input.required && !inputs[input.key]);
-            if (missing.some(input => !input.secret) || !execution.isCurrent()) return;
-            setWorking(key);
-            try {
-                for (const input of missing) {
-                    const value = await selectBotTemplateMcpSecretInput({ scope: binding.scope, label: input.label });
-                    if (!value || activeRelease.current !== releaseKey || !execution.isCurrent()) return;
-                    inputs[input.key] = value;
-                }
-                next = { ...readSetup(), mcpServers: [
-                    ...readSetup().mcpServers.filter(item => item.key !== needKey),
-                    { key: needKey, selection: { action: 'bind', inputs } },
-                ] };
-            } finally {
-                if (activeRelease.current === releaseKey) setWorking(null);
-            }
-        } else {
+    const repair = (key: string, value?: NeedValue) => {
+        const row = softwareNeeds.find(need => need.key === key);
+        if (!row) {
+            void connections.repair(key, value);
             return;
         }
-        changeSetup(next);
+        const needKey = row.needKey;
+        const need = content?.needs.software.find(item => item.key === needKey);
+        if (!row.canRepair || !need || !isCurrent()) return;
+        const current = readSetup().software;
+        const selected = current.find(item => item.key === needKey)?.selection;
+        const inputs = value === undefined ? undefined : parseRecipeInputEdit(value, selected?.action === 'install' ? selected.inputs : undefined);
+        const install = value === undefined ? software.defaultInstall(need)
+            : inputs === undefined ? null : { action: 'install' as const, inputs };
+        if (!install || value !== undefined && !software.isSelectionValid(needKey, install)) return;
+        changeSoftware([...current.filter(item => item.key !== needKey), { key: needKey, selection: install }]);
     };
     const requestSend = (send: ResumeSend, reject: () => void): Promise<void> => {
         if (!address) return send();
@@ -369,6 +277,7 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
     } : undefined;
     return {
         model, requestSend,
+        requiredSoftware: content?.needs.software.filter(need => need.requirement === 'required'),
         execute: address ? execute : undefined,
         instructions: address ? { value: address.instructions ?? (content ? readRoleInlineInstructionsV1(content.startsAs.role.instructions) : ''),
             onChange: instructions => {

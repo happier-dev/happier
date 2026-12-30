@@ -489,11 +489,12 @@ describe('multi-Home Session creation composition', () => {
                     },
                 });
             }
-            if (url.endsWith('/v1/machines/machine-b/access')) {
+            const fixtureMachineId = /^\/v1\/machines\/(machine-[bc])(?:\/access)?$/.exec(pathname)?.[1];
+            if (fixtureMachineId && pathname.endsWith('/access')) {
                 const token = new Headers(init?.headers).get('authorization')?.replace(/^Bearer /, '') ?? '';
                 const custodian = { accountId: parseToken(token), displayName: 'Machine owner' };
                 return Response.json(MachineAccessGrantsListResponseV1Schema.parse({
-                    machineId: 'machine-b', custodian,
+                    machineId: fixtureMachineId, custodian,
                     access: { custodian, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
                     canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
                 }));
@@ -501,12 +502,12 @@ describe('multi-Home Session creation composition', () => {
             if (url.endsWith('/v1/machines/read-batch') && init?.method === 'POST') {
                 const token = new Headers(init.headers).get('authorization')?.replace(/^Bearer /, '') ?? '';
                 return createMachineReadBatchResponseFixture(init.body,
-                    id => id === 'machine-b' ? createPlainMachineRowFixture({ id, accountId: parseToken(token),
+                    id => id === 'machine-b' || id === 'machine-c' ? createPlainMachineRowFixture({ id, accountId: parseToken(token),
                         machine: machineHttpSnapshots.get(new URL(url).origin)?.find(machine => machine.id === id) }) : null);
             }
-            if (url.endsWith('/v1/machines/machine-b')) {
+            if (fixtureMachineId) {
                 return Response.json({
-                    machine: { id: 'machine-b', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER },
+                    machine: { id: fixtureMachineId, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER },
                 });
             }
             if (url.endsWith('/v1/machines/pools/list')) return Response.json({ pools: [] });
@@ -638,6 +639,8 @@ describe('multi-Home Session creation composition', () => {
         accountId?: string;
         targetServerId?: string;
         authoringOriginAtBirth?: boolean;
+        additionalMachine?: Readonly<{ id: string; host: string }>;
+        routeMachineId?: string;
         operationProtocolCapabilities?: import('@/sync/domains/state/storageTypes').Machine['operationProtocolCapabilities'];
         managedInputRuntime?: import('@/sync/domains/state/storageTypes').Machine['managedInputRuntime'];
     }>) {
@@ -648,7 +651,7 @@ describe('multi-Home Session creation composition', () => {
         storage.getState().applySettings(storage.getState().settings, 1);
         if (params.targetServerId) {
             const machine = createMachineFixture({
-                id: 'machine-b',
+                id: params.routeMachineId ?? 'machine-b',
                 ...(params.managedInputRuntime ? { managedInputRuntime: params.managedInputRuntime } : {}),
                 ...(params.authoringOriginAtBirth || params.operationProtocolCapabilities ? { operationProtocolCapabilities: {
                     ...(params.authoringOriginAtBirth ? { sessionSpawnAuthoringOrigin: { protocolVersions: [1] } } : {}),
@@ -656,7 +659,7 @@ describe('multi-Home Session creation composition', () => {
                 }, operationProtocolCapabilitiesRevision: 1 } : {}),
                 activeAt: Date.now(),
                 metadata: {
-                    host: 'home-b-machine',
+                    host: params.routeMachineId === 'machine-c' ? 'Other computer' : 'home-b-machine',
                     platform: 'linux',
                     happyCliVersion: '0.0.0-test',
                     happyHomeDir: '/workspace/.happy',
@@ -693,6 +696,15 @@ describe('multi-Home Session creation composition', () => {
             sessionCreationHttpBoundaries.set(new URL(targetProfile.serverUrl).origin, boundary);
             const machines = [createHydratedPlainMachineFixture({ id: machine.id, accountId: parseToken(targetCredentials.token),
                 machine: boundary.machineProjection })];
+            if (params.additionalMachine) {
+                machines.push(createHydratedPlainMachineFixture({
+                    id: params.additionalMachine.id, accountId: parseToken(targetCredentials.token),
+                    machine: createMachineFixture({
+                        ...machine, id: params.additionalMachine.id,
+                        metadata: { ...machine.metadata!, host: params.additionalMachine.host },
+                    }),
+                }));
+            }
             machineHttpSnapshots.set(new URL(targetProfile.serverUrl).origin, machines);
             storage.getState().applyMachines(machines, true, { sourceServerId: params.targetServerId });
         }
@@ -4312,6 +4324,93 @@ describe('multi-Home Session creation composition', () => {
             expect(artifacts.list()).toHaveLength(0);
             expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({ instructionsDraft: authored });
         } finally { await hook.unmount(); }
+    });
+
+    it('keeps a refused Bot start on the draft with its first message and files', async () => {
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const draftId = crypto.randomUUID();
+        const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
+        const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        expect(seedAndOpenNewSession({ scope, createDraftId: () => draftId, isCurrent: () => true,
+            navigateToNewSession: () => {},
+            seed: { prompt: 'Read my note', placement: { kind: 'exactTarget', serverId: homeAScopeId,
+                machineId: 'machine-b', directory: '/workspace/project' },
+                currentUiContext: { navigation: { area: 'sessions', screen: 'tab.sessions', title: 'Sessions' }, commands: [] } },
+            configurationDraft: { input: '', sessionName: 'Note helper', selectedMachineId: 'machine-b',
+                selectedPath: '/workspace/project', targetServerId: homeAScopeId, selectedProfileId: null,
+                selectedSecretId: null, agentType: 'codex', backendTarget: { kind: 'backend', backendId: 'codex' },
+                permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
+                initialSessionFacts: { bot: { kind: 'bot' }, createdAsBot: true } },
+        }).kind).toBe('opened');
+        routeBoundary.params = { draftId, machineId: 'machine-b', directory: '/workspace/project', spawnServerId: homeAScopeId,
+            draftServerId: scope.serverId, draftAccountId: scope.accountId };
+        const { resolveNewSessionDraftAttachmentFlowId } = await import('../attachments/newSessionDraftAttachmentFlowId');
+        const { newSessionAttachmentDraftKey, writeNewSessionAttachmentDrafts, readNewSessionAttachmentDrafts,
+            subscribeNewSessionAttachmentDraftRemoval } = await import('../attachments/newSessionAttachmentDraftStore');
+        const { flushAttachmentDraftsForKey } = await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
+        const flowId = resolveNewSessionDraftAttachmentFlowId(draftId);
+        const file = { id: 'notes', source: { kind: 'memory' as const, name: 'notes.txt', mimeType: 'text/plain',
+            bytes: new TextEncoder().encode('Remember this') }, status: 'pending' as const };
+        writeNewSessionAttachmentDrafts(flowId, [file], scope);
+        const hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId,
+            additionalMachine: { id: 'machine-c', host: 'Other computer' } });
+        const readAttachments = () => {
+            const model = hook.getCurrent();
+            return (model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer)
+                .composerDocument?.attachmentRowItems.map(({ kind, label }) => ({ kind, label }));
+        };
+        // A mounted attachment controller subscribes to this exact draft, even while the target changes.
+        const removed = vi.fn();
+        const unsubscribe = subscribeNewSessionAttachmentDraftRemoval(flowId, removed, scope);
+        try {
+            await flushAttachmentDraftsForKey(newSessionAttachmentDraftKey(flowId, scope));
+            expect(readAttachments()).toMatchObject([{ kind: 'badge', label: 'Sessions' }]);
+            expect(hook.getCurrent().botCreation).toBeDefined();
+            socketBoundary.result = { type: 'error', code: 'machine_offline', retryable: true };
+            await act(async () => { await readProductionCreateAction(hook.getCurrent())(); });
+            expect(sessionSpawnCalls()).toHaveLength(1);
+            expect(sessionSpawnCalls()[0]?.input).toMatchObject({ initialInput: { text: 'Read my note' } });
+            expect(readNewSessionAttachmentDrafts(flowId, scope)).toMatchObject([file]);
+            const refusal = hook.getCurrent().botCreation?.start?.refusal;
+            expect(refusal?.reason).toBeTruthy();
+            expect(refusal?.retry).toBeTypeOf('function');
+            expect(modalBoundary.alert).not.toHaveBeenCalled();
+            refusal?.showDetails?.();
+            expect(modalBoundary.alert).toHaveBeenCalledWith(
+                'approvals.technicalDetails', expect.stringContaining('machine_offline'),
+            );
+            modalBoundary.alert.mockClear();
+            expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+                input: 'Read my note',
+            });
+            expect(readAttachments()).toMatchObject([{ kind: 'badge', label: 'Sessions' }]);
+            await vi.waitFor(() => expect(hook.getCurrent().botCreation?.start?.computers.map(({ key, name }) => ({ key, name })))
+                .toEqual([{ key: 'machine-c', name: 'Other computer' }]));
+            // Route the action boundary to the replacement Machine, as the real destination does.
+            await arrangeProductionCreateBoundary({ activeServerId: homeAScopeId, targetServerId: homeAScopeId,
+                routeMachineId: 'machine-c', additionalMachine: { id: 'machine-b', host: 'home-b-machine' } });
+            await act(async () => { hook.getCurrent().botCreation?.start?.computers[0]?.use(); });
+            await hook.rerender();
+            await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+                selectedMachineId: 'machine-c', input: 'Read my note',
+            }));
+            expect(hook.getCurrent().botCreation?.start?.refusal).toBeUndefined();
+            expect(readNewSessionAttachmentDrafts(flowId, scope)).toMatchObject([file]);
+            expect(readAttachments()).toMatchObject([{ kind: 'badge', label: 'Sessions' }]);
+            expect(sessionSpawnCalls()).toHaveLength(1);
+            expect(removed).not.toHaveBeenCalled();
+            socketBoundary.result = { type: 'success', disposition: 'created', sessionId: 'bot-on-other-computer',
+                executionTarget: { serverId: scope.serverId, machineId: 'machine-c' },
+                organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'accepted', localId: 'test-first-turn' } };
+            await act(async () => { await readProductionCreateAction(hook.getCurrent())(); });
+            expect(sessionSpawnCalls()).toHaveLength(2);
+            expect(sessionSpawnCalls()[1]?.input).toMatchObject({
+                executionTarget: { machineId: 'machine-c' }, initialInput: { text: 'Read my note' },
+            });
+            expect(sessionSpawnCalls()[1]?.input.creationKey).not.toBe(sessionSpawnCalls()[0]?.input.creationKey);
+            expect(modalBoundary.alert).not.toHaveBeenCalled();
+        } finally { unsubscribe(); await hook.unmount(); }
     });
 
     it('refuses captured Bot Instructions Send after the Account changes during ordinary launch custody', async () => {

@@ -133,6 +133,18 @@
       "request": "Sort the newest issues.",
       "reply": "I drafted labels for eight issues. #151 may duplicate #118 but has different reproduction steps. #153 needs its platform and app version before I can classify it."
     },
+    "moreExamples": {
+      "items": [
+        {
+          "request": "Is #164 a duplicate?",
+          "reply": "I think so. It has the same error and the same steps as #142, only on a newer version. I’d link the two and keep #142 open. I change nothing until you say so."
+        },
+        {
+          "request": "Which ones can’t you sort?",
+          "reply": "Two. #171 describes a crash without saying what was open, and #169 could be a bug or a wish. I drafted one short question for each reporter."
+        }
+      ]
+    },
     "firstTask": "Sort the ten newest issues and show you the labels before saving."
   }
 }

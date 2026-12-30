@@ -152,6 +152,7 @@ export async function runLlmTaskInWorkspace(params: Readonly<{
     task: LlmTaskIdV1;
     instructions?: string;
     resolvedRunner?: LlmTaskRunnerConfigV1;
+    workspaceWrites?: 'deny';
     continueObservationAfterTimeout?: boolean;
     /** Contextual title carried onto the underlying execution.run.start operation when surfaced in Activity/Inbox. */
     operationTitle?: string;
@@ -236,6 +237,7 @@ export async function runLlmTaskInWorkspace(params: Readonly<{
                     ...(runner.sessionConfigOptionOverrides ? { sessionConfigOptionOverrides: runner.sessionConfigOptionOverrides } : {}),
                 } : {}),
                 permissionMode: runner?.permissionMode ?? LLM_TASK_DECLARATIONS_V1[params.task].permissionModes[0],
+                ...(params.workspaceWrites ? { workspaceWrites: params.workspaceWrites } : {}),
                 retentionPolicy: 'ephemeral',
                 runClass: 'bounded',
                 ioMode: 'request_response',

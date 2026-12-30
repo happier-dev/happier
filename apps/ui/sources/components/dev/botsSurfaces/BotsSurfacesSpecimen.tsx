@@ -8,6 +8,7 @@ import {
 import type { BotTemplatePreviewResultV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { useSpecimenBotTemplateExecution } from '@/components/dev/botTemplates/useSpecimenBotTemplateExecution';
 import { openSpecimenBotDraft } from '@/components/dev/sessions/openSpecimenBotDraft';
+import type { BotDraftNeed, BotTemplateTryModel } from '@/components/sessions/bots/draft/botTemplateDraftModel';
 import { BotTemplateRecipientBody } from '@/components/sessions/bots/templates/BotTemplateRecipientScreen';
 import { openNewBotChooser } from '@/components/sessions/bots/newBot/openNewBotChooser';
 import { BundledBotTemplateSection } from '@/components/store/BundledBotTemplateSection';
@@ -69,6 +70,32 @@ function useBundledPreview(
   }, [contributionId]);
 }
 
+/** Long enough to see a sign-in or an answer on its way. */
+const SPECIMEN_WAIT_MS = 1500;
+
+/** Every account the template needs can be given here, and taken back. */
+function useSpecimenSetup(preview: BotTemplatePreviewResultV1 | null) {
+  const [states, setStates] = React.useState<Readonly<Record<string, 'working' | 'ready' | undefined>>>({});
+  const set = (key: string, state?: 'working' | 'ready') => setStates((all) => ({ ...all, [key]: state }));
+  const needs = (preview?.release.content.needs.connectedAccounts ?? []).map((need): BotDraftNeed => {
+    const key = `account:${need.key}`;
+    const state = states[key] ?? 'missing';
+    return { key, kind: 'account', name: need.name, serviceId: need.serviceId, purpose: need.purpose, requirement: need.requirement,
+      state, canRepair: true, ...(state === 'ready' ? { connectedAs: 'nora-littlekiln', onRemove: () => set(key) } : {}) };
+  });
+  return { needs, onRepair: (key: string) => { set(key, 'working'); setTimeout(() => set(key, 'ready'), SPECIMEN_WAIT_MS); } };
+}
+
+/** Answers every question the same way; one that holds "fail" is refused. */
+function useSpecimenTry(): BotTemplateTryModel {
+  const [state, setState] = React.useState<BotTemplateTryModel['state']>({ kind: 'idle' });
+  return { agentName: 'Claude', state, ask: (question) => {
+    setState({ kind: 'asking', question });
+    setTimeout(() => setState(question.includes('fail') ? { kind: 'failed', question, reason: 'execution_run_failed' }
+      : { kind: 'answered', question, answer: 'I’d compare the last run that failed with the last one that passed.\n\nThen I’d show you the first line that differs, and the **smallest** change that repairs it.' }), SPECIMEN_WAIT_MS);
+  } };
+}
+
 function TemplateScene(props: Readonly<{ contributionId: string }>) {
   const preview = useBundledPreview(props.contributionId);
   const execution = useSpecimenBotTemplateExecution();
@@ -82,9 +109,13 @@ function TemplateScene(props: Readonly<{ contributionId: string }>) {
     }),
     [preview, execution],
   );
+  const setup = useSpecimenSetup(preview);
+  const tryIt = useSpecimenTry();
   if (!preview) return null;
   return (
     <BotTemplateRecipientBody
+      setup={setup}
+      tryIt={tryIt}
       reader={reader}
       onMakeOwn={openSpecimenBotDraft}
       source={preview.source}

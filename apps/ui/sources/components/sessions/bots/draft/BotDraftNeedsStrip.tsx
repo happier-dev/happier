@@ -15,7 +15,7 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
-import type { BotDraftNeed, BotTemplateDraftModel } from './botTemplateDraftModel';
+import type { BotDraftNeed, BotDraftStartModel, BotTemplateDraftModel } from './botTemplateDraftModel';
 
 const isMissing = (need: BotDraftNeed) => need.state === 'missing' || need.state === 'needsInput' || need.state === 'working' || need.state === 'failed';
 
@@ -34,6 +34,13 @@ const canRevise = (need: BotDraftNeed) => canChange(need) || (need.state === 're
 export const botDraftNeedsSpeak = (template: BotTemplateDraftModel) => template.status !== 'ready' || template.changed
   || template.askedAtSend !== null
   || machineCheckSpeaks(template) || template.needs.some((need) => canOffer(need) || canRevise(need));
+
+/** The line on top of a Bot draft's card, if there is one: where it starts comes before what it needs there. */
+export function botDraftCardNotice(bot: Readonly<{ template?: BotTemplateDraftModel; start?: BotDraftStartModel }>): React.ReactNode {
+  const { template, start } = bot;
+  if (start?.waiting || (start && (start.offline || start.refusal) && !template?.askedAtSend)) return <BotDraftStartNotice start={start} />;
+  return template && botDraftNeedsSpeak(template) ? <BotDraftNeedsStrip template={template} /> : undefined;
+}
 
 /**
  * What a Bot made from a template still needs, along the top of its first message (lab agents-at-work story 5). It is
@@ -137,12 +144,13 @@ function NeedQuestion({ template, need, value, onValue, onClose, onCancel }: Rea
     // Nobody could look, so the question says that instead of calling it missing.
     : software && need.state === 'unknown' ? t('botTemplates.needSoftwareUnknown', { name: need.name, machine })
     : software ? t('botTemplates.needSoftwareMissing', { name: need.name, machine })
-      : t('botTemplates.needAccountMissing', { name: need.name });
+      : t(need.alreadyConnected ? 'botTemplates.needNotGiven' : 'botTemplates.needAccountMissing', { name: need.name });
   const sends = onClose === undefined;
   const verb = need.state === 'ready' ? t('common.save')
     : need.state === 'needsInput' ? t(sends && last ? 'botTemplates.saveAndSend' : 'common.save')
     : software
     ? t(sends && last ? 'botTemplates.installAndSend' : 'botTemplates.installNamed', { name: need.name })
+    : need.alreadyConnected ? t(sends && last ? 'botTemplates.giveAndSend' : 'botTemplates.giveNamed', { name: need.name })
     : t(sends && last ? 'botTemplates.connectAndSend' : 'botTemplates.connectNamed', { name: need.name });
   return (
     <View testID="bot-draft-needs-ask" accessibilityRole={sends ? 'alert' : undefined} style={[styles.strip, styles.ask, fields.length ? styles.askOpen : null]}>
@@ -192,7 +200,7 @@ function NeedChip(props: Readonly<{ need: BotDraftNeed; onPress?: (key: string) 
   const { theme } = useUnistyles();
   const { need, onPress } = props;
   const required = need.requirement === 'required';
-  const verb = t(need.kind === 'software' ? 'botTemplates.needInstall' : 'botTemplates.needConnect');
+  const verb = t(need.kind === 'software' ? 'botTemplates.needInstall' : need.alreadyConnected ? 'botTemplates.needGive' : 'botTemplates.needConnect');
   const working = need.state === 'working';
   const given = need.state === 'ready';
   const pressable = onPress !== undefined && need.canRepair && !working;
@@ -218,7 +226,7 @@ function NeedChip(props: Readonly<{ need: BotDraftNeed; onPress?: (key: string) 
     <HappierPressable
       testID={`bot-draft-need-${need.key}`}
       accessibilityRole="button"
-      accessibilityLabel={given ? `${t('common.change')} ${need.name}` : need.kind === 'software' ? t('botTemplates.installNamed', { name: need.name }) : t('botTemplates.connectNamed', { name: need.name })}
+      accessibilityLabel={given ? `${t('common.change')} ${need.name}` : need.kind === 'software' ? t('botTemplates.installNamed', { name: need.name }) : t(need.alreadyConnected ? 'botTemplates.giveNamed' : 'botTemplates.connectNamed', { name: need.name })}
       accessibilityHint={need.purpose}
       onPress={() => onPress(need.key)}
       style={(state) => [
@@ -236,7 +244,49 @@ function NeedChip(props: Readonly<{ need: BotDraftNeed; onPress?: (key: string) 
     <View style={styles.given}>
       {chip}
       <IconButton testID={`bot-draft-need-${need.key}-remove`} iconName="x" variant="plain" size={24}
-        accessibilityLabel={t('botTemplates.needRemove', { name: need.name })} tooltip={t('common.remove')} onPress={need.onRemove} />
+        accessibilityLabel={t('botTemplates.needRemove', { name: need.name })} tooltip={need.connectedAs ? `${need.connectedAs} · ${t('common.remove')}` : t('common.remove')} onPress={need.onRemove} />
+    </View>
+  );
+}
+
+/** The draft's computer chip holds every other choice; here stand the nearest ones. */
+const OFFERED_COMPUTERS = 3;
+
+/**
+ * Where the Bot starts, when that needs saying (lab agents-at-work story 5): its computer is off, the sent message waits
+ * for it, or it refused the start. The words and files stay in the field below; another computer is one press away.
+ */
+export function BotDraftStartNotice({ start }: Readonly<{ start: BotDraftStartModel }>) {
+  const { theme } = useUnistyles();
+  const { waiting } = start;
+  const refused = waiting ? undefined : start.refusal;
+  const lead = waiting ? t(start.offline ? 'botTemplates.waitingOff' : 'botTemplates.waitingFor', { machine: start.computerName })
+    : refused ? t('botTemplates.startRefused', { machine: start.computerName }) : null;
+  return (
+    <View testID="bot-draft-start" accessibilityRole={refused ? 'alert' : undefined} accessibilityLiveRegion="polite" style={[styles.strip, styles.ask]}>
+      <View style={[styles.askWords, !lead && start.computers.length === 1 ? styles.askWordsBeside : null]}>
+        <View style={styles.askMark}>
+          {refused ? <View style={styles.askDot} /> : <Icon name="cloud-slash" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
+        </View>
+        {lead ? (
+          <View style={styles.askReason}>
+            <Text variant="body" style={styles.askText}>
+              <Text variant="body" emphasis="semiBold">{lead}</Text>
+              {` ${refused ? refused.reason : t('botTemplates.waitingHere')}`}
+            </Text>
+            {refused?.showDetails ? <TextLinkButton testID="bot-draft-start-details" size="body" label={t('approvals.technicalDetails')} onPress={refused.showDetails} /> : null}
+          </View>
+        ) : <Text variant="body" style={styles.statusText}>{t(start.startsWhenOn ? 'botTemplates.computerOffStarts' : 'botTemplates.computerOff', { machine: start.computerName })}</Text>}
+      </View>
+      {waiting || start.computers.length > 0 ? (
+        <View style={styles.askActions}>
+          {waiting ? <RoundButton testID="bot-draft-start-withdraw" size="small" display="inverted" title={t('botTemplates.takeBack')} onPress={waiting.withdraw} /> : null}
+          {start.computers.slice(0, OFFERED_COMPUTERS).map((computer) => (
+            <RoundButton key={computer.key} testID={`bot-draft-start-use-${computer.key}`} size="small" display="inverted"
+              title={t(waiting ? 'botTemplates.useInstead' : 'botTemplates.useComputer', { name: computer.name })} onPress={computer.use} />
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -288,14 +338,18 @@ const styles = StyleSheet.create((theme) => ({
   ask: { columnGap: theme.space.s12, paddingVertical: theme.space.s8 },
   // The question keeps the line; its buttons move under it when the card is too narrow for both.
   askWords: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, flexGrow: 1, flexShrink: 1, flexBasis: 280, minWidth: 0 },
+  // One short action keeps its place beside the words on a phone too.
+  askWordsBeside: { flexBasis: 160 },
   askMark: { flexShrink: 0 },
   askDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: theme.colors.state.warning.foreground },
   given: { flexDirection: 'row', alignItems: 'center', maxWidth: '100%' },
+  // The details link ends the sentence, and goes below it where the line is full.
+  askReason: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s8, flexShrink: 1, minWidth: 0 },
   askText: { flexShrink: 1, color: theme.colors.text.primary },
   // With something to type it is a small form: its parts stand apart like any form's.
   askOpen: { rowGap: theme.space.s16, paddingVertical: theme.space.s12 },
   askFields: { flexBasis: '100%', gap: theme.space.s8 },
-  askActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, marginLeft: 'auto' },
+  askActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', gap: theme.space.s12, marginLeft: 'auto' },
   chip: {
     flexDirection: 'row',
     alignItems: 'center',

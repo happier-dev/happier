@@ -123,6 +123,18 @@
       "request": "What needs attention today?",
       "reply": "Studio VPS has 6 GB free and its update is pending. MacBook Pro is offline, so I couldn’t check it. I can show what is using space before you decide what to remove."
     },
+    "moreExamples": {
+      "items": [
+        {
+          "request": "What fills the disk on Studio VPS?",
+          "reply": "Old build folders take 31 GB, and logs take 4 GB. Nothing has used the oldest three folders since last month. Tell me which ones may go, and I’ll remove only those."
+        },
+        {
+          "request": "Did any session get stuck?",
+          "reply": "One. “Update the importer” on MacBook Pro has waited for an answer since yesterday evening. The other five are finished or working. I can open it for you."
+        }
+      ]
+    },
     "firstTask": "Check every Machine and say what needs care."
   }
 }

@@ -35,6 +35,7 @@ import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFEREN
     ProfileRowMutationV1Schema, ProfileRowReadRequestV1Schema, type ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowReadResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { machineRowKeysFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
@@ -127,6 +128,9 @@ describe('Bot draft birth', () => {
                 if (path === '/v2/account/session-drafts/read') return Response.json({ status: 'absent' });
                 if (path === '/v1/account/pets') return init?.method === 'POST'
                     ? Response.json({ ok: true, pet: heldPet }) : Response.json({ ok: true, pets: [] });
+                if ((init?.method ?? 'GET') === 'GET' && path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`) {
+                    return Response.json(PromptLibraryRowReadResponseV1Schema.parse({ status: 'deleted', revision: 1 }));
+                }
                 if (path === '/v1/kv/bulk') return Response.json({ values: [] });
                 if (path.split('?')[0] === '/v1/machines') return Response.json([machineRow(init)]);
                 if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,

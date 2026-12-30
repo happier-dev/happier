@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { v5 as uuidv5 } from 'uuid';
 import type { BotTemplateReleaseSourceV2, BotTemplateSourceSessionRefV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
-import { BotTemplateExportFileResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
+import { BotTemplateExportFileResultV1Schema, type BotTemplateSetupSelectionsV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { decodeBase64 } from '@/encryption/base64';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
@@ -10,16 +10,20 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { saveFileBytes } from '@/sync/runtime/files/saveFileBytes';
 import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 import { NEW_BOT_SEED } from '@/components/sessions/bots/newBotDraft';
-import { roleEngineToSessionSelectionV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
-import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { resolveAgentExecutionTargetForPersistedSelection } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
+import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useBotTemplateTry } from './useBotTemplateTry';
+import { readBotTemplateAgentTarget, useBotTemplateTryTarget } from './useBotTemplateTryTarget';
 import { getSessionDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { readNewSessionDraftFromRepository, writeNewSessionBotTemplateToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import type { BotDraftNeed } from '../draft/botTemplateDraftModel';
 import { navigateToSavedNewSessionDraft } from '@/components/sessions/drafts/newSessionDraftNavigation';
 import { BotTemplateHeader } from './BotTemplateHeader';
 import { isBundledBotTemplateSource } from '@happier-dev/plugins-bot-templates/catalog';
-import { BotTemplatePreview } from './BotTemplatePreview';
+import { BotTemplatePreview, type BotTemplatePreviewProps } from './BotTemplatePreview';
 import { BotTemplatePageLayout, BotTemplateWhatItDoes } from './BotTemplatePageLayout';
 import { useBotTemplateRecipient } from './useBotTemplateRecipient';
+import { EMPTY_BOT_TEMPLATE_SETUP, useBotTemplateNeeds } from './useBotTemplateNeeds';
 import { BotTemplateOpenFailure } from './BotTemplateOpenFailure';
 import { useBotNewWorkEnabled } from '@/hooks/server/useFeatureDecision';
 import { Modal } from '@/modal';
@@ -58,18 +62,54 @@ export function BotTemplateRecipientContent(props: BotTemplateRecipientProps) {
 
 function Recipient({ source, serverId, onDraftOpened }: Pick<BotTemplateRecipientProps, 'source' | 'serverId' | 'onDraftOpened'>) {
     const reader = useBotTemplateRecipient(source, serverId);
-    return <BotTemplateRecipientBody key={JSON.stringify([reader.execution.binding?.scope, reader.execution.binding?.revision])}
+    return <RecipientWithSetup key={JSON.stringify([reader.execution.binding?.scope, reader.execution.binding?.revision,
+        reader.preview?.release.version, reader.preview?.revision])}
         reader={reader} source={source} serverId={serverId} onDraftOpened={onDraftOpened} />;
 }
 
+function RecipientWithSetup({ reader, ...props }: Pick<React.ComponentProps<typeof BotTemplateRecipientBody>,
+    'reader' | 'source' | 'serverId' | 'onDraftOpened'>) {
+    const [selections, setSelections] = React.useState(EMPTY_BOT_TEMPLATE_SETUP);
+    const working = React.useState<string | null>(null);
+    const presented = useLayoutPresentationActive();
+    const { preview, execution } = reader;
+    const content = preview?.release.content;
+    const scope = presented && execution.ready ? execution.binding?.scope ?? null : null;
+    const target = useBotTemplateTryTarget(content ? scope : null, content ?? null);
+    const tryIt = useBotTemplateTry({
+        templateKey: scope && preview ? JSON.stringify([scope, execution.binding?.revision, preview.source, preview.release.version, preview.revision]) : null,
+        instructions: content ? readRoleInlineInstructionsV1(content.startsAs.role.instructions) : '',
+        target,
+        getSignal: execution.getSignal,
+    });
+    const { needs, repair } = useBotTemplateNeeds({ content, setup: selections, onChange: setSelections,
+        execution: reader.execution, working });
+    const software = React.useMemo(() => (content?.needs.software ?? []).map((need): BotDraftNeed => ({
+        key: `software:${need.key}`, kind: 'software', name: need.name, purpose: need.purpose, requirement: need.requirement,
+        state: 'unknown', canRepair: false,
+    })), [content?.needs.software]);
+    return <BotTemplateRecipientBody {...props} reader={reader} tryIt={tryIt}
+        selections={selections.accounts.length || selections.mcpServers.length ? selections : undefined}
+        setup={{ needs: [...software, ...needs], onRepair: key => { void repair(key); } }} />;
+}
+
+function mergeByNeedKey<T extends { key: string }>(existing: readonly T[], chosen: readonly T[]): T[] {
+    const byKey = new Map(existing.map(item => [item.key, item]));
+    for (const item of chosen) byKey.set(item.key, item);
+    return [...byKey.values()];
+}
+
 /** The previewed release; the dev specimen renders it with seed data. */
-export function BotTemplateRecipientBody({ reader, source, serverId, onDraftOpened, onMakeOwn }: Readonly<{
+export function BotTemplateRecipientBody({ reader, source, serverId, onDraftOpened, onMakeOwn, setup, tryIt, selections }: Readonly<{
     reader: ReturnType<typeof useBotTemplateRecipient>;
     source: BotTemplateReleaseSourceV2;
     serverId: string;
     onDraftOpened?: () => void;
     /** The dev specimen's own press, in place of opening a draft. */
     onMakeOwn?: () => void;
+    setup?: BotTemplatePreviewProps['setup'];
+    selections?: BotTemplateSetupSelectionsV1;
+    tryIt?: BotTemplatePreviewProps['tryIt'];
 }>) {
     const { preview, execution } = reader;
     const canCreateBot = useBotNewWorkEnabled(!onMakeOwn);
@@ -89,31 +129,39 @@ export function BotTemplateRecipientBody({ reader, source, serverId, onDraftOpen
         if (!preview) return;
         if (onMakeOwn) { onMakeOwn(); return; }
         const { binding } = execution;
-        if (!binding) return;
+        if (!binding || !execution.isCurrent()) return;
         const draftId = uuidv5(JSON.stringify(['happier.bot-template-draft.v1', source]), uuidv5.URL);
         // Making it again returns to the Bot already begun, with the person's own edits; a sent draft is gone and starts fresh.
         if (getSessionDraftSnapshot(binding.scope, { kind: 'newSession', draftId })?.materialized) {
+            if (selections) {
+                const botTemplate = readNewSessionDraftFromRepository({ scope: binding.scope, draftId })?.botTemplate;
+                if (botTemplate) {
+                    const current = botTemplate.setup ?? EMPTY_BOT_TEMPLATE_SETUP;
+                    writeNewSessionBotTemplateToRepository({ scope: binding.scope, draftId, botTemplate: {
+                        ...botTemplate,
+                        setup: { ...current, accounts: mergeByNeedKey(current.accounts, selections.accounts),
+                            mcpServers: mergeByNeedKey(current.mcpServers, selections.mcpServers) },
+                    } });
+                }
+            }
             if (await navigateToSavedNewSessionDraft(draftId, binding.scope, execution.isCurrent)) onDraftOpened?.();
             return;
         }
-        const { role, preset } = preview.release.content.startsAs;
-        const agentTarget = roleEngineToSessionSelectionV1(role.engine).agentTarget
-            ?? (preset.preferredAgentTargetKey ? resolveAgentExecutionTargetForPersistedSelection({
-                backendTarget: readBackendTargetRefV2(preset.preferredAgentTargetKey),
-            }) : null);
+        const agentTarget = readBotTemplateAgentTarget(preview.release.content);
         const { content, version } = preview.release;
         const outcome = await openSessionAuthoringSeed({
             seed: { ...NEW_BOT_SEED, sessionName: content.identity.name, ...(agentTarget ? { agentTarget } : {}),
                 ...(content.firstTask?.trim() ? { prompt: content.firstTask } : {}),
                 initialSessionFacts: { ...NEW_BOT_SEED.initialSessionFacts,
                     ...(content.identity.face ? { botFace: content.identity.face } : {}) } },
-            botTemplate: { source: preview.source, version, ...(preview.revision ? { revision: preview.revision } : {}) },
+            botTemplate: { source: preview.source, version, ...(preview.revision ? { revision: preview.revision } : {}),
+                ...(selections ? { setup: selections } : {}) },
             scope: binding.scope, signal: execution.getSignal(), isCurrent: execution.isCurrent,
             accountLifetime: binding,
             createDraftId: () => draftId,
         });
         if (outcome.kind === 'opened') onDraftOpened?.();
-    }, [preview, source, onMakeOwn, onDraftOpened, execution.binding, execution.getSignal, execution.isCurrent]);
+    }, [preview, source, onMakeOwn, onDraftOpened, execution.binding, execution.getSignal, execution.isCurrent, selections]);
     const failure = reader.failed ? <BotTemplateOpenFailure testID="bot-template-recipient-load" refusal={reader.refusal} retry={reader.reload} /> : null;
     if (!preview) return failure ?? <SurfaceStateCard testID="bot-template-recipient-load" kind="loading" title={t('common.loading')} />;
     // One primary: beside the identity on wide layouts, pinned full width under the scroll on a phone.
@@ -132,7 +180,7 @@ export function BotTemplateRecipientBody({ reader, source, serverId, onDraftOpen
         notice={failure}>
         {({ sideBySide }) => <>
             <BotTemplateWhatItDoes description={preview.release.content.identity.description} />
-            <BotTemplatePreview content={preview.release.content} summaryBeside={sideBySide}
+            <BotTemplatePreview content={preview.release.content} summaryBeside={sideBySide} setup={setup} tryIt={tryIt}
                 onDownloadFile={(skillKey, path) => { void download(skillKey, path); }} />
         </>}
     </BotTemplatePageLayout>;

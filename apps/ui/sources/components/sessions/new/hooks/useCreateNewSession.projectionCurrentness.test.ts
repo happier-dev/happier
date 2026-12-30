@@ -4111,7 +4111,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
     });
 
     it.each([
-        { type: 'error', code: 'target_unavailable', retryable: false },
+        { type: 'error', code: 'target_unavailable', retryable: false, failureCause: {
+            phase: 'rpc.admission.machine', errorCode: 'machine_unavailable', errorClass: 'Error', httpStatus: null,
+        } },
         { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' },
     ] satisfies SessionSpawnNewResultV1[])('creates authored Instructions before ordinary Send and retains the qualified reference after $type', async result => {
         const scope = { serverId: runtime.serverId, accountId: 'account-a' };
@@ -4150,6 +4152,19 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(scopeRules.size).toBe(0);
             expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({ promptStack, instructionsDraft: null });
             expect(instructionsArtifacts.read(created.id)).not.toBeNull();
+            if (result.type === 'error') {
+                const { Modal } = await import('@/modal');
+                const { t } = await import('@/text');
+                const alert = vi.mocked(Modal.alert);
+                expect(alert).not.toHaveBeenCalled();
+                const refusal = hook.getCurrent().botStartRefusal;
+                expect(refusal?.reason).toBeTruthy();
+                expect(refusal?.showDetails).toBeTypeOf('function');
+                refusal?.showDetails?.();
+                expect(alert).toHaveBeenCalledExactlyOnceWith(
+                    t('approvals.technicalDetails'), expect.stringContaining(result.failureCause.errorCode),
+                );
+            }
         } finally { await hook.unmount(); }
     });
 
