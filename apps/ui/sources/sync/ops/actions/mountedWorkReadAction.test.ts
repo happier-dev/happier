@@ -460,7 +460,8 @@ describe('mounted canonical Work reads', () => {
             expect(result.ok).toBe(true);
             if (!result.ok) throw new Error('Expected a readable mounted Work projection');
             expect(AppShellActionOutputSchemas['session.work.get'].parse(result.result)).toEqual(result.result);
-            expect(result).toMatchObject({ ok: true, result: { status: 'ready', summary: projection.summary,
+            expect(result).toMatchObject({ ok: true, result: { status: 'ready',
+                summary: { outstanding: 2, needsYou: 1, stalled: 0, sessions: 0, runs: 2 },
                 items: expect.arrayContaining([expect.objectContaining({ key: 'run:run-a', title: 'Review', status: {
                     bucket: projection.workflows[0]!.status.bucket, tone: projection.workflows[0]!.status.tone,
                     word: projection.workflows[0]!.status.word,

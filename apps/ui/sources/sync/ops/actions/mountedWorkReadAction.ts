@@ -118,8 +118,11 @@ export const invokeMountedWorkRead: NonNullable<ActionExecutorDeps['appShellActi
         if (items.length === 0 && !presentation.nothingYet) {
             return { status: presentation.managedUnavailable || managedRuns.refreshFailed ? 'unavailable' : 'loading' };
         }
+        const { summary } = projection;
         const result = AppShellActionOutputSchemas[actionId].parse({ status: 'ready', sessionId,
-            summary: { ...projection.summary }, items, managedRuns: { phase: managedRuns.phase, refreshFailed: managedRuns.refreshFailed } });
+            // The App's summary also carries counts for its own header; the Action's contract names these five.
+            summary: { outstanding: summary.outstanding, needsYou: summary.needsYou, stalled: summary.stalled,
+                sessions: summary.sessions, runs: summary.runs }, items, managedRuns: { phase: managedRuns.phase, refreshFailed: managedRuns.refreshFailed } });
         context.signal?.throwIfAborted();
         return owner.isCurrent() ? result : { status: 'unavailable' };
     }
