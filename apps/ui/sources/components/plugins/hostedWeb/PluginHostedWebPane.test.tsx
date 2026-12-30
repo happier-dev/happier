@@ -2267,7 +2267,6 @@ describe('PluginHostedWebPane', () => {
                             readResource: async () => ({ kind: 'unavailable', code: 'artifact_file_not_declared' }),
                             isCurrent: () => true,
                             onRevoke: () => ({ dispose() {} }),
-                            dispose: () => {},
                         },
                         isCurrent: () => true,
                         dispose: () => {},

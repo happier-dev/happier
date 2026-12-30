@@ -142,7 +142,8 @@ describe('pending navigation projection', () => {
         // A list row whose requests aren't loaded can't say what is open; the Home did.
         const unread = createSessionFixture({ ...lost, pendingPermissionRequestCount: 0, agentState: null });
         const unreadRow = buildSessionListRenderableFromSession(unread);
-        for (const sessionsById of [{}, { lost: unread }]) {
+        const loadedSessionStates: ActivityAttentionSource['sessionsById'][] = [{}, { lost: unread }];
+        for (const sessionsById of loadedSessionStates) {
             const unreadSource = { ...projected, sessionsById, sessionListRowsByServerId: { home: { lost: unreadRow } } };
             expect.soft(buildPendingNavigationFromSource({ source: unreadSource, nowMs: 20 })).toHaveLength(1);
             expect.soft(buildActivityOverviewSummaryFromSource({ source: unreadSource, nowMs: 20 }).inboxNeedsYouCount).toBe(1);

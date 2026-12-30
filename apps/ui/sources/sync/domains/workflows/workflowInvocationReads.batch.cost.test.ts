@@ -455,11 +455,11 @@ describe('reopening experiment outcomes through Workflow invocation history', ()
         const runId = 'experiment-payment-comparison';
         const period = { from: 0, to: 300_000 };
         const subject = 'pricing page';
-        function reading(id: string, revision: string, measure: string, unit: string, value: number): WorkflowAddressedReadingV1 {
+        function reading(id: string, revision: string, measure: string, unit: string, value: number) {
             return {
                 reading: { kind: 'value', measure, unit, value, subject, period, coverage: 'complete' },
                 source: { invocation: { runId, invocationRecordId: id, invocationAttempt: '0' }, revision, runner: 'bench', environment: 'pricing' },
-            };
+            } satisfies WorkflowAddressedReadingV1;
         }
         const baseline = reading('baseline-price', 'original', 'load', 's', 3.4);
         const baselinePayments = reading('baseline-payments', 'original', 'payment-success', '%', 100);
@@ -474,7 +474,7 @@ describe('reopening experiment outcomes through Workflow invocation history', ()
             { id: 'payments', name: 'Payments work', kind: 'measure', measure: 'payment-success', subject, unit: '%',
                 comparator: 'gte', target: '100', precision: 0, proof: 'self', mustStay: true },
         ] satisfies WorkflowGoalConditionV1[];
-        function version(load: WorkflowAddressedReadingV1, payments: WorkflowAddressedReadingV1): WorkflowGoalVersionV1 {
+        function version(load: ReturnType<typeof reading>, payments: ReturnType<typeof reading>): WorkflowGoalVersionV1 {
             const { source } = load;
             const selected = [['speed', load], ['payments', payments]] as const;
             const revision = 'pricing-goal';
