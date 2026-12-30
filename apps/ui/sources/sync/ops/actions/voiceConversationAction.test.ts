@@ -1485,7 +1485,7 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
         try {
             await act(async () => { field().props.onChangeText('What needs attention?'); });
             // The words may only follow an open call: a start the service declined doesn't answer as one.
-            const composer = () => screen.root.findAll(node => node.props.voice?.onStartMuted && node.props.connected === false)[0]!;
+            const composer = () => screen.root.findAll(node => node.props.voice?.onStartMuted && node.props.canSendToCall === false)[0]!;
             let opened: unknown;
             await act(async () => { opened = await composer().props.voice.onStartMuted(); });
             expect(lifecycle.getSnapshot().errorPresentation).toBeTruthy();
