@@ -8,7 +8,8 @@ import { PetImportInputV1Schema } from '../../pets/importActionV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1, HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '../accountLifecycleActionIdsV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps, ActionPreparedOperation, HostReviewedChildrenPlanV1, HostReviewedChildrenPreparationV1 } from './types.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
-import { SessionStatusActionResultV1Schema } from '../../sessions/control/contract.js';
+import { SessionStatusActionResultV1Schema, type SessionStatusPendingRequestLookup } from '../../sessions/control/contract.js';
+import { SessionQuestionRequestCreatedAtSchema } from '../../sessions/permissions/respondRpcParamsV1.js';
 import { readSessionRollbackModeRefusal, SessionRollbackModeSchema, SessionRollbackModesSchema } from '../../sessions/rollback.js';
 import { resolveSessionIdFromInput, resolveServerIdForSession } from './sessionScope.js';
 import { isPresentUserHostInvocation, isSignedSessionSpawnWithoutRequesterTeam, resolveHostStampedAuthority } from '../invocationAuthority.js';
@@ -780,18 +781,24 @@ export async function prepareApprovalRequest(params: Readonly<{
   const nativePermissionAnswer = params.actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1
     && readRecord(params.input).nativeChoice !== undefined;
   const answerInput = readRecord(params.input);
-  const questionAnswers = params.actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 && Array.isArray(answerInput.answers)
+  const isQuestionAnswer = params.actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 && answerInput.disposition !== 'pass_up';
+  const questionAnswers = isQuestionAnswer && Array.isArray(answerInput.answers)
     ? answerInput.answers as readonly unknown[] : undefined;
+  const inputRequestCreatedAt = isQuestionAnswer && typeof answerInput.requestCreatedAt === 'number'
+    ? answerInput.requestCreatedAt : undefined;
   const runResponse = params.actionId === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1
     ? ExecutionRunPermissionRespondInputSchema.safeParse(params.input) : undefined;
   const runAnswer = runResponse?.success && 'answers' in runResponse.data ? runResponse.data : undefined;
-  const pendingRequest = questionAnswers && typeof answerInput.requestId === 'string' && typeof answerInput.requestCreatedAt === 'number'
-    ? { requestId: answerInput.requestId, requestCreatedAt: answerInput.requestCreatedAt,
+  const pendingRequest: SessionStatusPendingRequestLookup | undefined = isQuestionAnswer && typeof answerInput.requestId === 'string'
+    ? { requestId: answerInput.requestId,
+        ...(inputRequestCreatedAt !== undefined
+          ? { requestCreatedAt: inputRequestCreatedAt } : { readQuestionCreatedAt: true }),
         ...(typeof answerInput.turnId === 'string' ? { turnId: answerInput.turnId } : {}) }
     : undefined;
+  let observedQuestionCreatedAt: number | undefined;
   let sessionPermissionRequest: Record<string, unknown> | null = null;
   let questions: ReturnType<typeof buildAgentRequestSemanticSummary>['questions'] = [];
-  if ((nativePermissionAnswer || questionAnswers) && params.deps.sessionStatusGet) {
+  if ((nativePermissionAnswer || questionAnswers || pendingRequest?.readQuestionCreatedAt) && params.deps.sessionStatusGet) {
     const sessionId = resolveSessionIdFromInput(params.input, params.context);
     if (sessionId) {
       try {
@@ -799,18 +806,24 @@ export async function prepareApprovalRequest(params: Readonly<{
         const status = SessionStatusActionResultV1Schema.safeParse(await params.deps.sessionStatusGet({ sessionId,
           ...(pendingRequest ? { pendingRequest } : {}),
           context: params.context, ...(serverId ? { serverId } : {}), ...(params.context.signal ? { signal: params.context.signal } : {}) }));
-        const candidates = status.success && status.data.ok !== false && status.data.session.id === sessionId
-          ? pendingRequest ? [status.data.triggeringPendingRequest] : status.data.pendingRequests : undefined;
-        const request = candidates?.find(request => request?.kind === (questionAnswers ? 'user_action' : 'permission')
-          && request.requestId === answerInput.requestId
-          && (!questionAnswers || answerInput.turnId === undefined || request.turnId === undefined || request.turnId === answerInput.turnId));
-        if (request && questionAnswers) {
-          questions = buildAgentRequestSemanticSummary({ kind: 'user_action', toolName: request.tool, toolInput: request.arguments }).questions;
+        if (status.success && status.data.ok !== false && status.data.session.id === sessionId) {
+          const candidates = pendingRequest?.requestCreatedAt !== undefined
+            ? [status.data.triggeringPendingRequest] : status.data.pendingRequests;
+          const request = candidates?.find(request => request?.kind === (isQuestionAnswer ? 'user_action' : 'permission')
+            && request.requestId === answerInput.requestId
+            && (!isQuestionAnswer || answerInput.turnId === undefined || request.turnId === undefined || request.turnId === answerInput.turnId));
+          if (request && isQuestionAnswer) {
+            const createdAt = SessionQuestionRequestCreatedAtSchema.safeParse(status.data.selectedPendingQuestionCreatedAt);
+            if (createdAt.success) observedQuestionCreatedAt = createdAt.data;
+            if (questionAnswers) {
+              questions = buildAgentRequestSemanticSummary({ kind: 'user_action', toolName: request.tool, toolInput: request.arguments }).questions;
+            }
+          }
+          if (request?.nativeChoices) sessionPermissionRequest = { sessionId, requestId: request.requestId,
+            ...(request.turnId === undefined ? {} : { turnId: request.turnId }),
+            nativeChoices: { ...request.nativeChoices,
+              choices: request.nativeChoices.choices.map(({ response: _response, ...choice }) => choice) } };
         }
-        if (request?.nativeChoices) sessionPermissionRequest = { sessionId, requestId: request.requestId,
-          ...(request.turnId === undefined ? {} : { turnId: request.turnId }),
-          nativeChoices: { ...request.nativeChoices,
-            choices: request.nativeChoices.choices.map(({ response: _response, ...choice }) => choice) } };
       } catch {
         // Unavailable display context uses the presenter's existing unavailable result.
         params.context.signal?.throwIfAborted();
@@ -1069,13 +1082,14 @@ export async function prepareApprovalRequest(params: Readonly<{
     return { actionArgs: confirmedSetupInput, preview, confirmedSetupInput };
   }
 
-  const attentionRequestKind = params.actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1
-    && readRecord(params.input).disposition !== 'pass_up' ? 'user_action'
+  const attentionRequestKind = isQuestionAnswer ? 'user_action'
     : params.actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1 && !nativePermissionAnswer ? 'permission'
     : undefined;
   if (attentionRequestKind) {
     // The approval outlives the trigger context. Replay answers the same occurrence.
-    const requestCreatedAt = readTriggeredSessionAttentionCreatedAt(params.input, params.context, attentionRequestKind);
+    const requestCreatedAt = inputRequestCreatedAt
+      ?? readTriggeredSessionAttentionCreatedAt(params.input, params.context, attentionRequestKind)
+      ?? observedQuestionCreatedAt;
     if (requestCreatedAt !== undefined) {
       return { actionArgs: { ...readRecord(params.actionArgs), requestCreatedAt }, preview };
     }

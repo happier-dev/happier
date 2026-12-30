@@ -50,6 +50,8 @@ export type RpcLocalActionContext = Readonly<Partial<Pick<
     admittedWorkflowRunNativeRequester?: import('@/agent/runtime/session/process/executionRunSnapshotProtocol').ExecutionRunNativeRequesterIdentity | null;
     /** Exact common-issuer child retained by an in-process execution-run handoff. */
     reviewedChildActionContext?: ActionExecutorContext;
+    /** Reviewed answer bound to one Session and response by the peer-admitted daemon. */
+    reviewedQuestionAnswerDigest?: string;
     /** Exact Workflow invocation store, admitted only by an in-process host. */
     executionRunPermissionRequestStore?: unknown;
     executionRunWorkflowObservationSink?: unknown;

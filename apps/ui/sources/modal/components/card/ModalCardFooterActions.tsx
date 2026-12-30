@@ -5,6 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { useIsBottomSheet } from './sheetDragDismiss';
@@ -45,6 +46,8 @@ export function ModalCardFooterActions(props: Readonly<{
    */
   status?: string | null;
   statusTestID?: string;
+  /** `danger`: what the person pressed didn't get through. It carries the failure mark, so it never reads as the note. */
+  statusTone?: 'danger';
   children?: React.ReactNode;
 }>): React.ReactElement {
   const { theme } = useUnistyles();
@@ -65,8 +68,15 @@ export function ModalCardFooterActions(props: Readonly<{
   const noteLink = props.noteAction ? <TextLinkButton testID={props.noteAction.testID} size="meta" label={props.noteAction.label}
     onPress={props.noteAction.onPress} /> : null;
   // Whole: a refusal says what to do next in its last words.
-  const status = props.status ? <Text testID={props.statusTestID} variant="meta"
-    style={{ color: theme.colors.text.secondary }}>{props.status}</Text> : null;
+  const statusColor = props.statusTone === 'danger' ? theme.colors.state.danger.textForeground : theme.colors.text.secondary;
+  const statusText = props.status ? <Text testID={props.statusTestID} variant="meta"
+    style={{ color: statusColor, flexShrink: 1 }}>{props.status}</Text> : null;
+  const status = statusText && props.statusTone === 'danger'
+    ? <View accessibilityLiveRegion="polite" style={{ flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s6, flexShrink: 1 }}>
+        <Icon name="warning-circle" size={16} color={statusColor} />
+        {statusText}
+      </View>
+    : statusText;
   // A phone's footer is too narrow for the way out beside two actions (QA 320): it takes its own line above them, as a
   // status does on a phone sheet, which keeps only its actions on their row.
   const noteLines = resolveHappierModalCardFooterNoteLines(props.note, phone);

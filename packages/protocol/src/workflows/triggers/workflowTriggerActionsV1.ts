@@ -16,7 +16,7 @@ import { ArtifactSavedByPersonV1Schema } from '../../artifacts/artifactBinaryV1.
 import { ArtifactCallerAccessV1Schema } from '../../artifacts/artifactAccessV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { WorkflowDestinationsV1Schema } from '../workflowDestinationsV1.js';
-import { AutomationTriggerDefinitionInputSchema, AutomationTriggerDefinitionSchema, AutomationPluginEventDefinitionTriggerSchema, AutomationSessionLifecycleTriggerSchema } from '../../automations/automationTriggerDefinition.js';
+import { isAccountSessionLifecycleTriggerV1, AutomationTriggerDefinitionInputSchema, AutomationTriggerDefinitionSchema, AutomationPluginEventDefinitionTriggerSchema, AutomationSessionLifecycleTriggerSchema } from '../../automations/automationTriggerDefinition.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../../automations/automationTriggerIdentity.js';
 import { OPAQUE_CURSOR_SCHEMA } from '../../automations/automationActionSpecsV1.js';
 import { HostedTermsAcceptanceSchema } from '../../auth/hostedTermsAcceptance.js';
@@ -397,7 +397,9 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   const usesInvocationPlacement = (value.workflow !== undefined || value.target?.kind === 'workflow')
     && value.trigger.kind === 'action' && !('consentFor' in value.trigger)
     && value.actionApproval !== 'automatic' && value.deployment === undefined && value.deploymentPreview === undefined;
-  if (value.project === undefined && value.lifetimeSession === undefined && !usesInvocationPlacement && !learningTarget
+  const usesSourcePlacement = (value.workflow !== undefined || value.target?.kind === 'workflow')
+    && isAccountSessionLifecycleTriggerV1(value.trigger) && value.deployment === undefined && value.deploymentPreview === undefined;
+  if (value.project === undefined && value.lifetimeSession === undefined && !usesInvocationPlacement && !usesSourcePlacement && !learningTarget
     && readWorkflowTriggerSubjectProjectV1(value.trigger) === undefined) {
     ctx.addIssue({ code: 'custom', path: ['project'], message: 'Choose an execution project or Session lifetime' });
   }

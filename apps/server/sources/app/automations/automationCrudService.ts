@@ -1,7 +1,7 @@
 import type { PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { readRetainedAccountSelectionIssue } from "@happier-dev/protocol/plugins/actions/v2";
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { AutomationSessionLifecycleTriggerSchema, projectAutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { AutomationSessionLifecycleTriggerSchema, isAccountSessionLifecycleTriggerV1, projectAutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1, isCloudDeploymentReceiptTriggerV1, isDeploymentReceiptChangedEventV1, isEnvironmentDeploymentSucceededTriggerV1, isSuccessfulDeploymentReceiptEventV1, readDeploymentPreviewReceiptTemplateV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
@@ -4350,11 +4350,14 @@ function assertAutomationTriggerKindsForDefinition(
         && triggers.some(trigger => trigger?.kind !== "pluginEvent")) {
         throw new AutomationValidationError("Observation-only definitions support plugin Event sources only");
     }
-    if (triggers.some(trigger => trigger?.kind !== "action")) {
-        const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(definition.templateCiphertext);
-        if (recipe.kind === "available" && recipe.recipe.placement === "action_invocation") {
-            throw new AutomationValidationError("Invocation placement supports Action triggers only");
-        }
+    const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(definition.templateCiphertext);
+    if (recipe.kind !== "available") return;
+    if (recipe.recipe.placement === "action_invocation" && triggers.some(trigger => trigger?.kind !== "action")) {
+        throw new AutomationValidationError("Invocation placement supports Action triggers only");
+    }
+    if (recipe.recipe.placement === "source_session"
+        && triggers.some(trigger => !trigger || !isAccountSessionLifecycleTriggerV1(trigger))) {
+        throw new AutomationValidationError("Source Session placement requires Account lifecycle triggers");
     }
 }
 
@@ -5001,7 +5004,7 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
         const [assignment] = params.assignments;
         if (params.cloudTarget || params.targetType !== null || params.assignments.length > 1
             || (params.enabled && !assignment) || recipe.kind !== 'available' || choosesComputerAtAdmission(recipe.recipe)
-            || recipe.recipe.placement === 'action_invocation') {
+            || recipe.recipe.placement !== undefined) {
             throw new AutomationValidationError(WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1);
         }
         if (recipe.recipe.workflow.t === 'plain') {
@@ -5023,10 +5026,12 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
         return;
     }
     const observationOnly = parseAutomationObservationOnlyDefinitionV1(params.templateCiphertext) !== null;
-    if (recipe.kind === "available" && recipe.recipe.placement === "action_invocation") {
+    if (recipe.kind === "available" && recipe.recipe.placement !== undefined) {
         if (params.targetType !== null || params.workflowDefinitionId === null || params.scopeSessionId !== null
             || params.assignments.length !== 0) {
-            throw new AutomationValidationError("Invocation placement requires an unassigned Account Workflow");
+            throw new AutomationValidationError(recipe.recipe.placement === "source_session"
+                ? "Source Session placement requires an unassigned Account Workflow"
+                : "Invocation placement requires an unassigned Account Workflow");
         }
         return;
     }

@@ -117,6 +117,7 @@ export const SessionStatusGetInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: SessionTargetV1Schema,
   pendingRequest: z.optional(SessionStatusPendingRequestSelectorV1Schema),
   includeAcceptedWorkspace: z.optional(z.boolean()),
+  evaluateTriggeringQuestion: z.optional(z.boolean()),
   live: z.optional(z.boolean()),
   readiness: z.optional(z.boolean()),
   operation: z.optional(z.enum(['conversation', 'credential'])),

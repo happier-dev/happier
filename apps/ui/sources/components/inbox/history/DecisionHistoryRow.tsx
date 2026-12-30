@@ -12,6 +12,7 @@ import { Typography } from '@/constants/Typography';
 import { useLatestQuestionCorrection } from '@/sync/ops/questionCorrection/questionCorrection';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { useAutomationAnswererName, type LeadTrigger } from './automationAnswerer';
 import { describeAnswerer, describeDecisionAnswer, describeDecisionSubject, describeReplacingAnswer, useDecisionAnswerer } from './decisionPresentation';
 
 /** One decision: what was asked, what was answered (the correction beside the first answer), and who gave it. */
@@ -19,6 +20,7 @@ export const DecisionHistoryRow = React.memo(function DecisionHistoryRow(props: 
     row: Decision;
     selected: boolean;
     onOpen: (key: string) => void;
+    leadTrigger: LeadTrigger;
     /** Among the answers given for the person each row also says why it was answered so. */
     showReason?: boolean;
     showDivider?: boolean;
@@ -28,7 +30,7 @@ export const DecisionHistoryRow = React.memo(function DecisionHistoryRow(props: 
     const { theme } = useUnistyles();
     const latest = useLatestQuestionCorrection(row);
     const corrected = describeReplacingAnswer(row, latest);
-    const answerer = useDecisionAnswerer(row);
+    const answerer = useDecisionAnswerer(row, useAutomationAnswererName(row, props.leadTrigger));
     const subject = describeDecisionSubject(row);
     const answer = describeDecisionAnswer(row);
     const byline = joinHappierFacts(describeAnswerer(answerer), corrected ? t('inbox.work.history.corrected') : null, row.sessionTitle);

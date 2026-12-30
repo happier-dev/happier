@@ -21,6 +21,7 @@ import { buildSessionListDateGroups } from '@/sync/domains/session/listing/sessi
 import { t } from '@/text';
 import { useWindowFontScale } from '@/utils/platform/useWindowFontScale';
 import { decisionTimeOf, wasAnsweredForPerson } from './decisionPresentation';
+import type { LeadTrigger } from './automationAnswerer';
 import { DecisionHistoryRow } from './DecisionHistoryRow';
 import { useEarlierDecisions } from './useEarlierDecisions';
 
@@ -41,8 +42,12 @@ export const DecisionHistoryView = React.memo(function DecisionHistoryView(props
     /** Only the answers somebody gave for the person; `onShow` is absent until there can be any. */
     show: DecisionHistoryShow;
     onShow?: (show: DecisionHistoryShow) => void;
+    /** Let my lead answer: the offer, or the rule in force. */
+    lead?: React.ReactNode;
+    /** Which answers were that lead's. */
+    leadTrigger: LeadTrigger;
 }>) {
-    const { selectedKey, onSelect, renderDetail, show, onShow } = props;
+    const { selectedKey, onSelect, renderDetail, show, onShow, leadTrigger } = props;
     const history = React.useMemo(() => show === 'all' ? props.history
         : { ...props.history, rows: props.history.rows.filter(wasAnsweredForPerson) }, [props.history, show]);
     const { theme } = useUnistyles();
@@ -62,6 +67,7 @@ export const DecisionHistoryView = React.memo(function DecisionHistoryView(props
     const header = (
         <>
             <PageHeader title={t('inbox.work.history.title')} description={t('inbox.work.history.description')} />
+            {props.lead}
             {onShow ? (
                 <ItemGroup surface="none" header="none" style={styles.show}><SegmentedTabBar<DecisionHistoryShow> testIDPrefix="decision-history.show" accessibilityLabel={t('inbox.work.history.title')} segmentSizing="content"
                     tabs={[{ id: 'all', label: t('inbox.work.lead.everything') }, { id: 'forYou', label: t('inbox.work.lead.answeredForYou') }]}
@@ -78,16 +84,16 @@ export const DecisionHistoryView = React.memo(function DecisionHistoryView(props
     const renderItem = React.useCallback(({ item }: { item: Entry }) => (
         <InboxSection testID={`decision-history.day:${item.row.key}`} title={item.title} surface="page"
             virtualizedSegment={item.first && item.last ? undefined : { first: item.first, last: item.last }}>
-            <DecisionHistoryRow row={item.row} selected={item.row.key === selectedKey} onOpen={onSelect} showReason={show === 'forYou'} />
+            <DecisionHistoryRow row={item.row} selected={item.row.key === selectedKey} onOpen={onSelect} showReason={show === 'forYou'} leadTrigger={leadTrigger} />
         </InboxSection>
-    ), [onSelect, selectedKey, show]);
+    ), [leadTrigger, onSelect, selectedKey, show]);
     const list = (
         <VirtualizedItemList<Entry>
             testID="decision-history.list"
             data={entries}
             renderItem={renderItem}
             keyExtractor={(entry) => entry.row.key}
-            extraData={selectedKey}
+            extraData={renderItem}
             onEndReached={history.hasMore && !looking ? lookEarlier : undefined}
             ListHeaderComponent={header}
             ListEmptyComponent={loading

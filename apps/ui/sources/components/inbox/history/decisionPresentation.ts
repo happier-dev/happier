@@ -12,7 +12,7 @@ import { getSessionName } from '@/utils/sessions/sessionUtils';
 /** Who gave the answer, as the record says it; null when nobody was recorded. */
 export type DecisionAnswerer = Readonly<{ kind: 'you' }> | Readonly<{ kind: 'other'; name: string }>;
 
-export function useDecisionAnswerer(row: DecisionHistoryRow): DecisionAnswerer | null {
+export function useDecisionAnswerer(row: DecisionHistoryRow, automationName: string | null | undefined): DecisionAnswerer | null {
     const { answeredBy } = row;
     const { serverId, accountId } = row.source.scope;
     const session = useSessionDisplayNameSource(answeredBy?.kind === 'session' ? answeredBy.sessionId : '', serverId);
@@ -20,7 +20,7 @@ export function useDecisionAnswerer(row: DecisionHistoryRow): DecisionAnswerer |
     if (answeredBy?.kind === 'session') {
         return { kind: 'other', name: (session ? getSessionName(session, serverId)?.trim() : '') || t('message.provenanceSession') };
     }
-    if (answeredBy?.kind === 'automation') return { kind: 'other', name: t('inbox.work.lead.yourLead') };
+    if (answeredBy?.kind === 'automation') return automationName ? { kind: 'other', name: automationName } : null;
     if (answeredBy?.kind !== 'person' || !answeredBy.accountId) return null;
     if (answeredBy.accountId === accountId) return { kind: 'you' };
     return actor ? { kind: 'other', name: resolveAccountActorPresentation(actor, viewerScope).name } : null;

@@ -344,4 +344,24 @@ describe('approval profile overlay', () => {
       allowedProjectIds: ['proj-1'],
     });
   });
+
+  it('requires an allowed Project for a scoped question even when the profile omits Project bounds', () => {
+    const profile = ApprovalProfileV1Schema.parse({
+      id: 'question-scoped',
+      name: 'Question scoped',
+      actions: {
+        'session.user_action.answer': {
+          sessionAttention: { allowedAttentionKinds: ['decision'], allowedQuestionKinds: ['wording'] },
+        },
+      },
+    });
+    expect(evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+      profile,
+      actionId: 'session.user_action.answer',
+      attentionKind: 'decision',
+      safety: 'safe',
+      projectId: 'proj-1',
+      question: { kind: 'user_action', questionKind: 'wording', questionV1: { lasting: false } },
+    })).toEqual({ allowed: false, reason: 'project_not_allowed' });
+  });
 });

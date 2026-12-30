@@ -67,7 +67,7 @@ import {
   SessionInitialTriggerV1Schema, type SessionInitialTriggerV1, type SessionInitialTriggerDefinitionV1,
 } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { SessionInitialTriggerAdmissionV1Schema, type SessionInitialTriggerAdmissionV1 } from '../../sessions/creation/sessionInitialTriggerAdmissionV1.js';
-import { AutomationScheduleTriggerInputSchema, AutomationTriggerDefinitionInputSchema, type AutomationScheduleTriggerInput, type AutomationTriggerDefinition, type AutomationTriggerDefinitionInput } from '../../automations/automationTriggerDefinition.js';
+import { isAccountSessionLifecycleTriggerV1, AutomationScheduleTriggerInputSchema, AutomationTriggerDefinitionInputSchema, type AutomationScheduleTriggerInput, type AutomationTriggerDefinition, type AutomationTriggerDefinitionInput } from '../../automations/automationTriggerDefinition.js';
 import { ActionIdSchema } from '../actionIds.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import type { ActionDefinitionSummaryV1 } from '../actionDefinitionV1.js';
@@ -317,6 +317,7 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
   sealContext: (input: Readonly<{ automationId: string; templateVersion: number; context: WorkflowTriggerContextV1;
     caller?: Caller; deploymentEnvironment?: AutomationStoredWorkflowDefinitionRecipeV2['deploymentEnvironment'];
     fixedEnvironments?: readonly FixedEnvironment[];
+    placement?: AutomationStoredWorkflowDefinitionRecipeV2['placement'];
   }>) => Promise<AutomationStoredWorkflowDefinitionRecipeV2>;
   newId: (kind: 'automation' | 'trigger') => string;
   /** Identity already chosen for this addition by its editor. */
@@ -1320,9 +1321,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
   };
   const createTriggerSet = async (input: Omit<z.infer<typeof AutomationExecutionDefinitionCreateRequestSchema>, 'executionRecipe'>,
     context: WorkflowTriggerContextV1, caller?: Caller, deploymentEnvironment?: Parameters<typeof deps.sealContext>[0]['deploymentEnvironment'],
-    fixedEnvironments?: readonly FixedEnvironment[]) => {
+    fixedEnvironments?: readonly FixedEnvironment[], placement?: AutomationStoredWorkflowDefinitionRecipeV2['placement']) => {
     const executionRecipe = await deps.sealContext({ automationId: input.automationId, templateVersion: 1,
-      context: input.scopeSessionId ? { ...context, scopeSessionId: input.scopeSessionId } : context, caller, fixedEnvironments,
+      context: input.scopeSessionId ? { ...context, scopeSessionId: input.scopeSessionId } : context, caller, fixedEnvironments, placement,
       ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }) });
     const workflowDefinitionId = projectWorkflowAutomationDefinitionBindingV1(input.workflowDefinitionId ?? null,
       executionRecipe.workflow.t === 'encrypted' ? 'e2ee' : 'plain');
@@ -1909,13 +1910,15 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     targetProject: WorkflowRunsOnTargetV1 | undefined, changes: Pick<AutomationDefinitionReconcileRequest, 'triggers' | 'removedTriggers' | 'priority' | 'maxConcurrentRuns'>
       & Partial<Pick<AutomationDefinitionReconcileRequest, 'cloudGrowth' | 'termsAcceptance' | 'restrictedArmingGrant'>>,
     enabled = row.enabled, preserveAssignments = false, storedContext?: unknown, caller?: Caller,
-    fixedTargets?: readonly FixedEnvironment[], preserveExistingCustody?: boolean) => {
+    fixedTargets?: readonly FixedEnvironment[], preserveExistingCustody?: boolean,
+    placement = targetProject === undefined && row.executionRecipe?.v === 2 ? row.executionRecipe.placement : undefined) => {
     const context = row.scopeSessionId == null ? authoredContext : { ...authoredContext, scopeSessionId: row.scopeSessionId };
     const sameContext = !fixedTargets?.length && (fixedTargets === undefined || context.fixedEnvironmentOwners === undefined)
       && changes.restrictedArmingGrant === undefined && storedContext !== undefined && sameStrictJsonValue(storedContext, context)
-      && (row.executionRecipe?.v !== 2 || (row.executionRecipe.visibleTeamId ?? null) === (context.visibleTeamId ?? null));
+      && (row.executionRecipe?.v !== 2 || ((row.executionRecipe.visibleTeamId ?? null) === (context.visibleTeamId ?? null)
+        && row.executionRecipe.placement === placement));
     const executionRecipe = sameContext ? undefined
-      : await deps.sealContext({ automationId: row.id, templateVersion: row.templateVersion + 1, context, caller, fixedEnvironments: fixedTargets,
+      : await deps.sealContext({ automationId: row.id, templateVersion: row.templateVersion + 1, context, caller, fixedEnvironments: fixedTargets, placement,
           deploymentEnvironment: row.executionRecipe?.v === 2 ? row.executionRecipe.deploymentEnvironment : undefined });
     const envelope = executionRecipe?.workflow ?? (row.executionRecipe?.v === 2 ? row.executionRecipe.workflow : undefined);
     const workflowDefinitionId = projectWorkflowAutomationDefinitionBindingV1(target.kind === 'workflow' ? target.ref : null,
@@ -2547,6 +2550,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ? readWorkflowTriggerSubjectProjectV1(input.trigger) : undefined;
       const targetProject = !scope && input.project ? resolveWorkflowProjectTargetMachineV1(input.project) : input.project ?? subjectProject;
       const target = input.target ?? { kind: 'workflow' as const, ref: input.workflow! };
+      const sourcePlacement = !scope && !input.lifetimeSession && target.kind === 'workflow' && targetProject === undefined
+        && isAccountSessionLifecycleTriggerV1(input.trigger) ? 'source_session' : undefined;
       const kindRefusal = readRepositoryWorkflowTriggerKindRefusalV1(target.kind === 'workflow' ? target.ref : null, input.trigger);
       if (kindRefusal) refuseInput(kindRefusal);
       if ((input.trigger.kind === 'prComment' || input.trigger.kind === 'ciFailed') && !scope) refuseInput('session_trigger_scope_required');
@@ -2582,10 +2587,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       let incompatibleScheduleSet = false;
       for (const row of alreadySaved ? [alreadySaved] : existing) {
         if (scheduleConsent && row.id !== scheduleConsent.automationId) continue;
-        const usesInvocationPlacement = row.executionRecipe?.v === 2 && row.executionRecipe.placement === 'action_invocation';
+        const storedPlacement = row.executionRecipe?.v === 2 ? row.executionRecipe.placement : undefined;
         const linked = row.deploymentEnvironment;
         const attached = linked !== undefined && linked.previewRole === undefined;
-        const placementDiffers = usesInvocationPlacement !== (targetProject === undefined);
+        const placementDiffers = storedPlacement !== (targetProject === undefined ? sourcePlacement ?? 'action_invocation' : undefined);
         const current = await opened(row, false, caller);
         if (current.context.privateProvisionArm || current.context.startedByBroker
           || current.context.privateGscSchedule || current.context.brokerGscSchedule) continue;
@@ -2661,7 +2666,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
             ? { ...item, enabled, trigger: triggerDefinition, ...repository } : item)
             : [...retainedTriggers(row), { kind: 'new', triggerId, trigger: input.trigger, ...repository }], removedTriggers: [],
           ...dispatchSettings(input), ...arming,
-        }, row.enabled, false, current.storedContext, caller, fixedEnvironments(prepared, mergedContext, scope?.sessionId));
+        }, row.enabled, false, current.storedContext, caller, fixedEnvironments(prepared, mergedContext, scope?.sessionId), undefined,
+          retainedProject === undefined ? sourcePlacement ?? 'action_invocation' : undefined);
         return writeResult(committed, triggerId, false, prepared);
       }
       if (scheduleConsent) refuse('approval_required');
@@ -2708,7 +2714,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         assignments: savedGrowth ? [] : projectAssignments(targetProject), triggers: [{ triggerId, trigger: input.trigger,
           ...(intervalStartsAt === undefined ? {} : { intervalStartsAt }),
           ...('managedGithubRepositoryId' in input && input.managedGithubRepositoryId !== undefined
-            ? { managedGithubRepositoryId: input.managedGithubRepositoryId } : {}) }] }, context, caller, deploymentEnvironment, input.armingCustody === undefined ? fixedTargets : undefined);
+            ? { managedGithubRepositoryId: input.managedGithubRepositoryId } : {}) }] }, context, caller, deploymentEnvironment, input.armingCustody === undefined ? fixedTargets : undefined, sourcePlacement);
       return writeResult(row, triggerId, false, prepared);
     },
     update: async (input: WorkflowTriggerUpdateRequestV1, caller?: Caller, scope?: AdmittedSessionWrite, retained?: AutomationDefinitionDetail) => {
@@ -2863,7 +2869,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       }
       const armingRequest = rearms ? { armingCustody: 'hosted' as const, armingIssuer: 'private_provision_broker' as const,
         ...(input.termsAcceptance === undefined ? {} : { termsAcceptance: input.termsAcceptance }) } : input;
-      const usesInvocationPlacement = row.executionRecipe?.v === 2 && row.executionRecipe.placement === 'action_invocation';
+      const storedPlacement = row.executionRecipe?.v === 2 ? row.executionRecipe.placement : undefined;
+      const usesInvocationPlacement = storedPlacement === 'action_invocation';
+      if (storedPlacement === 'source_session' && !nextProject
+        && (trigger && !isAccountSessionLifecycleTriggerV1(trigger)
+          || actionApproval !== undefined || deployment !== undefined || contextPatch.deploymentPreview !== undefined)) refuse('invalid_input');
       if (usesInvocationPlacement && !nextProject
         && (trigger && (trigger.kind !== 'action' || 'consentFor' in trigger)
           || actionApproval === 'automatic' || deployment !== undefined || contextPatch.deploymentPreview !== undefined)) refuse('invalid_input');
@@ -2977,7 +2987,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       // update does not need a project; the Automation owner preserves its
       // sealed target and invalidates queued occurrences in the same write.
       // Hosted learning and Social scheduling retain their Home placement on edit.
-      const selectedProject = nextProject ?? (usesInvocationPlacement || (row.assignments.length === 0
+      const selectedProject = nextProject ?? (storedPlacement !== undefined || (row.assignments.length === 0
         && (enabled === false || cloudGrowth?.jobKind === 'workflow_template' || cloudGrowth?.jobKind === 'social_publish'))
         ? undefined : project(row, current.context));
       const targetProject = scope || !selectedProject ? selectedProject : resolveWorkflowProjectTargetMachineV1(selectedProject);

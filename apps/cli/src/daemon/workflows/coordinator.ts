@@ -19,7 +19,7 @@ import { workflowWaitDateSettlementReasonV1, classifyWorkflowHoldV1, classifyWor
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { prepareWorkflowExecutionSeed, workflowCalledTestAncestors, workflowCallOwnsBrowser, WorkflowExecutionSeedError } from './executionSeed';
-import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { projectWorkflowWaitMetadataV1, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1, type WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { listWorkflowActionFieldReferencesV1, readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { completeActionSchemaConditionalInput } from '@happier-dev/protocol/actions/schemaInputHints';
@@ -67,6 +67,8 @@ import { readStepWorkSessionId } from './workflowActionContext';
 import { renderWorkflowRoleInstructions, renderWorkflowRunStartInstructions } from './workflowStepInstructions';
 import { readAuthoredActionLeaf, readWorkflowStepComputerFact, readWorkflowStepSecretsFact } from './workflowStepSecrets';
 import { resolveWorkflowCanvasDiscussionCreation } from './workflowCanvasDiscussionCreation';
+import { ApprovalProfileSessionAttentionDecisionV1Schema } from '@happier-dev/protocol/actions';
+import { SESSION_STATUS_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionPrepareResult, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1 } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createReviewEngineAdmissionReadsV1 } from '@happier-dev/protocol/actions/executor/review/engineAdmission';
@@ -4460,6 +4462,20 @@ async function executeActionBlock(
       assertWorkflowAbortSignal(context);
     };
     const reviewVerification = await resolveWorkflowReviewVerification(leaf, runtime);
+    // The request id names the trusted status producer in this Run's own lexical frame.
+    // An input, a seeded result, or a classifier output cannot waive the answer review.
+    const statusBinding = actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1
+      ? readTriggeringQuestionStatusProducer(leaf.input.requestId) : undefined;
+    const statusProducer = statusBinding
+      && context.automationCause?.kind === 'trigger' && context.automationCause.triggerKind === 'sessionLifecycle'
+      ? await runtime.producerBinding.resolve(statusBinding) : undefined;
+    const triggeringQuestionDecision = statusProducer?.lifecycle === 'completed'
+      && !frame.resultContext.seed?.isSeeded(statusProducer.recordId)
+      && statusProducer.execution?.kind === 'action' && statusProducer.execution.actionId === SESSION_STATUS_GET_ACTION_ID_V1
+      && statusProducer.execution.input.evaluateTriggeringQuestion === true && isWorkflowJsonObject(statusProducer.result)
+      && statusProducer.result.triggeringQuestionDecision !== undefined
+      ? ApprovalProfileSessionAttentionDecisionV1Schema.parse(statusProducer.result.triggeringQuestionDecision)
+      : undefined;
     const automaticDeploymentOwners = readAutomaticDeploymentOwnersForWorkflowAction(frozen, actionId, input);
     const boardSourceReceipts: Promise<WorkflowPaidWorkSourceV1 | undefined>[] = [];
     const browserSessionId = readBrowserPreparationTarget(actionId, input);
@@ -4491,6 +4507,7 @@ async function executeActionBlock(
       ...(context.deps.settleActionObservation && actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1
         ? { retainBoardDigestSourceUsage: (usage: Promise<WorkflowPaidWorkSourceV1 | undefined>) => { boardSourceReceipts.push(usage); } } : {}),
       ...(reviewVerification ? { reviewVerification } : {}),
+      ...(triggeringQuestionDecision ? { triggeringQuestionDecision } : {}),
       ...automaticDeploymentOwners,
       ...(capturesSuiteDatabase ? {
         retainDeploymentBranchProject: async (providerProjectId: string) => {
@@ -4994,7 +5011,7 @@ async function executeActionBlock(
     }
     return await fail(refusal.code, 'failed', true, validated.value, refusal.failureCause, refusal.message);
   }
-  if (validated.ok && actionId === 'session.status.get') {
+  if (validated.ok && actionId === SESSION_STATUS_GET_ACTION_ID_V1) {
     await settleWorkflowSessionAttentionStatus({ row, result: validated.value, context });
   }
   const settleRetainedObservation = async (): Promise<void> => {
@@ -5053,13 +5070,19 @@ async function commitWorkflowAlertRecovery(observationKey: string, state: Workfl
     alertConditionStates: { [observationKey]: state } });
 }
 
+function readTriggeringQuestionStatusProducer(reference: WorkflowActionFieldBindingV1 | undefined): WorkflowAuthoredProducerRef | undefined {
+  return reference?.kind === 'result' && reference.path?.length === 2
+    && reference.path[0] === 'triggeringPendingRequest' && reference.path[1] === 'requestId'
+    ? reference.producer : undefined;
+}
+
 async function settleWorkflowSessionAttentionStatus(params: Readonly<{
-  row: Pick<WorkflowCoordinatorInvocation, 'key'>;
+  row: Pick<WorkflowCoordinatorInvocation, 'blockId' | 'execution' | 'key'>;
   result: WorkflowJsonValue;
   context: ExecutionContext;
 }>): Promise<void> {
-  const { automationCause: cause } = params.context;
-  const { result } = params;
+  const { row, result, context } = params;
+  const { automationCause: cause } = context;
   if (
     cause?.kind !== 'trigger'
     || cause.triggerKind !== 'sessionLifecycle'
@@ -5067,14 +5090,30 @@ async function settleWorkflowSessionAttentionStatus(params: Readonly<{
     || !isWorkflowJsonObject(result)
     || !isWorkflowJsonObject(result.session)
     || result.session.id !== cause.evidence.sourceSessionId
-    || result.triggeringPendingRequest !== undefined
   ) {
     return;
   }
-  const available = Array.isArray(result.pendingRequests);
-  const reason = available ? 'stale' : 'source_unavailable';
-  const summary = available ? 'Session attention request already resolved or superseded' : 'Session pending requests are unavailable';
-  await params.context.deps.store.commitFact({ key: params.row.key, lifecycle: 'skipped', reason, reasonMessage: summary });
+
+  let reason: WorkflowSkippedReasonV1;
+  let summary: string;
+  if (result.triggeringPendingRequest === undefined) {
+    const available = Array.isArray(result.pendingRequests);
+    reason = available ? 'stale' : 'source_unavailable';
+    summary = available ? 'Session attention request already resolved or superseded' : 'Session pending requests are unavailable';
+  } else {
+    if (row.execution?.kind !== 'action' || row.execution.input.evaluateTriggeringQuestion === true) return;
+    const decision = ApprovalProfileSessionAttentionDecisionV1Schema.safeParse(result.triggeringQuestionDecision);
+    if (!decision.success || decision.data.allowed) return;
+
+    // Retained starters check for an occurrence before they start a scout.
+    const bindsAnswer = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(context.authoredDefinition)).some(block =>
+      block.kind === 'action' && block.actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1
+      && readTriggeringQuestionStatusProducer(block.input.requestId)?.blockId === row.blockId);
+    if (!bindsAnswer) return;
+    reason = 'no_work';
+    summary = decision.data.reason;
+  }
+  await context.deps.store.commitFact({ key: row.key, lifecycle: 'skipped', reason, reasonMessage: summary });
   throw new WorkflowFinishNoWorkTermination(reason, summary);
 }
 

@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { SessionNeedsYouRaiseInputV1Schema, SessionQuestionContextV1Schema } from './questionV1.js';
+import { SessionNeedsYouRaiseInputV1Schema, SessionQuestionContextV1Schema, SessionQuestionDelegationFactsV1Schema } from './questionV1.js';
 
 const create = { mode: 'wait', type: 'decision', questions: [{ id: 'choice', type: 'text', prompt: 'Which revision?' }] };
 
 describe('Session needs-you question input', () => {
+    it('records an asker-provided kind and reads a future kind as unknown', () => {
+        expect(SessionNeedsYouRaiseInputV1Schema.parse({ ...create, questionKind: 'wording' }))
+            .toMatchObject({ questionKind: 'wording' });
+        expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ ...create, questionKind: 'future_kind' }).success).toBe(false);
+        expect(SessionQuestionDelegationFactsV1Schema.parse({ lasting: false, questionKind: 'future_kind' }).questionKind)
+            .toBeUndefined();
+    });
     it('retains the optional explanatory reason on the input and stored question context', () => {
         const reason = 'The API versions disagree';
         expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ ...create, reason })).toMatchObject({ success: true, data: { reason } });

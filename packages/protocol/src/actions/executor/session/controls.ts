@@ -1,5 +1,6 @@
 import { isSessionStateFieldActionId, resolveSessionStateFieldActionWrite } from '../../sessionStateFieldActions.js';
 import { readTriggeredSessionAttentionCreatedAt } from '../../actionApprovalPolicy.js';
+import { hasPresentUserActionConsentV1 } from '../../decisionAuthority.js';
 import { resolveSessionControlTarget, resolveSessionIdFromInput, resolveServerIdForSession } from '../sessionScope.js';
 import { completeActionResult, isDeferredApprovalResult, normalizeActionExecutorThrownError } from '../resultProjection.js';
 import { normalizeId, readNullableString } from '../inputReading.js';
@@ -281,7 +282,7 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
   return null;
 }
 
-export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'actionId' | 'parsed' | 'ctx' | 'deps' | 'data'> & Readonly<{
+export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'actionId' | 'admittedInput' | 'parsed' | 'ctx' | 'deps' | 'data'> & Readonly<{
   isSameHome: (targetServerId: unknown, currentServerId: string | null | undefined, ctx: ActionExecutorContext) => boolean;
   executeFollowUp: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 }>): Promise<ActionExecuteResult | null> {
@@ -350,9 +351,17 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
           const requestCreatedAt = data.disposition === 'pass_up' ? undefined
             : readTriggeredSessionAttentionCreatedAt(parsed.data, ctx, 'user_action')
               ?? (typeof data.requestCreatedAt === 'number' ? data.requestCreatedAt : undefined);
+          // Only the stored replay may waive automatic question policy, for
+          // the exact Session and occurrence bound into the reviewed input.
+          const replay = ctx.approvedActionReplay;
+          const reviewedAnswer = replay?.personDecision === true && replay.artifactId !== undefined
+            && ctx.presentUserApproval?.artifactId === replay.artifactId
+            && requestCreatedAt !== undefined && requestCreatedAt === data.requestCreatedAt && sessionId === data.sessionId
+            && hasPresentUserActionConsentV1(actionId, inv.admittedInput, ctx);
           const res = await deps.sessionUserActionAnswer({
             sessionId,
             context: ctx,
+            ...(reviewedAnswer ? { reviewedAnswer: true } : {}),
             requestId: hasOwn(data, 'requestId') ? readNullableString(data.requestId) : null,
             ...(typeof data.turnId === 'string' ? { turnId: data.turnId } : {}),
             ...(requestCreatedAt !== undefined ? { requestCreatedAt } : {}),

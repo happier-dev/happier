@@ -1,6 +1,6 @@
 import { readSessionAttentionRunCauseV1 } from '../automations/automationRunCause.js';
 import { startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
-import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
 import { isRefusedForAnotherPersonV1 } from './executor/accountChangeRefusal.js';
@@ -109,7 +109,7 @@ export function consumeApprovedEnvironmentApprovalScopeV1(
 type ApprovalInvocationContext = Pick<ActionExecutorContext,
   'approvalProfileId' | 'approvalProfile' | 'approvalProfileTeamOrGroupDerived' | 'surface' | 'callerSurface' | 'authority' | 'presentUserConfirmation' | 'actionCaller'
   | 'externalActionCredential' | 'externalActionExecutionAuthorization' | 'rpcSessionAuthorization' | 'workflowTriggerMutationAdmission'
-  | 'mountedHostedUiEffect' | 'sideChatUiRouteV1' | 'actionRequestAttributionV1' | 'runtimeAccountId' | 'typedTerminalCommand' | 'contentFromAnotherPerson'>;
+  | 'mountedHostedUiEffect' | 'sideChatUiRouteV1' | 'actionRequestAttributionV1' | 'runtimeAccountId' | 'typedTerminalCommand' | 'contentFromAnotherPerson' | 'triggeringQuestionDecision'>;
 
 export function readWorkflowTokenApprovalSurface(ctx: ApprovalInvocationContext | null | undefined): 'api' | 'mcp' | undefined {
   const caller = ctx?.actionCaller;
@@ -580,7 +580,7 @@ function readRunCause(ctx: ResolveActionApprovalRoutingArgs['context']) {
       : ctx?.workflowAutomationCause;
 }
 
-function readSessionAttentionTriggerCause(
+export function readSessionAttentionTriggerCause(
   ctx: ResolveActionApprovalRoutingArgs['context'],
 ) {
   return readSessionAttentionRunCauseV1(readRunCause(ctx));
@@ -897,6 +897,8 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     ? readSessionAttentionTriggerCause(args.context)?.evidence
     : undefined;
   const attentionKind = attentionTriggerEvidence?.attentionKind;
+  const triggeringQuestionDecision = sessionAttentionActionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1
+    ? args.context?.triggeringQuestionDecision : undefined;
   // The bounds say what a trigger may answer. By hand, Run now or an Agent follows the ordinary rules.
   const isUnattendedSessionAttentionInvocation = Boolean(
     sessionAttentionActionId
@@ -907,12 +909,13 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     && (
       sessionAttentionBounds !== undefined
       || attentionTriggerEvidence !== undefined
+      || triggeringQuestionDecision !== undefined
     ),
   );
   let effectiveRequiredByPolicy = requiredByPolicy;
   if (isUnattendedSessionAttentionInvocation && sessionAttentionActionId) {
     const effectiveSafety = args.spec.safetyForInput?.(args.input) ?? args.defaultSafety ?? args.spec.safety;
-    if (!sessionAttentionBounds) {
+    if (!sessionAttentionBounds && triggeringQuestionDecision === undefined) {
       // A waiting Session started this Run. The ordinary rules decide for that question only (its turn may be left out),
       // and a waiver never gives a dangerous answer: that takes `allowDanger`.
       effectiveRequiredByPolicy = requiredByPolicy || effectiveSafety === 'danger'
@@ -924,7 +927,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     ) {
       effectiveRequiredByPolicy = true;
     } else {
-      const decision = evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+      const decision = triggeringQuestionDecision ?? evaluateApprovalProfileSessionAttentionAutoDecisionV1({
         profile: boundProfile,
         actionId: sessionAttentionActionId,
         attentionKind,
@@ -933,7 +936,8 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
           ? { projectId: args.context.sessionAttentionProjectId }
           : {}),
       });
-      if (!decision.allowed) {
+      // The status check admits a safe answer, including when a Workflow edits its later Action input.
+      if (!decision.allowed || (triggeringQuestionDecision && effectiveSafety !== 'safe')) {
         effectiveRequiredByPolicy = true;
       } else if (!credentialRequiresApproval && !args.context?.approvalProfileTeamOrGroupDerived && !isExternalRestricted
         && args.requiredByPolicy !== true) {

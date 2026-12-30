@@ -496,7 +496,7 @@ const defaultLabels: RequestNotificationLabels = {
   answerAll: count => `Answer all ${count} in Happier`,
 };
 
-export function hasSecretAgentRequestQuestion(questions: readonly AgentRequestQuestionSummary[]): boolean {
+export function hasSecretAgentRequestQuestion(questions: readonly Readonly<{ isSecret?: boolean }>[]): boolean {
   return questions.some(question => question.isSecret === true);
 }
 

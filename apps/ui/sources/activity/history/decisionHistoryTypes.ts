@@ -25,6 +25,8 @@ export type DecisionHistoryRow = Readonly<{
     requestSource?: string;
     prompt?: unknown;
     questionV1?: NonNullable<CompletedRequest['questionV1']>;
+    /** What the asker said the question is about; only its Protocol owner reads it. */
+    questionKind?: CompletedRequest['questionKind'];
     questions?: readonly import('@/components/tools/renderers/workflow/askUserQuestionContent').Question[];
     answer?: Readonly<{
         values?: Readonly<Record<string, unknown>>;
@@ -34,6 +36,8 @@ export type DecisionHistoryRow = Readonly<{
     status: CompletedRequest['status'];
     completedAt?: number;
     answeredBy?: CompletedRequest['answeredBy'];
+    /** The Workflow trigger an automation answered through, as the answer recorded it. */
+    answeredThrough?: Readonly<{ triggerId: string; workflowDefinitionId?: string }>;
     currentHandler?: CompletedRequest['currentHandler'];
     answeringClientCategory?: CompletedRequest['answeringClientCategory'];
     reason?: string;

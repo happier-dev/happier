@@ -27,7 +27,7 @@ import { SessionStatusActionResultV1Schema } from '@happier-dev/protocol/session
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
-import { AutomationRunCauseSchema, createActionExecutor } from '@happier-dev/protocol';
+import { ApprovalProfileV1Schema, AutomationRunCauseSchema, createActionExecutor } from '@happier-dev/protocol';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { deriveActivitySummaryFromAgentState } from '@/api/session/deriveActivitySummaryFromAgentState';
@@ -36,6 +36,8 @@ import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionCon
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { settleLazyImports } from '@/testkit/async/settleLazyImports';
+import { normalizeInteractionTransientQuestionsV1, toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
+import { SESSION_NEEDS_YOU_REQUEST_SOURCE } from '@/agent/permissions/requestKind';
 import { createAcpNativePermissionChoices } from '@/agent/acp/permissions/permissionMapping';
 
 const { mockIo } = vi.hoisted(() => ({ mockIo: vi.fn() }));
@@ -683,12 +685,24 @@ describe('getSessionStatus awareness acquisition', () => {
     });
   });
 
-  it.each(['plain', 'e2ee'] as const)('skips the superseded occurrence before classifying a republished question (%s)', async mode => {
+  it.each([
+    { mode: 'plain', recordedKind: true },
+    { mode: 'e2ee', recordedKind: true },
+    { mode: 'plain', recordedKind: false },
+  ] as const)('skips the superseded occurrence before classifying a republished question ($mode, recorded kind: $recordedKind)', async ({ mode, recordedKind }) => {
     const selectedCredentials = mode === 'plain' ? credentials : e2eeCredentials;
     const requestId = 'republished-question';
     const turnId = 'turn-in-progress';
+    const questionArguments = toStructuredQuestionPermissionInput(normalizeInteractionTransientQuestionsV1({
+      kind: 'questions', questions: [{ id: 'continue', type: 'text', prompt: 'Continue?' }],
+    }));
     const first = { requests: { [requestId]: {
-      kind: 'user_action' as const, tool: 'AskUserQuestion', turnId, createdAt: 100, arguments: { question: 'Continue?' },
+      kind: 'user_action' as const, tool: 'AskUserQuestion', turnId, createdAt: 100, arguments: questionArguments,
+      source: SESSION_NEEDS_YOU_REQUEST_SOURCE,
+      questionV1: { type: 'decision', mode: 'continue', assumption: 'Use the current wording', lasting: false } as const,
+      ...(recordedKind ? { questionKind: 'wording' as const } : {}),
+      currentHandler: { kind: 'person' as const },
+      responseTarget: { kind: 'session_question_answer' as const, sessionId, sourceTurnId: turnId },
     } } };
     const replacement = { requests: { [requestId]: { ...first.requests[requestId], createdAt: 200 } } };
     const fields = buildSessionMetadataEnvelopeFields({
@@ -732,8 +746,13 @@ describe('getSessionStatus awareness acquisition', () => {
     const occurrences = [...deriveActivitySummaryFromAgentState(first).newUserActionRequiredOccurrences,
       ...deriveActivitySummaryFromAgentState(replacement, first).newUserActionRequiredOccurrences];
     expect(occurrences.map(occurrence => occurrence.occurredAt)).toEqual([100, 200]);
+    const profile = ApprovalProfileV1Schema.parse({ id: 'lead-safe', name: 'Lead safe', actions: {
+      'session.user_action.answer': { sessionAttention: {
+        allowedAttentionKinds: ['decision'], allowDanger: false, allowedQuestionKinds: ['wording'], allowedProjectIds: ['shop'],
+      } },
+    } });
     const results = [];
-    for (const occurrence of occurrences) {
+    for (const occurrence of recordedKind ? occurrences : occurrences.slice(1)) {
       const triggerId = 'question-triage';
       const evidence = { event: 'userActionRequired', sourceSessionId: sessionId, sourceTurnId: occurrence.sourceTurnId,
         requestId: occurrence.requestId, requestKind: occurrence.requestKind, attentionKind: 'decision' } as const;
@@ -756,7 +775,9 @@ describe('getSessionStatus awareness acquisition', () => {
         action: {
           executor, observeRun: async () => { throw new Error('Unexpected Run'); },
           buildContext: async execution => ({ ...buildWorkflowActionContext(execution),
-            runtimeAccountId: 'requester', expectedAccountId: 'requester' }),
+            runtimeAccountId: 'requester', expectedAccountId: 'requester', sessionAttentionProjectId: 'shop',
+            approvalProfileId: profile.id,
+            approvalProfile: { profile, resolution: { status: 'available', requestedId: profile.id } } }),
         },
       });
       reads.length = 0;
@@ -770,6 +791,12 @@ describe('getSessionStatus awareness acquisition', () => {
         turnReads: reads.filter(path => path === `/v1/sessions/${sessionId}/turns`).length });
     }
 
+    if (!recordedKind) {
+      expect(results).toMatchObject([
+        { outcome: { state: 'skipped', reason: 'no_work' }, classifierTurns: 0, statusReads: 1, turnReads: 0 },
+      ]);
+      return;
+    }
     expect(results).toMatchObject([
       { outcome: { state: 'skipped', reason: 'stale' }, classifierTurns: 0, statusReads: 1, turnReads: 0 },
       { outcome: { state: 'skipped', reason: 'abstain' }, classifierTurns: 1, statusReads: 1, turnReads: 0 },
@@ -782,7 +809,7 @@ describe('getSessionStatus awareness acquisition', () => {
     expect(earlierNotice).toMatchObject({ ok: true, result: { pendingRequests: [{ requestId }] } });
     expect(earlierNotice).not.toHaveProperty('result.triggeringPendingRequest');
     expect(await readNotice(200)).toMatchObject({ ok: true, result: {
-      triggeringPendingRequest: { requestId, turnId, arguments: { question: 'Continue?' } },
+      triggeringPendingRequest: { requestId, turnId, arguments: questionArguments },
     } });
   });
 

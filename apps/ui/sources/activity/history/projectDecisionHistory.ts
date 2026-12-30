@@ -2,6 +2,7 @@ import { buildAgentRequestSemanticSummary, describeAgentRequestSubject, isStruct
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { SessionPermissionDecisionActorV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { pendingRequestOccurrenceFacts, pendingRequestOccurrenceKey, type PendingRequestOccurrence } from '@happier-dev/session-core/pending';
 import type { AgentState } from '@happier-dev/session-core/state';
 import { describeRecordedAnswers, isRecord, normalizeAskUserQuestionInput, readAskUserQuestionResult } from '@/components/tools/renderers/workflow/askUserQuestionContent';
@@ -53,6 +54,8 @@ export function projectDecisionHistory(sessions: readonly DecisionHistorySession
             const recordedQuestions = questionInput?.questions.filter(question =>
                 (values && Object.hasOwn(values, question.answerKey)) || (isRecord(details) && Object.hasOwn(details, question.answerKey)));
             const described = recordedQuestions?.length ? describeRecordedAnswers(recordedQuestions, { answers: values ?? {}, answerDetails: details }) : null;
+            const actor = completion.answeredBy?.kind === 'automation'
+                ? SessionPermissionDecisionActorV1Schema.safeParse(completion.permissionDecisionActorV1).data : undefined;
             const run = readRunScopedExecutionPermissionRequestIdentity(requestId);
             const occurrence: PendingRequestOccurrence = { ...scope, ...(run ? { runId: run.runId } : { sessionId }), requestId,
                 ...pendingRequestOccurrenceFacts(completion) };
@@ -73,11 +76,14 @@ export function projectDecisionHistory(sessions: readonly DecisionHistorySession
                 ...(completion.source ? { requestSource: completion.source } : {}),
                 ...(completion.arguments != null ? { prompt: completion.arguments } : {}),
                 ...(isQuestion && completion.questionV1 != null ? { questionV1: completion.questionV1 } : {}),
+                ...(isQuestion && completion.questionKind != null ? { questionKind: completion.questionKind } : {}),
                 ...(questionInput ? { questions: questionInput.questions } : {}),
                 ...(isQuestion && (values || details != null) ? { answer: { ...(values ? { values } : {}),
                     ...(details != null ? { details } : {}), ...(described ? { described } : {}) } } : {}),
                 ...(typeof completion.completedAt === 'number' ? { completedAt: completion.completedAt } : {}),
                 ...(completion.answeredBy ? { answeredBy: completion.answeredBy } : {}),
+                ...(actor?.kind === 'automation' && actor.triggerId ? { answeredThrough: { triggerId: actor.triggerId,
+                    ...(actor.workflowDefinitionId ? { workflowDefinitionId: actor.workflowDefinitionId } : {}) } } : {}),
                 ...(completion.currentHandler ? { currentHandler: completion.currentHandler } : {}),
                 ...(completion.answeringClientCategory ? { answeringClientCategory: completion.answeringClientCategory } : {}),
                 ...(completion.reason != null ? { reason: completion.reason } : {}),

@@ -9,7 +9,7 @@ import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/se
 import { isStructuredAgentQuestion, resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { AgentRequestKind, SessionActionConfirmationsV1, SessionStatusResult } from '@happier-dev/protocol';
 import { ResolvedMcpToolIdentityV1Schema, type ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
-import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema, type SessionQuestionContextV1, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema, type SessionQuestionKindV1, type SessionQuestionContextV1, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permissions';
 import type { SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
@@ -46,6 +46,7 @@ export type SessionPendingRequest = Readonly<{
     turnId?: string;
     source?: string;
     questionV1?: SessionQuestionContextV1;
+    questionKind?: SessionQuestionKindV1;
     currentHandler?: SessionQuestionHandlerV1;
     responseTarget?: SessionActionConfirmationsV1['requests'][string]['responseTarget'];
     tool: string;
@@ -180,6 +181,7 @@ function mergePendingRequestMetadata(
         ...(secondary.nativeChoices ?? preferred.nativeChoices ? { nativeChoices: secondary.nativeChoices ?? preferred.nativeChoices } : {}),
         ...(secondary.nativeChoiceAvailability ?? preferred.nativeChoiceAvailability ? { nativeChoiceAvailability: secondary.nativeChoiceAvailability ?? preferred.nativeChoiceAvailability } : {}),
         ...(preferred.questionV1 ?? secondary.questionV1 ? { questionV1: preferred.questionV1 ?? secondary.questionV1 } : {}),
+        ...(secondary.questionKind ?? preferred.questionKind ? { questionKind: secondary.questionKind ?? preferred.questionKind } : {}),
         // AgentState is the current-handler authority, even beside a retained transcript row.
         ...(secondary.currentHandler ?? preferred.currentHandler ? { currentHandler: secondary.currentHandler ?? preferred.currentHandler } : {}),
         ...(preferred.mcpTool ?? secondary.mcpTool ? { mcpTool: preferred.mcpTool ?? secondary.mcpTool } : {}),
@@ -400,7 +402,7 @@ export function listPendingTranscriptRequests(
 type PendingAgentStateRequestFacts = Readonly<{
     requests?: Readonly<Record<string, Pick<NonNullable<AgentState['requests']>[string],
         'tool' | 'kind' | 'source' | 'arguments' | 'createdAt' | 'turnId' | 'sidechainId'
-        | 'questionV1' | 'currentHandler' | 'permissionSuggestions' | 'mcpTool'> & Readonly<{ nativeChoices?: NativePermissionChoicesV1 | null; nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[] }>>> | null;
+        | 'questionV1' | 'questionKind' | 'currentHandler' | 'permissionSuggestions' | 'mcpTool'> & Readonly<{ nativeChoices?: NativePermissionChoicesV1 | null; nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[] }>>> | null;
     completedRequests?: Readonly<Record<string, unknown>> | null;
 }>;
 
@@ -440,6 +442,7 @@ function listPendingAgentStateRequests(
             arguments: request.arguments,
             ...(mcpTool.success ? { mcpTool: mcpTool.data } : {}),
             ...(question.success ? { questionV1: question.data } : {}),
+            ...(request.questionKind ? { questionKind: request.questionKind } : {}),
             ...(handler.success ? { currentHandler: handler.data } : {}),
             ...('nativeChoices' in request && request.nativeChoices ? { nativeChoices: request.nativeChoices } : {}),
             ...('nativeChoiceAvailability' in request && request.nativeChoiceAvailability ? { nativeChoiceAvailability: request.nativeChoiceAvailability } : {}),

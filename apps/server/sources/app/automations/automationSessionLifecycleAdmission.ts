@@ -314,20 +314,22 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
             if (causeChain === null) return [];
             // What a turn specifically did must be considered before its
             // general terminal event can expire a current-turn trigger.
+            const sourceSessionMachineId = accountId === source.ownerAccountId
+                ? source.contexts.map(context => context.subject).find(subject => subject.kind === 'machine')?.machineId : undefined;
             const signalAdmissions: SessionLifecycleAdmissionResult[] = [];
             for (const signal of signals) {
                 const signalRows = signal.rows.filter(row => row.automation.accountId === accountId);
                 if (signalRows.length === 0) continue;
                 signalAdmissions.push(...await admitSessionLifecycleCandidatesTx({
                     ...placement, tx, accountId, occurrence: signal.occurrence, rows: signalRows,
-                    sourceProjectId: params.sourceSession.projectKey,
+                    sourceProjectId: params.sourceSession.projectKey, sourceSessionMachineId,
                     causeChain,
                 }));
             }
             if (!admitPrimary) return signalAdmissions;
             const primaryAdmissions = await admitSessionLifecycleCandidatesTx({
                 ...placement, tx, accountId, occurrence, causeChain, rows: accountRows,
-                sourceProjectId: params.sourceSession.projectKey,
+                sourceProjectId: params.sourceSession.projectKey, sourceSessionMachineId,
             });
             return [...signalAdmissions, ...primaryAdmissions];
         };
@@ -446,6 +448,7 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
     accountId: string;
     occurrence: SessionLifecycleOccurrence;
     sourceProjectId?: string | null;
+    sourceSessionMachineId?: string;
     causeChain: AutomationRunCauseChain;
     rows: readonly SessionLifecycleCandidateRow[];
     presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
@@ -695,6 +698,7 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
             automationId: row.automationId,
             now: new Date(occurrence.occurredAt),
             cause,
+            sourceSessionMachineId: params.sourceSessionMachineId,
         };
     });
     const results = await admitAutomationRunsTx({

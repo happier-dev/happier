@@ -1,3 +1,4 @@
+import type { SessionQuestionDelegationFactsV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { SessionAwarenessProjectionV1, SessionStatusResult } from '@happier-dev/protocol';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
@@ -47,6 +48,8 @@ export type GetSessionStatusResult =
       compaction: NonNullable<SessionStatusResult['compaction']>;
       rollbackModes?: SessionStatusResult['rollbackModes'];
       triggeringPendingRequest?: NonNullable<SessionStatusResult['pendingRequests']>[number];
+      selectedPendingQuestionCreatedAt?: number;
+      triggeringQuestion?: SessionQuestionDelegationFactsV1;
       pendingRequests: SessionStatusResult['pendingRequests'] }>
   | Readonly<{ ok: false; code: 'session_not_found' | 'session_id_ambiguous' | 'session_lookup_timeout' | 'unsupported' | 'encryption_material_unavailable'; candidates?: string[] }>;
 
@@ -240,6 +243,12 @@ export async function getSessionStatus(params: Readonly<{
   const triggeringRequestIndex = selector && openRequests
     ? findSessionStatusPendingRequestIndex(openRequests, selector, workflowRequest?.requestKind) : -1;
   const triggeringPendingRequest = pendingRequests?.[triggeringRequestIndex];
+  // Approval can select a different question from the Workflow's triggering question.
+  const selectedRequest = params.pendingRequest?.readQuestionCreatedAt && openRequests
+    ? openRequests[workflowRequest ? findSessionStatusPendingRequestIndex(openRequests, params.pendingRequest, 'user_action') : triggeringRequestIndex]
+    : undefined;
+  const selectedPendingQuestionCreatedAt = selectedRequest?.kind === 'user_action' ? selectedRequest.createdAt : null;
+  const triggeringQuestion = workflowRequest ? openRequests?.[triggeringRequestIndex] : undefined;
 
   const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(ownerMetadata?.connectedServices);
   const observedControls = accessRole === 'owner' ? projectSessionObservedControlsV1(ownerMetadata) : undefined;
@@ -296,6 +305,11 @@ export async function getSessionStatus(params: Readonly<{
     agentState: agentStateSummary,
     pendingRequests,
     ...(triggeringPendingRequest ? { triggeringPendingRequest } : {}),
+    ...(selectedPendingQuestionCreatedAt !== null ? { selectedPendingQuestionCreatedAt } : {}),
+    ...(triggeringQuestion?.questionV1 ? { triggeringQuestion: {
+      ...(triggeringQuestion.questionKind ? { questionKind: triggeringQuestion.questionKind } : {}),
+      lasting: triggeringQuestion.questionV1.lasting,
+    } } : {}),
     awareness,
     ...(readiness !== undefined ? { readiness } : {}),
   };

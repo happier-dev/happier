@@ -282,6 +282,7 @@ async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: R
   templateVersion: number; context: AutomationStoredWorkflowDefinitionV2;
   caller?: ActionExecutorContext;
   deploymentEnvironment?: AutomationStoredWorkflowDefinitionRecipeV2['deploymentEnvironment'];
+  placement?: AutomationStoredWorkflowDefinitionRecipeV2['placement'];
   fixedEnvironments?: readonly FixedEnvironment[];
 }>) {
   const payload = AutomationStoredWorkflowDefinitionV2Schema.parse(input.context);
@@ -320,7 +321,7 @@ async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: R
   const placement = payload.workspace?.sessionPlacement;
   const recipe = AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: input.templateVersion,
     workflow, triggerEvidence: null, visibleTeamId: payload.visibleTeamId ?? null,
-    ...(payload.workspace === undefined ? { placement: 'action_invocation' } : {}),
+    ...(payload.workspace === undefined ? { placement: input.placement ?? 'action_invocation' } : {}),
     ...(placement?.kind === 'preset' ? { presetTarget: { homeId: placement.homeId, presetId: placement.presetId } } : {}),
     ...(placement?.kind === 'pool' ? { poolTarget: { homeId: placement.homeId, poolId: placement.poolId } } : {}),
     ...(payload.privateProvisionArm ? { privateProvisionArm: true as const } : {}),
@@ -333,6 +334,7 @@ async function sealWorkflowContext(params: WorkflowCodecParams, input: Readonly<
   templateVersion: number; context: AutomationStoredWorkflowDefinitionV2;
   caller?: ActionExecutorContext;
   deploymentEnvironment?: AutomationStoredWorkflowDefinitionRecipeV2['deploymentEnvironment'];
+  placement?: AutomationStoredWorkflowDefinitionRecipeV2['placement'];
 }>) {
   return (await sealWorkflowContextWithMeta(params, input)).recipe;
 }
@@ -463,7 +465,8 @@ export async function backfillAutomationManagedTargetsV1(params: WorkflowCodecPa
         };
         const executionRecipe = await sealWorkflowContext({ ...params,
           resolveEncryption: async () => sameAuthority(await params.resolveEncryption()) }, {
-          templateVersion: row.templateVersion + 1, context, deploymentEnvironment: row.executionRecipe.deploymentEnvironment,
+          templateVersion: row.templateVersion + 1, context, placement: row.executionRecipe.placement,
+          deploymentEnvironment: row.executionRecipe.deploymentEnvironment,
         });
         const beforeWrite = async () => { sameAuthority(await params.resolveEncryption()); };
         await beforeWrite();
@@ -678,11 +681,12 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
       throw error;
     }
   };
-  const sealPrivateDisplay = async (recipe: Pick<AutomationStoredWorkflowDefinitionRecipeV2, 'workflow' | 'deploymentEnvironment'>,
+  const sealPrivateDisplay = async (recipe: Pick<AutomationStoredWorkflowDefinitionRecipeV2, 'workflow' | 'deploymentEnvironment' | 'placement'>,
     templateVersion: number, display: AutomationDefinitionDisplayV1) => {
     const opened = await openWorkflowDefinition(recipe);
     return sealWorkflowContext({ ...params, resolveEncryption: sameEncryption(opened.current) }, {
-      templateVersion, context: { ...opened.context, display }, deploymentEnvironment: recipe.deploymentEnvironment,
+      templateVersion, context: { ...opened.context, display }, placement: recipe.placement,
+      deploymentEnvironment: recipe.deploymentEnvironment,
     });
   };
   const openActionDefinition = async (recipe: AutomationStoredActionDefinitionRecipeV1) => {
@@ -786,6 +790,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
         ? await sealWorkflowContext({ ...params, resolveEncryption: sameEncryption(cached.current) }, {
           templateVersion: input.executionRecipe.templateVersion,
           context: { ...cached.context, display, ...(armedWorkflow ? { armedWorkflow } : {}) },
+          placement: input.executionRecipe.placement,
           deploymentEnvironment: input.executionRecipe.deploymentEnvironment,
         })
         : await sealPrivateDisplay(input.executionRecipe, input.executionRecipe.templateVersion, display),
@@ -845,7 +850,8 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
       description: null,
       executionRecipe: await sealWorkflowContext({ ...params, resolveEncryption: sameEncryption(opened.current) }, {
         templateVersion: input.executionRecipe?.v === 2 ? input.executionRecipe.templateVersion : row.templateVersion + 1,
-        context: { ...opened.context, display, ...(armedWorkflow ? { armedWorkflow } : {}) }, deploymentEnvironment: recipe.deploymentEnvironment,
+        context: { ...opened.context, display, ...(armedWorkflow ? { armedWorkflow } : {}) }, placement: recipe.placement,
+        deploymentEnvironment: recipe.deploymentEnvironment,
       }),
     };
   };
@@ -1673,7 +1679,7 @@ if (trigger.kind === 'sessionLifecycle') {
     openContext: async (row) => {
       if (row.executionRecipe?.v !== 2) unavailable('source_unavailable');
       const { context: { display: _display, ...context } } = await openWorkflowDefinition(row.executionRecipe);
-      if ((context.workspace === undefined) !== (row.executionRecipe.placement === 'action_invocation')) unavailable('source_unavailable');
+      if ((context.workspace === undefined) !== (row.executionRecipe.placement !== undefined)) unavailable('source_unavailable');
       return context;
     },
     sealContext: async input => {

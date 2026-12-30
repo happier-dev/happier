@@ -1,3 +1,4 @@
+import { ApprovalProfileSessionAttentionDecisionV1Schema } from '../../actions/approvalProfiles.js';
 import { SessionPeerWakeV1Schema } from '../awareness/projectionV1.js';
 import { optionalAnswerSection } from '../../json/storedReadSchema.js';
 import { SessionControlErrorCodeSchema } from './errorCode.js';
@@ -714,9 +715,10 @@ export const SessionStatusPendingRequestSelectorV1Schema = lazyZodSchema(() => z
 }));
 export type SessionStatusPendingRequestSelectorV1 = z.infer<typeof SessionStatusPendingRequestSelectorV1Schema>;
 
-/** A host can also look up a question from a card that predates Turn identity. */
+/** A host can look up a question from an older card and read its occurrence for approval. */
 export type SessionStatusPendingRequestLookup = Readonly<Omit<SessionStatusPendingRequestSelectorV1, 'turnId'>
-  & Partial<Pick<SessionStatusPendingRequestSelectorV1, 'turnId'>>>;
+  & Partial<Pick<SessionStatusPendingRequestSelectorV1, 'turnId'>>
+  & { readQuestionCreatedAt?: true }>;
 
 export const SessionStatusResultSchema = lazyZodSchema(() => z.looseObject({
   session: SessionSummarySchema,
@@ -750,6 +752,7 @@ export const SessionStatusActionResultV1Schema = lazyZodSchema(() => z.union([
     ...SessionStatusResultSchema.shape,
     ok: z.optional(z.literal(true)),
     triggeringPendingRequest: z.optional(SessionPendingRequestProjectionV1Schema),
+    triggeringQuestionDecision: z.optional(ApprovalProfileSessionAttentionDecisionV1Schema),
   }),
   z.strictObject({ ok: z.literal(false), code: z.string(), candidates: z.optional(z.array(z.string())) }),
 ]));

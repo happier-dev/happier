@@ -242,6 +242,9 @@ it('projects only the exact pending occurrence and honors Voice permission shari
   expect(older).not.toHaveProperty('result.triggeringPendingRequest');
   const current = await read(200);
   expect(current).toMatchObject({ ok: true, result: { triggeringPendingRequest: request } });
+  const byIdAndTurn = await executor.execute(actionId, { sessionId: session.id, pendingRequest: request }, context);
+  expect(byIdAndTurn).toMatchObject({ ok: true, result: { triggeringPendingRequest: request } });
+  expect(byIdAndTurn).not.toHaveProperty('result.selectedPendingQuestionCreatedAt');
   const voice = redactVoiceActionExecutionResultForProvider(actionId, current,
     { shareFilePaths: true, shareSessionSummary: true, sharePermissionRequests: false });
   expect(voice).toMatchObject({ ok: true });

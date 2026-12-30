@@ -1,5 +1,10 @@
+import { evaluateApprovalProfileSessionAttentionAutoDecisionV1 } from '../../approvalProfiles.js';
+import { readSessionAttentionTriggerCause } from '../../actionApprovalPolicy.js';
+import { buildAgentRequestSemanticSummary, hasSecretAgentRequestQuestion } from '../../../activity/agentRequestSummary.js';
+import { readRecord } from '../../../inputs/inputRecords.js';
+import { readAgentQuestionAnswerRefusalV1, SessionQuestionDelegationFactsV1Schema } from '../../../sessions/permissions/questionV1.js';
 import { normalizeId } from '../inputReading.js';
-import { SESSION_TASKS_SET_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1 } from '../../actionIds.js';
+import { SESSION_TASKS_SET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1 } from '../../actionIds.js';
 import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from '../../workflowTriggerActionIds.js';
 import type { SessionGoalSetInputSchema } from '../../specs/session/state.js';
 import type { z } from '../../../zodRuntimePolicy.js';
@@ -56,7 +61,39 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
             ...(operation ? { operation } : {}), ...(credentialPurpose ? { credentialPurpose } : {}),
             ...(credentialTeamSelection ? { credentialTeamSelection } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}), ...(serverId ? { serverId } : {}) });
-          return completeActionResult(res);
+          if (!res || typeof res !== 'object' || Array.isArray(res)) return completeActionResult(res);
+          const { triggeringQuestion, ...status } = res as Record<string, unknown>;
+          const evaluateQuestion = data.evaluateTriggeringQuestion === true;
+          if (status.ok === false || (!evaluateQuestion && ctx.actionCaller?.kind !== 'workflowRun')) {
+            return completeActionResult(status);
+          }
+          const evidence = readSessionAttentionTriggerCause(ctx)?.evidence;
+          if (!status.triggeringPendingRequest || evidence?.sourceSessionId !== sessionId || !evidence.requestKind) {
+            return completeActionResult(evaluateQuestion
+              ? { ...status, triggeringQuestionDecision: { allowed: false, reason: 'no_triggering_question' } }
+              : status);
+          }
+          const facts = triggeringQuestion === undefined ? undefined : SessionQuestionDelegationFactsV1Schema.parse(triggeringQuestion);
+          const request = readRecord(status.triggeringPendingRequest);
+          const isSecret = evidence.requestKind === 'user_action' && typeof request.tool === 'string'
+            && hasSecretAgentRequestQuestion(buildAgentRequestSemanticSummary({
+              kind: evidence.requestKind, toolName: request.tool, toolInput: request.arguments,
+            }).questions);
+          const question = {
+            kind: evidence.requestKind, isSecret,
+            ...(facts ? { questionKind: facts.questionKind, questionV1: { lasting: facts.lasting } } : {}),
+          };
+          if (!evaluateQuestion) {
+            const refusal = readAgentQuestionAnswerRefusalV1(question);
+            return completeActionResult(refusal
+              ? { ...status, triggeringQuestionDecision: { allowed: false, reason: refusal } }
+              : status);
+          }
+          const decision = evidence.attentionKind ? evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+            profile: ctx.approvalProfile?.profile, actionId: SESSION_USER_ACTION_ANSWER_ACTION_ID_V1,
+            attentionKind: evidence.attentionKind, safety: 'safe', projectId: ctx.sessionAttentionProjectId, question,
+          }) : { allowed: false, reason: 'no_triggering_question' };
+          return completeActionResult({ ...status, triggeringQuestionDecision: decision });
         }
 
         if (actionId === 'session.work_state.get') {

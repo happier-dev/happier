@@ -90,7 +90,7 @@ export async function prepareAutomationKeptStartGrantInTx(tx: Tx, input: Readonl
         || grant.templateVersion !== input.templateVersion || grant.resources.length !== 0
         || assignments?.length !== 1 || assignments[0]?.machineId !== grant.machineId
         || parsedRecipe.kind !== 'available' || choosesComputerAtAdmission(parsedRecipe.recipe)
-        || parsedRecipe.recipe.placement === 'action_invocation'
+        || parsedRecipe.recipe.placement !== undefined
         || (parsedRecipe.recipe.workflow.t === 'plain' ? 'plain' : 'e2ee') !== grant.keptMaterial.mode) throw invalid();
     if (grant.keptMaterial.mode === 'plain' && grant.keptMaterial.partA.scope.accountId !== accountId) throw invalid();
     const [home, account, machine, runOnly] = await Promise.all([

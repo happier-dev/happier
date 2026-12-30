@@ -5,8 +5,15 @@ import type { DecisionHistoryRow, DecisionOutcomeItem } from '@/activity/history
 import { useDecisionHistory } from '@/activity/history/useDecisionHistory';
 import { useDecisionOutcomes } from '@/activity/history/useDecisionOutcomes';
 import { usePersonalDecisionHistoryPage } from '@/activity/history/usePersonalDecisionHistoryPage';
+import { LeadAnswerRead } from '@/components/inbox/lead/LeadAnswerRead';
+import { describeLeadAnswerRule } from '@/components/inbox/lead/leadAnswerPresentation';
+import { LeadAnswerSection } from '@/components/inbox/lead/LeadAnswerSection';
 import { useIsFocused, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useStorage } from '@/sync/domains/state/storage';
+import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { send as sendQuestionCorrection, useQuestionCorrections } from '@/sync/ops/questionCorrection/questionCorrection';
+import { t } from '@/text';
+import { isLeadAnswer, useAnsweringAgentName, useAutomationAnswererName, type LeadTrigger } from './automationAnswerer';
 import { DecisionDetail } from './DecisionDetail';
 import { wasAnsweredForPerson } from './decisionPresentation';
 import { DecisionHistoryView, type DecisionHistoryShow } from './DecisionHistoryView';
@@ -36,19 +43,61 @@ export const DecisionHistoryPage = React.memo(function DecisionHistoryPage() {
         router.replace({ pathname: '/inbox/history', params: next === 'forYou' ? { show: next } : {} } as never);
     }, [router]);
     const canFilter = show === 'forYou' || history.rows.some(wasAnsweredForPerson);
+    const activeScope = useStorage(state => state.profileScope);
+    const questionsLoading = history.status === 'loading' || history.status === 'idle';
     const renderDetail = React.useCallback((row: DecisionHistoryRow, asPage: boolean) => (
-        <OpenDecision key={row.key} row={row} asPage={asPage} onClose={close} />
-    ), [close]);
-    return <DecisionHistoryView history={history} selectedKey={selectedKey} onSelect={select} renderDetail={renderDetail}
-        show={show} onShow={canFilter ? setShow : undefined} />;
+        <OpenDecision key={row.key} row={row} asPage={asPage} onClose={close} decisions={history.rows} questionsLoading={questionsLoading} />
+    ), [close, history.rows, questionsLoading]);
+    if (!activeScope) return <DecisionHistoryView history={history} selectedKey={selectedKey} onSelect={select} renderDetail={renderDetail}
+        show={show} onShow={canFilter ? setShow : undefined} leadTrigger={null} />;
+    return (
+        <LeadAnswerRead scope={activeScope} decisions={history.rows} questionsLoading={questionsLoading}>
+            {read => <DecisionHistoryView history={history} selectedKey={selectedKey} onSelect={select} renderDetail={renderDetail}
+                show={show} onShow={canFilter ? setShow : undefined} leadTrigger={read.lead ? read.lead.triggerId ?? null : undefined}
+                lead={<LeadAnswerSection lead={read.lead} reading={read.reading} onOpen={read.open} onReadAgain={read.readAgain} />} />}
+        </LeadAnswerRead>
+    );
+});
+
+type OpenDecisionProps = Readonly<{
+    row: DecisionHistoryRow;
+    asPage: boolean;
+    onClose: () => void;
+    decisions: readonly DecisionHistoryRow[];
+    questionsLoading: boolean;
+}>;
+
+/** An answer a rule let through also reads that rule: what it says now, and the way to change it. */
+const OpenDecision = React.memo(function OpenDecision(props: OpenDecisionProps) {
+    const router = useRouter();
+    const { row } = props;
+    const { answeredThrough } = row;
+    const { scope } = row.source;
+    if (!answeredThrough) return <OpenDecisionDetail {...props} leadTrigger={null} />;
+    return (
+        <LeadAnswerRead scope={scope} decisions={props.decisions} questionsLoading={props.questionsLoading}>
+            {({ lead, open }) => {
+                const leadTrigger = lead ? lead.triggerId ?? null : undefined;
+                if (lead && isLeadAnswer(row, leadTrigger)) {
+                    return <OpenDecisionDetail {...props} leadTrigger={leadTrigger} rule={describeLeadAnswerRule(lead) ?? t('inbox.work.lead.ruleOff')} onChangeRule={open} />;
+                }
+                // Another Workflow's own trigger answered: its rule is changed in that Workflow.
+                const definitionId = lead ? answeredThrough.workflowDefinitionId : undefined;
+                return <OpenDecisionDetail {...props} leadTrigger={leadTrigger} onChangeRule={definitionId
+                    ? () => router.push(createWorkflowDefinitionRoute(definitionId, scope.serverId) as never) : undefined} />;
+            }}
+        </LeadAnswerRead>
+    );
 });
 
 /** One open decision with its own reads: only what the person looks at asks what came of it. */
-const OpenDecision = React.memo(function OpenDecision(props: Readonly<{ row: DecisionHistoryRow; asPage: boolean; onClose: () => void }>) {
+function OpenDecisionDetail(props: OpenDecisionProps & Readonly<{ leadTrigger: LeadTrigger; rule?: string; onChangeRule?: () => void }>) {
     const router = useRouter();
     const { row } = props;
     const outcomes = useDecisionOutcomes(row, true);
     const corrections = useQuestionCorrections(row);
+    const name = useAutomationAnswererName(row, props.leadTrigger);
+    const automationName = useAnsweringAgentName(row, props.leadTrigger) ?? name;
     const { sessionId, scope } = row.source;
     const openSource = React.useCallback(() => { router.push(createActivitySurfaceSessionRoute(sessionId, scope.serverId) as never); }, [router, scope.serverId, sessionId]);
     const openOutcome = React.useCallback((item: DecisionOutcomeItem) => {
@@ -60,5 +109,6 @@ const OpenDecision = React.memo(function OpenDecision(props: Readonly<{ row: Dec
     const runId = row.answeredBy?.kind === 'automation' ? row.answeredBy.workflowRunId : undefined;
     const openRun = React.useCallback(() => { router.push(`/workflows/runs/${encodeURIComponent(runId!)}?serverId=${encodeURIComponent(scope.serverId)}` as never); }, [router, runId, scope.serverId]);
     return <DecisionDetail row={row} outcomes={outcomes} corrections={corrections} onSendCorrection={sendQuestionCorrection}
-        onOpenSource={openSource} onOpenOutcome={openOutcome} onOpenRun={runId ? openRun : undefined} onClose={props.onClose} asPage={props.asPage} />;
-});
+        onOpenSource={openSource} onOpenOutcome={openOutcome} onOpenRun={runId ? openRun : undefined}
+        automationName={automationName} rule={props.rule} onChangeRule={props.onChangeRule} onClose={props.onClose} asPage={props.asPage} />;
+}

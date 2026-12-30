@@ -3,13 +3,21 @@ import * as React from 'react';
 import type { DecisionHistoryResult, DecisionHistoryRow, DecisionOutcomesResult } from '@/activity/history/decisionHistoryTypes';
 import { DecisionDetail } from '@/components/inbox/history/DecisionDetail';
 import { DecisionHistoryView, type DecisionHistoryShow } from '@/components/inbox/history/DecisionHistoryView';
+import { LeadAnswerSection } from '@/components/inbox/lead/LeadAnswerSection';
+import { describeLeadAnswerRule } from '@/components/inbox/lead/leadAnswerPresentation';
+import { LEAD_ANSWER_WINDOW_CHROME, LeadAnswerWindow } from '@/components/inbox/lead/LeadAnswerWindow';
+import { Modal, type CustomModalInjectedProps } from '@/modal';
+import type { LeadAnswerRule, LeadAnswers, LeadAnswerStays } from '@/activity/leadAnswers/leadAnswerTypes';
 import type { Question } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import type { QuestionCorrection, QuestionCorrectionsResult } from '@/sync/ops/questionCorrection/questionCorrectionTypes';
 
 export type DecisionHistorySpecimenState = 'populated' | 'partial' | 'empty' | 'loading';
+/** `fails`: a change switches the rule off and then can't be saved. */
+export type LeadAnswerSpecimenState = 'off' | 'on' | 'loading' | 'unavailable' | 'fails';
 
 const SCOPE = { serverId: 'specimen-home', accountId: 'account-you' } as const;
 const MINUTE = 60_000;
+const LEAD_TRIGGER = 'specimen-lead';
 
 function question(text: string, options: readonly (readonly [string, string])[]): Question {
     return { canonical: true, answerKey: 'answer', question: text, multiSelect: false, required: true, selection: 'single',
@@ -34,7 +42,7 @@ function rowsAt(now: number): DecisionHistoryRow[] {
             ['The empty chair', 'Calmer, but only one product.'],
             ['The picnic', 'People in it. The licence ends in May.'],
         ])] }, 'The garden table'),
-        decision('spelling', now - 41 * MINUTE, 'Catalogue texts', { kind: 'question', answeredBy: { kind: 'automation', workflowRunId: 'run-1' },
+        decision('spelling', now - 41 * MINUTE, 'Catalogue texts', { kind: 'question', answeredBy: { kind: 'automation', workflowRunId: 'run-1' }, answeredThrough: { triggerId: LEAD_TRIGGER },
             reason: 'You chose the British spelling for the winter catalogue too.',
             questions: [question('“Colour” or “color” in the catalogue?', [['Colour', 'As on the shop’s other pages.'], ['Color', 'As in the supplier’s texts.']])] }, 'Colour'),
         decision('push', now - 64 * MINUTE, 'Spring landing page', { kind: 'approval', tool: 'Bash', approvalSubject: 'Push the branch spring-sale to GitHub', approvalChange: 'unrecorded', answeredBy: undefined }),
@@ -53,9 +61,52 @@ const OUTCOMES: Readonly<Record<string, DecisionOutcomesResult['items']>> = {
     discount: [{ key: 'o3', kind: 'message', at: Date.now() - 26 * 60 * MINUTE, title: 'Newsletter sent to 4,200 customers', open: { kind: 'session', session: { serverId: SCOPE.serverId, sessionId: 'discount' }, messageId: 'm2' } }],
 };
 
+const LEAD_FACTS: Readonly<Record<string, Readonly<{ kind: 'wording' | 'pictures' | 'money'; project: string }>>> = {
+    bowl: { kind: 'wording', project: 'shop' }, order: { kind: 'pictures', project: 'shop' }, fair: { kind: 'wording', project: 'office' },
+    swiss: { kind: 'money', project: 'shop' }, photographer: { kind: 'money', project: 'office' },
+};
+const LEAD_QUESTIONS = ([
+    ['bowl', 'Is it “soup bowl” or “deep plate” in the catalogue?', 'Soup bowl', 'Catalogue texts'],
+    ['order', 'Teapot before the mugs, or after?', 'Before, like last year', 'Spring landing page'],
+    ['fair', 'What do we call the craft fair in the report?', 'Spring fair', 'February numbers'],
+    ['swiss', 'Should Switzerland pay more for delivery?', 'Yes, €4 more', 'Delivery prices 2026'],
+    ['photographer', 'Pay the photographer now or in April?', 'In April', 'February numbers'],
+] as const).map(([id, text, answer, session], index) => decision(id, Date.now() - (index + 1) * 90 * MINUTE, session,
+    { kind: 'question', projectName: LEAD_FACTS[id]!.project, questions: [question(text, [[answer, '']])] }, answer));
+
+function useSpecimenLead(state: LeadAnswerSpecimenState | null, agent: string | null): LeadAnswers {
+    const [rule, setRule] = React.useState<LeadAnswerRule | null>(state === 'on' || state === 'fails' ? { kinds: ['wording', 'pictures'], projectIds: ['shop'] } : null);
+    return React.useMemo(() => ({
+        status: state === 'loading' || state === 'unavailable' ? state : 'ready', failure: state === 'unavailable' ? { ok: false, errorCode: 'signed_out', error: 'signed_out' } : undefined,
+        handler: agent ? { name: agent } : null, rule, suggested: { kinds: ['wording'], projectIds: ['shop'] },
+        projects: [{ id: 'shop', name: 'shop' }, { id: 'office', name: 'office' }],
+        preview: (tried, row) => {
+            const facts = LEAD_FACTS[row.key]!;
+            const because: LeadAnswerStays | null = facts.kind === 'money' ? 'money' : !tried.projectIds.includes(facts.project) ? 'project'
+                : !tried.kinds.includes(facts.kind) ? 'kind' : null;
+            return because ? { row, goesTo: 'person', because } : { row, goesTo: 'lead' };
+        },
+        save: async next => {
+            if (state === 'fails') { setRule(null); return { kind: 'failed', failure: { ok: false, errorCode: 'currentness_conflict', error: 'currentness_conflict' } }; }
+            setRule(next);
+            return { kind: 'saved' };
+        },
+        turnOff: async () => { setRule(null); return { kind: 'saved' }; },
+    }), [agent, rule, state]);
+}
+
+function SpecimenLeadWindow(props: Readonly<{ state: LeadAnswerSpecimenState | null; agent: string | null }> & CustomModalInjectedProps) {
+    const lead = useSpecimenLead(props.state, props.agent);
+    return <LeadAnswerWindow {...props} lead={lead} questions={LEAD_QUESTIONS} questionsLoading={false} onReadAgain={() => undefined} />;
+}
+
 /** Dev-only: the Inbox's History through its real view and detail. Fixture facts; a correction settles in this page only. */
-export function DecisionHistorySpecimen(props: Readonly<{ state: DecisionHistorySpecimenState; decision: string | null }>) {
+export function DecisionHistorySpecimen(props: Readonly<{ state: DecisionHistorySpecimenState; decision: string | null; lead?: LeadAnswerSpecimenState | null;
+    /** The Agent the rule names; most rules name none. */
+    leadAgent?: string | null }>) {
     const [show, setShow] = React.useState<DecisionHistoryShow>('all');
+    const lead = useSpecimenLead(props.lead ?? null, props.leadAgent ?? null);
+    const openLead = () => Modal.show({ component: SpecimenLeadWindow, props: { state: props.lead ?? null, agent: props.leadAgent ?? null }, chrome: LEAD_ANSWER_WINDOW_CHROME });
     const [rows] = React.useState(() => rowsAt(Date.now()));
     const [selected, setSelected] = React.useState(props.decision);
     const [corrections, setCorrections] = React.useState<Readonly<Record<string, readonly QuestionCorrection[]>>>({});
@@ -80,8 +131,8 @@ export function DecisionHistorySpecimen(props: Readonly<{ state: DecisionHistory
                 setTimeout(() => put('arrived'), 2_500);
                 return { localId, status: 'sending' };
             }}
-            onOpenSource={() => undefined} onOpenOutcome={() => undefined} onOpenRun={() => undefined} />;
+            onOpenSource={() => undefined} onOpenOutcome={() => undefined} onOpenRun={() => undefined} automationName={row.answeredThrough ? 'Claude' : undefined} rule={describeLeadAnswerRule(lead) ?? undefined} onChangeRule={openLead} onClose={() => setSelected(null)} />;
     };
     return <DecisionHistoryView history={history} selectedKey={selected} onSelect={setSelected} renderDetail={renderDetail}
-        show={show} onShow={setShow} />;
+        show={show} onShow={setShow} leadTrigger={LEAD_TRIGGER} lead={props.lead ? <LeadAnswerSection lead={props.lead === 'loading' ? null : lead} reading={props.lead === 'loading'} onOpen={openLead} onReadAgain={() => undefined} /> : null} />;
 }

@@ -43,8 +43,13 @@ export type DecisionDetailProps = Readonly<{
     onSendCorrection: SendQuestionCorrection;
     onOpenSource: () => void;
     onOpenOutcome: (item: DecisionOutcomeItem) => void;
-    /** An answer the lead gave: how it decided. */
+    /** An answer the lead gave: how it decided, and the rule that let it. */
     onOpenRun?: () => void;
+    /** Who an automatic answer came from; absent while that is being read. */
+    automationName?: string | null;
+    /** That rule as it stands now. */
+    rule?: string;
+    onChangeRule?: () => void;
     /** Beside the list the pane closes; as its own page it leads back. */
     onClose: () => void;
     asPage: boolean;
@@ -57,7 +62,7 @@ export type DecisionDetailProps = Readonly<{
 export const DecisionDetail = React.memo(function DecisionDetail(props: DecisionDetailProps) {
     const { row, outcomes, corrections, asPage } = props;
     const { theme } = useUnistyles();
-    const answerer = useDecisionAnswerer(row);
+    const answerer = useDecisionAnswerer(row, props.automationName);
     const sourceName = useDecisionSourceName(row, outcomes.sessionTitle);
     const questions = row.questions;
     const latest = corrections.corrections.at(-1);
@@ -137,9 +142,11 @@ export const DecisionDetail = React.memo(function DecisionDetail(props: Decision
                     </View>
                 )}
                 {row.reason && row.kind === 'question' ? <Text testID="decision-history.reason" selectable style={styles.reason}>{row.reason}</Text> : null}
-                {!draft && row.answeredBy?.kind === 'automation' && props.onOpenRun ? (
+                {!draft && props.rule ? <Text testID="decision-history.rule" style={styles.reason}>{props.rule}</Text> : null}
+                {!draft && row.answeredBy?.kind === 'automation' && (props.onOpenRun || props.onChangeRule) ? (
                     <View style={styles.leadLinks}>
                         {props.onOpenRun ? <TextLinkButton testID="decision-history.open-run" label={t('inbox.work.lead.openRun')} onPress={props.onOpenRun} /> : null}
+                        {props.onChangeRule ? <TextLinkButton testID="decision-history.change-rule" label={t('inbox.work.lead.changeRule')} onPress={props.onChangeRule} /> : null}
                     </View>
                 ) : null}
                 {draft ? <Text style={styles.reason}>{t('inbox.work.history.correctionGoesTo', { name: sourceName })}</Text> : (

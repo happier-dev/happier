@@ -6,7 +6,7 @@ import { logger } from '@/ui/logger';
 import { isAgentStructuredQuestionRequest, isDurableAgentStructuredQuestionRequest } from './requestKind';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
-import type { SessionQuestionContextV1, SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import type { SessionQuestionContextV1, SessionQuestionHandlerV1, SessionQuestionKindV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { StructuredQuestionAnswerDetailsV1, StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import type {
     AgentStateOutstandingRequest,
@@ -36,6 +36,7 @@ export type PermissionRequestCoordinatorRequest = Readonly<{
     nativeChoices?: NativePermissionChoicesV1 | null;
     nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
+    questionKind?: SessionQuestionKindV1;
     currentHandler?: SessionQuestionHandlerV1;
     requestId: string;
     toolName: string;
@@ -62,6 +63,7 @@ export type PermissionRequestCoordinatorContext = Readonly<{
     nativeChoices?: NativePermissionChoicesV1 | null;
     nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
+    questionKind?: SessionQuestionKindV1;
     currentHandler?: SessionQuestionHandlerV1;
     requestId: string;
     toolName: string;
@@ -108,6 +110,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
         nativeChoices?: NativePermissionChoicesV1 | null;
         nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
         questionV1?: SessionQuestionContextV1;
+        questionKind?: SessionQuestionKindV1;
         currentHandler?: SessionQuestionHandlerV1;
         requestId: string;
         toolName: string;
@@ -150,6 +153,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
             nativeChoices?: NativePermissionChoicesV1 | null;
             nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
             questionV1?: SessionQuestionContextV1;
+            questionKind?: SessionQuestionKindV1;
             currentHandler?: SessionQuestionHandlerV1;
             toolName: string;
             mcpTool?: ResolvedMcpToolIdentityV1;
@@ -238,6 +242,7 @@ type PendingPermissionRequest<TResult> = {
     nativeChoices?: NativePermissionChoicesV1 | null;
     nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
+    questionKind?: SessionQuestionKindV1;
     currentHandler?: SessionQuestionHandlerV1;
     requestId: string;
     toolName: string;
@@ -386,6 +391,7 @@ export class PermissionRequestCoordinator<TResult> {
             toolInput: request.toolInput,
             createdAt,
             ...(request.questionV1 ? { questionV1: request.questionV1 } : {}),
+            ...(request.questionKind ? { questionKind: request.questionKind } : {}),
             ...(request.currentHandler ? { currentHandler: request.currentHandler } : {}),
             ...(request.mcpTool ? { mcpTool: request.mcpTool } : {}),
             ...(request.requesterAccountId ? { requesterAccountId: request.requesterAccountId } : {}),
@@ -421,6 +427,7 @@ export class PermissionRequestCoordinator<TResult> {
                 toolInput: entry.toolInput,
                 createdAt: entry.createdAt,
                 ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
+                ...(entry.questionKind ? { questionKind: entry.questionKind } : {}),
                 ...(entry.currentHandler ? { currentHandler: entry.currentHandler } : {}),
                 ...(entry.mcpTool ? { mcpTool: entry.mcpTool } : {}),
                 ...(entry.requesterAccountId ? { requesterAccountId: entry.requesterAccountId } : {}),
@@ -508,6 +515,7 @@ export class PermissionRequestCoordinator<TResult> {
                 toolInput: entry.toolInput,
                 createdAt: entry.createdAt,
                 ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
+                ...(entry.questionKind ? { questionKind: entry.questionKind } : {}),
                 ...(entry.currentHandler ? { currentHandler: entry.currentHandler } : {}),
                 ...(entry.mcpTool ? { mcpTool: entry.mcpTool } : {}),
                 ...(typeof entry.turnId === 'string' ? { turnId: entry.turnId } : {}),
@@ -538,6 +546,7 @@ export class PermissionRequestCoordinator<TResult> {
             toolInput: outstanding.toolInput,
             createdAt: outstanding.createdAt,
             ...(outstanding.questionV1 ? { questionV1: outstanding.questionV1 } : {}),
+            ...(outstanding.questionKind ? { questionKind: outstanding.questionKind } : {}),
             ...(outstanding.currentHandler ? { currentHandler: outstanding.currentHandler } : {}),
             ...(outstanding.mcpTool ? { mcpTool: outstanding.mcpTool } : {}),
             ...(typeof outstanding.turnId === 'string' ? { turnId: outstanding.turnId } : {}),
@@ -794,6 +803,7 @@ export class PermissionRequestCoordinator<TResult> {
                             toolInput: entry.toolInput,
                             createdAt: entry.createdAt,
                             ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
+                            ...(entry.questionKind ? { questionKind: entry.questionKind } : {}),
                             ...(entry.currentHandler ? { currentHandler: entry.currentHandler } : {}),
                             ...(typeof entry.turnId === 'string' ? { turnId: entry.turnId } : {}),
                             lifetime: entry.lifetime,
@@ -979,6 +989,7 @@ export class PermissionRequestCoordinator<TResult> {
                             toolInput: entry.toolInput,
                             createdAt: entry.createdAt,
                             ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
+                            ...(entry.questionKind ? { questionKind: entry.questionKind } : {}),
                             ...(entry.currentHandler ? { currentHandler: entry.currentHandler } : {}),
                             ...(typeof entry.turnId === 'string' ? { turnId: entry.turnId } : {}),
                             lifetime: entry.lifetime,
@@ -1261,6 +1272,7 @@ export class PermissionRequestCoordinator<TResult> {
                 toolInput: entry.toolInput,
                 createdAt: entry.createdAt,
                 ...(entry.questionV1 ? { questionV1: entry.questionV1 } : {}),
+                ...(entry.questionKind ? { questionKind: entry.questionKind } : {}),
                 ...(entry.currentHandler ? { currentHandler: entry.currentHandler } : {}),
                 ...(typeof entry.turnId === 'string' ? { turnId: entry.turnId } : {}),
                 lifetime: entry.lifetime,
@@ -1402,6 +1414,7 @@ function createPendingRequestFromOutstanding<TResult>(
         toolInput: outstanding.toolInput,
         createdAt: outstanding.createdAt,
         ...(outstanding.questionV1 ? { questionV1: outstanding.questionV1 } : {}),
+        ...(outstanding.questionKind ? { questionKind: outstanding.questionKind } : {}),
         ...(outstanding.currentHandler ? { currentHandler: outstanding.currentHandler } : {}),
         lifetime: outstanding.lifetime ?? lifetime,
         ...(typeof outstanding.turnId === 'string' ? { turnId: outstanding.turnId } : {}),

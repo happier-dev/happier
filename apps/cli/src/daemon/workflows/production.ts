@@ -2499,6 +2499,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   execution: WorkflowProductionExecutionDeps;
   resolveMaterializationHost?: (input: Readonly<{
     runId: string; workDepth: number; directory: string; originSessionId?: string;
+    placementOrigin?: WorkflowSessionConversation;
     restrictedLaunchFacts?: WorkflowMaterializationLaunchFacts;
     machineDriveReach?: import('@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1').MachineReachV1;
     machineDriveReachCallerMachineId?: string;
@@ -2817,9 +2818,32 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (repositoryWorkflow && !usesExistingRepositoryWorkflowCheckoutV1(repositoryProject)) {
         return refuse('source', WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1);
       }
+      let placementOrigin: WorkflowSessionConversation | undefined;
+      // The Home assigns a workspace-less Account lifecycle claim to the asking Session's Machine.
+      if (!storedWorkspace && !restricted && !frozen.success && target.target.kind === 'workflow'
+        && !scopeSessionId && lifecycleCause) {
+        const { evidence } = lifecycleCause;
+        let session: WorkflowSessionConversation | null;
+        try {
+          session = await params.execution.resolveExistingSessionConversation({
+            sessionId: evidence.sourceSessionId, machineId: params.machineId,
+            ...(claim.signal ? { signal: claim.signal } : {}),
+          });
+        } catch (error) {
+          return refuseSourceRead('source', error);
+        }
+        claim.signal?.throwIfAborted();
+        if (!session) return refuse('source', 'source_unavailable');
+        if (evidence.event === 'userActionRequired' && evidence.sourceProjectId !== undefined
+          && session.projectKey !== evidence.sourceProjectId) {
+          return refuse('workspace', 'workspace_conflict');
+        }
+        placementOrigin = session;
+      }
       const claimWorkspace: typeof storedDefinition.data.workspace = storedWorkspace ?? (
-        target.target.kind === 'workflow' && !scopeSessionId && actionEvidence?.machineId === params.machineId
-          ? { directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } : undefined
+        placementOrigin ? { directory: placementOrigin.directory }
+          : target.target.kind === 'workflow' && !scopeSessionId && actionEvidence?.machineId === params.machineId
+            ? { directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } : undefined
       );
       if (!claimWorkspace) return refuse('definition_payload', 'source_unavailable');
       const confirmTeam = async (census: WorkflowRunRecipientCensusResponseV1 | undefined, workflowId: string | null) => {
@@ -3279,6 +3303,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           directory: workspace.workspaceTarget.project.directory,
           ...(restricted ? { restrictedLaunchFacts: restricted.launchFacts } : {}),
           ...(originSessionId ? { originSessionId } : {}),
+          ...(placementOrigin ? { placementOrigin } : {}),
           ...(claim.signal ? { signal: claim.signal } : {}),
         });
       } catch (error) {

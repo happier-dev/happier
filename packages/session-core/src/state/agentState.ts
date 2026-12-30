@@ -2,7 +2,7 @@ import { z } from "zod/mini";
 import * as zMini from "zod/mini";
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionPermissionAnsweringClientCategoryV1Schema, NativePermissionChoiceAvailabilityV1Schema, NativePermissionChoicesV1Schema, NativePermissionChoiceAnswerV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
-import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema, SessionQuestionKindV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { ResolvedMcpToolIdentityV1Schema } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY, CurrentSessionPresentationStateV1Schema } from '@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1';
 import { SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1, SessionFollowRuleSourceEvidenceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
@@ -40,6 +40,7 @@ const AgentStateObjectSchema = z.looseObject({
         sidechainId: z.optional(z.unknown()),
         toolCallId: z.catch(z.optional(z.string().check(z.minLength(1))), undefined),
         questionV1: z.optional(SessionQuestionContextV1Schema),
+        questionKind: z.catch(z.optional(SessionQuestionKindV1Schema), undefined),
         currentHandler: z.optional(SessionQuestionHandlerV1Schema),
         [SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1]: z.optional(SessionFollowRuleSourceEvidenceV1Schema),
         replacedRequestCreatedAt: z.optional(z.number()),
@@ -64,6 +65,7 @@ const AgentStateObjectSchema = z.looseObject({
         turnId: z.catch(z.optional(z.string().check(z.trim(), z.minLength(1))), undefined),
         answeringClientCategory: zMini.catch(zMini.optional(SessionPermissionAnsweringClientCategoryV1Schema), undefined),
         questionV1: z.optional(SessionQuestionContextV1Schema),
+        questionKind: z.catch(z.optional(SessionQuestionKindV1Schema), undefined),
         currentHandler: z.optional(SessionQuestionHandlerV1Schema),
         answeredBy: z.optional(SessionQuestionHandlerV1Schema),
         status: z.enum(['canceled', 'denied', 'approved']),

@@ -1369,35 +1369,17 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(response?.input?.input).toContain(issue);
     expect(response?.input?.input).toContainEqual({ kind, summary: 'A deliberately lossy summary' });
   });
-  it.each([
-    { name: 'answer without a turn', decision: 'answer', turnId: undefined, answers: [{ question: 'choice', values: ['yes'] }] },
-    { name: 'answer with a turn', decision: 'answer', turnId: 'native-turn', answers: [{ question: 'choice', values: ['yes'] }] },
-    { name: 'abstain', decision: 'abstain', turnId: undefined, answers: undefined },
-    { name: 'missing answers', decision: 'answer', turnId: 'native-turn', answers: undefined },
-    { name: 'empty answers', decision: 'answer', turnId: 'native-turn', answers: [] },
-  ])('triages a native pending question ($name)', async ({ decision, turnId, answers }) => {
-    const reason = 'The person can choose';
+  it('leaves a pending question with its person when starting the triage Workflow by hand', async () => {
     const submit = vi.fn<NonNullable<ActionExecutorDeps['sessionUserActionAnswer']>>().mockResolvedValue({ ok: true });
     const h = harness({
-      agentResult: { decision, reason, ...(answers === undefined ? {} : { answers }) },
       triggeringPendingRequest: { requestId: 'native-question', kind: 'user_action', tool: 'question',
-        arguments: { questions: [{ id: 'choice', question: 'Continue?', options: [{ id: 'yes', label: 'Yes' }] }] },
-        ...(turnId === undefined ? {} : { turnId }) },
+        arguments: { questions: [{ id: 'choice', question: 'Continue?', options: [{ id: 'yes', label: 'Yes' }] }] } },
       sessionUserActionAnswer: submit,
-      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
-        approvalWaivedSurfaces: { 'session.user_action.answer': ['agent'] } }),
     });
     const { definition } = getWorkflowStarterExamplesV1().find(example => example.key === 'triage-session-questions')!;
     const outcome = await h.run(definition, { sourceSessionId: 'origin' });
-    if (decision === 'answer' && answers?.length) {
-      expect(outcome).toMatchObject({ state: 'succeeded' });
-      expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'origin', requestId: 'native-question', answers }));
-      expect(submit.mock.calls[0]?.[0].turnId).toBe(turnId);
-    } else {
-      // An answer without a choice is no valid result: the step waits for the person.
-      expect(outcome).toMatchObject(decision === 'abstain' ? { state: 'skipped', skippedReason: 'abstain' } : { state: 'interrupted' });
-      expect(submit).not.toHaveBeenCalled();
-    }
+    expect(outcome).toMatchObject({ state: 'skipped', skippedReason: 'no_work', skippedSummary: 'no_triggering_question' });
+    expect(submit).not.toHaveBeenCalled();
   });
   const participants = ['one', 'two'].map(sessionId => ({ kind: 'session' as const, session: { serverId: 'home', sessionId } }));
   it.each([

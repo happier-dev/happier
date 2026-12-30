@@ -1,4 +1,6 @@
-import type { z } from '../zodRuntimePolicy.js';
+import { z } from '../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { AgentQuestionAnswerRefusalV1Schema, readAgentQuestionAnswerRefusalV1 } from '../sessions/permissions/questionV1.js';
 import { type ApprovalProfileActionRowV1, type ApprovalProfileV1 } from './approvalProfileActionRowV1.js';
 export { ApprovalProfileV1Schema, type ApprovalProfileV1, ApprovalProfileActionRowV1Schema, ApprovalProfileSessionAttentionBoundsV1Schema,
   type ApprovalProfileActionRowV1, type ApprovalProfileSessionAttentionBoundsV1 } from './approvalProfileActionRowV1.js';
@@ -185,17 +187,17 @@ export function workflowApprovalProfileReachesStepV1(
 
 export type ApprovalProfileSessionAttentionActionIdV1 = 'session.permission.respond' | 'session.user_action.answer';
 
-export type ApprovalProfileSessionAttentionDecisionV1 =
-  | Readonly<{ allowed: true }>
-  | Readonly<{
-    allowed: false;
-    reason:
-      | 'no_profile_rule'
-      | 'action_disabled'
-      | 'danger_requires_explicit_rule'
-      | 'attention_kind_not_allowed'
-      | 'project_not_allowed';
-  }>;
+export const ApprovalProfileSessionAttentionDecisionV1Schema = lazyZodSchema(() => z.discriminatedUnion('allowed', [
+  z.strictObject({ allowed: z.literal(true) }),
+  z.strictObject({
+    allowed: z.literal(false),
+    reason: z.union([AgentQuestionAnswerRefusalV1Schema, z.enum([
+      'no_profile_rule', 'action_disabled', 'danger_requires_explicit_rule', 'attention_kind_not_allowed',
+      'project_not_allowed', 'question_kind_not_allowed', 'no_triggering_question',
+    ])]),
+  }),
+]));
+export type ApprovalProfileSessionAttentionDecisionV1 = z.infer<typeof ApprovalProfileSessionAttentionDecisionV1Schema>;
 
 export function resolveInheritedApprovalProfileIdV1(
   requestedId: string | null | undefined,
@@ -438,20 +440,33 @@ export function evaluateApprovalProfileSessionAttentionAutoDecisionV1(params: Re
   attentionKind: z.infer<typeof FollowNeedsYouTypeV1Schema>;
   safety: 'safe' | 'danger';
   projectId?: string | null;
+  question?: Parameters<typeof readAgentQuestionAnswerRefusalV1>[0];
 }>): ApprovalProfileSessionAttentionDecisionV1 {
   const row = params.profile?.actions?.[params.actionId];
   const bounds = row?.sessionAttention;
   if (!row || !bounds) return { allowed: false, reason: 'no_profile_rule' };
   if (row.enabled === false) return { allowed: false, reason: 'action_disabled' };
+  const scopedQuestion = params.question !== undefined || bounds.allowedQuestionKinds !== undefined;
+  if (scopedQuestion) {
+    if (!params.question || bounds.allowedQuestionKinds === undefined) {
+      return { allowed: false, reason: 'no_profile_rule' };
+    }
+    const refusal = readAgentQuestionAnswerRefusalV1(params.question);
+    if (refusal) return { allowed: false, reason: refusal };
+    const questionKind = params.question.questionKind;
+    if (questionKind === undefined || !bounds.allowedQuestionKinds.includes(questionKind)) {
+      return { allowed: false, reason: 'question_kind_not_allowed' };
+    }
+  }
   if (params.safety === 'danger' && bounds.allowDanger !== true) {
     return { allowed: false, reason: 'danger_requires_explicit_rule' };
   }
   if (bounds.allowedAttentionKinds !== undefined && !bounds.allowedAttentionKinds.includes(params.attentionKind)) {
     return { allowed: false, reason: 'attention_kind_not_allowed' };
   }
-  if (bounds.allowedProjectIds !== undefined) {
+  if (scopedQuestion || bounds.allowedProjectIds !== undefined) {
     const normalizedProjectId = typeof params.projectId === 'string' ? params.projectId.trim() : '';
-    if (!normalizedProjectId || !bounds.allowedProjectIds.includes(normalizedProjectId)) {
+    if (!normalizedProjectId || !bounds.allowedProjectIds?.includes(normalizedProjectId)) {
       return { allowed: false, reason: 'project_not_allowed' };
     }
   }

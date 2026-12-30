@@ -7,6 +7,13 @@ import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { buildWorkflowActionContext } from "../../../../cli/src/daemon/workflows/workflowActionContext";
+import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol/machines/machineStoredContent";
+import { ensureOtherComputerSignInInTx } from "@/app/auth/accountSignIns";
+import { setMachineAccessGrantInTx } from "@/app/machines/machineAccess";
+import { inTx } from "@/storage/inTx";
+import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
+import { createAutomation } from "./automationCrudService";
 import { claimAutomationRun } from "./automationClaimService";
 import { automationRunCauseSelect } from "./automationPersistenceSelect";
 import { decodeAutomationRunCause } from "./automationRunCauseCodec";
@@ -104,5 +111,60 @@ describe("Session lifecycle Automation source Project", () => {
         });
         expect.soft(decide(sourceProjectId)).toEqual({ allowed: true });
         expect(decide("workspace-other")).toEqual({ allowed: false, reason: "project_not_allowed" });
+    });
+
+    it.each(["owner", "someone else"] as const)("routes an unplaced Account lifecycle trigger only to the owner's source computer (%s)", async custodian => {
+        const sourceProjectId = `project-source-${randomUUID()}`;
+        const asking = await source({ projectKey: sourceProjectId });
+        const machineAccountId = custodian === "owner" ? asking.accountId : (await source()).accountId;
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        await db.machine.create({ data: {
+            id: machineId, accountId: machineAccountId, active: true, accessClass: "full", installationId,
+            metadata: encodePlainMachineStoredContent({
+                host: "source-machine", platform: "linux", happyCliVersion: "0.3.0", homeDir: "/home/test", happyHomeDir: "/home/test/.happier",
+            }),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
+        } });
+        if (custodian !== "owner") {
+            await makeShareEligibleForTest(machineAccountId, asking.accountId);
+            await expect(inTx(tx => setMachineAccessGrantInTx(tx, {
+                machineId, actorAccountId: machineAccountId, principal: { kind: "account", accountId: asking.accountId },
+                level: "view", accessClass: "full",
+            }))).resolves.toMatchObject({ kind: "saved" });
+            await inTx(tx => ensureOtherComputerSignInInTx(tx, asking.accountId, machineId));
+        }
+        await db.session.update({ where: { id: asking.sessionId }, data: {
+            runtimeMachineTarget: { homeId: serverId, sessionId: asking.sessionId, accountId: asking.accountId,
+                machineId, installationId },
+        } });
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const automation = await createAutomation({ accountId: asking.accountId, input: {
+            automationId: randomUUID(), workflowDefinitionId: "builtin:keep-going", name: "Unplaced lifecycle", enabled: true,
+            assignments: [],
+            executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, placement: "source_session",
+                workflow: { t: "plain", v: { executionTarget: { kind: "session" } } } },
+            triggers: [{ triggerId, trigger: { kind: "sessionLifecycle", enabled: true, events: ["userActionRequired"],
+                policy: { kind: "everyMatch" } } }],
+        } });
+        expect(await db.automationAssignment.count({ where: { automationId: automation.id } })).toBe(0);
+        const before = await db.session.findUniqueOrThrow({ where: { id: asking.sessionId }, select: { agentStateVersion: true } });
+        const written = await updateSessionAgentState({
+            actorUserId: asking.accountId, sessionId: asking.sessionId, expectedVersion: before.agentStateVersion,
+            agentStateCiphertext: "{}",
+            userActionRequiredOccurrences: [{ requestId: `request-${asking.suffix}`, sourceTurnId: asking.turnId,
+                requestKind: "user_action", occurredAt: Date.now(), followEvent: { kind: "needs_you", type: "decision" } }],
+        });
+        expect(written).toMatchObject({ ok: true });
+        if (custodian !== "owner") {
+            expect(await db.automationRun.count({ where: { triggerId } })).toBe(0);
+            return;
+        }
+        const claimed = await claimAutomationRun({ accountId: asking.accountId, machineId, leaseDurationMs: 60_000 });
+        expect(claimed.run).toMatchObject({ triggerId });
+        if (!claimed.run) throw new Error("The source computer did not claim the Run");
+        expect(decodeAutomationRunCause(claimed.run)).toMatchObject({
+            triggerKind: "sessionLifecycle", evidence: { sourceProjectId, sourceSessionId: asking.sessionId },
+        });
     });
 });

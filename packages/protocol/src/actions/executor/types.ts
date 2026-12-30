@@ -775,6 +775,8 @@ export type ActionExecutorContext = Readonly<{
   automaticDeploymentSourceOwner?: ActionExecutorContext['automaticDeploymentOwner'];
   /** Host-bound source Session project identity for scoped sessionAttention approval bounds. */
   sessionAttentionProjectId?: string | null;
+  /** Host-only decision from the status Action that produced this Run's triggering question. */
+  triggeringQuestionDecision?: import('../approvalProfiles.js').ApprovalProfileSessionAttentionDecisionV1;
   /** Existing invocation's host transport, retained across contributed dispatch; never wire authority. */
   actionAutomationPort?: import('./actionAutomationAdmission.js').ActionAutomationPortV1;
   /** One lazy exact-Session origin projection shared by matching and any subsequent Ask. */
@@ -3640,6 +3642,8 @@ export type ActionExecutorDeps = Readonly<{
   sessionUserActionAnswer?: (args: Readonly<{
     sessionId: string;
     context?: ActionExecutorContext;
+    /** Exact occurrence and Action input verified by the approved replay. Host only. */
+    reviewedAnswer?: true;
     requestId?: string | null;
     turnId?: string;
     requestCreatedAt?: number;

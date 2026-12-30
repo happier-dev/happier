@@ -10141,7 +10141,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (dispatchSessionWorkResult !== null) return dispatchSessionWorkResult;
         const dispatchSessionTranscriptResult = await dispatchSessionTranscript({ actionId, data, deps, ctx });
         if (dispatchSessionTranscriptResult !== null) return dispatchSessionTranscriptResult;
-        const dispatchSessionControls2Result = await dispatchSessionControls2({ actionId, parsed, ctx, deps, data, isSameHome,
+        const dispatchSessionControls2Result = await dispatchSessionControls2({ actionId, admittedInput, parsed, ctx, deps, data, isSameHome,
           executeFollowUp: (childId, childInput, childContext) => executeChild(childId, childInput, childContext, false) });
         if (dispatchSessionControls2Result !== null) return dispatchSessionControls2Result;
         const dispatchSessionAwarenessResult = await dispatchSessionAwareness({ actionId, admittedInput, deps, ctx, data, sameHome: (left, right) => isSameHome(left, right, ctx) });

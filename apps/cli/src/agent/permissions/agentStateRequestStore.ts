@@ -25,14 +25,14 @@ import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { SessionPermissionApprovalReviewerClaimV1Schema, SessionPermissionAccountUserDecisionActorV1Schema, SessionPermissionAutomationDecisionActorV1Schema, SessionPermissionExternalHumanDecisionActorV1Schema, SessionPermissionIdempotencyKeyV1Schema, SessionPermissionSourceRefV1Schema, SessionPermissionSourceRevisionOrEpochV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { SessionTurnUsageWaitV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
-import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema, SessionQuestionKindV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import type { TranscriptSessionPort } from '@/api/session/transcriptPort';
 import { readForegroundAgentRequestFollowEvent as readRequestFollowEvent } from './activeForegroundRequests';
 import type { FollowEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import type { SessionActivityChangedResult } from '@/daemon/sessions/sessionActivityChangedContract';
 import { SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1, projectSessionFollowRuleSharedSourceEvidenceV1, SessionFollowRuleSourceEvidenceV1Schema, type SessionFollowRuleSourceEvidenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
-import type { SessionQuestionContextV1, SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import type { SessionQuestionContextV1, SessionQuestionHandlerV1, SessionQuestionKindV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { StructuredQuestionAnswerDetailsV1, StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { ResolvedMcpToolIdentityV1Schema, type ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -239,6 +239,7 @@ export type AgentStateOutstandingRequest = Readonly<{
     nativeChoices?: NativePermissionChoicesV1 | null;
     nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
+    questionKind?: SessionQuestionKindV1;
     currentHandler?: SessionQuestionHandlerV1;
     createdAt: number;
     mcpTool?: ResolvedMcpToolIdentityV1;
@@ -304,6 +305,7 @@ type AgentStateRequestPublication = Readonly<{
     nativeChoices?: NativePermissionChoicesV1 | null;
     nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
+    questionKind?: SessionQuestionKindV1;
     currentHandler?: SessionQuestionHandlerV1;
     createdAt: number;
     mcpTool?: import('@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1').ResolvedMcpToolIdentityV1;
@@ -380,6 +382,7 @@ export type AgentStateRequestCompletion = Readonly<{
         nativeChoices?: NativePermissionChoicesV1 | null;
         nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
         questionV1?: SessionQuestionContextV1;
+        questionKind?: SessionQuestionKindV1;
         currentHandler?: SessionQuestionHandlerV1;
         mcpTool?: ResolvedMcpToolIdentityV1;
         toolInput: unknown;
@@ -1259,10 +1262,12 @@ export class AgentStateRequestStore {
                 const retained = readAgentStateRequestMetadata(existingOutstanding);
                 const candidate = { ...entry,
                     ...(!entry.questionV1 && retained.questionV1 ? { questionV1: retained.questionV1 } : {}),
+                    ...(!entry.questionKind && retained.questionKind ? { questionKind: retained.questionKind } : {}),
                 };
                 if (isSameAgentStateRequestOccurrence(existingOutstanding, candidate)) {
                     // Rebinding an existing host must not select the handler again.
                     if (retained.questionV1) entry.questionV1 = retained.questionV1;
+                    if (retained.questionKind) entry.questionKind = retained.questionKind;
                     if (retained.currentHandler) entry.currentHandler = retained.currentHandler;
                 }
             }
@@ -2318,6 +2323,7 @@ type AgentStateRequestMetadata = Readonly<{
     nativeChoices?: NativePermissionChoicesV1 | null;
     nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
+    questionKind?: SessionQuestionKindV1;
     currentHandler?: SessionQuestionHandlerV1;
     source?: string;
     turnId?: string;
@@ -2439,11 +2445,13 @@ function readAgentStateRequestMetadata(entry: unknown): AgentStateRequestMetadat
     const owner = normalizePermissionRequestOwner(record.owner, 'stored');
     const mcpTool = ResolvedMcpToolIdentityV1Schema.safeParse(record.mcpTool);
     const question = SessionQuestionContextV1Schema.safeParse(record.questionV1);
+    const questionKind = SessionQuestionKindV1Schema.safeParse(record.questionKind);
     const handler = SessionQuestionHandlerV1Schema.safeParse(record.currentHandler);
     return {
         ...(record.nativeChoices !== undefined ? { nativeChoices: nativeChoices.success ? nativeChoices.data : null } : {}),
         ...(availability?.success ? { nativeChoiceAvailability: availability.data } : {}),
         ...(question.success ? { questionV1: question.data } : {}),
+        ...(questionKind.success ? { questionKind: questionKind.data } : {}),
         ...(handler.success ? { currentHandler: handler.data } : {}),
         ...(typeof record.source === 'string' ? { source: record.source } : {}),
         ...(turnId.success ? { turnId: turnId.data } : {}),
@@ -2464,6 +2472,7 @@ function applyAgentStateRequestMetadata(
         nativeChoices?: NativePermissionChoicesV1 | null;
         nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
         questionV1?: SessionQuestionContextV1;
+        questionKind?: SessionQuestionKindV1;
         currentHandler?: SessionQuestionHandlerV1;
         turnId?: string;
         lifetime?: 'turn' | 'occurrence';
@@ -2480,8 +2489,10 @@ function applyAgentStateRequestMetadata(
     if (metadata.nativeChoiceAvailability !== undefined) entry.nativeChoiceAvailability = metadata.nativeChoiceAvailability;
     const turnId = TurnIdSchema.safeParse(metadata.turnId);
     const question = SessionQuestionContextV1Schema.safeParse(metadata.questionV1);
+    const questionKind = SessionQuestionKindV1Schema.safeParse(metadata.questionKind);
     const handler = SessionQuestionHandlerV1Schema.safeParse(metadata.currentHandler);
     if (question.success) entry.questionV1 = question.data;
+    if (questionKind.success) entry.questionKind = questionKind.data;
     if (handler.success) entry.currentHandler = handler.data;
     const mcpTool = ResolvedMcpToolIdentityV1Schema.safeParse(metadata.mcpTool);
     if (mcpTool.success) entry.mcpTool = mcpTool.data;

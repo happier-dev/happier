@@ -163,6 +163,7 @@ export type WorkflowSessionConversation = Readonly<{
   sessionId: string;
   machineId: string;
   directory: string;
+  projectKey?: string | null;
   agentTarget?: WorkflowSessionAuthoringSelection['agentTarget'];
   runtimeSelection?: WorkflowSessionAuthoringSelection;
   /** Authenticated applied-mode catalog; desired launch intent is not evidence. */

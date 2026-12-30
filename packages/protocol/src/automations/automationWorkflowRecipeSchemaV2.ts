@@ -194,8 +194,8 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
     v: z.literal(2),
     templateVersion: z.number().check(z.int(), z.nonnegative(), z.int()),
     workflow: AutomationStoredContentEnvelopeV1Schema,
-    /** An Account Action Link has no definition assignment. Its occurrence supplies the Machine. */
-    placement: z.optional(z.literal('action_invocation')),
+    /** Account triggers that take their Machine from an Action invocation or the source Session. */
+    placement: z.optional(z.enum(['action_invocation', 'source_session'])),
     managedTarget: z.optional(z.nullable(AutomationManagedTargetV1Schema)),
     /** Content-free managed preset placement for unattended/scheduled sandbox acquisition. */
     presetTarget: z.optional(z.strictObject({
@@ -217,9 +217,13 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
       context,
       'Automation workflow definition recipe exceeds its UTF-8 byte limit',
     );
+    if (value.placement === 'source_session'
+      && (value.presetTarget || value.poolTarget || value.deploymentEnvironment || value.privateProvisionArm || value.managedTarget)) {
+      context.addIssue({ code: 'custom', path: ['placement'], message: 'A source Session supplies the entire placement' });
+    }
     if (value.workflow.t === 'plain') {
       const definition = definitionSchema.safeParse(value.workflow.v);
-      if (!definition.success || (definition.data.workspace === undefined) !== (value.placement === 'action_invocation')) {
+      if (!definition.success || (definition.data.workspace === undefined) !== (value.placement !== undefined)) {
         context.addIssue({
           code: "custom",
           path: ['workflow'],

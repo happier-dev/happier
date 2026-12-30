@@ -174,6 +174,8 @@ export type AutomationRunAdmissionRequest = Readonly<{
     automationId: string;
     /** Invocation placement, frozen on this Run rather than the consent definition. */
     runTargetMachineId?: string;
+    /** Routing from the admitted lifecycle publisher's own source Session. */
+    sourceSessionMachineId?: string;
     now: Date;
     cause: AutomationRunCause;
     triggerEvidenceEnvelope?: string | null;
@@ -631,7 +633,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     triggersById: ReadonlyMap<string, AutomationAdmissionTrigger>;
     oneTimeWakeBindings: ManagedWakeBindings;
     scopedConversationMatches: boolean;
-    invocationPlacement: boolean;
+    placement: Extract<ParsedAutomationTemplate, { kind: 'workflow' }>['recipe']['placement'];
     runTargetAdmission: WorkflowMachineAdmission | undefined;
     assignmentAccessDenied: Readonly<{ some: boolean; all: boolean }>;
     pausedBotSessionIds: ReadonlySet<string>;
@@ -774,6 +776,10 @@ function prepareAutomationRunAdmission(params: Readonly<{
             ? "machine_presence_at_due_unavailable" : "machine_offline"
         : null;
     const target = params.request.runTargetMachineId === undefined ? undefined : params.runTargetAdmission;
+    if (params.placement === 'source_session'
+        && (target?.kind !== 'admitted' || target.custodianAccountId !== automation.accountId)) {
+        return { kind: "ineligible", reason: "target_unavailable" };
+    }
     const targetAssignments = target?.kind === 'admitted' && target.availability === 'available' && target.effectiveAccessClass !== 'restricted'
         ? [{ machineId: target.machineId, priority: 0, admittedMachineRole: target.role,
             machine: { accountId: target.custodianAccountId, installationId: target.installationId } }] : [];
@@ -815,7 +821,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
             if (cause.kind === "manual" && params.assignmentAccessDenied.some) {
                 return { kind: "ineligible", reason: "target_unavailable" };
             }
-            return { kind: "ineligible", reason: params.invocationPlacement && cause.kind === "trigger"
+            return { kind: "ineligible", reason: params.placement === 'action_invocation' && cause.kind === "trigger"
                 && cause.triggerKind === "action" ? "machineRequired" : "noEnabledAssignment" };
         }
     }
@@ -1500,15 +1506,17 @@ export async function admitAutomationRunsTx(params: Readonly<{
         return parsed?.kind === "workflow" ? [[automation.id, parsed.recipe] as const] : [];
     }));
     const placedAdmissions = eligibleAdmissions.map(({ request, cause, position }) => {
-        const invocationPlacement = workflowRecipes.get(request.automationId)?.placement === "action_invocation";
-        const machineId = invocationPlacement && cause.kind === "trigger" && cause.triggerKind === "action"
-            ? cause.evidence.machineId : request.runTargetMachineId;
+        const placement = workflowRecipes.get(request.automationId)?.placement;
+        const machineId = placement === "source_session"
+            ? cause.kind === "trigger" && cause.triggerKind === "sessionLifecycle" ? request.sourceSessionMachineId : undefined
+            : placement === "action_invocation" && cause.kind === "trigger" && cause.triggerKind === "action"
+                ? cause.evidence.machineId : request.runTargetMachineId;
         const pool = machineId === undefined ? workflowRecipes.get(request.automationId)?.poolTarget : undefined;
         const poolSelection = pool && (readAutomationMachinePoolSelection(params.presetPoolSelections?.get(request.automationId), pool)
             ?? params.onUnpreparedPool?.()
             ?? { kind: 'pool_unavailable' as const, ...pool, code: 'pool_no_available_machine' as const });
         return { request: { ...request, runTargetMachineId: poolSelection?.kind === 'pool_computer' ? poolSelection.machineId : machineId },
-            cause, invocationPlacement, position, poolSelection };
+            cause, placement, position, poolSelection };
     });
     const pausedSessionRows = await collectTxChunks(
         automationPortableQueryChunks({ values: scopedSessionIds, bindingsPerValue: 1, fixedBindings: 0 }),
@@ -1696,7 +1704,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
     const oneTimeTargets = [...managedOneTimeMachineIds].map(machineId => ({ actorAccountId: params.accountId, machineId }));
     const oneTimeBindings = await readManagedWakeTargetBindingsInTx(params.tx, oneTimeTargets);
     const oneTimeWakeBindings = new Map(oneTimeTargets.map(({ machineId }, index) => [machineId, oneTimeBindings[index]]));
-    const prepared = placedAdmissions.map(({ request, cause, invocationPlacement, poolSelection }, index) => {
+    const prepared = placedAdmissions.map(({ request, cause, placement, poolSelection }, index) => {
         const cloudAutomation = automationsById.get(request.automationId);
         const cloudSiteId = cloudAutomation?.cloudSiteId;
         const cloudDataViewId = cloudAutomation?.cloudDataViewId;
@@ -1713,7 +1721,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
             triggersById,
             oneTimeWakeBindings,
             scopedConversationMatches: scopedConversationMatches[index] === true,
-            invocationPlacement,
+            placement,
             runTargetAdmission: request.runTargetMachineId === undefined ? undefined : machineAdmissions.get(request.runTargetMachineId),
             assignmentAccessDenied: cloudAutomation?.assignmentAccessDenied ?? { some: false, all: false },
             pausedBotSessionIds,

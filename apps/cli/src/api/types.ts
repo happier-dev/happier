@@ -940,6 +940,7 @@ export type AgentState = {
           /** Occurrence requests outlive incidental retirement of their producing turn. */
           lifetime?: 'turn' | 'occurrence'
           questionV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionContextV1
+          questionKind?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionKindV1
           currentHandler?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionHandlerV1
           /**
            * Optional provider-provided permission suggestions for this request.
@@ -990,6 +991,7 @@ export type AgentState = {
         turnId?: string,
         answeringClientCategory?: import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').SessionPermissionAnsweringClientCategoryV1,
         questionV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionContextV1,
+        questionKind?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionKindV1,
         currentHandler?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionHandlerV1,
         answeredBy?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionHandlerV1,
         structuredAnswersV1?: import('@happier-dev/protocol/tools/structuredQuestionAnswersV1').StructuredQuestionAnswersV1,

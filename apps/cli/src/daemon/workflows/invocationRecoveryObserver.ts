@@ -10,6 +10,7 @@ import { SessionOwnerCompatibilityViewV1Schema, readSessionModesMetadata } from 
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readAppliedSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
+import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
 import type { WorkflowSessionConversation } from './sessionStepExecutor';
 import { isAxiosError } from 'axios';
 import { discardPendingQueueV2Messages } from '@/api/session/pendingQueueV2Transport';
@@ -260,8 +261,10 @@ export async function resolveWorkflowSessionConversation(params: Readonly<{
     persistedMetadata: metadata,
   }).snapshot;
   const sessionRoles = readSessionRolesV1(metadata);
+  const projectKey = readSessionProjectKeyProjection(target.rawSession);
   const conversation: WorkflowSessionConversation = {
     sessionId: target.sessionId, machineId: authorized.machineId, directory,
+    ...(projectKey === undefined ? {} : { projectKey }),
     ...(target.rawSession.origin ? { origin: target.rawSession.origin } : {}),
     ...(target.rawSession.workDepth === undefined ? {} : { workDepth: target.rawSession.workDepth }),
     ...(agentTarget ? { agentTarget } : {}),

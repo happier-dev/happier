@@ -1,5 +1,5 @@
 import { resolveFollowDeliveryV1, resolveRequestFollowEventV1, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
-import type { SessionQuestionContextV1, SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
+import { readAgentQuestionAnswerRefusalV1, type SessionQuestionContextV1, type SessionQuestionHandlerV1, type SessionQuestionKindV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 
 /** Facts opened by the bound Session's authenticated transport, not an agent payload. */
 export type QuestionSessionSnapshot = Readonly<{
@@ -26,9 +26,11 @@ export async function resolveOfflineQuestionHandler(input: Readonly<{
 export async function resolveInitialQuestionHandler(input: Readonly<{
     sessionId: string;
     questionV1?: Pick<SessionQuestionContextV1, 'lasting' | 'mode' | 'type'>;
+    questionKind?: SessionQuestionKindV1;
+    isSecret?: boolean;
     readSession: QuestionSessionReader;
 }>): Promise<SessionQuestionHandlerV1> {
-    if (input.questionV1?.lasting) return { kind: 'person' };
+    if (readAgentQuestionAnswerRefusalV1({ kind: 'user_action', ...input })) return { kind: 'person' };
     const worker = await input.readSession(input.sessionId);
     if (!worker?.managerSessionId || worker.managerSessionId === worker.sessionId) return { kind: 'person' };
     // A lead that a question doesn't wake would leave it unanswered until its next turn, so the person is asked.
@@ -46,10 +48,9 @@ export async function admitManagerQuestionAnswer(input: Readonly<{
     accountId: string;
     handler: SessionQuestionHandlerV1;
     question: boolean;
-    lasting: boolean;
     readSession: QuestionSessionReader;
 }>): Promise<boolean> {
-    if (!input.question || input.lasting || input.handler.kind !== 'session'
+    if (!input.question || input.handler.kind !== 'session'
         || input.handler.sessionId !== input.callerSessionId || input.callerSessionId === input.sessionId) return false;
     const worker = await input.readSession(input.sessionId);
     if (!worker || worker.accountId !== input.accountId) return false;

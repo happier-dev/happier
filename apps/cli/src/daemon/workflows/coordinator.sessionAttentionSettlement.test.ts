@@ -220,18 +220,49 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     { decision: 'abstain', expected: { state: 'skipped', skippedReason: 'abstain', skippedSummary: 'checked' } },
     { decision: 'timeout', expected: { state: 'interrupted', reason: 'workflow_step_timeout' } },
     { decision: 'error', expected: null },
+    { decision: 'wrongProject', expected: { state: 'skipped', skippedReason: 'no_work', skippedSummary: 'project_not_allowed' } },
+    { decision: 'missingProject', expected: { state: 'skipped', skippedReason: 'no_work', skippedSummary: 'project_not_allowed' } },
+    { decision: 'missingProjectBounds', expected: { state: 'skipped', skippedReason: 'no_work', skippedSummary: 'project_not_allowed' } },
+    { decision: 'dangerApproval', expected: { state: 'failed', reason: 'approvals_not_supported' } },
+    { decision: 'unknownKind', expected: { state: 'skipped', skippedReason: 'no_work', skippedSummary: 'question_kind_unknown' } },
+    { decision: 'wrongKind', expected: { state: 'skipped', skippedReason: 'no_work', skippedSummary: 'question_kind_not_allowed' } },
+    { decision: 'money', expected: { state: 'skipped', skippedReason: 'no_work', skippedSummary: 'question_money' } },
+    { decision: 'customerMessage', expected: { state: 'skipped', skippedReason: 'no_work', skippedSummary: 'question_customer_message' } },
+    { decision: 'lasting', expected: { state: 'skipped', skippedReason: 'no_work', skippedSummary: 'question_lasting' } },
+    { decision: 'permission', expected: { state: 'skipped', skippedReason: 'no_work', skippedSummary: 'permission_requires_person' } },
+    { decision: 'off', expected: { state: 'skipped', skippedReason: 'no_work', skippedSummary: 'action_disabled' } },
   ] as const)('FD3-2: uses the triggering question in the gallery starter ($decision)', async ({ decision, expected }) => {
     const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'triage-session-questions')!;
-    const definition = withoutWorkflowStepRole(
+    const configured = withoutWorkflowStepRole(
       { ...starter.definition, defaults: { ...starter.definition.defaults, agentTarget } }, 'triage',
     );
-    const triggeringRequest = { requestId: 'req-1', turnId: 'turn-1', kind: 'user_action' as const, tool: 'AskUserQuestion', arguments: { question: 'Continue?' } };
+    const definition: WorkflowDefinitionV1 = decision === 'dangerApproval' ? {
+      ...configured,
+      blocks: configured.blocks.map(block => block.kind === 'if' && block.id === 'act' ? {
+        ...block, otherwise: block.otherwise?.map(child => child.kind === 'action' ? {
+          ...child, input: { ...child.input, decision: { kind: 'literal', value: 'approve' } },
+        } : child),
+      } : block),
+    } : configured;
+    const questionKind = decision === 'unknownKind' ? undefined : decision === 'wrongKind' ? 'pictures'
+      : decision === 'money' ? 'money' : decision === 'customerMessage' ? 'customer_message' : 'wording';
+    const triggeringRequest = {
+      requestId: 'req-1', turnId: 'turn-1',
+      kind: decision === 'permission' ? 'permission' as const : 'user_action' as const,
+      tool: 'AskUserQuestion', arguments: { question: 'Continue?' },
+    };
+    const cause = decision === 'permission' ? AutomationRunCauseSchema.parse({
+      ...attentionCause, evidence: { ...attentionEvidence, requestKind: 'permission', attentionKind: 'approval' },
+    }) : attentionCause;
     const answers: unknown[] = [];
     const classifierInputs: unknown[] = [];
     const notifications: unknown[] = [];
     let statusReads = 0;
     const profile = ApprovalProfileV1Schema.parse({ id: 'safe-questions', name: 'Safe questions', actions: {
-      'session.user_action.answer': { sessionAttention: { allowedAttentionKinds: ['decision'], allowDanger: false } },
+      'session.user_action.answer': { enabled: decision !== 'off', sessionAttention: {
+        allowedAttentionKinds: ['decision'], allowDanger: false, allowedQuestionKinds: ['wording'],
+        ...(decision === 'missingProjectBounds' ? {} : { allowedProjectIds: ['shop'] }),
+      } },
     } });
     const session = projectSessionSummaryV1({ row: { id: 'sess-1', active: true, activeAt: 2000, createdAt: 1000, updatedAt: 2000 }, metadata: null, encryption: null });
     const executor = createActionExecutor({
@@ -239,9 +270,13 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
       sessionStatusGet: async () => {
         statusReads += 1;
         return { session, triggeringPendingRequest: triggeringRequest,
+          triggeringQuestion: { questionKind, lasting: decision === 'lasting' },
           pendingRequests: [{ ...triggeringRequest, requestId: 'unrelated', arguments: { question: 'Another question' } }, triggeringRequest] };
       },
-      sessionUserActionAnswer: async (request) => { answers.push(request.answers); return { ok: true }; },
+      sessionUserActionAnswer: async (request) => {
+        answers.push({ answers: request.answers, reason: request.reason, requestCreatedAt: request.requestCreatedAt });
+        return { ok: true };
+      },
       notificationsNotifyMe: async (request) => {
         notifications.push(request);
         return { attemptedChannels: 1, deliveredChannels: 1 };
@@ -260,7 +295,7 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
         const result: import('@happier-dev/protocol/json/strictJsonValue').JsonValue = decision === 'missingAnswers' ? { decision: 'answer', reason: 'checked' }
           : decision === 'questionOnly' ? { decision: 'answer', reason: 'checked', answers: [{ question }] }
           : decision === 'blankReason' ? { decision: 'answer', reason: '  ', answers: [answer] }
-          : { decision, reason: 'checked', answers: [answer] };
+          : { decision: decision === 'dangerApproval' || decision === 'missingProject' || decision === 'missingProjectBounds' ? 'answer' : decision, reason: 'checked', answers: [answer] };
         return { kind: 'completed', resultEncoding: 'typed', result };
       },
       action: {
@@ -270,19 +305,22 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
           ...buildWorkflowActionContext(execution),
           runtimeAccountId: 'requester', expectedAccountId: 'requester',
           approvalProfileId: profile.id, approvalProfile: { profile, resolution: { status: 'available', requestedId: profile.id } },
+          sessionAttentionProjectId: decision === 'wrongProject' ? 'studio' : decision === 'missingProject' ? null : 'shop',
         }),
       },
     });
-    const outcome = coordinator.run({ runId: `d3-gallery-${decision}`, definition, automationCause: attentionCause,
+    const outcome = coordinator.run({ runId: `d3-gallery-${decision}`, definition, automationCause: cause,
       inputs: { sourceSessionId: 'sess-1' }, executionTarget: { kind: 'session' },
       authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
     });
     if (expected) await expect(outcome).resolves.toMatchObject(expected);
     else await expect(outcome).rejects.toThrow('classifier failed');
     expect(statusReads).toBe(1);
-    expect(classifierInputs).toEqual([[triggeringRequest]]);
+    expect(classifierInputs).toEqual(expected && 'skippedReason' in expected && expected.skippedReason === 'no_work' ? [] : [[triggeringRequest]]);
     expect(notifications).toEqual([]);
-    expect(answers).toEqual(decision === 'answer' ? [[{ question: 'Continue?', values: ['Yes'] }]] : []);
+    expect(answers).toEqual(decision === 'answer' ? [{
+      answers: [{ question: 'Continue?', values: ['Yes'] }], reason: 'checked', requestCreatedAt: attentionCause.occurredAt,
+    }] : []);
   });
 
   it.each(['deny', 'allow'] as const)('FD3-2: a safe profile may deny a permission but holds a danger allow (%s)', async (decision) => {

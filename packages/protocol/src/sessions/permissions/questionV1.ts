@@ -19,12 +19,24 @@ export const SessionQuestionHandlerV1Schema = lazyZodSchema(() => z.discriminate
 ]));
 export type SessionQuestionHandlerV1 = z.infer<typeof SessionQuestionHandlerV1Schema>;
 
+export const SessionQuestionKindV1Schema = lazyZodSchema(() => z.enum([
+    'wording', 'pictures', 'money', 'customer_message',
+]));
+export type SessionQuestionKindV1 = z.infer<typeof SessionQuestionKindV1Schema>;
+
+export const SessionQuestionDelegationFactsV1Schema = lazyZodSchema(() => z.strictObject({
+    lasting: z.boolean(),
+    questionKind: z.catch(z.optional(SessionQuestionKindV1Schema), undefined),
+}));
+
+export type SessionQuestionDelegationFactsV1 = z.infer<typeof SessionQuestionDelegationFactsV1Schema>;
+
 export const SessionQuestionContextV1Schema = lazyZodSchema(() => z.strictObject({
+    lasting: z.boolean(),
     mode: z.enum(['wait', 'continue']),
     assumption: z.optional(NonemptyText),
     /** The agent's own recommendation, shown with the question; it never answers it. */
     recommendation: z.optional(NonemptyText),
-    lasting: z.boolean(),
     type: z.optional(z.enum(['decision', 'blocked'])),
     reason: z.optional(NonemptyText),
 }).check(z.superRefine((value, context) => {
@@ -33,6 +45,35 @@ export const SessionQuestionContextV1Schema = lazyZodSchema(() => z.strictObject
     }
 })));
 export type SessionQuestionContextV1 = z.infer<typeof SessionQuestionContextV1Schema>;
+
+export const AgentQuestionAnswerRefusalV1Schema = lazyZodSchema(() => z.enum([
+    'permission_requires_person', 'question_secret', 'question_lasting', 'question_kind_unknown', 'question_money', 'question_customer_message',
+]));
+export type AgentQuestionAnswerRefusalV1 = z.infer<typeof AgentQuestionAnswerRefusalV1Schema>;
+
+/** The hard boundaries shared by automatic answers and an explicit handover to an agent. */
+export function readAgentQuestionAnswerRefusalV1(request: Readonly<{
+    kind: 'permission' | 'user_action';
+    isSecret?: boolean;
+    questionKind?: SessionQuestionKindV1;
+    questionV1?: Pick<SessionQuestionContextV1, 'lasting'>;
+}>): AgentQuestionAnswerRefusalV1 | undefined {
+    if (request.kind === 'permission') return 'permission_requires_person';
+    if (request.isSecret) return 'question_secret';
+    if (request.questionV1?.lasting) return 'question_lasting';
+    if (!request.questionV1) return 'question_kind_unknown';
+    switch (request.questionKind) {
+        case 'wording':
+        case 'pictures':
+            return undefined;
+        case 'money':
+            return 'question_money';
+        case 'customer_message':
+            return 'question_customer_message';
+        default:
+            return 'question_kind_unknown';
+    }
+}
 // Routing and question identity remain closed beneath permissive stored reads.
 defineStoredReadProjection(SessionQuestionHandlerV1Schema, () => SessionQuestionHandlerV1Schema);
 defineStoredReadProjection(SessionQuestionContextV1Schema, () => SessionQuestionContextV1Schema);
@@ -41,6 +82,7 @@ const RaiseQuestionV1Schema = lazyZodSchema(() => z.strictObject({
     sessionId: z.optional(NonemptyText),
     mode: z.enum(['wait', 'continue']),
     type: z.enum(['decision', 'blocked']),
+    questionKind: z.optional(SessionQuestionKindV1Schema),
     assumption: z.optional(NonemptyText),
     recommendation: z.optional(NonemptyText),
     lasting: z.optional(z.boolean()),

@@ -96,8 +96,10 @@ export async function readUiSessionStatus(
     const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(metadata);
     const pending = listPendingRequests(readPendingRequestFactsFromSession(session), []);
     const pendingRequests = projectSessionStatusPendingRequestsV1(pending);
-    const triggeringPendingRequest = pendingRequest
-      ? pendingRequests[findSessionStatusPendingRequestIndex(pending, pendingRequest)] : undefined;
+    const selectedRequestIndex = pendingRequest ? findSessionStatusPendingRequestIndex(pending, pendingRequest) : -1;
+    const triggeringPendingRequest = pendingRequests[selectedRequestIndex];
+    const selectedRequest = pendingRequest?.readQuestionCreatedAt ? pending[selectedRequestIndex] : undefined;
+    const selectedPendingQuestionCreatedAt = selectedRequest?.kind === 'user_action' ? selectedRequest.createdAt : null;
     const awareness: ProtocolSessionAwarenessResult = projectProtocolSessionAwareness(session, Date.now());
     const capabilityQuery = { agentId: resolveAgentIdFromSessionMetadata(metadata), metadata };
     const rollbackModes = readAgentSessionRollbackModes(capabilityQuery);
@@ -107,6 +109,7 @@ export async function readUiSessionStatus(
       ...(observedControls ? { observedControls } : {}),
       pendingRequests,
       ...(triggeringPendingRequest ? { triggeringPendingRequest } : {}),
+      ...(selectedPendingQuestionCreatedAt !== null ? { selectedPendingQuestionCreatedAt } : {}),
       agentState: session.agentState ? { controlledByUser: session.agentState.controlledByUser === true, pendingRequestsCount: pending.length } : null,
       ...(agentTarget ? { agentTarget } : {}),
       ...workspaceContext };
