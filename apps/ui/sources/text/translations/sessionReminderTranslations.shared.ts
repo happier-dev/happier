@@ -8,7 +8,7 @@ export const en = {
     due: 'Reminder due',
     later: 'Later',
     bringBackNow: 'Bring back now',
-    quiet: 'Tell me if quiet for',
+    quiet: 'Tell me if it stays quiet',
     quietOneHour: '1 hour',
     quietThreeHours: '3 hours',
     quietTomorrowMorning: 'Until tomorrow morning',

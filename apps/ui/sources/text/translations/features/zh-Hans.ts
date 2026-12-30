@@ -19088,7 +19088,7 @@ const sessionReminderTranslations: Pick<Record<
         due: '提醒时间已到',
         later: '稍后',
         bringBackNow: '立即恢复',
-        quiet: '无活动时通知我',
+        quiet: '持续无活动时通知我',
         quietOneHour: '1 小时',
         quietThreeHours: '3 小时',
         quietTomorrowMorning: '到明天早上',

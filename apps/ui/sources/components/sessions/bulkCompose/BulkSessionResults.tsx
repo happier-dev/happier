@@ -33,6 +33,7 @@ import {
 } from './bulkSessionComposePresentation';
 
 const RESULTS_COLUMN_MAX_WIDTH = 760;
+const INLINE_RESULTS_MAX_HEIGHT = 320;
 
 /**
  * The same page after Send (lab bc results): what was sent, then one row per session, failures first, with the
@@ -44,6 +45,8 @@ export function BulkSessionResults(
     text: string | null;
     submitting: boolean;
     compact: boolean;
+    /** Under the list its sessions were chosen in: as tall as its rows, within half a pane. */
+    inline?: boolean;
     onRetry: (target: ActionSessionAddressV1) => void;
     onRetryFailed: () => void;
     onDone: () => void;
@@ -86,11 +89,11 @@ export function BulkSessionResults(
     </View>
   );
   return (
-    <View style={styles.screen}>
+    <View style={props.inline ? undefined : styles.screen}>
     <ScrollView
       testID="bulk-compose-results"
-      style={styles.screen}
-      contentContainerStyle={styles.scroll}
+      style={props.inline ? { maxHeight: INLINE_RESULTS_MAX_HEIGHT } : styles.screen}
+      contentContainerStyle={[styles.scroll, props.inline ? styles.inlineScroll : null]}
     >
       <View style={styles.column}>
         <View style={styles.header}>
@@ -164,7 +167,8 @@ export function BulkSessionResults(
         {props.compact ? null : footer}
       </View>
     </ScrollView>
-    {props.compact ? <PagePinnedBar testID="bulk-compose-results-foot">{footer}</PagePinnedBar> : null}
+    {props.compact && props.inline ? <View style={styles.inlineFooter}>{footer}</View>
+      : props.compact ? <PagePinnedBar testID="bulk-compose-results-foot">{footer}</PagePinnedBar> : null}
     </View>
   );
 }
@@ -241,6 +245,14 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.space.s16,
     paddingTop: theme.space.s32,
     paddingBottom: theme.space.s32,
+  },
+  inlineScroll: {
+    paddingTop: theme.space.s12,
+    paddingBottom: theme.space.s8,
+  },
+  inlineFooter: {
+    paddingHorizontal: theme.space.s16,
+    paddingBottom: theme.space.s12,
   },
   column: {
     width: '100%',

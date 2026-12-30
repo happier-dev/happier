@@ -90,22 +90,22 @@ const execute = createFrontDoorActionExecute();
 
 /** Settle or remind for one Session, as the person using a menu. */
 export async function runSessionMenuTriage(intent: SessionTriageIntent, target: SessionActionTarget, signal?: AbortSignal,
-    agentStateVersion?: number) {
+    agentStateVersion?: number, expectedAccountId?: string) {
     const [outcome] = await executeSessionTriage({
         ...intent,
         targets: [{ sessionId: target.sessionId, serverId: target.serverId, agentStateVersion, actionTarget: target }],
         execute: (actionId, input, triageTarget) => execute(actionId, input, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-            defaultSessionId: triageTarget.sessionId, serverId: triageTarget.serverId ?? undefined, signal,
+            defaultSessionId: triageTarget.sessionId, serverId: triageTarget.serverId ?? undefined, expectedAccountId, signal,
         }),
     });
     return outcome!.result;
 }
 
-export function bindSessionMenuReminder(target: SessionActionTarget) {
+export function bindSessionMenuReminder(target: SessionActionTarget, expectedAccountId?: string) {
     const agentStateVersion = readSessionTriageAgentStateVersion(target);
     const write = async (remindAt: number | null, signal?: AbortSignal) => {
-        const result = await runSessionMenuTriage({ verb: 'snooze', remindAt }, target, signal, agentStateVersion);
+        const result = await runSessionMenuTriage({ verb: 'snooze', remindAt }, target, signal, agentStateVersion, expectedAccountId);
         if (result.ok && !signal?.aborted) presentActionExecutionResult(result);
         return result;
     };

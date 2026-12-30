@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { SessionWorkflowRunHeadlineV1Schema, type SessionWorkflowRunHeadlineV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
-
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, buildUsageLimitIssueFingerprint, type SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
@@ -24,6 +23,8 @@ import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/op
 import { projectSessionWorkMap } from './workMapProducer';
 import { createAnsweredMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { describeWorkStopScope, readSelectedWorkStopTarget } from './selectedWorkStop';
+import { projectSelectedWorkChanges } from './selectedWorkChanges';
 
 import {
     groupWorkByState,
@@ -139,6 +140,100 @@ function input(overrides: Partial<WorkProjectionInput>): WorkProjectionInput {
 }
 
 describe('projectWork', () => {
+    it('selects one message destination for several pieces at the same worker', () => {
+        const lead = { sessionId: 'lead', serverId: 'home', expectedAccountId: 'writer' };
+        const runId = 'running';
+        const pieces = [
+            { key: 'first', workerKeys: ['session:helper'] },
+            { key: 'second', workerKeys: ['session:helper'] },
+            { key: 'not started', workerKeys: [] },
+        ];
+        const source = input({
+            serverId: lead.serverId,
+            accountId: lead.expectedAccountId,
+            reportSessions: [report({ sessionId: 'helper', managerSessionId: 'lead', canStop: true })],
+            agentEntries: [agentEntry({ id: 'listed', kind: 'execution_run', runId, status: 'running' })],
+            runStops: new Map([[runId, {}]]),
+            canSendAgentMessages: true,
+            readAgentTakesMessages: () => true,
+        });
+        const projection = projectWork(source);
+        const workers = [...projection.sessions, ...projection.backgroundRuns];
+        const selection = new Set([...pieces.map(({ key }) => key), 'agent:listed']);
+        const selected = projectSelectedWorkChanges({ lead, workers, pieces, selection });
+        expect(selected.sessionTargets).toEqual([{ serverId: 'home', sessionId: 'helper' }]);
+        expect(selected.runMessageTargets).toEqual([{ serverId: 'home', sessionId: 'lead', runId }]);
+        expect(selected.stopTargets.map(target => target.key)).toEqual(['session:helper', 'agent:listed']);
+        expect(selected.selectedWorkerKeys).toEqual(['session:helper', 'agent:listed']);
+        expect(selected.workSelection).toEqual({
+            targetsByRow: [[selected.sessionTargets[0]], [selected.sessionTargets[0]], [], [selected.runMessageTargets[0]]],
+            stopApplies: 3,
+        });
+        const reader = projectWork({ ...source, canSendAgentMessages: false, runStops: undefined }, projection);
+        expect(projectSelectedWorkChanges({ lead, workers: reader.backgroundRuns, pieces: [], selection }).runMessageTargets).toEqual([]);
+        expect(projectSelectedWorkChanges({ lead: { ...lead, expectedAccountId: 'viewer' }, workers, pieces: [], selection }).runMessageTargets).toEqual([]);
+    });
+
+    it('offers Stop only on exact current addresses backed by the Work owners', () => {
+        const lead = { sessionId: 'lead', serverId: 'home', expectedAccountId: 'writer' };
+        const runId = 'running';
+        const source = input({
+            serverId: lead.serverId,
+            accountId: lead.expectedAccountId,
+            reportSessions: [
+                report({ sessionId: 'active-report', managerSessionId: 'lead', canStop: true }),
+                report({ sessionId: 'stopped-report', managerSessionId: 'lead' }),
+            ],
+            agentEntries: [
+                agentEntry({ id: 'listed', kind: 'execution_run', runId, status: 'running' }),
+                agentEntry({ id: 'unaddressed', kind: 'execution_run', runId: 'observed', status: 'running' }),
+                agentEntry({ id: 'native', kind: 'subagent', status: 'running' }),
+            ],
+            runStops: new Map([[runId, {}]]),
+            managedRuns: [{ ...managed('workflow', 'running'), canEdit: true }],
+        });
+        const before = projectWork(source);
+        const reads = (projection: typeof before, scope = lead) => [
+            ...projection.sessions, ...projection.workflows, ...projection.backgroundRuns, ...projection.agents,
+        ].map(item => readSelectedWorkStopTarget(item, scope));
+        expect(reads(before)).toEqual([
+            { key: 'session:active-report', kind: 'session', serverId: 'home', expectedAccountId: 'writer', sessionId: 'active-report' },
+            null,
+            { key: 'run:workflow', kind: 'workflow_run', serverId: 'home', expectedAccountId: 'writer', runId: 'workflow',
+                expectedRevision: source.managedRuns[0]?.run.revision },
+            { key: 'agent:listed', kind: 'background_run', serverId: 'home', expectedAccountId: 'writer', sessionId: 'lead', runId },
+            null,
+            null,
+        ]);
+        expect(reads(before, { ...lead, sessionId: 'other-lead' })).toEqual(Array(6).fill(null));
+        expect(reads(before, { ...lead, serverId: 'other-home' })).toEqual(Array(6).fill(null));
+        const viewer = projectWork({
+            ...source,
+            runStops: undefined,
+            managedRuns: source.managedRuns.map(run => ({ ...run, canEdit: false })),
+            reportSessions: source.reportSessions.map(session => ({ ...session, canStop: false })),
+        }, before);
+        expect(reads(viewer)).toEqual(Array(6).fill(null));
+    });
+
+    it('keeps declared Stop effects separate from the independent workers it can see below each report', () => {
+        const projection = projectWork(input({
+            sessionId: 'lead', serverId: 'home', accountId: 'writer',
+            reportSessions: [
+                report({ sessionId: 'report', managerSessionId: 'lead', canStop: true, stopEffects: { smallHelpers: 'continues' } }),
+                report({ sessionId: 'descendant', managerSessionId: 'report', canStop: true }),
+                report({ sessionId: 'other-report', managerSessionId: 'lead', canStop: true }),
+            ],
+        }));
+        const bySession = new Map(projection.sessions.map(item => [item.key, describeWorkStopScope(item)]));
+        expect(bySession.get('session:report')).toEqual({
+            smallHelpers: { effect: 'continues' }, backgroundCommands: { effect: 'unknown' }, sessionsBelow: 1, runsBelow: 0,
+        });
+        expect(bySession.get('session:other-report')).toEqual({
+            smallHelpers: { effect: 'unknown' }, backgroundCommands: { effect: 'unknown' }, sessionsBelow: 0, runsBelow: 0,
+        });
+    });
+
     it('shows the named Workflow boundary alongside work that will continue', () => {
         const runId = 'repository-sweep';
         const run = createWorkflowRunSummaryFixture({ id: runId, revision: 7 });

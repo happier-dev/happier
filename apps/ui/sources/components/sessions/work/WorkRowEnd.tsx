@@ -1,30 +1,99 @@
 import * as React from 'react';
+import { View } from 'react-native';
 
+import { isSessionReminderMenuItemId } from '@/components/reminders/laterMenu/handleSessionReminderMenuSelection';
+import { useLaterMenu } from '@/components/reminders/laterMenu/useLaterMenu';
+import { bindSessionMenuReminder } from '@/components/sessions/actions/sessionTriage';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
+import { resolveSessionReminderPresentation } from '@/sync/domains/session/organization/attentionStanding';
+import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
 
+import { describeWorkStopScope, readSelectedWorkStopTarget } from './selectedWorkStop';
 import type { WorkItem } from './workProjection';
+import { useOptionalWorkSelection } from './workSelection';
+import { describeWorkStopConsequence } from './workStopWords';
+import { readWorkSessionActionTarget, useWorkStops } from './workStops';
+
+/** Leads to the lead's own message field; absent where the row stands away from one. */
+export const WriteToLeadContext = React.createContext<(() => void) | null>(null);
 
 export type WorkRowAction = DropdownMenuItem & Readonly<{ onSelect: () => void }>;
 
-/** The end of a Work row: "…" with what can be done to this one. What an entry holds and what goes on stands under it. */
-export function WorkRowEnd(props: Readonly<{ item: WorkItem; actions: readonly WorkRowAction[]; onOpen: () => void }>) {
+type QuietReminderChoice = Readonly<Pick<ReturnType<typeof useLaterMenu>, 'item' | 'select'>>;
+
+function WorkQuietReminder(props: Readonly<{
+    session: NonNullable<ReturnType<typeof readWorkSessionActionTarget>>;
+    serverId: string;
+    expectedAccountId: string;
+    onChoice: (choice: QuietReminderChoice) => void;
+}>) {
+    const { session, serverId, expectedAccountId, onChoice } = props;
+    const standingKey = buildSessionOrganizationSessionKey(serverId, session.sessionId);
+    const standingScope = React.useMemo(() => ({ sessionOrganizationAttentionStandingsBySessionKey: [standingKey] }), [standingKey]);
+    const standing = useStorage(state => state.sessionOrganizationAttentionStandingsBySessionKey?.[standingKey], standingScope);
+    const current = resolveSessionReminderPresentation(standing, Date.now());
+    const { item, select } = useLaterMenu({
+        wording: 'quiet', open: true, current,
+        canSchedule: session.reminderAction.canSchedule,
+        canClear: session.reminderAction.canClear && current !== null,
+        bind: () => bindSessionMenuReminder(session, expectedAccountId),
+    });
+    React.useLayoutEffect(() => onChoice({ item, select }), [item, onChoice, select]);
+    return null;
+}
+
+/**
+ * The end of a Work row: "…" with everything that can be done to this one helper, or its mark while several are
+ * chosen. What a Stop ends and what goes on stands under the entry itself, so there is no second question.
+ */
+export function WorkRowEnd(props: Readonly<{ item: WorkItem; name?: string; actions?: readonly WorkRowAction[]; onOpen?: () => void }>) {
     const { item } = props;
+    const name = props.name ?? item.title;
+    const selection = useOptionalWorkSelection();
+    const { lead, stop } = useWorkStops();
+    const target = lead && readSelectedWorkStopTarget(item, lead);
+    const writeToLead = React.useContext(WriteToLeadContext);
     const [open, setOpen] = React.useState(false);
-    const actions: readonly WorkRowAction[] = [
-        { id: 'open', testID: `session-work-open:${item.key}`, title: t('common.open'), onSelect: props.onOpen }, ...props.actions,
+    const [later, setLater] = React.useState<QuietReminderChoice | null>(null);
+    const session = open && !selection?.selecting && lead ? readWorkSessionActionTarget(lead, item) : null;
+    if (selection?.selecting) return <View pointerEvents="none"><ListSelectionMark selected={selection.keys.has(item.key)} /></View>;
+    const actions: WorkRowAction[] = [
+        ...(props.onOpen ? [{ id: 'open', testID: `session-work-open:${item.key}`, title: t('common.open'), onSelect: props.onOpen }] : []),
+        ...(item.takesMessages === false && writeToLead ? [{
+            id: 'write-lead', testID: `session-work-write-lead:${item.key}`, title: t('stepIn.writeToLead'),
+            subtitle: t('stepIn.takesNoMessages', { name }), onSelect: writeToLead,
+        }] : []),
+        ...(props.actions ?? []),
+        ...(selection ? [{ id: 'select', testID: `session-work-select:${item.key}`, title: t('stepIn.select'), onSelect: () => selection.toggle(item.key) }] : []),
     ];
-    return (
+    // What ends it stands last, away from what is pressed every day.
+    const end: WorkRowAction[] = target ? [{
+        id: 'stop', testID: `session-work-stop:${item.key}`, title: t('stepIn.stop', { name }),
+        subtitle: describeWorkStopConsequence(describeWorkStopScope(item)), onSelect: () => stop([target]),
+    }] : [];
+    if (actions.length + end.length === 0) return null;
+    return (<>
+        {session && lead ? <WorkQuietReminder session={session} serverId={lead.serverId} expectedAccountId={lead.expectedAccountId} onChoice={setLater} /> : null}
         <DropdownMenu
             open={open}
-            onOpenChange={setOpen}
+            onOpenChange={next => {
+                if (next) setLater(null);
+                setOpen(next);
+            }}
             matchTriggerWidth={false}
             selectedId={null}
-            items={actions}
-            onSelect={id => { setOpen(false); actions.find(action => action.id === id)?.onSelect(); }}
+            items={[...actions, ...(session && later?.item ? [later.item] : []), ...end]}
+            onSelect={id => {
+                setOpen(false);
+                if (isSessionReminderMenuItemId(id)) void later?.select(id);
+                else [...actions, ...end].find(action => action.id === id)?.onSelect();
+            }}
             trigger={({ toggle }) => <IconButton testID={`session-work-more:${item.key}`} iconName="dots-three" variant="plain"
                 accessibilityLabel={t('common.moreActions')} onPress={toggle} />}
         />
-    );
+    </>);
 }

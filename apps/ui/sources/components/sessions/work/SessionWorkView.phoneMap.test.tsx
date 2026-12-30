@@ -979,7 +979,12 @@ describe('phone Work List → Map', () => {
         storage.setState({ sessionMessages: {
             lead: createSessionMessagesFixture({ messageIdsOldestFirst: [run.id], messagesById: { [run.id]: run }, messagesVersion: 1 }),
         } });
-        const screen = await renderScreen(<WorkHost serverId={serverId} onRevealComposer={onRevealComposer} showComposerQuestion />,
+        // On a phone Work and the chat are two screens of the Session, each with its own Work sources.
+        const view = (leadAsks: boolean) => <>
+            <WorkHost serverId={serverId} onRevealComposer={onRevealComposer} />
+            <WorkHost serverId={serverId} showWork={false} showComposerQuestion leadAsks={leadAsks} />
+        </>;
+        const screen = await renderScreen(view(false),
             { wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider> });
         try {
             expect(screen.findHostByTestId(`session-work-needs-you-prompts:${helperKey}`)).not.toBeNull();
@@ -987,7 +992,6 @@ describe('phone Work List → Map', () => {
                 ?? screen.findByTestId(`session-subagent-row:execution_run:${runId}`);
             expect(runRow).not.toBeNull();
             // The lead's own message field already asks the Run's question: a helper's waits until its row is pressed.
-            const view = (leadAsks: boolean) => <WorkHost serverId={serverId} onRevealComposer={onRevealComposer} showComposerQuestion leadAsks={leadAsks} />;
             await screen.update(view(true));
             expect(screen.findHostByTestId(`session-work-needs-you-prompts:${helperKey}`)).toBeNull();
             await screen.pressByTestIdAsync(`session-work-row:${helperKey}`);
@@ -1870,6 +1874,226 @@ describe('Work pane while its machine is not answering', () => {
             expect(screen.getTextContent()).toContain('Retained workflow');
         } finally {
             diagnostic.mockRestore();
+            await screen.unmount();
+            storage.setState(initial, true);
+            await connection.dispose();
+        }
+    }, 180_000);
+});
+
+describe('Work selected controls', () => {
+    it('sets and clears the chosen helper’s personal quiet reminder from its Work menu', async () => {
+        const { SessionOrganizationBatchRequestV1Schema } = await import('@happier-dev/protocol/sessions/organization/batch');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { SESSION_ATTENTION_REMINDER_MENU_ID, SESSION_ATTENTION_REMINDER_ONE_HOUR_ID, SESSION_ATTENTION_REMINDER_REMOVE_ID } =
+            await import('@/components/reminders/laterMenu/sessionAttentionReminderAction');
+        const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
+        const writes: unknown[] = [];
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-quiet-reminder.test', serverIdentityId: 'srv_work_quiet_reminder', accountId: 'work-owner',
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                if (path === '/v2/session-organization/batch') {
+                    const input = SessionOrganizationBatchRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                    writes.push(input);
+                    if (input.op.kind !== 'attentionStanding') return Response.json({}, { status: 400 });
+                    const { remindAt } = input.op.request;
+                    return Response.json({ results: input.sessionIds.map(sessionId => ({ sessionId, ok: true, result: { standing: {
+                        sessionId, standing: false, ...(typeof remindAt === 'number' ? { remindAt } : {}), updatedAt: Date.now(),
+                    } } })) });
+                }
+                return Response.json({}, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const { serverId } = connection;
+        const lead = createSessionFixture({ id: 'lead', serverId });
+        const child = createSessionFixture({ id: 'helper', serverId, manager: { sessionId: lead.id }, ...workingTurn() });
+        const standingKey = buildSessionOrganizationSessionKey(serverId, child.id);
+        await ensureSessionDraftRepositoryHydrated(getActiveServerAccountScope()!);
+        storage.setState({ sessions: { lead, helper: child }, sessionListRowsByServerId: {},
+            sessionMessages: { lead: createSessionMessagesFixture({ isLoaded: true }) } });
+        const screen = await renderScreen(<WorkHost serverId={serverId} />, {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
+        });
+        try {
+            const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.items?.some(
+                (item: React.ComponentProps<typeof DropdownMenu>['items'][number]) => item.testID === 'session-work-select:session:helper'));
+            const reminder = () => menu()?.props.items.find(
+                (item: React.ComponentProps<typeof DropdownMenu>['items'][number]) => item.id === SESSION_ATTENTION_REMINDER_MENU_ID);
+            await waitForHomeGovernance(() => expect(menu()).toBeDefined());
+            expect(reminder()).toBeUndefined();
+            expect(writes).toEqual([]);
+            await act(async () => menu()?.props.onOpenChange(true));
+            expect(reminder()?.submenu?.items.map((item: { id: string }) => item.id)).toContain(SESSION_ATTENTION_REMINDER_ONE_HOUR_ID);
+            await act(async () => menu()?.props.onSelect(SESSION_ATTENTION_REMINDER_ONE_HOUR_ID));
+            await waitForHomeGovernance(() => expect(writes[0]).toMatchObject({
+                sessionIds: [child.id], op: { kind: 'attentionStanding', request: { remindAt: expect.any(Number) } },
+            }));
+            await waitForHomeGovernance(() => expect(storage.getState().sessionOrganizationAttentionStandingsBySessionKey[standingKey]?.remindAt).toBeGreaterThan(Date.now()));
+            await act(async () => menu()?.props.onOpenChange(true));
+            expect(reminder()?.submenu?.items.map((item: { id: string }) => item.id)).toContain(SESSION_ATTENTION_REMINDER_REMOVE_ID);
+            await act(async () => menu()?.props.onSelect(SESSION_ATTENTION_REMINDER_REMOVE_ID));
+            await waitForHomeGovernance(() => expect(writes[1]).toMatchObject({
+                sessionIds: [child.id], op: { kind: 'attentionStanding', request: { remindAt: null } },
+            }));
+            await waitForHomeGovernance(() => expect(storage.getState().sessionOrganizationAttentionStandingsBySessionKey[standingKey]?.remindAt).toBeUndefined());
+        } finally {
+            await screen.unmount();
+            storage.setState(initial, true);
+            await connection.dispose();
+        }
+    }, 180_000);
+
+    it('retries only the unconfirmed helper and waits for the stopped row before going on', async () => {
+        const { createSessionReadBatchFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+        const { ExternalActionRequestEnvelopeV1Schema } = await import('@happier-dev/protocol/actions');
+        const { SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { useWorkStops, readWorkStopView } = await import('./workStops');
+        const { readSelectedWorkStopTarget } = await import('./selectedWorkStop');
+        let controls: ReturnType<typeof useWorkStops>;
+        let rows: NonNullable<ReturnType<typeof useSessionWorkSources>>['projection']['sessions'];
+        function ControlsProbe() {
+            controls = useWorkStops();
+            rows = useSessionWorkSources()!.projection.sessions;
+            return null;
+        }
+        const stopRelease = createDeferred<void>();
+        const stops: string[] = [];
+        const opens: string[] = [];
+        let serverId = 'srv_work_stop_observations';
+        const initial = storage.getState();
+        const lead = createSessionFixture({ id: 'lead', serverId });
+        const helper = (id: string) => createSessionFixture({
+            id, serverId, manager: { sessionId: lead.id }, runtimePlacement: { kind: 'home' }, ...workingTurn(), latestTurnId: `${id}-A`,
+            metadata: { path: '/work', host: 'runner', flavor: 'codex' },
+        });
+        let alpha = helper('alpha');
+        let beta = helper('beta');
+        let gamma = helper('gamma');
+        const accountId = 'work-owner';
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-stop-observations.test', serverIdentityId: serverId, accountId,
+            request: createSessionReadBatchFetchBoundary(async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                const session = [alpha, beta, gamma].find(row => path === `/v2/sessions/${row.id}`);
+                if (session) {
+                    const fixture = createPlainSessionByIdResponseFixture(session);
+                    return Response.json({ session: { ...fixture.session, runtimePlacement: session.runtimePlacement, latestTurnId: session.latestTurnId } });
+                }
+                const actionId = path === `/v1/actions/${SESSION_STOP_ACTION_ID_V1}` ? SESSION_STOP_ACTION_ID_V1
+                    : path === `/v1/actions/${SESSION_OPEN_ACTION_ID_V1}` ? SESSION_OPEN_ACTION_ID_V1 : null;
+                if (!actionId) return Response.json({}, { status: 404 });
+                const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
+                const { sessionId } = envelope.input as { sessionId: string };
+                const reply = (execution: unknown) => Response.json({ v: 1, actionId, requestId: envelope.requestId, execution });
+                if (actionId === SESSION_OPEN_ACTION_ID_V1) {
+                    opens.push(sessionId);
+                    return reply({ ok: true, result: { status: 'opened', sessionId, serverId } });
+                }
+                stops.push(sessionId);
+                if (sessionId === 'beta') {
+                    if (stops.filter(id => id === sessionId).length === 1) {
+                        await stopRelease.promise;
+                        return reply({ ok: false, errorCode: 'outcome_unknown', error: 'The reply did not arrive', effectAttempted: true });
+                    }
+                    return reply({ ok: false, errorCode: 'permission_denied', error: 'Stop access was withdrawn' });
+                }
+                return reply({ ok: true, result: { sessionId, stopped: true } });
+            }),
+        });
+        serverId = connection.serverId;
+        const apply = () => storage.setState({ sessions: { lead: { ...lead, serverId }, alpha: { ...alpha, serverId }, beta: { ...beta, serverId }, gamma: { ...gamma, serverId } },
+            sessionListRowsByServerId: {}, sessionMessages: { lead: createSessionMessagesFixture({ isLoaded: true }) } });
+        apply();
+        const screen = await renderScreen(<WorkHost serverId={serverId} showWork={false}><ControlsProbe /></WorkHost>, {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
+        });
+        try {
+            await waitForHomeGovernance(() => {
+                expect(controls.lead).not.toBeNull();
+                expect(rows).toHaveLength(3);
+            });
+            const keys = ['session:alpha', 'session:beta', 'session:gamma'];
+            const stopTarget = (key: string) => readSelectedWorkStopTarget(rows.find(row => row.key === key)!, controls.lead!);
+            await act(async () => controls.stop(keys.flatMap(key => stopTarget(key) ?? [])));
+            await waitForHomeGovernance(() => expect(controls.records.get(keys[0])).toMatchObject({ status: 'done' }));
+            await waitForHomeGovernance(() => expect(controls.records.get(keys[2])).toMatchObject({ status: 'done' }));
+            expect(readWorkStopView(rows.find(row => row.key === keys[1])!, controls.records.get(keys[1]))?.kind).toBe('stopping');
+            expect(controls.stoppedHelpers).toEqual([]);
+            await act(async () => {
+                alpha = { ...alpha, active: false, presence: 'offline', latestTurnStatus: undefined };
+                apply();
+            });
+            expect(controls.stoppedHelpers).toEqual([]);
+            await act(async () => stopRelease.resolve());
+            await waitForHomeGovernance(() => expect(controls.records.get(keys[1])?.status).toBe('unconfirmed'));
+            expect(readWorkStopView(rows.find(row => row.key === keys[1])!, controls.records.get(keys[1]))?.kind).toBe('no_answer');
+            expect(controls.retryable(keys).map(target => target.key)).toEqual([keys[1]]);
+            await act(async () => controls.retry(keys));
+            await waitForHomeGovernance(() => expect(controls.records.get(keys[1])?.status).toBe('refused'));
+            expect(readWorkStopView(rows.find(row => row.key === keys[1])!, controls.records.get(keys[1]))).toEqual({
+                kind: 'refused', reason: 'errors.permissionDenied',
+            });
+            expect(stops.filter(id => id === 'alpha')).toHaveLength(1);
+            await act(async () => {
+                alpha = { ...alpha, metadata: { ...alpha.metadata!, lifecycleState: 'stopped' } };
+                beta = { ...beta, manager: { sessionId: 'another-lead' } };
+                gamma = { ...gamma, active: false, presence: 'offline', latestTurnStatus: undefined, latestTurnId: 'gamma-B', latestTurnStatusObservedAt: Date.now(),
+                    metadata: { ...gamma.metadata!, lifecycleState: 'stopped' } };
+                apply();
+            });
+            expect(controls.retryable(keys)).toEqual([]);
+            expect(controls.stoppedHelpers.map(row => row.key)).toEqual([keys[0]]);
+            await act(async () => expect(await controls.goOn(keys)).toMatchObject([{ target: { sessionId: 'alpha' }, status: 'done' }]));
+            expect(opens).toEqual(['alpha']);
+        } finally {
+            stopRelease.resolve();
+            await screen.unmount();
+            storage.setState(initial, true);
+            await connection.dispose();
+        }
+    }, 180_000);
+
+    it('drops a selected worker when its current Work row leaves the lead', async () => {
+        const { useWorkSelection } = await import('./workSelection');
+        let selection: ReturnType<typeof useWorkSelection> | undefined;
+        function SelectionProbe() {
+            selection = useWorkSelection();
+            return null;
+        }
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-selected-controls.test', serverIdentityId: 'srv_work_selected_controls', accountId: 'account',
+            request: async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                return Response.json({}, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const { serverId } = connection;
+        const lead = createSessionFixture({ id: 'lead', serverId });
+        const selected = createSessionFixture({ id: 'chosen', serverId, manager: { sessionId: lead.id }, ...workingTurn() });
+        storage.setState({ sessions: { lead, chosen: selected }, sessionListRowsByServerId: {},
+            sessionMessages: { lead: createSessionMessagesFixture({ isLoaded: true }) } });
+        const screen = await renderScreen(<WorkHost serverId={serverId} showWork={false}><SelectionProbe /></WorkHost>, {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
+        });
+        try {
+            await act(async () => selection?.select(['session:chosen']));
+            expect(selection?.keys.has('session:chosen')).toBe(true);
+            await act(async () => storage.setState({ sessions: { lead } }));
+            expect(selection?.keys.has('session:chosen')).toBe(false);
+            expect(selection?.selecting).toBe(false);
+        } finally {
             await screen.unmount();
             storage.setState(initial, true);
             await connection.dispose();

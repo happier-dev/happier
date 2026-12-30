@@ -321,7 +321,8 @@ function workSources(input: Readonly<{
         },
         // Neither is read by a row's map.
         agentActivity: {} as SessionWorkSources['agentActivity'],
-        projection: {} as SessionWorkSources['projection'],
+        projection: projectWork({ sessionId: 'lead', reportSessions: [], agentEntries: [], managedRuns: [], workflowHeadlineRuns: [],
+            ownTriggerRunIds: new Set(), describeAgentStatus: () => '', describeProgress: () => '' }),
     };
 }
 

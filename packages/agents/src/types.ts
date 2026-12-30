@@ -6,6 +6,7 @@ import type {
     PluginAgentSkillsCapabilityV2,
     PluginAgentToolsCapabilityV2,
     AgentSessionCompactionCapability,
+    PluginAgentSessionCapabilitiesV2,
     AgentToolsDelivery,
     ConnectedServicesProviderConfigSharingModeV1,
     ConnectedServicesProviderStateSharingModeV1,
@@ -76,6 +77,7 @@ export type AgentSessionCapabilities = Readonly<{
         activeOnly?: boolean;
     }>;
     usageReporting?: AgentSessionCapabilitySupportLevel;
+    stopScope?: PluginAgentSessionCapabilitiesV2['stopScope'];
     /** Null explicitly withdraws support for an opened runtime mode. */
     compaction?: AgentSessionCompactionCapability | null;
 }>;

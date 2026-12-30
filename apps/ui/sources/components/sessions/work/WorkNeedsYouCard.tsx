@@ -130,7 +130,7 @@ export const WorkNeedsYouCard = React.memo(function WorkNeedsYouCard(
           <HappierPressable
             testID={`session-work-needs-you-fold:${item.key}`}
             accessibilityLabel={joinHappierFacts(item.title, asks || item.status.word)}
-            accessibilityState={{ expanded: !folded }}
+            expanded={!folded}
             onPress={() => setChosenFold(!folded)}
             style={styles.heading}
           >

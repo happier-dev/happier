@@ -14,6 +14,8 @@ export function describeWorkPaneLine(summary: WorkSummary, archived = 0): PaneHe
     const working = readWorkWorkingCount(summary);
     const live: PaneHeaderLineSegment[] = [];
     const questions = summary.questions ?? 0;
+    // How far it is comes first, but a count alone never makes settled work read as going on.
+    if (summary.ready && summary.outstanding > 0) live.push(t('stepIn.ready', summary.ready));
     if (questions > 0) live.push({ text: t('sessionWork.needsYou.questions', { count: questions }), attention: true });
     if (summary.needsYou > questions) live.push({ text: t('sessionWork.strip.needsYou', { count: summary.needsYou - questions }), attention: true });
     if (working > 0) live.push(t('sessionWork.list.reportsWorking', { count: working }));

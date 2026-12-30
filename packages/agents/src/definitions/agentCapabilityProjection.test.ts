@@ -39,6 +39,16 @@ describe('projectAgentCapabilitiesV2FromDefinition', () => {
     expect(projectAgentCapabilitiesV2FromDefinition(NO_CAPABILITIES, { sessions: MINIMAL_SESSIONS }).sessions)
       .not.toHaveProperty('compaction');
   });
+  it('publishes the observed Agent Stop scope and leaves unobserved work unknown', () => {
+    const stopScope = { backgroundCommands: 'continues' } as const;
+    const projected = projectAgentCapabilitiesV2FromDefinition({
+      ...NO_CAPABILITIES, sessionCapabilities: { ...NO_CAPABILITIES.sessionCapabilities, stopScope },
+    }, { sessions: MINIMAL_SESSIONS });
+    expect(projected.sessions).toHaveProperty('stopScope', { backgroundCommands: 'continues' });
+    expect(projectAgentCapabilitiesV2FromDefinition(NO_CAPABILITIES, { sessions: MINIMAL_SESSIONS }).sessions)
+      .not.toHaveProperty('stopScope');
+  });
+
   it('projects MCP control and loading only from explicit definition facts', () => {
     expect(projectAgentCapabilitiesV2FromDefinition({ ...NO_CAPABILITIES, tools: {
       delivery: 'native_mcp', mcpToolControl: { off: 'blocked', approval: 'host' }, mcpToolLoading: 'on_demand', mcpToolCallIdMetaKey: 'fixture/nativeCall', nativeCodeMode: true,

@@ -41,6 +41,7 @@ export type AgentDefinitionCapabilityFacts = Readonly<{
     }>;
     usageReporting?: string;
     compaction?: PluginAgentSessionCapabilitiesV2['compaction'] | null;
+    stopScope?: PluginAgentSessionCapabilitiesV2['stopScope'];
   }>;
   localControl?: AgentLocalControlDeclaration | null;
   tools?: Readonly<{
@@ -85,7 +86,7 @@ export type AuthoredAgentCapabilitySurfaceV2 = Exclude<PluginAgentCapabilitySurf
  * the `'terminal'` surface a second time.
  */
 export type AuthoredAgentSessionCapabilitiesV2 =
-  & Omit<PluginAgentSessionCapabilitiesV2, 'open' | 'conversationRollback' | 'usageLimitRecovery' | 'usageReporting' | 'compaction'>
+  & Omit<PluginAgentSessionCapabilitiesV2, 'open' | 'conversationRollback' | 'usageLimitRecovery' | 'usageReporting' | 'compaction' | 'stopScope'>
   & Readonly<{ open: readonly AuthoredAgentSessionOpenRouteV2[] }>;
 
 export type AuthoredAgentCapabilitiesV2 = Readonly<{ skills?: PluginAgentSkillsCapabilityV2 }> & (
@@ -210,6 +211,7 @@ export function projectAgentCapabilitiesV2FromDefinition(
       ...(declaresConversationRollback(facts) ? { conversationRollback: true as const } : {}),
       ...(facts.sessionCapabilities.usageReporting === 'supported' ? { usageReporting: true as const } : {}),
       ...(facts.sessionCapabilities.compaction ? { compaction: facts.sessionCapabilities.compaction } : {}),
+      ...(facts.sessionCapabilities.stopScope ? { stopScope: facts.sessionCapabilities.stopScope } : {}),
       ...(recoveryOperations.length > 0
         ? {
           usageLimitRecovery: {

@@ -19,6 +19,7 @@ export function useSessionSubagentMenu(props: Readonly<{
     serverId?: string | null;
     subagent: SessionSubagent;
     onOpenFull: (() => void) | null;
+    onStop?: () => void;
 }>) {
     const { serverId, subagent } = props;
     const router = useRouter();
@@ -34,6 +35,7 @@ export function useSessionSubagentMenu(props: Readonly<{
     const approvalId = actions.approval.approvalPending ? actions.approval.approvalId : null;
     return {
         anchorRef,
+        actions,
         gestures: hasActions ? { onLongPress: openMenu, onContextMenu } : undefined,
         menu: <>
             {approvalId && serverId ? (

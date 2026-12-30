@@ -19245,7 +19245,7 @@ const sessionReminderTranslations: Pick<Record<
         due: 'Время напоминания',
         later: 'Позже',
         bringBackNow: 'Вернуть сейчас',
-        quiet: 'Сообщить, если нет активности',
+        quiet: 'Сообщить, если активности так и нет',
         quietOneHour: '1 час',
         quietThreeHours: '3 часа',
         quietTomorrowMorning: 'До завтрашнего утра',

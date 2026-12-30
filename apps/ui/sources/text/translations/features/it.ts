@@ -19212,7 +19212,7 @@ const sessionReminderTranslations: Pick<Record<
         due: 'Promemoria attivo',
         later: 'Più tardi',
         bringBackNow: 'Mostra di nuovo ora',
-        quiet: 'Avvisami se non c’è attività per',
+        quiet: 'Avvisami se resta senza attività',
         quietOneHour: '1 ora',
         quietThreeHours: '3 ore',
         quietTomorrowMorning: 'Fino a domattina',

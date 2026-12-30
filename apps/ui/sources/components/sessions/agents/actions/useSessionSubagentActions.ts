@@ -45,6 +45,8 @@ export function useSessionSubagentActions(params: Readonly<{
     serverId?: string | null;
     subagent: SessionSubagent;
     onOpenFull: (() => void) | null;
+    /** Work's own Stop for this row, which shows its outcome there. */
+    onStop?: () => void;
 }>): Readonly<{
     items: readonly ContextMenuItem[];
     select: (itemId: string) => void;
@@ -135,13 +137,13 @@ export function useSessionSubagentActions(params: Readonly<{
         })(), { tag: 'useSessionSubagentActions.deleteTeammate' });
     }, [canDelete, exactServerId, sessionId, teammate, actionExecution.execute, actionExecution.isCurrent]);
 
-    const { onOpenFull } = params;
+    const { onOpenFull, onStop } = params;
     const select = React.useCallback((itemId: string) => {
         const id = itemId as SessionSubagentActionId;
         if (id === 'open-full') onOpenFull?.();
-        else if (id === 'stop') stop();
+        else if (id === 'stop') (onStop ?? stop)();
         else if (id === 'delete') deleteTeammate();
-    }, [deleteTeammate, onOpenFull, stop]);
+    }, [deleteTeammate, onOpenFull, onStop, stop]);
 
     return { items, select, approval: actionExecution.approval };
 }

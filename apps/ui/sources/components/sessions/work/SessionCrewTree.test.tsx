@@ -39,7 +39,7 @@ it('draws the started rows as elbows under the lead, then who has not started, t
     const onEditRow = vi.fn();
     const screen = await renderScreen(<SessionCrewTree onEditRow={onEditRow} inner={tree.roots} groups={tree.groups} title="Ship 3.0" sessionId="lead" serverId="home" presented reportsRead
         roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows } })}
-        onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null}
+        onPressWaiting={() => {}} onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null}
         footer={React.createElement('CrewFooter', { testID: 'closing-line' })} />);
     const guide = (id: string) => screen.findAllByType(Item).find(row => row.props.testID === id)?.props.treeGuide;
     expect(guide('session-crew-open:planner-session')).toEqual({ continues: [], last: false });
@@ -67,7 +67,7 @@ it('shows the member that needs the person\u2019s own account and connects one o
     const panel = (accountMissing?: React.ComponentProps<typeof SessionCrewTree>['accountMissing']) => <SessionCrewTree accountMissing={accountMissing}
         inner={tree.roots} groups={tree.groups} title="Ship 3.0" sessionId="lead" serverId={connection.serverId} presented reportsRead
         roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows } })}
-        onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />;
+        onPressWaiting={() => {}} onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />;
     const shown = vi.spyOn(Modal, 'show').mockReturnValue('connect');
     const screen = await renderScreen(panel());
     try {
@@ -89,7 +89,7 @@ it('says which Crew the ones who have not started come from', async () => {
     const sentence = async (source: SessionCrewRosterV1['source']) => {
         const screen = await renderScreen(<SessionCrewTree inner={tree.roots} groups={tree.groups} title="Ship 3.0" sessionId="lead" serverId="home" presented reportsRead
             roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source, rows } })}
-            onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
+            onPressWaiting={() => {}} onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
         const subtitle = screen.findAllByType(Item).find(row => String(row.props.title).startsWith(t('sessionWork.crewSetup.pending', { names: 'Writer' })))!.props.subtitle;
         await screen.unmount();
         return subtitle;
@@ -131,7 +131,7 @@ it('opens the Run when a Crew helper has no transcript detail', async () => {
     const screen = await renderScreen(<SessionCrewTree inner={tree.roots} groups={tree.groups} title="Ship 3.0"
         sessionId="lead" serverId="home" presented reportsRead
         roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows } })}
-        onOpenItem={openRun} renderArchivedAction={() => null}
+        onPressWaiting={() => {}} onOpenItem={openRun} renderArchivedAction={() => null}
         readRun={item => item === child ? { row: helper, onPress: openHelper, onOpenFull: openHelper,
             readParentRunPress: runId => runId === 'run_parent' ? openRun : undefined } : null} />);
 
@@ -144,7 +144,7 @@ it('calls only the Session that leads the crew its lead', async () => {
     const qualifier = async (branchRowId?: string) => {
         const screen = await renderScreen(<SessionCrewTree inner={[]} groups={NO_WORK} title="Deckhand" sessionId="member" serverId="home" presented reportsRead
             roles={{ ...snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows: crewRows, ...(branchRowId ? { branchRowId } : {}) } }) }}
-            onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
+            onPressWaiting={() => {}} onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
         const found = screen.findAllByType(Item)[0]!.props.titleQualifier;
         await screen.unmount();
         return found;
@@ -164,7 +164,7 @@ it('says what a member started, and claims nobody has not started before its Run
         groups: { needsYou: [], working: [session('deckhand-session')], recent: [], archived: [] } });
     const screen = await renderScreen(<SessionCrewTree inner={tree.roots} groups={tree.groups} title="Ship 3.0" sessionId="lead" serverId="home" presented reportsRead
         roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows: crewRows } })}
-        onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
+        onPressWaiting={() => {}} onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
     const pending = () => screen.findAllByType(ExpandableItem).filter(item => item.props.testID === 'session-crew-pending');
     const row = (id: string) => screen.findAllByType(Item).find(item => String(item.props.testID).startsWith(id));
     try {

@@ -93,6 +93,9 @@ import { useSessionWorkMenuActions } from './sessionWorkMenuActions';
 import { useSessionLineage } from './sessionLineage';
 import { createSessionWorkMapDetailsTab, isSessionWorkMapDetailsResource } from './SessionWorkMapDetailsView';
 import { WorkItemRow, WorkViewportContext, useWorkScrollViewport } from './WorkItemRow';
+import { WriteToLeadContext } from './WorkRowEnd';
+import { WorkGoOnLine } from './WorkGoOnLine';
+import { WorkSelectionBar } from './WorkSelectionBar';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { readWorkerQuestionTarget, useWorkerQuestionChoice } from './workerQuestionChoice';
 import { SessionWorkPresentationContext, type SessionWorkPresentationBinding } from './sessionWorkPresentation';
@@ -405,7 +408,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
         [leadAgentId, leadStartedAtMs, leadTitle, props.sessionId]);
 
     // A row that waits leads to its question above the message field; everything else opens as before.
-    const { show: showWorkerQuestion } = useWorkerQuestionChoice();
+    const { show: showWorkerQuestion } = useWorkerQuestionChoice(props.sessionId);
     const { onRevealComposer } = props;
     const pressItem = React.useCallback((item: WorkItem) => {
         if (!readWorkerQuestionTarget(item, normalizeSessionAddress(sessionServerId, props.sessionId))) return openItem(item);
@@ -806,6 +809,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                     }}
                 />
             ) : null}
+            <WriteToLeadContext.Provider value={onRevealComposer ?? null}>
             {/* The views stand on their own line above the work, and stay there while it scrolls: beside the title there is
                 no room for four of them and what is going on. */}
             {stepRunId || nothingYet ? null : <View style={[styles.viewTabs, { maxWidth: columnMaxWidth }]}>{viewTabs}</View>}
@@ -863,6 +867,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                         <SessionWorkPlanRow sessionId={props.sessionId} serverId={sessionServerId} />
                         <SessionWorkStepsRow sessionId={props.sessionId} serverId={sessionServerId} />
                     </WorkFlatSheet>
+                    {fullStateGroups ? <WorkGoOnLine groups={fullStateGroups} /> : null}
                     {crewTree && fullStateGroups && roles && session && sessionServerId ? (
                         <SessionCrewTree
                             key={sessionServerId + ':' + props.sessionId}
@@ -986,6 +991,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
                 </ScrollView>
             </WorkViewportContext.Provider>
             </PluginUiScrollActivityProvider>
+            </WriteToLeadContext.Provider>
+            {projection && fullStateGroups ? <WorkSelectionBar groups={fullStateGroups} pieces={projection.pieces} /> : null}
         </View>
     );
 });
@@ -1146,6 +1153,7 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
         () => segmentWorkItems(visibleItems, rowByEntryId),
         [rowByEntryId, visibleItems],
     );
+    const itemByEntryId = React.useMemo(() => new Map(items.flatMap(item => item.open.kind === 'agent_activity' ? [[item.open.entryId, item] as const] : [])), [items]);
     const showAll = React.useCallback(() => setExpanded(true), []);
     return items.length > 0 || props.loading ? (
         <WorkSection
@@ -1177,6 +1185,7 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
                         sessionAgentId={roster.sessionAgentId}
                         label={group.label}
                         rows={group.items}
+                        workItemByEntryId={itemByEntryId}
                         activityPreviewById={roster.activityPreviewById}
                         originLabelById={roster.originLabelById}
                         onOpenPreview={roster.onOpenPreview}

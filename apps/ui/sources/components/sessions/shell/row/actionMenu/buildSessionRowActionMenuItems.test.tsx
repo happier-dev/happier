@@ -327,7 +327,7 @@ describe('buildSessionRowMoreMenuItems', () => {
             presets: [{ rule: { kind: 'relative_day', daysAhead: 1, minuteOfDay: 840 }, label: 'Saved time' }],
             canSchedule: true, canClear: true,
         });
-        expect(reminder.title).toBe('Tell me if quiet for');
+        expect(reminder.title).toBe('Tell me if it stays quiet');
         expect(reminder.submenu.items.map(item => item.title)).toEqual([
             '1 hour', '3 hours', 'Until tomorrow morning', 'Until next week', 'Saved time', 'Choose date and time…', 'Don’t tell me',
         ]);

@@ -1,12 +1,14 @@
 import type { SessionBulkActionExecutionResult } from './sessionBulkActionTypes';
 
 export type SessionBulkActionResultSummary = Readonly<{
-    kind: 'success' | 'partial' | 'failed' | 'skipped' | 'cancelled' | 'empty';
+    kind: 'success' | 'partial' | 'failed' | 'skipped' | 'cancelled' | 'pending' | 'unconfirmed' | 'empty';
     targetCount: number;
     succeededCount: number;
     failedCount: number;
     skippedCount: number;
     cancelledCount: number;
+    pendingCount: number;
+    unconfirmedCount: number;
 }>;
 
 export function buildSessionBulkActionResultSummary(
@@ -16,7 +18,9 @@ export function buildSessionBulkActionResultSummary(
     const failedCount = result.failed.length;
     const skippedCount = result.skipped.length;
     const cancelledCount = result.cancelled.length;
-    const unresolvedCount = failedCount + skippedCount + cancelledCount;
+    const pendingCount = result.pending.length;
+    const unconfirmedCount = result.unconfirmed.length;
+    const unresolvedCount = failedCount + skippedCount + cancelledCount + pendingCount + unconfirmedCount;
 
     let kind: SessionBulkActionResultSummary['kind'];
     if (result.targetCount === 0) {
@@ -29,6 +33,10 @@ export function buildSessionBulkActionResultSummary(
         kind = 'cancelled';
     } else if (failedCount > 0) {
         kind = 'failed';
+    } else if (unconfirmedCount > 0) {
+        kind = 'unconfirmed';
+    } else if (pendingCount > 0) {
+        kind = 'pending';
     } else {
         kind = 'skipped';
     }
@@ -40,5 +48,7 @@ export function buildSessionBulkActionResultSummary(
         failedCount,
         skippedCount,
         cancelledCount,
+        pendingCount,
+        unconfirmedCount,
     };
 }

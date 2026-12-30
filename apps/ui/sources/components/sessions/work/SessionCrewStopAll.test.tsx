@@ -49,7 +49,7 @@ async function renderCrew(agents: readonly Agent[], lead: Partial<Session> = {},
     const tree = projectSessionCrewTree({ rows, groups, rowIdByItemKey: new Map(rows.map(row => [row.rowId.slice(4), row.rowId])) });
     const screen = await renderScreen(<SessionCrewTree inner={tree.roots} groups={groups} title="Ship 3.0" sessionId="lead" serverId="home" presented reportsRead
         roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows, ...(branchRowId ? { branchRowId } : {}) } })}
-        onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
+        onPressWaiting={() => {}} onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
     return { screen, control: () => screen.findHostByTestId('session-crew-stop-all'),
         press: () => act(async () => { screen.pressByTestId('session-crew-stop-all'); }) };
 }

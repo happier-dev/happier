@@ -211,7 +211,7 @@ describe('Session-managed Workflow exact Home reads through the real Account own
             expect(hook.getCurrent().projection.workflows.map(item => item.key)).toEqual([`run:${run.id}`]);
             const retained = hook.getCurrent().projection.workflows;
             // What can be changed needs a current read; the row itself stays through one that failed.
-            const kept = retained.map(({ workflowPause: _pause, ...item }) => item);
+            const kept = retained.map(({ workflowPause: _pause, stopAddress: _stop, ...item }) => item);
             const asOf = 1_800_000_000_000;
             // A network failure is not a new Account or evidence that Work is empty.
             await act(async () => {

@@ -887,7 +887,7 @@ export type SessionStopResult = z.infer<typeof SessionStopResultSchema>;
  * reasons are a lossy diagnostic channel and the same string is emitted at
  * opposite depths.
  */
-export function isSessionStopConfirmed(result: SessionStopResult): boolean {
+export function isSessionStopConfirmed(result: Readonly<{ stopped?: boolean; stopOutcome?: SessionStopOutcome }>): boolean {
   return result.stopped ? true : result.stopOutcome?.status === 'already_stopped';
 }
 

@@ -1,0 +1,130 @@
+import type { SessionWorkDisplayV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import { describe, expect, it } from 'vitest';
+
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
+import { NO_SESSION_AGENT_ACTIVITY_ATTENTION } from '@/sync/domains/session/agentActivity';
+import { projectWork, type WorkProjectionInput } from './workProjection';
+import { readWorkPieceKey, selectWorkPieces, type WorkPieceRef, type WorkPieceSource } from './workPieces';
+
+const now = 100;
+const working = readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({
+    active: true, activeAt: now, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now,
+}), now);
+const settled = readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({
+    active: true, activeAt: now, latestTurnStatus: 'completed', latestTurnStatusObservedAt: now,
+}), now);
+
+function workInput(sessionId: string, sources: readonly WorkPieceSource[]): WorkProjectionInput {
+    return {
+        sessionId,
+        reportSessions: ([['earlier', settled], ['active', working], ['reader', settled]] as const).map(([key, statusFacts]) => ({
+            sessionId: String(key), managerSessionId: sessionId, title: String(key), agentId: null,
+            facts: [], statusFacts, stalled: false, archived: false,
+        })),
+        agentEntries: [],
+        workflowHeadlineRuns: [],
+        managedRuns: [],
+        ownTriggerRunIds: new Set<string>(),
+        describeAgentStatus: (entry) => entry.status,
+        describeProgress: ({ completed, total }) => `${completed} of ${total}`,
+        pieceSources: sources,
+    };
+}
+
+describe('pieces in Session Work', () => {
+    it('uses exact assignment and occurrence refs, displays a worker on each piece, and counts it once', () => {
+        const verification = { kind: 'assignment', sessionId: 'earlier', name: 'verification' } as const;
+        const shipping = { kind: 'workflow_item', runId: 'release', path: { blockId: 'ship', scope: [] } } satisfies WorkPieceRef;
+        const projection = projectWork(workInput('lead', [
+            { ref: verification, title: 'Release', classification: { state: 'canceled' }, workerKeys: ['session:earlier'] },
+            { ref: shipping, title: 'Release', classification: { running: true }, workerKeys: ['session:earlier', 'session:active', 'session:active', 'session:outside'] },
+        ]));
+        expect(projection.pieces.map(({ group, workerKeys }) => [group, workerKeys])).toEqual([
+            ['canceled', ['session:earlier']],
+            ['working', ['session:active', 'session:earlier']],
+        ]);
+        const everything = selectWorkPieces(projection, 'everything');
+        expect(everything.entries).toEqual([...projection.pieces, projection.sessions[2]]);
+        const agents = selectWorkPieces(projection, 'agents');
+        expect(agents.entries.map(({ key }) => key)).toEqual(['session:earlier', 'session:active', 'session:reader']);
+        expect(agents.agentCount).toBe(3);
+        expect(agents.headlineCount).toBe(2);
+        expect(projection.piecesByWorkerKey.get('session:earlier')).toEqual(projection.pieces);
+        expect(selectWorkPieces(projection, 'work').entries).toBe(projection.pieces);
+        expect(projection.summary.ready).toEqual({ done: 0, total: 2 });
+    });
+
+    it('follows a retained origin through a Task conversion and a lead change, without folding independent same-title Tasks', () => {
+        const assignment = { kind: 'assignment', sessionId: 'earlier', name: 'verification' } as const;
+        const saved = { kind: 'task', ownerAccountId: 'one', taskId: 'verify' } as const;
+        const independent = { kind: 'task', ownerAccountId: 'two', taskId: 'verify' } as const;
+        const original = { ref: assignment, title: 'Check', classification: { running: true }, workerKeys: ['session:earlier', 'session:active'] } as const;
+        const before = projectWork(workInput('lead', [original]));
+        const reopened = projectWork(workInput('new-lead', [
+            original,
+            { ref: saved, title: 'Check', classification: { state: 'completed' }, savedFrom: assignment },
+            { ref: independent, title: 'Check', classification: { state: 'unstarted', readiness: { ready: true } } },
+        ]), before);
+        expect(reopened.pieces.map(({ ref }) => ref)).toEqual([saved, independent]);
+        expect(reopened.pieces[0]).toMatchObject({ group: 'done', workerKeys: ['session:active', 'session:earlier'] });
+        expect(reopened.pieceKeyByOrigin.get(readWorkPieceKey(assignment))).toBe(readWorkPieceKey(saved));
+        expect(reopened.pieces[1]?.workerKeys).toEqual([]);
+    });
+
+    it('changes only the affected card, its worker index, and the group counts among 240 pieces', () => {
+        const sources: WorkPieceSource[] = Array.from({ length: 240 }, (_, index) => ({
+            ref: { kind: 'task', ownerAccountId: 'owner', taskId: `task-${index}` },
+            title: `Task ${index}`, classification: { running: true },
+            workerKeys: [index % 2 === 0 ? 'session:active' : 'session:earlier'],
+        }));
+        const first = projectWork(workInput('lead', sources));
+        const changed = sources.map((source, index) => index === 120 ? { ...source, classification: { state: 'completed' } } as const : source);
+        const next = projectWork(workInput('lead', changed), first);
+        expect(next.pieces.filter((piece, index) => first.pieces[index] !== piece)).toEqual([next.pieces[120]]);
+        expect(next.piecesByWorkerKey.get('session:earlier')).toBe(first.piecesByWorkerKey.get('session:earlier'));
+        expect(next.piecesByWorkerKey.get('session:active')?.[60]).toBe(next.pieces[120]);
+        expect(next.sessions).toBe(first.sessions);
+        expect(next.pieceCounts).toEqual({ working: 239, done: 1 });
+        expect(selectWorkPieces(next, 'everything').defaultView).toBe('board');
+        expect(projectWork(workInput('lead', changed), next)).toBe(next);
+    });
+
+    it('does not count old settled helpers as measured progress and keeps an unknown input capability absent', () => {
+        const input = workInput('lead', []);
+        const workDisplay = {
+            v: 1, hasActiveGoal: false,
+            primaryItem: { id: 'check', kind: 'todo', status: 'active', title: 'Check the route' },
+            taskProgress: { done: 1, total: 3 },
+        } satisfies SessionWorkDisplayV1;
+        const statusFacts = readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({
+            active: true, activeAt: now, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now,
+            workDisplay,
+        }), now);
+        const endedStatusFacts = readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({
+            active: true, activeAt: now, latestTurnStatus: 'completed', latestTurnStatusObservedAt: now,
+            workDisplay,
+        }), now);
+        const agent = {
+            id: 'local', kind: 'subagent', status: 'running', title: 'Local', metaDetail: null,
+            startedAtMs: null, endedAtMs: null, provenance: 'local', detailState: 'loaded', parentId: null,
+            runId: null, sidechainId: null, subagentId: 'one-shot', attentionKinds: NO_SESSION_AGENT_ACTIVITY_ATTENTION,
+        } as const;
+        const projection = projectWork({
+            ...input,
+            reportSessions: input.reportSessions.map((report) => ({
+                ...report, statusFacts: report.sessionId === 'active' ? statusFacts : endedStatusFacts,
+            })),
+            agentEntries: [agent, { ...agent, id: 'headline', subagentId: null, provenance: 'headline' }],
+            readAgentTakesMessages: (entryId: string) => entryId === 'local' ? false : undefined,
+            managedRuns: [{ run: createWorkflowRunSummaryFixture({ id: 'workflow', state: 'running' }), title: 'Workflow', word: 'Running' }],
+        });
+        expect(projection.summary.ready).toBeUndefined();
+        expect.soft(projection.sessions[1]?.steps).toEqual({ done: 1, total: 3, now: 'Check the route' });
+        expect(projection.sessions[0]?.steps).toBeUndefined();
+        expect.soft(projection.agents[0]?.takesMessages).toBe(false);
+        expect(projection.agents[1]?.takesMessages).toBeUndefined();
+        expect(selectWorkPieces(projection, 'agents').entries).toEqual([...projection.sessions, ...projection.agents]);
+    });
+});

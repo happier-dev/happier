@@ -23,6 +23,14 @@ computer Inbox notice with cause `automatic_repair_completed`. Readers that
 predate this cause skip that item. Existing notice causes and repair receipts
 keep their formats.
 
+## Agent Session Stop scope (unreleased 0.3)
+
+The Agent Session capability projection can include an optional `stopScope`
+declaration. It records which kinds of native work end or continue when the
+Agent Session stops. Omitted kinds stay unknown. Use matching 0.3 daemon and
+App builds for declarations that include the field. Earlier strict App readers
+reject the extended capability shape. There is no stored Session data change.
+
 ## Keep ready starts from Pool Save (unreleased 0.3)
 
 The App can send an optional `keepReady` flag on the existing managed preset

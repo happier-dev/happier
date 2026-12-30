@@ -509,7 +509,7 @@ describe('SessionListSelectionActionBarHost', () => {
                     bulkActionContext={{
                         stopSession: async () => {
                             await stopPromise;
-                            return { success: true };
+                            return { success: true, stopped: true };
                         },
                     }}
                 />

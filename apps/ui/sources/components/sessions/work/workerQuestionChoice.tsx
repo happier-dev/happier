@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { create } from 'zustand';
 
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 
@@ -18,25 +19,15 @@ export function readWorkerQuestionTarget(item: WorkItem, lead: SessionAddress | 
     return null;
 }
 
-type WorkerQuestionChoice = Readonly<{
-    /** The helper whose question the person asked to see; null follows the order of Work. */
-    itemKey: string | null;
-    show: (itemKey: string) => void;
-}>;
+/** The helper whose question the person asked to see, by lead Session; without one the order of Work decides. */
+const useChosenHelpers = create<Readonly<Record<string, string>>>(() => ({}));
 
-const NO_CHOICE: WorkerQuestionChoice = { itemKey: null, show: () => {} };
-const WorkerQuestionChoiceContext = React.createContext<WorkerQuestionChoice>(NO_CHOICE);
-
-/** Work's rows choose which helper's question the message field shows. Mounted once per Session, beside its Work sources. */
-export function WorkerQuestionChoiceProvider(props: React.PropsWithChildren) {
-    const [itemKey, show] = React.useState<string | null>(null);
-    return (
-        <WorkerQuestionChoiceContext.Provider value={React.useMemo(() => ({ itemKey, show }), [itemKey])}>
-            {props.children}
-        </WorkerQuestionChoiceContext.Provider>
-    );
-}
-
-export function useWorkerQuestionChoice(): WorkerQuestionChoice {
-    return React.useContext(WorkerQuestionChoiceContext);
+/**
+ * Work's rows choose which helper's question the message field shows. On a phone Work and the chat are two screens of
+ * the same Session, so the choice stands beside both of them.
+ */
+export function useWorkerQuestionChoice(leadSessionId: string): Readonly<{ itemKey: string | null; show: (itemKey: string) => void }> {
+    const itemKey = useChosenHelpers(chosen => chosen[leadSessionId] ?? null);
+    const show = React.useCallback((key: string) => useChosenHelpers.setState({ [leadSessionId]: key }), [leadSessionId]);
+    return { itemKey, show };
 }

@@ -788,6 +788,7 @@ function takeoverAdmissionResponse(input: unknown) {
 }
 installHomeGovernanceBoundaries(homes);
 let holdComposerMetadataWrite: (() => Promise<void>) | undefined;
+let selectedStopRace: { turn: 'A' | 'B' | null; run: 'running' | 'cancelled'; loseRunReply: boolean } | undefined;
 
 installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
   vi.mocked(socket.connect).mockImplementation(() => {
@@ -811,6 +812,20 @@ installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
       const method = rpc.method.slice(separator + 1);
       externalRpcRequests.push({ serverUrl, targetId: rpc.method.slice(0, separator), method, payload: rpc.params });
       let result: unknown;
+      if (selectedStopRace && method === 'abort') {
+        const turn = selectedStopRace.turn;
+        selectedStopRace.turn = null;
+        if (turn === 'A') return { ok: false, error: 'RPC target disconnected after request submission', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN };
+        return { ok: true, result: { ok: true } };
+      }
+      if (selectedStopRace && method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP) {
+        if (selectedStopRace.loseRunReply) {
+          selectedStopRace.loseRunReply = false;
+          return { ok: false, error: 'RPC target disconnected after request submission', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN };
+        }
+        selectedStopRace.run = 'cancelled';
+        return { ok: true, result: { ok: true, status: selectedStopRace.run } };
+      }
       if (confirmedRestartUnsupported && method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_CONFIRMED_BACKGROUND) {
         return { ok: false, error: 'RPC method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
       }
@@ -10552,6 +10567,38 @@ describe('SessionView (direct sessions)', () => {
     await act(async () => { await aborting; });
     expect(externalRpcRequests.filter((request) => request.method === 'abort')).toHaveLength(0);
     expect(modalAlertSpy.mock.calls.some(([title]) => title === 'common.error')).toBe(false);
+  });
+
+  it('retries an unconfirmed selected Run without cancelling the new turn after a lost Stop reply', async () => {
+    installRunnerActiveDirectSubmitStatus();
+    const screen = await renderSessionViewAndSettle();
+    const { executeSelectedWorkStop, retrySelectedWorkStopTargets } = await import('@/components/sessions/work/selectedWorkStop');
+    const target = { key: 'run:one', kind: 'background_run', sessionId: 's1', runId: 'one',
+      serverId: canonicalDraftScope.serverId, expectedAccountId: canonicalDraftScope.accountId } as const;
+    const process: NonNullable<typeof selectedStopRace> = { turn: 'A', run: 'running', loseRunReply: true };
+    selectedStopRace = process;
+    try {
+      await act(async () => { await findAgentInput(screen).props.onAbort(); });
+      expect(process.turn).toBeNull();
+      const stopDetails = modalAlertSpy.mock.calls.at(-1)?.[2] as { text: string; onPress?: () => void }[] | undefined;
+      expect(stopDetails?.filter(button => button.text === 'common.retry')).toHaveLength(0);
+      await act(async () => { stopDetails?.find(button => button.text === 'approvals.technicalDetails')?.onPress?.(); });
+      expect(readActionFailureDetails(modalAlertSpy.mock.calls.at(-1)?.[1])).toMatchObject({ code: 'outcome_unknown' });
+
+      const firstAttempt = await executeSelectedWorkStop({ targets: [target] });
+      expect(firstAttempt.outcomes).toMatchObject([{ target, status: 'unconfirmed', code: 'outcome_unknown' }]);
+      expect(process.run).toBe('running');
+      process.turn = 'B';
+      expect(retrySelectedWorkStopTargets(firstAttempt.outcomes, current => ({ ...current, serverId: 'different-home' }))).toEqual([]);
+      const retry = retrySelectedWorkStopTargets(firstAttempt.outcomes, () => target);
+      expect(retry).toEqual([target]);
+      await expect(executeSelectedWorkStop({ targets: retry })).resolves.toMatchObject({ outcomes: [{ target, status: 'done' }] });
+      expect(process.run).toBe('cancelled');
+      expect(process.turn).toBe('B');
+      expect(externalRpcRequests.filter(request => request.method === 'abort')).toHaveLength(1);
+    } finally {
+      selectedStopRace = undefined;
+    }
   });
 
   it('shows definitive API-token Send refusal in the standalone embedded composer and retains the draft', async () => {

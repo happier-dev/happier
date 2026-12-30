@@ -9,7 +9,7 @@ export type WorkBoardEntry = Readonly<{ key: string; item: WorkItem; group: Piec
 const EMPTY_BOARD: readonly WorkBoardEntry[] = Object.freeze([]);
 
 /** Adapt the Work owner's observed state. Presentation tone is not evidence that an attempt succeeded. */
-function readWorkItemGroupInput(item: WorkItem): PieceGroupInput {
+export function readWorkItemGroupInput(item: WorkItem): PieceGroupInput {
     const { state, bucket, hasCurrentRequest } = item.status;
     if (hasCurrentRequest === true) return { questionWaiting: true };
     if (isWorkStatusFailure(item.status)) return { lastAttempt: 'failed' };

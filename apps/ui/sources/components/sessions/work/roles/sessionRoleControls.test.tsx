@@ -632,7 +632,7 @@ describe('Session Role and notes controls', () => {
         const inner = projectSessionCrewTree({ rows, rowIdByItemKey: new Map(), groups }).roots;
         const panel = await renderScreen(<SessionCrewTree onEditRow={onEditRow} inner={inner} groups={groups} title="Ship it" sessionId="worker" serverId={scope.serverId}
             presented reportsRead roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows } })}
-            onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
+            onPressWaiting={() => {}} onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
         // The list came from no Crew, so its heading says where it does come from.
         expect(panel.findAllByType(WorkSection)[0]!.props.count).toBe('sessionWork.crewSetup.origins.account');
         await act(async () => { panel.findAllByType(ExpandableItem).find(row => row.props.testID === 'session-crew-pending')!.props.onExpandedChange(true); });
@@ -699,7 +699,7 @@ describe('Session Role and notes controls', () => {
         const panel = await renderScreen(<SessionCrewTree onEditRow={onEditRow} inner={inner} groups={groups} title="Ship it"
             sessionId="worker" serverId={connection!.serverId} presented reportsRead
             roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows } })}
-            onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
+            onPressWaiting={() => {}} onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
         await act(async () => { panel.findAllByType(ExpandableItem).find(row => row.props.testID === 'session-crew-pending')!.props.onExpandedChange(true); });
         await vi.waitFor(() => expect(panel.getTextContent()).toContain('crews.memberCrewGone'));
         await panel.pressByTestIdAsync('session-crew-pending-row:row-0.problem.action');

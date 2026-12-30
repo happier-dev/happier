@@ -22,8 +22,8 @@ export const SessionWorkerQuestion = React.memo(function SessionWorkerQuestion(p
     /** The message field below asks something itself, which comes first; a Run's question is already part of it. */
     leadAsks?: boolean;
 }>) {
-    const { itemKey } = useWorkerQuestionChoice();
     const { sessionId, serverId } = props.sources;
+    const { itemKey } = useWorkerQuestionChoice(sessionId);
     const waiting = React.useMemo(() => {
         const lead = normalizeSessionAddress(serverId, sessionId);
         return props.needsYou.flatMap(item => {
@@ -37,7 +37,7 @@ export const SessionWorkerQuestion = React.memo(function SessionWorkerQuestion(p
 
 function WaitingQuestion(props: Readonly<{ scopeId: string | null; sources: SessionWorkSources; waiting: readonly WaitingWorker[] }>) {
     const { sources, waiting } = props;
-    const choice = useWorkerQuestionChoice();
+    const choice = useWorkerQuestionChoice(sources.sessionId);
     const index = Math.max(0, waiting.findIndex(({ item }) => item.key === choice.itemKey));
     const { item, target } = waiting[index]!;
     const demanded = React.useMemo(() => [item], [item]);

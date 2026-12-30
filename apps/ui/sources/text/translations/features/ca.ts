@@ -19203,7 +19203,7 @@ const sessionReminderTranslations: Pick<Record<
         due: 'Recordatori pendent',
         later: 'Més tard',
         bringBackNow: 'Recupera-ho ara',
-        quiet: 'Avisa’m si no hi ha activitat durant',
+        quiet: 'Avisa’m si continua sense activitat',
         quietOneHour: '1 hora',
         quietThreeHours: '3 hores',
         quietTomorrowMorning: 'Fins demà al matí',

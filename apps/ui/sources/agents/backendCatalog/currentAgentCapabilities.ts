@@ -60,6 +60,12 @@ function normalizeAgentId(value: string | null | undefined): string | null {
     return normalized.length > 0 ? normalized : null;
 }
 
+export function readAgentSessionStopScope(
+    current: CurrentProjectedAgentCapabilities | null | undefined,
+): NonNullable<PluginAgentCapabilitiesV2['sessions']>['stopScope'] {
+    return current?.capabilities.sessions?.stopScope;
+}
+
 export function resolveProjectedExternalSessionsAgent(params: Readonly<{
     providerId: string;
     projection: PluginProjectionV2 | null | undefined;

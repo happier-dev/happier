@@ -107,6 +107,7 @@ export type SessionActionTarget = Readonly<{
 
 export type SessionActionOperationResult = Readonly<Pick<ActionExecuteFailure, 'failureCause' | 'effectAttempted' | 'requestId'> & {
     success: boolean;
+    stopped?: boolean;
     message?: string;
     code?: string;
     details?: unknown;

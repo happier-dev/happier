@@ -19206,7 +19206,7 @@ const sessionReminderTranslations: Pick<Record<
         due: 'Erinnerung fällig',
         later: 'Später',
         bringBackNow: 'Jetzt zurückholen',
-        quiet: 'Bei Inaktivität benachrichtigen nach',
+        quiet: 'Benachrichtigen, wenn es ruhig bleibt',
         quietOneHour: '1 Stunde',
         quietThreeHours: '3 Stunden',
         quietTomorrowMorning: 'Bis morgen früh',

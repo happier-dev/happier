@@ -19240,7 +19240,7 @@ const sessionReminderTranslations: Pick<Record<
         due: 'Rappel en attente',
         later: 'Plus tard',
         bringBackNow: 'Réafficher maintenant',
-        quiet: 'Me prévenir en cas de silence de',
+        quiet: 'Me prévenir si le silence dure',
         quietOneHour: '1 heure',
         quietThreeHours: '3 heures',
         quietTomorrowMorning: 'Jusqu’à demain matin',

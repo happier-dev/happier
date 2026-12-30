@@ -101,6 +101,11 @@ export const PluginAgentSessionCapabilitiesV2Schema = lazyZodSchema(() => z.stri
   /** Native fork keeps the source workspace and cannot open in a separate allocation. */
   forkWorkspace: z.optional(z.literal('source')),
   compaction: z.optional(PluginAgentSessionCompactionCapabilityV2Schema),
+  /** Observed survival when this Agent's Session stops. An omitted kind is unknown. */
+  stopScope: z.optional(z.strictObject({
+    smallHelpers: z.optional(z.enum(['ends', 'continues'])),
+    backgroundCommands: z.optional(z.enum(['ends', 'continues'])),
+  })),
   conversationRollback: z.optional(z.literal(true)),
   goals: z.optional(PluginAgentGoalsV2Schema),
   /** Publishes token usage to Happier's Session accounting. Omission is undeclared. */

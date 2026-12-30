@@ -19149,7 +19149,7 @@ const sessionReminderTranslations: Pick<Record<
         due: 'リマインダーの時間です',
         later: 'あとで',
         bringBackNow: '今すぐ戻す',
-        quiet: '動きがなければ通知',
+        quiet: '動きがないままなら通知',
         quietOneHour: '1時間',
         quietThreeHours: '3時間',
         quietTomorrowMorning: '明日の朝まで',

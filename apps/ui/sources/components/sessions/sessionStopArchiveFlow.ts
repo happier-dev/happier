@@ -1,6 +1,6 @@
 import type { SessionStopIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
-import { SessionStopOutcomeSchema, type SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isSessionStopConfirmed, SessionStopOutcomeSchema, type SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
+import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure, type SelectedTargetOutcome } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappyError } from '@/utils/errors/errors';
 import { storage } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -66,6 +66,36 @@ export function isAcceptedPendingSessionStop(result: SessionMutationResult): boo
         && result.recovery === 'wait_for_inactive'
         && !result.holdFailure
     );
+}
+
+/** Project Session Stop from the owning observation, preserving the original cause. */
+export type SelectedSessionStopOutcome<TTarget> = SelectedTargetOutcome<TTarget> & Readonly<{ holdFailure?: string }>;
+
+export function projectSelectedSessionStop<TTarget>(
+    target: TTarget,
+    result: SessionMutationResult,
+): SelectedSessionStopOutcome<TTarget> {
+    const observation = readSessionStopActionResponse(result.details) ?? result;
+    const holdFailure = result.holdFailure ?? observation.holdFailure;
+    if (isSessionStopConfirmed(observation)) {
+        return { target, status: 'done', ...(holdFailure ? { holdFailure } : {}) };
+    }
+
+    const details = {
+        target,
+        code: result.code ?? observation.stopOutcome?.status,
+        reason: result.message,
+        failureCause: result.failureCause,
+        ...(holdFailure ? { holdFailure } : {}),
+    };
+    if (isAcceptedPendingSessionStop(result) || result.code === 'approval_request_created') {
+        return { ...details, status: 'pending' };
+    }
+    if (result.success || observation.stopOutcome !== undefined || isActionOutcomeUnknownErrorCodeV1(result.code)
+        || result.code === 'invalid_action_output' || result.code === 'session_stop_requested') {
+        return { ...details, status: 'unconfirmed' };
+    }
+    return { ...details, status: 'refused' };
 }
 
 function wasSessionStopRefusedByUnreachableMachine(

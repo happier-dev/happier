@@ -9,12 +9,14 @@ type MutableProgressState = {
     running: number;
     succeeded: number;
     failed: number;
+    pending: number;
+    unconfirmed: number;
     skipped: number;
     cancelled: number;
 };
 
 function toSnapshot(state: MutableProgressState): SessionBulkActionProgressSnapshot {
-    const completed = state.succeeded + state.failed + state.skipped + state.cancelled;
+    const completed = state.succeeded + state.failed + state.skipped + state.cancelled + state.pending + state.unconfirmed;
     const status = completed === 0 && state.running === 0
         ? 'idle'
         : state.cancelled > 0 && completed === state.total
@@ -29,6 +31,8 @@ function toSnapshot(state: MutableProgressState): SessionBulkActionProgressSnaps
         running: state.running,
         succeeded: state.succeeded,
         failed: state.failed,
+        pending: state.pending,
+        unconfirmed: state.unconfirmed,
         skipped: state.skipped,
         cancelled: state.cancelled,
         completed,
@@ -41,6 +45,7 @@ export type SessionBulkActionProgressTracker = Readonly<{
     start: () => void;
     succeed: () => void;
     fail: () => void;
+    defer: (status: 'pending' | 'unconfirmed') => void;
     skip: () => void;
     cancel: () => void;
 }>;
@@ -65,6 +70,8 @@ export function createSessionBulkActionProgressTracker(params: Readonly<{
         running: 0,
         succeeded: 0,
         failed: 0,
+        pending: 0,
+        unconfirmed: 0,
         skipped: initiallySkipped,
         cancelled: 0,
     };
@@ -88,6 +95,11 @@ export function createSessionBulkActionProgressTracker(params: Readonly<{
         fail: () => {
             state.running = Math.max(0, state.running - 1);
             state.failed += 1;
+            emit();
+        },
+        defer: (status) => {
+            completeSlot(state);
+            state[status] += 1;
             emit();
         },
         skip: () => {

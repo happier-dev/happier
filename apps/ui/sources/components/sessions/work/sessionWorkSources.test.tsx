@@ -300,6 +300,17 @@ describe('the Session Work operation source', () => {
         expect(toWorkReportSessionSource({ record: row, baseSession: waiting, serverId: waiting.serverId }, now).activity)
             .toBe('sessionWork.row.needsApproval');
     });
+    it('says what a finished helper said instead of its state a second time', () => {
+        const now = Date.now();
+        const report = createSessionFixture({ id: 'report', manager: { sessionId: 'lead' }, active: false, activeAt: now });
+        const update = { workerKind: 'session', workerId: report.id, ownerState: 'settled', wake: 'finished',
+            messageId: 'finished', createdAt: now } as const;
+        const activity = (headline: string) => toWorkReportSessionSource(report, now, {
+            workerUpdate: { ...update, headline }, lastWord: 'The page is ready.',
+        }).activity;
+        expect(activity('Finished its turn')).toBe('The page is ready.');
+        expect(activity('Two of three drafts fit')).toBe('Two of three drafts fit');
+    });
     it('keeps a managed Session failure reported to its lead on the Work item', async () => {
         const { projectWork } = await import('./workProjection');
         const { isWorkStatusFailure } = await import('@/components/work/status/resolveWorkStatusTone');
@@ -716,7 +727,7 @@ describe('the Session Work source owner: own trigger runs (ORC R-09, INT §6 I4)
         const machine = createMachineFixture({ id: 'work-mac',
             metadata: { ...createMachineFixture().metadata!, displayName: 'Studio Mac' } });
 
-        const idleAgentActivity = { entries: [] } as unknown as Parameters<typeof useSessionWorkSourcesOwner>[0]['agentActivity'];
+        const idleAgentActivity = { entries: [], subagents: [] } as unknown as Parameters<typeof useSessionWorkSourcesOwner>[0]['agentActivity'];
         const isReportContextCall = ([session]: readonly unknown[]) => {
             const candidate = session as { id?: string; metadata?: { machineId?: string } } | undefined;
             return candidate?.id === report.id || candidate?.metadata?.machineId === 'work-mac';

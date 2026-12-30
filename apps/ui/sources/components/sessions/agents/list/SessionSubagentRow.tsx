@@ -8,6 +8,13 @@ import { SessionAgentActivitySummary } from '@/components/sessions/agents/presen
 import { resolveSessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import type { SessionAgentActivityRow } from '@/components/sessions/agents/presentation/sessionAgentActivityRows';
 import { presentExecutionRunCompletionNotice } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { WorkRowEnd } from '@/components/sessions/work/WorkRowEnd';
+import { WorkRowPieces } from '@/components/sessions/work/WorkRowPieces';
+import { describeWorkStopState, useWorkStopView, WorkStopLine } from '@/components/sessions/work/WorkStopLine';
+import { readSelectedWorkStopTarget } from '@/components/sessions/work/selectedWorkStop';
+import type { WorkItem } from '@/components/sessions/work/workProjection';
+import { useOptionalWorkSelection } from '@/components/sessions/work/workSelection';
+import { useWorkStops } from '@/components/sessions/work/workStops';
 import { useWorkTheme } from '@/components/work/workTheme';
 import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
@@ -52,6 +59,8 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
     expanded?: boolean;
     selected?: boolean;
     onOpenFull: (() => void) | null;
+    /** The row's place in Work, where it can be stopped and chosen with others. */
+    workItem?: WorkItem;
 }>) => {
     const styles = stylesheet;
     const workTheme = useWorkTheme();
@@ -63,16 +72,24 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
         [entry, originLabel, sessionAgentId, subagent],
     );
     const unloaded = entry.detailState === 'unloaded';
-    const onPress = unloaded
+    const open = unloaded
         ? entry.runId === null ? undefined : props.readParentRunPress?.(entry.runId)
         : props.onPress;
+    const { workItem } = props;
+    const selection = useOptionalWorkSelection();
+    const selecting = workItem !== undefined && selection?.selecting === true;
+    const onPress = selecting ? () => selection.toggle(workItem.key) : open;
+    const { lead, stop } = useWorkStops();
+    const stopTarget = lead && workItem ? readSelectedWorkStopTarget(workItem, lead) : null;
+    const stopView = useWorkStopView(workItem);
     const level = props.level ?? (entry.kind === 'subagent' && entry.runId !== null && entry.parentId !== null ? 1 : 0);
     const testID = `session-subagent-row:${subagent.id}`;
-    const { anchorRef, gestures, menu } = useSessionSubagentMenu({
+    const { anchorRef, gestures, menu, actions } = useSessionSubagentMenu({
         sessionId: props.sessionId,
         serverId: props.serverId,
         subagent,
-        onOpenFull: unloaded ? onPress ?? null : props.onOpenFull,
+        onOpenFull: unloaded ? open ?? null : props.onOpenFull,
+        onStop: stopTarget ? () => stop([stopTarget]) : undefined,
     });
 
     const notice = presentExecutionRunCompletionNotice(subagent.outputLimit);
@@ -84,6 +101,7 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
                 testID={`session-subagent-summary:${subagent.id}`}
                 presentation={presentation}
                 showTime
+                trailingState={stopView ? describeWorkStopState(stopView) : undefined}
             />
             {preview ? (
                 <Text
@@ -111,7 +129,9 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
             controlRef={(instance) => { anchorRef.current = instance as View | null; }}
             testID={testID}
             accessibilityLabel={presentation.accessibilityLabel}
-            selected={unloaded ? undefined : props.selected ?? props.expanded}
+            selected={selecting ? selection.keys.has(workItem.key) : unloaded ? undefined : props.selected ?? props.expanded}
+            trailingAccessory={workItem ? <WorkRowEnd item={workItem} name={presentation.title} onOpen={open}
+                actions={actions.items.filter(action => action.id !== 'stop').map(action => ({ ...action, onSelect: () => actions.select(action.id) }))} /> : undefined}
             expanded={unloaded ? undefined : props.expanded}
             level={level}
             onPress={onPress}
@@ -120,6 +140,8 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
         >
             {body}
         </HappierWorkRowShell>
+        {workItem ? <WorkRowPieces itemKey={workItem.key} /> : null}
+        {workItem ? <WorkStopLine item={workItem} name={presentation.title} view={stopView} /> : null}
         {menu}
     </>);
 });

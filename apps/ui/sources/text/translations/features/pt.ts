@@ -19197,7 +19197,7 @@ const sessionReminderTranslations: Pick<Record<
         due: 'Lembrete pendente',
         later: 'Mais tarde',
         bringBackNow: 'Mostrar agora',
-        quiet: 'Avise-me se não houver atividade por',
+        quiet: 'Avise-me se continuar sem atividade',
         quietOneHour: '1 hora',
         quietThreeHours: '3 horas',
         quietTomorrowMorning: 'Até amanhã de manhã',

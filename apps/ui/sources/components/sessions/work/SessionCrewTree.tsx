@@ -46,6 +46,9 @@ import { SessionCrewStopAll } from './SessionCrewStopAll';
 import { useSessionCrewRowStart } from './useSessionCrewRowStart';
 import type { SessionCrewTreeRow, SessionCrewTreeStart } from './projectSessionCrewTree';
 import type { WorkItem, WorkStateGroups } from './workProjection';
+import { WorkRowEnd } from './WorkRowEnd';
+import { useOptionalWorkSelection } from './workSelection';
+import { describeWorkStopState, useWorkStopView, WorkStopLine } from './WorkStopLine';
 import { WorkFlatSheet, WorkSection } from './WorkSection';
 
 /** Where a row sits in the tree: its depth and the elbow guide `Item` draws in its indent (UI SYSTEM 15:38 ruling). */
@@ -308,6 +311,7 @@ function CrewStart(props: CrewBranchControls & Readonly<{
     const started = children.filter(child => child.starts.length > 0);
     const pending = children.filter(child => !started.includes(child));
     const run = item.open.kind === 'agent_activity' ? props.readRun(item) : null;
+    const stopView = useWorkStopView(item);
     const header = {
         title, titleStyle: styles.name, subtitle: job || undefined, density: 'compact' as const,
         icon: <AgentMarkGlyph agentId={item.agentId ?? (run ? resolveSessionAgentActivityPresentation({ ...run.row, sessionAgentId: props.leadAgentId }).agentId : null)} size={MARK_SIZE} />,
@@ -315,13 +319,24 @@ function CrewStart(props: CrewBranchControls & Readonly<{
         titleMeta: joinHappierFacts(started.length > 0 ? t('crews.childCount', { count: started.length }) : undefined,
             item.open.kind === 'session' && item.status.state !== 'archived' ? automationFact(props.automationCount(item.open.sessionId)) : undefined) || undefined,
         ...treeRowProps(props.place),
+        ...(stopView?.kind === 'no_answer' || stopView?.kind === 'refused' ? {
+            bottomElement: <WorkStopLine item={item} name={title} view={stopView} inset={false} />,
+            bottomElementInset: 'text' as const, bottomElementOutsidePressable: true,
+        } : {}),
     };
-    const status = <StatusWord word={item.status.word} tone={item.status.tone} />;
+    const selection = useOptionalWorkSelection();
+    const selecting = selection?.selecting === true;
+    const status = <StatusWord {...(stopView ? describeWorkStopState(stopView) : item.status)} />;
+    const end = <WorkRowEnd item={item} name={title} onOpen={() => props.onOpenItem(item)} />;
+    if (selecting && item.status.state !== 'archived') {
+        return <Item {...header} testID={`session-crew-select:${item.key}`} selected={selection.keys.has(item.key)}
+            rightElement={end} onPress={() => selection.toggle(item.key)} />;
+    }
     if (item.open.kind !== 'session') {
         return <>
-            {waiting ? <Item {...header} rightElement={status} testID={`session-crew-status:${item.key}`} onPress={() => props.onPressWaiting(item)} />
+            {waiting ? <Item {...header} rightElement={<View style={styles.end}>{status}{end}</View>} rightElementOutsidePressable testID={`session-crew-status:${item.key}`} onPress={() => props.onPressWaiting(item)} />
                 : run ? <CrewRunRow {...header} run={run} sessionId={props.sessionId} serverId={props.serverId} rightElement={status} />
-                    : <Item {...header} rightElement={status} onPress={() => props.onOpenItem(item)} />}
+                    : <Item {...header} rightElement={<View style={styles.end}>{status}{end}</View>} rightElementOutsidePressable onPress={() => props.onOpenItem(item)} />}
             {runHelpers?.map(helper => {
                 const child = props.readRun(helper);
                 return child ? <SessionSubagentRow key={helper.key}
@@ -355,7 +370,7 @@ function CrewStart(props: CrewBranchControls & Readonly<{
                     {...headerProps}
                     {...header}
                     testID={waiting ? `session-crew-status:${item.key}` : `session-crew-open:${item.key}`}
-                    rightElementOutsidePressable={expanded || waiting}
+                    rightElementOutsidePressable
                     rightElement={expanded ? <View style={styles.end}>
                         {edits.onAddRow ? <CrewAddUnder testID={`session-crew-add:${item.key}`} under={{ name: title }} onAdd={edits.onAddRow} /> : null}
                         <IconButton
@@ -365,11 +380,13 @@ function CrewStart(props: CrewBranchControls & Readonly<{
                             accessibilityLabel={t('common.open')}
                             onPress={() => props.onOpenItem(item)}
                         />
+                        {end}
                     </View> : <View style={styles.end}>
                         {waiting ? <Pressable testID={`session-crew-question:${item.key}`} accessibilityRole="button"
                             accessibilityLabel={t('sessionWork.row.a11y', { title, status: item.status.word })} hitSlop={8}
                             onPress={() => props.onPressWaiting(item)}>{status}</Pressable> : status}
                         <DisclosureCaret expanded={expanded} />
+                        {end}
                     </View>}
                 />
             )}

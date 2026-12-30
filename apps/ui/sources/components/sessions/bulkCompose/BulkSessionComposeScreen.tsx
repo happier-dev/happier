@@ -25,6 +25,7 @@ import {
   type BulkSessionComposerSeed,
 } from '@/components/sessions/authoring/bulk/bulkSessionComposerHandoff';
 import { useBulkSessionComposer } from '@/components/sessions/authoring/bulk/useBulkSessionComposer';
+import type { BulkWorkSelection, readBulkWorkChangeApplicability } from '@/components/sessions/authoring/bulk/executeBulkSessionChanges';
 import { useHydratedBulkSessionAuthoringFacts } from '@/components/sessions/authoring/bulk/useHydratedBulkSessionAuthoringFacts';
 import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { PhonePageBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
@@ -119,15 +120,33 @@ export function BulkSessionComposeRoute() {
   return <BulkSessionComposer seed={seed} />;
 }
 
-function BulkSessionComposer(
-  props: Readonly<{ seed: BulkSessionComposerSeed }>,
+/**
+ * The composer for several sessions. As a `bar` it stands under the list its targets are chosen in: that list owns
+ * who is in it, and the results take the composer's place there until the person is done with them.
+ */
+export function BulkSessionComposer(
+  props: Readonly<{
+    seed: BulkSessionComposerSeed;
+    bar?: Readonly<{
+      onDone: () => void;
+      describeSend?: (applies: number) => string;
+      describeApplicability?: (counts: ReturnType<typeof readBulkWorkChangeApplicability>) => React.ReactNode;
+      work?: Readonly<{
+        serverId: string;
+        expectedAccountId: string;
+        selection: BulkWorkSelection;
+      }>;
+    }>;
+  }>,
 ) {
   const phone = useIsMobileLayoutWidth();
   const router = useRouter();
   const navigation = useNavigation();
-  const { targets, editToTargets } = useFrozenBulkSessionTargets(
+  const { bar } = props;
+  const { targets: frozenTargets, editToTargets } = useFrozenBulkSessionTargets(
     props.seed.targets,
   );
+  const targets = bar ? props.seed.targets : frozenTargets;
   const { facts } = useHydratedBulkSessionAuthoringFacts(targets);
   const planningTargets = React.useMemo(
     () =>
@@ -150,6 +169,10 @@ function BulkSessionComposer(
     targets: planningTargets,
     skippedTargets,
     initialText: props.seed.text,
+    workSelection: bar?.work?.selection,
+    context: bar?.work ? {
+      surface: 'ui', serverId: bar.work.serverId, expectedAccountId: bar.work.expectedAccountId,
+    } : undefined,
   });
   const [submittedText, setSubmittedText] = React.useState<string | null>(null);
 
@@ -340,8 +363,8 @@ function BulkSessionComposer(
     [accountChip, capabilitiesChip, controlTargets.pluginControls, pluginLocalize],
   );
   const extraActionChips = React.useMemo(
-    () => (toChip ? [toChip, ...unavailableChips] : unavailableChips),
-    [toChip, unavailableChips],
+    () => (toChip && !bar ? [toChip, ...unavailableChips] : unavailableChips),
+    [bar, toChip, unavailableChips],
   );
 
   const readyCount = planningTargets.length;
@@ -350,20 +373,21 @@ function BulkSessionComposer(
     void composer.send();
   });
   const done = useEventCallback(() =>
-    safeRouterBack({ router, navigation, fallbackHref: '/' }),
+    bar ? bar.onDone() : safeRouterBack({ router, navigation, fallbackHref: '/' }),
   );
   // A phone page with no native bar carries its own way out (lab: the composer's head line), in both of its states.
   const phoneBack = usePhoneDestinationBack('bulk-compose:back');
 
   if (composer.rows.length > 0) {
     return (
-      <View style={styles.screen}>
-      <PhonePageBackLine control={phoneBack} page />
+      <View style={bar ? undefined : styles.screen}>
+      {bar ? null : <PhonePageBackLine control={phoneBack} page />}
       <BulkSessionResults
         rows={composer.rows}
         text={submittedText}
         submitting={composer.submitting}
-        compact={phone}
+        compact={phone || bar !== undefined}
+        inline={bar !== undefined}
         onRetry={(target) => {
           void composer.retryFailed(target);
         }}
@@ -378,20 +402,12 @@ function BulkSessionComposer(
     );
   }
 
-  return (
-    <View style={styles.screen}>
-    <PhonePageBackLine control={phoneBack} page />
-    <View testID="bulk-compose-screen" style={styles.page}>
-      {controlTargets.probes}
-      {enginePickerOpen ? enginePicker.readinessDemand : null}
-      <View style={styles.spacerTop} />
-      <Hero phone={phone} />
-      <View style={styles.column}>
+  const input = (
         <AgentInput
           value={composer.textStore}
           onChangeText={composer.setText}
           placeholder={t('session.participants.bulk.placeholder')}
-          minHeight={BULK_COMPOSE_INPUT_MIN_HEIGHT}
+          minHeight={bar ? undefined : BULK_COMPOSE_INPUT_MIN_HEIGHT}
           inputAccessibilityLabel={t('session.participants.bulk.placeholder')}
           submitAccessibilityLabel={t('session.participants.bulk.sendTo', {
             count: readyCount,
@@ -425,6 +441,30 @@ function BulkSessionComposer(
           autocompleteKinds={NO_AUTOCOMPLETE_KINDS}
           autocompleteSuggestions={NO_AUTOCOMPLETE_SUGGESTIONS}
         />
+  );
+  if (bar) {
+    return (
+      <View testID="bulk-compose-bar">
+        {controlTargets.probes}
+        {enginePickerOpen ? enginePicker.readinessDemand : null}
+        {input}
+        <View style={styles.consequence}>
+          <BulkConsequenceLine consequences={composer.consequences} targetCount={readyCount} message={bar.describeSend?.(readyCount)} />
+          {composer.applicability ? bar.describeApplicability?.(composer.applicability) : null}
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View style={styles.screen}>
+    <PhonePageBackLine control={phoneBack} page />
+    <View testID="bulk-compose-screen" style={styles.page}>
+      {controlTargets.probes}
+      {enginePickerOpen ? enginePicker.readinessDemand : null}
+      <View style={styles.spacerTop} />
+      <Hero phone={phone} />
+      <View style={styles.column}>
+        {input}
         {/* On the card's content edge, not the column's: the sentence reads as the composer's own footnote. */}
         <View style={styles.consequence}>
           <BulkConsequenceLine consequences={composer.consequences} targetCount={readyCount} />
@@ -457,6 +497,8 @@ function BulkConsequenceLine(
   props: Readonly<{
     consequences: ReturnType<typeof useBulkSessionComposer>['consequences'];
     targetCount: number;
+    /** Who gets the message, where the page doesn't name them. */
+    message?: string;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -488,6 +530,8 @@ function BulkConsequenceLine(
             count: consequences.settingsTargets,
           })}
     </Text>
+  ) : props.message ? (
+    props.message
   ) : props.targetCount === 1 ? (
     t('session.participants.bulk.keepsOwnOne')
   ) : (

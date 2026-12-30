@@ -9,6 +9,7 @@ import { planLimitTranslations } from './planLimitTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
 import { cloudComputersTranslations } from './cloudComputersTranslations';
 import { stayInChargeTranslations } from './stayInChargeTranslations';
+import { stepInTranslations } from './stepInTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
@@ -1482,6 +1483,7 @@ export const ja: TranslationStructure = {
     planInterval: planIntervalTranslations['ja'],
     cloudComputers: cloudComputersTranslations['ja'],
     stayInCharge: stayInChargeTranslations['ja'],
+    stepIn: stepInTranslations['ja'],
     machineMaintenance: machineMaintenanceTranslations['ja'],
     localModels: localModelsTranslations['ja'],
     sessionRowLayout: {

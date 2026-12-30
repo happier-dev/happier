@@ -7,6 +7,7 @@ import type { SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol/session
 import { SessionAgentActivitySummary } from '@/components/sessions/agents/presentation/SessionAgentActivitySummary';
 import type { SessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { useSessionManagedWorkflowRunFlow } from '@/components/workflows/run/useContextManagedWorkflowRuns';
+import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { useWorkTheme } from '@/components/work/workTheme';
 import { WorkflowFlowView } from '@/components/workflows/flow/WorkflowFlowView';
 import { projectObservedWorkflowFlow } from '@/components/workflows/flow/workflowFlowProjection';
@@ -20,7 +21,10 @@ import { useSessionWorkSources } from './sessionWorkSources';
 import { endsWithQuietTime, resolveWorkItemContextActions, type WorkItem } from './workProjection';
 import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
 import { WorkRowEnd } from './WorkRowEnd';
+import { WorkRowPieces } from './WorkRowPieces';
+import { useOptionalWorkSelection } from './workSelection';
 import { useWorkflowPauseControl } from './WorkflowPauseLine';
+import { describeWorkStopState, useWorkStopView, WorkStopLine } from './WorkStopLine';
 
 /**
  * One Work row: the item's mark, its title, one quiet line of facts and its state word at the trailing
@@ -35,6 +39,7 @@ import { useWorkflowPauseControl } from './WorkflowPauseLine';
 export const WORK_ROW_TEXT_INSET = HAPPIER_WORK_PANE_METRICS.rowTitleInsetPx;
 
 const stylesheet = StyleSheet.create((theme) => ({
+    workingEnd: { flexDirection: 'row', alignItems: 'center' },
     // The live mini-map (lab `.uws-mini`): an inset panel under the row, on the row's text edge — the
     // one box in the list besides the needs-you tint, because it holds live content.
     miniMap: {
@@ -170,7 +175,7 @@ function iconFor(item: WorkItem): SessionAgentActivityPresentation['iconName'] {
  */
 function readFacts(item: WorkItem): readonly string[] {
     // An untitled run is named by its kind already: the subtitle never repeats its title.
-    const { facts } = item;
+    const facts = item.steps ? [...item.facts.filter(fact => fact !== item.steps?.now), t('stepIn.step', item.steps)] : item.facts;
     if (item.kind !== 'workflow_run' && (item.kind !== 'session' || facts.length > 0)) return facts;
     return [describeWorkKind(item.kind), ...facts].filter((fact) => fact !== item.title);
 }
@@ -190,7 +195,7 @@ export function presentWorkItem(item: WorkItem): SessionAgentActivityPresentatio
         atMs: item.atMs ?? null,
         unread: UNSEEN_STATES.has(item.status.state),
         facts: item.asks ? item.facts.filter(fact => fact !== item.asks) : readFacts(item),
-        // The ring beside the mark says that it works.
+        // The ring at the row's edge says that it works.
         statusShownByActivity: item.kind === 'session' && item.status.state === 'thinking',
         statusLabel: item.status.word,
         statusTone: item.status.tone,
@@ -356,14 +361,25 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
         const base = presentWorkItem(item);
         // A row with its own operation beside it (an archived Session's Unarchive) is named by its
         // section, so its state word is not written a second time at the row's edge.
-        const own = hasOperation || quietTime ? { ...base, statusLabel: '' } : base;
+        // A working Session's ring stands at the row's edge, as in its list, and never over the Agent's mark.
+        const own = hasOperation || quietTime ? { ...base, statusLabel: '' }
+            : base.statusShownByActivity ? { ...base, phase: 'finished' as const, statusLabel: '' } : base;
         return facts ? { ...own, facts } : own;
     }, [facts, hasOperation, item, quietTime]);
-    const onPress = React.useCallback(() => onOpen(item), [item, onOpen]);
+    const selection = useOptionalWorkSelection();
+    const selecting = selection?.selecting === true;
+    const toggle = selection?.toggle;
+    const onPress = React.useCallback(() => { if (selecting) toggle?.(item.key); else onOpen(item); }, [item, onOpen, selecting, toggle]);
+    const stopView = useWorkStopView(item);
     const pause = useWorkflowPauseControl(item);
-    const end = props.trailingAccessory ?? (pause.actions.length > 0 ? <WorkRowEnd item={item} onOpen={onPress} actions={pause.actions} /> : undefined);
     // What it waits for stands in its line, in the attention ink; a word beside it would say it twice.
     const saidInLine = presentation.statusShownByActivity === true || item.asks !== undefined;
+    const state = stopView ? describeWorkStopState(stopView) : pause.state ?? (saidInLine ? undefined : { word: item.status.word, tone: item.status.tone });
+    // An operation's row keeps the menu its own control owns.
+    const menu = item.open.kind === 'action_operation' ? undefined : <WorkRowEnd item={item} onOpen={() => onOpen(item)} actions={pause.actions} />;
+    const end = props.trailingAccessory ?? (presentation.statusShownByActivity ? (
+        <View style={stylesheet.workingEnd}><WorkStatusRowMark status={item.status} testIDSuffix={`session-work:${item.key}`} />{menu}</View>
+    ) : menu);
     const localRowRef = React.useRef<View>(null);
     const rowRef = props.anchorRef ?? localRowRef;
     const liveMapRunId = readLiveMapRunId(item);
@@ -374,7 +390,7 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
             <WorkRowShell
                 testID={`session-work-row:${item.key}`}
                 accessibilityLabel={presentation.accessibilityLabel}
-                selected={props.selected}
+                selected={selecting ? selection.keys.has(item.key) : props.selected}
                 level={props.flat ? 0 : item.level}
                 trailingAccessory={end}
                 onPress={onPress}
@@ -386,9 +402,11 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
                     presentation={presentation}
                     titleTailStart={props.titleTailStart}
                     showTime={quietTime}
-                    trailingState={hasOperation || quietTime ? undefined : pause.state ?? (saidInLine ? undefined : { word: item.status.word, tone: item.status.tone })}
+                    trailingState={hasOperation || quietTime ? undefined : state}
                 />
             </WorkRowShell>
+            <WorkRowPieces itemKey={item.key} />
+            <WorkStopLine item={item} view={stopView} />
             {pause.line}
             {liveMapRunId === null ? null : (
                 <WorkRunMiniMapSlot rowRef={rowRef} runId={liveMapRunId} itemKey={item.key} onOpen={onPress} />
