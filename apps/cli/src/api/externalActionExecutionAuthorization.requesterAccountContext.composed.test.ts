@@ -5797,8 +5797,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           : url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read` ? { status: 'absent' }
           : url.pathname === `${PROJECT_TRUST_ROUTE_V1}/list` ? { rows: [{ project: consent.project, revision: 1, content: { t: 'encrypted',
             c: sealAccountScopedBlobCiphertext({ kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, ...sealing, payload: consent }) } }] }
-          : url.pathname === '/v4/connect/qualified/group' && (variant === 'named Pool' || both) ? { group: { v: 1, ref: { service: both ? poolService : service, groupId: 'pool' },
-            incarnation: 'pool-incarnation', displayName: 'Pool', policy: { v: 2 }, activeConnectedAccountId: both ? poolAccount.accountId : account.accountId,
+          : url.pathname === '/v4/connect/qualified/group' && (variant === 'named Pool' || variant === 'empty Pool' || emptyWithProvider || both) ? { group: { v: 1, ref: { service: both ? poolService : service, groupId: 'pool' },
+            incarnation: 'pool-incarnation', displayName: 'Pool', policy: { v: 2 }, activeConnectedAccountId: both ? poolAccount.accountId : variant === 'named Pool' ? account.accountId : null,
             generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1, members: [] } }
           : undefined;
         } } });
