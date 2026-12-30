@@ -45,6 +45,7 @@ import { workflowSuites } from './features/workflowSuites.ru';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.ru';
 import { reviewTests } from './features/reviewTests.ru';
 import { viewChecks } from './features/viewChecks.ru';
+import { repeatResult } from './features/repeatResult.ru';
 import { bundledContentRu } from './bundledContent/ru';
 import { sessionHooks } from './features/sessionHooks.ru';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.ru';
@@ -23634,6 +23635,7 @@ settingsSession: {
    ...workflowLocatorRepair,
    ...reviewTests,
   ...viewChecks,
+  ...repeatResult,
    ...bundledContentRu,
    sessionHooks,
    ...mcpOAuthConsent,

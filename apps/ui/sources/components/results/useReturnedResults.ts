@@ -32,7 +32,8 @@ const INVENTORY_OPTIONS = { includeProvenance: true } as const;
 // The Artifact store retains unchanged raw headers across row and body updates. Parse each opened header once.
 const returnedByHeader = new WeakMap<Readonly<Record<string, unknown>>, ArtifactReturnedV1 | null>();
 
-function readReturned(header: Readonly<Record<string, unknown>>) {
+/** Who gave this entry back, for whom and from which work; null for one nobody returned. */
+export function readReturned(header: Readonly<Record<string, unknown>>) {
     const existing = returnedByHeader.get(header);
     if (existing !== undefined) return existing;
     const returned = readArtifactReturnedV1(header);

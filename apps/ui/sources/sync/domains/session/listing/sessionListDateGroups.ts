@@ -46,6 +46,11 @@ export function formatDayGroupedAgeShort(timestamp: number, nowMs: number): stri
     return diffDays <= 0 ? formatRelativeTimeShort(timestamp, nowMs) : t('time.daysAgoShort', { count: diffDays });
 }
 
+/** The calendar day alone, in the words its group's title uses: "Today", "Yesterday", "6 days ago". */
+export function formatCalendarDayAge(timestamp: number, nowMs: number): string {
+    return dateGroupTitle(countCalendarDaysAgo(timestamp, nowMs));
+}
+
 /** A full row age uses the same day as its group, keeping minute and hour precision for today. */
 export function formatDayGroupedAge(timestamp: number, nowMs: number): string {
     const days = countCalendarDaysAgo(timestamp, nowMs);

@@ -45,6 +45,7 @@ import { workflowSuites } from './features/workflowSuites.de';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.de';
 import { reviewTests } from './features/reviewTests.de';
 import { viewChecks } from './features/viewChecks.de';
+import { repeatResult } from './features/repeatResult.de';
 import { bundledContentDe } from './bundledContent/de';
 import { sessionHooks } from './features/sessionHooks.de';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.de';
@@ -23808,6 +23809,7 @@ settingsSession: {
    ...workflowLocatorRepair,
    ...reviewTests,
   ...viewChecks,
+  ...repeatResult,
    ...bundledContentDe,
    sessionHooks,
    ...mcpOAuthConsent,

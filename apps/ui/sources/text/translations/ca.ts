@@ -45,6 +45,7 @@ import { workflowSuites } from './features/workflowSuites.ca';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.ca';
 import { reviewTests } from './features/reviewTests.ca';
 import { viewChecks } from './features/viewChecks.ca';
+import { repeatResult } from './features/repeatResult.ca';
 import { bundledContentCa } from './bundledContent/ca';
 import { sessionHooks } from './features/sessionHooks.ca';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.ca';
@@ -22560,6 +22561,7 @@ La meva pregunta: `,
    ...workflowLocatorRepair,
    ...reviewTests,
   ...viewChecks,
+  ...repeatResult,
    ...bundledContentCa,
    sessionHooks,
    ...mcpOAuthConsent,

@@ -68,6 +68,7 @@ import { ArtifactPassageThreadCardPlaceholder } from './ArtifactPassageThreadCar
 import { clearDocReturn, peekDocReturn, trackDocScroll } from './docThreadReturn';
 import { HomeReachabilityGate, useActiveHomeUnavailable } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { UseResultAgainButton } from '@/components/workflows/repeat/UseResultAgainButton';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS, Popover } from '@/components/ui/popover';
 import type { ScrollView, NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
@@ -636,6 +637,8 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
                     title={save.title} onPress={save.onSelect} /> : null}
             {!earlier && askForChange ? <RoundButton testID="artifact:askForChange" size={size} display="secondary"
                 title={t('sessionWork.allResults.askForChange')} onPress={askForChange} /> : null}
+            {earlier ? null : <UseResultAgainButton artifact={artifact} bodyVersion={bodyVersion} serverId={props.addressedScope?.serverId ?? activeScope?.serverId ?? null}
+                size={size} iconOnly={phone && askForChange !== null} />}
             {shareInMenu || !canShare ? null : phone
                 ? <IconButton testID="artifact:share" variant="plain" iconName="share" accessibilityLabel={t('artifacts.browser.actions.share')}
                     onPress={(event) => toShare(resolvePressTriggerAnchor(event))} />

@@ -403,7 +403,7 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
             structuralKey: item.marker.type === 'turn-end' ? `turn-end:${item.marker.joinsChanges ? 'changes' : 'closing'}`
                 // Two names can wrap to a second line.
                 : item.marker.type === 'screen-changed' ? `screen-changed:${item.marker.from}:${item.marker.to}`
-                : item.marker.type === 'results' ? `results:${item.marker.results.length}` : item.marker.type,
+                : item.marker.type === 'results' ? `results:${item.marker.results.length}${item.marker.newest ? ':newest' : ''}` : item.marker.type,
             expansionKey: 'tools:none|thinking:none',
             rowState: 'stable',
         };

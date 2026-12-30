@@ -23,6 +23,7 @@ import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { DropdownMenu, STATED_FIELD_MENU_MIN_WIDTH_PX, type DropdownMenuFooterNote, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -1062,6 +1063,19 @@ function TriggerSheetPushedPage(props: Readonly<{
     return null;
 }
 
+/** Repeat's six choices in one row beside the label (lab agents-at-work, story 4). */
+const REPEATS_BESIDE_WIDTH = 436;
+
+/** The fields that stand beside their labels share one width; a longer value widens its own. */
+const BESIDE_FIELD_STYLE = { minWidth: 174, maxWidth: '100%' } as const;
+
+/** A short choice beside its label on every screen, a phone too. */
+function BesideSelect(props: Readonly<Pick<React.ComponentProps<typeof ValueFieldSelect>, 'testID' | 'items' | 'selectedId' | 'onSelect'> & { title: string }>) {
+    return <Item title={props.title} showChevron={false} accessoryLayout="inline" accessoryMaxWidth="row"
+        rightElement={<View style={BESIDE_FIELD_STYLE}><ValueFieldSelect fill testID={props.testID} label={props.title} items={props.items}
+            selectedId={props.selectedId} onSelect={props.onSelect} /></View>} />;
+}
+
 /** Repeat · Day · At, or the expression a schedule was written with when it is not a simple one. */
 export function ScheduleRows(props: Readonly<{
     currentUiContextCommandScope?: string;
@@ -1070,6 +1084,8 @@ export function ScheduleRows(props: Readonly<{
     cronError?: string | null;
     /** The host's own read of this draft's next occurrences; without one a monthly schedule reads its dates here. */
     preview?: ReturnType<typeof useProposedScheduleOccurrence>;
+    /** Every field stands beside its label, Repeats too; a phone then draws Repeats as one select. */
+    fieldsBeside?: true;
     testID: string;
     when: Extract<TriggerWhenValue, Readonly<{ kind: 'schedule' }>>;
     onChange: (next: TriggerWhenValue) => void;
@@ -1079,17 +1095,20 @@ export function ScheduleRows(props: Readonly<{
     const { when } = props;
     const triggerFieldLayout = useTriggerFieldLayout();
     const stackField = props.pairedField !== undefined;
-    const accessoryLayout = stackField ? 'stacked' : triggerFieldLayout;
+    const accessoryLayout = stackField ? 'stacked' : props.fieldsBeside ? 'inline' : triggerFieldLayout;
     const schedule = when.schedule;
     const commands = useTriggerScheduleCommands(props);
     const nextDates = useScheduleNextDates(when, props.preview);
-    const repeatField = stackField || commands.useRepeatSelect ? <FieldSelect
+    const repeatField = props.fieldsBeside && (commands.useRepeatSelect || triggerFieldLayout === 'stacked') ? <BesideSelect
+        testID={`${props.testID}-repeat`} title={t('workflows.triggers.popover.repeat')}
+        items={commands.repeatOptions.map(option => ({ id: option.id, title: option.label }))}
+        selectedId={commands.repeatValue} onSelect={commands.changeRepeat} /> : stackField || commands.useRepeatSelect ? <FieldSelect
         testID={`${props.testID}-repeat`}
         title={t('workflows.triggers.popover.repeat')}
         stackField={stackField}
         items={commands.repeatOptions.map(option => ({ id: option.id, title: option.label }))}
         selectedId={commands.repeatValue} onSelect={commands.changeRepeat} /> : <SegmentedChoiceItem
-        accessoryLayout="stacked" labelSize="field" testIDPrefix={`${props.testID}-repeat`}
+        {...(props.fieldsBeside ? { besideWidth: REPEATS_BESIDE_WIDTH } : { accessoryLayout: 'stacked' as const, labelSize: 'field' as const })} testIDPrefix={`${props.testID}-repeat`}
         title={t('workflows.triggers.popover.repeat')} value={commands.repeatValue}
         onChange={commands.changeRepeat} options={commands.repeatOptions} />;
     const repeatRow = props.pairedField === undefined ? repeatField
@@ -1111,17 +1130,19 @@ export function ScheduleRows(props: Readonly<{
         </>;
     }
     const timezoneRow = when.everyMs !== undefined ? null : <Item title={t('workflows.triggers.popover.timezone')} showChevron={false}
-        accessoryLayout={accessoryLayout}
+        accessoryLayout={accessoryLayout} {...(props.fieldsBeside ? { accessoryMaxWidth: 'row' as const } : {})}
         {...(props.recurringTimezoneFixed ? { detail: commands.timezone } : {
-            rightElement: <ScheduleTimeZoneField testID={`${props.testID}-timezone`}
-                value={commands.timezone} onChange={commands.changeTimezone} />,
+            rightElement: props.fieldsBeside
+                ? <View style={BESIDE_FIELD_STYLE}><ScheduleTimeZoneField testID={`${props.testID}-timezone`} fill value={commands.timezone} onChange={commands.changeTimezone} /></View>
+                : <ScheduleTimeZoneField testID={`${props.testID}-timezone`} value={commands.timezone} onChange={commands.changeTimezone} />,
         })} />;
+    const UnitSelect = props.fieldsBeside ? BesideSelect : FieldSelect;
     if (commands.interval !== null) {
         return <>{repeatRow}
             <FieldValueItem accessoryLayout={accessoryLayout} testID={`${props.testID}-period`}
                 title={t('workflows.triggers.popover.interval.period')} kind="integer"
                 value={commands.interval.amount} onCommit={commands.commitIntervalAmount} />
-            <FieldSelect testID={`${props.testID}-unit`} title={t('workflows.triggers.popover.interval.unit')} stackField={stackField}
+            <UnitSelect testID={`${props.testID}-unit`} title={t('workflows.triggers.popover.interval.unit')} {...(props.fieldsBeside ? {} : { stackField })}
                 selectedId={commands.interval.unit} items={commands.interval.units} onSelect={commands.changeIntervalUnit} />
             {timezoneRow}
         </>;
@@ -1136,7 +1157,8 @@ export function ScheduleRows(props: Readonly<{
     return (
         <>
             {repeatRow}
-            {commands.weekday !== null ? (
+            {commands.weekday === null ? null : props.fieldsBeside ? <BesideSelect testID={`${props.testID}-day`} title={t('workflows.triggers.popover.day')}
+                items={commands.weekday.options} selectedId={commands.weekday.value} onSelect={commands.weekday.change} /> : (
                 <FieldSelect
                     currentUiContextCommandScope={props.currentUiContextCommandScope === undefined ? undefined : `${props.currentUiContextCommandScope}-day`}
                     testID={`${props.testID}-day`}
@@ -1147,7 +1169,7 @@ export function ScheduleRows(props: Readonly<{
                     onSelect={commands.weekday.change}
                     listsNames={accessoryLayout !== 'stacked' && schedule.repeat === 'monthlyWeekday'}
                 />
-            ) : null}
+            )}
             <FieldValueItem
                 // A clock is a short value: beside its label, beneath it only on a phone.
                 accessoryLayout={accessoryLayout === 'stacked' ? 'stacked' : 'inline'}

@@ -38,6 +38,8 @@ describe('placeAnswerResults', () => {
     it('stands everything one answer made on one sheet, under its folded steps and above its closing words', () => {
         const rows = rowsOf([user(1), read(2), publish(3, 'page', 'sale/index.html'), create(4, 'letter'), agent(5), user(6), publish(7, 'other', 'b.png'), agent(8)]);
         expect(shape(rows)).toEqual(['m1', 'steps', ['page@1', 'letter@1'], 'm5', 'm6', 'steps', ['other@1'], 'm8']);
+        // Only the newest answer speaks for what comes next.
+        expect(rows.flatMap(row => row.kind === 'transcript-marker' && row.marker.type === 'results' ? [row.marker.newest === true] : [])).toEqual([false, true]);
         expect(rows.find(row => row.kind === 'transcript-marker')).toMatchObject({ marker: { results: [
             { kind: 'artifact', artifactId: 'page', title: 'Title of page', sourcePath: 'sale/index.html' },
             { kind: 'artifact', artifactId: 'letter', title: 'Letter', mime: 'text/markdown' },

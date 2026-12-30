@@ -86,7 +86,7 @@ export const TranscriptMarkerRow = React.memo(function TranscriptMarkerRow(
   if (marker.type === 'results') {
     return (
       <View style={[styles.column, columnStyle]}>
-        <View style={styles.results}><AnswerResults results={marker.results} /></View>
+        <View style={styles.results}><AnswerResults results={marker.results} newest={marker.newest} /></View>
       </View>
     );
   }

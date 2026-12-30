@@ -197,6 +197,8 @@ const ESTIMATE_COMPACT_ROW_PX = 56;
 const ESTIMATE_RESULT_ROW_PX = 56 + 2 * 12;
 /** The space above and below a sheet of results. */
 const ESTIMATE_RESULTS_AIR_PX = 12 + 16;
+/** The quiet line under the sheet: a small button and the space before it. */
+const ESTIMATE_RESULTS_LINE_PX = 28 + 8;
 
 /**
  * How many characters of transcript body text this model wraps onto one painted line. It is WIDTH
@@ -618,7 +620,7 @@ export function estimateTranscriptRowHeightFromContent(params: Readonly<{
         return params.runPitchPx + (params.runRowTrailingGapPx ?? 0);
     }
     if (item.kind === 'transcript-marker' && item.marker.type === 'results') {
-        return item.marker.results.length * ESTIMATE_RESULT_ROW_PX + ESTIMATE_RESULTS_AIR_PX;
+        return item.marker.results.length * ESTIMATE_RESULT_ROW_PX + ESTIMATE_RESULTS_AIR_PX + ESTIMATE_RESULTS_LINE_PX;
     }
     if (
         item.kind === 'pending-user-action'

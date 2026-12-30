@@ -56,6 +56,13 @@ function readStep(message: Message, into: StepSaves): void {
   for (const child of message.children) readStep(child, into);
 }
 
+/** Every entry one step saved, itself and through the helpers inside it, in the version it gave. */
+export function readSavedResults(message: Message): readonly AnswerResult[] {
+  const read: StepSaves = { saves: [], settled: true };
+  readStep(message, read);
+  return read.saves.map(({ result }) => result);
+}
+
 type SavingStep = Readonly<{ messageId: string; seq: number | null; saves: readonly SavedByCall[] }>;
 /** `calls`: the steps that can still save something. A source keeps its identity while it is unchanged, so its other rows are read once. */
 type ItemSaves = Readonly<{ prompt: boolean; calls: readonly string[]; steps: readonly SavingStep[] }>;
@@ -156,7 +163,7 @@ export function placeAnswerResults(params: Readonly<{
   settleBefore(Number.POSITIVE_INFINITY);
   return rows.flatMap((row, index) => [row, ...(after.get(index) ?? []).map((answer): TranscriptRowShellItem => ({
     kind: 'transcript-marker', id: `transcript-marker:results:${answer.id}`,
-    marker: { type: 'results', results: [...answer.results.values()] },
+    marker: { type: 'results', results: [...answer.results.values()], ...(answer === answers.at(-1) ? { newest: true } : {}) },
     ...(answer.seq === null ? {} : { windowAnchorSeq: answer.seq }),
   }))]);
 }

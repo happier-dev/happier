@@ -34,7 +34,7 @@ export type TranscriptMarker =
     /** The turn's host died mid-answer and could write nothing itself. */
     | Readonly<{ type: 'turn-cut-off'; issue: SessionRuntimeIssueV1 }>
     /** What this answer made, placed by `placeAnswerResults`. */
-    | Readonly<{ type: 'results'; results: readonly AnswerResult[] }>;
+    | Readonly<{ type: 'results'; results: readonly AnswerResult[]; newest?: boolean }>;
 
 export type ChatListItem =
     | {

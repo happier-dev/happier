@@ -4824,6 +4824,95 @@ describe('composed Automation workflow claim and optional receipt', () => {
   });
 
   it.each([
+    { due: '2026-02-02T08:00:00Z', startDate: '2026-01-01', endDate: '2026-01-31' },
+    { due: '2026-03-02T08:00:00Z', startDate: '2026-02-01', endDate: '2026-02-28' },
+  ])('delivers the repeated result prompt and period to the origin Session for $due', async ({ due, startDate, endDate }) => {
+    const { createRepeatResultForm } = await import('../../../../../apps/ui/sources/components/workflows/repeat/repeatResult');
+    const { buildTriggerDefinition, buildTriggerTarget } = await import('../../../../../apps/ui/sources/components/workflows/triggers/sessionTriggerForm');
+    const directory = await projectDirectory();
+    const runId = randomUUID();
+    const automationId = 'monthly-result';
+    const triggerId = 'monthly-result-schedule';
+    const serverId = 'server-1';
+    const prompt = 'Summarize the support requests for the monthly report.';
+    const form = createRepeatResultForm({
+      result: { serverId, returned: { v: 1, at: 20, by: { kind: 'session', id: sessionId } }, returnedVersion: 1,
+        artifact: { id: 'report', title: 'Monthly report', isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 20, updatedAt: 20 } },
+      session: {
+        serverId, sessionId,
+        turns: [{ turnId: 'original-turn', status: 'completed', initiator: 'user',
+          startedAt: 10, updatedAt: 30, terminalAt: 30,
+          transcriptAnchors: { startUserMessageSeq: 1, startSeqInclusive: 1, endSeqInclusive: 2 } }],
+        messages: [{ kind: 'user-text', id: 'original-input', seq: 1, localId: 'original-input', createdAt: 10, text: prompt },
+          // The Agent's own step that kept the report proves which turn made it.
+          { kind: 'tool-call', id: 'saved', seq: 2, localId: null, createdAt: 20, children: [],
+            tool: { id: 'saved', name: 'mcp__happier__action_execute', state: 'completed', createdAt: 20, startedAt: 20, completedAt: 20, description: null,
+              input: { actionId: 'artifact.publish_from_file', input: { path: 'report.html', title: 'Monthly report' } },
+              result: { ok: true, result: { artifactId: 'report', revision: { headerVersion: 1, bodyVersion: 1 } } } } }],
+      },
+      timezone: 'Europe/Amsterdam',
+    });
+    const target = buildTriggerTarget(form.then);
+    const trigger = buildTriggerDefinition({ when: form.when, enabled: true, sessionId });
+    if (target?.kind !== 'inline' || trigger?.kind !== 'schedule' || trigger.schedule.kind !== 'cron') {
+      throw new Error('Expected an inline Workflow and recurring schedule');
+    }
+    const scheduledFor = Date.parse(due);
+    const cause = AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0,
+      occurredAt: scheduledFor, evidence: { scheduledFor },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
+    });
+
+    freshSessionRecords.set(sessionId, createSessionRecordFixture({
+      id: sessionId, active: true, encryptionMode: 'plain', machineId,
+      metadata: JSON.stringify({ machineId, path: directory, claudeSessionId: 'native-session',
+        runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }),
+    }));
+    const kit = createWorkflowRunStorageTestkit({ runId, accountId, machineId, state: 'claimed',
+      origin: { kind: 'automation', automationId } });
+    const origin = createWorkflowOriginContextInputPort({
+      accountId, machineId, originSessionId: sessionId,
+      resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+      storage: { execute: async operation => operation.operation === 'delivery.pull'
+        ? { runs: [{ run: kit.run(), acceptedEnvelope: kit.acceptedEnvelope(), hasOriginInputCandidates: true }], nextCursor: null }
+        : await kit.execute(operation) },
+      readDispatchFact: async () => 'not_dispatched', onDispatchedInput: () => {},
+      onError: error => { throw error; },
+    });
+    const inputs: Awaited<ReturnType<typeof origin.take>>[] = [];
+    const sessionInput = sessionInputBoundary();
+    sessionInput.observe.mockImplementation(async request => {
+      inputs.push(await origin.take(request.signal ?? new AbortController().signal));
+      await request.onInputMaterialized?.(Date.now());
+      return { ok: true, sessionId, localId: request.localId, result: { kind: 'final_text', text: 'Monthly report done.' } };
+    });
+    const coordinateWorkflowRun = workflowDaemonProcess({ storage: kit, directory, sessionInput, readActualConversation: true });
+    await executeClaimedRun({
+      machineId, coordinateWorkflowRun, heartbeatMs: 60_000, leaseDurationMs: 120_000,
+      claimClient: { heartbeatRun: async request => Date.now() + request.leaseDurationMs, failRun: vi.fn() },
+      claimed: {
+        protocol: 'v3', accountCurrentness: currentness, admittedScheduleTimezone: trigger.schedule.timezone,
+        automation: { id: automationId, name: 'Monthly report', enabled: true, scopeSessionId: sessionId },
+        run: { id: runId, automationId, triggerId, cause, causeWorkDepth: 0, attempt: 1, revision: 0,
+          recipeKind: 'workflow-v2', leaseExpiresAt: Date.now() + 120_000, resultDelivery: { kind: 'none' },
+          executionInputEnvelope: JSON.stringify({ t: 'plain', v: AutomationStoredWorkflowDefinitionV2Schema.parse({
+            inlineDefinition: target.definition, workspace: { directory }, executionTarget: { kind: 'session' },
+          }) }),
+        },
+      },
+    });
+
+    const first = inputs[0];
+    if (first?.kind !== 'workflow_step') throw new Error('The origin Session did not receive a Workflow step');
+    expect(first.workflowInvocation).toMatchObject({ runId });
+    expect(first.text).toContain(prompt);
+    expect(first.text).toContain(startDate);
+    expect(first.text).toContain(endDate);
+    expect(kit.run().state).toBe('succeeded');
+  });
+
+  it.each([
     { scenario: 'command only', extraLeaf: null },
     { scenario: 'Agent step', extraLeaf: step('continue-source') },
     { scenario: 'Session message Action', extraLeaf: {
