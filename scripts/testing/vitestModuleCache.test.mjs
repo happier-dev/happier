@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -94,4 +94,23 @@ export default { plugins: [{ name: 'count', enforce: 'pre', transform(code, id) 
   };
   assert.equal(run('one'), 2);
   assert.equal(run('another'), 0);
+});
+
+// A package can have its own copy of Vitest. `test` of one copy does not know the tests that the other one runs.
+test('a run does not load what another copy of Vitest translated', t => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vitest-module-cache-')));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const own = realpathSync(join(packages, 'vitest')), beside = join(own, '..');
+  mkdirSync(join(folder, 'node_modules'));
+  for (const name of readdirSync(beside)) if (name !== 'vitest') symlinkSync(join(beside, name), join(folder, 'node_modules', name));
+  cpSync(own, join(folder, 'node_modules/vitest'), { recursive: true });
+  writeFileSync(join(folder, 'package.json'), '{"type":"module"}');
+  writeFileSync(join(folder, 'value.test.js'), `import { expect, test } from 'vitest';
+test('value', () => { expect(1).toBe(1); });
+`);
+  writeFileSync(join(folder, 'vitest.config.js'), "export default { test: { fsModuleCache: true, fsModuleCachePath: './cache' } };");
+  for (const copy of [own, join(folder, 'node_modules/vitest')]) {
+    const { stdout, stderr } = spawnSync(process.execPath, [join(copy, 'vitest.mjs'), 'run'], { cwd: folder, env: { ...ownEnvironment(), NO_COLOR: '1' }, encoding: 'utf8' });
+    assert.match(`${stdout}${stderr}`, /Tests +1 passed/);
+  }
 });
