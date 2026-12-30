@@ -65,6 +65,8 @@ export interface WorkflowRunDetailActions {
     readonly editRunCapacity: (input: ReturnType<typeof WorkflowRunEditRequestV1Schema.parse>, signal?: AbortSignal)
         => Promise<ReturnType<typeof WorkflowRunEditResultV1Schema.parse>>;
     readonly pauseRun: (input: RevisionInput, signal?: AbortSignal) => Promise<WorkflowRunControlResultV1>;
+    /** Pauses what runs now: a Run that only moved on since it was read is asked once more. */
+    readonly pauseCurrentRun: (input: RevisionInput, isCurrent: () => boolean) => Promise<WorkflowRunControlResultV1>;
     readonly resumeRun: (input: WorkflowResumeInputV1, signal?: AbortSignal) => Promise<WorkflowRunControlResultV1>;
     readonly restoreWorkspace: (input: WorkflowResumeInputV1, machineId: string, signal?: AbortSignal) => Promise<WorkflowRunControlResultV1>;
     readonly cancelRun: (input: RevisionInput, signal?: AbortSignal) => Promise<WorkflowRunControlResultV1>;
@@ -116,6 +118,25 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
                 : WorkflowRunGetResultV1Schema.parse(value),
             signal, context);
 
+    const pauseRun: WorkflowRunDetailActions['pauseRun'] = (input, signal) =>
+        call('workflow.run.pause', input, (value) => WorkflowRunControlResultV1Schema.parse(value), signal);
+
+    /** One more try at the newest revision, while the person may still edit the Run and it still offers the control. */
+    const controlCurrentRun = async (
+        control: (input: RevisionInput) => Promise<WorkflowRunControlResultV1>,
+        input: RevisionInput,
+        isCurrent: () => boolean,
+        stillOffered: (run: WorkflowRunGetResultV1['run']) => boolean = () => true,
+    ): Promise<WorkflowRunControlResultV1> => {
+        try { return await control(input); }
+        catch (error) {
+            if (!(error instanceof WorkflowActionError) || error.code !== 'currentness_conflict' || !isCurrent()) throw error;
+            const latest = await getRun(input.runId, undefined, { includeUsage: false });
+            if (!isCurrent() || !latest.callerAccess.canEdit || !stillOffered(latest.run)) throw error;
+            return await control({ runId: input.runId, expectedRevision: latest.run.revision });
+        }
+    };
+
     return {
         getRun,
         editRunCapacity: (input, signal) => call(WORKFLOW_RUN_EDIT_ACTION_ID_V1, WorkflowRunEditRequestV1Schema.parse(input),
@@ -156,8 +177,8 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
                     : readWorkflowInvocationGetResult.parse(value),
                 signal, context),
 
-        pauseRun: (input, signal) =>
-            call('workflow.run.pause', input, (value) => WorkflowRunControlResultV1Schema.parse(value), signal),
+        pauseRun,
+        pauseCurrentRun: (input, isCurrent) => controlCurrentRun(pauseRun, input, isCurrent, run => run.availability.pause),
         resumeRun: (input, signal) =>
             call('workflow.run.resume', input, (value) => WorkflowRunControlResultV1Schema.parse(value), signal),
         restoreWorkspace: (input, machineId, signal) =>
@@ -169,15 +190,7 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
                 { externalActionTarget: { kind: 'machine', machineId } },
             ),
         cancelRun,
-        cancelCurrentRun: async (input, isCurrent) => {
-            try { return await cancelRun(input); }
-            catch (error) {
-                if (!(error instanceof WorkflowActionError) || error.code !== 'currentness_conflict' || !isCurrent()) throw error;
-                const latest = await getRun(input.runId, undefined, { includeUsage: false });
-                if (!isCurrent() || !latest.callerAccess.canEdit) throw error;
-                return await cancelRun({ runId: input.runId, expectedRevision: latest.run.revision });
-            }
-        },
+        cancelCurrentRun: (input, isCurrent) => controlCurrentRun(cancelRun, input, isCurrent),
         retryInvocation: (input, signal) =>
             call('workflow.run.invocations.retry', input, (value) => WorkflowInvocationRetryResultV1Schema.parse(value), signal),
         completeReview: (input, signal) =>

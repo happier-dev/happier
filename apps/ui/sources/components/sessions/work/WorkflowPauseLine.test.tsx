@@ -7,7 +7,7 @@ import type { WorkItem } from './workProjection';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 // The Run's Action client is the network boundary, as in the Run screen's tests.
-const detailActions = vi.hoisted(() => ({ pauseRun: vi.fn(), resumeRun: vi.fn() }));
+const detailActions = vi.hoisted(() => ({ pauseCurrentRun: vi.fn(), resumeRun: vi.fn() }));
 vi.mock('@/sync/domains/workflows/workflowRunDetailActions', () => ({ createWorkflowRunDetailActions: () => detailActions }));
 
 installSessionSubagentCommonModuleMocks({
@@ -36,15 +36,15 @@ function Row({ item }: Readonly<{ item: WorkItem }>) {
 }
 
 describe('useWorkflowPauseControl', () => {
-    beforeEach(() => { detailActions.pauseRun.mockReset(); detailActions.resumeRun.mockReset(); });
+    beforeEach(() => { detailActions.pauseCurrentRun.mockReset(); detailActions.resumeRun.mockReset(); });
 
     it('offers the pause only in the menu of a running Workflow, for the revision that was seen', async () => {
-        detailActions.pauseRun.mockResolvedValue({ run: { id: 'run-1' } });
+        detailActions.pauseCurrentRun.mockResolvedValue({ run: { id: 'run-1' } });
         const screen = await renderScreen(<Row item={run('pause')} />);
         expect(control.actions.map(action => action.id)).toEqual(['pause-new']);
         expect(screen.findByTestId('session-work-allow:run:1')).toBeNull();
         control.actions[0]!.onSelect();
-        expect(detailActions.pauseRun).toHaveBeenCalledWith({ runId: 'run-1', expectedRevision: 7 });
+        expect(detailActions.pauseCurrentRun).toHaveBeenCalledWith({ runId: 'run-1', expectedRevision: 7 }, expect.any(Function));
     });
 
     it('keeps Allow new work on a paused row after a refusal and says why', async () => {

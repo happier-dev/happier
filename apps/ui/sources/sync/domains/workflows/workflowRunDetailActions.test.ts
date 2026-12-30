@@ -3,7 +3,7 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -488,6 +488,28 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
         const failure = await actions.pauseRun({ runId: 'run-1', expectedRevision: 3 }).catch((value: unknown) => value);
         expect(failure).toBeInstanceOf(WorkflowActionError);
         expect((failure as InstanceType<typeof WorkflowActionError>).code).toBe('currentness_conflict');
+    });
+
+    it.each([
+        { newest: 'still runs', pause: true, asked: [3, 9] },
+        { newest: 'was paused or ended meanwhile', pause: false, asked: [3] },
+    ])('pauses at the newest revision once more only while the Run $newest', async ({ pause, asked }) => {
+        const run = createWorkflowRunSummaryFixture({ id: 'run-1', ownerAccountId: 'detail-owner', origin: { kind: 'direct' }, revision: 9, availability: { pause } });
+        const stored = await createWorkflowRunListStorageFixture({ runs: [run], definition: createWorkflowDefinitionFixture({
+            blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Continue', references: [], attachments: [] } }] }) });
+        const revisions: unknown[] = [];
+        home.answer(serverId, route, { select: input => {
+            if (!input || typeof input !== 'object' || !('operation' in input)) throw new Error('Expected the real storage request');
+            if (input.operation === 'get') return { body: { run, acceptedEnvelope: stored.acceptedEnvelopesByRunId[run.id],
+                checkpointEnvelope: null, resultEnvelope: null, keyCensus: stored.keyCensusByRunId[run.id] } };
+            if (input.operation !== 'pause' || !('expectedRevision' in input)) throw new Error(`Unexpected storage operation:${input.operation}`);
+            revisions.push(input.expectedRevision);
+            return input.expectedRevision === 9 ? { body: { run, intent: 'pause_requested' } } : { status: 409, body: { error: 'currentness_conflict' } };
+        } });
+        const pressed = actions.pauseCurrentRun({ runId: 'run-1', expectedRevision: 3 }, () => true);
+        await (pause ? expect(pressed).resolves.toMatchObject({ intent: 'pause_requested' })
+            : expect(pressed).rejects.toMatchObject({ code: 'currentness_conflict' }));
+        expect(revisions).toEqual(asked);
     });
 
     it('preserves the front-door policy refusal without fabricating a Workflow failure', async () => {

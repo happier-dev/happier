@@ -1830,7 +1830,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 return await workflowRunDetailActions.cancelCurrentRun({ runId, expectedRevision: current.revision }, owns);
             }
             return kind === 'pause'
-            ? workflowRunDetailActions.pauseRun({ runId, expectedRevision: current.revision })
+            ? workflowRunDetailActions.pauseCurrentRun({ runId, expectedRevision: current.revision }, owns)
             : workflowRunDetailActions.resumeRun({
                     mode: 'boundary',
                     runId,

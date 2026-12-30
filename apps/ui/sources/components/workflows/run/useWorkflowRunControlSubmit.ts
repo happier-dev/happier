@@ -43,7 +43,7 @@ export function useWorkflowRunControlSubmit({ runId, revision, accountLifetime, 
             const known = getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, accountLifetime.scope)]?.summary?.revision ?? revision;
             if (known === undefined) return;
             const input = { runId, expectedRevision: known };
-            const result = await (kind === 'pause' ? actions.pauseRun(input)
+            const result = await (kind === 'pause' ? actions.pauseCurrentRun(input, owns)
                 : kind === 'resume' ? actions.resumeRun({ ...input, mode: 'boundary' }) : actions.cancelRun(input));
             if (!owns()) return;
             getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(result.run)], accountLifetime.scope);
