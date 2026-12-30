@@ -32,7 +32,7 @@ const account = createProviderSettingsAccountHarness();
 const automations = createWorkflowAutomationHttpBoundary();
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { ModalProvider } = await import('@/modal/ModalProvider');
-const { showViewCheckSheet } = await import('./ViewCheckSheet');
+const { showExistingViewCheckSheet, showViewCheckSheet } = await import('./ViewCheckSheet');
 const { ViewCheckSpecimen } = await import('@/components/dev/viewCheck/ViewCheckSpecimen');
 
 let close: (() => Promise<void>) | null = null;
@@ -102,7 +102,7 @@ async function restoreOrders(values: readonly number[], counted?: number) {
     const boundary = await answerExternalActionAccountForHome(account.home, scope.serverId, { actionId: 'action.invoke', machineId: MACHINE, tokenEpoch: 0,
         execute: () => { if (unreadable) throw new Error('The database is off'); return series; } });
     await answerExternalActionAccountForHome(account.home, scope.serverId, { actionId: 'action.options.resolve', machineId: MACHINE, tokenEpoch: 0,
-        execute: () => ({ actionId: null, fieldPath: null, optionsSourceId: 'notifications.channels.available', options: [{ value: 'email', label: 'Email' }] }) });
+        execute: () => ({ actionId: null, fieldPath: null, optionsSourceId: 'notifications.channels.available', options: [{ value: 'builtin:expo_push', label: 'Push notifications' }, { value: 'email', label: 'Email' }] }) });
     await account.publishMachines(scope.serverId, [createMachineFixture({ id: MACHINE, activeAt: Date.now(), accessClass: 'full', access: boundary.machine.access,
         installationId: boundary.machine.installationId, installationPublicKey: boundary.machine.installationPublicKey })]);
     return { loseNumbers: () => { unreadable = true; }, answerSet: (id: string) => { for (const method of ['GET', 'PUT', 'PATCH', 'DELETE']) answer(`${method} /v3/automations/${id}`); } };
@@ -136,6 +136,7 @@ it('sets a check from the numbers it shows, and opens that same check again', as
     await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
     await app.until(() => app.find('view-check.stop'));
     expect((app.find('view-check.limit-field') as HTMLInputElement).value).toBe('50');
+    expect(app.find('view-check.workflow')).not.toBeNull();
     await app.until(() => app.find('view-check.would'));
     // It never looked, so stopping it is one press that can be taken back.
     await app.press('view-check.stop');
@@ -190,6 +191,17 @@ it('switches a paused check on again with Save', async () => {
     await app.press('view-check.submit');
     await app.until(() => automations.reconciles.length === 2 && !app.find('view-check.submit'));
     expect(automations.rows.get(id)).toMatchObject({ enabled: true, triggers: [{ enabled: true }] });
+});
+
+it('opens the one check it was asked for, with no way to begin another there', async () => {
+    const orders = await restoreOrders([60, 62, 61, 64, 63, 47, 62]);
+    const app = await openApp();
+    const automationId = await pauseSavedCheck(orders, app);
+    const triggerId = automations.rows.get(automationId)!.triggers[0]!.id;
+    await act(async () => showExistingViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders', automationId, triggerId, accountLifetime: captureActiveServerAccountScopeLifetime()! }));
+    await app.until(() => app.find('view-check.stop'));
+    expect(app.find('view-check.limit-field')).not.toBeNull();
+    expect(app.find('view-check.another')).toBeNull();
 });
 
 it('sends the words somebody wrote after the number, and shows them again', async () => {
@@ -277,13 +289,26 @@ it('shows the notice as it arrives, and names where it goes as chosen under Send
     await act(async () => states.render(<ViewCheckSpecimen scene="home-sealed" name="Orders" />));
     await app.until(() => app.find('view-check.message')?.textContent?.includes('Your alert was reached'));
     expect(app.find('view-check.message.curve')).toBeNull();
+    // The Home tells the phone and the Inbox itself, and a saved check of its has no other place.
+    await act(async () => states.render(<ViewCheckSpecimen scene="home-saved" name="Orders" />));
+    // The window before this one also offers other places; it has to be closed first.
+    await app.until(() => app.text().includes('Your Home tells you') && !app.text().includes('Also send to'));
+    expect(app.find('view-check.to:phone')?.getAttribute('aria-checked')).toBe('true');
+    expect(app.text()).not.toContain('Also send to');
     await act(async () => states.unmount());
     await app.until(() => !app.find('view-check.message'));
     await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
     await app.until(() => app.find('view-check.where')?.textContent === 'On your phone and in your Inbox');
-    await app.press('view-check.to');
+    // Every place is in view. A further one is told beside the phone; without it the usual two are told again.
+    const ticked = (id: string) => app.find(`view-check.to:${id}`)?.getAttribute('aria-checked');
+    await app.until(() => app.find('view-check.to:email'));
+    expect(['inbox', 'phone', 'email'].map(ticked)).toEqual(['true', 'true', 'false']);
     await app.press('view-check.to:email');
-    await app.until(() => app.find('view-check.where')?.textContent === 'Email');
+    await app.until(() => app.find('view-check.where')?.textContent === 'Phone, Email');
+    // An explicit choice doesn't reach the Inbox, so the Inbox isn't ticked.
+    expect(['inbox', 'phone', 'email'].map(ticked)).toEqual(['false', 'true', 'true']);
+    await app.press('view-check.to:email');
+    await app.until(() => app.find('view-check.where')?.textContent === 'On your phone and in your Inbox');
 });
 
 it('says that a view without a number over time has nothing to check, and offers no start', async () => {

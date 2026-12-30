@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { StyleSheet } from 'react-native';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
     createSessionSurfaceNoteDocumentV1,
@@ -525,6 +525,28 @@ describe('SessionWidgetHost chrome', () => {
         expect(action?.destructive).not.toBe(true);
         (action?.onPress as (() => void) | undefined)?.();
         expect(remove).toHaveBeenCalledTimes(1);
+    });
+
+    it('offers "Tell me when…" on a number that can be read again, and on no note, posted snapshot or preview', async () => {
+        const { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_WIDGET_ID } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        const previous = getStorage().getState();
+        onTestFinished(() => getStorage().setState(previous));
+        getStorage().setState({ profileScope: SCOPE });
+        const number: Partial<SessionSurfaceItemV1> = { title: 'Orders', source: { kind: 'widget', instance: { v: 1, id: 'orders',
+            definition: { kind: 'installed', surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID } },
+            bindings: { artifactId: { kind: 'value', value: 'daily-orders' } } } } };
+        const offered = async (overrides: Partial<SessionWidgetHostProps>) => {
+            const screen = await renderCard({ density: 'compact', canEdit: false, serverId: SCOPE.serverId, ...overrides });
+            const bell = screen.findHostByTestId('widget.bell') !== null || actionsOf(screen)[0]?.id === 'tellMeWhen';
+            await screen.unmount();
+            return bell;
+        };
+        const snapshot = { postedAt: 1 } as unknown as SessionSurfaceItemV1['snapshot'];
+        expect(await offered({ item: noteItem(number) })).toBe(true);
+        expect(await offered({ item: noteItem() })).toBe(false);
+        expect(await offered({ item: noteItem({ ...number, snapshot }) })).toBe(false);
+        expect(await offered({ item: noteItem(number), density: 'preview' })).toBe(false);
     });
 
     it('bleeds full-bleed content to the frame edge at every density, and keeps the inset otherwise', async () => {

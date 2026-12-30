@@ -756,6 +756,8 @@ const PlainMetaShift = React.memo(function PlainMetaShift(props: Readonly<{
 
 export type WidgetFrameBell = Readonly<{
     label: string;
+    /** What it does, under its line in a menu; the bell itself carries only its label. */
+    hint?: string;
     /** This widget has a check: the bell stays and opens it. */
     active: boolean;
     onPress: () => void;

@@ -6,7 +6,7 @@ import {
 
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import type { WidgetFrameStyle } from '@/components/widgets/frame/WidgetFrame';
-import { buildWidgetDefinitionActions, buildWidgetFrameStyleActions, buildWidgetSizeActions } from '@/components/widgets/frame/widgetFrameMenu';
+import { buildWidgetBellActions, buildWidgetDefinitionActions, buildWidgetFrameStyleActions, buildWidgetSizeActions } from '@/components/widgets/frame/widgetFrameMenu';
 import type { WidgetSizeControl } from '@/components/widgets/frame/WidgetSizeControl';
 import { t } from '@/text';
 
@@ -39,6 +39,7 @@ export type SessionBoardItemMenuInput = Readonly<{
     item: SessionSurfaceItemV1 | null;
     /** The placement's current semantic width, announced as the selected value. */
     width?: SessionBoardItemWidth | undefined;
+    bell?: Parameters<typeof buildWidgetBellActions>[0];
     onReadFull?: (() => void) | undefined;
     onEdit?: (() => void) | undefined;
     /** Starts the inline title editor. Present so rename is not pointer-only. */
@@ -109,6 +110,9 @@ export function buildSessionBoardItemActions(input: SessionBoardItemMenuInput): 
     const movementGroup = { id: 'movement', title: t('sessionBoard.item.menuGroups.movement') } as const;
     const geometryGroup = { id: 'geometry', title: t('sessionBoard.item.menuGroups.geometry') } as const;
     const destructiveGroup = { id: 'destructive', title: t('sessionBoard.item.menuGroups.destructive') } as const;
+
+    // Being told about a number only reads the item, so anybody who sees it can ask for it.
+    actions.push(...buildWidgetBellActions(input.bell).map(action => ({ ...action, group: contentGroup })));
 
     // A long or read-only note is never solved by clipping: the canonical
     // full-content route stays reachable from every density.

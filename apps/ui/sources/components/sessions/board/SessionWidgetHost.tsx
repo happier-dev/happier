@@ -38,6 +38,8 @@ import { SessionBoardDeclarativeContent } from './SessionBoardDeclarativeContent
 import { SessionWalkthroughWidgetContent } from './SessionWalkthroughWidgetContent';
 import { UnavailableInstalledWidget, WidgetAboutContext } from '@/components/widgets/InstalledWidgetSurface';
 import { WidgetSurface } from '@/components/widgets/surface/WidgetSurface';
+import { useViewCheckBell } from '@/components/workflows/checks/useViewCheckBell';
+import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { useSessionWidgetSurface, useWidgetInputsEditor } from '@/components/widgets/surface/useWidgetInputsEditor';
 import { readSessionWidgetProvidedContext } from '@/components/widgets/surface/sessionWidgetContext';
 import { useWidgetDefinitionFlows, type WidgetDefinitionSessionItem } from '@/components/widgets/definitions/useWidgetDefinitionFlows';
@@ -627,7 +629,11 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
             }).finally(() => setSizeBusy(false));
         },
     } : undefined;
+    // A saved View can be read again; a posted snapshot of one can't, and a Companion item has the Companion's own controls.
+    const bell = useViewCheckBell(widgetInstance, title, !section && props.density !== 'preview' && sameHome && readyItem?.snapshot === undefined);
+    const menuBell = useHoverCapablePrimaryPointer() ? undefined : bell;
     const itemActions = React.useMemo(() => buildSessionBoardItemActions({
+        bell: menuBell,
         density: props.density,
         canEdit: props.canEdit,
         changesHeld: props.changesHeld,
@@ -666,6 +672,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         onRemove: props.onRemove,
         frame: props.frameOverride,
     }), [
+        menuBell,
         beginRename,
         props.changesHeld,
         inputs.editInputs,
@@ -1103,6 +1110,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                 // sentence stands under its name at every width.
                 {...(source && (narrow || pageFacts) ? { sourcePlacement: 'below' as const } : {})}
                 meta={bodyMeta ? <>{meta}{bodyMeta}</> : meta}
+                {...(bell ? { bell } : {})}
                 menu={controls}
                 livePicture={readyItem?.source.kind === 'hostedHtml'}
                 {...(moveHandle ? { grip: moveHandle } : {})}

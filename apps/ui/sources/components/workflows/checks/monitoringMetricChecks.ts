@@ -212,7 +212,7 @@ export async function openMonitoringMetricCheck(row: MetricCheckRow, lifetime: S
     if (row.destination.kind === 'data_view') {
         const { showExistingViewCheckSheet } = await import('./ViewCheckSheet');
         showExistingViewCheckSheet({ artifactId: row.destination.artifactId, automationId: row.automationId,
-            triggerId: row.triggerId, accountLifetime: lifetime });
+            triggerId: row.triggerId, accountLifetime: lifetime, ...(row.name === null ? {} : { name: row.name }) });
         return;
     }
     const { set } = await readMonitoringTrigger(row, lifetime);

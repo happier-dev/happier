@@ -5,6 +5,8 @@ type Limit = Readonly<{ side: 'above' | 'below'; limit: string }>;
 /** "Tell me when…": one check of a number, from its bell to its message. */
 export type ViewCheckCopy = Readonly<{
     open: string;
+    /** Under it in a menu, where there is room to say what it does. */
+    openHint: string;
     /** The window's title. `side` and `limit` are controls inside it, so each language places them itself; `row` is `rowWords`. */
     sentence: (params: Readonly<{ name: string; side: string; limit: string; row: string | null }>) => string;
     above: string;
@@ -100,6 +102,36 @@ export type ViewCheckCopy = Readonly<{
     newCheck: string;
     otherCheck: string;
     openCheck: (params: Named) => string;
+    /** The page of one check: what it does, under its name. `row` is `rowWords`. */
+    tellsYou: (params: Named & Limit & Readonly<{ row: string | null }>) => string;
+    /** The limit's own row, whose value stands beside it. */
+    crosses: (params: Pick<Limit, 'side'>) => string;
+    /** What happened, over the page: past its limit, and the day. */
+    pastOn: (params: Limit & Readonly<{ day: string }>) => string;
+    firstLook: (params: Readonly<{ date: string }>) => string;
+    latestLimit: (params: Limit) => string;
+    /** A fact's label; its value is `toldCount`. */
+    toldYou: string;
+    toldCount: (params: Readonly<{ count: number }>) => string;
+    since: (params: Readonly<{ date: string }>) => string;
+    within: string;
+    quietFor: (params: Readonly<{ count: number; unit: CheckUnit; since: string }>) => string;
+    toldSince: (params: Readonly<{ count: number; since: string }>) => string;
+    /** `day` is "tomorrow" or "in 3 days"; null for later today. */
+    looksAgain: (params: Readonly<{ day: string | null; time: string }>) => string;
+    /** How the numbers follow each other, beside the chart's name. */
+    each: (params: Readonly<{ unit: CheckUnit }>) => string;
+    tells: string;
+    counted: string;
+    countedValue: (params: Readonly<{ unit: CheckUnit }>) => string;
+    change: string;
+    openWorkflow: string;
+    looksAt: string;
+    /** Over the places a check reaches by itself, and over the ones it can be sent to as well. */
+    homeTells: string;
+    alsoTo: string;
+    inbox: string;
+    phone: string;
 }>;
 
 export function createViewCheckTranslations(copy: ViewCheckCopy) {

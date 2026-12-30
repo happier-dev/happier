@@ -19,6 +19,13 @@ const item = {
 };
 
 describe('buildSessionBoardItemActions', () => {
+    it('begins with being told about a number, also for somebody who can only read the item', () => {
+        const bell = { label: 'Tell me when…', hint: 'When it passes a limit', active: false, onPress: vi.fn() };
+        const actions = buildSessionBoardItemActions({ density: 'compact', canEdit: false, item, onAddToCompanion: vi.fn(), bell });
+        expect(actions[0]).toMatchObject({ title: 'Tell me when…', subtitle: 'When it passes a limit', onPress: bell.onPress });
+        expect(actions.length).toBeGreaterThan(1);
+    });
+
     it('offers one way to keep a live page at hand, and waits until it knows whether it is kept', () => {
         const input = { density: 'compact' as const, canEdit: false, item, onAddToCompanion: vi.fn() };
         const keep = { kept: false, settled: true, onKeep: vi.fn(), onTakeOut: vi.fn() };
