@@ -9250,6 +9250,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     isCurrent: async () => true,
                 };
                 const launchGroup = await readGroup();
+                if (launchGroup.displayName === null) throw new Error('Expected the Pi pool to have a display name');
                 runner = await startModelSourcePoolAppSession({
                     agent: 'pi', sessionId: 'pool-session', catalogEntry: AGENTS.pi, cwd: requestAuthDirectory,
                     model: { source: 'native', agentTargetKey: 'pi', modelId: 'gpt-4.1-nano' },
@@ -17040,9 +17041,11 @@ describe('startDaemonSessionControlRuntime', () => {
                 attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' },
             },
         });
-        onTestFinished(() => removeTerminalHostAttachmentInfo({
-            happyHomeDir: configuration.happyHomeDir, sessionId, expectedAttachmentId: attachment.attachmentId,
-        }));
+        onTestFinished(async () => {
+            await removeTerminalHostAttachmentInfo({
+                happyHomeDir: configuration.happyHomeDir, sessionId, expectedAttachmentId: attachment.attachmentId,
+            });
+        });
         const metadata = createTestMetadata({
             path: '/tmp/project',
             flavor: 'claude',
@@ -17055,8 +17058,8 @@ describe('startDaemonSessionControlRuntime', () => {
             id: sessionId, encryptionMode: 'plain', metadataVersion: 1, metadata: JSON.stringify(metadata),
         });
         const tracked = buildTrackedSessionFromMarker({
-            marker: { trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon', metadata,
-                processCommand: 'happier session-host' },
+            marker: { trackingKey, pid, happySessionId: sessionId, happyHomeDir: configuration.happyHomeDir,
+                createdAt: 1, updatedAt: 1, startedBy: 'daemon', metadata, processCommand: 'happier session-host' },
             startedByFallback: 'daemon',
             spawnOptions: { directory: metadata.path, backendTarget, existingSessionId: sessionId },
             reattachedFromDiskMarker: true,
@@ -24646,6 +24649,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         .toEqual([expect.stringContaining('A message before the lender renews')]));
                     // The simulated vendor reads the lender's external sign-in.
                     expect(await filesystem.readFile(lenderCredential, 'utf8')).toBe('revoked');
+                    if (!engine.vendor.replay) throw new Error('Expected the Claude vendor to replay recorded frames');
                     await engine.vendor.replay(recording.cases['the sign-in was revoked'].frames);
                     await vi.waitFor(() => expect(markers).toContainEqual({
                         report: expect.objectContaining({ event: 'assistant_message_end', terminalStatus: 'failed', nativeSignInRefused: true }),

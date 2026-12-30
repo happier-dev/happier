@@ -599,7 +599,8 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
     }).catch(async error => { await upstream.close(); throw error; });
     upstream.bind(fixture);
     try {
-      if (!fixture.gateway) throw new Error('Expected physical gateway');
+      const gateway = fixture.gateway;
+      if (!gateway) throw new Error('Expected physical gateway');
       const peerId = 'peer-worker';
       const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.fixture`, encryption: null };
       vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
@@ -607,7 +608,7 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
         connections: fixture.providerSettings.connections.map(connection => ({ ...connection,
           gatewayPlacement: { kind: 'machine', machineId: fixture.machineId },
           purposeBindingDefaults: { upstream: { kind: 'group', groupId: 'shared-pool',
-            service: { pluginId: fixture.gateway!.pluginId, localId: 'accounts' } } } })),
+            service: { pluginId: gateway.pluginId, localId: 'accounts' } } } })),
       });
       const connection = resolveProviderConnectionForMachine({ connectionId: 'run-gateway', machineId: fixture.machineId,
         providerSettings: base, registry: fixture.contributes, dnsEvidenceByEndpointUrl: new Map() });
@@ -658,11 +659,11 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
         readAccountId: () => 'account', readOrigin: async () => ({ serverIdentityId: 'home', machineId: fixture.machineId }) });
       const hub = createRuntimeProviderServices({ machineId: fixture.machineId, happyHomeDir: homeDir,
         featureGate: { isEnabled: () => true }, registry: fixture.contributes, getAccountSettingsSnapshot: snapshot,
-        resolveManagedPurposeBindingIntent: fixture.gateway.purposeBindingOwner.resolveBindingIntent,
+        resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
         resolveSharedGateway,
         managedCatalogRuntime: createProviderManagedCatalogRuntimePort({ happyHomeDir: homeDir, resolveSharedGateway,
           acquireRegistryLease: async () => {
-            const lease = fixture.gateway!.controller.tryAcquireRuntimeRegistry();
+            const lease = gateway.controller.tryAcquireRuntimeRegistry();
             if (!lease) throw new Error('Expected hub registry');
             return lease;
           },
@@ -670,9 +671,9 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
       });
       const hubModels = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId, happyHomeDir: homeDir,
         featureGate: { isEnabled: () => true }, registry: fixture.contributes, getAccountSettingsSnapshot: snapshot,
-        resolveManagedPurposeBindingIntent: fixture.gateway.purposeBindingOwner.resolveBindingIntent,
+        resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
         acquireRuntimeLease: async () => {
-          const lease = fixture.gateway!.controller.tryAcquireRuntimeRegistry();
+          const lease = gateway.controller.tryAcquireRuntimeRegistry();
           if (!lease) throw new Error('Expected hub model registry');
           return lease;
         },
@@ -700,13 +701,13 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
       });
       const peer = createRuntimeProviderServices({ machineId: peerId, happyHomeDir: homeDir,
         featureGate: { isEnabled: () => true }, registry: fixture.contributes,
-        resolveManagedPurposeBindingIntent: fixture.gateway.purposeBindingOwner.resolveBindingIntent,
+        resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
       });
       const peerModels = createRuntimeProviderModelManagementServices({ machineId: peerId, happyHomeDir: homeDir,
         featureGate: { isEnabled: () => true }, registry: fixture.contributes,
-        resolveManagedPurposeBindingIntent: fixture.gateway.purposeBindingOwner.resolveBindingIntent,
+        resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
         acquireRuntimeLease: async () => {
-          const lease = fixture.gateway!.controller.tryAcquireRuntimeRegistry();
+          const lease = gateway.controller.tryAcquireRuntimeRegistry();
           if (!lease) throw new Error('Expected peer registry');
           return lease;
         },
@@ -719,7 +720,7 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
       expect(transport.call).not.toHaveBeenCalled();
       const connections = createRuntimeProviderConnectionServices({ machineId: peerId, credentials, happyHomeDir: homeDir,
         featureGate: { isEnabled: () => true }, resolveRegistry: async () => fixture.contributes,
-        resolveManagedPurposeBindingIntent: fixture.gateway.purposeBindingOwner.resolveBindingIntent,
+        resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
         runtimeSummary: peer.summary,
       });
       const setEnabled = (enabled: boolean) => connections.mutateConnection({
@@ -783,7 +784,7 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
         } }),
         machineId, agentTargetKey: fixture.agentTargetKey, agentId: fixture.agentId,
         lease: fixture.lease, getAccountSettingsSnapshot: snapshot,
-        resolveManagedPurposeBindingIntent: fixture.gateway.purposeBindingOwner.resolveBindingIntent,
+        resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
         readModelProjection: createAccountScopedProviderModelProjectionReader({
           serverUrl: 'https://home.example.test', readCredentials: async () => credentials,
           readAccountSettingsSnapshot: async () => snapshot(),
@@ -994,7 +995,7 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
       expect(await peerModels.projectModelsForAccount({ machineId: peerId, agentTargetKey: fixture.agentTargetKey,
         sourceConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), mode: 'management' }, {
         getAccountSettingsSnapshot: () => ownedSnapshot,
-        resolveManagedPurposeBindingIntent: fixture.gateway.purposeBindingOwner.resolveBindingIntent,
+        resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
         accountReadScope: { serverUrl: 'https://account-owner.test', readCredentials: async () => credentials,
           readAccountSettingsSnapshot: async () => ownedSnapshot, isCurrent: () => true },
         signal: new AbortController().signal, isCurrent: () => true,

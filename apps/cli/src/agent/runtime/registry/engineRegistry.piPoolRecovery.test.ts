@@ -396,8 +396,9 @@ it.each([
             return { ok: true, sessionId, localId, waited: false };
           },
         });
+        type DaemonAuthFailureInput = Parameters<NonNullable<Parameters<typeof createDaemonControlApp>[0]['handleConnectedServiceRuntimeAuthFailure']>>[0];
         const handleFailure = (input: Omit<Parameters<typeof handleConnectedServiceRuntimeAuthFailureForSession>[0],
-          'getChildren' | 'nowMs' | 'switchCoordinator'>) =>
+          'getChildren' | 'nowMs' | 'switchCoordinator'> & Pick<DaemonAuthFailureInput, 'interruptedOriginId' | 'resumePromptMode'>) =>
           handleConnectedServiceRuntimeAuthFailureForSession({
             ...input, getChildren, nowMs, switchCoordinator: coordinator, resolveRegisteredRuntimeAuthFailureSource: resolveSource,
             continueAfterRuntimeAuthSwitch: async ({ attemptId, activeProfileId }) => {

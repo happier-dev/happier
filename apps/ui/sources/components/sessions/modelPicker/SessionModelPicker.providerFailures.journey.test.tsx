@@ -77,7 +77,7 @@ it('shows the healthy saved source before the picker batch settles and keeps tha
         function Picker({ open }: { open: boolean }) {
             const [value, setValue] = React.useState<SessionModelPickerValue>(null);
             const result = useProviderModelProjection({ enabled: true, open, serverId, machineId, agentTargetKey, mode: 'picker',
-                currentSelection: value, connectedServices: EMPTY_PICKER_CONNECTED_SERVICES, includeSavedConnections: true });
+                currentSelection: value ?? undefined, connectedServices: EMPTY_PICKER_CONNECTED_SERVICES, includeSavedConnections: true });
             return open ? <SessionModelPicker agentTargetKey={agentTargetKey} nativeModels={[]}
                 providerGroups={result.shownData?.groups ?? []} providerProjectionAuthoritative={result.status === 'success'}
                 providerProjectionResolving={result.status === 'pending'} projectionFailures={result.refreshFailures}

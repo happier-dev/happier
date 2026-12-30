@@ -7,6 +7,7 @@ import nacl from 'tweetnacl';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { manifest as railwayManifest } from '@happier-dev/plugins-deploy-railway/manifest';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -277,7 +278,8 @@ describe('finite Team Action single-use Home admission', () => {
 
     it('admits brokered Team credential open for an already-admitted active deployment after requester Team withdrawal while refusing new opens and cross-Team resources', async () => {
         const shared = await createTeamDirectActionMaterialFixture({
-            manifest: railwayManifest, actionId: 'deploy', servicePluginId: 'happier.machine.railway', serviceId: 'railway-account',
+            manifest: PluginManifestV2Schema.parse(railwayManifest),
+            actionId: 'deploy', servicePluginId: 'happier.machine.railway', serviceId: 'railway-account',
             deliveryMode: 'brokered',
         });
         if (!shared.broker) throw new Error('Missing fixture broker');

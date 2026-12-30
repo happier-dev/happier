@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import axios from 'axios';
-import { SPAWN_SESSION_ERROR_CODES, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
+import { ConnectedAccountPurposeDeclarationV1Schema, SPAWN_SESSION_ERROR_CODES, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
 import type { ConnectedAccountMaterialization } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { afterAll, expect, it, vi } from 'vitest';
@@ -284,7 +284,8 @@ it.each([
     async getBinding(purpose) {
       if (appNativeBindings) {
         const { bindings } = projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot({
-          consumer: { pluginId, localId: agentId }, declarations: OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS.map(row => row.declaration),
+          consumer: { pluginId, localId: agentId },
+          declarations: OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS.map(({ declaration }) => ConnectedAccountPurposeDeclarationV1Schema.parse(declaration)),
           bindings: connectedServices,
         });
         const target = bindings.find(row => row.purpose.purpose === purpose)?.target;
@@ -439,9 +440,10 @@ it.each([
     };
     const resolved = await resolveBackendEngineAdapterResolution(agentId, { runtimeRegistry });
     if (!resolved) throw new Error('Missing admitted Agent runtime');
+    const { catalogEntry } = resolved.agent;
     if (appNativeBindings) {
       // The App sends every declared service, including explicit native choices.
-      const serviceIds = [...readDeclaredCatalogConnectedAccountServiceIds(resolved.agent.catalogEntry)];
+      const serviceIds = [...readDeclaredCatalogConnectedAccountServiceIds(catalogEntry)];
       expect(serviceIds).toContain(serviceId);
       expect(serviceIds.length).toBeGreaterThan(1);
       if ('reverseBindings' in row && row.reverseBindings) serviceIds.reverse();
@@ -592,7 +594,7 @@ it.each([
           });
           startupStage = 'runSessionLoopLifecycle';
           await runSessionLoopLifecycle({
-            ...base, agentCatalogEntry: resolved.agent.catalogEntry, runtime, hookRuntime: nativeRuntime, permissionHandler, runtimeDirectory: cwd, runtimeMetadata: metadata,
+            ...base, agentCatalogEntry: catalogEntry, runtime, hookRuntime: nativeRuntime, permissionHandler, runtimeDirectory: cwd, runtimeMetadata: metadata,
             ...(resume ? { initialResumeId: resume } : {}),
             deps: { ...base.deps, registerRunnerTerminationHandlersFn: registration => {
               const handlers = registerRunnerTerminationHandlers({ ...registration, processLifecycleOwnership: 'caller' });

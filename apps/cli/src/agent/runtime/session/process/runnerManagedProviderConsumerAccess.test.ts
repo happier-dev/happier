@@ -292,8 +292,10 @@ describe('runner shared Provider consumer access', () => {
                 id: 'bearer', protocols: ['anthropic'], uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' },
             },
             // Supply the private daemon RPC response. The consumer relay and stream lifetime are real.
-            readAccess: async () => ({ endpointUrl: `http://127.0.0.1:${address.port}/v1`,
-                headers: transport === 'keyless' ? {} : { authorization: 'Bearer daemon-consumer' } }),
+            readAccess: async () => {
+                const headers: Record<string, string> = transport === 'keyless' ? {} : { authorization: 'Bearer daemon-consumer' };
+                return { endpointUrl: `http://127.0.0.1:${address.port}/v1`, headers };
+            },
             materialize: async ({ endpointUrl, credentialPlaceholder }) => ({ v: 1, kind: 'spawnEnv', env: [
                 { name: 'URL', value: endpointUrl, source: 'provider' },
                 { name: 'TOKEN', value: credentialPlaceholder, source: 'provider' },

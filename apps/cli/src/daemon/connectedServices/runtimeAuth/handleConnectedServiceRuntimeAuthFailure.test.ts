@@ -418,7 +418,7 @@ describe('handleConnectedServiceRuntimeAuthFailure', () => {
                 if (!input.observedProfileId) throw new Error('Expected the refused member');
                 const existing = memberStates.get(input.observedProfileId) ?? {};
                 const { autoDisabledReason, ...observed } = buildConnectedServiceAuthGroupObservedFailureMemberState({
-                    ...input, existing, cooldownMs: input.loaded.policy.cooldownMs,
+                    ...input, existing, cooldownMs: input.loaded.policy.cooldownMs, planType: input.planType,
                     observedAtMs: input.replayedFailureObservedAtMs ?? Date.now(),
                 });
                 memberStates.set(input.observedProfileId, { ...existing, ...observed, autoDisabledReason: autoDisabledReason ?? undefined });
@@ -507,11 +507,13 @@ describe('handleConnectedServiceRuntimeAuthFailure', () => {
                 ctx: {
                     logger: { debug: () => {}, warn: () => {} },
                     agentRuntime: { accountUsage: { async recordSnapshot({ snapshot }) {
-                        memberStates.set('earlier', projectProviderAccountUsageSnapshotToAuthGroupRuntimeState(
+                        const runtimeState = projectProviderAccountUsageSnapshotToAuthGroupRuntimeState(
                             ProviderAccountUsageSnapshotV1Schema.parse({
                                 ...snapshot, recordId: buildProviderAccountUsageRecordId(snapshot.recordKey),
                             }),
-                        ));
+                        );
+                        if (!runtimeState) throw new Error('Expected the earlier account usage to project');
+                        memberStates.set('earlier', runtimeState);
                         return { status: 'recorded' };
                     } } },
                 },

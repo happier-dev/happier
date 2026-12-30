@@ -8,8 +8,10 @@ import {
 
 /** Home is the boundary; keep exact-checkout resolution real for unassociated test directories. */
 export function installEmptyProjectAccountRowsHttpBoundary(): () => void {
-  const previousGet = vi.isMockFunction(axios.get) ? axios.get.getMockImplementation() : undefined;
-  const previousPost = vi.isMockFunction(axios.post) ? axios.post.getMockImplementation() : undefined;
+  const get = axios.get;
+  const post = axios.post;
+  const previousGet = vi.isMockFunction(get) ? get.getMockImplementation() : undefined;
+  const previousPost = vi.isMockFunction(post) ? post.getMockImplementation() : undefined;
   const mode = vi.spyOn(axios, 'get').mockImplementation(async url => {
     if (!url.endsWith('/v1/account/encryption')) throw new Error(`Unexpected Account GET ${url}`);
     return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
