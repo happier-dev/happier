@@ -2422,8 +2422,9 @@ export class ApiClient {
       ? createCliManagedSessionDefaultsContextLoader({ credentials: this.credential, serverId, serverHttpBaseUrl })
       : undefined;
     // The choices for this Session's own Project and Team, read with its own sign-in.
-    const readManagedDefaults = defaultsLoader?.readWorkspaceRefs ? () => loadWorkspaceManagedSessionDefaultsContextV1({
-      serverId, machineId: session.metadata.machineId ?? this.localMachineId ?? '',
+    // Folders name the Home by its identity, not by the name this computer saved it under.
+    const readManagedDefaults = defaultsLoader?.readWorkspaceRefs ? async () => loadWorkspaceManagedSessionDefaultsContextV1({
+      serverId: await capturedHomeIdentity ?? serverId, machineId: session.metadata.machineId ?? this.localMachineId ?? '',
       checkoutRootPath: session.metadata.path, projectKey: session.projectKey,
       workspaceRefId: session.metadata.workspaceId ?? undefined,
       primaryTeamId: session.committedLaunchTuple?.rawSession.effectiveAccess?.primaryTeamId,
