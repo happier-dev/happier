@@ -3942,6 +3942,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1',
     '@happier-dev/protocol/workflows/workflowTestSelectionV1',
     '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1',
+    '@happier-dev/protocol/workflows/workflowTurnPurposeV1',
     '@happier-dev/protocol/workflows/workflowV1',
     '@happier-dev/protocol/workflows/workflowValidationIssueV1',
     '@happier-dev/protocol/workflows/workflowValidationV1',

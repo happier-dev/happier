@@ -594,6 +594,12 @@
 | `./actions` | `DeploymentSuggestionsActionResultById` | type | any |
 | `./actions` | `DeploymentsActionInputById` | type | any |
 | `./actions` | `DeploymentsActionResultById` | type | any |
+| `./actions` | `DesignBuildDecisionsV1` | type | any |
+| `./actions` | `DesignBuildDecisionsV1Schema` | value | any |
+| `./actions` | `DesignBuildFailedLookV1` | type | any |
+| `./actions` | `DesignBuildFailedLookV1Schema` | value | any |
+| `./actions` | `DesignBuildRepairV1` | type | any |
+| `./actions` | `DesignBuildRepairV1Schema` | value | any |
 | `./actions` | `DesktopShellActionInputById` | type | any |
 | `./actions` | `DesktopShellActionResultById` | type | any |
 | `./actions` | `DesktopWindowsActionInputById` | type | any |
@@ -606,6 +612,7 @@
 | `./actions` | `DiscoveryActionResultById` | type | any |
 | `./actions` | `DiscussionActionInputById` | type | any |
 | `./actions` | `DiscussionActionResultById` | type | any |
+| `./actions` | `DiscussionCanvasBuildPictureFieldsV1Schema` | value | any |
 | `./actions` | `DiscussionCreateInputV1Schema` | value | any |
 | `./actions` | `DiscussionCreateResultV1Schema` | value | any |
 | `./actions` | `DiscussionDetailsResultV1Schema` | value | any |
@@ -3358,6 +3365,9 @@
 | `./protocol` | `TodoClaimAttemptBindingV1ProtocolSchema` | value | any |
 | `./protocol` | `TodoClaimMutationV1ProtocolSchema` | value | any |
 | `./protocol` | `TodoClaimObservationV1` | type | any |
+| `./protocol` | `TodoOutsideTakeFailureV1` | type | any |
+| `./protocol` | `TodoOutsideTakeFailureV1ProtocolSchema` | value | any |
+| `./protocol` | `TodoOutsideTaskAddressV1ProtocolSchema` | value | any |
 | `./protocol` | `TodoReadinessV1` | type | any |
 | `./protocol` | `TodoReadinessV1ProtocolSchema` | value | any |
 | `./protocol` | `TranscriptAnnotationV1` | type | any |
@@ -3444,6 +3454,7 @@
 | `./protocol` | `readSessionStartCheckoutChoiceV1` | value | any |
 | `./protocol` | `resolveAccountDisplayLabelV1` | value | any |
 | `./protocol` | `resolveLaunchProfilePlacementDirectoryIntentV1` | value | any |
+| `./protocol` | `sameTriageEntryReference` | value | any |
 | `./protocol` | `selectCurrentPreviewEnvironmentsV1` | value | any |
 | `./protocol` | `selectPublicTelemetryCollectorDomainV1` | value | any |
 | `./protocol` | `startsOnlyPreviewDatabase` | value | any |
@@ -4902,6 +4913,8 @@
 | `./ui` | `FailureAgentAction` | type | any |
 | `./ui` | `FailureAgentActionV1Schema` | value | any |
 | `./ui` | `HARD_OPENABLE_CONTENT_MAX_BYTES_V1` | value | any |
+| `./ui` | `HostedFileHead` | type | any |
+| `./ui` | `HostedFileHeadPress` | type | any |
 | `./ui` | `HostedWebArtifactBinaryClient` | type | any |
 | `./ui` | `HostedWebBridgeEnvelopeV1` | type | any |
 | `./ui` | `InboxItemAttentionTypeV1` | type | any |

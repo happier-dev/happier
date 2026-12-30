@@ -251,6 +251,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "daemon.filesystem.upload",
   "daemon.filesystem.writeFile",
   "dataViews.hosted.remove",
+  "deployment.version.ask",
   "deployment.version.keep",
   "deployment.version.pause",
   "deployment.version.save",
@@ -1968,6 +1969,7 @@ export type GeneratedActions = Readonly<{
   }> ;
   readonly deployment: Readonly<{
     readonly version: Readonly<{
+      readonly ask: (input: PublicActionInputById["deployment.version.ask"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.ask">>;
       readonly keep: (input: PublicActionInputById["deployment.version.keep"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.keep">>;
       readonly list: (input: PublicActionInputById["deployment.version.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.list">>;
       readonly pause: (input: PublicActionInputById["deployment.version.pause"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.pause">>;
@@ -5710,6 +5712,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
     get deployment() {
       return (namespaces["deployment"] ??= {
         version: {
+          ask: (input: PublicActionInputById["deployment.version.ask"], options?: ActionExecutionOptions) => execute("deployment.version.ask", input, options),
           keep: (input: PublicActionInputById["deployment.version.keep"], options?: ActionExecutionOptions) => execute("deployment.version.keep", input, options),
           list: (input: PublicActionInputById["deployment.version.list"], options?: ActionExecutionOptions) => execute("deployment.version.list", input, options),
           pause: (input: PublicActionInputById["deployment.version.pause"], options?: ActionExecutionOptions) => execute("deployment.version.pause", input, options),

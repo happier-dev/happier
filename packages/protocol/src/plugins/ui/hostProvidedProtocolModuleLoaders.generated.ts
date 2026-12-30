@@ -3943,6 +3943,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1': () => require('@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1'),
     '@happier-dev/protocol/workflows/workflowTestSelectionV1': () => require('@happier-dev/protocol/workflows/workflowTestSelectionV1'),
     '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1': () => require('@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1'),
+    '@happier-dev/protocol/workflows/workflowTurnPurposeV1': () => require('@happier-dev/protocol/workflows/workflowTurnPurposeV1'),
     '@happier-dev/protocol/workflows/workflowV1': () => require('@happier-dev/protocol/workflows/workflowV1'),
     '@happier-dev/protocol/workflows/workflowValidationIssueV1': () => require('@happier-dev/protocol/workflows/workflowValidationIssueV1'),
     '@happier-dev/protocol/workflows/workflowValidationV1': () => require('@happier-dev/protocol/workflows/workflowValidationV1'),
