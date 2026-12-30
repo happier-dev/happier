@@ -282,7 +282,7 @@ export async function runBrokeredVercelDeploymentJourney(fixture: TeamSetupFFixt
     .find(row => row.deliveryMode === 'brokered');
   if (!selection) throw new Error('The requester had no brokered Vercel selection');
   const credentialRef = { teamId: team.id, selection };
-  const { address, environment, source } = await createProviderEnvironment(fixture, 'vercel', machine, invoke, team.id);
+  const { address, environment, source } = await createProviderEnvironment(fixture, 'vercel', machine, connected.invoke, team.id);
   const pluginId = 'happier.deploy.vercel';
   const link = DeploymentTargetLinkResultV1Schema.parse(await invoke('deployments.targets.link', { ...address,
     expectedRevision: environment.revision, requestKey: randomUUID(), role: 'runtime', machines: [],
@@ -296,6 +296,18 @@ export async function runBrokeredVercelDeploymentJourney(fixture: TeamSetupFFixt
       repository: { kind: 'github', deployment: 'https://github.com', repository: 'journey/app' }, productionBranch: 'main' },
   }));
   if (!link.ok || !('targetLinkId' in link)) throw new Error('Brokered TargetLink was not created');
+  const requesterApp = await connectUiPersonActionClient({ serverUrl: fixture.actionServerApiUrl,
+    addressAnchorUrl: fixture.server.baseUrl, accountSecret: requester.auth.accountSigningSeed });
+  try {
+    const opened = await requesterApp.readDeploymentEnvironment(address.environmentId);
+    expect(opened).toMatchObject({ ok: true, value: {
+      environment: { owner: { kind: 'team', teamId: team.id }, createdByAccountId: claimed.targetAccountId,
+        controllerMachineId: machine.target.machineId },
+      content: { definition: { kind: 'repository' } },
+      targetLinks: expect.arrayContaining([expect.objectContaining({ targetLink: { id: link.targetLinkId },
+        content: { credentialPrincipal: { kind: 'team', teamId: team.id } } })]),
+    } });
+  } finally { await requesterApp.close(); }
   const lifetime = new AbortController();
   const deploy = async (sha: string) => {
     const requestKey = randomUUID();

@@ -1031,6 +1031,11 @@ export async function connectFreshVercelThroughDeploymentUi(params: Readonly<{
             onApproval: () => {}, initialTargetKey: 'happier.deploy.vercel/runtime' }));
         await waitForTestEvent(screen.subscribe, () => expect(screen.findHostByTestId('project-deployments.platform.connect.add'), screen.getTextContent()).not.toBeNull());
         await screen.pressByTestIdAsync('project-deployments.platform.connect.add');
+        // The Home can lead with browser sign-in. This journey supplies a Vercel access token.
+        const tokenMethod = 'connected-service-setup:method:token';
+        await waitForTestEvent(screen.subscribe, () => expect(screen.findHostByTestId(tokenMethod)
+            ?? screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
+        if (screen.findHostByTestId(tokenMethod)) await screen.pressByTestIdAsync(tokenMethod);
         await waitForTestEvent(screen.subscribe, () => expect(screen.findHostByTestId('connected-account-configuration:teamId'), screen.getTextContent()).not.toBeNull());
         await act(async () => {
             screen.changeTextByTestId('connected-account-configuration:teamId', params.teamId);

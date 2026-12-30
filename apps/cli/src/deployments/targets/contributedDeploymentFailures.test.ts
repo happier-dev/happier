@@ -2,6 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { readDeploymentTargetLinkForHost } from '../readTargetLinkForHost';
 import { DeploymentPlatformContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import * as installationStore from '@/daemon/identity/store';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
@@ -217,7 +219,7 @@ it.each([
 });
 
 
-it('settles an accepted Stop while the Pages build is still running', async () => {
+it.each(['account', 'team'] as const)('settles an accepted Stop while the Pages build is still running for %s content', async ownerKind => {
     const account = { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'profile' };
     const { environment, receipt } = createDeploymentTargetRoleAdmissionFixture('uploadDeploy', {
         target: { kind: 'account', account },
@@ -226,7 +228,11 @@ it('settles an accepted Stop while the Pages build is still running', async () =
     const environmentId = environment.environment.id;
     linkRow.targetLink = { ...linkRow.targetLink, environmentId, targetKind: 'cloudflare-pages',
         source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.cloudflare', localId: 'pages' } } };
-    environment.environment = { ...environment.environment, runtimeTargetLinkId: linkRow.targetLink.id };
+    environment.environment = {
+        ...environment.environment,
+        ...(ownerKind === 'team' ? { owner: { kind: 'team' as const, teamId: 'team' }, createdByAccountId: 'environment-author' } : {}),
+        runtimeTargetLinkId: linkRow.targetLink.id,
+    };
     const providerIdentity = { providerAccountId: 'workspace', providerResourceId: 'project', providerEnvironment: 'production' };
     const providerEnvironment = { kind: 'native' as const, selection: { kind: 'production' } };
     const credentialPrincipal = { kind: 'account' as const, accountId: 'custody-account', target: { kind: 'account' as const, account },
@@ -255,7 +261,20 @@ it('settles an accepted Stop while the Pages build is still running', async () =
         const stop = new AbortController();
         const controller = createContributedDeploymentTargetForHost({ ...base, machineId: 'controller',
             credentials: { token, encryption: null }, readEnvironment: async () => environment,
-            readReceipt: async () => receipt, readTargetLink: async () => linkRow,
+            readReceipt: async () => receipt,
+            readTargetLink: async (targetLink, context, targetEnvironment) => {
+                const artifact = {
+                    artifactId: targetLink.contentArtifactId!,
+                    revision: { headerVersion: targetLink.contentHeaderVersion, bodyVersion: targetLink.contentBodyVersion },
+                    header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Pages', environmentId },
+                    body: JSON.stringify(linkRow.content),
+                    encryptionMode: 'e2ee' as const,
+                    ...(ownerKind === 'account' ? { authoredBy: 'account' as const } : {}),
+                };
+                const opened = readDeploymentTargetLinkForHost(targetLink, artifact, context, targetEnvironment);
+                if (!opened.ok) throw new Error(opened.error);
+                return { targetLink, content: opened.content };
+            },
             readPreparedDeploymentContent: async () => ({ ok: true, content: receipt.content }),
             assertCurrent: async () => {}, resolveRequesterIdentity: unavailable, createCandidate: unavailable,
             acquirePluginRuntimeRegistryLease: async () => ({ registry: { contributes: getResolvedContributionRegistry() }, release() {} }) as never,
@@ -268,7 +287,8 @@ it('settles an accepted Stop while the Pages build is still running', async () =
                 expectedTargetLinkRevision: linkRow.targetLink.revision, requestKey: deployment.requestKey,
                 contentArtifactId: deployment.contentArtifactId!, contentHeaderVersion: deployment.contentHeaderVersion!,
                 contentBodyVersion: deployment.contentBodyVersion! },
-            context: { operationAcceptance: { actionId: 'deployments.deploy', operationId: deployment.actionOperationId, accept() {} },
+            context: { authority: 'account_automation', runtimeAccountId: 'custody-account',
+                operationAcceptance: { actionId: 'deployments.deploy', operationId: deployment.actionOperationId, accept() {} },
                 hostReviewedChild: { invoke: async child => {
                     const services = child.invocationServices;
                     if (!services?.deploymentUploadPhase) throw new Error('Expected the build phase publisher');
