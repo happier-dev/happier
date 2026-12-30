@@ -366,9 +366,13 @@ async function wheelOverTranscript(page: Page, deltaY: number): Promise<void> {
   await page.mouse.wheel(0, deltaY);
 }
 
+function seedTurnMarker(index: number, runId: string): string {
+  return `SeedTurn${index} ${runId}`;
+}
+
 function seedMessageText(index: number, runId: string): string {
   const filler = 'scrollable transcript viewport seed content that wraps across many lines on a phone-width layout '.repeat(6);
-  return `SEED_MARKER_${index} ${runId} ${filler}`.trim();
+  return `${seedTurnMarker(index, runId)} ${filler}`.trim();
 }
 
 test.describe('ui e2e: transcript viewport invariants', () => {
@@ -836,7 +840,7 @@ test.describe('ui e2e: transcript viewport invariants', () => {
     // never trigger a prepend (the 60s request poll would time out with a misleading failure).
     // The oldest seed message being absent from the DOM proves an older page remains.
     const oldestSeedLoaded = await page
-      .getByText(`SEED_MARKER_0 ${run.runId}`, { exact: false })
+      .getByText(seedTurnMarker(0, run.runId), { exact: false })
       .count();
     if (oldestSeedLoaded > 0) {
       throw new Error(
@@ -930,8 +934,9 @@ test.describe('ui e2e: transcript viewport invariants', () => {
     const entries = pane.locator('[data-testid^="session-transcript-navigation-entry:"]');
     const loadEarlier = pane.getByTestId('session-transcript-navigation-load-earlier');
     const busyLoadEarlier = pane.locator('[data-testid="session-transcript-navigation-load-earlier"]:is(:disabled, [aria-disabled="true"])');
-    const firstTurn = entries.filter({ hasText: `SEED_MARKER_0 ${run.runId}` });
-    await expect(entries.first()).toContainText(`SEED_MARKER_${SEED_TURN_COUNT} ${run.runId}`);
+    const oldestMarker = seedTurnMarker(0, run.runId);
+    const firstTurn = entries.filter({ hasText: oldestMarker });
+    await expect(entries.first()).toContainText(seedTurnMarker(SEED_TURN_COUNT, run.runId));
     await expect(firstTurn).toHaveCount(0);
     await expect(loadEarlier).toBeVisible();
 
@@ -953,7 +958,7 @@ test.describe('ui e2e: transcript viewport invariants', () => {
 
     await expect(loadEarlier).toHaveCount(0);
     await expect(firstTurn).toBeVisible();
-    await expect(entries.last()).toContainText(`SEED_MARKER_0 ${run.runId}`);
+    await expect(entries.last()).toContainText(oldestMarker);
   });
 
 });
