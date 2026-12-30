@@ -397,6 +397,7 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
             sessionId: payload.sessionId,
             ...(payload.includeActivity === undefined ? {} : { includeActivity: payload.includeActivity }),
             ...(payload.includeWaitingAnswer ? { includeWaitingAnswer: payload.includeWaitingAnswer } : {}),
+            ...(payload.includeArchivedStop ? { includeArchivedStop: payload.includeArchivedStop } : {}),
         });
         const subscriptionId = payload.subscriptionId.trim();
         if (!parsedPayload.success || !subscriptionId) {
@@ -1435,6 +1436,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 ...(options?.includeActivity !== undefined ? { includeActivity: options.includeActivity } : {}),
                 ...(options?.includeModelSelection !== undefined ? { includeModelSelection: options.includeModelSelection } : {}),
                 ...(options?.includeWaitingAnswer ? { includeWaitingAnswer: options.includeWaitingAnswer } : {}),
+                ...(options?.includeArchivedStop ? { includeArchivedStop: options.includeArchivedStop } : {}),
             });
             if (!payload.success) throwHostApiError('invalid_payload');
             const result = PluginUiReadSessionResultV1Schema.safeParse(await transport.request(
@@ -1478,6 +1480,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                     sessionId,
                     ...(options?.includeActivity !== undefined ? { includeActivity: options.includeActivity } : {}),
                     ...(options?.includeWaitingAnswer ? { includeWaitingAnswer: options.includeWaitingAnswer } : {}),
+                    ...(options?.includeArchivedStop ? { includeArchivedStop: options.includeArchivedStop } : {}),
                 },
                 deliverDecodedResourceSubscriptionEvents(listener),
                 options?.signal ? { signal: options.signal } : undefined,

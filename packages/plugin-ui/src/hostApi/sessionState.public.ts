@@ -32,7 +32,7 @@ export type SessionStatesReadV1<T = SessionStateV1> = Readonly<{
   refresh(): void;
 }>;
 
-type SessionProjectionOptions = Pick<NonNullable<Parameters<PluginUiHostApi['readSession']>[1]>, 'includeActivity' | 'includeWaitingAnswer'>;
+type SessionProjectionOptions = Pick<NonNullable<Parameters<PluginUiHostApi['readSession']>[1]>, 'includeActivity' | 'includeArchivedStop' | 'includeWaitingAnswer'>;
 const selectSessionState = (state: SessionStateV1) => state;
 
 /**
@@ -56,7 +56,7 @@ export function useSessionState<T>(
 ): SessionStateReadV1<T | SessionStateV1> {
   const ids = React.useMemo(() => sessionId === null ? [] : [sessionId], [sessionId]);
   return useSessionStates<T | SessionStateV1>(ids, {
-    includeActivity: options?.includeActivity, includeWaitingAnswer: options?.includeWaitingAnswer,
+    includeActivity: options?.includeActivity, includeArchivedStop: options?.includeArchivedStop, includeWaitingAnswer: options?.includeWaitingAnswer,
     select: options?.select ?? selectSessionState,
   }).sessions.get(sessionId ?? '') ?? MISSING;
 }
@@ -93,6 +93,7 @@ export function useSessionStates<T>(
   const ids = stableIdsRef.current;
   const select = options?.select;
   const includeActivity = options?.includeActivity;
+  const includeArchivedStop = options?.includeArchivedStop;
   const includeWaitingAnswer = options?.includeWaitingAnswer;
   type Read = SessionStateReadV1<T | SessionStateV1>;
   const [reads, setReads] = React.useState<ReadonlyMap<string, Read>>(() => new Map());
@@ -123,7 +124,7 @@ export function useSessionStates<T>(
       for (const stop of activeReaders.values()) stop();
       activeReaders.clear();
     };
-  }, [active, canRead, canWatch, demand, host, includeActivity, includeWaitingAnswer, select]);
+  }, [active, canRead, canWatch, demand, host, includeActivity, includeArchivedStop, includeWaitingAnswer, select]);
 
   React.useEffect(() => {
     const activeReaders = readers.current;
@@ -159,7 +160,7 @@ export function useSessionStates<T>(
       const refresh = async (): Promise<void> => {
         if (cancellation.signal.aborted) return;
         try {
-          const state = await host.readSession(sessionId, { signal: cancellation.signal, includeActivity, includeWaitingAnswer });
+          const state = await host.readSession(sessionId, { signal: cancellation.signal, includeActivity, includeArchivedStop, includeWaitingAnswer });
           publish(state ? Object.freeze({ status: 'ready', state: select === undefined ? state : select(state) }) : MISSING);
         } catch (error) {
           publish(isPluginError(error) && !error.retryable ? NON_RETRYABLE : UNAVAILABLE);
@@ -178,7 +179,7 @@ export function useSessionStates<T>(
               // A terminated watch establishes no snapshot fact. Read once to distinguish
               // terminal absence from a failed read, without reopening the watch or polling.
               scheduler.trigger();
-            }, { signal: cancellation.signal, includeActivity, includeWaitingAnswer });
+            }, { signal: cancellation.signal, includeActivity, includeArchivedStop, includeWaitingAnswer });
             if (cancellation.signal.aborted) {
               established.dispose();
               return;
@@ -194,7 +195,7 @@ export function useSessionStates<T>(
 
     // The key encodes the deduplicated set, so equivalent input arrays do not
     // retire and recreate the host subscriptions.
-  }, [active, canRead, canWatch, demand, host, ids, includeActivity, includeWaitingAnswer, select]);
+  }, [active, canRead, canWatch, demand, host, ids, includeActivity, includeArchivedStop, includeWaitingAnswer, select]);
 
   const sessions = React.useMemo(() => new Map(ids.map((id) => [
     id, reads.get(id) ?? (canRead ? LOADING : UNSUPPORTED),

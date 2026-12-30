@@ -1016,6 +1016,7 @@ function createClientActionUi(
                 const result = await sessionReader.readSession(sessionId, {
                     signal: cancellation.signal,
                     includeActivity: options?.includeActivity,
+                    includeArchivedStop: options?.includeArchivedStop,
                     includeWaitingAnswer: options?.includeWaitingAnswer,
                 });
                 const failure = readPluginSurfaceHostApiErrorPayload(result);

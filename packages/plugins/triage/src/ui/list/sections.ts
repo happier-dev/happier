@@ -95,6 +95,8 @@ export type TriageListTaskFactsV1 = Readonly<{
   storedStatusLabel?: string;
   /** The selected connection’s edition, used to confirm a status write. */
   version?: number;
+  /** The current worker’s localized Work word. */
+  stoppedWord?: string;
   /** Null is source-confirmed unassigned; omission is unknown. */
   assigneeLabel?: string | null;
   /** The source says the reader is an assignee, so the owner reads as You rather than the reader's own handle. */
@@ -298,8 +300,12 @@ export function planTriageListItemsV1(input: Readonly<{
         ...(jobTasks.completed === undefined ? {} : { jobProgress: { completed: jobTasks.completed, total: jobTasks.total } }) });
     if (!internal || task === null) return { row, task };
     if (input.tasks?.isGroupTask?.(row.key) === true
-      || task.statusLabel !== internalTaskStateV1('started').nativeLabel
-      || input.readStartedTaskGroup?.(row.key, task.readiness) !== 'ready_for_review') return { row, task };
+      || task.statusLabel !== internalTaskStateV1('started').nativeLabel) return { row, task };
+    const attempt = input.readStartedTaskGroup?.(row.key, task.readiness);
+    if (attempt !== 'ready_for_review') {
+      const stoppedWord = attempt === 'stopped' ? agentStatesOf(row.key)[0]?.workerStopWord : undefined;
+      return { row, task: stoppedWord === undefined ? task : Object.freeze({ ...task, stoppedWord }) };
+    }
     const statusLabel = internalTaskStateV1('ready_for_review').nativeLabel;
     return {
       row: Object.freeze({ ...row, lifecycleLabel: presentTriageStatusWordV1(statusLabel, input.display?.text ?? englishText) }),
@@ -440,6 +446,7 @@ function sameTaskFacts(left: TriageListTaskFactsV1 | null | undefined, right: Tr
     && left.statusLabel === right.statusLabel
     && left.storedStatusLabel === right.storedStatusLabel
     && left.version === right.version
+    && left.stoppedWord === right.stoppedWord
     && left.assigneeLabel === right.assigneeLabel
     && left.assignedToViewer === right.assignedToViewer
     && samePlainValue(left.jobProgress, right.jobProgress)

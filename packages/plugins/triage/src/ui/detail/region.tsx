@@ -136,7 +136,7 @@ import { TriageLinkedSessions, TriageLinkedSessionsAttention } from './linkedSes
 import { TriageDetailWholeBody, TriageSessionPanel } from './sessionPanel.js';
 import { TRIAGE_FOOT_ROOM_STYLE_V1, TriageDetailPageLeadProvider, TriageDetailPanelMount, TriageDetailTabbedBody, type TriageDetailActionsNavigationV1, type TriageDetailSourceMountV1, type TriageDetailTabSelectionV1 } from './body.js';
 import { TriageAgentStep, TriagePermissionCard, type TriageAgentEntryV1 } from './storyRail.js';
-import { describeTriageAgentStatusV1 } from './agentState.js';
+import { describeTriageAgentStatusV1, readTriageTaskWorkerStopWord } from './agentState.js';
 import { readTriageActivityNextV1, readTriageActivitySessionEventsV1, TriageActivityNext } from './activityAgent.js';
 import { readTriageSessionTitle } from './sessionTitle.js';
 import { TriageFixPullRequests } from './fixPullRequests.js';
@@ -1491,6 +1491,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     ? [...linkedSessionIds, liveSessionId] : linkedSessionIds, [linkedSessionIds, liveSessionId]);
   const linkedSessionStates = useSessionStates(sessionReadIds, {
     includeActivity: tabSelection.value === 'activity',
+    includeArchivedStop: isInternalTaskReferenceV1(row.entryRef) ? true : undefined,
     includeWaitingAnswer: true,
   }).sessions;
   const liveSession = linkedSessionStates.get(liveSessionId ?? '') ?? { status: 'unavailable' as const, state: null };
@@ -1501,13 +1502,13 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const workSession = linkedSessionStates.get(workSessionId ?? '') ?? liveSession;
   // Until the Task and its worker's chat are read, the page says what the list row beside it says.
   const listedWork = taskDetailData === undefined && detail?.kind === 'reading' && isInternalTaskReferenceV1(row.entryRef) ? props.listedWork : undefined;
-  const listedReadyForReview = props.listedWork?.readyForReview === true;
-  const startedTaskReadyForReview = React.useMemo(() => {
-    if (listedWork !== undefined) return listedReadyForReview;
-    if (taskReview?.state !== 'started' || claimedSessionId === undefined) return false;
-    if (liveSession.state === null) return liveSession.status === 'loading' && listedReadyForReview;
-    return readTriageStartedTaskGroup(selectAgentState(liveSession.state), snapshot?.taskReadiness) === 'ready_for_review';
-  }, [taskReview?.state, claimedSessionId, liveSession.state, liveSession.status, listedWork, listedReadyForReview, snapshot?.taskReadiness]);
+  const listedTaskGroup = props.listedWork?.readyForReview === true ? 'ready_for_review' : null;
+  const startedTaskGroup = React.useMemo(() => {
+    if (listedWork !== undefined) return listedTaskGroup;
+    if (taskReview?.state !== 'started' || claimedSessionId === undefined) return null;
+    if (liveSession.state === null) return liveSession.status === 'loading' ? listedTaskGroup : null;
+    return readTriageStartedTaskGroup(selectAgentState(liveSession.state), snapshot?.taskReadiness);
+  }, [taskReview?.state, claimedSessionId, liveSession.state, liveSession.status, listedWork, listedTaskGroup, snapshot?.taskReadiness]);
   const pause = taskReview?.pause;
   const pausePersonId = pause?.by.kind === 'person' ? pause.by.accountId : undefined;
   const acceptedBy = taskReview?.acceptance?.by;
@@ -2154,7 +2155,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // story holds a second copy of its state.
   return (
     <TriageEditTaskScope key={`task-fields:${selected === null ? 'unavailable' : deriveTriageDetailMountInstanceKey(row.entryRef, selected.sourceInstanceId)}`}
-      startedTaskReadyForReview={startedTaskReadyForReview}
+      startedTaskReadyForReview={startedTaskGroup === 'ready_for_review'}
+      stoppedWord={startedTaskGroup === 'stopped' && liveSession.state !== null ? readTriageTaskWorkerStopWord(liveSession.state) : undefined}
       taskFields={props.exactRead?.taskFields}
       taskVersion={props.exactRead?.taskVersion}
       {...(taskReview === null ? {} : { reportDetail: taskReview })}

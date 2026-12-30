@@ -26,7 +26,7 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
     }
     return [...required];
   }, [statusPieces, listReads, visible]);
-  const { sessions } = useSessionStates(ids, { includeActivity: false, select: selectAgentState });
+  const { sessions } = useSessionStates(ids, { includeActivity: false, includeArchivedStop: true, select: selectAgentState });
   return useMemo(() => {
     const activity = new Map<string, TriageJobPieceActivity>();
     for (const { piece, statusIds } of statusPieces ?? []) {
@@ -46,7 +46,7 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
       const state = readTriageEntryAgentStateV1(states) ?? states[0];
       const taken = piece.takenBySessionId === undefined ? undefined : state?.pieceFacts;
       const failed = state?.lifecycle === 'failed' || state?.operational === 'failed';
-      const stopped = state?.hasExplicitStopHold === true || state?.lifecycle === 'cancelled';
+      const stopped = taken !== undefined && state?.workerStopWord !== undefined;
       activity.set(piece.key, {
         sessionId: state?.sessionId ?? firstLink,
         agentId: state?.agent?.agentId,

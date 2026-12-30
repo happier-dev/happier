@@ -5401,6 +5401,26 @@ it.each([false, true])('exposes an asked Task’s claim binding only while it is
     } finally { await graph.kit.dispose(); }
 });
 
+it('reads an archived worker by ID and shows its stop beside the saved status on a freshly opened Task', async () => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        const readIds: string[] = [];
+        const page = await openGraphPage(graph, 'old', { readSession: ({ sessionId, includeArchivedStop }) => {
+            readIds.push(sessionId);
+            return {
+                sessionId, lifecycle: 'archived', runtime: 'offline', operational: 'none', pendingPermissions: [],
+                workStatus: { state: 'archived', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Archived' },
+                ...(includeArchivedStop ? { archivedStopWord: 'Stopped' } : {}),
+            };
+        } });
+        await expect(page.findByRole('button', { name: 'Change status, In progress' })).resolves.toBeDefined();
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Stopped'));
+        expect(readIds).toContain('session');
+        expect(graph.readStored('old').state).toBe('started');
+    } finally { await graph.kit.dispose(); }
+});
+
 it('preserves Pi and its Session tab on a viewer-qualified own Task address', async () => {
     const graph = await graphFixture();
     try {

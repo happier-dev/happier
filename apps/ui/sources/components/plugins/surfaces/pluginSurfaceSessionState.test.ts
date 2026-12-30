@@ -9,6 +9,7 @@ import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/ses
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { t } from '@/text';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
@@ -239,6 +240,30 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
             } finally { release.resolve(); mounted.dispose(); restoreAppliedHome(); }
         },
     );
+
+    it('publishes an archived stop only to readers that ask, and invalidates their existing watch', async () => {
+        const serverId = await homes.addHome({ name: 'Worker Home', serverUrl: 'https://worker.test', accountId: 'account-a' });
+        const session = installSessionActionFixture({ homes, storage, serverId, session: waitingSession({
+            id: 'archived-worker', active: false, archivedAt: NOW, agentState: null,
+        }) });
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        const options = { includeActivity: false, includeArchivedStop: true } as const;
+        const events: ResourceSubscriptionEvent[] = [];
+        try {
+            const watch = await mounted.api.watchSession(session.id, event => events.push(event), options);
+            expect(await mounted.api.readSession(session.id, options)).not.toHaveProperty('archivedStopWord');
+            const current = storage.getState().sessions[session.id]!;
+            storage.getState().applySessions([{ ...current, metadata: { ...current.metadata!, lifecycleState: 'stopped' } }]);
+            expect(events).toMatchObject([{ kind: 'invalidated' }]);
+            const ordinary = await mounted.api.readSession(session.id, { includeActivity: false });
+            expect(ordinary?.workStatus).toMatchObject({ state: 'archived', word: t('session.inactiveArchived') });
+            expect(ordinary).not.toHaveProperty('archivedStopWord');
+            await expect(mounted.api.readSession(session.id, options)).resolves.toEqual({
+                ...ordinary, archivedStopWord: t('sessionWork.states.stopped'),
+            });
+            watch.dispose();
+        } finally { mounted.dispose(); }
+    });
 
     it('follows titles without acquiring activity or invalidating on unrelated transcript changes', async () => {
         const serverId = await homes.addHome({ name: 'Title Home', serverUrl: 'https://title-demand.test', accountId: 'account-a' });

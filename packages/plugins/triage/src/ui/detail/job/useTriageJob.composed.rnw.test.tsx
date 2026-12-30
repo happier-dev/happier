@@ -111,7 +111,7 @@ it('says a started piece came back only when that is known of the Session that t
   // one that was stopped while a message to it still waited, which is no question to the person.
   const status = { rested: ['finished_unseen', 'finished', true], leading: ['finished_unseen', 'finished', false],
     asleep: ['disconnected', 'offline', false], limited: ['usage_limited', 'idle', false],
-    ended: ['stopped', 'idle', false] } as const;
+    ended: ['archived', 'idle', false] } as const;
   let current: ReturnType<typeof useTriageJob>;
   function Probe() {
     const inventory = useTriageTaskInventory('job');
@@ -129,11 +129,12 @@ it('says a started piece came back only when that is known of the Session that t
     surfaceContext: createSurfaceContextFixture(),
     adapter: createPluginUiRnwSemanticSurfaceAdapter(),
     handlers: {
-      readSession: ({ sessionId }) => {
+      readSession: ({ sessionId, includeArchivedStop }) => {
         const [state, bucket, settled] = status[sessionId as keyof typeof status];
         return { sessionId, agent: { agentId: 'codex', displayName: 'Codex' },
-          ...(sessionId === 'ended' ? { lifecycle: 'cancelled', runtime: 'offline', operational: 'pending_input' }
+          ...(sessionId === 'ended' ? { lifecycle: 'archived', runtime: 'offline', operational: 'pending_input' }
             : { lifecycle: 'active', runtime: 'idle', operational: 'ready' }),
+          ...(sessionId === 'ended' && includeArchivedStop ? { archivedStopWord: 'Stopped' } : {}),
           workStatus: { state, bucket, tone: 'neutral', attentionType: null, word: '' }, ...(settled ? { settled: true } : {}), pendingPermissions: [] };
       },
       executeAction: async () => list,

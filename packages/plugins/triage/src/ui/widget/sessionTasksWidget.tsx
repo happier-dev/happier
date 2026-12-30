@@ -19,6 +19,7 @@ import { useSessionTasks } from '../../sessions/useSessionTasks.js';
 import { projectTriageSourceDescriptorsV1, projectTriageSourceWorkflowSubjectV1 } from '../detail/sourceSurface.js';
 import { useTriageListAnatomyV1 } from '../list/rows.js';
 import { planTriageListItemsV1, type TriageListItemV1 } from '../list/sections.js';
+import { useTriageListSessionActivityV1 } from '../list/useListSessionActivity.js';
 import { triageTaskStatusGroups } from '../list/taskGroupMembership.js';
 import { readTriageListEmptyState, readTriageListEmptyStateKeys } from '../shell/emptyState.js';
 import { TRIAGE_BOARD_CARD_MIN_WIDTH_V1, TRIAGE_SPLIT_LIST_RATIO_PREFERENCE_V1 } from '../shell/layout.js';
@@ -53,11 +54,18 @@ function SessionTasksWidget(): React.ReactElement {
   const readWarning = state.kind === 'window' && state.showReadWarning
     && !(state.readingSources && state.failure === null);
   const stale = readWarning || outage.settled;
+  const entryRefs = React.useMemo(() => tasks.map(task => task.entryRef), [tasks]);
+  const { agentStates, readStartedTaskGroup } = useTriageListSessionActivityV1({
+    entryRefs, active, acquisition: window.snapshot.passes, sourceAcquisitions: window.snapshot.sourcePasses,
+    taskProjection: window.snapshot.taskProjection,
+  });
   const items = React.useMemo(() => tasks.length === 0 ? EMPTY_ITEMS : planTriageListItemsV1({
     rows: tasks,
     pins: [],
     locale,
     display: { text, stale },
+    agentStatesOf: key => agentStates.get(key) ?? [],
+    readStartedTaskGroup,
     workflowSubjectOf: ref => projectTriageSourceWorkflowSubjectV1(readSourceDescriptor(ref.source), ref.kindId),
     tasks: {
       audience: 'everyone',
@@ -65,7 +73,7 @@ function SessionTasksWidget(): React.ReactElement {
       hasSessions: hasSession,
       capabilitiesOf: ref => readSourceDescriptor(ref.source)?.kinds.find(kind => kind.id === ref.kindId)?.taskCapabilities,
     },
-  }), [tasks, locale, text, stale, readSourceDescriptor]);
+  }), [tasks, locale, text, stale, readSourceDescriptor, agentStates, readStartedTaskGroup]);
 
   const workers = React.useMemo(() => [...new Set(items.flatMap(item => {
     const assignee = assigneeOf(item);

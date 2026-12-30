@@ -392,6 +392,8 @@ export const PluginUiSessionStateV1Schema = lazyZodSchema(() => z.strictObject({
   /** Its latest turn completed and none of the Sessions it manages still works. Absent otherwise and when that isn't known. */
   settled: z.optional(z.literal(true)),
   operational: SessionAwarenessOperationalPrimaryV1Schema,
+  /** Localized stop evidence requested by readers showing a current Task worker. */
+  archivedStopWord: z.optional(z.string()),
   workStatus: z.strictObject({
     state: z.string(),
     bucket: z.enum(SESSION_WORK_STATUS_BUCKETS_V1),
@@ -419,6 +421,8 @@ export const PluginUiReadSessionRequestV1Schema = lazyZodSchema(() => z.strictOb
   includeActivity: z.optional(z.boolean()),
   /** Asked for explicitly, so readers built before this field never receive it. */
   includeModelSelection: z.optional(z.boolean()),
+  /** Opts in to archived stop evidence alongside the ordinary Session status. */
+  includeArchivedStop: z.optional(z.literal(true)),
   /** Opts in to the waiting-answer field on pending permission requests. */
   includeWaitingAnswer: z.optional(z.literal(true)),
 }));

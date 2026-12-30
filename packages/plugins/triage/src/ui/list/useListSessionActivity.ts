@@ -11,7 +11,7 @@ import { triageEntryRowKey } from '../../projection/listWindow.js';
 import type { InternalTaskListProjection, TriageReleasedTaskClaimV1 } from '../../internalTasks/listProjection.js';
 import { INTERNAL_TASK_DATA_UNAVAILABLE_V1 } from '../../internalTasks/failure.js';
 import { readTriageTaskClaimActivityV1, readTriageTaskClaimReleaseV1, type TriageTaskClaimActivityV1 } from '../../internalTasks/claimRelease.js';
-import type { TriageAgentStateV1 } from '../detail/agentState.js';
+import { readTriageTaskWorkerStopWord, type TriageAgentStateV1 } from '../detail/agentState.js';
 import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksActionResultV1Schema, normalizeTriageSourceSessionLinksCoverageV1 } from '../../actions/sessionLinksProtocol.js';
 
 const EMPTY_SESSION_IDS: readonly string[] = Object.freeze([]);
@@ -90,20 +90,21 @@ function projectLinkRead(previous: LinkRead, owner: LinkRead['owner'], links: Li
     ? previous : { owner, links: value, status, linkedReadFailed };
 }
 
-type AgentStateWithTaskFacts = TriageAgentStateV1 & Pick<SessionStateV1, 'sessionId' | 'taskClaimFacts' | 'hasExplicitStopHold'>
+type AgentStateWithTaskFacts = TriageAgentStateV1 & Pick<SessionStateV1, 'sessionId' | 'taskClaimFacts'>
   & Readonly<{ pieceFacts: PieceAgentFacts }>;
 export type TriageListSessionReads = ReadonlyMap<string, SessionStateReadV1<AgentStateWithTaskFacts>>;
 
 export function selectAgentState(state: SessionStateV1): AgentStateWithTaskFacts {
+  const workerStopWord = readTriageTaskWorkerStopWord(state);
   return {
     sessionId: state.sessionId,
     lifecycle: state.lifecycle,
     operational: state.operational,
     workStatus: { bucket: state.workStatus.bucket, tone: state.workStatus.tone },
+    ...(workerStopWord === undefined ? {} : { workerStopWord }),
     pieceFacts: readPieceAgentFacts({ ...state.workStatus, settled: state.settled }),
     ...(state.agent === undefined ? {} : { agent: state.agent }),
     ...(state.taskClaimFacts === undefined ? {} : { taskClaimFacts: state.taskClaimFacts }),
-    ...(state.hasExplicitStopHold === undefined ? {} : { hasExplicitStopHold: state.hasExplicitStopHold }),
   };
 }
 
@@ -113,7 +114,7 @@ export function readTriageStartedTaskGroup(
 ): PieceGroup | null {
   if (taker === undefined) return null;
   const failed = taker.lifecycle === 'failed' || taker.operational === 'failed';
-  const stopped = taker.hasExplicitStopHold === true || taker.lifecycle === 'cancelled';
+  const stopped = taker.workerStopWord !== undefined;
   return resolvePieceGroup({
     state: 'started',
     readiness,
@@ -526,6 +527,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
   const sessionIds = useMemo(() => [...displayedSessionIds, ...Array.from(observedClaims.values(), claim => claim.attemptBinding.sessionId)],
     [displayedSessionIds, observedClaims]);
   const { sessions, refresh: refreshSessions } = useSessionStates(input.active ? sessionIds : EMPTY_SESSION_IDS, { includeActivity: false,
+    includeArchivedStop: input.taskProjection === undefined ? undefined : true,
     select: input.withSessionTitle === true ? selectAgentStateWithTitle : selectAgentState });
   const readClaimActivity = useCallback((entryRef: TriageEntryRefV1) => {
     const claim = observedClaims.get(triageEntryRowKey(entryRef));

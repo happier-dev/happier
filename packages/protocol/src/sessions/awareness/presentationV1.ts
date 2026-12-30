@@ -126,6 +126,8 @@ export const SESSION_WORK_STATUS_TONES_V1 = ['neutral', 'attention', 'danger'] a
 export function readSessionAwarenessWorkStatusV1(input: Readonly<{
   awareness: SessionAwarenessPresentationFactsV1;
   settled?: boolean;
+  /** Work can show how a readable saved Session ended while the Session still files under Archived. */
+  describeArchivedStop?: boolean;
 }>): Readonly<{
   state: SessionAwarenessPresentationStateV1;
   bucket: typeof SESSION_WORK_STATUS_BUCKETS_V1[number];
@@ -134,7 +136,13 @@ export function readSessionAwarenessWorkStatusV1(input: Readonly<{
   actionRequiredReason?: 'request' | 'blocked_input';
   quietManualStanding?: true;
 }> {
-  const state = classifySessionAwarenessPresentationV1(input.awareness);
+  const { awareness } = input;
+  const state = classifySessionAwarenessPresentationV1(awareness);
+  if (state === 'archived' && input.describeArchivedStop === true
+    && awareness.processTerminalState === 'stopped' && awareness.encryption !== undefined
+    && isSessionAwarenessContentReadableV1(awareness.encryption)) {
+    return readSessionPresentationStateWorkStatusV1('stopped');
+  }
   if (state === 'quiet_manual_standing') return { state: 'waiting', bucket: 'idle', tone: 'neutral', quietManualStanding: true };
   if (state === 'waiting' && input.awareness.toolServersStarting?.length) return { state, bucket: 'working', tone: 'neutral' };
   const status = readSessionPresentationStateWorkStatusV1(state, input.settled);

@@ -28,6 +28,7 @@ import { useTriageTaskCommit, useTriageTaskWriteState, type TaskEditRead } from 
 import { defaultTriageTaskDraftPlaceV1, recentTriageTaskDraftPlaceV1, suggestTriageTaskDraftPlacesV1 } from '../taskDraftPlaces.js';
 import { triageTaskCreationPlacesKeyV1, useTriageTaskCreationPlaces, type TriageTaskCreationPlacesPageV1 } from './taskCreationPlaces.js';
 import { projectTriageTaskBlockersV1, projectTriageTaskPropertiesV1, projectTriageTaskRelationEntryV1, projectTriageTaskInventoryRelationsV1, readTriageTaskShareRefV1, taskRelationReadFailed, type TriageTaskRelationReadV1, TRIAGE_TASK_PROPERTY_FIELDS_V1, triageTaskFieldTitleV1, triageTaskRelationCandidatesV1 } from './taskProperties.js';
+import { TriageTaskStopped } from './TaskStopped.js';
 import { useTaskDiscussion, useTriageTaskDiscussionDirectory, type TriageLinkedTaskDiscussion } from './taskDiscussionLink.js';
 import { buildTriageEntryAttachmentDraftV1, buildTriageEntryAttachmentPresentation } from '../../composer/mutationPlan.js';
 import type { InternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
@@ -1208,6 +1209,7 @@ function TriageTaskTextEditor(props: Readonly<{
 export function TriageEditTaskScope(props: Readonly<{
   row: TriageListRowV1; instance?: TriageConfiguredSourceInstanceV1; disabled: boolean; onApplied: TriageDetailRefresh;
   startedTaskReadyForReview?: boolean;
+  stoppedWord?: string;
   taskVersion?: number;
   reportDetail?: Pick<InternalTaskDetailDataV1, 'notes' | 'earlierResult' | 'acceptance'>;
   /**
@@ -1511,9 +1513,11 @@ export function TriageEditTaskScope(props: Readonly<{
       }
     },
   } : undefined;
-  const lead = status === null && pills.length === 0 && moreAction === undefined ? null : (trailing?: React.ReactNode) => <PropertyList items={pills}
+  const stopped = props.stoppedWord === undefined ? null : <TriageTaskStopped word={props.stoppedWord} />;
+  const lead = status === null && pills.length === 0 && moreAction === undefined && stopped === null ? null : (trailing?: React.ReactNode) => <PropertyList items={pills}
     {...(moreAction === undefined ? {} : { moreAction })}
-    disabled={disabled} presentation="pills" leading={status} trailing={trailing}
+    disabled={disabled} presentation="pills"
+    leading={stopped === null ? status : <Row gap="small" align="center">{status}{stopped}</Row>} trailing={trailing}
     accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />;
   const noticeAtBlockers = saidAtBlockers && blockers !== null;
   // A Happier Task has no other source: its new status, field or "You accepted it." already says that it is saved.

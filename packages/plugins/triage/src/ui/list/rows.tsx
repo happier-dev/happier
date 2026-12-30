@@ -37,6 +37,7 @@ import {
 } from '../window/entryDisplay.js';
 import { readTriageTaskBlockerNameV1, type TriageListGroupIdV1, type TriageListItemV1, type TriageListRowSignalV1, type TriageListTaskFactsV1 } from './sections.js';
 import { TriageTaskRowStatusControl, TriageTaskStatusDropEditor, useTriageTaskStatusLabel } from '../detail/taskFields.js';
+import { TriageTaskStopped } from '../detail/TaskStopped.js';
 import { useTriageTaskPause } from '../detail/useTaskPause.js';
 import { TASK_ALLOW_ACTION, TASK_DELETE_ACTION, TASK_PAUSE_ACTION, taskLifecycleLabel, taskPauseSubtitle, useTriageTaskDeletion } from '../detail/useTaskLifecycle.js';
 import { taskWriteMessage } from '../taskWriteMessage.js';
@@ -767,6 +768,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
         : <Status presentation="inline" tone={mark.tone} indicator={mark.marked} pulsing={mark.live} label={item.signal.label} />;
     };
     const agent = (item: TriageListItemV1) => {
+      if (item.task?.stoppedWord !== undefined) return <TriageTaskStopped word={item.task.stoppedWord} />;
       if (item.agent === null) return null;
       const mark = readTriageAgentCellMarkV1(item.agent);
       const brands = (item.agent.agents ?? [item.agent.agent]).flatMap(worker => worker?.brand === undefined ? []

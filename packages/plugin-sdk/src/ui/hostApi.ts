@@ -958,6 +958,8 @@ export interface PluginUiHostApi {
         includeActivity?: boolean;
         /** Adds `modelSelection`: the model and connection this Session runs on, when the viewer owns that choice. */
         includeModelSelection?: boolean;
+        /** Include the stop word for an archived Session that ended by stopping. */
+        includeArchivedStop?: true;
         /** Include waiting answers on pending permissions when the Home still holds them. */
         includeWaitingAnswer?: true;
     }>): Promise<SessionStateV1 | null>;
@@ -983,6 +985,8 @@ export interface PluginUiHostApi {
         options?: PluginCancellationOptions & Readonly<{
             /** Match the read's activity demand; false ignores transcript-only changes. Defaults to true. */
             includeActivity?: boolean;
+            /** Match the read's demand for archived stop evidence. */
+            includeArchivedStop?: true;
             /** Match the read's demand for waiting-answer changes. */
             includeWaitingAnswer?: true;
         }>,

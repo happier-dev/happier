@@ -1,8 +1,13 @@
 import type { SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 
+export function readTriageTaskWorkerStopWord(state: SessionStateV1): string | undefined {
+  return state.workStatus.state === 'stopped' ? state.workStatus.word : state.archivedStopWord;
+}
+
 /** Only the host facts used by row status and grouping; detail labels remain full Session consumers. */
 export type TriageAgentStateV1 = Readonly<Pick<SessionStateV1, 'lifecycle' | 'operational' | 'agent' | 'title'> & {
   workStatus: Pick<SessionStateV1['workStatus'], 'bucket' | 'tone'>;
+  workerStopWord?: string;
 }>;
 
 /**

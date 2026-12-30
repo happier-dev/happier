@@ -40,6 +40,7 @@ export type UiSessionManagedWakeFacts = Readonly<{
 export function readUiSessionAwarenessWorkStatus(input: Readonly<{
     awareness: SessionAwarenessPresentationFactsV1 & UiSessionManagedWakeFacts;
     settled?: boolean;
+    describeArchivedStop?: boolean;
 }>): ReturnType<typeof readSessionAwarenessWorkStatusV1> {
     const status = readSessionAwarenessWorkStatusV1(input);
     const wake = input.awareness.managedWakeProjection;

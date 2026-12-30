@@ -172,7 +172,7 @@ export type WorkStatusInput =
         heldStep?: WorkflowRunSummaryV1['heldStep'];
     }> }>
     | Readonly<{ kind: 'workflow_step'; facts: WorkflowFacts & Readonly<{ lifecycle: WorkStatusStepLifecycle; runStopPending?: boolean }> }>
-    | Readonly<{ kind: 'session'; facts: Readonly<{
+    | Readonly<{ kind: 'session'; describeArchivedStop?: boolean; facts: Readonly<{
         word: string;
         archiving?: boolean;
         awareness: SessionAwarenessPresentationFactsV1 & Pick<UiSessionAwarenessProjection, 'waitsForOwner'>;
@@ -488,7 +488,9 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
             const { awareness, viewer, settled, word, archiving, requestFollowEvent, latestWorkerUpdate,
                 currentRequest, currentRequestRef } = input.facts;
             const attentionType = input.facts.attentionType ?? null;
-            const status = readUiSessionAwarenessWorkStatus({ awareness: { ...awareness, viewer, archiving }, settled });
+            const status = readUiSessionAwarenessWorkStatus({
+                awareness: { ...awareness, viewer, archiving }, settled, describeArchivedStop: input.describeArchivedStop,
+            });
             const actionable = attentionType !== null && inboxItemViewV1(attentionType) === 'needs_you';
             // A retained report can belong to an earlier turn while the Session works or waits for its owner now.
             const activeWork = status.bucket === 'working' || awareness.waitsForOwner
@@ -504,7 +506,8 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
                 ...workStatus(status.state, {
                     bucket: actionable ? 'needs_you' : status.bucket === 'needs_you' ? 'idle' : status.bucket,
                     tone: status.tone === 'attention' && (!actionable || quietRequest) ? 'neutral' : status.tone,
-                }, word, attentionType),
+                }, input.describeArchivedStop && awareness.lifecycle === 'archived' && status.state === 'stopped'
+                    ? t('sessionWork.states.stopped') : word, attentionType),
                 ...outcome,
                 ...(hasCurrentRequest ? { hasCurrentRequest: true } : {}),
                 ...(awareness.turnRetry || awareness.waitsForOwner && !actionable ? { informativeWord: true } : {}),

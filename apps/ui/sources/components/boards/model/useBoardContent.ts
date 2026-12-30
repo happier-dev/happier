@@ -22,6 +22,7 @@ import { useWorkflowLibrarySummaries, type WorkflowLibraryRunSummary } from '@/c
 import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { readSessionListRowForServerId, readSessionListRowsForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { SessionListRenderableDelta } from '@/sync/store/domains/sessionListIndexFinalization';
 import { useSessionListQueryHomeStates } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
@@ -642,19 +643,26 @@ export function useBoardWidgets(board: WorkBoardV1): WorkBoardWidgetPlacementV1[
  * chrome can use membership/status without joining card titles, triggers or next-run bodies. */
 function useBoardFacts(membership: BoardMembership, homes: BoardHomes, enabled = true, readMachineWork = true): BoardCardFacts {
     const members = enabled ? membership.members : NO_MEMBERS;
-    const sessionMembers = React.useMemo(() => {
+    const { sessionMembers, taskSessionAddresses } = React.useMemo(() => {
         const linked = new Map(members.filter(member => member.ref.kind === 'session').map(member => [member.key, member]));
+        const taskSessionAddresses = new Map<string, { serverId: string; sessionId: string }>();
         for (const member of members) {
             if (member.ref.kind !== 'task') continue;
             const task = membership.taskItems?.get(member.key);
             if (!task) continue;
             for (const ref of readBoardTaskStatusSessionRefs(member.ref.qualifiedId.serverId, task)) {
                 const key = buildWorkBoardItemKeyV1(ref);
-                if (!linked.has(key)) linked.set(key, { key, ref, picked: false, sourced: true, available: homes.isHomeMounted(ref.qualifiedId.serverId) });
+                const { serverId, id: sessionId } = ref.qualifiedId;
+                const available = homes.isHomeMounted(serverId);
+                if (!linked.has(key)) linked.set(key, { key, ref, picked: false, sourced: true, available });
+                if (readMachineWork && available && task.category === 'started' && task.task?.claim !== undefined) {
+                    taskSessionAddresses.set(key, { serverId, sessionId });
+                }
             }
         }
-        return [...linked.values()];
-    }, [members, membership.taskItems, homes.isHomeMounted]);
+        return { sessionMembers: [...linked.values()], taskSessionAddresses: [...taskSessionAddresses.values()] };
+    }, [members, membership.taskItems, homes.isHomeMounted, readMachineWork]);
+    useSessionContentDemand(taskSessionAddresses, { tag: 'board-task-worker', hydrate: 'unsettled', contentDemand: 'list-display' });
     const hasMachines = members.some((member) => member.available && member.ref.kind === 'machine');
     const runIds = React.useMemo(
         () => filterValidWorkflowRunIds(members.filter((member) => member.available && member.ref.kind === 'workflow_run'

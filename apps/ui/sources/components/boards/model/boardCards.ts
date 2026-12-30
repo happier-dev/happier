@@ -282,21 +282,23 @@ export function readBoardTaskStatusSessionRefs(serverId: string, task: PluginWor
 
 /** Card and chrome classification share this owner; title, trigger and body projections are
  * independent of the membership/status facts that the count needs. */
-function readBoardWorkStatus(member: BoardMember, facts: BoardCardFacts): WorkStatusPresentation {
+function readBoardWorkStatus(member: BoardMember, facts: BoardCardFacts, describeArchivedStop = false): WorkStatusPresentation {
     if (!member.available || ((member.ref.kind === 'workflow_run' || member.ref.kind === 'workflow')
         && !facts.accountScopedHome(member.ref.qualifiedId.serverId))) return unavailableStatus('home_unavailable');
     switch (member.ref.kind) {
         case 'task': {
             const task = facts.task?.(member.ref);
             if (!task) return missingEntity(member, facts).status;
+            const showStoppedWorker = task.category === 'started' && task.task?.claim !== undefined;
             const linkedStatuses = readBoardTaskStatusSessionRefs(member.ref.qualifiedId.serverId, task)
-                .map(ref => readBoardWorkStatus({ ...member, ref, key: buildWorkBoardItemKeyV1(ref) }, facts));
+                .map(ref => readBoardWorkStatus({ ...member, ref, key: buildWorkBoardItemKeyV1(ref) }, facts, showStoppedWorker))
+                .filter(status => status.state !== 'stopped' || showStoppedWorker);
             return resolveWorkStatusTone({ kind: 'task', facts: { category: task.category,
                 word: task.categoryLabel, linkedStatuses } });
         }
         case 'session': {
             const row = facts.session(member.ref);
-            return row ? resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(row, facts.nowMs) })
+            return row ? resolveWorkStatusTone({ kind: 'session', describeArchivedStop, facts: readSessionWorkStatusFacts(row, facts.nowMs) })
                 : missingEntity(member, facts).status;
         }
         case 'workflow_run': {

@@ -85,7 +85,7 @@ export function createTriageTaskListFactV1(input: Readonly<{
 }>): (item: TriageListItemV1) => React.ReactNode {
   const { locale, text } = input;
   return (item) => {
-    if (item.agent !== null && item.agent.tone !== 'neutral') return input.renderAgent(item);
+    if (item.task?.stoppedWord !== undefined || (item.agent !== null && item.agent.tone !== 'neutral')) return input.renderAgent(item);
     const due = item.task == null ? null : readTriageTaskDueV1(item.task.dueDate, item.task.category, locale, Date.now(), text);
     if (due?.tone != null) return <Text variant="meta" tone={due.tone} value={due.label} numberOfLines={1} />;
     const blocker = readTriageTaskBlockerLabelV1(text, item.task?.readiness, null,
