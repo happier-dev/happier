@@ -19,6 +19,7 @@ import {
 import { useAuth } from '@/auth/context/AuthContext';
 import type { ReducerState } from "@happier-dev/session-core/reducer";
 import { TranscriptList } from '@/components/sessions/transcript/TranscriptList';
+import { isOwnerOnlyEvent } from '@/components/sessions/transcript/events/visitorTranscriptRows';
 import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
@@ -341,7 +342,8 @@ function PublicShareTranscript(props: Readonly<{
     loadOlder: () => Promise<TranscriptOlderPageLoadResult>;
 }>) {
     const snapshot = useMemo(() => ({
-        messages: props.dataset.messages,
+        messages: props.dataset.messages.filter(message =>
+            message.kind !== 'agent-event' || !isOwnerOnlyEvent(message.event, message.localId)),
         reducerState: props.dataset.reducerState,
         metadata: props.dataset.decryptedMetadata,
         agentState: props.dataset.agentState,
@@ -372,7 +374,7 @@ function PublicShareTranscript(props: Readonly<{
             <TranscriptList
                 datasetKey={props.datasetKey}
                 metadata={props.dataset.decryptedMetadata}
-                messages={props.dataset.messages}
+                messages={snapshot.messages}
                 bottomNotice={{
                     title: t('session.sharing.publicReadOnlyTitle'),
                     body: t('session.sharing.publicReadOnlyBody'),
