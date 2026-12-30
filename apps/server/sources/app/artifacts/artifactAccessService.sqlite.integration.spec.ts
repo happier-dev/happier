@@ -2314,7 +2314,9 @@ describe("Artifact document grants (real SQLite)", () => {
             action: "migrate", items: [{ artifactId: artifact.id, expectedHeaderVersion: 2, expectedBodyVersion: 2,
                 expectedDataEncryptionKey: directive.items[0]!.dataEncryptionKey,
                 header: encodePlainArtifactStoredContent({ title: 'Shared' }), body: encodePlainArtifactStoredContent({ body: 'Content' }),
-                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, recipientKeyEnvelopes: [], revisions: [], blobs: [] }],
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, recipientKeyEnvelopes: [], blobs: [],
+                revisions: [{ bodyVersion: 1, expectedBody: directive.items[0]!.body,
+                    body: encodePlainArtifactStoredContent({ body: 'Content' }) }] }],
         } }))).toEqual({ status: "applied" });
         expect(await bodyWriter()).toBe(recipients[0]!.id);
         expect(await db.artifactKeyEnvelope.count({ where: { artifactId: artifact.id } })).toBe(0);

@@ -606,6 +606,8 @@ export async function buildArtifactDirective(params: Readonly<{
                 expectedProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey ?? null,
                 provenance: opened.provenance === undefined ? null : await sealArtifactPrivateRevisionMetadata({
                     mode: 'plain', artifactId: row.id, bodyVersion: row.bodyVersion + 1, provenance: opened.provenance }),
+                retainedHeadProvenance: opened.provenance === undefined ? null : await sealArtifactPrivateRevisionMetadata({
+                    mode: 'plain', artifactId: row.id, bodyVersion: row.bodyVersion, provenance: opened.provenance }),
                 provenanceDataEncryptionKey: null,
                 recipientKeyEnvelopes: [],
                 ...await convertBuilds(null),
@@ -661,6 +663,8 @@ export async function buildArtifactDirective(params: Readonly<{
             expectedProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey ?? null,
             provenance: opened.provenance === undefined ? null : await sealArtifactPrivateRevisionMetadata({
                 mode: 'e2ee', artifactId: row.id, bodyVersion: row.bodyVersion + 1, provenance: opened.provenance, dataKey: provenanceDataKey }),
+            retainedHeadProvenance: opened.provenance === undefined ? null : await sealArtifactPrivateRevisionMetadata({
+                mode: 'e2ee', artifactId: row.id, bodyVersion: row.bodyVersion, provenance: opened.provenance, dataKey: provenanceDataKey }),
             provenanceDataEncryptionKey: provenanceDataKey === null ? null : await sealOwnerKey(provenanceDataKey, 'artifact-provenance'),
             recipientKeyEnvelopes: await sealArtifactRecipientKeyEnvelopesV1({
                 // The Home could read this item until now, so the people it names keep it and the owner's first record names them.

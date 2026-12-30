@@ -1109,6 +1109,8 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         expect(privateKey).not.toEqual(ownerKey);
         await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 4,
             provenance: item.provenance, dataKey: privateKey })).resolves.toEqual(headProvenance);
+        await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 3,
+            provenance: item.retainedHeadProvenance, dataKey: privateKey })).resolves.toEqual(headProvenance);
         await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 4,
             provenance: item.provenance, dataKey: ownerKey })).rejects.toThrow();
         const [storedHeader] = await new AES256Encryption(ownerKey!).decrypt([new Uint8Array(Buffer.from(item.header, 'base64'))]);
@@ -1141,7 +1143,10 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             artifacts: [{ ...rows[0]!, header: item.header, body: item.body, dataEncryptionKey: item.dataEncryptionKey,
                 provenance: item.provenance, provenanceDataEncryptionKey: item.provenanceDataEncryptionKey,
                 headerVersion: 2, bodyVersion: 4,
-                revisions: item.revisions.map(revision => ({ bodyVersion: revision.bodyVersion, body: revision.body, provenance: revision.provenance })) }],
+                revisions: [
+                    ...item.revisions.map(revision => ({ bodyVersion: revision.bodyVersion, body: revision.body, provenance: revision.provenance })),
+                    { bodyVersion: 3, body: item.body, provenance: item.retainedHeadProvenance },
+                ] }],
             readArtifactRecipients: async () => { throw new Error('Plain targets must not discover recipients'); },
         });
         expect(plain.artifacts).toMatchObject({ action: 'migrate', items: [{ dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }] });
@@ -1153,10 +1158,13 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             recipientKeyEnvelopes: [],
             revisions: [{ bodyVersion: 1, expectedBody: item.revisions[0]!.body,
                 expectedProvenance: item.revisions[0]!.provenance,
-                body: encodePlainArtifactStoredContent({ body: 'Retained private content' }) }],
+                body: encodePlainArtifactStoredContent({ body: 'Retained private content' }) },
+            { bodyVersion: 3, expectedBody: item.body, expectedProvenance: item.retainedHeadProvenance }],
         });
         await expect(openArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId, bodyVersion: 5,
             provenance: plain.artifacts.items[0]!.provenance })).resolves.toEqual(headProvenance);
+        await expect(openArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId, bodyVersion: 4,
+            provenance: plain.artifacts.items[0]!.retainedHeadProvenance })).resolves.toEqual(headProvenance);
         await expect(openArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId, bodyVersion: 1,
             provenance: plain.artifacts.items[0]!.revisions[0]!.provenance })).resolves.toEqual(retainedProvenance);
         const plainStoredHeader = decodePlainArtifactStoredContent(plain.artifacts.items[0]!.header);

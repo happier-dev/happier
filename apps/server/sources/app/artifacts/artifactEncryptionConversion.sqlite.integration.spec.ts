@@ -21,7 +21,7 @@ import { readAccountPqModeConversionBindingInTx, readCurrentAccountResourceRecip
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { prepareArtifactBlobWrite, completeArtifactBlobCandidateCustodyInTx, readArtifactBlob, cleanupRejectedArtifactBlobUploads, cleanupArtifactOrphanBlobs } from './artifactBlobService';
 import { artifactConversionBlobKey, stageArtifactBlobAccountEncryptionConversion, prepareArtifactAccountEncryptionConversionBlobs, cancelArtifactBlobAccountEncryptionConversion } from './artifactEncryptionConversionBlobService';
-import { migrateArtifactAccountEncryptionInTx, matchArtifactAccountEncryptionMigrationPostStateInTx, deleteArtifact } from './artifactWriteService';
+import { migrateArtifactAccountEncryptionInTx, matchArtifactAccountEncryptionMigrationPostStateInTx, deleteArtifact, updateArtifact } from './artifactWriteService';
 import { deleteArtifactDesignBuild } from './artifactDesignBuildDelete';
 import { readArtifactStoredSizesInTx } from './artifactStorageService';
 import { readArtifactAccountEncryptionMigrationInventoryInTx } from './artifactAccountEncryptionMigrationInventory';
@@ -98,7 +98,8 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
                     header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent(body),
                     dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
                 returnItems.push({ ...common, recipientKeyEnvelopes, expectedHeaderVersion: 3, expectedBodyVersion: 4, expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-                    header: encryptedHeader.toString('base64'), body: encryptedBody.toString('base64'), dataEncryptionKey: encryptedDataKey });
+                    header: encryptedHeader.toString('base64'), body: encryptedBody.toString('base64'), dataEncryptionKey: encryptedDataKey,
+                    revisions: [{ bodyVersion: 3, expectedBody: encodePlainArtifactStoredContent(body), body: encryptedBody.toString('base64') }] });
             }
             return { contentArtifactId: artifact.id, contentHeaderVersion: 2, contentBodyVersion: 3 };
         }
@@ -412,6 +413,7 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         expect(await convert({ ...item, expectedHeaderVersion: 2, expectedBodyVersion: 3,
             expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, dataEncryptionKey: item.expectedDataEncryptionKey,
             header: 'AgQ=', body: 'AgU=',
+            revisions: [{ bodyVersion: 2, expectedBody: item.body, body: 'AgU=' }],
             designBuilds: [1, 2].map(number => ({ number, expectedManifest: plain, manifest: rekeyed,
                 ...(number === 1 ? { decisions: { expected: targetDecisions, replacement: rekeyedDecisions } } : {}),
             })),
@@ -430,8 +432,11 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         });
     });
 
-    it('keeps incomplete conversion unchanged, atomically converts every retained blob, binds exact replay, and cancels only unconsumed stages', async () => {
+    it('keeps the former head and atomically converts each blob once even when history is full', async ({ onTestFinished }) => {
+        vi.stubEnv('HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT', '1');
+        onTestFinished(() => vi.unstubAllEnvs());
         const { owner, artifact, blobs, targetRecipient } = await sourceFixture();
+        await db.artifact.update({ where: { id: artifact.id }, data: { bodyWrittenBy: owner.id, updatedAt: artifact.updatedAt } });
         const stages = await Promise.all(blobs.map(blob => stageArtifactBlobAccountEncryptionConversion({ accountId: owner.id,
             artifactId: artifact.id, blobId: blob.blobId, content: { t: 'plain', v: Buffer.from(blob.bytes).toString('base64') } })));
         const body = (index: number) => encodePlainArtifactStoredContent({ body: { blobId: blobs[index]!.blobId,
@@ -470,6 +475,24 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
             await tx.account.update({ where: { id: owner.id }, data: { encryptionMode: 'plain' } });
         });
         expect(await commentKey()).toEqual({ artifactWrappedKey: null });
+        const retained = () => db.artifactRevision.findMany({
+            where: { artifactId: artifact.id }, orderBy: { bodyVersion: 'asc' },
+        });
+        expect((await retained()).map(({ bodyVersion, blobId }) => ({ bodyVersion, blobId }))).toEqual([
+            { bodyVersion: 1, blobId: blobs[1]!.blobId },
+            { bodyVersion: 2, blobId: blobs[0]!.blobId },
+        ]);
+        const plainHead = await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } });
+        expect((await retained())[1]).toMatchObject({
+            body: plainHead.body, bodyWrittenBy: owner.id, createdAt: artifact.updatedAt,
+        });
+        const storedBlobs = await db.artifactBlob.findMany({ where: { artifactId: artifact.id } });
+        expect(storedBlobs).toHaveLength(blobs.length);
+        const physicalBytes = storedBlobs.reduce((sum, blob) => sum + Number(blob.storedSizeBytes), 0);
+        const revisionBytes = (await retained()).reduce((sum, revision) => sum + revision.body.byteLength, 0);
+        expect((await inTx(tx => readArtifactStoredSizesInTx(tx, [artifact.id]))).get(artifact.id))
+            .toBe(plainHead.header.byteLength + plainHead.body.byteLength + revisionBytes + physicalBytes);
+
         for (const [index, blob] of blobs.entries()) {
             await expect(readArtifactBlob({ actorAccountId: owner.id, artifactId: artifact.id, blobId: blob.blobId })).resolves.toMatchObject({ ok: true,
                 value: { blobId: blob.blobId, content: { t: 'plain', v: Buffer.from(blob.bytes).toString('base64') } } });
@@ -493,9 +516,12 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
             artifactId: artifact.id, blobId: blob.blobId, content: { t: 'encrypted', c: Buffer.from(ciphertexts[index]!).toString('base64') } })));
         const reverse: AccountEncryptionMigrateArtifactsDirective = { action: 'migrate', items: [{ ...item,
             expectedHeaderVersion: 2, expectedBodyVersion: 3, expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-            dataEncryptionKey: Buffer.from(artifact.dataEncryptionKey).toString('base64'),
+            dataEncryptionKey: await sealArtifactKey(targetRecipient),
             header: Buffer.from([2, 4]).toString('base64'), body: Buffer.from([2, 5]).toString('base64'),
-            revisions: [{ bodyVersion: 1, expectedBody: body(1), body: Buffer.from([2, 6]).toString('base64') }],
+            revisions: (await retained()).map(revision => ({
+                bodyVersion: revision.bodyVersion, expectedBody: body(revision.bodyVersion === 1 ? 1 : 0),
+                body: Buffer.from([2, 5 + revision.bodyVersion]).toString('base64'),
+            })),
             blobs: blobs.map((blob, index) => ({ blobId: blob.blobId, expectedContentSha256: hash(blob.bytes), content: encryptedStages[index]! })) }] };
         const reversePrepared = await prepareArtifactAccountEncryptionConversionBlobs({ accountId: owner.id, directive: reverse });
         await inTx(async tx => {
@@ -503,6 +529,16 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
                 preparedBlobs: reversePrepared, targetRecipient })).toEqual({ status: 'applied' });
             await tx.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } });
         });
+        const encryptedHead = await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } });
+        expect(encryptedHead.dataEncryptionKey).not.toEqual(artifact.dataEncryptionKey);
+        for (const edit of [
+            { header: { bytes: artifact.header, expectedVersion: artifact.headerVersion } },
+            { body: { bytes: artifact.body, expectedVersion: artifact.bodyVersion } },
+        ]) {
+            await expect(updateArtifact({ actorUserId: owner.id, artifactId: artifact.id, ...edit }))
+                .resolves.toMatchObject({ ok: false, error: 'version-mismatch', current: { headerVersion: 3, bodyVersion: 4 } });
+        }
+        expect(await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).toEqual(encryptedHead);
         for (const [index, blob] of blobs.entries()) await expect(readArtifactBlob({ actorAccountId: owner.id, artifactId: artifact.id,
             blobId: blob.blobId })).resolves.toMatchObject({ ok: true, value: { blobId: blob.blobId,
                 content: { t: 'encrypted', c: Buffer.from(ciphertexts[index]!).toString('base64') } } });

@@ -2850,6 +2850,16 @@ switch until the queue drains.
 
 Account mode changes go through `POST /v1/account/encryption/migrate`.
 The Account encryption PATCH accepts only key enrollment operations.
+In 0.3 development, the Artifact conversion advances the header and body
+versions so existing readers refresh and pre-switch edits conflict. The same
+transaction retains the former head with the converted body, the original
+writer and timestamp, and provenance sealed for that version. This adds a
+history entry and charges its body and provenance bytes to the existing storage
+budget. Both versions use the same converted blob. A switch keeps all available
+versions even at the configured retention count. An ordinary save or trim
+applies the existing retention policy. The mode-switch App producer and Home
+schema ship together so the request includes the former head’s provenance when
+present.
 A mode switch uses the existing pending Deploy cancellation in the same
 transaction for Environments owned by the Account. A waiting intent uses the
 Environment's Artifact content mode, so a new Deploy captures the intent again

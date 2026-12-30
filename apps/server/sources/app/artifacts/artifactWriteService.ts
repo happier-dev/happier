@@ -219,6 +219,8 @@ export type ArtifactAccountEncryptionMigrationRow = Readonly<{
     dataEncryptionKey: Uint8Array;
     seq: number;
     currentBlobId: string | null;
+    bodyWrittenBy: string | null;
+    updatedAt: Date;
     provenance: Uint8Array | null;
     provenanceDataEncryptionKey: Uint8Array | null;
     publicShare: Readonly<{ expiresAt: Date | null; cloudDesignSourceHasContentKey: boolean | null }> | null;
@@ -286,6 +288,8 @@ export async function readArtifactAccountEncryptionMigrationRowsInTx(
             dataEncryptionKey: true,
             seq: true,
             currentBlobId: true,
+            bodyWrittenBy: true,
+            updatedAt: true,
             provenance: true,
             provenanceDataEncryptionKey: true,
             ...artifactAccountEncryptionMigrationAudienceSelect,
@@ -442,12 +446,19 @@ export async function matchArtifactAccountEncryptionMigrationPostStateInTx(
                 || !verified || verified.target.row.storageKey !== actual.storageKey
                 || verified.target.contentSha256 !== blob.content.contentSha256) return { status: 'mismatch' };
         }
-        const revisionsByVersion = new Map(item.revisions.map(revision => [revision.bodyVersion, revision]));
-        if (revisionsByVersion.size !== item.revisions.length || revisionsByVersion.size !== row.revisions.length) {
+        const formerBodyVersion = item.expectedBodyVersion;
+        const revisionsByVersion = new Map<number, { body: string; provenance?: string | null }>(
+            item.revisions.map(revision => [revision.bodyVersion, revision]),
+        );
+        revisionsByVersion.set(formerBodyVersion, { body: item.body, provenance: item.retainedHeadProvenance });
+        if (revisionsByVersion.size !== item.revisions.length + 1 || revisionsByVersion.size !== row.revisions.length) {
             return { status: "mismatch" };
         }
         for (const revision of row.revisions) {
             const expected = revisionsByVersion.get(revision.bodyVersion);
+            if (revision.bodyVersion === formerBodyVersion && revision.blobId !== row.currentBlobId) {
+                return { status: "mismatch" };
+            }
             const openedBody = openArtifactStoredContentBytes({ accountId: params.accountId, artifactId: row.id,
                 mode: params.toMode, field: "body", dataEncryptionKey: row.dataEncryptionKey, content: revision.body });
             if (!expected || !openedBody || !artifactBytesEqual(openedBody, Buffer.from(expected.body, "base64"))) {
@@ -580,6 +591,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         currentHeaderBytes: number;
         currentBodyBytes: number;
         currentBlobId: string | null;
+        retainedHead: Readonly<{ provenance: Uint8Array | null; bodyWrittenBy: string | null; createdAt: Date }>;
         blobs: readonly PreparedArtifactAccountEncryptionConversionBlob[];
         designBuilds: readonly Readonly<{
             number: number; manifest: Uint8Array; decisions: Uint8Array | null; sourceBytes: number; storedBytes: number;
@@ -616,14 +628,19 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             || !nullableArtifactBytesEqual(row.provenanceDataEncryptionKey, privateDirectiveBytes(item.expectedProvenanceDataEncryptionKey))) return { status: 'migration_incomplete' };
         if (!artifactStoredProvenanceMatchesAccountMode({ mode: params.fromMode, artifactId: row.id, bodyVersion: row.bodyVersion,
             provenance: sourceProvenance, provenanceDataEncryptionKey: row.provenanceDataEncryptionKey })) return { status: 'invalid_content' };
-        const provenance = privateDirectiveBytes(item.provenance);
         const provenanceDataEncryptionKey = privateDirectiveBytes(item.provenanceDataEncryptionKey);
-        if (Boolean(sourceProvenance) !== Boolean(provenance)
-            || !artifactProvenanceMatchesAccountMode({ mode: params.toMode, artifactId: row.id,
-                bodyVersion: row.bodyVersion + 1, provenance, provenanceDataEncryptionKey, accountRecipientAdmitted: protectedE2ee })) return { status: 'invalid_content' };
-        const storedProvenance = provenance == null ? null : params.toMode === 'plain'
-            ? storePlainArtifactDbBytes({ accountId: params.accountId, artifactId: row.id, field: 'provenance', content: provenance }) : provenance;
-        if (provenance && !storedProvenance) return { status: 'invalid_content' };
+        const convertProvenance = (source: Uint8Array | null, target: string | null | undefined, bodyVersion: number) => {
+            const provenance = privateDirectiveBytes(target);
+            if (Boolean(source) !== Boolean(provenance)
+                || !artifactProvenanceMatchesAccountMode({ mode: params.toMode, artifactId: row.id,
+                    bodyVersion, provenance, provenanceDataEncryptionKey, accountRecipientAdmitted: protectedE2ee })) return undefined;
+            if (provenance == null || params.toMode === 'e2ee') return provenance;
+            return storePlainArtifactDbBytes({ accountId: params.accountId, artifactId: row.id,
+                field: 'provenance', content: provenance }) ?? undefined;
+        };
+        const storedProvenance = convertProvenance(sourceProvenance, item.provenance, row.bodyVersion + 1);
+        const storedRetainedHeadProvenance = convertProvenance(sourceProvenance, item.retainedHeadProvenance, row.bodyVersion);
+        if (storedProvenance === undefined || storedRetainedHeadProvenance === undefined) return { status: 'invalid_content' };
         const retainedIds = addArtifactDesignBuildBlobIds(new Set(
             [row.currentBlobId, ...row.revisions.map(revision => revision.blobId)].filter((id): id is string => Boolean(id))), row.designBuilds);
         if (retainedIds.size !== item.blobs.length || new Set(item.blobs.map(blob => blob.blobId)).size !== item.blobs.length) {
@@ -771,13 +788,8 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                 provenanceDataEncryptionKey: row.provenanceDataEncryptionKey, content: revision.provenance }) : null;
             if ((revision.provenance && !sourceProvenance)
                 || !nullableArtifactBytesEqual(sourceProvenance, privateDirectiveBytes(target.expectedProvenance))) return { status: 'migration_incomplete' };
-            const provenance = privateDirectiveBytes(target.provenance);
-            if (Boolean(sourceProvenance) !== Boolean(provenance)
-                || !artifactProvenanceMatchesAccountMode({ mode: params.toMode, artifactId: row.id,
-                    bodyVersion: revision.bodyVersion, provenance, provenanceDataEncryptionKey, accountRecipientAdmitted: protectedE2ee })) return { status: 'invalid_content' };
-            const storedProvenance = provenance == null ? null : params.toMode === 'plain'
-                ? storePlainArtifactDbBytes({ accountId: params.accountId, artifactId: row.id, field: 'provenance', content: provenance }) : provenance;
-            if (provenance && !storedProvenance) return { status: 'invalid_content' };
+            const storedProvenance = convertProvenance(sourceProvenance, target.provenance, revision.bodyVersion);
+            if (storedProvenance === undefined) return { status: 'invalid_content' };
             if (!plainBodyMatchesBlob(body, revision.blobId)) return { status: 'invalid_content' };
             if (!artifactUpdateMatchesStoredMode({ dataEncryptionKey, body })) return { status: "invalid_content" };
             const stored = params.toMode === "plain" ? storePlainArtifactDbBytes({
@@ -797,6 +809,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             currentHeaderBytes: row.header.byteLength,
             currentBodyBytes: row.body.byteLength,
             currentBlobId: row.currentBlobId,
+            retainedHead: { provenance: storedRetainedHeadProvenance, bodyWrittenBy: row.bodyWrittenBy, createdAt: row.updatedAt },
             blobs,
             designBuilds,
             kind: row.kind,
@@ -849,8 +862,9 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                 nextHeaderBytes: replacement.header.byteLength, nextBodyBytes: replacement.body.byteLength,
                 currentHeaderBytes: replacement.currentHeaderBytes, currentBodyBytes: replacement.currentBodyBytes,
                 currentProvenanceBytes: replacement.currentProvenanceBytes, nextProvenanceBytes: replacement.provenance?.byteLength ?? 0,
-                revisionBytesDelta: replacement.revisions.reduce((sum, revision) => sum + revision.body.byteLength - revision.expectedStoredBody.byteLength
-                    + (revision.provenance?.byteLength ?? 0) - (revision.expectedStoredProvenance?.byteLength ?? 0), 0),
+                revisionBytesDelta: replacement.body.byteLength + (replacement.retainedHead.provenance?.byteLength ?? 0)
+                    + replacement.revisions.reduce((sum, revision) => sum + revision.body.byteLength - revision.expectedStoredBody.byteLength
+                        + (revision.provenance?.byteLength ?? 0) - (revision.expectedStoredProvenance?.byteLength ?? 0), 0),
                 currentBlobId: replacement.currentBlobId,
                 designBuildBytesDelta: replacement.designBuilds.reduce((sum, build) => sum + build.storedBytes - build.sourceBytes, 0),
                 blobBytesDelta: replacement.blobs.reduce((sum, blob) => sum + Number(blob.target.row.storedSizeBytes - blob.source.storedSizeBytes), 0),
@@ -906,6 +920,16 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             });
             if (migrated.count !== 1) throw new ArtifactAccountEncryptionMigrationConflictError();
         }
+        // Conversion keeps every previously readable version, including at the configured retention limit.
+        await params.tx.artifactRevision.create({ data: {
+            artifactId: item.artifactId,
+            bodyVersion: item.expectedBodyVersion,
+            body: Buffer.from(replacement.body),
+            blobId: replacement.currentBlobId,
+            bodyWrittenBy: replacement.retainedHead.bodyWrittenBy,
+            createdAt: replacement.retainedHead.createdAt,
+            provenance: replacement.retainedHead.provenance ? Buffer.from(replacement.retainedHead.provenance) : null,
+        }, select: { artifactId: true } });
         for (const build of replacement.designBuilds) {
             await params.tx.artifactDesignBuild.update({
                 where: { artifactId_number: { artifactId: item.artifactId, number: build.number } },
