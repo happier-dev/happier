@@ -3,7 +3,7 @@ import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/trigg
 
 import type { HostedDataViewAutomationDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
 
-import { AT_ONCE, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, checkLimitStep, defaultCheckSchedule, readCheckDays, readCheckGaps, readViewCheckLimits, readViewChecks,
+import { AT_ONCE, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, checkDomain, checkLimitStep, defaultCheckSchedule, readCheckDays, readCheckGaps, readViewCheckLimits, readViewChecks,
     renderCheckMessage, roundToStep, suggestCheckLimit, type ViewCheckValue } from './viewCheck';
 
 const day = 86_400_000;
@@ -133,5 +133,8 @@ describe('a check of a saved Data View', () => {
         expect(suggestCheckLimit([], 'below')).toBeNull();
         expect(checkLimitStep(47, 71)).toBe(0.5);
         expect(roundToStep(0.30000000000000004, 0.1)).toBe(0.3);
+        // A limit far under the numbers still has its own side to be drawn on.
+        expect(checkDomain(readings([70, 69, 67, 63]).series.periods, 50).min).toBeLessThan(50);
+        expect(checkDomain(readings([61, 30]).series.periods, 50).min).toBe(0);
     });
 });

@@ -63,9 +63,10 @@ export const CheckLimitChart = React.memo(function CheckLimitChart(props: Readon
     const series = React.useMemo<readonly HappierSeries[]>(() => [{ id: 'value', label: name, fillOpacity: 0.06, color: theme.colors.text.primary,
         points: shown.points.map(({ period, value }) => ({ id: String(period.from), x: period.from, y: value })) }], [shown.points, name, theme.colors.text.primary]);
     const axisTicks = React.useMemo(() => {
-        const count = Math.min(props.phone ? 3 : 4, shown.ats.length);
-        // Hours that run over several days are told apart by their day.
-        const kind = count > 1 && shown.ats.at(-1)! - shown.ats[0]! >= count * 86_400_000 ? 'dayTick' : 'tick';
+        const spanDays = shown.ats.length === 0 ? 0 : Math.floor((shown.ats.at(-1)! - shown.ats[0]!) / 86_400_000);
+        // Hours within a day are told apart by their time, longer ones by their day, each day named once.
+        const kind = daily || spanDays > 0 ? 'tick' : 'hourTick';
+        const count = Math.min(props.phone ? 3 : 4, shown.ats.length, kind === 'tick' && !daily ? spanDays + 1 : Infinity);
         return Array.from({ length: count }, (_, index) => {
             const bucket = count === 1 ? 0 : Math.round(index * (shown.ats.length - 1) / (count - 1));
             return { bucket, label: formatCheckPeriod(shown.ats[bucket]!, daily, kind) };

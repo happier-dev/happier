@@ -18,7 +18,7 @@ export const viewChecks = createViewCheckTranslations({
     side: 'Above or below',
     limit: 'Limit',
     chart: ({ name, side, limit }) => `${name}, with a limit ${side === 'above' ? 'above' : 'below'} ${limit}`,
-    would: ({ count, since, dates }) => count === 0 ? `It wouldn’t have told you since ${since}.` : `It would have told you ${count === 1 ? 'once' : count === 2 ? 'twice' : `${count} times`} since ${since}${dates ? `: on ${dates}` : ''}.`,
+    would: ({ count, since, dates }) => count === 0 ? `It wouldn’t have told you anything since ${since}.` : `It would have told you ${count === 1 ? 'once' : count === 2 ? 'twice' : `${count} times`} since ${since}${dates ? `: on ${dates}` : ''}.`,
     howLong: 'For how long',
     atOnce: 'At once',
     inARow: ({ count, unit }) => `${count} ${UNITS[unit]} in a row`,

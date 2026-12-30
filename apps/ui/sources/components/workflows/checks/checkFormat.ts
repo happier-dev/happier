@@ -5,7 +5,8 @@ import { getConjunctionListFormat } from '@/utils/text/joinList';
 
 import type { CheckPeriod } from './viewCheck';
 
-const DATE = { tick: { day: 'numeric', month: 'short' }, dayTick: { day: 'numeric', month: 'short' }, day: { weekday: 'long', day: 'numeric', month: 'long' },
+const HOUR = { hour: 'numeric', minute: '2-digit' } as const;
+const DATE = { tick: { day: 'numeric', month: 'short' }, hourTick: HOUR, day: { weekday: 'long', day: 'numeric', month: 'long' },
     since: { day: 'numeric', month: 'long' } } as const;
 
 export function formatCheckNumber(value: number): string {
@@ -15,7 +16,7 @@ export function formatCheckNumber(value: number): string {
 /** A day or week is the calendar day it was counted for, whatever the reader's zone; an hour is the reader's own hour. */
 export function formatCheckPeriod(at: number, daily: boolean, kind: keyof typeof DATE): string {
     return formatWithCachedDateTimeFormatter(at, undefined, daily ? { ...DATE[kind], timeZone: 'UTC' }
-        : { ...DATE[kind], ...(kind === 'since' || kind === 'dayTick' ? {} : { hour: 'numeric', minute: '2-digit' }) });
+        : { ...DATE[kind], ...(kind === 'day' ? HOUR : {}) });
 }
 
 /** "Saturday 28 February and Thursday 5 March", in the reader's language; null once there are too many to read. */

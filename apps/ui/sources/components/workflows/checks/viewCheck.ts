@@ -336,7 +336,7 @@ export function roundToStep(value: number, step: number): number {
 
 /**
  * The values the chart shows. It starts at zero unless every number stands far above it, where a zero would flatten
- * the very change a limit is about.
+ * the very change a limit is about. Off zero, the lowest line has room beneath it: the side "below" is drawn there.
  */
 export function checkDomain(periods: readonly CheckPeriod[], ...limits: readonly (number | null)[]): Readonly<{ min: number; max: number; ticks: readonly number[] }> {
     const values = [...periods.map(({ value }) => value), ...limits.filter(limit => limit !== null)];
@@ -346,7 +346,7 @@ export function checkDomain(periods: readonly CheckPeriod[], ...limits: readonly
     const to = high <= 0 && high >= low * 2 / 3 ? 0 : high;
     // About four steps of 1, 2 or 5, with the line's peak kept clear of the top.
     const step = checkLimitStep(from, from + (to - from || Math.abs(to) || 1) * 12.5);
-    const min = Math.floor(from / step) * step;
+    const min = from === 0 ? 0 : Math.floor((from - step * 0.15) / step) * step;
     const max = Math.max(min + step, Math.ceil((to + step * 0.15) / step) * step);
     const ticks = Array.from({ length: Math.round((max - min) / step) + 1 }, (_, index) => roundToStep(min + index * step, step));
     return { min: ticks[0]!, max: ticks.at(-1)!, ticks };

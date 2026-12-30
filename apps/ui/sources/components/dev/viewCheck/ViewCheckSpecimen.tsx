@@ -9,13 +9,14 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 
 const DAY = 86_400_000;
+const HOUR = 3_600_000;
 const ORDERS = [61, 59, 63, 60, 62, 48, null, 49, 61, 59, 47, 60, 62, 59, 61, 63, 60, 62, 61, 68, 71, 70, 69, 72, 70, 71, 74, 63];
 const SOURCE = { viewRef: { artifactId: 'specimen', revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' } as const;
 
-function numbers(values: readonly (number | null)[], counted?: number): CheckPreviewRead {
-    const today = Math.floor(Date.now() / DAY) * DAY;
-    const all = values.map((value, index) => ({ period: { from: today - (values.length - index) * DAY, to: today - (values.length - 1 - index) * DAY }, value }));
-    return { kind: 'ready', source: SOURCE, machineId: 'specimen', homeCanLook: false, preview: { previewRange: { from: today - 30 * DAY, to: today }, series: {
+function numbers(values: readonly (number | null)[], counted?: number, span = DAY): CheckPreviewRead {
+    const today = Math.floor(Date.now() / span) * span;
+    const all = values.map((value, index) => ({ period: { from: today - (values.length - index) * span, to: today - (values.length - 1 - index) * span }, value }));
+    return { kind: 'ready', source: span === HOUR ? { ...SOURCE, granularity: 'hour' } : SOURCE, machineId: 'specimen', homeCanLook: false, preview: { previewRange: { from: today - 30 * DAY, to: today }, series: {
         periods: all.flatMap(({ period, value }) => value === null ? [] : [{ period, value, ...(counted === undefined ? {} : { sampleCount: counted }) }]),
         missingPeriods: all.filter(({ value }) => value === null).map(({ period }) => period),
         provenance: { queryRef: { rowId: 'specimen' }, completeness: { complete: true } } } } };
@@ -26,6 +27,7 @@ const SCENES: Readonly<Record<string, CheckPreviewRead>> = {
     revenue: numbers(ORDERS.map(value => value === null ? null : value * 1234.5)),
     counted: numbers(ORDERS, 340),
     few: numbers([61, 47]),
+    hours: numbers([70, 69, 68, 67, 66, 65, 64, 63], undefined, HOUR),
     first: numbers([]),
     loading: { kind: 'loading', source: null, machineId: null, homeCanLook: false },
     table: { kind: 'no_numbers', source: SOURCE, machineId: null, homeCanLook: false },
