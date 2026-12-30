@@ -256,7 +256,7 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
                 let issued = false;
                 try {
                     write({ uncertainInputs: [input], result: { kind: 'outcomeUnknown' } });
-                    const saved = await repository.flushProjectOpenDraftForAdmission({ scope, draftId });
+                    const saved = await repository.flushProjectOpenDraftForAdmission({ scope, draftId, lifetime });
                     if (retired || !lifetime.isCurrent()
                         || !areSessionDraftCurrentnessCapturesEqual(capture, selectionCurrentness())) {
                         result = failure('cancelled');
@@ -297,6 +297,8 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
                         ...(isCurrent() ? { result: 'kind' in result ? result : null }
                             : 'kind' in result ? { retiredAttempt: { input, result } } : {}) });
                     await repository.flushSessionDraftLocally({ scope, address });
+                    // The chosen Home already holds the started mark; an inactive one is never saved later by itself.
+                    if (issued) void repository.flushProjectOpenDraftForAdmission({ scope, draftId, lifetime }).catch(() => undefined);
                 } catch {
                     if (issued) {
                         result = { kind: 'outcomeUnknown' };

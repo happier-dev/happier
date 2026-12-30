@@ -31,7 +31,9 @@ import { buildComposerAttachmentDedupeKeyV1, ComposerAttachmentDraftV1Schema, MA
 import { randomUUID as platformRandomUUID } from '@/platform/randomUUID';
 import { log } from '@/log';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { forgetSessionDraftPersistence, getSessionDraftPersistenceStorage, SessionDraftChangedInAnotherTabError } from './sessionDraftPersistenceStorage';
 import { isSessionDraftContextUnavailableError } from './sessionDraftCipherError';
 import { isSessionDraftEpochUnavailableError } from './sessionDraftEpochError';
@@ -2144,8 +2146,27 @@ export class SessionDraftRepository {
     }
 
     /** Only a `clean` save admits an Open effect; every other status keeps the choices and says why it can't. */
-    flushProjectOpenDraftForAdmission(params: Readonly<{ scope: SessionDraftRepositoryScope; draftId: string }>): Promise<SessionDraftFlushResult> {
-        return this.flushSessionDraft({ scope: params.scope, address: { kind: 'projectOpen', draftId: params.draftId } });
+    async flushProjectOpenDraftForAdmission(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        draftId: string;
+        lifetime?: ServerAccountScopeLifetime;
+    }>): Promise<SessionDraftFlushResult> {
+        const { scope, draftId, lifetime } = params;
+        const address = { kind: 'projectOpen', draftId } as const;
+        if (lifetime && !areServerAccountScopesEqual(lifetime.scope, scope)) return { status: 'pending' };
+        if (!lifetime || this.runtime.scopeKey === this.scopeKey(scope) || this.syncRuntime(scope)) {
+            return this.flushSessionDraft({ scope, address });
+        }
+        const profile = getServerProfileById(lifetime.scope.serverId);
+        if (!profile) return { status: 'pending' };
+        const { runWithSessionDraftRepositoryScopedRuntime } = await import('./runWithSessionDraftRepositoryScopedRuntime');
+        const result = await runWithSessionDraftRepositoryScopedRuntime({
+            binding: lifetime,
+            activeRequest: createServerFetchAtEndpoint({ endpointUrl: profile.serverUrl, serverId: lifetime.scope.serverId }),
+            operation: ({ runtime, isCurrent }) =>
+                this.flushSessionDraft({ scope, address, scoped: { runtime, isCurrent } }),
+        });
+        return result ?? { status: 'pending' };
     }
 
     captureSessionDraftCurrentness(params: Readonly<{

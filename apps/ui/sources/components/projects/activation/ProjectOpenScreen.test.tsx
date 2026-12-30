@@ -1,5 +1,5 @@
 import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { OpenProjectInputV1Schema, type OpenProjectInputV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import type { ProjectOpenControllerOptions } from './projectOpenController';
@@ -16,6 +16,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createApiSessionDraftsTransport } from '@/sync/api/account/apiSessionDrafts';
 import { buildProjectOpenDraft, projectOpenChoiceStateFromDraft, resolveProjectOpenDefaults } from './projectOpenChoices';
 
@@ -149,6 +150,55 @@ describe('Project Open screen behavior', () => {
             const settled = controller.getSnapshot();
             controller.setDraft({ ...next });
             expect(controller.getSnapshot()).toBe(settled);
+        } finally { controller.dispose(); }
+    });
+
+    it('saves the chosen Home draft before admitting Open while another Home is active', async () => {
+        await homes.addHome({
+            name: 'Active Home', serverUrl: 'https://active.test', serverIdentityId: 'srv_active_home',
+            accountId: 'active-account', currentAccount: true,
+        });
+        account = await captureLazyActionAccountContext(homeId);
+        const repository = draftRepository();
+        repository.configure({
+            scope: { serverId: 'srv_active_home', accountId: 'active-account' },
+            syncEnabled: true,
+            transport: createApiSessionDraftsTransport({
+                request: async () => { throw new Error('Project draft must not use the active Home'); },
+            }),
+        });
+        const features = createRootLayoutFeaturesResponse({
+            features: { sessions: { enabled: true, drafts: { enabled: true } } },
+            capabilities: { serverIdentity: { serverIdentityId: 'srv_project_home' } },
+        });
+        for (const path of ['/v1/features', '/v1/features/authenticated']) {
+            homes.answer(homeId, path, { body: features });
+        }
+        const savedDrafts: SessionDraftRecordV2[] = [];
+        homes.answer(homeId, 'POST /v2/account/session-drafts/mutate', { select: input => {
+            const request = SessionDraftMutateRequestV2Schema.parse(input);
+            expect(request.expectedRevision).toBe(savedDrafts.at(-1)?.revision ?? 'absent');
+            expect(request.content?.t).toBe('plain');
+            const record = { address: request.address, revision: savedDrafts.length, content: request.content, createdAt: 1, updatedAt: 1 };
+            savedDrafts.push(record);
+            return { body: { status: 'updated', record } };
+        } });
+        const requests: OpenProjectInputV1[] = [];
+        const { controller } = harness(async input => {
+            expect(savedDrafts.map(record => record.address.kind)).toEqual(['projectOpen']);
+            requests.push(input);
+            return opened;
+        }, repository);
+        try {
+            controller.setDraft(folder);
+            await controller.submit();
+            expect(controller.getSnapshot().result).toEqual(opened);
+            expect(requests).toEqual([folder]);
+            // Another client of the chosen Home must not find the attempt still unconfirmed.
+            await vi.waitFor(() => expect(savedDrafts).toHaveLength(2));
+            const content = savedDrafts.at(-1)?.content;
+            if (content?.t !== 'plain') throw new Error('Expected a plain Project draft');
+            expect(content.v).toMatchObject({ document: { result: { value: { kind: 'opened' } }, uncertainInputs: { value: [] } } });
         } finally { controller.dispose(); }
     });
 
