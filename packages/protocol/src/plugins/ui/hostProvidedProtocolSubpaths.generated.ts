@@ -3260,6 +3260,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent',
     '@happier-dev/protocol/sessions/messages/sessionToolOutputBindingV1',
     '@happier-dev/protocol/sessions/messages/sessionTranscriptPageLimits',
+    '@happier-dev/protocol/sessions/messages/sessionWorkEventV1',
     '@happier-dev/protocol/sessions/messages/spawnedFirstTurn',
     '@happier-dev/protocol/sessions/messages/special-commands',
     '@happier-dev/protocol/sessions/messages/specialCommands',
