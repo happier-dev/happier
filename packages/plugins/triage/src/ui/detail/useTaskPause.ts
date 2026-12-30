@@ -37,6 +37,7 @@ export function useTriageTaskPause({ entryRef, taskId, version, onApplied }: Rea
   const [busy, setBusy] = React.useState(false);
   const [failure, setFailure] = React.useState<ReturnType<typeof internalTaskWriteFailure> | ReturnType<typeof triageTaskWriteInvocationFailureV1> | null>(null);
   const active = React.useRef(false);
+  const reread = React.useRef<Promise<void>>(Promise.resolve());
 
   const prepare = (change: { hold: { reason?: string } | null }) => {
     const target = internalTaskActionAddress(entryRef, taskId);
@@ -57,7 +58,7 @@ export function useTriageTaskPause({ entryRef, taskId, version, onApplied }: Rea
       setFailure(refusal);
       return refusal;
     }
-    void Promise.resolve().then(onApplied).catch(() => {
+    reread.current = Promise.resolve().then(onApplied).catch(() => {
       host.diagnostic({ code: 'triage_task_reread_unavailable', severity: 'warning',
         message: 'The task write settled, but its authoritative reread was unavailable.' });
     });
@@ -82,7 +83,10 @@ export function useTriageTaskPause({ entryRef, taskId, version, onApplied }: Rea
       if (prepared === null) return null;
       const execution = await host.executeAction(action, prepared.input)
         .then(result => ({ ok: true as const, result }), error => ({ ok: false as const, error }));
-      return finish(execution);
+      const refusal = finish(execution);
+      // Saved is answered with the page showing it; otherwise a field falls back to the words from before.
+      if (refusal === null) await reread.current;
+      return refusal;
     },
   };
 }

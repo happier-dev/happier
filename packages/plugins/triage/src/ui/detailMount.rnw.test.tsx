@@ -5322,6 +5322,44 @@ it('pauses a job on the Tasks page, reopens its child, clears the pause and revi
     } finally { await graph.kit.dispose(); }
 });
 
+it('takes the reason from whoever paused the Task and shows it to everybody else', async () => {
+    const graph = await graphFixture();
+    const field = () => document.querySelector<HTMLInputElement>('input[aria-label="Say why"]');
+    const say = async (words: string) => {
+        await act(async () => {
+            field()!.focus();
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field()!, words);
+            field()!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => { field()!.blur(); });
+    };
+    try {
+        const job = await openGraphPage(graph, 'other');
+        await pressGraphMenu(job, 'Pause new work');
+        await vi.waitFor(() => expect(field()).not.toBeNull());
+        await say('Until Sam has read it');
+        await vi.waitFor(() => expect(graph.readStored('other').hold?.reason).toBe('Until Sam has read it'));
+        expect(field()!.value).toBe('Until Sam has read it');
+        mounted.splice(mounted.indexOf(job), 1);
+        await act(async () => { await job.dispose(); });
+
+        const reopened = await openGraphPage(graph, 'other');
+        await expect(reopened.findByRole('button', { name: 'Allow new work' })).resolves.toBeDefined();
+        await vi.waitFor(() => expect(field()?.value).toBe('Until Sam has read it'));
+        await say('');
+        expect(field()!.value).toBe('Until Sam has read it');
+        mounted.splice(mounted.indexOf(reopened), 1);
+        await act(async () => { await reopened.dispose(); });
+
+        const row = graph.rows.get('todo.other')!;
+        row.value = { ...graph.readStored('other'), hold: { ...graph.readStored('other').hold!, by: { kind: 'person', accountId: 'sam' } } };
+        const again = await openGraphPage(graph, 'other');
+        await expect(again.findByRole('button', { name: 'Allow new work' })).resolves.toBeDefined();
+        expect(field()).toBeNull();
+        expect(document.body.textContent).toContain('Until Sam has read it');
+    } finally { await graph.kit.dispose(); }
+});
+
 it('returns to the list after deleting a top-level Task from its detail', async () => {
     const graph = await graphFixture({ conflictOnDelete: false });
     try {

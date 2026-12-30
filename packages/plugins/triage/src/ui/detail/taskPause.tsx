@@ -24,7 +24,7 @@ export function TriageTaskPauseBanner(props: Readonly<{
   working: number;
   /** Absent for a reader who may not change the Task. */
   allow?: PauseControl;
-  /** Saves why, which nobody has to give; `false` when it was not saved. Absent where the pause stands on another Task. */
+  /** Saves why, which nobody has to give; `false` when it was not saved. Only whoever paused this Task may say it. */
   onSayWhy?: (reason: string) => Promise<boolean>;
 }>): React.ReactElement {
   const text = usePluginTranslation();
@@ -40,7 +40,8 @@ export function TriageTaskPauseBanner(props: Readonly<{
   const allow = props.allow === undefined ? null
     : <Action.Control action={props.allow.action} controller={props.allow.controller} disabled={props.allow.disabled === true}
       variant="secondary" title={text('plugins.triage.tasks.hold.allow', 'Allow new work')} />;
-  if (props.onSayWhy !== undefined) return (
+  const { onSayWhy: sayWhy } = props;
+  if (sayWhy !== undefined) return (
     <Stack gap="small" testID={TRIAGE_TASK_PAUSE_TEST_ID_V1}>
       <Row gap="small" align="baseline" wrap>
         <Text variant="label" value={text('plugins.triage.tasks.hold.title', 'New work paused')} />
@@ -50,7 +51,8 @@ export function TriageTaskPauseBanner(props: Readonly<{
         <Icon name="pause" tone="secondary" size="small" />
         <Stack grow style={SAY_WHY_STYLE}>
           <Form.TextField presentation="field" label={text('plugins.triage.tasks.hold.reason', 'Say why')}
-            placeholder={text('plugins.triage.tasks.hold.reason', 'Say why')} value={props.reason ?? ''} onChange={() => {}} onCommit={props.onSayWhy} />
+            placeholder={text('plugins.triage.tasks.hold.reason', 'Say why')} value={props.reason ?? ''} onChange={() => {}}
+            onCommit={draft => draft === '' ? props.reason ?? '' : sayWhy(draft)} />
         </Stack>
         {allow}
       </Row>

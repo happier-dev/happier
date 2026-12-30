@@ -8,6 +8,7 @@ import { afterEach, expect, it } from 'vitest';
 
 import { createTaskActionControlTestkit } from './taskActionControl.test-support.js';
 import { TriageTaskPauseBanner } from './taskPause.js';
+import { useTriageTaskPause } from './useTaskPause.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -48,6 +49,33 @@ it('names the job an inherited pause comes from, and offers a reader nothing to 
   const fixture = await mount('inherited', <TriageTaskPauseBanner at={Date.now()} inheritedFrom="Checkout" working={0} />);
   expect(document.body.textContent).toContain('Paused with Checkout');
   expect(await fixture.queryByRole('button', { name: 'Allow new work' })).toBeUndefined();
+});
+
+it('keeps the typed reason in its field while the page still reads the Task again', async () => {
+  let read!: () => void;
+  const reading = new Promise<void>(resolve => { read = resolve; });
+  function Page() {
+    const [reason, setReason] = React.useState<string>();
+    const pause = useTriageTaskPause({
+      entryRef: { source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task', collisionScope: 'personal', entryId: 'job-1' }, taskId: 'job-1',
+      onApplied: async () => { await reading; setReason('Until Sam has read it'); },
+    });
+    return <TriageTaskPauseBanner at={Date.now()} working={0} {...(reason === undefined ? {} : { reason })}
+      onSayWhy={async words => await pause.apply({ hold: { reason: words } }) === null} />;
+  }
+  const writes: unknown[] = [];
+  await mount('slow', <Page />, writes);
+  const field = document.querySelector<HTMLInputElement>('input[aria-label="Say why"]')!;
+  await act(async () => {
+    field.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Until Sam has read it');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => { field.blur(); });
+  expect(writes).toHaveLength(1);
+  expect(field.value).toBe('Until Sam has read it');
+  await act(async () => { read(); });
+  expect(field.value).toBe('Until Sam has read it');
 });
 
 it('takes the reason beside "Allow new work" and keeps the words when they were not saved', async () => {

@@ -1442,8 +1442,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           {...(pauseByName == null ? {} : { byName: pauseByName })}
           {...(pause.reason === undefined ? {} : { reason: pause.reason })}
           {...(pause.taskId === row.entryRef.entryId ? {} : { inheritedFrom: pause.title ?? null })}
-          {...(canWriteTask && pause.taskId === row.entryRef.entryId ? { onSayWhy: async (reason: string) =>
-            await taskPause.apply({ hold: reason === '' ? {} : { reason } }) === null } : {})}
+          {...(pausePersonId !== undefined && pausePersonId === context.accountScope?.accountId && pause.taskId === row.entryRef.entryId ? { onSayWhy: async (reason: string) =>
+            await taskPause.apply({ hold: { reason } }) === null } : {})}
           {...(canAllowTask ? { allow: allowControl } : {})} />}
       {pause !== undefined && pausedHereKey === rowKey && taskReview.access === 'owner' ? <TriageTaskPauseShareHint
         unfinishedDescendantIds={props.taskInventory?.failed || props.taskInventory?.list === undefined ? undefined : job.unfinishedDescendantIds} /> : null}
