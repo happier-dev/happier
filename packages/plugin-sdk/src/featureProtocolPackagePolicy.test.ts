@@ -114,6 +114,7 @@ const FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE = Object.freeze({
     ScmHostingProjectReadinessSourceFactV1ProtocolSchema: 'feature-protocol',
     FileDownloadDestinationV1ProtocolSchema: 'feature-protocol',
     FileDownloadResultV1ProtocolSchema: 'feature-protocol',
+    DiscussionAddressV1ProtocolSchema: 'feature-protocol',
     TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1: 'feature-protocol',
     TriageSourceInstanceIdV1Schema: 'feature-protocol',
     TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1: 'feature-protocol',
@@ -306,8 +307,9 @@ const FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST = new Set([
     'MAX_CONVERSATION_ENDPOINT_STABLE_ID_UTF8_BYTES',
     'MAX_CONVERSATION_PROVIDER_DIAGNOSTIC_UTF8_BYTES',
     'MAX_CONVERSATION_PROVIDER_MESSAGE_ID_UTF8_BYTES',
-    // Triage composes the public Review, launch preference, and entry reference facts.
+    // Triage composes the public Review, Task, launch preference, and entry reference facts.
     'INTERNAL_TASK_SOURCE_V1',
+    'TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1',
     'ProtocolLaunchProfileCheckoutPreferenceV1Schema',
     'ProtocolLaunchProfilePlacementPreferenceV1Schema',
     'ReviewAttentionV1ProtocolSchema',
