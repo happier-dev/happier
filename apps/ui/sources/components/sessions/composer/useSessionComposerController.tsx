@@ -483,6 +483,8 @@ import { readSavedTaskHandoverSelections } from "@/components/sessions/work/sess
 import { openHandOver as openHandOverPage, useHandOverOpen } from "@/components/sessions/stayInCharge/handOverPageState";
 import { AgentPickerHelpersNote } from "@/components/sessions/agentPicker/AgentPickerHelpersNote";
 import { UsageLimitAccountFlow } from "@/components/sessions/usageLimitRecovery/UsageLimitAccountFlow";
+import { UsageLimitHelpersNote } from "@/components/sessions/usageLimitRecovery/UsageLimitHelpersNote";
+import { isUsageLimitedWorkItem } from "@/components/sessions/usageLimitRecovery/usageLimitHelpers";
 import { SessionUsageLimitRecoveryCard } from "@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner";
 import { buildMultiProviderPoolSettingsRoute } from "@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes";
 import { readConversationGoneIssue, resolveSessionStartFailureNotice } from "@/components/sessions/startFailure/sessionStartFailureNotice";
@@ -2521,6 +2523,13 @@ export function useSessionComposerController({
             clearTimeout(timer);
         };
     }, [sessionId, usageLimitRecoveryResetAtMs]);
+    // The lead's own limit card names its helpers; without one they are named on the message field, also after a reload.
+    const [usageLimitResultShown, setUsageLimitResultShown] = React.useState(false);
+    const helpersAtLimitNote = React.useMemo(() => {
+        if (usageLimitRecoveryPresentation !== null || usageLimitResultShown || handingOver || !sessionRouteServerId) return undefined;
+        const helpers = workProjection?.sessions.filter(isUsageLimitedWorkItem) ?? [];
+        return helpers.length > 0 ? <UsageLimitHelpersNote helpers={helpers} serverId={sessionRouteServerId} /> : undefined;
+    }, [handingOver, sessionRouteServerId, usageLimitRecoveryPresentation, usageLimitResultShown, workProjection?.sessions]);
     const visibleUsageLimitRecoveryPresentation = usageLimitRecoveryBanner.collapsed
         ? null
         : usageLimitRecoveryPresentation;
@@ -8061,6 +8070,7 @@ export function useSessionComposerController({
                     limited: usageLimitRecoveryPresentation !== null, interruptedAtMs: session.lastRuntimeIssue?.occurredAt ?? null }}
                 nowMs={usageLimitRecoveryNowMs}
                 resetAtMs={visibleUsageLimitRecoveryPresentation?.banner.resetAtMs ?? null}
+                onResultShown={setUsageLimitResultShown}
                 onChooseOther={connectedServicesAuthRecoveryChip && !usageLimitRecoveryGuest
                     ? () => { requestComposerActionChipOpen(connectedServicesAuthRecoveryChip.key); } : undefined}
                 onWait={visibleUsageLimitRecoveryPresentation?.waiting ? KEEP_WAITING : visibleUsageLimitRecoveryPresentation && [visibleUsageLimitRecoveryPresentation.banner.mode,
@@ -8251,7 +8261,7 @@ export function useSessionComposerController({
                 composerReferenceHost={composerDropReferenceHost}
                 composerFileScope={companionAddress ? reviewScope : null}
                 cardNotice={activeComposerRef.kind === 'session' && hasUndeliveredFirstMessage ? <UndeliveredFirstMessageNotice />
-                    : embedded ? undefined : standstillNote}
+                    : embedded ? undefined : standstillNote ?? helpersAtLimitNote}
                 value={pendingComposerTextSource ?? composerTextStore}
                 structuredInputPersistence={inputComposerPersistence.structuredInputPersistence}
                 mentionedSessionScope={isReadOnly || pendingComposerDocument || recipientState.sessionMessage || isEmbedWindowContext() ? null : sessionAccountScope}

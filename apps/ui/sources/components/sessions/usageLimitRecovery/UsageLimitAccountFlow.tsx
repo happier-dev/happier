@@ -31,6 +31,8 @@ type Props = Readonly<{
     onWait?: () => void;
     /** Today's account chooser of this chat; absent where the person can't change its account. */
     onChooseOther?: () => void;
+    /** Says when the result of an account change stands here, which names each helper itself. */
+    onResultShown?: (shown: boolean) => void;
     /** The limit card, or null while this chat has none. While `deciding`, the window asks and the card only says why. */
     children: (onUseAnotherAccount: (() => void) | undefined, deciding: boolean) => React.ReactNode;
 }>;
@@ -48,7 +50,7 @@ function inComposerColumn(card: React.ReactNode) {
     return card ? <ComposerAuxiliaryFrame>{card}</ComposerAuxiliaryFrame> : null;
 }
 
-function CrewAccountFlow({ lead, nowMs, resetAtMs, onWait, onChooseOther, children, projection }: Props & Readonly<{ projection: WorkProjection }>) {
+function CrewAccountFlow({ lead, nowMs, resetAtMs, onWait, onChooseOther, onResultShown, children, projection }: Props & Readonly<{ projection: WorkProjection }>) {
     const navigateToSession = useNavigateToSession();
     const cardRef = React.useRef<View>(null);
     const footRef = React.useRef<View>(null);
@@ -59,6 +61,12 @@ function CrewAccountFlow({ lead, nowMs, resetAtMs, onWait, onChooseOther, childr
     const turns = new Map(['lead', ...projection.sessions.map(item => item.key)].map((key, index) => [key, turnIds[index] ?? null]));
     const [before, setBefore] = React.useState<UsageLimitStandstill | null>(null);
     const { accounts, change, rows, account, close } = useUsageLimitAccountChange({ projection: open ? projection : null, lead });
+    const resultShown = Boolean(rows && account && before);
+    React.useEffect(() => {
+        if (!resultShown) return;
+        onResultShown?.(true);
+        return () => onResultShown?.(false);
+    }, [onResultShown, resultShown]);
     if (rows && account && before) {
         const again = (keys: readonly string[]) => {
             // A refused change is asked again; one that ran into a limit again has its whole recovery in its own chat.
