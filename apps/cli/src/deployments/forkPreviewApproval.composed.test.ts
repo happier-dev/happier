@@ -49,6 +49,8 @@ function fixture(scenario: Readonly<{ inventory: 'complete' | 'partial'; product
     const template = createDeploymentEnvironmentDetailV1();
     template.environment.serverId = 'srv_home';
     template.environment.id = 'template';
+    template.environment.owner = { kind: 'account', accountId: 'owner' };
+    template.environment.createdByAccountId = 'owner';
     template.environment.contentArtifactId = 'template-content';
     template.environment.buildMachineId = scenario.allowCreate ? 'host' : 'builder';
     template.content.previewTemplate = { v: 1, enabled: true, forkPreviews: 'approveEachCommit', repository,
@@ -340,7 +342,6 @@ it('refuses an approved fork Create when the retained head moves before executio
 it('refuses an approved fork Create when its template moved to another owner after the review', async () => {
     const { executor, root, forkContent, context, stored, mutations, native, template } = fixture({ inventory: 'complete',
         productionPage: 0, allowCreate: true });
-    template.environment.owner = { kind: 'account', accountId: 'owner' };
     const authored = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ serverId: root.serverId,
         projectSourceId: root.projectSourceId, requestKey: root.requestKey, mode: 'apply',
         purpose: root.purpose, protection: root.protection, deployerMode: root.deployerMode,

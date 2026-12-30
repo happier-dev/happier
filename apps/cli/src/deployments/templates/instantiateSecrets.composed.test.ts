@@ -50,6 +50,8 @@ it.each((['create', 'existing'] as const).flatMap(kind => [true, false].map(refu
         if (selected.payload.kind !== 'app') throw new Error('Expected app producer');
         const { origin: _origin, removable: _removable, ...sourceRow } = source;
         const current = createDeploymentEnvironmentDetailV1();
+        current.environment.owner = { kind: 'account', accountId: 'account-cli-fixture' };
+        current.environment.createdByAccountId = 'account-cli-fixture';
         current.environment.projectSourceId = 'project';
         current.environment.controllerMachineId = 'target';
         current.environment.buildMachineId = 'target';
