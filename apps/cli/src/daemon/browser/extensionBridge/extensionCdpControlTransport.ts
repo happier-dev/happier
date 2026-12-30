@@ -327,7 +327,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       sendError: () => new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension bridge stream failed.'),
       dispatch: () => connection.write({ ...frame, requestId }),
     }).catch((error: unknown) => {
-      if (frame.kind === 'attach_tab' && activeConnection === connection
+      if ((frame.kind === 'attach_tab' || frame.kind === 'open_tab') && activeConnection === connection
         && error instanceof ExtensionBridgeTransportError
         && (error.code === 'request_aborted' || error.code === 'request_timeout')) {
         try {
@@ -407,6 +407,15 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
   }
 
   const readMachineLabel = () => options?.readMachineLabel?.()?.trim() || undefined;
+
+  function rejectTabCommands(targetId: string, reason?: ExtensionBridgeTabLifecycleEvent['reason']): void {
+    const error = reason === 'user_revoked'
+      ? new ExtensionBridgeTransportError('user_revoked', 'User revoked browser debugger access.')
+      : new ExtensionBridgeTransportError('debugger_detached', reason
+        ? `Browser debugger detached (${reason}).`
+        : 'Browser debugger detached.');
+    pending.rejectAll(error, targetId);
+  }
 
   function handleIncomingBridgeMessage(message: unknown, connectionId?: string): void {
     if (disposed || !isRecord(message)) return;
@@ -518,6 +527,14 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       return;
     }
 
+    if (kind === 'tab_commands_withdrawn' && typeof message.targetId === 'string') {
+      if (typeof message.attachmentId === 'string'
+        && activeConnection?.attachedTabs.get(qualifyTargetId(message.targetId)) === message.attachmentId) {
+        rejectTabCommands(message.targetId);
+      }
+      return;
+    }
+
     if (kind === 'tab_lifecycle' && typeof message.targetId === 'string') {
       const event = message.event === 'attached' ? 'attached' : 'detached';
       if (event === 'attached' && activeConnection?.supportsCdpAutomation !== true) return;
@@ -536,17 +553,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       const currentAttachmentId = inventory?.get(targetId);
       if (event === 'detached' && (currentAttachmentId === undefined || attachmentId === undefined || currentAttachmentId === attachmentId)) {
         const wasAttached = inventory?.delete(targetId);
-        const errorCode: ExtensionBridgeErrorCode =
-          reason === 'user_revoked' ? 'user_revoked' : 'debugger_detached';
-        if (wasAttached || attachmentId === undefined) pending.rejectAll(
-          new ExtensionBridgeTransportError(
-            errorCode,
-            reason === 'user_revoked'
-              ? 'User revoked browser debugger access.'
-              : `Browser debugger detached (${reason}).`,
-          ),
-          message.targetId,
-        );
+        if (wasAttached || attachmentId === undefined) rejectTabCommands(message.targetId, reason);
       }
 
       if (event === 'attached') inventory?.set(targetId, attachmentId);

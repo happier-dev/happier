@@ -798,12 +798,17 @@ export function createExtensionController(chromeApi) {
     }
   }
 
+  async function readTabInGroup(tabId, groupId) {
+    const tab = await chromeApi.tabs.get(tabId).catch(() => null);
+    return tab?.groupId === groupId ? tab : null;
+  }
+
   async function assertAttachmentMembership(tabId, groupId, attachment) {
     attachment.signal.throwIfAborted();
     assertSessionTabGroupLifecycle(attachment.groups);
-    const current = await chromeApi.tabs.get(tabId).catch(() => null);
+    const current = await readTabInGroup(tabId, groupId);
     attachment.signal.throwIfAborted();
-    if (current?.groupId !== groupId) throw new EndedTabAttachment('group_exit');
+    if (!current) throw new EndedTabAttachment('group_exit');
     return current;
   }
 
@@ -1059,8 +1064,14 @@ export function createExtensionController(chromeApi) {
       return;
     }
     if (message.kind === 'cancel_attach_tab') {
-      tabsBeingAttached.get(message.tabId)
-        ?.find((operation) => operation.requestId === message.requestId)?.controller.abort();
+      if (typeof message.requestId !== 'string') return;
+      for (const queue of tabsBeingAttached.values()) {
+        const operation = queue.find(candidate => candidate.requestId === message.requestId);
+        if (operation) {
+          operation.controller.abort();
+          break;
+        }
+      }
       return;
     }
     if (message.kind === 'drag_in_ack' && typeof message.requestId === 'string') {
@@ -1149,8 +1160,14 @@ export function createExtensionController(chromeApi) {
           assertSessionTabGroupLifecycle(groups);
           pruneEmptySessionGroup(ownerSessionId, hadExistingGroup);
           if (error instanceof EndedTabAttachment || !tab) throw error;
-          // A Chrome setup call can fail after a drag-out or Cancel has already ended the attachment.
-          attachment.signal.throwIfAborted();
+          const { signal } = attachment;
+          if (signal.aborted) {
+            // A caller withdrawal can close its abandoned Open only while it still owns the grouped tab.
+            if (signal.reason instanceof EndedTabAttachment) throw signal.reason;
+            const current = await readTabInGroup(tab.id, attachment.groupId);
+            assertSessionTabGroupLifecycle(groups);
+            if (!current) throw signal.reason;
+          }
           if (pausedTabs.has(tab.id)) throw new EndedTabAttachment('user_revoked');
           try {
             await chromeApi.tabs.remove(tab.id);
@@ -1802,6 +1819,14 @@ export function createExtensionController(chromeApi) {
             joinDraggedTab(tabId, target, tab, existing);
           } else if (existing.suspended !== 'departure') {
             existing.suspended = 'departure';
+            // End command waits while Chrome determines whether the tab moved or closed.
+            try {
+              postToNativeHost({
+                kind: 'tab_commands_withdrawn', targetId: existing.targetId, attachmentId: existing.attachmentId,
+              });
+            } catch {
+              console.warn('Happier could not publish the browser tab command withdrawal to the native host.');
+            }
             void readTabEnd(tabId, 'group_exit').then(reason => {
               if (attachedTabs.get(tabId) === existing && existing.suspended === 'departure') {
                 return detachTabRecord(tabId, { reason });
