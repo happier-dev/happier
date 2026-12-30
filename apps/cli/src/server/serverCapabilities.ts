@@ -1,4 +1,4 @@
-import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { normalizeBaseUrl } from '@/diagnostics/httpClient';
 
 function normalizeHttpUrl(raw: unknown): string | null {
@@ -33,6 +33,10 @@ export async function fetchServerAdvertisedUrls(params: Readonly<{
     fetchImpl: params.fetchImpl,
     ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),
   });
+  return readServerAdvertisedUrls(snapshot);
+}
+
+export function readServerAdvertisedUrls(snapshot: CliServerFeaturesSnapshot): ServerAdvertisedUrls | null {
   if (snapshot.status !== 'ready') return null;
 
   const serverCaps = snapshot.features.capabilities.server ?? null;

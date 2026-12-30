@@ -42,6 +42,7 @@ import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory 
 import { promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
 import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readServerAdvertisedUrls } from '@/server/serverCapabilities';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { acquireTerminalAuthEnrollmentRuntime, closeTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
@@ -120,6 +121,7 @@ export type CliAccountServiceSetupEntryInput = Readonly<{
   builtInNoTargetDefault?: Readonly<{ endpoint: string; expectedServerIdentityId?: string }>;
   continueMachineAndService?: CliAccountServiceHomeEntryPorts['continueMachineAndService'];
   onPrivateHomeKeySignup?: (signup: PrivateHomeKeySignup) => void;
+  onHomeAdvertisedWebappUrl?: (webappUrl: string) => void;
   /** Setup has already offered the service and the person chose a Home directly. */
   directHomeOnly?: true;
   /**
@@ -543,6 +545,10 @@ export async function runCliAccountServiceSetupEntry(
             : { kind: 'account_service_unavailable' };
         }
         const homeServerIdentityId = verifyTerminalAuthEnrollmentFirstContact({ target: contextTarget, runtime: acquired?.runtime, snapshot });
+        if (input.onHomeAdvertisedWebappUrl) {
+          const webappUrl = readServerAdvertisedUrls(snapshot)?.webappUrl;
+          if (webappUrl) input.onHomeAdvertisedWebappUrl(webappUrl);
+        }
         const entry = await fetchCliHomeAuthEntry({
           serverUrl: origin,
           purpose: 'home',

@@ -437,35 +437,41 @@ export async function applyResolvedServerSelection(selection: ResolvedServerSele
  */
 export async function applyResolvedServerSelectionNonFocusing(
   selection: ResolvedServerSelection,
+  advertisedWebappUrl?: string,
 ): Promise<Readonly<{ profileId: string | null }>> {
   let profileId: string | null = null;
+  let webappUrl = selection.webappUrl;
   const application = selection.application;
 
   if (application.kind === 'useServerProfile') {
     profileId = (await getServerProfile(application.selector)).id;
   } else if (application.kind === 'upsertServerProfile') {
-    profileId = (await selectServerProfileByUrl({
+    const profile = await selectServerProfileByUrl({
       name: application.name,
       serverUrl: selection.serverUrl,
       ...(selection.localServerUrl && selection.localServerUrl !== selection.serverUrl
         ? { localServerUrl: selection.localServerUrl }
         : {}),
-      webappUrl: selection.webappUrl,
+      webappUrl: advertisedWebappUrl ?? selection.webappUrl,
+      ...(advertisedWebappUrl ? { preserveExistingWebappUrl: true } : {}),
       use: false,
-    })).id;
+    });
+    profileId = profile.id;
+    if (advertisedWebappUrl) webappUrl = profile.webappUrl;
   }
 
-  applySelectionEnv({ ...selection, activeServerId: profileId ?? selection.activeServerId });
+  applySelectionEnv({ ...selection, webappUrl, activeServerId: profileId ?? selection.activeServerId });
   reloadConfiguration();
   return { profileId };
 }
 
 export async function prepareServerSelectionFromArgs(
   argsRaw: string[],
+  advertisedWebappUrl?: string,
 ): Promise<Readonly<{ rest: string[]; profileId: string | null }>> {
   const { rest, selection } = await resolveServerSelectionFromArgs(argsRaw);
   if (!selection) return { rest, profileId: null };
-  const applied = await applyResolvedServerSelectionNonFocusing(selection);
+  const applied = await applyResolvedServerSelectionNonFocusing(selection, advertisedWebappUrl);
   return { rest, profileId: applied.profileId };
 }
 

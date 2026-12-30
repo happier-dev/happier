@@ -727,6 +727,83 @@ function withoutAgentCliPathOverrides(): () => void {
     });
   });
 
+  it.each([
+    { name: 'split', announced: 'https://split.home.example.test:9501', expectedAppPort: 9501 },
+    { name: 'descriptor', announced: 'https://descriptor.home.example.test:9501', expectedAppPort: 9501, useDescriptor: true },
+    { name: 'same-origin', expectedAppPort: 9499 },
+    { name: 'invalid', announced: 'file:///not-an-app', expectedAppPort: 9499 },
+    { name: 'explicit', announced: 'https://explicit.home.example.test:9501', explicit: 'https://explicit.home.example.test:9499', expectedAppPort: 9499 },
+    { name: 'saved', announced: 'https://saved.home.example.test:9501', saved: 'https://saved.home.example.test:9502', expectedAppPort: 9502 },
+    { name: 'legacy', announced: 'https://legacy.home.example.test:9501', saved: 'https://legacy.home.example.test:9499', expectedAppPort: 9499 },
+  ])('prints the selected App approval address for setup ($name)', async ({ name, announced, explicit, saved, expectedAppPort, useDescriptor }) => {
+    await withTempDir('happier-setup-app-address-', async (homeDir) => {
+      const homeUrl = `https://${name}.home.example.test:9499`;
+      const expectedApp = `https://${name}.home.example.test:${expectedAppPort}`;
+      const descriptor: HomeConnectionDescriptorV1 = {
+        v: 1, revision: 1, homeServerIdentityId: 'srv_app_address', canonicalServerUrl: homeUrl,
+        endpoints: [{ kind: 'https', url: homeUrl }],
+      };
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
+      reloadConfiguration();
+      const { getServerProfile, upsertServerProfileByUrl } = await import('@/server/serverProfiles');
+      if (saved) await upsertServerProfileByUrl({ name, serverUrl: homeUrl, webappUrl: saved });
+      const authEnv = createEnvKeyScope(['HAPPIER_AUTH_METHOD', 'HAPPIER_NO_BROWSER_OPEN', 'HAPPIER_TAILSCALE_AUTO_PUBLIC_URL']);
+      authEnv.patch({ HAPPIER_AUTH_METHOD: 'web', HAPPIER_NO_BROWSER_OPEN: '1', HAPPIER_TAILSCALE_AUTO_PUBLIC_URL: '0' });
+      vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+        if (String(input) !== `${homeUrl}/v1/features`) return new Response(null, { status: 404 });
+        return Response.json({
+          features: {},
+          capabilities: {
+            ...CURRENT_HOME_CAPABILITIES, server: { canonicalServerUrl: homeUrl, webappUrl: announced },
+            serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId },
+          },
+          homeConnectionDescriptor: descriptor,
+          signInService: { v: 1, mode: 'self' },
+        });
+      });
+      const app = Fastify();
+      app.post('/v1/auth/request', async () => ({}));
+      app.get('/v1/auth/request/status', async () => ({ status: 'not_found', declined: true }));
+      const restoreAxios = installAxiosFastifyAdapter({ app, origin: homeUrl });
+      const { handleAuthCommand } = await import('./auth');
+      try {
+        const { handleSetupCommand } = await importHandleSetupCommand();
+        const targetArgs = useDescriptor ? ['--home-descriptor-file', 'home.json'] : ['--home-url', homeUrl];
+        await handleSetupCommand([...targetArgs, ...(explicit ? ['--webapp-url', explicit] : []),
+          '--skip-daemon', '--skip-providers'], {
+          readHomeDescriptorTextFn: async () => JSON.stringify(descriptor),
+          isInteractiveTerminalFn: () => true,
+          promptInputFn: async () => 'd',
+          runHappyCliStepFn: async ([command, ...args]) => {
+            expect(command).toBe('auth');
+            const childExited = new Error('Auth child exited');
+            const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw childExited; });
+            try {
+              await handleAuthCommand(args);
+              throw new Error('Expected the auth child to exit after decline');
+            } catch (error) {
+              if (error !== childExited) throw error;
+              return Number(exit.mock.calls[0]?.[0]);
+            } finally {
+              exit.mockRestore();
+            }
+          },
+        });
+
+        const approvalAddress = output.logs.map(stripAnsi)
+          .flatMap(line => line.match(/https:\/\/[^\s]+\/terminal\/connect(?=#)/u) ?? [])[0];
+        expect(approvalAddress).toBe(`${expectedApp}/terminal/connect`);
+        expect((await getServerProfile(homeUrl)).webappUrl).toBe(expectedApp);
+        expect(process.exitCode).toBe(AUTHENTICATION_DECLINED_EXIT_CODE);
+      } finally {
+        restoreAxios();
+        authEnv.restore();
+        await app.close();
+      }
+    });
+  });
+
   it('routes an explicit HTTPS Home through targeted service policy discovery before direct authentication', async () => {
     await withTempDir('happier-setup-targeted-https-service-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });

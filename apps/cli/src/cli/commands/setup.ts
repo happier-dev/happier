@@ -909,6 +909,8 @@ export async function handleSetupCommand(
 
     const directHomeOptions: { keySignup?: PrivateHomeKeySignup } = {};
     const onPrivateHomeKeySignup = (signup: PrivateHomeKeySignup) => { directHomeOptions.keySignup = signup; };
+    let advertisedWebappUrl: string | undefined;
+    const onHomeAdvertisedWebappUrl = (webappUrl: string) => { advertisedWebappUrl = webappUrl; };
     let accountServiceContinuationCompleted = false;
     let accountServiceHomeAuthRecoveryRequired = false;
     const targetedAccountServiceContext = !findLinkedHomes
@@ -932,6 +934,7 @@ export async function handleSetupCommand(
                 : { intent: { kind: 'enter' as const, target: { kind: 'automatic' as const } } }),
             promptInputFn,
             onPrivateHomeKeySignup,
+            onHomeAdvertisedWebappUrl,
             ...(signal ? { signal } : {}),
             continueMachineAndService: async () => {
                 // `runCliAccountServiceHomeEntry` deliberately crosses a
@@ -1095,6 +1098,7 @@ export async function handleSetupCommand(
             || result.kind === 'choose_home'
             || result.kind === 'explicit_target_not_linked'
             || (result.kind === 'failure' && !result.homeCredentialCommitted)) {
+            advertisedWebappUrl = undefined;
             // §7.1's fourth action: the dual-role sign-in service is a Home too,
             // so a signed-in account with no linked Homes can enter that one.
             const availableCloudHomeUrl = result.kind === 'account_connected_no_homes'
@@ -1161,6 +1165,7 @@ export async function handleSetupCommand(
                         context: { kind: 'explicit', target },
                         directHomeOnly: true,
                         onPrivateHomeKeySignup,
+                        onHomeAdvertisedWebappUrl,
                         ...(signal ? { signal } : {}),
                     });
                     signal?.throwIfAborted();
@@ -1249,6 +1254,7 @@ export async function handleSetupCommand(
             const adopted = await adoptHomeDescriptorFn({
                 descriptor,
                 suggestedName: descriptor.homeServerIdentityId,
+                ...(advertisedWebappUrl ? { advertisedWebappUrl } : {}),
                 observation: 'exact',
                 use: false,
             });
@@ -1256,7 +1262,7 @@ export async function handleSetupCommand(
                 homeTarget: resolved,
                 serverUrl: resolved.canonicalAuthUrl,
                 localServerUrl: null,
-                webappUrl: resolved.webappUrl,
+                webappUrl: advertisedWebappUrl ? adopted.profile.webappUrl : resolved.webappUrl,
                 activeServerId: adopted.profile.id,
                 application: { kind: 'ephemeralEnv' },
             });
@@ -1286,7 +1292,10 @@ export async function handleSetupCommand(
             plannedSelection = resolution.selection
                 && { ...resolution.selection, activeServerId: saved?.id ?? resolution.selection.activeServerId };
         } else {
-            const prepared = await prepareServerSelectionFromArgsFn(serverSelectionArgs);
+            const prepared = await prepareServerSelectionFromArgsFn(
+                serverSelectionArgs,
+                explicitHomeTarget?.kind === 'https_url' && !explicitHomeTarget.webappUrl ? advertisedWebappUrl : undefined,
+            );
             argsAfterServerSelection = [...prepared.rest];
             pendingHomeProfileId = prepared.profileId;
         }

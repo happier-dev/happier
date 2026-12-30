@@ -734,6 +734,8 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
   createIfMissing?: boolean;
   suggestedName?: string;
   webappUrl?: string;
+  /** The Home's advertised default for a new entry. */
+  advertisedWebappUrl?: string;
   observation: 'advisory' | 'exact';
   use?: boolean;
   /**
@@ -898,7 +900,7 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
         id: resolvedId,
         name: opts.suggestedName?.trim() || origin.hostname,
         serverUrl: pairingServerUrl || retainedApplicationOrigin || descriptor.canonicalServerUrl,
-        webappUrl: requestedWebappUrl || origin.origin,
+        webappUrl: requestedWebappUrl || opts.advertisedWebappUrl || origin.origin,
         createdAt: now,
         updatedAt: now,
       }),
@@ -989,6 +991,7 @@ type ServerProfileUpsert = Readonly<{
   serverUrl: string;
   localServerUrl?: string;
   webappUrl: string;
+  preserveExistingWebappUrl?: true;
   use?: boolean;
 }>;
 
@@ -1055,7 +1058,7 @@ export async function upsertServerProfileByUrl(opts: ServerProfileUpsert): Promi
               : undefined,
           }
         : {}),
-      webappUrl,
+      webappUrl: opts.preserveExistingWebappUrl ? existing.webappUrl : webappUrl,
       updatedAt: now,
     }, existing);
     upsertedProfile = requireProfileProjection(nextProfile, matchedId);
