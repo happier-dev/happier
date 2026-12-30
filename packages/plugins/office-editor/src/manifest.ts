@@ -21,7 +21,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     actions: {
         [OFFICE_EDITOR_OPEN.localId]: {
             title: 'Open connected Office editor',
-            scopes: ['global', 'session', 'workspace', 'machine'], surfaces: ['ui'], placementBindings: [],
+            scopes: ['global', 'session', 'workspace', 'machine'], surfaces: ['ui', 'plugin'], personOnly: true, placementBindings: [],
             dangerLevel: 'writesLocal', readOnly: false, returnsContent: 'none',
             confirmation: { title: { key: 'plugins.officeEditor.open', fallback: 'Open this file in the connected editor?' }, mountedReview: 'exact_input' },
             execution: { target: 'daemon' },
@@ -34,7 +34,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         },
         [OFFICE_EDITOR_RECOVERY_ACTIONS.inspect.localId]: {
             title: 'Read refused Office draft',
-            scopes: ['global', 'session', 'workspace', 'machine'], surfaces: ['ui'], placementBindings: [],
+            scopes: ['global', 'session', 'workspace', 'machine'], surfaces: ['ui', 'plugin'], personOnly: true, placementBindings: [],
             dangerLevel: 'safe', readOnly: true, returnsContent: 'files',
             execution: { target: 'daemon' },
             hostAccess: ['office-open-workspace', 'office-open-stage'],
@@ -44,7 +44,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         },
         [OFFICE_EDITOR_RECOVERY_ACTIONS.discard.localId]: {
             title: 'Discard refused Office draft',
-            scopes: ['global', 'session', 'workspace', 'machine'], surfaces: ['ui'], placementBindings: [],
+            scopes: ['global', 'session', 'workspace', 'machine'], surfaces: ['ui', 'plugin'], personOnly: true, placementBindings: [],
             dangerLevel: 'writesLocal', readOnly: false, returnsContent: 'none',
             confirmation: { title: { key: 'plugins.officeEditor.discardDraft', fallback: 'Discard this refused Office draft?' }, mountedReview: 'exact_input' },
             execution: { target: 'daemon' },
