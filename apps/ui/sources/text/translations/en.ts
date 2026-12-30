@@ -14002,6 +14002,8 @@ const enTools = {
     notePlaceholder: 'Add a note (optional)',
     yourAnswer: 'Your answer',
     pageMade: 'A page made for this question',
+    pageMadeBy: ({ agent }: { agent: string }) => `A page ${agent} made for this question`,
+    pageNotePlaceholder: 'Anything to add?',
     pageReset: 'As it was',
     pageUnavailable: 'The page can’t be shown here. Answer below instead.',
     pageShowsNow: ({ answer }: { answer: string }) => `You changed the answer yourself. The page now shows: ${answer}`,

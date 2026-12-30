@@ -15,6 +15,8 @@ const FIRST_HEIGHT_PX = 320;
  */
 export function QuestionPageCard(props: Readonly<{
   description: string;
+  /** The agent that made the page; a page of an unknown one is only named as made for the question. */
+  agentName?: string | null;
   phase: 'loading' | 'ready' | 'unavailable';
   /** The page's own height once it has told it. */
   height: number | null;
@@ -33,7 +35,7 @@ export function QuestionPageCard(props: Readonly<{
   return (
     <View testID="ask-user-question.page" style={styles.card} role="group" accessibilityLabel={props.description}>
       <View style={styles.bar}>
-        <Text variant="meta" style={styles.barText} numberOfLines={1}>{t('tools.askUserQuestion.pageMade')}</Text>
+        <Text variant="meta" style={styles.barText} numberOfLines={1}>{props.agentName ? t('tools.askUserQuestion.pageMadeBy', { agent: props.agentName }) : t('tools.askUserQuestion.pageMade')}</Text>
         {props.onReset ? (
           <View>
             <TextLinkButton

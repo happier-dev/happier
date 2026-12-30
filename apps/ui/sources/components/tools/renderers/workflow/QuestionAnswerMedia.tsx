@@ -57,6 +57,7 @@ export function QuestionAnswerPage(props: Readonly<{
   serverId: string;
   question: Question;
   page: QuestionArtifactReference;
+  agentName: string | null;
   questionIndex: number;
   form: QuestionFormState;
   onProposal(question: Question, questionIndex: number, proposal: QuestionPageProposal): boolean;
@@ -74,6 +75,7 @@ export function QuestionAnswerPage(props: Readonly<{
   return (
     <QuestionPageCard
       description={page.description}
+      agentName={props.agentName}
       phase={phase}
       height={height}
       onReset={answered ? () => {

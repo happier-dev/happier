@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Typography } from '@/constants/Typography';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { ToolFindText } from '../core/ToolFindText';
@@ -29,6 +30,8 @@ type QuestionFieldsProps = Readonly<{
   onPersonEdit?(questionIndex: number, field: 'values' | 'freeText' | 'note'): void;
   /** Enter on a chosen answer or in a one-line typed answer; false leaves the key to the field. */
   onSubmitKey?(): boolean;
+  /** The card draws the note beside its buttons (`QuestionNoteField`). */
+  noteInFoot?: boolean;
   primaryAnswerRef?: (node: unknown) => void;
   /** An answer that was given: the chosen one stands out and nothing can be pressed. */
   recorded?: boolean;
@@ -44,6 +47,32 @@ type QuestionFieldsProps = Readonly<{
   /** The answer this one replaces, struck through where it differs. */
   replaced?: QuestionDraft | null;
 }>;
+
+/** What the person adds to the answer of a small page, in one line beside the buttons that send it. */
+export function QuestionNoteField(props: Readonly<{
+  form: QuestionFormState;
+  questionIndex: number;
+  canInteract: boolean;
+  onChange(produce: (current: QuestionFormState) => QuestionFormState): void;
+  onPersonEdit(questionIndex: number, field: 'note'): void;
+}>) {
+  const { questionIndex } = props;
+  return (
+    <View style={styles.footNote} onTouchStart={(event) => event.stopPropagation()}>
+      <FieldTextInput
+        testID={`ask-user-question.note:${questionIndex}`}
+        value={props.form.notes.get(questionIndex) ?? ''}
+        onChangeText={(text) => {
+          props.onPersonEdit(questionIndex, 'note');
+          props.onChange(current => ({ ...current, notes: new Map(current.notes).set(questionIndex, text) }));
+        }}
+        placeholder={t('tools.askUserQuestion.pageNotePlaceholder')}
+        accessibilityLabel={t('tools.askUserQuestion.pageNotePlaceholder')}
+        editable={props.canInteract}
+      />
+    </View>
+  );
+}
 
 /** The name a question's controls carry, so each answer is reachable with its question. */
 function resolveQuestionAccessibilityLabel(question: Question): string {
@@ -67,7 +96,7 @@ export function QuestionFields(props: QuestionFieldsProps) {
           <View
             key={`${question.answerKey}:${qIndex}`}
             testID={`ask-user-question.question:${qIndex}`}
-            style={styles.question}
+            style={[styles.question, question.picture && styles.questionWithPicture]}
             role="group"
             accessibilityLabel={questionLabel}
           >
@@ -91,7 +120,7 @@ export function QuestionFields(props: QuestionFieldsProps) {
                 <Text variant="meta" style={styles.answerLabel}>{t('tools.askUserQuestion.yourAnswer')}</Text>
               </>
             ) : null}
-            <View style={styles.answers}>
+            <View style={[styles.answers, question.picture && styles.answersBesidePicture]}>
               {options.length > 0 ? (
                 <AskUserQuestionChoices
                   questionIndex={qIndex}
@@ -125,12 +154,32 @@ export function QuestionFields(props: QuestionFieldsProps) {
                 <Text testID={`ask-user-question.typed:${qIndex}`} selectable style={styles.typed}>{typed}</Text>
               ) : null}
               {/* The typed answer is the last choice, below the ones it stands in for. */}
-              {!recorded && (options.length === 0 || question.freeform) ? (
+              {!recorded && question.page && options.length === 0 && !question.isSecret ? (
+                <View onTouchStart={(event) => event.stopPropagation()}>
+                  <FieldTextInput
+                    testID={`ask-user-question.freeform:${qIndex}`}
+                    ref={qIndex === 0 && canInteract ? props.primaryAnswerRef : undefined}
+                    value={form.freeformAnswers.get(qIndex) ?? question.freeform?.initialValue ?? ''}
+                    onChangeText={(text) => {
+                      props.onPersonEdit?.(qIndex, 'freeText');
+                      onChange?.(current => editFreeformAnswer(current, question, qIndex, text));
+                    }}
+                    placeholder={question.freeform?.placeholder ?? t('tools.askUserQuestion.otherPlaceholder')}
+                    multiline
+                    minLines={1}
+                    growWithText
+                    strong
+                    editable={canInteract}
+                    accessibilityLabel={questionLabel}
+                    accessibilityHint={question.freeform?.description ?? question.description}
+                  />
+                </View>
+              ) : !recorded && (options.length === 0 || question.freeform) ? (
                 <View>
                   <TextInput
                     testID={`ask-user-question.freeform:${qIndex}`}
                     ref={qIndex === 0 && canInteract ? props.primaryAnswerRef : undefined}
-                    style={[styles.input, question.page && styles.inputUnderPage]}
+                    style={styles.input}
                     value={form.freeformAnswers.get(qIndex) ?? question.freeform?.initialValue ?? ''}
                     onChangeText={(text) => {
                       props.onPersonEdit?.(qIndex, 'freeText');
@@ -157,7 +206,12 @@ export function QuestionFields(props: QuestionFieldsProps) {
             </View>
             {question.page && !recorded ? props.renderHeldProposal?.(question, qIndex) : null}
             {recorded && note ? <Text selectable style={styles.description}>{note}</Text> : null}
-            {!recorded && question.canonical && question.allowNote ? (
+            {!recorded && question.canonical && question.allowNote && !props.noteInFoot ? question.page && !question.isSecret && onChange ? (
+              <View style={styles.pageNote}>
+                <QuestionNoteField form={form} questionIndex={qIndex} canInteract={canInteract} onChange={onChange}
+                  onPersonEdit={(index, field) => props.onPersonEdit?.(index, field)} />
+              </View>
+            ) : (
               <TextInput
                 testID={`ask-user-question.note:${qIndex}`}
                 style={styles.input}
@@ -243,8 +297,25 @@ const styles = StyleSheet.create((theme) => ({
     marginTop: theme.space.s6,
     marginBottom: -4,
   },
+  pageNote: {
+    flexDirection: 'row',
+  },
+  // Lab `.fo6`: beside the buttons, and on a phone above them.
+  footNote: {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: { xs: '100%', md: 160 },
+    minWidth: 0,
+  },
   answers: {
     gap: theme.space.s4,
+  },
+  // The picture's height, so a question of few words ends below it.
+  questionWithPicture: {
+    minHeight: { xs: 0, md: 90 },
+  },
+  answersBesidePicture: {
+    marginRight: { xs: 0, md: 136 },
   },
   input: {
     borderWidth: 1,
@@ -257,12 +328,6 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface.base,
     // Lab `.q-field` (coordination-v3 c3-q.css): the field is 40 tall, a touch target is its hit area.
     minHeight: 40,
-  },
-  // Lab `.an6`: what would be sent reads as the answer, not as one more field to fill in.
-  inputUnderPage: {
-    ...Typography.default('semiBold'),
-    fontSize: 15,
-    lineHeight: 21,
   },
   typed: {
     ...Typography.variant('label'),

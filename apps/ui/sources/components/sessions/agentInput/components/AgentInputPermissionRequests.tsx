@@ -14,6 +14,7 @@ import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } f
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
 import { InlineQuestionSet, QuestionSendBar, useInlineQuestionSendGroup, useQuestionGroupSending, type ComposerQuestionReply } from '@/components/tools/renderers/workflow/QuestionSendGroup';
+import { normalizeAskUserQuestionInput } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import { useHoldInComposerTray } from '@/components/tools/shell/permissions/composerTrayHolds';
 const LazyApprovalPromptCard = React.lazy(() =>
     import('@/components/tools/shell/approvals/ApprovalPromptCard').then((module) => ({
@@ -307,6 +308,10 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
     // The requests share the tray: each card reports the height it wants, and the room is divided so every
     // card's decision is in view at once (the shortest keep their height; the rest split what is left).
     const [cardHeights, setCardHeights] = React.useState<ReadonlyMap<string, ApprovalPromptCardHeights>>(() => new Map());
+    // A small page is worked in and pictures are compared, not only read: they get all the composer leaves.
+    const showsLargeQuestion = React.useMemo(() => shownRequests.some((item) => item.kind === 'questions'
+        && item.requests.some((request) => normalizeAskUserQuestionInput(request.arguments)?.questions
+            .some((question) => question.page || question.options.some((option) => option.picture)))), [shownRequests]);
     // The tray grows to hold every shown card's head and decision whole, with the field a request asks for and the
     // consent it needs, within what the composer leaves.
     const trayMaxHeightPx = React.useMemo(() => {
@@ -317,10 +322,10 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
         }
         const ceilingPx = props.maxHeightCeilingPx ?? null;
         return resolveApprovalPromptTrayMaxHeight({
-            preferredPx: Math.max(0, props.maxHeightPx - fixedRowsPx), decisionsPx,
+            preferredPx: Math.max(0, (showsLargeQuestion ? ceilingPx ?? props.maxHeightPx : props.maxHeightPx) - fixedRowsPx), decisionsPx,
             ceilingPx: ceilingPx === null ? null : Math.max(0, ceilingPx - fixedRowsPx),
         });
-    }, [cardHeights, fixedRowsPx, props.maxHeightCeilingPx, props.maxHeightPx, shownRequests.length]);
+    }, [cardHeights, fixedRowsPx, props.maxHeightCeilingPx, props.maxHeightPx, shownRequests.length, showsLargeQuestion]);
     const scrollStyle = React.useMemo(() => ({ maxHeight: trayMaxHeightPx }), [trayMaxHeightPx]);
     const reportCardHeights = React.useCallback((cardId: string, heights: ApprovalPromptCardHeights | null) => setCardHeights((current) => {
         const previous = current.get(cardId);

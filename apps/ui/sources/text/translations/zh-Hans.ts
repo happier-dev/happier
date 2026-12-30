@@ -12757,6 +12757,8 @@ export const zhHans: TranslationStructure = {
       notePlaceholder: '添加备注（可选）',
       yourAnswer: '你的回答',
       pageMade: '为这个问题制作的页面',
+      pageMadeBy: ({ agent }: { agent: string }) => `${agent} 为这个问题制作的页面`,
+      pageNotePlaceholder: '还有什么要补充的吗？',
       pageReset: '恢复原样',
       pageUnavailable: '此处无法显示该页面。请在下方回答。',
       pageShowsNow: ({ answer }: { answer: string }) => `你自己改过回答。页面现在显示：${answer}`,

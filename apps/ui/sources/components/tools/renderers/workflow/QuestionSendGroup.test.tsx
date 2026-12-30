@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { Text } from '@/components/ui/text/Text';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 
 (
@@ -18,7 +19,7 @@ vi.mock('@/text', async () => {
   });
 });
 
-const { InlineQuestionSet, QuestionGroupAsker, QuestionSendBar, QuestionSendGroup, ReadyQuestionEntry, useInlineQuestionSendGroup } =
+const { InlineQuestionSet, QuestionGroupAsker, QuestionSendBar, QuestionSendGroup, ReadyQuestionEntry, useInlineQuestionSendGroup, useQuestionFootNote } =
   await import('./QuestionSendGroup');
 
 function question(id: string) {
@@ -243,5 +244,32 @@ describe('QuestionSendGroup', () => {
     expect(screen.findByTestId('question-group-summary')).toBeNull();
     expect(screen.getTextContent()).toContain('Home unavailable');
     expect(screen.getTextContent()).toContain('sessionWork.needsYou.answered:{"answered":1,"total":2}');
+  });
+
+  it("shows the only question's note beside the Send as it is typed, and takes it away with the question", async () => {
+    function Note({ text }: { text: string }) {
+      const note = React.useMemo(() => <Text testID="note">{text}</Text>, [text]);
+      useQuestionFootNote(note);
+      return null;
+    }
+    function Tray({ text }: { text: string | null }) {
+      const group = useInlineQuestionSendGroup(true);
+      if (!group) return null;
+      return (
+        <>
+          <InlineQuestionSet group={group} single onResults={() => {}}>
+            {text === null ? null : <Note text={text} />}
+          </InlineQuestionSet>
+          <QuestionSendBar group={group} chrome="inline" single questionCount={1} />
+        </>
+      );
+    }
+
+    const screen = await renderScreen(<Tray text="Bigger" />);
+    expect(screen.getTextContent()).toContain('Bigger');
+    await screen.update(<Tray text="Bigger, please" />);
+    expect(screen.getTextContent()).toContain('Bigger, please');
+    await screen.update(<Tray text={null} />);
+    expect(screen.findByTestId('note')).toBeNull();
   });
 });

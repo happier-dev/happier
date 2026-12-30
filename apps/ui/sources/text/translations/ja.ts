@@ -13340,6 +13340,8 @@ localTailscale: {
       notePlaceholder: 'メモを追加（任意）',
       yourAnswer: 'あなたの回答',
       pageMade: 'この質問のためのページ',
+      pageMadeBy: ({ agent }: { agent: string }) => `${agent} がこの質問のために作ったページ`,
+      pageNotePlaceholder: 'ほかに伝えることはありますか？',
       pageReset: '元に戻す',
       pageUnavailable: 'ここではページを表示できません。下で回答してください。',
       pageShowsNow: ({ answer }: { answer: string }) => `回答を自分で変更しました。ページの現在の内容：${answer}`,

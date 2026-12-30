@@ -10899,6 +10899,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         askUserQuestion: {
             yourAnswer: '你的回答',
             pageMade: '為這個問題製作的頁面',
+            pageMadeBy: ({ agent }: { agent: string }) => `${agent} 為這個問題製作的頁面`,
+            pageNotePlaceholder: '還有什麼要補充的嗎？',
             pageReset: '恢復原樣',
             pageUnavailable: '此處無法顯示該頁面。請在下方回答。',
             pageShowsNow: ({ answer }: { answer: string }) => `你自己改過回答。頁面現在顯示：${answer}`,

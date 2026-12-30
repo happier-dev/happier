@@ -12951,6 +12951,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       notePlaceholder: 'Добавьте заметку (необязательно)',
       yourAnswer: 'Ваш ответ',
       pageMade: 'Страница для этого вопроса',
+      pageMadeBy: ({ agent }: { agent: string }) => `Страница для этого вопроса от ${agent}`,
+      pageNotePlaceholder: 'Хотите что-то добавить?',
       pageReset: 'Как было',
       pageUnavailable: 'Здесь страницу показать нельзя. Ответьте ниже.',
       pageShowsNow: ({ answer }: { answer: string }) => `Вы изменили ответ сами. Сейчас на странице: ${answer}`,

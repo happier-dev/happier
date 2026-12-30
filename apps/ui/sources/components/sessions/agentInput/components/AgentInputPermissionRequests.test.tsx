@@ -169,6 +169,26 @@ describe('AgentInputPermissionRequests', () => {
         await screen.unmount();
     });
 
+    it('gives a question with a small page or pictures to compare all the room the composer leaves', async () => {
+        const asks = (content: object) => ({ id: 'q1', kind: 'user_action' as const, tool: 'AskUserQuestion', createdAt: null, arguments: { questions: [{
+            id: 'order', question: 'Which order?', selection: 'text', required: true, ...content,
+        }] } });
+        const trayHeight = async (content: object) => {
+            const screen = await renderScreen(<AgentInputPermissionRequests sessionId="s1" permissionRequests={[]} questionRequests={[asks(content)]}
+                permissionLocationsById={new Map()} metadata={null} canApprovePermissions maxHeightPx={300} maxHeightCeilingPx={520}
+                onContentSizeChange={() => {}} onLayout={() => {}} onScroll={() => {}} />);
+            const height = screen.findHostByTestId('agentInput.permissionRequests.scroll')?.props.style.maxHeight;
+            await screen.unmount();
+            return height;
+        };
+
+        const kept = { artifactId: 'kept-1', bodyVersion: 1, description: 'What the agent made' };
+        const choice = { id: 'mug', label: 'The breakfast mug' };
+        expect(await trayHeight({ page: kept })).toBe(520);
+        expect(await trayHeight({ selection: 'single', options: [{ ...choice, picture: kept }] })).toBe(520);
+        expect(await trayHeight({ selection: 'single', options: [choice] })).toBe(300);
+    });
+
     it('lets request controls handle their first tap while the native keyboard is open', async () => {
         const screen = await renderScreen(<AgentInputPermissionRequests sessionId="s1"
             permissionRequests={[{ id: 'p1', kind: 'permission', tool: 'execute', arguments: { command: 'pwd' }, createdAt: null }]}

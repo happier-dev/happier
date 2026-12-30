@@ -3,7 +3,7 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { Question, QuestionArtifactReference } from '@/components/tools/renderers/workflow/askUserQuestionContent';
-import { QuestionFields } from '@/components/tools/renderers/workflow/QuestionFields';
+import { QuestionFields, QuestionNoteField } from '@/components/tools/renderers/workflow/QuestionFields';
 import { QuestionHeldProposal, QuestionPageCard } from '@/components/tools/renderers/workflow/QuestionPageCard';
 import { QuestionPicture } from '@/components/tools/renderers/workflow/QuestionPicture';
 import type { QuestionFormState } from '@/components/tools/renderers/workflow/useQuestionForm';
@@ -70,14 +70,16 @@ export function QuestionPictureSpecimen(props: Readonly<{ scene: QuestionPicture
           form={form}
           canInteract
           onChange={setForm}
+          noteInFoot={paged}
           renderPicture={drawPicture}
           renderPage={(question) => (
-            <QuestionPageCard description={question.page?.description ?? ''} phase={scene === 'pageUnavailable' ? 'unavailable' : 'ready'} height={330} onReset={noop}>
+            <QuestionPageCard agentName="Claude" description={question.page?.description ?? ''} phase={scene === 'pageUnavailable' ? 'unavailable' : 'ready'} height={330} onReset={noop}>
               <SafeExpoImage source={{ uri: PAGE }} contentFit="contain" style={styles.guest} />
             </QuestionPageCard>
           )}
           renderHeldProposal={() => scene === 'pageHeld' ? <QuestionHeldProposal answer={ORDER} onTake={noop} /> : null}
         />
+        {paged ? <QuestionNoteField form={form} questionIndex={0} canInteract onChange={setForm} onPersonEdit={noop} /> : null}
       </View>
     </ScrollView>
   );

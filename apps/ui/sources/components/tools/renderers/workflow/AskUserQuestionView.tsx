@@ -22,6 +22,7 @@ import {
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { Icon } from '@/components/ui/icons/Icon';
 import { getAgentBehavior } from '@/agents/catalog/catalog';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
@@ -29,7 +30,7 @@ import { AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS } from '@/agents/registry/agentSc
 import type { PluginProjectionEditableSettingField } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { matchesQuestionFormRequest, PresentedQuestionRequest, useQuestionForm, type QuestionFormState } from './useQuestionForm';
-import { ReadyQuestionEntry, useQuestionSendGroup, WaitingQuestionEntry, type GroupedQuestionResult } from './QuestionSendGroup';
+import { ReadyQuestionEntry, useQuestionFootNote, useQuestionSendGroup, WaitingQuestionEntry, type GroupedQuestionResult } from './QuestionSendGroup';
 import { watchQuestionWithdrawal } from './watchQuestionWithdrawal';
 import { areAllQuestionsAnswered, buildQuestionFormAnswers, editFreeformAnswer, resolveFreeformAnswer } from './questionAnswers';
 import { describeQuestionResponseFailure, readQuestionSendFailure, sendQuestionAnswer } from './sendQuestionAnswer';
@@ -70,7 +71,7 @@ import { QuestionHelpLine } from '@/components/questions/askSomebody/QuestionHel
 import { QuestionMenu } from '@/components/questions/askSomebody/QuestionMenu';
 import { useQuestionHelp } from '@/components/questions/askSomebody/useQuestionHelp';
 import { QuestionAnswerPage, QuestionHeldAnswer, QuestionKeptPicture } from './QuestionAnswerMedia';
-import { QuestionFields } from './QuestionFields';
+import { QuestionFields, QuestionNoteField } from './QuestionFields';
 import { TellLeadNote } from './TellLeadNote';
 import { useAskUserQuestionAnsweredByLabel, useAskUserQuestionHandler } from './useAskUserQuestionHandler';
 import {
@@ -380,6 +381,9 @@ const styles = StyleSheet.create((theme) => ({
     footerInTray: {
         borderTopWidth: 0,
         paddingTop: theme.space.s4,
+    },
+    footerWithNote: {
+        flexWrap: { xs: 'wrap', md: 'nowrap' },
     },
     trayAnchor: {
         flexDirection: 'row',
@@ -961,6 +965,17 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         </PermissionDecisionButton>
     ) : null, [showActions, theme, isSubmitting, answerUnconfirmed, handleDismiss]);
 
+    // A small page is answered at one glance: what the person adds stands in the foot instead of the hint. A phone's
+    // tray keeps that room for the answer, so there the note follows the answer.
+    const pageAlone = (!grouped || sendFooter.single) && questions.length === 1 && questions[0]?.page !== undefined;
+    const noteInFoot = pageAlone && showActions && questions[0]?.canonical === true && questions[0].allowNote === true && !questions[0].isSecret
+        && !(dismissInBar && isPhone);
+    const noteField = React.useMemo(() => noteInFoot
+        ? <QuestionNoteField form={form} questionIndex={0} canInteract={canInteract} onChange={editForm} onPersonEdit={markPersonEdit} />
+        : null, [noteInFoot, form, canInteract, editForm, markPersonEdit]);
+    // The tray's Send stands in its own foot, so the note goes there with it.
+    useQuestionFootNote(dismissInBar ? noteField : null);
+
     if (questions.length === 0) return null;
 
     if (attachedTerminalNotice && tool.state !== 'completed') {
@@ -1216,7 +1231,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const footerHint = resolveAskUserQuestionFooterHint({ total: questions.length, answered: answeredCount });
     // A grouped question goes out with the set's one Send, so its own line would describe a button it lacks; while
     // the computer is away the agent has no next step.
-    const showsFooterHint = footerHint.kind === 'progress' || !computerAway && (!grouped || sendFooter?.single === true);
+    const showsFooterHint = !pageAlone && (footerHint.kind === 'progress' || !computerAway && (!grouped || sendFooter?.single === true));
     const recommendation = resolveAskUserQuestionRecommendation({ recommendation: questionV1?.recommendation, questions });
     // Enter on a chosen answer or in a one-line typed answer sends a complete form; in a group the group's one Send does.
     const submitFromKeyboard = () => {
@@ -1309,6 +1324,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                             serverId={source.serverId}
                             question={question}
                             page={question.page}
+                            agentName={agentId ? resolveAgentCatalogTitle(agentId) : null}
                             questionIndex={index}
                             form={form}
                             onProposal={applyPageProposal}
@@ -1321,6 +1337,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                             <QuestionHeldAnswer question={question} proposal={proposal} onTake={() => { takeHeldProposal(question, index); }} />
                         ) : null;
                     }}
+                    noteInFoot={noteInFoot}
                     onSubmitKey={submitFromKeyboard}
                     primaryAnswerRef={primaryAnswerRef}
                     renderAfterFields={index => {
@@ -1338,7 +1355,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     />
                 ) : null}
                 {showActions && (showsFooterHint || !dismissInBar) && (
-                    <View style={[styles.footer, inTray && styles.footerInTray]}>
+                    <View style={[styles.footer, (inTray || pageAlone) && styles.footerInTray, noteInFoot && styles.footerWithNote]}>
+                        {noteField}
                         {showsFooterHint ? (
                             <Text testID="ask-user-question.hint" style={styles.footerHint}>{formatFooterHint(footerHint)}</Text>
                         ) : null}

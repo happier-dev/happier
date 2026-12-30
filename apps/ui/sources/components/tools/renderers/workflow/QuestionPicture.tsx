@@ -68,6 +68,8 @@ const styles = StyleSheet.create((theme) => ({
   subject: {
     width: { xs: 72, md: 120 },
     height: { xs: 54, md: 90 },
+    // With room for it, the choices stand beside the picture too: it takes no height of its own.
+    marginBottom: { xs: 0, md: -90 },
     borderRadius: 9,
     overflow: 'hidden',
     backgroundColor: theme.colors.surface.inset,

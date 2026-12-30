@@ -83,6 +83,8 @@ export type FieldTextInputProps = Readonly<{
     minLines?: number;
     /** A multiline field grows with its text so the whole value stays visible (a decision, a title); `document` always does. */
     growWithText?: boolean;
+    /** The value is what gets sent, not one more thing to fill in: it reads in the heading's weight. */
+    strong?: boolean;
     /** `false` shows a value that can be read, selected and copied but not changed (an export). */
     editable?: boolean;
     /**
@@ -300,6 +302,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                     style={[
                         styles.input,
                         presentation === 'inline' ? styles.inputInline : null,
+                        props.strong && props.value ? styles.inputStrong : null,
                         presentation === 'headline' ? styles.inputHeadline : null,
                         // The input's text box inside the field box is the shared owner's.
                         inputMetrics,
@@ -354,6 +357,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     inputInline: {
         ...Typography.variant('reading', 'medium'),
+    },
+    inputStrong: {
+        ...Typography.default('semiBold'),
     },
     inputHeadline: {
         ...Typography.variant('display'),

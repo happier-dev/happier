@@ -41,6 +41,8 @@ type QuestionOutcome = Readonly<{
 type QuestionGroupState = Readonly<{
     ready: readonly GroupedQuestion[];
     dismissAction?: React.ReactNode;
+    /** What the person adds to the only question's answer, in the foot beside its Send. */
+    footNote?: React.ReactNode;
     total: number;
     /** Questions of the set whose given answer the Home keeps for the computer: nothing left to answer or send. */
     waiting: number;
@@ -140,6 +142,7 @@ function createReadyQuestionGroup() {
             return answer?.result ?? 'replaced';
         },
         settle,
+        showFootNote(footNote: React.ReactNode) { publish({ footNote }); },
         dispose() {
             for (const unsubscribe of detached.values()) unsubscribe();
             detached.clear();
@@ -219,6 +222,14 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
             moveOn: () => ref.current.moveOn?.() }, ready);
     }, [asker, group, id, label, ready, dismissAction, hasComposerReply, question.watchWithdrawal]);
     return null;
+}
+
+/** Hands the tray's only question's note field to the foot; null leaves the foot to the buttons. */
+export function useQuestionFootNote(note: React.ReactNode) {
+    const group = useQuestionSendGroup()?.group;
+    const shown = note !== null;
+    React.useLayoutEffect(() => { if (shown) group?.showFootNote(note); }, [group, note, shown]);
+    React.useLayoutEffect(() => shown ? () => group?.showFootNote(null) : undefined, [group, shown]);
 }
 
 /** Takes the place of its `ReadyQuestionEntry` while the Home keeps the question's answer. */
@@ -304,7 +315,7 @@ export function QuestionSendBar({ group, chrome, questionCount = 0, single = fal
 }>) {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
-    const { ready, total: grouped, waiting, sendingCount, dismissAction } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
+    const { ready, total: grouped, waiting, sendingCount, dismissAction, footNote } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
     const answered = sendingCount || ready.length;
     const total = Math.max(grouped, answered, questionCount - waiting);
     const label = t('sessionWork.needsYou.answered', { answered, total });
@@ -318,7 +329,8 @@ export function QuestionSendBar({ group, chrome, questionCount = 0, single = fal
     return (
         <QuestionSendFrame chrome={chrome}>
             <View style={[styles.sendBar, chrome === 'inline' ? styles.sendBarInline : null]}>
-                {single ? <View style={styles.singleAction}>{dismissAction}</View> : (
+                {single && footNote ? footNote : null}
+                {single ? <View style={[styles.singleAction, footNote ? styles.singleActionBesideNote : null]}>{dismissAction}</View> : (
                     <>
                         <HappierProgress label={label} theme={presentationTheme} semantics="image" segments={segments}
                             segmentGap={theme.space.s2} trackColor="transparent" height={theme.space.s4} style={styles.meter} />
@@ -425,6 +437,12 @@ const styles = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         alignItems: 'center',
         gap: theme.space.s12,
+    },
+    // Lab `.fo6`: the note takes the line, the buttons keep their own width beside it.
+    singleActionBesideNote: {
+        flexGrow: 0,
+        flexShrink: 0,
+        flexBasis: 'auto',
     },
     meter: {
         width: theme.space.s40,
