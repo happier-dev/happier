@@ -75,7 +75,7 @@ it.each(['long_lived', 'bounded'] as const)('answers only the named native reque
         nativeChoice: { requirementId: offer.requirementId, choiceId: choice.id } };
     }
 
-    async function waitForInput(localInputId: string, state: 'completed' | 'cancelled' = 'completed'): Promise<void> {
+    async function waitForInput(localInputId: string, state: 'completed' | 'cancelled' | 'failed' = 'completed'): Promise<void> {
       const observed = await execute('execution.run.get', { ...runAddress, waitForInputId: localInputId }, target);
       if (!observed.ok) throw new Error(`Standalone Run Get refused (${observed.errorCode})`);
       expect(ExecutionRunGetResponseSchema.parse(observed.result).run.inputTurns?.last)
@@ -88,12 +88,18 @@ it.each(['long_lived', 'bounded'] as const)('answers only the named native reque
     const firstResponse = await respond(firstAnswer);
     if (!firstResponse.ok) throw new Error(`Opening permission response refused (${firstResponse.errorCode})`);
     expect(firstResponse.result).toEqual({ ok: true });
-    // An open Run's turn that ends without an answer after the person said no counts as stopped by them.
-    await waitForInput(firstInputId, runClass === 'long_lived' ? 'cancelled' : 'completed');
+    await waitForInput(firstInputId, runClass === 'long_lived' ? 'cancelled' : 'failed');
 
     if (runClass === 'bounded') {
-      const completed = await execute('execution.run.wait', { ...runAddress, timeoutSeconds: 30 }, target);
-      expect(completed).toMatchObject({ ok: true, result: { ok: true, status: 'succeeded' } });
+      expect(await execute('execution.run.wait', { ...runAddress, timeoutSeconds: 30 }, target))
+        .toMatchObject({
+          ok: true,
+          result: {
+            ok: true,
+            status: 'failed',
+            result: { run: { error: { code: 'execution_run_tool_refused', refusedTool: { name: 'Write' } } } },
+          },
+        });
       const previousClaude = (await readFakeClaudeLogEvents(fakeClaudeLog))
         .find(event => event.type === 'permission_write_answer')?.invocationId;
       expect(typeof previousClaude).toBe('string');
