@@ -112,8 +112,8 @@ describe('ExitPlanToolView', () => {
             },
         };
         const tree = await renderView(makeRunningTool());
-        expect(tree.findAllByTestId('exit-plan-approve')).toHaveLength(0);
-        expect(tree.findAllByTestId('exit-plan-reject')).toHaveLength(0);
+        expect(tree.findAllByTestId('plan-card-start')).toHaveLength(0);
+        expect(tree.findAllByTestId('plan-card-decline')).toHaveLength(0);
         expect(tree.findAllByTestId('exit-plan-request-changes')).toHaveLength(0);
         expect(sessionAllow).not.toHaveBeenCalled();
         expect(sessionDeny).not.toHaveBeenCalled();
@@ -125,14 +125,14 @@ describe('ExitPlanToolView', () => {
             await tree.pressByTestIdAsync('exit-plan-request-changes');
             await act(async () => { tree.changeTextByTestId('exit-plan-request-changes-input', 'Change the plan'); });
         }
-        const button = tree.findByTestId(action === 'request-changes' ? 'exit-plan-request-changes-send' : `exit-plan-${action}`);
+        const button = tree.findByTestId(action === 'request-changes' ? 'exit-plan-request-changes-send' : action === 'approve' ? 'plan-card-start' : 'plan-card-decline');
         expect(button).toBeTruthy();
         const onPress: () => unknown = button!.props.onPress;
         await retirePlanRequest();
         await act(async () => { await onPress(); });
         expect(sessionAllow).not.toHaveBeenCalled();
         expect(sessionDeny).not.toHaveBeenCalled();
-        expect(tree.findAllByTestId('exit-plan-approve')).toHaveLength(0);
+        expect(tree.findAllByTestId('plan-card-start')).toHaveLength(0);
         expect(collectHostText(tree)).not.toContain('tools.exitPlanMode.responded');
     });
 
@@ -163,11 +163,11 @@ describe('ExitPlanToolView', () => {
         const tree = await renderView(makeRunningTool());
 
         await act(async () => {
-            await tree.pressByTestIdAsync('exit-plan-approve');
+            await tree.pressByTestIdAsync('plan-card-start');
         });
 
         expect(sessionAllow).toHaveBeenCalledTimes(1);
-        expect(sessionAllow).toHaveBeenCalledWith({ id: 'perm1', approved: true });
+        expect(sessionAllow).toHaveBeenCalledWith({ id: 'perm1', approved: true, requestCreatedAt: 1 });
         expect(sendMessage).toHaveBeenCalledTimes(0);
         expect(collectHostText(tree)).toContain('tools.exitPlanMode.responded');
     });
@@ -180,7 +180,7 @@ describe('ExitPlanToolView', () => {
                 { id: 'verify', title: 'Verify the result', blockedBy: ['prepare'], baseFromTaskId: 'prepare' },
             ],
         } }));
-        expect(tree.findByTestId('exit-plan-approve')).toBeTruthy();
+        expect(tree.findByTestId('plan-card-start')).toBeTruthy();
         expect(collectHostText(tree)).toEqual(expect.arrayContaining(['Prepare the project', 'Verify the result']));
     });
 
@@ -189,7 +189,7 @@ describe('ExitPlanToolView', () => {
             plan: 'Fix an issue.',
             tasks: [{ id: 'fix', title: 'Fix the issue', blockedBy: ['fix'] }],
         } }));
-        await tree.pressByTestIdAsync('exit-plan-approve');
+        await tree.pressByTestIdAsync('plan-card-start');
         expect(sessionAllow).not.toHaveBeenCalled();
         expect(tree.findByTestId('exit-plan-request-changes')).toBeTruthy();
         expect(tree.root.findByType(WebAlertModal).props.config).toMatchObject({
@@ -260,11 +260,11 @@ describe('ExitPlanToolView', () => {
         const tree = await renderView(makeRunningTool());
 
         await act(async () => {
-            await tree.pressByTestIdAsync('exit-plan-reject');
+            await tree.pressByTestIdAsync('plan-card-decline');
         });
 
         expect(sessionDeny).toHaveBeenCalledTimes(1);
-        expect(sessionDeny).toHaveBeenCalledWith({ id: 'perm1', approved: false });
+        expect(sessionDeny).toHaveBeenCalledWith({ id: 'perm1', approved: false, requestCreatedAt: 1 });
         expect(sendMessage).toHaveBeenCalledTimes(0);
     });
 
@@ -285,7 +285,7 @@ describe('ExitPlanToolView', () => {
         });
 
         expect(sessionDeny).toHaveBeenCalledTimes(1);
-        expect(sessionDeny).toHaveBeenCalledWith({ id: 'perm1', approved: false, reason: 'Please change step 2' });
+        expect(sessionDeny).toHaveBeenCalledWith({ id: 'perm1', approved: false, requestCreatedAt: 1, reason: 'Please change step 2' });
         expect(sendMessage).toHaveBeenCalledTimes(0);
     });
 
@@ -295,11 +295,11 @@ describe('ExitPlanToolView', () => {
         const tree = await renderView(makeRunningTool({ id: 'toolu_reconnect', permission: undefined }));
 
         await act(async () => {
-            await tree.pressByTestIdAsync('exit-plan-approve');
+            await tree.pressByTestIdAsync('plan-card-start');
         });
 
         expect(sessionAllow).toHaveBeenCalledTimes(1);
-        expect(sessionAllow).toHaveBeenCalledWith({ id: 'toolu_reconnect', approved: true });
+        expect(sessionAllow).toHaveBeenCalledWith({ id: 'toolu_reconnect', approved: true, requestCreatedAt: 1 });
         expectNoAlert(tree);
     });
 
@@ -309,11 +309,11 @@ describe('ExitPlanToolView', () => {
         const tree = await renderView(makeRunningTool({ id: 'toolu_reconnect', permission: undefined }));
 
         await act(async () => {
-            await tree.pressByTestIdAsync('exit-plan-reject');
+            await tree.pressByTestIdAsync('plan-card-decline');
         });
 
         expect(sessionDeny).toHaveBeenCalledTimes(1);
-        expect(sessionDeny).toHaveBeenCalledWith({ id: 'toolu_reconnect', approved: false });
+        expect(sessionDeny).toHaveBeenCalledWith({ id: 'toolu_reconnect', approved: false, requestCreatedAt: 1 });
         expectNoAlert(tree);
     });
 
@@ -335,7 +335,7 @@ describe('ExitPlanToolView', () => {
         });
 
         expect(sessionDeny).toHaveBeenCalledTimes(1);
-        expect(sessionDeny).toHaveBeenCalledWith({ id: 'toolu_reconnect', approved: false, reason: 'Please change step 2' });
+        expect(sessionDeny).toHaveBeenCalledWith({ id: 'toolu_reconnect', approved: false, requestCreatedAt: 1, reason: 'Please change step 2' });
         expectNoAlert(tree);
     });
 
@@ -379,8 +379,8 @@ describe('ExitPlanToolView', () => {
 
     it('hides actions without any permission request id', async () => {
         const tree = await renderView(makeRunningTool({ id: undefined, permission: undefined }));
-        expect(tree.findAllByTestId('exit-plan-approve')).toHaveLength(0);
-        expect(tree.findAllByTestId('exit-plan-reject')).toHaveLength(0);
+        expect(tree.findAllByTestId('plan-card-start')).toHaveLength(0);
+        expect(tree.findAllByTestId('plan-card-decline')).toHaveLength(0);
         expectNoAlert(tree);
     });
 
@@ -393,8 +393,8 @@ describe('ExitPlanToolView', () => {
             },
         });
 
-        expect(tree.findAllByTestId('exit-plan-approve')).toHaveLength(0);
-        expect(tree.findAllByTestId('exit-plan-reject')).toHaveLength(0);
+        expect(tree.findAllByTestId('plan-card-start')).toHaveLength(0);
+        expect(tree.findAllByTestId('plan-card-decline')).toHaveLength(0);
 
         expect(sessionAllow).toHaveBeenCalledTimes(0);
         expect(sessionDeny).toHaveBeenCalledTimes(0);
@@ -407,8 +407,8 @@ describe('ExitPlanToolView', () => {
             React.createElement(ExitPlanToolView, makeToolViewProps(makeRunningTool(), { sessionId: 's1' })),
             createTestSessionTranscriptSource(),
         );
-        expect(screen.findAllByTestId('exit-plan-approve')).toHaveLength(0);
-        expect(screen.findAllByTestId('exit-plan-reject')).toHaveLength(0);
+        expect(screen.findAllByTestId('plan-card-start')).toHaveLength(0);
+        expect(screen.findAllByTestId('plan-card-decline')).toHaveLength(0);
         expect(sessionAllow).not.toHaveBeenCalled();
         expect(sessionDeny).not.toHaveBeenCalled();
     });

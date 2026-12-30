@@ -1,7 +1,7 @@
 import renderer from 'react-test-renderer';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDeferred, createSessionFixture, findTestInstanceByTypeContainingText, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { collectHostText, createDeferred, createSessionFixture, findTestInstanceByTypeContainingText, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -24,7 +24,7 @@ installSessionMessageCardCommonModuleMocks({
         return createTextModuleMock({
             translate: (key: string, _vars?: any) => {
                 if (key === 'session.planOutput.title') return 'Plan';
-                if (key === 'session.planOutput.adoptPlan') return 'Adopt plan';
+                if (key === 'session.planOutput.startWork') return 'Start work';
                 if (key === 'session.planOutput.sending') return 'Sending';
                 if (key === 'session.planOutput.recommendedBackend') return 'Recommended backend';
                 if (key === 'session.planOutput.risks') return 'Risks';
@@ -78,7 +78,7 @@ describe('PlanOutputMessageCard (selection)', () => {
     ] }]])));
     expect(screen.findAllHostsByTestId('find-match-current').map((node) => node.children.join(''))).toEqual(['needle']);
     expect(screen.findAllHostsByTestId('find-match-all')).toHaveLength(0);
-    expect(screen.getTextContent()).toContain('Adopt plan');
+    expect(screen.getTextContent()).toContain('Start work');
     await act(() => store.clear());
     expect(screen.findAllHostsByTestId('find-match-current')).toHaveLength(0);
     expect(screen.getTextContent()).toContain('needle summary');
@@ -93,7 +93,7 @@ describe('PlanOutputMessageCard (selection)', () => {
     const screen = await renderScreen(<PlanOutputMessageCard payload={payload} sessionId="s1" canSendMessages />);
     const { MarkdownView } = await import('@/components/markdown/MarkdownView');
     expect(screen.findAllByType(MarkdownView).map((node) => node.props.markdown))
-      .toEqual(['Key it by **route**.', '**Modal:** use `useRouteKey`', 'Needs `RouteKind`', '- **one**\n- two', 'Run `resize`']);
+      .toEqual(['Key it by **route**.', 'Run `resize`', '**Modal:** use `useRouteKey`', '- **one**\n- two', 'Needs `RouteKind`']);
     expect(projectPlanOutputFindText(payload).filter((block) => block.format === 'markdown')).toHaveLength(5);
   });
 
@@ -202,7 +202,7 @@ describe('PlanOutputMessageCard (selection)', () => {
     );
 
     await act(async () => {
-      await pressTestInstanceAsync(screen.findByTestId('adopt-plan-button')!);
+      await pressTestInstanceAsync(screen.findByTestId('plan-card-start')!);
     });
 
     try {
@@ -214,11 +214,12 @@ describe('PlanOutputMessageCard (selection)', () => {
     }
     await waitForHomeGovernance(() => expect(submitMessageSpy).toHaveBeenCalledTimes(1));
     expect(submitMessageSpy.mock.calls[0]?.[0]).toBe('s1');
+    expect(submitMessageSpy.mock.calls[0]?.[4]).toMatchObject({ localId: 'plan-start:run_1:10' });
     const submitted = String(submitMessageSpy.mock.calls[0]?.[1] ?? '');
     const [command, body] = submitted.split('\n');
     expect(command).toBe('@happier/plan.adopt');
     const adopted = JSON.parse(body!);
-    expect(adopted).toMatchObject({ tasks, taskIds: [
+    expect(adopted).toMatchObject({ generatedAtMs: 10, tasks, taskIds: [
       { planTaskId: 'implement', taskId: expect.stringMatching(/^plan-/) },
       { planTaskId: 'verify', taskId: expect.stringMatching(/^plan-/) },
     ] });
@@ -238,6 +239,54 @@ describe('PlanOutputMessageCard (selection)', () => {
     expect(submitted).not.toContain('tasks.internal.delete');
   });
 
+  it('renders Run checks in the shared PlanCard', async () => {
+    const screen = await renderScreen(<PlanOutputMessageCard sessionId="s1" canSendMessages={false} payload={{
+      kind: 'plan_output.v1',
+      runRef: { runId: 'run_1', callId: 'call_1', backendId: 'claude' },
+      generatedAtMs: 10,
+      summary: 'Fix the failing check',
+      sections: [{ title: 'Reproduce', items: ['Run the suite'] }],
+      checks: [{ name: 'Regression suite', measure: 'All pass' }],
+    }} />);
+    expect(screen.findByTestId('plan-card')).toBeTruthy();
+    expect(collectHostText(screen.tree)).toContain('Regression suite');
+    expect(screen.findByTestId('plan-card-start')).toBeNull();
+  });
+
+  it('shows running work only for the turn started by this exact plan input, including on reopen', async () => {
+    await loadSyncSingletonForTests();
+    const submit = await captureLeadMessage();
+    const { installSessionActionFixture } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const serverId = await homes.addHome({ name: 'Planning Home', serverUrl: 'https://plan-turn.test',
+      serverIdentityId: 'srv_plan_turn', accountId: 'owner', currentAccount: true });
+    const sessionId = 'plan-turn';
+    const element = <PlanOutputMessageCard sessionId={sessionId} serverId={serverId} canSendMessages payload={{
+      runRef: { runId: 'test-run', callId: 'call', backendId: 'codex' },
+      generatedAtMs: 42, summary: 'The current plan',
+    }} />;
+    const screen = await renderScreen(element);
+    await screen.pressByTestIdAsync('plan-card-start');
+    const localId = submit.mock.calls[0]?.[4]?.localId;
+    expect(localId).toBe('plan-start:test-run:42');
+    await act(() => {
+      installSessionActionFixture({ homes, storage, serverId, session: {
+        id: sessionId, latestTurnAuthorityInput: { turnId: 'another-turn', localId: 'plan-start:test-run:41', observedAt: 50 },
+      } });
+    });
+    expect(screen.getTextContent()).toContain('planOutput.startQueued');
+    expect(screen.getTextContent()).not.toContain('planOutput.youStarted');
+    await act(() => {
+      installSessionActionFixture({ homes, storage, serverId, session: {
+        id: sessionId, latestTurnAuthorityInput: { turnId: 'our-turn', localId, observedAt: 51 },
+      } });
+    });
+    expect(screen.getTextContent()).toContain('planOutput.youStarted');
+    expect(screen.findByTestId('plan-card-start')).toBeNull();
+    const reopened = await renderScreen(element);
+    expect(reopened.getTextContent()).toContain('planOutput.youStarted');
+  });
+
   it('fails closed if a retained adopt callback is invoked after the transcript becomes read-only', async () => {
     const submitMessageSpy = await captureLeadMessage();
     const payload: any = {
@@ -251,7 +300,7 @@ describe('PlanOutputMessageCard (selection)', () => {
     const screen = await renderScreen(
       <PlanOutputMessageCard payload={payload} sessionId="s1" canSendMessages />,
     );
-    const retainedOnPress = screen.findByTestId('adopt-plan-button')!.props.onPress;
+    const retainedOnPress = screen.findByTestId('plan-card-start')!.props.onPress;
 
     await screen.update(
       <PlanOutputMessageCard payload={payload} sessionId="s1" canSendMessages={false} />,
@@ -262,7 +311,7 @@ describe('PlanOutputMessageCard (selection)', () => {
     });
 
     expect(submitMessageSpy).not.toHaveBeenCalled();
-    expect(screen.findByTestId('adopt-plan-button')).toBeNull();
+    expect(screen.findByTestId('plan-card-start')).toBeNull();
   });
 
   it.each(['transcript', 'run'] as const)('adopts a plan from the %s on its original Home', async (surface) => {
@@ -311,6 +360,8 @@ describe('PlanOutputMessageCard (selection)', () => {
     const pending = new Map([serverId, focusedId].map(id => [id, createSessionPendingHttpBoundary(sessionId)] as const));
     const pendingPath = `/v2/sessions/${sessionId}/pending`;
     for (const [id, boundary] of pending) {
+      homes.answer(id, 'GET /v1/tasks', { body: { tasks: [], selectionApplied: true } });
+      homes.answer(id, 'GET /v1/kv', { body: { items: [] } });
       homes.answer(id, 'POST /v1/kv/bulk', { body: { values: [] } });
       homes.answer(id, 'GET /v1/tasks', { body: { tasks: [] } });
       homes.answer(id, 'POST /v1/kv', { select: input => {
@@ -337,7 +388,7 @@ describe('PlanOutputMessageCard (selection)', () => {
           text: '', meta: { happier: meta } } })
       : renderExecutionRunStructuredMeta({ sessionId, serverId, interaction, meta, presentation: 'page' });
     const screen = await renderScreen(card!);
-    await screen.pressByTestIdAsync('adopt-plan-button');
+    await screen.pressByTestIdAsync('plan-card-start');
 
     await waitForHomeGovernance(() => {
       const deliveries = [...pending].flatMap(([id, boundary]) => [...boundary.enqueued.values()]
@@ -377,11 +428,11 @@ describe('PlanOutputMessageCard (selection)', () => {
     expect(findTextNode('Plan').props.selectable).toBe(true);
     const { MarkdownView } = await import('@/components/markdown/MarkdownView');
     const prose = screen.findAllByType(MarkdownView);
-    expect(prose.map((node) => node.props.markdown)).toEqual(['Do the thing', 'one', 'two', 'risk1', 'd1']);
+    expect(prose.map((node) => node.props.markdown)).toEqual(['Do the thing', 'one', 'two', 'd1', 'risk1']);
     expect(prose.every((node) => node.props.selectable !== false)).toBe(true);
     expect(findTextNode('Steps').props.selectable).toBe(true);
 
     // Action label: keep taps reliable; selection is not necessary here.
-    expect(findTextNode('Adopt plan').props.selectable).not.toBe(true);
+    expect(findTextNode('Start work').props.selectable).not.toBe(true);
   });
 });

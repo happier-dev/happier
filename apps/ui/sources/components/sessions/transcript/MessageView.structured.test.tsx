@@ -1829,8 +1829,8 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
             />,
         );
 
-        expect(screen.findByTestId('adopt-plan-button')).not.toBeNull();
-        await screen.pressByTestIdAsync('adopt-plan-button');
+        expect(screen.findByTestId('plan-card-start')).not.toBeNull();
+        await screen.pressByTestIdAsync('plan-card-start');
 
         expect(submitMessageSpy).toHaveBeenCalledTimes(1);
         expect(submitMessageSpy.mock.calls[0]?.[0]).toBe('s1');
@@ -2004,7 +2004,7 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
             />,
             { interaction, navigate: null },
         );
-        const adopt = screen.findByTestId('adopt-plan-button');
+        const adopt = screen.findByTestId('plan-card-start');
         if (adopt) {
             await act(async () => {
                 await adopt.props.onPress?.();

@@ -6,7 +6,7 @@ import { PermissionFooter } from './PermissionFooter';
 import { PendingPromptPointer } from './PendingPromptPointer';
 
 type ToolPermissionFooterInput = Pick<ComponentProps<typeof PermissionFooter>,
-    'toolName' | 'serverId' | 'messageId' | 'metadata' | 'canApprovePermissions' | 'disabledReason'> & Readonly<{
+    'toolName' | 'serverId' | 'messageId' | 'metadata' | 'canApprovePermissions' | 'disabledReason' | 'hasPlanView'> & Readonly<{
     tool: ToolCall;
     sessionId?: string | null;
     showPrompt: boolean;

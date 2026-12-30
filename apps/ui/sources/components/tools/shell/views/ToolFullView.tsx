@@ -21,6 +21,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { t } from '@/text';
 import { normalizeToolCallForRendering } from "@happier-dev/session-core/tools";
 import { useToolAnswerWaits } from '../permissions/useToolAnswerWaits';
+import { NativePlanApprovalScope } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
 import { useSetting } from '@/sync/domains/state/storage';
 import { TextSelectabilityScope } from '@/components/ui/text/Text';
@@ -240,11 +241,14 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
 
     const showPermissionPromptsInTranscript = resolvedPermissionPromptSurface === 'transcript';
 
+    const structuredPage = usesStructuredToolDetailsPage(normalizedToolName)
+        || (normalizedToolName === 'Read' && toolForRendering.state === 'error');
     const permissionFooter = renderToolPermissionFooter({
         tool: toolForRendering, toolName: normalizedToolName, sessionId: normalizedSessionId,
         serverId: serverId ?? undefined, metadata: metadata || null,
         canApprovePermissions: interaction.canApprovePermissions, disabledReason: interaction.permissionDisabledReason,
         showPrompt: (showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits,
+        hasPlanView: !outputExpired && !structuredPage && Boolean(SpecializedFullView),
     });
 
     const handleToggleDebug = React.useCallback(() => {
@@ -375,8 +379,6 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         );
     }
 
-    const structuredPage = usesStructuredToolDetailsPage(normalizedToolName)
-        || (normalizedToolName === 'Read' && toolForRendering.state === 'error');
     const page = (
         <ItemList testID="tool-details-page">
             {renderedHeader}
@@ -414,7 +416,11 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
             {debugSection}
         </ItemList>
     );
-    return <CopyToolApprovalScope tool={toolForRendering} serverId={serverId ?? null}>{page}</CopyToolApprovalScope>;
+    return (
+        <NativePlanApprovalScope toolName={normalizedToolName} request={toolForRendering.permission} input={toolForRendering.input}>
+            <CopyToolApprovalScope tool={toolForRendering} serverId={serverId ?? null}>{page}</CopyToolApprovalScope>
+        </NativePlanApprovalScope>
+    );
 }
 
 const styles = StyleSheet.create((theme) => ({

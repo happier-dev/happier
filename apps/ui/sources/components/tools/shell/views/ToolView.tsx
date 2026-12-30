@@ -15,6 +15,7 @@ import { Metadata } from '@happier-dev/session-core/state';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { PendingPromptPointer } from '../permissions/PendingPromptPointer';
 import { useToolAnswerWaits } from '../permissions/useToolAnswerWaits';
+import { NativePlanApprovalScope } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
 import { usePendingPromptLanding } from '../permissions/usePendingPromptPrimaryFocus';
 import { resolvePermissionRequestId } from '@/components/tools/renderers/core/resolvePermissionRequestId';
@@ -444,6 +445,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     const coarsePrimaryPointer = useCoarsePrimaryPointer();
 
     return (
+        <NativePlanApprovalScope toolName={normalizedToolName} request={toolForRendering.permission} input={toolForRendering.input}>
         <TranscriptRowSeqProvider value={transcriptSeq}>
         <TranscriptJumpAttention
             sessionAddress={transcriptSource.sessionId === sessionId ? normalizeSessionAddress(transcriptSource.serverId, sessionId) : null}
@@ -577,6 +579,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                 tool: toolForRendering, toolName: normalizedToolName, sessionId, serverId: props.serverId, messageId,
                 metadata: props.metadata, canApprovePermissions: viewerCanAnswer, disabledReason: interaction.permissionDisabledReason,
                 showPrompt: (showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits,
+                hasPlanView: isBodyVisible && !headerModel.shouldHideBodyPermanently,
                 composerPointer: !showPermissionPromptsInTranscript && isWaitingForPermission ? 'card' : undefined,
             })}
             {normalizedToolName === 'Script' && sessionId ? (
@@ -615,6 +618,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             approvalRequests={matchingApprovalRequests}
             mediaPreviewEnabled={'canPreviewMedia' in interaction && interaction.canPreviewMedia === true} />
         </TranscriptRowSeqProvider>
+        </NativePlanApprovalScope>
     );
 });
 

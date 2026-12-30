@@ -1,0 +1,152 @@
+import * as React from 'react';
+import {
+    InternalTaskCreateOutputSchema,
+    InternalTaskReadOutputSchema,
+    type InternalTaskPlanCreateAppliedSchema,
+    type InternalTaskPlanCreateInputSchema,
+} from '@happier-dev/protocol/actions/internalTaskActions';
+import { buildTriageEntryPageV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/triage-protocol/v1';
+
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
+import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { selectSessionDisplayNameSource, storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
+import { readSessionOwnTitle } from '@/utils/sessions/sessionUtils';
+
+import { canSavePlanTasks, type PlanTaskSaveState } from './planTaskSaveState';
+
+type PlanInput = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan'];
+type OfferedPlan = Readonly<Omit<PlanInput, 'copy' | 'tasks'> & {
+    serverId?: string | null;
+    tasks: Readonly<PlanInput['tasks']>;
+    visible: boolean;
+}>;
+type SavedPlanTasks = Pick<ReturnType<typeof InternalTaskPlanCreateAppliedSchema.parse>, 'jobTaskId' | 'tasks'>;
+type ActionReply = ReturnType<typeof InternalTaskCreateOutputSchema.parse> | ReturnType<typeof InternalTaskReadOutputSchema.parse>;
+type Presentation = Readonly<{ state: PlanTaskSaveState; saved?: SavedPlanTasks; openTaskId?: string }>;
+
+const UNSAVED: Presentation = { state: { kind: 'unsaved' } };
+const UNSURE: Presentation = { state: { kind: 'unsure' } };
+
+function presentReply(reply: ActionReply | null, operation: 'lookup' | 'check' | 'save' | 'copy'): Presentation | null {
+    if (reply?.status === 'plan_applied') {
+        const { jobTaskId, tasks } = reply;
+        const openTaskId = jobTaskId ?? tasks[0]?.taskId;
+        return { state: { kind: 'saved', count: tasks.length }, saved: { jobTaskId, tasks }, openTaskId };
+    }
+    if (reply?.status === 'refused') {
+        if (reply.reason === 'task_plan_changed' && 'jobTaskId' in reply) {
+            return { state: { kind: 'changed' }, openTaskId: reply.jobTaskId };
+        }
+        if (reply.reason === 'task_plan_deleted') return { state: { kind: 'deleted' } };
+        if (operation === 'lookup') return null;
+        if (operation === 'check') return reply.reason === 'task_plan_not_saved' ? { state: { kind: 'absent' } } : UNSURE;
+        return { state: { kind: 'refused', reason: reply.reason } };
+    }
+    return operation === 'lookup' ? null : UNSURE;
+}
+
+type Offer = {
+    presented: Presentation;
+    lookedUp: boolean;
+    lastWrite?: PlanInput;
+    pending?: Promise<SavedPlanTasks | null>;
+};
+
+/** Presents the bound Account's Task-owner answers for the offer currently on the card. */
+export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, title, tasks, visible }: OfferedPlan) {
+    const home = serverId ?? resolveServerIdForSessionIdFromLocalCache(sessionId);
+    const { binding, executeValue, isCurrent, ready, resolution } = useMountedActionExecution(home);
+    const scope = resolution.kind === 'bound' ? resolution.scope : null;
+    const accountId = scope?.accountId;
+    const scopedServerId = scope?.serverId;
+
+    // Include local Task ids since the writer returns a mapping for this particular offer.
+    const offerKey = React.useMemo(() => JSON.stringify([home, scopedServerId, accountId, sessionId, kind, id, tasks]),
+        [home, scopedServerId, accountId, sessionId, kind, id, tasks]);
+    const offer = React.useMemo<Offer>(() => ({ presented: UNSAVED, lookedUp: false }), [offerKey]);
+    const active = React.useRef<Offer | null>(null);
+    React.useLayoutEffect(() => {
+        active.current = offer;
+        return () => { active.current = null; };
+    }, [offer]);
+
+    const [published, setPublished] = React.useState<{ offer: Offer; value: Presentation } | null>(null);
+    const { state, saved = null, openTaskId } = published?.offer === offer ? published.value : UNSAVED;
+    const publish = React.useCallback((value: Presentation) => {
+        offer.presented = value;
+        setPublished({ offer, value });
+    }, [offer]);
+
+    const makePlan = React.useCallback((copy = false): PlanInput => {
+        const lead = !title && scopedServerId ? selectSessionDisplayNameSource(storage.getState(), sessionId, scopedServerId) : null;
+        const jobTitle = title || (lead && readSessionOwnTitle(lead));
+        return { sessionId, source: { kind, id }, tasks: [...tasks], ...(jobTitle ? { title: jobTitle } : {}), ...(copy ? { copy: true } : {}) };
+    }, [sessionId, kind, id, tasks, title, scopedServerId]);
+
+    const ask = React.useCallback(async (plan: PlanInput, read: boolean): Promise<ActionReply | null> => {
+        try {
+            return read
+                ? InternalTaskReadOutputSchema.parse(await executeValue('tasks.internal.read', { plan }))
+                : InternalTaskCreateOutputSchema.parse(await executeValue('tasks.internal.create', { plan },
+                    { confirmed: true, retainEffectResult: true }));
+        } catch {
+            // The Task owner may have committed even when its reply could not be read.
+            return null;
+        }
+    }, [executeValue]);
+
+    React.useEffect(() => {
+        if (!visible || !ready || tasks.length === 0 || offer.lookedUp || offer.presented !== UNSAVED) return;
+        offer.lookedUp = true;
+        void ask(makePlan(), true).then(reply => {
+            if (active.current !== offer || !isCurrent() || offer.presented !== UNSAVED) return;
+            const result = presentReply(reply, 'lookup');
+            if (result) publish(result);
+        });
+    }, [visible, ready, tasks.length, offer, ask, makePlan, isCurrent, publish]);
+
+    const run = React.useCallback((operation: 'check' | 'save' | 'copy'): Promise<SavedPlanTasks | null> => {
+        if (active.current !== offer || tasks.length === 0) return Promise.resolve(null);
+        if (!binding || !isCurrent()) {
+            if (operation === 'save' && !offer.pending && canSavePlanTasks(offer.presented.state)) publish({ state: { kind: 'refused', reason: 'task_scope_mismatch' } });
+            return Promise.resolve(null);
+        }
+        if (offer.pending) return offer.pending;
+        const { state, saved } = offer.presented;
+        if (operation === 'save' && state.kind === 'saved') return Promise.resolve(saved ?? null);
+        const allowed = operation === 'check' ? state.kind === 'unsure'
+            : operation === 'copy' ? state.kind === 'changed' || state.kind === 'deleted'
+                : canSavePlanTasks(state);
+        if (!allowed) return Promise.resolve(null);
+
+        // A Check after a lost copy reply must use that copy's input, including its copy bit.
+        const plan = operation === 'copy' ? makePlan(true) : offer.lastWrite ?? makePlan();
+        if (operation !== 'check') offer.lastWrite = plan;
+        publish({ state: { kind: operation === 'check' ? 'checking' : 'saving' } });
+        const account = readServerAccountScopeOwnerLifetime(binding);
+        const pending = ask(plan, operation === 'check').then(reply => {
+            // Another offer or Account never gets this answer. Leaving the page keeps it, so a pressed Start still goes on.
+            if ((active.current !== null && active.current !== offer) || !account.isCurrent()) return null;
+            const result = presentReply(reply, operation) ?? UNSURE;
+            publish(result);
+            return result.saved ?? null;
+        }).finally(() => { offer.pending = undefined; });
+        offer.pending = pending;
+        return pending;
+    }, [binding, offer, isCurrent, tasks.length, publish, ask, makePlan]);
+
+    // Task pages show the App's own Account; a plan on another Home has none to open here.
+    const appScope = useActiveServerAccountScope();
+    const openHref = openTaskId && accountId && areServerAccountScopesEqual(appScope, scope)
+        ? buildPluginAppPageRoutePath(buildTriageEntryPageV1({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(openTaskId, accountId) }))
+        : null;
+    return {
+        state, saved,
+        openHref,
+        save: React.useCallback(() => run('save'), [run]),
+        check: React.useCallback(() => run('check'), [run]),
+        saveAsNew: React.useCallback(() => run('copy'), [run]),
+    };
+}

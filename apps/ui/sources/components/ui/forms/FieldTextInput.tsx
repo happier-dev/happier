@@ -232,7 +232,8 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
             const height = event.nativeEvent.contentSize?.height;
             if (typeof height === 'number' && Number.isFinite(height) && height > 0) setMeasured({ height: Math.ceil(height), minLines });
         }, [minLines]);
-        const contentHeight = measured !== null && measured.minLines === minLines ? measured.height : null;
+        const sizedByBrowser = grows && browserSizesFieldsToText();
+        const contentHeight = !sizedByBrowser && measured !== null && measured.minLines === minLines ? measured.height : null;
         return (
             <HappierFieldTextBox
                 themeSurface={{ surface: 'input', part: 'root', state: surfaceState }}
@@ -293,6 +294,8 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                     multiline={multiline}
                     editable={filledSecretDocument ? false : editable}
                     {...(Platform.OS === 'web' ? {} : { hitSlop: hitArea.hitSlop, onLayout: hitArea.onLayout })}
+                    // A browser's text area is two rows high until told otherwise, and that would count as its text's height.
+                    {...(grows && Platform.OS === 'web' ? { rows: minLines ?? HAPPIER_FIELD_TEXT_METRICS.defaultMultilineLines } : {})}
                     {...(grows ? { onContentSizeChange: handleContentSizeChange, scrollEnabled: false } : {})}
                     style={[
                         styles.input,
@@ -305,6 +308,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                         props.monospace && !props.secretDocument && (props.value || props.placeholderIsValue) ? styles.inputMono : null,
                         // A one-line field too narrow for its placeholder ends it with an ellipsis, never a clipped word.
                         Platform.OS === 'web' && !multiline ? WEB_ONE_LINE_OVERFLOW : null,
+                        sizedByBrowser ? WEB_SIZED_TO_TEXT : null,
                         grows && contentHeight !== null ? { height: Math.max(contentHeight, 0) } : null,
                         props.textAlign ? { textAlign: props.textAlign, fontVariant: ['tabular-nums'] } : null,
                         // A right-aligned value keeps a word space before its trailing unit.
@@ -333,6 +337,13 @@ export function FieldErrorText(props: Readonly<{ testID?: string; nativeID?: str
 
 /** RN-web passes `textOverflow` to the DOM input; React Native's TextStyle has no such field. */
 const WEB_ONE_LINE_OVERFLOW: Pick<TextStyle, 'color'> & Readonly<{ textOverflow: 'ellipsis' }> = { textOverflow: 'ellipsis' };
+
+/** The browser keeps the box at its text's height, also when the width changes; React Native's TextStyle has no such field. */
+const WEB_SIZED_TO_TEXT: Pick<TextStyle, 'color'> & Readonly<{ fieldSizing: 'content' }> = { fieldSizing: 'content' };
+
+function browserSizesFieldsToText(): boolean {
+    return Platform.OS === 'web' && typeof CSS !== 'undefined' && CSS.supports?.('field-sizing', 'content') === true;
+}
 
 const stylesheet = StyleSheet.create((theme) => ({
     inlineActions: { flexDirection: 'row', alignItems: 'center' },

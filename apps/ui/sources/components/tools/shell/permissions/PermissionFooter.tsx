@@ -35,8 +35,11 @@ import { useMountedPermissionDecision } from '@/components/sessions/composer/ses
 import { formatPermissionRequestDisplayHeadline } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import { PermissionFooterCatalogChoice } from './PermissionFooterCatalogChoice';
 import { isOfferedPermissionChoice } from './offeredChoiceLayout';
-import { readExitPlanInput, useExitPlanApproval, type ExitPlanApproval, type ExitPlanInput } from '@/components/sessions/plans/exitPlanApproval';
-import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
+import { NativePlanApprovalScope, useScopedNativePlanApproval } from '@/components/sessions/plans/NativePlanApprovalScope';
+import { OfferedPlanTasks } from '@/components/sessions/plans/OfferedPlanTasks';
+import { setPendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { readActionExecutionFailureRecord, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import {
@@ -58,6 +61,7 @@ import { usePendingPromptPrimaryFocus, markTranscriptPromptAnswered } from './us
 
 
 type PermissionFooterProps = PromptResponseOrigin & {
+    hasPlanView?: boolean;
     permission: {
         id: string;
         turnId?: string;
@@ -268,23 +272,14 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-export const PermissionFooter: React.FC<PermissionFooterProps> = React.memo((props) => {
-    const plan = props.sessionId !== undefined && normalizeToolNameForView(props.toolName) === 'ExitPlanMode'
-        ? readExitPlanInput(props.toolInput) : null;
-    return plan && (plan.tasks || plan.invalidTasks)
-        ? <PlanTasksPermissionFooter {...props} plan={plan} />
-        : <PermissionFooterBody {...props} />;
-});
+export const PermissionFooter: React.FC<PermissionFooterProps> = React.memo((props) => (
+    <NativePlanApprovalScope toolName={props.toolName} input={props.toolInput}
+        request={props.sessionId === undefined ? null : props.permission}>
+        <PermissionFooterBody {...props} />
+    </NativePlanApprovalScope>
+));
 
-/** A plan that proposes Tasks: approving it also writes them. */
-function PlanTasksPermissionFooter({ plan, ...props }: PermissionFooterProps & Readonly<{ plan: ExitPlanInput }>) {
-    const source = useSessionTranscriptSource();
-    const planApproval = useExitPlanApproval({ sessionId: props.sessionId ?? source.sessionId,
-        serverId: props.serverId ?? source.serverId, tasks: plan.tasks, invalidTasks: plan.invalidTasks });
-    return <PermissionFooterBody {...props} planApproval={planApproval} />;
-}
-
-const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planApproval?: ExitPlanApproval }>> = React.memo(({
+const PermissionFooterBody = React.memo(({
     permission,
     sessionId: sessionIdProp,
     executionRun,
@@ -297,8 +292,9 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
     disabledReason,
     embedded = false,
     alignFirstButtonToStart = false,
-    planApproval,
-}) => {
+    hasPlanView,
+}: PermissionFooterProps) => {
+    const planApproval = useScopedNativePlanApproval(executionRun === undefined ? permission.id : null);
     const { theme } = useUnistyles();
     const source = useSessionTranscriptSource();
     const interaction = source.useInteraction();
@@ -343,11 +339,11 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
     // the request: that origin renders its own two decisions and never reads
     // or answers a Session.
     const sessionId = sessionIdProp ?? '';
-    const projectedTurnId = typeof permission.turnId === 'string' && permission.turnId.trim().length > 0
-        ? permission.turnId.trim()
-        : projectedRequest?.turnId;
+    const projectedTurnId = planApproval ? planApproval.occurrence.turnId
+        : permission.turnId?.trim() || projectedRequest?.turnId;
     const occurrenceFacts = {
-        ...pendingRequestOccurrenceFacts(projectedTurnId === projectedRequest?.turnId ? projectedRequest : null),
+        ...pendingRequestOccurrenceFacts(planApproval ? planApproval.occurrence : { turnId: projectedTurnId,
+            createdAt: projectedTurnId === projectedRequest?.turnId ? projectedRequest?.createdAt : undefined }),
         turnId: projectedTurnId,
         accountId: source.useAuthorship().viewerScope?.accountId,
     };
@@ -439,17 +435,26 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
     const submitPermissionChoice = async (choiceId: typeof choices[number]['id'], feedback?: string) => {
         const choice = choices.find(candidate => candidate.id === choiceId);
         if (!choice) return;
-        const { nativeChoice } = buildSessionPermissionChoiceActionAnswer(choice, feedback);
-        if (executionRun !== undefined && nativeChoice) {
-            await executionRun.respond?.({ requestId: permission.id, nativeChoice });
+        const send = async (text?: string) => {
+            const { nativeChoice } = buildSessionPermissionChoiceActionAnswer(choice, text);
+            if (executionRun !== undefined && nativeChoice) {
+                await executionRun.respond?.({ requestId: permission.id, nativeChoice });
+                return;
+            }
+            return await actions?.respondToPermission({
+                id: permission.id,
+                ...(projectedTurnId !== undefined ? { turnId: projectedTurnId } : {}),
+                ...choice.response,
+                ...(nativeChoice ? { nativeChoice } : {}),
+                ...(planApproval && occurrenceFacts.requestCreatedAt != null ? { requestCreatedAt: occurrenceFacts.requestCreatedAt } : {}),
+            });
+        };
+        if (!planApproval) {
+            await send(feedback);
             return;
         }
-        await actions?.respondToPermission({
-            id: permission.id,
-            ...(projectedTurnId !== undefined ? { turnId: projectedTurnId } : {}),
-            ...choice.response,
-            ...(nativeChoice ? { nativeChoice } : {}),
-        });
+        const respond = () => send(feedback);
+        return isRefusingPermissionChoice(choice) ? planApproval.decline(respond) : planApproval.start(respond);
     };
     // MCP tools named by the catalog get the one choice that outlives the session (P8 U8.5, lab xa A).
     const mcpIdentity = hasChoice('mcp_always_allow') ? permission.mcpTool : null;
@@ -532,7 +537,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
     const runPermissionAction = async (
         action: PermissionActionFailureKind,
         setLoading: (loading: boolean) => void,
-        operation: () => Promise<void>,
+        operation: () => Promise<boolean | void>,
         propagateFailure = false,
     ) => {
         if (!canApprovePermissions || (executionRun === undefined && actions === null)) return;
@@ -556,8 +561,8 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
         setLoadingRequestIdentity(requestIdentity);
         setLoading(true);
         try {
-            await operation();
-            if (executionRun === undefined) markTranscriptPromptAnswered(source, permission.id, occurrenceFacts);
+            const answered = await operation();
+            if (answered !== false && executionRun === undefined) markTranscriptPromptAnswered(source, permission.id, occurrenceFacts);
         } catch (error) {
             // The response may already be applied when its result was lost: withhold both decisions
             // for this request, even if the footer that sent it is gone, instead of inviting a blind resend.
@@ -611,7 +616,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
                 await executionRun.respond?.({ requestId: permission.id, approved: true });
                 return;
             }
-            await submitPermissionChoice('allow');
+            return await submitPermissionChoice('allow');
         });
     };
 
@@ -627,7 +632,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
         if (permission.status !== 'pending' || loadingButton !== null || loadingAllEdits || loadingForSession || loadingForSessionPrefix || !toolName) return;
 
         await runPermissionAction('approve_for_session', setLoadingForSession, async () => {
-            await submitPermissionChoice('always_allow');
+            return await submitPermissionChoice('always_allow');
         });
     };
 
@@ -657,7 +662,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
                 await executionRun.respond?.({ requestId: permission.id, approved: false });
                 return;
             }
-            await submitPermissionChoice('deny');
+            return await submitPermissionChoice('deny');
         });
     };
 
@@ -665,7 +670,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
         if (permission.status !== 'pending' || loadingButton !== null || loadingAllEdits || loadingForSession) return;
 
         await runPermissionAction('stop', (loading) => setLoadingButton(loading ? 'abort' : null), async () => {
-            await submitPermissionChoice('stop');
+            return await submitPermissionChoice('stop');
         });
     };
     
@@ -673,7 +678,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
         if (permission.status !== 'pending' || loadingButton !== null || loadingForSession || loadingExecPolicy) return;
         
         await runPermissionAction('approve', (loading) => setLoadingButton(loading ? 'allow' : null), async () => {
-            await submitPermissionChoice('allow');
+            return await submitPermissionChoice('allow');
         });
     };
     
@@ -682,7 +687,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
         if (permission.status !== 'pending' || loadingButton !== null || loadingForSession || loadingExecPolicy) return;
         
         await runPermissionAction('approve_for_session', setLoadingForSession, async () => {
-            await submitPermissionChoice('always_allow');
+            return await submitPermissionChoice('always_allow');
         });
     };
 
@@ -858,6 +863,23 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
         <Text accessibilityLiveRegion="polite" style={styles.buttonText}>{t('runs.send.sendingLabel')}</Text>
     ) : null;
 
+    if (planApproval?.state.status === 'overtaken') {
+        if (hasPlanView) return null;
+        const address = normalizeSessionAddress(source.serverId, source.sessionId);
+        const replacement = planApproval.currentRequestId;
+        return (
+            <View style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
+                <Text accessibilityLiveRegion="polite">{t('session.planOutput.overtaken')}</Text>
+                {planApproval.taskSave?.state.kind === 'saved' ? <OfferedPlanTasks save={planApproval.taskSave}
+                    count={planApproval.taskSave.state.count} fromEarlierPlan /> : null}
+                {address && replacement ? <RoundButton size="small" title={t('session.planOutput.openCurrent')}
+                    onPress={() => setPendingNavigationLanding(address, replacement)} /> : null}
+            </View>
+        );
+    }
+
+    if (planApproval?.state.status === 'started') return null;
+
     if (isApproved && permission.decisionActor?.kind === 'approvalReviewer') {
         return (
             <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
@@ -918,7 +940,9 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
     if (nativeChoices !== undefined) {
         // In the composer's tray the composer is where feedback is written, so a narrow row says the refusal's
         // short word; a redirect keeps its own explicit label (No / Decline only) at every width.
-        const offeredChoices = choices.filter(isOfferedPermissionChoice).map(choice => redirectTarget?.choice.id === choice.id && hasRedirectDraft
+        const planStartHeld = planApproval?.startHeld === true;
+        const offeredChoices = choices.filter(isOfferedPermissionChoice)
+            .filter(choice => !planStartHeld || isRefusingPermissionChoice(choice)).map(choice => redirectTarget?.choice.id === choice.id && hasRedirectDraft
             ? { ...choice, label: denyLabel, compactLabel: denyLabel }
             : mountedComposer && choice.allowsFeedback && getSessionPermissionChoiceKind(choice) === 'deny'
                 ? { ...choice, compactLabel: t('common.no') } : choice);
@@ -931,12 +955,8 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
                 return;
             }
             const kind = getSessionPermissionChoiceKind(choice);
-            const approvedPlan = isRefusingPermissionChoice(choice) ? undefined : planApproval;
-            if (approvedPlan && !approvedPlan.admit()) return;
-            void runPermissionAction(kind, (loading) => setLoadingChoiceId(loading ? choiceId : null), async () => {
-                await submitPermissionChoice(choiceId, feedback);
-                await approvedPlan?.adopt(permission.id);
-            });
+            void runPermissionAction(kind, (loading) => setLoadingChoiceId(loading ? choiceId : null),
+                () => submitPermissionChoice(choiceId, feedback));
         };
         const ownerSessionId = sessionIdProp ?? source.sessionId;
         const ownerServerId = serverId ?? source.serverId;
@@ -969,6 +989,8 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
         return (
             <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
                 {sleepingComputerNode}
+                {!hasPlanView && planApproval?.taskSave && planApproval.taskSave.state.kind !== 'unsaved'
+                    ? <OfferedPlanTasks save={planApproval.taskSave} count={planApproval.taskCount} /> : null}
                 <View style={answerUnconfirmed ? styles.buttonContainerWithheld : null}>
                     {catalogConsent ?? <PermissionFooterOfferedChoices {...choicesProps} />}
                 </View>

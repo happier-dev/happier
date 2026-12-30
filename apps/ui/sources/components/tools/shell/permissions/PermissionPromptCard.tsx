@@ -9,6 +9,7 @@ import { getSessionWorkContext, type PendingPermissionRequest } from '@/utils/se
 import { useSessionSelector } from '@/sync/store/hooks';
 
 import { ApprovalPromptChrome } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
+import { NativePlanApprovalScope } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { PermissionFooter } from '@/components/tools/shell/permissions/PermissionFooter';
 import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permissions/permissionToolCallLocationTypes';
 import { buildPermissionToolCallRoute, canOpenPermissionToolCallRoute } from '@/utils/sessions/permissions/buildPermissionToolCallRoute';
@@ -191,6 +192,8 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
     );
 
     return (
+        <NativePlanApprovalScope toolName={props.request.tool} input={props.request.arguments}
+            request={props.executionRun === undefined ? props.request : null}>
         <ApprovalPromptChrome
             testID="permission-prompt-card"
             // An agent's ask the person did not start: the shared needs-you edge, for whoever can answer it.
@@ -231,6 +234,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                     embedded={true}
                     alignFirstButtonToStart={true}
                     permission={footerPermission}
+                    hasPlanView={isPreviewVisible && !inputPreview && !(mcp && mcpFacts) && !agentWords}
                     serverId={props.serverId}
                     toolName={props.request.tool}
                     toolInput={props.request.arguments}
@@ -283,6 +287,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                 inlineBody
             ) : null}
         </ApprovalPromptChrome>
+        </NativePlanApprovalScope>
     );
 });
 

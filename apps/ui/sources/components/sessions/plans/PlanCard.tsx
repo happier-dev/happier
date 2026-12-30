@@ -1,0 +1,503 @@
+import * as React from 'react';
+import { View, useWindowDimensions, type TextProps } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+
+import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { t } from '@/text';
+import type { PlanCardCheck, PlanCardContent, PlanCardModel, PlanCardOption, PlanCardStep } from './planCardModel';
+
+/** Below this window width the footer states where the plan stands and Edit moves into the head. */
+const PHONE_WIDTH_PX = 600;
+const MARK_PX = 16;
+/** Rows the person adds have no id from the source yet. */
+const ADDED_ROW = 'added-';
+
+const OPTION_ICON: Readonly<Record<PlanCardOption['id'], IconName>> = {
+    agents: 'users',
+    where: 'hard-drives',
+    approvals: 'shield-check',
+    limit: 'hourglass',
+};
+
+function optionLabel(id: PlanCardOption['id']): string {
+    switch (id) {
+        case 'agents': return t('session.planOutput.optionAgents');
+        case 'where': return t('session.planOutput.optionWhere');
+        case 'approvals': return t('session.planOutput.optionApprovals');
+        case 'limit': return t('session.planOutput.optionLimit');
+    }
+}
+
+type PlanFieldRenderer = (id: string, text: string, textProps: TextProps) => React.ReactNode;
+
+export type PlanCardProps = Readonly<{
+    model: PlanCardModel;
+    /** The Tasks part (preview, terms, save states). Its owner supplies it whole. */
+    tasks?: React.ReactNode;
+    /** Finds and highlights inside the plan's own words, as the transcript does. */
+    renderText?: (text: string) => React.ReactNode;
+    renderField?: PlanFieldRenderer;
+    hideHeading?: boolean;
+    /** Source details that are outside the plan itself, such as a delivery notice. */
+    supplement?: React.ReactNode;
+    /** The Run page keeps the card's actions below its scroll view. */
+    renderFrame?: (body: React.ReactNode, footer?: React.ReactNode) => React.ReactNode;
+    primaryControlRef?: React.ComponentProps<typeof RoundButton>['controlRef'];
+    testID?: string;
+}>;
+
+/** The one card for a plan, wherever the plan comes from. */
+export function PlanCard(props: PlanCardProps) {
+    const { model } = props;
+    const styles = stylesheet;
+    const { theme } = useUnistyles();
+    const phone = useWindowDimensions().width < PHONE_WIDTH_PX;
+    const [draft, setDraft] = React.useState<PlanCardContent | null>(null);
+    const [shown, setShown] = React.useState(false);
+    const testID = props.testID ?? 'plan-card';
+    const open = model.state.kind === 'waiting' || model.state.kind === 'notSent';
+    const settled = model.state.kind === 'started';
+    const content = open && draft ? draft : model.content;
+    const editing = open && draft !== null;
+    const startEditing = open && model.onEdit ? () => setDraft(model.content) : undefined;
+
+    if (settled && !shown) {
+        const body = (
+            <SurfaceCard testID={testID} padding="sm">
+                <HappierPressable accessibilityRole="button" accessibilityState={{ expanded: false }} onPress={() => setShown(true)} style={styles.closedRow}>
+                    <Icon name="check-circle" size={MARK_PX} color={theme.colors.text.secondary} />
+                    <Text style={styles.title}>{t('session.planOutput.title')}</Text>
+                    <Text style={styles.quiet} numberOfLines={1}>{t('session.planOutput.youStarted')}</Text>
+                    <View style={styles.grow} />
+                    <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />
+                </HappierPressable>
+            </SurfaceCard>
+        );
+        return props.renderFrame ? props.renderFrame(body) : body;
+    }
+
+    const field = props.renderField ?? ((_id, value, textProps) => <Text {...textProps}>{value}</Text>);
+    const text = (value: string) => props.renderText ? props.renderText(value) : <MarkdownView markdown={value} profile="document" />;
+
+    const footer = (
+        <PlanFooter
+            model={model}
+            phone={phone}
+            testID={testID}
+            primaryControlRef={props.primaryControlRef}
+            onEdit={startEditing}
+            editing={editing && draft ? {
+                onCancel: () => setDraft(null),
+                onDone: () => {
+                    const next = withoutEmptyRows(draft);
+                    setDraft(null);
+                    if (!samePlan(next, model.content)) return model.onEdit?.(next);
+                },
+            } : null}
+            onHide={settled ? () => setShown(false) : undefined}
+        />
+    );
+    const body = (
+        <SurfaceCard testID={testID} padding="md" style={styles.card}>
+            <View style={styles.head}>
+                <View style={styles.titleRow}>
+                    {props.hideHeading ? null : field('header', t('session.planOutput.title'), { accessibilityRole: 'header', style: styles.title })}
+                    {model.version !== undefined && model.version > 1 ? <Text style={styles.quiet}>{t('session.planOutput.version', { version: model.version })}</Text> : null}
+                    <View style={styles.grow} />
+                    {phone && startEditing && !editing ? (
+                        <IconButton testID={`${testID}-edit`} iconName="pencil-simple" variant="plain" accessibilityLabel={t('common.edit')} onPress={startEditing} />
+                    ) : null}
+                </View>
+                {model.lead ? (
+                    <View style={styles.markRow}>
+                        <View style={styles.mark}>{model.lead.mark}</View>
+                        <Text style={[styles.quiet, styles.grow]}>
+                            {model.lead.helpers
+                                ? t('session.planOutput.leadsWithHelpers', { name: model.lead.name, count: model.lead.helpers })
+                                : t('session.planOutput.leads', { name: model.lead.name })}
+                        </Text>
+                    </View>
+                ) : null}
+            </View>
+
+            {editing && draft ? (
+                <PlanCardEditor draft={draft} onChange={update => setDraft(current => current && update(current))} testID={testID} />
+            ) : (
+                <>
+                    {content.text ? text(content.text) : null}
+                    {content.steps.length > 0 ? <PlanSteps steps={content.steps} leadMark={model.lead?.mark} numbered renderField={props.renderField} /> : null}
+                    {content.groups.map(group => (
+                        <View key={group.id} style={styles.section}>
+                            {field(group.id, group.title, { accessibilityRole: 'header', style: styles.sectionTitle })}
+                            <PlanSteps steps={group.items} leadMark={model.lead?.mark} renderField={props.renderField} />
+                        </View>
+                    ))}
+                    {content.watchOut.map((line, index) => (
+                        <View key={index} style={styles.markRow}>
+                            <View style={styles.mark}><Icon name="warning-circle" size={MARK_PX} color={theme.colors.text.secondary} /></View>
+                            {field(`risk:${index}`, line, { selectable: true, style: [styles.quiet, styles.grow] })}
+                        </View>
+                    ))}
+                    {content.checks.length > 0 ? <PlanChecks checks={content.checks} renderField={field} /> : null}
+                </>
+            )}
+
+            {!editing && model.options.length > 0 ? <PlanOptions options={model.options} testID={testID} fixed={!open} /> : null}
+            {!editing ? props.tasks : null}
+
+            {props.supplement}
+            {props.renderFrame ? null : footer}
+        </SurfaceCard>
+    );
+    return props.renderFrame ? props.renderFrame(body, footer) : body;
+}
+
+// Marks are drawn, never edited; only the words decide whether the plan changed.
+const editedWords = (content: PlanCardContent) => JSON.stringify(content, (key, value: unknown) => key === 'who' ? undefined : value);
+const samePlan = (a: PlanCardContent, b: PlanCardContent) => editedWords(a) === editedWords(b);
+
+function writtenSteps(steps: readonly PlanCardStep[]): PlanCardStep[] {
+    return steps.filter(step => step.title.trim() || step.detail?.trim()).map(step => {
+        const { detail, ...rest } = step;
+        // A line written only as details is still a step of its own.
+        if (!step.title.trim()) return { ...rest, title: detail ?? '' };
+        return detail?.trim() ? step : rest;
+    });
+}
+
+function withoutEmptyRows(content: PlanCardContent): PlanCardContent {
+    return {
+        ...content,
+        steps: writtenSteps(content.steps),
+        groups: content.groups.map(group => ({ ...group, items: writtenSteps(group.items) })).filter(group => group.items.length > 0),
+        watchOut: content.watchOut.filter(line => line.trim().length > 0),
+        checks: content.checks.filter(check => check.name.trim().length > 0),
+    };
+}
+
+function PlanSteps(props: Readonly<{ steps: readonly PlanCardStep[]; leadMark?: React.ReactNode; numbered?: boolean; renderField?: PlanFieldRenderer }>) {
+    const styles = stylesheet;
+    // One column for every step, so titles keep one edge also when only some steps name their agent.
+    const marked = props.steps.some(step => step.who !== undefined);
+    return (
+        <View accessibilityRole="list" style={styles.steps}>
+            {props.steps.map((step, index) => {
+                const who = step.who;
+                const name = who === undefined ? null
+                    : who.kind === 'agent' ? who.name
+                    : who.kind === 'lead' ? t('session.planOutput.thisChat') : t('session.planOutput.chosenAtStart');
+                return (
+                    <View key={step.id} style={styles.markRow}>
+                        {props.numbered ? <Text style={[styles.quiet, styles.number]}>{index + 1}</Text> : null}
+                        {marked ? (
+                            <View style={styles.mark}>{who?.kind === 'agent' ? who.mark : who?.kind === 'lead' ? props.leadMark : null}</View>
+                        ) : null}
+                        <View style={[styles.grow, styles.stepWords]}>
+                            {props.renderField ? (
+                                <>
+                                    {props.renderField(step.id, step.title, { selectable: true, style: styles.stepTitle })}
+                                    {name ? <Text selectable style={styles.quiet}>{name}</Text> : null}
+                                    {step.detail ? props.renderField(`${step.id}:details`, step.detail, { selectable: true, style: styles.quiet }) : null}
+                                </>
+                            ) : (
+                                <>
+                                    <Text selectable style={styles.stepTitle}>{step.title}</Text>
+                                    {name || step.detail ? (
+                                        <Text selectable style={styles.quiet}>{[name, step.detail].filter(Boolean).join(' · ')}</Text>
+                                    ) : null}
+                                </>
+                            )}
+                        </View>
+                    </View>
+                );
+            })}
+        </View>
+    );
+}
+
+function PlanChecks(props: Readonly<{ checks: readonly PlanCardCheck[]; renderField: PlanFieldRenderer }>) {
+    const styles = stylesheet;
+    const { theme } = useUnistyles();
+    return (
+        <View style={[styles.section, styles.ruled]}>
+            <View style={styles.markRow}>
+                <View style={styles.mark}><Icon name="target" size={MARK_PX} color={theme.colors.text.secondary} /></View>
+                {props.renderField('checks:label', t('session.planOutput.howWeKnow'), { accessibilityRole: 'header', style: styles.quiet })}
+            </View>
+            {props.checks.map(check => (
+                <View key={check.id} style={[styles.markRow, styles.indented]}>
+                    {props.renderField(check.id, check.name, { selectable: true, style: [styles.body, styles.grow] })}
+                    {check.measure ? props.renderField(`${check.id}:measure`, check.measure, { selectable: true, style: styles.value }) : null}
+                </View>
+            ))}
+        </View>
+    );
+}
+
+function PlanOptions(props: Readonly<{ options: readonly PlanCardOption[]; testID: string; fixed: boolean }>) {
+    const styles = stylesheet;
+    const { theme } = useUnistyles();
+    const [open, setOpen] = React.useState(false);
+    // A setting that needs attention can't hide behind the closed row.
+    const expanded = open || props.options.some(option => option.attention !== undefined);
+    return (
+        <View style={[styles.section, styles.ruled]}>
+            <HappierPressable
+                testID={`${props.testID}-options`}
+                accessibilityRole="button"
+                accessibilityState={{ expanded }}
+                accessibilityLabel={t('session.planOutput.options')}
+                onPress={() => setOpen(value => !value)}
+                style={styles.optionRow}
+            >
+                <View style={styles.mark}><Icon name="sliders-horizontal" size={MARK_PX} color={theme.colors.text.secondary} /></View>
+                <Text style={styles.sectionTitle}>{t('session.planOutput.options')}</Text>
+                <Text numberOfLines={1} style={[styles.quiet, styles.grow, styles.optionSummary]}>
+                    {expanded ? '' : props.options.map(option => option.value).join(' · ')}
+                </Text>
+                <Icon name={expanded ? 'caret-down' : 'caret-right'} size={12} color={theme.colors.text.secondary} />
+            </HappierPressable>
+            {expanded ? props.options.map(option => {
+                const row = (
+                    <>
+                        <View style={styles.mark}><Icon name={OPTION_ICON[option.id]} size={MARK_PX} color={theme.colors.text.secondary} /></View>
+                        <Text style={[styles.quiet, styles.optionLabel]}>{optionLabel(option.id)}</Text>
+                        {option.mark ?? null}
+                        <View style={styles.grow}>
+                            <Text style={styles.value}>{option.value}</Text>
+                            {option.attention ? <Text style={styles.attention}>{option.attention}</Text> : null}
+                        </View>
+                    </>
+                );
+                return option.onPress && !props.fixed ? (
+                    <HappierPressable key={option.id} testID={`${props.testID}-option-${option.id}`} accessibilityRole="button"
+                        accessibilityLabel={`${optionLabel(option.id)}, ${option.value}`} onPress={option.onPress} style={styles.optionRow}>
+                        {row}
+                        <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />
+                    </HappierPressable>
+                ) : <View key={option.id} style={styles.optionRow}>{row}</View>;
+            }) : null}
+        </View>
+    );
+}
+
+function PlanStepFields(props: Readonly<{
+    steps: readonly PlanCardStep[];
+    onChange: (update: (steps: readonly PlanCardStep[]) => readonly PlanCardStep[]) => void;
+    testID: string;
+    numbered?: boolean;
+}>) {
+    const styles = stylesheet;
+    const set = (id: string, change: Partial<PlanCardStep>) => props.onChange(steps => steps.map(step => step.id === id ? { ...step, ...change } : step));
+    return props.steps.map((step, index) => (
+        <View key={step.id} style={styles.editStep}>
+            {props.numbered ? <Text style={[styles.quiet, styles.number, styles.editNumber]}>{index + 1}</Text> : null}
+            <View style={[styles.grow, styles.editWords]}>
+                <FieldTextInput testID={`${props.testID}-${step.id}`} multiline growWithText minLines={1} value={step.title}
+                    autoFocus={step.id.startsWith(ADDED_ROW) && !step.title}
+                    onChangeText={title => set(step.id, { title })} accessibilityLabel={t('session.planOutput.step', { number: index + 1 })} />
+                {step.detail !== undefined ? (
+                    <FieldTextInput testID={`${props.testID}-${step.id}-detail`} multiline growWithText minLines={1} value={step.detail}
+                        placeholder={t('session.planOutput.stepDetails')} onChangeText={detail => set(step.id, { detail })}
+                        accessibilityLabel={`${t('session.planOutput.step', { number: index + 1 })}, ${t('session.planOutput.stepDetails')}`} />
+                ) : null}
+            </View>
+            <IconButton iconName="x" variant="plain" accessibilityLabel={t('session.planOutput.remove', { name: step.title })}
+                onPress={() => props.onChange(steps => steps.filter(item => item.id !== step.id))} />
+        </View>
+    ));
+}
+
+/** Everything the plan says can be changed here, so an edit never drops a line the person couldn't see. */
+function PlanCardEditor(props: Readonly<{ draft: PlanCardContent; onChange: (update: (current: PlanCardContent) => PlanCardContent) => void; testID: string }>) {
+    const { draft, onChange } = props;
+    const styles = stylesheet;
+    const { theme } = useUnistyles();
+    const addedRows = React.useRef(0);
+    const nextId = () => `${ADDED_ROW}${addedRows.current++}`;
+    const setCheck = (id: string, change: Partial<PlanCardCheck>) => onChange(current => ({ ...current, checks: current.checks.map(check => check.id === id ? { ...check, ...change } : check) }));
+    const setGroupItems = (id: string, update: (items: readonly PlanCardStep[]) => readonly PlanCardStep[]) =>
+        onChange(current => ({ ...current, groups: current.groups.map(group => group.id === id ? { ...group, items: update(group.items) } : group) }));
+    return (
+        <>
+            {draft.text ? (
+                <FieldTextInput testID={`${props.testID}-edit-text`} value={draft.text} multiline growWithText minLines={1}
+                    onChangeText={value => onChange(current => ({ ...current, text: value }))} accessibilityLabel={t('session.planOutput.title')} />
+            ) : null}
+            {draft.steps.length > 0 ? (
+                <View style={styles.editSteps}>
+                    <PlanStepFields numbered steps={draft.steps} testID={`${props.testID}-edit-step`} onChange={update => onChange(current => ({ ...current, steps: update(current.steps) }))} />
+                    <View style={styles.addRow}>
+                        <RoundButton testID={`${props.testID}-add-step`} size="small" display="inverted" title={t('session.planOutput.addStep')}
+                            onPress={() => {
+                                const step = { id: nextId(), title: '', detail: '' };
+                                onChange(current => ({ ...current, steps: [...current.steps, step] }));
+                            }} />
+                    </View>
+                </View>
+            ) : null}
+            {draft.groups.map(group => (
+                <View key={group.id} style={styles.editSteps}>
+                    <Text accessibilityRole="header" style={styles.sectionTitle}>{group.title}</Text>
+                    <PlanStepFields steps={group.items} testID={`${props.testID}-edit-group-${group.id}`} onChange={update => setGroupItems(group.id, update)} />
+                </View>
+            ))}
+            {draft.watchOut.map((line, index) => (
+                <View key={index} style={styles.editRow}>
+                    <View style={styles.mark}><Icon name="warning-circle" size={MARK_PX} color={theme.colors.text.secondary} /></View>
+                    <FieldTextInput testID={`${props.testID}-edit-risk-${index}`} style={styles.grow} multiline growWithText minLines={1} value={line}
+                        onChangeText={value => onChange(current => ({ ...current, watchOut: current.watchOut.map((item, at) => at === index ? value : item) }))}
+                        accessibilityLabel={t('session.planOutput.risks')} />
+                    <IconButton iconName="x" variant="plain" accessibilityLabel={t('session.planOutput.remove', { name: line })}
+                        onPress={() => onChange(current => ({ ...current, watchOut: current.watchOut.filter((_, at) => at !== index) }))} />
+                </View>
+            ))}
+            <View style={[styles.section, styles.ruled]}>
+                <View style={styles.markRow}>
+                    <View style={styles.mark}><Icon name="target" size={MARK_PX} color={theme.colors.text.secondary} /></View>
+                    <Text style={styles.quiet}>{t('session.planOutput.howWeKnow')}</Text>
+                </View>
+                {draft.checks.map(check => (
+                    <View key={check.id} style={styles.editRow}>
+                        <FieldTextInput style={styles.grow} multiline growWithText minLines={1} value={check.name} onChangeText={name => setCheck(check.id, { name })} accessibilityLabel={t('session.planOutput.checkName')} />
+                        {check.measure !== undefined ? (
+                            <FieldTextInput style={styles.grow} value={check.measure} onChangeText={measure => setCheck(check.id, { measure })} accessibilityLabel={t('session.planOutput.checkMeasure')} />
+                        ) : null}
+                        <IconButton iconName="x" variant="plain" accessibilityLabel={t('session.planOutput.remove', { name: check.name })}
+                            onPress={() => onChange(current => ({ ...current, checks: current.checks.filter(item => item.id !== check.id) }))} />
+                    </View>
+                ))}
+                <View style={styles.addRow}>
+                    <RoundButton size="small" display="inverted" title={t('session.planOutput.addCheck')}
+                        onPress={() => {
+                            const check = { id: nextId(), name: '' };
+                            onChange(current => ({ ...current, checks: [...current.checks, check] }));
+                        }} />
+                </View>
+            </View>
+        </>
+    );
+}
+
+function footerNote(model: PlanCardModel): string | null {
+    switch (model.state.kind) {
+        case 'waiting': return t('session.planOutput.nothingStarted');
+        case 'sending': return t('session.planOutput.starting');
+        case 'queued': return t('session.planOutput.startQueued');
+        case 'delivered': return t('askRecord.sent');
+        case 'started': return null;
+        case 'closed': return t('session.planOutput.closed');
+        case 'overtaken': return t('session.planOutput.overtaken');
+        case 'notSent': return model.state.reason;
+        case 'readOnly': return model.state.reason ?? t('session.planOutput.nothingStarted');
+    }
+}
+
+function PlanFooter(props: Readonly<{
+    model: PlanCardModel;
+    phone: boolean;
+    testID: string;
+    onEdit?: () => void;
+    editing: Readonly<{ onCancel: () => void; onDone: () => void | Promise<void> }> | null;
+    onHide?: () => void;
+    primaryControlRef?: React.ComponentProps<typeof RoundButton>['controlRef'];
+}>) {
+    const { model, phone, testID } = props;
+    const styles = stylesheet;
+    if (props.editing) {
+        return (
+            <View style={styles.footer}>
+                <View style={styles.grow} />
+                <RoundButton testID={`${testID}-edit-cancel`} size="small" display="ghost" title={t('common.cancel')} onPress={props.editing.onCancel} />
+                <RoundButton testID={`${testID}-edit-done`} size="small" title={t('common.done')} action={async () => props.editing?.onDone()} />
+            </View>
+        );
+    }
+    const state = model.state;
+    const decidable = state.kind === 'waiting' || state.kind === 'notSent' || state.kind === 'sending';
+    const sending = state.kind === 'sending';
+    const saveLeads = model.primary === 'save' && model.onSave !== undefined;
+    const start = decidable && model.onStart ? (
+        <RoundButton key="start" controlRef={saveLeads ? undefined : props.primaryControlRef} testID={`${testID}-start`} size="small" display={saveLeads ? 'secondary' : 'default'} loading={sending} disabled={sending || model.startHeld}
+            title={model.startSaves ? t('session.planOutput.saveAndStart') : t('session.planOutput.startWork')} action={async () => model.onStart?.()} />
+    ) : null;
+    const save = decidable && model.onSave ? (
+        <RoundButton key="save" controlRef={saveLeads ? props.primaryControlRef : undefined} testID={`${testID}-save`} size="small" display={saveLeads ? 'default' : 'secondary'} disabled={sending}
+            title={t('session.planOutput.saveTasks')} onPress={model.onSave} />
+    ) : null;
+    const note = footerNote(model);
+    const decline = decidable && model.onDecline ? (
+        <RoundButton testID={`${testID}-decline`} size="small" display="ghost" disabled={sending} title={t('session.planOutput.decline')} action={async () => model.onDecline?.()} />
+    ) : null;
+    const edit = !phone && props.onEdit ? <RoundButton testID={`${testID}-edit`} size="small" display="ghost" title={t('common.edit')} onPress={props.onEdit} /> : null;
+    const openCurrent = state.kind === 'overtaken' && state.onOpenCurrent ? (
+        <RoundButton testID={`${testID}-open-current`} size="small" title={t('session.planOutput.openCurrent')} onPress={state.onOpenCurrent} />
+    ) : null;
+    const hide = props.onHide ? <RoundButton size="small" display="ghost" title={t('session.planOutput.hide')} onPress={props.onHide} /> : null;
+    const hasActions = Boolean(start || save || edit || openCurrent || hide || (!phone && decline));
+    return (
+        <View style={styles.footerBlock}>
+            {note || (phone && decline) ? (
+                <View style={styles.footer}>
+                    <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={[state.kind === 'notSent' ? styles.attention : styles.quiet, styles.grow]}>{note}</Text>
+                    {/* On a phone the two answers need the row below to themselves. */}
+                    {phone ? decline : null}
+                </View>
+            ) : null}
+            {hasActions ? (
+                <View style={styles.footer}>
+                    {edit}
+                    {phone ? null : decline}
+                    <View style={styles.grow} />
+                    {saveLeads ? [start, save] : [save, start]}
+                    {openCurrent}
+                    {hide}
+                </View>
+            ) : null}
+        </View>
+    );
+}
+
+const stylesheet = StyleSheet.create((theme) => ({
+    card: { gap: theme.space.s12 },
+    head: { gap: theme.space.s6 },
+    titleRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minHeight: 28 },
+    closedRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minHeight: 28 },
+    grow: { flex: 1, minWidth: 0 },
+    title: { color: theme.colors.text.primary, ...Typography.variant('heading') },
+    sectionTitle: { color: theme.colors.text.primary, ...Typography.variant('label', 'semiBold') },
+    quiet: { color: theme.colors.text.secondary, ...Typography.variant('body') },
+    body: { color: theme.colors.text.primary, ...Typography.variant('body') },
+    value: { color: theme.colors.text.primary, ...Typography.variant('body', 'semiBold') },
+    attention: { color: theme.colors.state.danger.textForeground, ...Typography.variant('body') },
+    markRow: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s10 },
+    // One column for marks and numbers, one for words, from top to bottom of the card.
+    mark: { width: MARK_PX, minHeight: 20, alignItems: 'center', justifyContent: 'center' },
+    number: { width: MARK_PX, textAlign: 'center', fontVariant: ['tabular-nums'] },
+    indented: { paddingLeft: MARK_PX + theme.space.s10 },
+    steps: { gap: theme.space.s10 },
+    stepWords: { gap: theme.space.s2 },
+    stepTitle: { color: theme.colors.text.primary, ...Typography.variant('body', 'semiBold') },
+    section: { gap: theme.space.s8 },
+    ruled: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default, paddingTop: theme.space.s12 },
+    optionRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, minHeight: 28 },
+    optionLabel: { width: 150 },
+    optionSummary: { textAlign: 'right' },
+    editRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    editSteps: { gap: theme.space.s12 },
+    editStep: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8 },
+    // The number stands beside the first line of the title's field.
+    editNumber: { paddingTop: theme.space.s6 },
+    editWords: { gap: theme.space.s6 },
+    addRow: { flexDirection: 'row' },
+    footerBlock: { gap: theme.space.s8 },
+    footer: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
+}));

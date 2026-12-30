@@ -1,9 +1,7 @@
-import { Typography } from '@/constants/Typography';
-import type { PlanOutputTaskV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
-import * as React from 'react';
 import { pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
-import { View, TouchableOpacity } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import * as React from 'react';
+import { View } from 'react-native';
 import { ToolViewProps } from '../core/_registry';
 import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
@@ -11,10 +9,11 @@ import { resolvePermissionRequestId } from '../core/resolvePermissionRequestId';
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { Modal } from '@/modal';
+import { setPendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
-import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
-import { Icon } from '@/components/ui/icons/Icon';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { resolvePermissionDisabledMessage } from '@/components/tools/shell/permissions/permissionDisabledMessage';
 import { usePendingPromptPrimaryFocus, markTranscriptPromptAnswered } from '@/components/tools/shell/permissions/usePendingPromptPrimaryFocus';
 import { toolTextBlock, type ToolDisplayTextProjector } from '../core/toolDisplayTextTypes';
@@ -22,8 +21,15 @@ import { ToolFindText, useToolFindState } from '../core/ToolFindText';
 import { useTranscriptFindActive } from '@/components/sessions/transcript/find/TranscriptFindContext';
 import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissions/PermissionAnswerWaitingNotice';
 import { PermissionFeedbackInput } from '@/components/tools/shell/permissions/PermissionFeedbackInput';
-import { readExitPlanInput, useExitPlanApproval, type ExitPlanApproval } from '@/components/sessions/plans/exitPlanApproval';
+import { readExitPlanInput } from '@/components/sessions/plans/exitPlanApproval';
 import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
+import { NativePlanApprovalScope, useScopedNativePlanApproval } from '@/components/sessions/plans/NativePlanApprovalScope';
+import { OfferedPlanTasks } from '@/components/sessions/plans/OfferedPlanTasks';
+import { canSavePlanTasks } from '@/components/sessions/plans/planTaskSaveState';
+import { PlanCard } from '@/components/sessions/plans/PlanCard';
+import type { PlanCardContent, PlanCardModel, PlanCardState } from '@/components/sessions/plans/planCardModel';
+import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardContext';
+import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 import { useMountedPermissionDecision } from '@/components/sessions/composer/sessionPermissionComposer';
 
 function resolvePlan(tool: ToolViewProps['tool']) {
@@ -32,210 +38,133 @@ function resolvePlan(tool: ToolViewProps['tool']) {
 }
 
 export const projectExitPlanDisplayText: ToolDisplayTextProjector = (tool) => {
-    const { plan, tasks } = resolvePlan(tool);
+    const { plan, tasks, checks, watchOut } = resolvePlan(tool);
     return [
         ...toolTextBlock('tool-plan', plan, 'markdown'),
-        ...(tasks ? [
-            ...toolTextBlock('tool-plan-tasks-title', t('tools.names.todoList')),
-            ...tasks.flatMap(task => toolTextBlock(`tool-plan-task-${task.id}`, task.title)),
-        ] : []),
+        ...(tasks ?? []).flatMap(task => [
+            ...toolTextBlock(`tool-plan-task-${task.id}`, task.title),
+            ...toolTextBlock(`tool-plan-task-${task.id}:details`, task.details),
+        ]),
+        ...watchOut.flatMap((line, index) => toolTextBlock(`tool-plan-risk:${index}`, line)),
+        ...checks.flatMap((check, index) => [
+            ...toolTextBlock(`tool-plan-check-${index}`, check.name),
+            ...toolTextBlock(`tool-plan-check-${index}:measure`, check.measure),
+        ]),
     ];
 };
 
-const stylesheet = StyleSheet.create((theme) => ({
-    container: {
-        gap: theme.space.s16,
-    },
-    planContainer: {
-        paddingHorizontal: theme.space.s8,
-    },
-    planTasks: {
-        gap: theme.space.s4,
-        marginTop: theme.space.s8,
-    },
-    actionsContainer: {
-        flexDirection: 'row',
-        gap: theme.space.s12,
-        marginTop: theme.space.s16,
-        paddingHorizontal: theme.space.s8,
-        justifyContent: 'flex-end',
-    },
-    feedbackContainer: {
-        paddingHorizontal: theme.space.s8,
-        gap: theme.space.s10,
-    },
-    feedbackActions: {
-        flexDirection: 'row',
-        gap: theme.space.s12,
-        justifyContent: 'flex-end',
-    },
-    approveButton: {
-        backgroundColor: theme.colors.button.primary.background,
-        paddingHorizontal: theme.space.s20,
-        paddingVertical: theme.space.s12,
-        borderRadius: 8,
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: theme.space.s6,
-        minHeight: 44,
-        flexGrow: 1,
-    },
-    approveMenuButton: {
-        backgroundColor: theme.colors.button.primary.background,
-        paddingHorizontal: theme.space.s12,
-        paddingVertical: theme.space.s12,
-        borderRadius: 8,
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        minHeight: 44,
-    },
-    rejectButton: {
-        backgroundColor: 'transparent',
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        paddingHorizontal: theme.space.s20,
-        paddingVertical: theme.space.s12,
-        borderRadius: 8,
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: theme.space.s6,
-        minHeight: 44,
-    },
-    buttonDisabled: {
-        opacity: 0.5,
-    },
-    approveButtonText: {
-        color: theme.colors.button.primary.tint,
-        ...Typography.variant('label', 'semiBold'),
-    },
-    rejectButtonText: {
-        color: theme.colors.text.primary,
-        ...Typography.variant('label', 'semiBold'),
-    },
-    requestChangesButton: {
-        backgroundColor: 'transparent',
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        paddingHorizontal: theme.space.s16,
-        paddingVertical: theme.space.s12,
-        borderRadius: 8,
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: theme.space.s6,
-        minHeight: 44,
-    },
-    requestChangesButtonText: {
-        color: theme.colors.text.primary,
-        ...Typography.variant('label', 'semiBold'),
-    },
-    respondedContainer: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s8,
-        paddingHorizontal: theme.space.s8,
-        marginTop: theme.space.s12,
-    },
-    respondedText: {
-        fontSize: 14,
-        color: theme.colors.text.secondary,
-    },
-}));
-
 export const ExitPlanToolView = React.memo<ToolViewProps>((props) => {
-    const { plan, tasks, invalidTasks } = resolvePlan(props.tool);
-    return tasks || invalidTasks
-        ? <StructuredExitPlanToolView {...props} plan={plan} tasks={tasks} invalidTasks={invalidTasks} />
-        : <ExitPlanToolContent {...props} plan={plan} tasks={null} />;
+    const permissionId = resolvePermissionRequestId(props.tool);
+    const request = permissionId ? {
+        id: permissionId, turnId: props.tool.permission?.turnId, createdAt: props.tool.permission?.requestCreatedAt,
+    } : null;
+    return <NativePlanApprovalScope toolName={props.tool.name} request={request} input={props.tool.input}>
+        <ExitPlanToolBody {...props} />
+    </NativePlanApprovalScope>;
 });
 
-function StructuredExitPlanToolView(props: ToolViewProps & Readonly<{ plan: string; tasks: PlanOutputTaskV1[] | null; invalidTasks: boolean }>) {
-    const source = useSessionTranscriptSource();
-    const approval = useExitPlanApproval({ sessionId: source.sessionId, serverId: source.serverId, tasks: props.tasks, invalidTasks: props.invalidTasks });
-    return <ExitPlanToolContent {...props} approval={approval} />;
-}
-
-function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executionRun, plan, tasks, approval }: ToolViewProps & Readonly<{
-    plan: string;
-    tasks: PlanOutputTaskV1[] | null;
-    approval?: ExitPlanApproval;
-}>) {
+function ExitPlanToolBody(props: ToolViewProps) {
+    const { messageId } = props;
     const find = useToolFindState(messageId);
     const findActive = useTranscriptFindActive();
+    const card = useNativePlanCardModel(props);
+    return (
+        <ToolSectionView>
+            <PlanCard
+                key={card.offerKey}
+                model={card.model}
+                primaryControlRef={card.primaryAnswerRef}
+                renderText={plan => <MarkdownView markdown={plan} findActive={findActive}
+                    findSourceRanges={find.ranges('tool-plan')} agentTexMath />}
+                renderField={(id, text, textProps) => <ToolFindText {...textProps} messageId={messageId} blockId={`tool-plan-${id}`} text={text} />}
+                tasks={card.tasks}
+                supplement={card.supplement}
+            />
+        </ToolSectionView>
+    );
+}
+
+function useNativePlanCardModel({ tool, sessionId, messageId, interaction, executionRun }: ToolViewProps): Readonly<{
+    model: PlanCardModel;
+    offerKey?: string;
+    primaryAnswerRef: ReturnType<typeof usePendingPromptPrimaryFocus>;
+    tasks: React.ReactNode;
+    supplement: React.ReactNode;
+}> {
     const source = useSessionTranscriptSource();
+    const { plan, tasks, checks, watchOut } = resolvePlan(tool);
+
     const sourceInteraction = source.useInteraction();
-    const agentState = source.useAgentState();
-    const currentAgentState = React.useRef(agentState);
-    currentAgentState.current = agentState;
+    const permissionRequestId = resolvePermissionRequestId(tool);
+    const approval = useScopedNativePlanApproval(permissionRequestId);
+    const activeRequest = source.useAgentStateSelection(state => permissionRequestId
+        ? state?.requests?.[permissionRequestId] ?? null : null);
+    const currentRequest = React.useRef(activeRequest);
+    currentRequest.current = activeRequest;
     const actions = source.actions;
-    const { theme } = useUnistyles();
-    const styles = stylesheet;
     const [isApproving, setIsApproving] = React.useState(false);
     const [isRejecting, setIsRejecting] = React.useState(false);
     const [isResponded, setIsResponded] = React.useState(false);
     const [isRequestingChanges, setIsRequestingChanges] = React.useState(false);
     const [changeRequestText, setChangeRequestText] = React.useState('');
-    const isSendingChangeRequest = isRequestingChanges && isRejecting;
 
     const isRunning = tool.state === 'running';
     const canApprovePermissions = actions !== null && sourceInteraction.canApprovePermissions && interaction?.canApprovePermissions !== false;
-    const permissionRequestId = resolvePermissionRequestId(tool);
-    const activeRequest = permissionRequestId ? agentState?.requests?.[permissionRequestId] : null;
     // A plan asked as a permission (an Agent that offers its own choices) is answered by its permission row, like any other tool.
     const answersHere = !shouldShowGenericPermissionPromptForRequest({ toolName: tool.name,
         requestKind: tool.permission?.kind ?? activeRequest?.kind });
     const hasActivePlanRequest = typeof activeRequest?.tool === 'string'
         && normalizeToolNameForView(activeRequest.tool) === 'ExitPlanMode';
-    const turnId = (tool.permission?.turnId ?? activeRequest?.turnId)?.trim() || undefined;
-    const requestCreatedAt = turnId === activeRequest?.turnId ? activeRequest?.createdAt : undefined;
+    const turnId = approval?.occurrence.turnId ?? tool.permission?.turnId;
+    const requestCreatedAt = approval?.occurrence.createdAt;
     const accountId = source.useAuthorship().viewerScope?.accountId;
     const occurrenceFacts = React.useMemo(() => ({ ...pendingRequestOccurrenceFacts({ turnId, createdAt: requestCreatedAt }),
         accountId }), [accountId, requestCreatedAt, turnId]);
     const waitingAnswer = source.useWaitingAnswer?.(isRunning && executionRun === undefined && permissionRequestId
         ? { id: permissionRequestId, turnId } : null) ?? null;
-    const canInteract = answersHere && isRunning && !isResponded && !waitingAnswer && sessionId && canApprovePermissions && hasActivePlanRequest;
+    const canInteract = approval !== null && approval.state.status !== 'overtaken' && approval.state.status !== 'started' && answersHere && isRunning && !isResponded && !waitingAnswer && sessionId && canApprovePermissions && hasActivePlanRequest;
     const { mountedComposer, redirectTarget, hasRedirectDraft, redirectsDraft } = useMountedPermissionDecision(
         executionRun === undefined && source.kind === 'app' ? sessionId : null,
         canInteract && permissionRequestId && turnId ? { requestId: permissionRequestId, turnId } : null,
     );
     const declineOnly = hasRedirectDraft && !redirectsDraft;
     const hasLivePlanRequest = React.useCallback(() => {
-        const request = permissionRequestId ? currentAgentState.current?.requests?.[permissionRequestId] : null;
+        const request = currentRequest.current;
         return typeof request?.tool === 'string' && normalizeToolNameForView(request.tool) === 'ExitPlanMode';
-    }, [permissionRequestId]);
+    }, []);
     const disabledMessage =
         resolvePermissionDisabledMessage(interaction?.permissionDisabledReason ?? sourceInteraction.permissionDisabledReason);
     const primaryAnswerRef = usePendingPromptPrimaryFocus(permissionRequestId,
         Boolean(canInteract) && !isApproving && !isRejecting && !isRequestingChanges, messageId, occurrenceFacts);
     const handleApprove = React.useCallback(async (mode?: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan', opts?: { updatedPermissions?: unknown }) => {
-        if (!sessionId || isApproving || isRejecting || !canInteract || !hasLivePlanRequest()) return;
+        if (!approval || !sessionId || isApproving || isRejecting || !canInteract || !hasLivePlanRequest()) return;
         const permissionId = permissionRequestId;
         if (!permissionId) {
             Modal.alert(t('common.error'), t('errors.missingPermissionId'));
             return;
         }
-        if (approval && !approval.admit()) return;
-
         setIsApproving(true);
         try {
             if (!actions) return;
-            const outcome = await actions.respondToPermission({
-                id: permissionId, approved: true,
-                ...(mode !== undefined ? { mode } : {}),
-                ...(opts?.updatedPermissions !== undefined ? { updatedPermissions: opts.updatedPermissions } : {}),
-            });
-            markTranscriptPromptAnswered(source, permissionId, occurrenceFacts);
-            setIsResponded(outcome !== 'waiting');
-            await approval?.adopt(permissionId);
+            const start = async () => {
+                const outcome = await actions.respondToPermission({
+                    id: permissionId, approved: true,
+                    ...(turnId ? { turnId } : {}),
+                    ...(requestCreatedAt == null ? {} : { requestCreatedAt }),
+                    ...(mode !== undefined ? { mode } : {}),
+                    ...(opts?.updatedPermissions !== undefined ? { updatedPermissions: opts.updatedPermissions } : {}),
+                });
+                markTranscriptPromptAnswered(source, permissionId, occurrenceFacts);
+                setIsResponded(outcome !== 'waiting');
+                return outcome;
+            };
+            await approval.start(start);
         } catch (error) {
             console.error('Failed to approve plan:', error);
         } finally {
             setIsApproving(false);
         }
-    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, approval, occurrenceFacts]);
+    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, turnId, requestCreatedAt, approval, occurrenceFacts]);
 
     const handleApproveOptions = React.useCallback(() => {
         if (!canInteract || isApproving || isRejecting || !hasLivePlanRequest()) return;
@@ -304,7 +233,7 @@ function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executio
     }, [canInteract, hasLivePlanRequest, isApproving, isRejecting, handleApprove, tool.permission?.suggestions]);
 
     const handleReject = React.useCallback(async () => {
-        if (!sessionId || isApproving || isRejecting || !canInteract || !hasLivePlanRequest()) return;
+        if (!approval || !sessionId || isApproving || isRejecting || !canInteract || !hasLivePlanRequest()) return;
         if (redirectTarget && redirectsDraft) {
             mountedComposer?.redirect([redirectTarget]);
             return;
@@ -318,16 +247,22 @@ function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executio
         setIsRejecting(true);
         try {
             if (!actions) return;
-            const outcome = await actions.respondToPermission({ id: permissionId, approved: false, ...(turnId ? { turnId } : {}) });
-            markTranscriptPromptAnswered(source, permissionId, occurrenceFacts);
-            setIsResponded(outcome !== 'waiting');
+            await approval.decline(async () => {
+                const outcome = await actions.respondToPermission({
+                    id: permissionId, approved: false, ...(turnId ? { turnId } : {}),
+                    ...(requestCreatedAt == null ? {} : { requestCreatedAt }),
+                });
+                markTranscriptPromptAnswered(source, permissionId, occurrenceFacts);
+                setIsResponded(outcome !== 'waiting');
+                return outcome;
+            });
         } catch (error) {
             console.error('Failed to reject plan:', error);
         } finally {
             setIsRejecting(false);
         }
     }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting,
-        redirectTarget, redirectsDraft, mountedComposer, turnId, occurrenceFacts]);
+        redirectTarget, redirectsDraft, mountedComposer, turnId, requestCreatedAt, occurrenceFacts, approval]);
 
     const handleRequestChanges = React.useCallback(() => {
         if (!canInteract || isApproving || isRejecting || !hasLivePlanRequest()) return;
@@ -340,15 +275,15 @@ function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executio
         setChangeRequestText('');
     }, [isApproving, isRejecting]);
 
-    const handleSendChangeRequest = React.useCallback(async () => {
-        if (!sessionId || isApproving || isRejecting || !canInteract || !hasLivePlanRequest()) return;
+    const sendRevision = React.useCallback(async (reason: string) => {
+        if (!approval || !sessionId || isApproving || isRejecting || !canInteract || !hasLivePlanRequest()) return;
         const permissionId = permissionRequestId;
         if (!permissionId) {
             Modal.alert(t('common.error'), t('errors.missingPermissionId'));
             return;
         }
 
-        const trimmed = changeRequestText.trim();
+        const trimmed = reason.trim();
         if (!trimmed) {
             Modal.alert(t('common.error'), t('tools.exitPlanMode.requestChangesEmpty'));
             return;
@@ -357,175 +292,114 @@ function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executio
         setIsRejecting(true);
         try {
             if (!actions) return;
-            const outcome = await actions.respondToPermission({ id: permissionId, approved: false, reason: trimmed });
-            markTranscriptPromptAnswered(source, permissionId, occurrenceFacts);
-            setIsResponded(outcome !== 'waiting');
+            await approval.decline(async () => {
+                const outcome = await actions.respondToPermission({
+                    id: permissionId, approved: false, reason: trimmed, ...(turnId ? { turnId } : {}),
+                    ...(requestCreatedAt == null ? {} : { requestCreatedAt }),
+                });
+                markTranscriptPromptAnswered(source, permissionId, occurrenceFacts);
+                setIsResponded(outcome !== 'waiting');
+                return outcome;
+            });
         } catch (error) {
             console.error('Failed to request plan changes:', error);
             Modal.alert(t('common.error'), t('tools.exitPlanMode.requestChangesFailed'));
         } finally {
             setIsRejecting(false);
         }
-    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, changeRequestText, occurrenceFacts]);
+    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, turnId, requestCreatedAt, occurrenceFacts, approval]);
 
-    return (
-        <ToolSectionView>
-            <View style={styles.container}>
-                <View style={styles.planContainer}>
-                    <MarkdownView markdown={plan} findActive={findActive} findSourceRanges={find.ranges('tool-plan')} agentTexMath />
-                    {tasks ? <View style={styles.planTasks}>
-                        <ToolFindText messageId={messageId} blockId="tool-plan-tasks-title" text={t('tools.names.todoList')} variant="label" emphasis="semiBold" />
-                        {tasks.map(task => <ToolFindText key={task.id} messageId={messageId} blockId={`tool-plan-task-${task.id}`} text={task.title} variant="body" />)}
-                    </View> : null}
+    const content: PlanCardContent = {
+        text: plan,
+        steps: (tasks ?? []).map(task => ({ id: `task-${task.id}`, title: task.title, detail: task.details })),
+        checks: checks.map((check, index) => ({ id: `check-${index}`, name: check.name, measure: check.measure })),
+        groups: [],
+        watchOut,
+    };
+    const edit = (next: PlanCardContent) => {
+        const original = readRecord(tool.input);
+        const originalTasks = new Map((tasks ?? []).map(task => [`task-${task.id}`, task]));
+        const originalChecks = new Map(checks.map((check, index) => [`check-${index}`, check]));
+        const nextTasks = next.steps.map(step => {
+            const task = originalTasks.get(step.id);
+            return { ...task, id: task?.id ?? step.id, title: step.title, details: step.detail };
+        });
+        const nextChecks = next.checks.map(check => ({
+            ...originalChecks.get(check.id), name: check.name, measure: check.measure,
+        }));
+        return sendRevision(JSON.stringify({
+            ...original,
+            plan: next.text,
+            ...(tasks || nextTasks.length ? { tasks: nextTasks } : {}),
+            ...(checks.length || nextChecks.length ? { checks: nextChecks } : {}),
+            ...(watchOut.length || next.watchOut.length ? { watchOut: next.watchOut } : {}),
+        }));
+    };
+    const context = usePlanCardContext(source.kind === 'app' ? source.sessionId : null, source.serverId, Boolean(canInteract));
+    const attempt = approval?.state;
+    const taskSave = approval?.taskSave ?? null;
+    const overtaken = attempt?.status === 'overtaken';
+    const showAnswer = isResponded || tool.state === 'completed' || attempt?.status === 'started';
+    const queued = Boolean(waitingAnswer) || attempt?.status === 'queued';
+    const replacement = approval?.currentRequestId;
+    const address = replacement ? normalizeSessionAddress(source.serverId, source.sessionId) : null;
+    const state: PlanCardState = attempt?.status === 'overtaken' ? {
+        kind: 'overtaken',
+        onOpenCurrent: replacement && address ? () => setPendingNavigationLanding(address, replacement) : undefined,
+    }
+        : queued ? { kind: 'queued' }
+        : tool.permission?.status === 'denied' || tool.permission?.status === 'canceled' ? { kind: 'closed' }
+        : showAnswer || tool.permission?.status === 'approved' ? { kind: 'delivered' }
+        : isApproving || isRejecting || attempt?.status === 'sending' ? { kind: 'sending' }
+        : attempt?.status === 'unconfirmed' ? { kind: 'notSent', reason: t('errors.permissionAnswerUnconfirmed') }
+        : attempt?.status === 'not_sent' ? { kind: 'notSent', reason: getErrorMessage(attempt.error) }
+        : canInteract ? { kind: 'waiting' }
+        : { kind: 'readOnly', reason: answersHere && isRunning && !canApprovePermissions ? disabledMessage : undefined };
+    const hasDecision = Boolean(canInteract) && !isRequestingChanges;
+    const busy = isApproving || isRejecting;
+    return {
+        offerKey: approval?.offerKey, primaryAnswerRef,
+        model: {
+            ...context, content, state, primary: 'start', startSaves: Boolean(taskSave && taskSave.state.kind !== 'saved'), startHeld: approval?.startHeld,
+            onStart: hasDecision ? () => handleApprove() : undefined,
+            onDecline: hasDecision ? handleReject : undefined,
+            onEdit: hasDecision && !mountedComposer ? edit : undefined,
+            onSave: hasDecision && taskSave && canSavePlanTasks(taskSave.state) ? () => {
+                if (hasLivePlanRequest()) void taskSave.save();
+            } : undefined,
+        },
+        // Tasks that were never saved don't come from a plan that was replaced.
+        tasks: taskSave && tasks && (!overtaken || taskSave.state.kind === 'saved')
+            ? <OfferedPlanTasks save={taskSave} count={tasks.length} fromEarlierPlan={overtaken} /> : null,
+        supplement: <>
+            {answersHere && waitingAnswer ? <PermissionAnswerWaitingNotice testIDPrefix="exit-plan"
+                answer={t(waitingAnswer.approved ? 'tools.exitPlanMode.approve' : 'tools.exitPlanMode.reject')} /> : null}
+            {showAnswer ? <Text>{t('tools.exitPlanMode.responded')}</Text> : null}
+            {canInteract && isRequestingChanges && !mountedComposer ? (
+                <View>
+                    <PermissionFeedbackInput
+                        testID="exit-plan-request-changes-input"
+                        value={changeRequestText}
+                        onChangeText={setChangeRequestText}
+                        placeholder={t('tools.exitPlanMode.requestChangesPlaceholder')}
+                        editable={!busy}
+                    />
+                    <RoundButton testID="exit-plan-request-changes-cancel" size="small" display="ghost"
+                        title={t('common.cancel')} onPress={handleCancelRequestChanges} disabled={busy} />
+                    <RoundButton testID="exit-plan-request-changes-send" size="small"
+                        title={t('tools.exitPlanMode.requestChangesSend')} onPress={() => sendRevision(changeRequestText)}
+                        loading={isRejecting} disabled={busy} />
                 </View>
-
-                {answersHere && waitingAnswer ? (
-                    <PermissionAnswerWaitingNotice testIDPrefix="exit-plan"
-                        answer={t(waitingAnswer.approved ? 'tools.exitPlanMode.approve' : 'tools.exitPlanMode.reject')} />
-                ) : isResponded || tool.state === 'completed' ? (
-                    <View style={styles.respondedContainer}>
-                        <Icon
-                            name="check-circle"
-                            size={16}
-                            color={theme.colors.text.secondary}
-                        />
-                        <Text style={styles.respondedText}>
-                            {t('tools.exitPlanMode.responded')}
-                        </Text>
-                    </View>
-                ) : canInteract ? (
-                    <>
-                        {isRequestingChanges && !mountedComposer ? (
-                            <View style={styles.feedbackContainer}>
-                                <PermissionFeedbackInput
-                                    testID="exit-plan-request-changes-input"
-                                    value={changeRequestText}
-                                    onChangeText={setChangeRequestText}
-                                    placeholder={t('tools.exitPlanMode.requestChangesPlaceholder')}
-                                    editable={!isApproving && !isRejecting}
-                                />
-                                <View style={styles.feedbackActions}>
-                                    <TouchableOpacity
-                                        testID="exit-plan-request-changes-cancel"
-                                        style={[
-                                            styles.rejectButton,
-                                            (isApproving || isRejecting) && styles.buttonDisabled,
-                                        ]}
-                                        onPress={handleCancelRequestChanges}
-                                        disabled={isApproving || isRejecting}
-                                        activeOpacity={0.7}
-                                    >
-                                        <Text style={styles.rejectButtonText}>
-                                            {t('common.cancel')}
-                                        </Text>
-                                    </TouchableOpacity>
-                                    <TouchableOpacity
-                                        testID="exit-plan-request-changes-send"
-                                        style={[
-                                            styles.approveButton,
-                                            (isApproving || isRejecting || !changeRequestText.trim()) && styles.buttonDisabled,
-                                        ]}
-                                        onPress={handleSendChangeRequest}
-                                        disabled={isApproving || isRejecting || !changeRequestText.trim()}
-                                        activeOpacity={0.7}
-                                    >
-                                        {isSendingChangeRequest ? (
-                                            <ActivitySpinner size="small" color={theme.colors.button.primary.tint} />
-                                        ) : (
-                                            <Text style={styles.approveButtonText}>
-                                                {t('tools.exitPlanMode.requestChangesSend')}
-                                            </Text>
-                                        )}
-                                    </TouchableOpacity>
-                                </View>
-                            </View>
-                        ) : (
-                            <View style={styles.actionsContainer}>
-                                <TouchableOpacity
-                                    testID="exit-plan-reject"
-                                    style={[
-                                        styles.rejectButton,
-                                        (isApproving || isRejecting) && styles.buttonDisabled,
-                                    ]}
-                                    onPress={handleReject}
-                                    disabled={isApproving || isRejecting}
-                                    activeOpacity={0.7}
-                                >
-                                    {isRejecting ? (
-                                        <ActivitySpinner size="small" color={theme.colors.text.primary} />
-                                    ) : (
-                                        <>
-                                            <Icon name="x" size={16} color={theme.colors.text.primary} />
-                                            <Text style={styles.rejectButtonText}>
-                                                {declineOnly ? t('agentInput.permissionRedirect.declineOnly') : t('tools.exitPlanMode.reject')}
-                                            </Text>
-                                        </>
-                                    )}
-                                </TouchableOpacity>
-                                {!mountedComposer ? <TouchableOpacity
-                                    testID="exit-plan-request-changes"
-                                    style={[
-                                        styles.requestChangesButton,
-                                        (isApproving || isRejecting) && styles.buttonDisabled,
-                                    ]}
-                                    onPress={handleRequestChanges}
-                                    disabled={isApproving || isRejecting}
-                                    activeOpacity={0.7}
-                                >
-                                    <Text style={styles.requestChangesButtonText}>
-                                        {t('tools.exitPlanMode.requestChanges')}
-                                    </Text>
-                                </TouchableOpacity> : null}
-                                  <TouchableOpacity
-                                      testID="exit-plan-approve"
-                                      ref={primaryAnswerRef}
-                                      style={[
-                                          styles.approveButton,
-                                          (isApproving || isRejecting) && styles.buttonDisabled,
-                                      ]}
-                                      onPress={() => handleApprove()}
-                                      disabled={isApproving || isRejecting}
-                                      activeOpacity={0.7}
-                                  >
-                                      {isApproving ? (
-                                          <ActivitySpinner size="small" color={theme.colors.button.primary.tint} />
-                                    ) : (
-                                        <>
-                                            <Icon name="check" size={16} color={theme.colors.button.primary.tint} />
-                                              <Text style={styles.approveButtonText}>
-                                                  {t('tools.exitPlanMode.approve')}
-                                              </Text>
-                                          </>
-                                      )}
-                                  </TouchableOpacity>
-                                  <TouchableOpacity
-                                      testID="exit-plan-approve-menu"
-                                      style={[
-                                          styles.approveMenuButton,
-                                          (isApproving || isRejecting) && styles.buttonDisabled,
-                                      ]}
-                                      onPress={handleApproveOptions}
-                                      disabled={isApproving || isRejecting}
-                                      activeOpacity={0.7}
-                                  >
-                                      <Icon name="caret-down" size={16} color={theme.colors.button.primary.tint} />
-                                  </TouchableOpacity>
-                              </View>
-                          )}
-                      </>
-                  ) : (answersHere && isRunning && !canApprovePermissions ? (
-                    <View style={styles.respondedContainer}>
-                        <Icon
-                            name="lock"
-                            size={16}
-                            color={theme.colors.text.secondary}
-                        />
-                        <Text style={styles.respondedText}>
-                            {disabledMessage}
-                        </Text>
-                    </View>
-                ) : null)}
-            </View>
-        </ToolSectionView>
-    );
+            ) : hasDecision ? (
+                <View>
+                    {!mountedComposer ? <RoundButton testID="exit-plan-request-changes" size="small" display="ghost"
+                        title={t('tools.exitPlanMode.requestChanges')} onPress={handleRequestChanges} disabled={busy} /> : null}
+                    <RoundButton testID="exit-plan-approve-menu" size="small" display="ghost"
+                        title={t('tools.exitPlanMode.approve')} trailing={<Text>⌄</Text>}
+                        onPress={handleApproveOptions} disabled={busy} />
+                    {declineOnly ? <Text>{t('agentInput.permissionRedirect.declineOnly')}</Text> : null}
+                </View>
+            ) : null}
+        </>,
+    };
 }

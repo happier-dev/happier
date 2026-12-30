@@ -46,6 +46,7 @@ import { buildToolCallMessageRouteId } from "@happier-dev/session-core/messages"
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { PendingPromptPointer } from '../permissions/PendingPromptPointer';
 import { useToolAnswerWaits } from '../permissions/useToolAnswerWaits';
+import { NativePlanApprovalScope } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
 import { McpAlwaysAllowSettledLineReporter } from '../permissions/McpAlwaysAllowDecision';
 import { usePendingPromptLanding } from '../permissions/usePendingPromptPrimaryFocus';
@@ -454,6 +455,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         canApprovePermissions: interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null,
         disabledReason: interaction.permissionDisabledReason,
         showPrompt: asksPermissionHere || answerWaits,
+        hasPlanView: isBodyVisible && !shouldHideBodyPermanently,
         composerPointer: !showPermissionPromptsInTranscript && isWaitingForPermission ? 'timeline' : undefined,
     });
 
@@ -525,6 +527,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     };
 
     return (
+        <NativePlanApprovalScope toolName={normalizedToolName} request={toolForRendering.permission} input={toolForRendering.input}>
         <TranscriptRowSeqProvider value={transcriptSeq}>
         <TranscriptJumpAttention
             sessionAddress={transcriptSource.sessionId === props.sessionId ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null}
@@ -591,6 +594,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             {approvalCards}
         </TranscriptJumpAttention>
         </TranscriptRowSeqProvider>
+        </NativePlanApprovalScope>
     );
 });
 
