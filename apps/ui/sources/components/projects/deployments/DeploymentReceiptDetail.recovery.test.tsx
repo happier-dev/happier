@@ -372,6 +372,93 @@ describe('failed deployment migration recovery', () => {
       } finally { controller.retire(); }
     });
 
+  it.each(['unhealthy', 'restored', 'unknown', 'superseded', 'agree'] as const)(
+    'says per server what runs after a partly failed deploy (%s)', async scenario => {
+      const homeId = `srv_${'a'.repeat(32)}`;
+      const accountId = 'account-owner';
+      const serverId = await homes.addHome({ name: 'Fleet', serverUrl: 'https://receipt-fleet.test',
+        serverIdentityId: homeId, accountId, currentAccount: true });
+      const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+      const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+      const names = { 'server-a': 'vps-2', 'server-b': 'vps-3' };
+      const members = Object.keys(names).map(machineId => ({ machineId, installationId: `${machineId}-installation`, state: 'active' as const }));
+      await publishMachineInventoryForTest({ serverId, accountId }, members.map(({ machineId, installationId }) => {
+        const machine = createMachineFixture({ id: machineId, installationId, active: true, activeAt: Date.now(), storageMode: 'plain' });
+        return { ...machine, metadata: { ...machine.metadata!, displayName: names[machineId as keyof typeof names] } };
+      }));
+      const base = createDeploymentReceiptDetailV1();
+      if (base.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
+      const { sourceIntent } = base.content;
+      const incumbentRevision = { kind: 'repository' as const, sha: 'b'.repeat(40) };
+      const ran = (id: string, index: number, over: object = {}) => ({ machineId: members[index]!.machineId,
+        installationId: members[index]!.installationId, steps: [], activation: 'succeeded', currentDeploymentId: id, health: 'healthy', ...over });
+      const release = (id: string, sha: string, requestedAtMs: number, state: 'succeeded' | 'failed', machineResults: object[], over: object = {}) =>
+        createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id, state, requestedAtMs, startedAtMs: requestedAtMs + 1,
+          settledAtMs: requestedAtMs + 2, ...(id === 'incumbent' ? {} : { predecessorDeploymentId: 'incumbent' }) }),
+          content: DeploymentOwnServerContentV1Schema.parse({ ...base.content, sourceIntent: { ...sourceIntent, sha: sha.repeat(40) },
+            machines: members.map(member => member.machineId), machineResults, ...over }) });
+      const incumbent = release('incumbent', 'b', 1000, 'succeeded', [ran('incumbent', 0), ran('incumbent', 1)]);
+      const failedOn = scenario === 'unknown' ? { activation: 'failed', health: 'unknown', currentDeploymentId: undefined, restoration: 'outcome_unknown' }
+        : scenario === 'restored' || scenario === 'agree'
+          ? { activation: 'failed', health: 'healthy', currentDeploymentId: 'incumbent', restoration: 'succeeded' }
+          : { activation: 'succeeded', health: 'unhealthy' };
+      const read = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+      const runtime = read.targetLinks[0]!.targetLink;
+      const failed = release('failed', 'e', 2000, 'failed', [
+        // Agree: the first server failed and went back, so the rollout never reached the second one.
+        ...(scenario === 'agree' ? [ran('failed', 0, failedOn), ran('incumbent', 1, { activation: 'pending', health: 'unknown', currentDeploymentId: undefined })]
+          : [ran('failed', 0), ran('failed', 1, failedOn)]),
+      ], { failure: { code: 'native_failed', phase: 'activate' }, ownServer: { approvedInputBasis: {
+        v: 1, environmentId: read.environment.id, environmentRevision: 1, targetLinkId: runtime.id, targetLinkRevision: 1,
+        sourceIntent, manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1',
+        services: ['app'], profiles: [], members: members.map(({ machineId, installationId }) => ({ machineId, installationId })),
+        bindings: [], images: [],
+      }, rollbackTarget: { deploymentId: 'incumbent', revision: incumbentRevision } } });
+      // A later release reached only the first server before it failed too.
+      const later = release('later', 'd', 3000, 'failed', [ran('later', 0), ran('later', 1, { activation: 'pending', health: 'unknown', currentDeploymentId: undefined })],
+        { failure: { code: 'native_failed', phase: 'activate' } });
+      const history = [...(scenario === 'superseded' ? [later] : []), failed, incumbent];
+      const environment = { ...read, targetLinks: read.targetLinks.map(link => ({ ...link, targetLink: { ...link.targetLink,
+        machines: members.map(member => member.machineId), members, activeDeploymentId: 'incumbent' } })) };
+      const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId, projectSourceId: 'source-app' }, transport: {
+        listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+        readEnvironment: async () => ({ ok: true, value: environment }),
+        listHistory: async () => ({ ok: true, value: { ok: true,
+          items: history.map(row => projectOpenedDeploymentHistoryEntryV1(row, row.deployment.id)), nextCursor: null } }),
+        readReceipt: async (_scope, _environmentId, id) => ({ ok: true, value: history.find(row => row.deployment.id === id)! }),
+      } });
+      try {
+        const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
+          deploymentId="failed" environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
+          accountId={accountId} serverId={serverId} readLogs={null} onBack={() => {}} rollback={null}
+          cancel={null} deploy={null} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+        await vi.waitFor(async () => {
+          await act(async () => {});
+          expect(screen.getTextContent()).toContain(t('projects.deployments.servingNow'));
+        });
+        const server = (machineId: string) => screen.findAll(node => node.props.testID === `project-deployments.receipt.server.${machineId}`
+          && node.props.title !== undefined)[0]?.props;
+        const said = (machineId: string) => { const row = server(machineId); return row && [row.title, row.subtitle, row.detail]; };
+        const word = (key: Parameters<typeof t>[0]) => t(key as 'projects.deployments.servingNow');
+        const failedWord = word('projects.deployments.stateFailed');
+        const healthy = word('projects.deployments.healthHealthy');
+        const unconfirmed = word('projects.deployments.stateUnknownShort');
+        const back = word('projects.deployments.restoredPrevious');
+        if (scenario === 'agree') {
+          expect(server('server-a')).toBeUndefined();
+          expect(screen.getTextContent()).toContain('bbbbbbb');
+        } else {
+          expect(said('server-a')).toEqual(['vps-2', healthy, scenario === 'superseded' ? 'ddddddd' : 'eeeeeee']);
+          expect(said('server-b')).toEqual(scenario === 'restored' ? ['vps-3', [failedWord, back, healthy].join(' · '), 'bbbbbbb']
+            : scenario === 'unknown' ? ['vps-3', [failedWord, word('projects.deployments.stateUnknown'), word('projects.deployments.healthUnknown')].join(' · '), unconfirmed]
+              : ['vps-3', [failedWord, word('projects.deployments.healthUnhealthy')].join(' · '), unconfirmed]);
+        }
+        // What runs is said per server or once for all; "couldn't confirm" beside it would contradict that.
+        expect(screen.getTextContent()).not.toContain(t('projects.deployments.failureRestoreUnknown'));
+        await screen.unmount();
+      } finally { controller.retire(); }
+    });
+
   it.each([['b', false], ['e', true]] as const)('names the kept version on the serving card only when it is another one (%s)', async (kept, named) => {
     const { t } = await import('@/text');
     const { DeploymentServingReceipt } = await import('./DeploymentServingReceipt');

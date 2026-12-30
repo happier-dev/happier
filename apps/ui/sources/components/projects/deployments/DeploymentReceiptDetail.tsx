@@ -268,8 +268,8 @@ export const DeploymentReceiptDetail = React.memo(
     );
     const machineIds = React.useMemo(
       () => [...new Set([...(opened?.content.machines ?? []), ...(opened?.content.buildMachineId ? [opened.content.buildMachineId] : []),
-        ...nativeCleanupWarnings.map(warning => warning.machineId)])],
-      [opened?.content.machines, opened?.content.buildMachineId, nativeCleanupWarnings],
+        ...nativeCleanupWarnings.map(warning => warning.machineId), ...Object.keys(opened?.facts.servingMembers ?? {})])],
+      [opened?.content.machines, opened?.content.buildMachineId, nativeCleanupWarnings, opened?.facts.servingMembers],
     );
     const machineNames = useMachineDisplayNamesById(machineIds, { serverId: props.serverId });
     const { theme } = useUnistyles();
@@ -561,6 +561,12 @@ export const DeploymentReceiptDetail = React.memo(
     const laterReleaseServes = deployment.state === 'failed' && (facts.servingMembers
       ? Object.values(facts.servingMembers).some(({ version }) => version && version.requestedAtMs > deployment.requestedAtMs)
       : facts.servingVersion !== undefined && facts.servingVersion.requestedAtMs > deployment.requestedAtMs);
+    // What each server runs is established: one restoration sentence for the whole Environment would contradict it.
+    const establishedMembers = facts.servingMembers
+      && Object.values(facts.servingMembers).some(({ version }) => version !== null) ? facts.servingMembers : null;
+    const differingMembers = facts.servingVersion === undefined ? establishedMembers : null;
+    const restorationSaidByMembers = establishedMembers !== null
+      && (facts.restoration.kind === 'failed' || facts.restoration.kind === 'outcome_unknown');
     const migrationRan = content.steps.some(step => step.id === 'own-server-migration' && step.state !== 'skipped');
     const migrationPolicy = content.ownServer?.approvedInputBasis.ownServer?.migrationFailurePolicy;
     const backupCopy = content.ownServer?.preMigrationBackup;
@@ -866,7 +872,7 @@ export const DeploymentReceiptDetail = React.memo(
                 description={[causeFromLog === null ? recordedCause : causeFromLog, ...(facts.failure?.validation?.issues.map(issue =>
                   issue.path.length ? `${issue.path.join('.')} · ${issue.code}` : issue.code) ?? []),
                   // What it left behind is over once a later release serves; the facts below name that one.
-                  laterReleaseServes ? null : failureConsequence(facts, deployment, platform ? platformTitle : firstMachine),
+                  laterReleaseServes || restorationSaidByMembers ? null : failureConsequence(facts, deployment, platform ? platformTitle : firstMachine),
                   // Without a recovery nothing put the data back; the version that kept serving meets it as the migration left it.
                   !laterReleaseServes && !automaticRecovery && facts.failure?.code === 'deployment_migration_failed'
                     ? t('projects.deployments.failureMigrationKeepsChanges') : null,
@@ -983,6 +989,29 @@ export const DeploymentReceiptDetail = React.memo(
             {outcomeInput ? <OperationsOutcomeGroup input={outcomeInput} testID="project-deployments.receipt.outcome" openReceipt={openOutcomeReceipt} /> : null}
             <DeploymentVolumeRemovalFact phase="receipt" volumeRemoval={content.platform?.observation.volumeRemoval}
               serverId={props.serverId} accountId={props.accountId} testID="project-deployments.receipt.volumeRemoval" />
+            {/* After a partly failed rollout, one row per server (lab r7 `rolling/failed`), above the log. */}
+            {differingMembers ? (
+              <ItemGroup testID="project-deployments.receipt.servers" title={t('projects.deployments.servingNow')}>
+                {Object.entries(differingMembers).map(([machineId, member]) => {
+                  const row = servingMemberRow(member, content.machineResults.find(result => result.machineId === machineId),
+                    deployment.requestedAtMs);
+                  return (
+                    <Item
+                      key={machineId}
+                      testID={`project-deployments.receipt.server.${machineId}`}
+                      leftElement={<WorkStatusGlyph status={deploymentWorkStatus(row.state)} testIDSuffix="deployment-server" />}
+                      title={machineName(machineId)}
+                      subtitle={row.facts}
+                      subtitleStyle={row.state === 'failed' ? styles.failedServer : undefined}
+                      subtitleLines={0}
+                      detail={row.version ?? t('projects.deployments.stateUnknownShort')}
+                      detailStyle={row.version ? styles.mono : undefined}
+                      mode="info"
+                    />
+                  );
+                })}
+              </ItemGroup>
+            ) : null}
             {stripFacts.length > 0 ? (
               <ItemGroup surface="none" testID="project-deployments.receipt.facts">
                 <BareSectionContent>
@@ -1406,6 +1435,22 @@ function receiptFacts(input: Readonly<{
   return list;
 }
 
+type ServingMember = NonNullable<DeploymentReceiptFactsV1['servingMembers']>[string];
+
+/** One server of a partly failed rollout: what this attempt did to it, unless a later release replaced that, and its health. */
+function servingMemberRow(member: ServingMember, result: DeploymentMachineResultV1 | undefined, requestedAtMs: number) {
+  const attempt = member.version && member.version.requestedAtMs > requestedAtMs ? undefined : result;
+  const failed = attempt !== undefined && (attempt.activation === 'failed' || attempt.health === 'unhealthy'
+    || attempt.restoration === 'failed' || attempt.restoration === 'unreachable');
+  return {
+    state: failed || member.health === 'unhealthy' ? 'failed' as const : !member.version ? 'outcome_unknown' as const
+      : member.health === 'healthy' ? 'succeeded' as const : 'running_unverified' as const,
+    facts: [failed ? t('projects.deployments.stateFailed') : null, restorationLabel(attempt?.restoration),
+      deploymentMachineHealthLabel(member)].filter(Boolean).join(' · '),
+    version: member.version?.revision ? deploymentRevisionLabel(member.version.revision) : null,
+  };
+}
+
 /** What happened on one Machine, once there is something to say: restored, else its known health. */
 function machineOutcome(result: DeploymentMachineResultV1): string | null {
   return restorationLabel(result.restoration)
@@ -1465,6 +1510,7 @@ const NO_IMAGES: readonly never[] = Object.freeze([]);
 
 const styles = StyleSheet.create((theme) => ({
   mono: Typography.mono(),
+  failedServer: { color: theme.colors.state.danger.textForeground },
   page: { flex: 1, minHeight: 0 },
   phoneAction: { flexGrow: 1 },
   bar: { gap: theme.space.s12 },

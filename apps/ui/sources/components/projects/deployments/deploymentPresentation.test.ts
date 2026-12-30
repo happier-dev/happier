@@ -194,6 +194,16 @@ describe('receipt titles name the operation the receipt records', () => {
         expect(title('deployment_health_check_failed')).not.toBe(title('deployment_failed'));
     });
 
+    it.each(['deploy', 'rollback', 'promote'] as const)('a %s that started and then failed its health check never says it didn’t start', (operation) => {
+        const title = (code: string, phase: 'activate' | 'observe', errorCode?: string) => deploymentFailureTitle({ code, phase,
+            ...(errorCode ? { failureCause: { phase: 'deployment.child', errorClass: 'Error', errorCode, httpStatus: null } } : {}) }, operation);
+        const unhealthy = title('deployment_health_check_failed', 'observe');
+        expect(title('deployment_health_check_failed', 'activate')).toBe(unhealthy);
+        expect(title('deployment_health_failed', 'activate')).toBe(unhealthy);
+        expect(title('native_failed', 'activate', 'deployment_health_check_failed')).toBe(unhealthy);
+        expect(title('native_failed', 'activate')).not.toBe(unhealthy);
+    });
+
     it.each(['running', 'succeeded', 'failed', 'cancelled'] as const)('%s: running the serving release again reads as a deploy, not a roll back', (state) => {
         const again = createDeploymentReceiptHeaderV1({ operation: 'rollback', state, rollbackOfDeploymentId: 'serving', predecessorDeploymentId: 'serving' });
         const older = createDeploymentReceiptHeaderV1({ operation: 'rollback', state, rollbackOfDeploymentId: 'older', predecessorDeploymentId: 'serving' });

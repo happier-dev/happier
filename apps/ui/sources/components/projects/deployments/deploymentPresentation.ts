@@ -182,6 +182,9 @@ export function deploymentOperationLabel(operation: DeploymentReceiptHeaderV1['o
 
 type ReceiptOperation = DeploymentReceiptHeaderV1['operation'];
 
+/** An own server records these in its activation phase, although the version had started. */
+const ACTIVATION_HEALTH_FAILURE_CODES: ReadonlySet<string> = new Set(['deployment_health_check_failed', 'deployment_health_failed']);
+
 /**
  * What failed, from the receipt's recorded operation and phase; a receipt that recorded no cause says only that
  * its operation failed. Every operation in the protocol's vocabulary names itself here, never as "the deploy".
@@ -193,34 +196,36 @@ export function deploymentFailureTitle(failure: DeploymentReceiptFailureV1 | nul
   if (failure?.phase === 'observe' && operation !== 'teardown' && !failure.code.includes('health')) {
     return deploymentFailureTitle(null, operation);
   }
+  const phase = failure?.phase === 'activate' && [failure.code, failure.failureCause?.errorCode]
+    .some(code => code != null && ACTIVATION_HEALTH_FAILURE_CODES.has(code)) ? 'observe' : failure?.phase;
   switch (operation) {
     // A rollback brings back a version that served before, so it never reads as "the new version" or "the deploy".
     case 'rollback':
-      switch (failure?.phase) {
+      switch (phase) {
         case 'activate': return t('projects.deployments.failureRollbackActivate');
         case 'observe': return t('projects.deployments.failureRollbackObserve');
         case 'admission': return t('projects.deployments.failureRollbackAdmission');
         case 'source':
         case 'build':
         case 'restore':
-        case 'cleanup': return deployFailureTitle(failure.phase);
+        case 'cleanup': return deployFailureTitle(phase);
         default: return t('projects.deployments.failureRollbackGeneric');
       }
     // A promotion reuses built images, so its activation and health check read like a deploy's; the rest is its own.
     case 'promote':
-      switch (failure?.phase) {
+      switch (phase) {
         case 'activate':
         case 'observe':
-        case 'restore': return deployFailureTitle(failure.phase);
+        case 'restore': return deployFailureTitle(phase);
         case 'admission': return t('projects.deployments.receipt.failurePromoteAdmission');
         default: return t('projects.deployments.receipt.failurePromote');
       }
     // Stopping and removing has no new version; it either never started or did not finish.
     case 'teardown':
-      return failure?.phase === 'admission'
+      return phase === 'admission'
         ? t('projects.deployments.receipt.failureRemoveAdmission') : t('projects.deployments.receipt.failureRemove');
     case 'deploy':
-      return deployFailureTitle(failure?.phase);
+      return deployFailureTitle(phase);
   }
 }
 
@@ -567,7 +572,7 @@ export function deploymentRailState(
 }
 
 export function deploymentMachineHealthLabel(
-  result: DeploymentMachineResultV1,
+  result: Pick<DeploymentMachineResultV1, 'health'>,
 ): string {
   switch (result.health) {
     case 'healthy':
