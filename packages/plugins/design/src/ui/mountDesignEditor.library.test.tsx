@@ -17,6 +17,7 @@ import { decodeDesignPackageV1, encodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1 } 
 import { designBlockActions } from '../actions/designBlockActions.js';
 import { manifest } from '../manifest.js';
 import { placeDesignBlock, readDesignBlockProvenance, stampDesignBlockProvenance } from '../artifacts/designBlocks.js';
+import { applyDesignParameters } from '../artifacts/designParameters.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import type { DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
 import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers, restoreDesignWork, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
@@ -923,6 +924,73 @@ describe('Studio component library', () => {
       if (recovery === 'refused write' || recovery === 'peer edits another frame') {
         expect((await server.reopen()).work.frames[peerFrame]!.stylesheet).toBe(peerStylesheet);
       }
+    },
+  );
+
+  it.each(['first reopen', 'Retry'] as const)(
+    'keeps a peer field fillable and an earlier frame edit undoable after Library insert and %s', async reopening => {
+      const library = 'acme';
+      const peerFrame = 'checkout';
+      const work = createPricingWork();
+      const hero = layerIdByName(work, frameId, 'Hero');
+      const finePrint = layerIdByName(work, peerFrame, 'Fine print');
+      const server = versionedHome(work, { [library]: [] });
+      await server.execute(DESIGN_BLOCK_ACTION_IDS.put, {
+        ref: home(library), expectedRevision: server.head(library), blockId: 'cta', title: 'Caption card',
+        layerTree: importDesignHtml('<article><p data-design-param="caption">Card caption</p></article>'),
+        parameters: [{ key: 'caption', kind: 'text', label: 'Caption' }],
+      });
+      const savePeerField = async () => {
+        const saved = await server.reopen();
+        await server.execute(DESIGN_ACTION_IDS.edit, {
+          ref: home('work'), expectedRevision: saved.revision, mutationId: 'peer-field',
+          frameId: peerFrame, expectedFrameRevision: saved.work.frames[peerFrame]!.frameRevision,
+          operations: [
+            { op: 'set_parameters', parameters: [...(saved.work.parameters ?? []), { key: 'copy', kind: 'text', label: 'Copy' }] },
+            { op: 'set_attributes', nodeId: finePrint, attributes: { 'data-design-param': 'copy' } },
+          ],
+        });
+      };
+      const reopen = vi.fn(server.reopen);
+      const onStatus = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
+      const { host } = await mount(work, async (id, value) => {
+        const result = await server.execute(id, value);
+        if (id === DESIGN_BLOCK_ACTION_IDS.insert && reopening === 'first reopen') await savePeerField();
+        return result;
+      }, { reopen, onStatus });
+      const heroRow = host.querySelector('button[aria-label="Actions for Hero"]')!.closest('[role=treeitem]')!;
+      await act(async () => heroRow.querySelector<HTMLButtonElement>('button[aria-label="Hide layer"]')!.click());
+      const panel = await openInsertPanel(host, 'components');
+      if (reopening === 'Retry') reopen.mockRejectedValueOnce(new PluginError({ code: 'network_error' }));
+      await act(async () => insertChoice(panel, 'Caption card').click());
+      if (reopening === 'Retry') {
+        const retry = onStatus.mock.lastCall?.[1];
+        expect(retry?.label).toBe('Retry');
+        await savePeerField();
+        await act(async () => retry!.run());
+      }
+
+      const saved = await server.reopen();
+      expect(saved.revision.bodyVersion).toBe(4);
+      expect(saved.work.parameters?.some(field => field.label === 'Caption')).toBe(true);
+      const fillText = (source: DesignWorkV1) => {
+        const [filled] = applyDesignParameters(DesignWorkV1Schema.parse(source), undefined, {
+          frameIds: [peerFrame], rows: [{ values: { copy: 'New checkout copy' } }],
+        });
+        return Object.values(filled!.work.frames[filled!.frames[0]!.frameId]!.layerTree.nodes)
+          .some(node => node.kind === 'text' && node.text === 'New checkout copy');
+      };
+      expect(fillText(saved.work)).toBe(true);
+      const undo = host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+      expect(undo.disabled).toBe(false);
+      await act(async () => undo.click());
+
+      const undone = await server.reopen();
+      expect(fillText(undone.work)).toBe(true);
+      expect(undone.work.parameters).toEqual(saved.work.parameters);
+      const heroAfter = undone.work.frames[frameId]!.layerTree.nodes[hero];
+      expect(heroAfter?.kind === 'element' && heroAfter.styles.visibility).toBeUndefined();
+      expect(undo.disabled).toBe(true);
     },
   );
 

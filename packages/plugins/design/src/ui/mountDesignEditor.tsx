@@ -2323,8 +2323,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }, ({ result, frameRevision }) => {
       if (committed?.frames[placement.frameId]?.frameRevision !== frameRevision) return;
       const inverse = DesignLayerEditV1Schema.array().safeParse(result.inverse);
-      const entry = inverse.success && inverse.data.length ? { frameId: placement.frameId, inverse: inverse.data } : undefined;
-      if (entry) layerHistory.record(entry);
+      const entry = inverse.success && inverse.data.length
+        ? recordSavedLayerHistory({ frameId: placement.frameId, inverse: inverse.data }, result)
+        : undefined;
       const message = mode === 'reset'
         ? say('plugins.design.ui.localOverridesReset', 'Local overrides reset')
         : mode === 'detach'
@@ -2484,8 +2485,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!frames.every(frame => committed?.frames[frame.frameId]?.frameRevision === frame.frameRevision)) return;
       const first = frames[0];
       if (!first) return;
-      const entry = frames.length === 1 ? first : { ...first, group: frames };
-      layerHistory.record(entry);
+      const entry = recordSavedLayerHistory(frames.length === 1 ? first : { ...first, group: frames }, result);
       if (!quiet && isRecord(result)) showLibraryChange(result, say('plugins.design.ui.updatedLibraryBlocks', 'Updated library blocks.'), entry);
     });
   }
@@ -2650,7 +2650,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (committed?.frames[target.frameId]?.frameRevision !== frameRevision) return;
         const inverse = DesignLayerEditV1Schema.array().parse(result.inverse);
         placed = Array.isArray(result.insertedRootIds) ? result.insertedRootIds.filter(id => typeof id === 'string') : [];
-        layerHistory.record({ frameId: target.frameId, inverse });
+        recordSavedLayerHistory({ frameId: target.frameId, inverse }, result);
         render();
       });
       return placed;
@@ -3515,6 +3515,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   function readRevision(result: unknown) {
     return ArtifactRevisionV1Schema.parse(isRecord(result) ? result.revision : undefined);
+  }
+
+  function recordSavedLayerHistory(entry: DesignLayerHistoryEntry, result: unknown,
+    replaying?: LayerWriteOptions['replaying'], replacing?: DesignLayerHistoryEntry) {
+    // A matching frame can outlive the Work revision that made this inverse safe.
+    if (artifact && designHistoryRequiresWorkRevision(entry)
+        && readRevision(result).bodyVersion !== artifact.revision.bodyVersion) return;
+    if (replacing) layerHistory.replace(replacing, entry);
+    else layerHistory.record(entry, replaying);
+    return entry;
   }
 
   function reconcileObservedSaves(previous: DesignWorkV1, previousBodyVersion: number, opened: DesignArtifactEditorOpened) {
@@ -4423,12 +4433,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           ...(artifact && agentTitle !== undefined ? { agentFrameRevision: frameRevision } : {}),
         };
         if (observed?.restore) layerHistory.invalidate(previous => previous === observed.restore);
-        // A matching frame can outlive the Work revision that made this inverse safe.
-        if (artifact && designHistoryRequiresWorkRevision(entry)
-            && readRevision(result).bodyVersion !== artifact.revision.bodyVersion) return false;
         const derived = observed?.derived;
-        if (derived) layerHistory.replace(derived, entry);
-        else layerHistory.record(entry, replaying);
+        if (!recordSavedLayerHistory(entry, result, replaying, derived)) return false;
         const receiptRevision = artifact && agentTitle !== undefined ? readRevision(result) : undefined;
         if (agentTitle !== undefined && (!derived || agentEdit?.entry === derived
             || (committed?.frames[frameId]?.frameRevision === frameRevision
@@ -4759,10 +4765,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }, options);
       if (awaitingApproval(result, 'edit', refuse)) return;
       return { result, inverse: readLayerHistorySteps(result), entry };
-    }, ({ inverse, entry }) => {
+    }, ({ result, inverse, entry }) => {
       if (!inverse.every(step => committed?.frames[step.frameId]?.frameRevision === step.frameRevision)) return;
       const first = inverse[0];
-      if (first) layerHistory.record({ ...first, group: inverse }, { direction, entry });
+      if (first) recordSavedLayerHistory({ ...first, group: inverse }, result, { direction, entry });
     });
   }
 
