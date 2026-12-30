@@ -21,11 +21,12 @@ export const GitHubScopedReadFailureSchema = z.strictObject({
 export const GITHUB_SCOPED_APP_READS = {
     describe: {
         actionId: GITHUB_APP_BROKER_ACTIONS_V1.describe,
-        input: z.strictObject({}),
+        input: z.strictObject({ includeBrokerEntry: z.optional(z.literal(true)) }),
         output: z.strictObject({
             registrationId: text, githubHost: text, githubAppId: decimalId, githubClientId: text, githubAppSlug: text,
             githubOwnerId: decimalId, githubOwnerLogin: text,
             clientSecretConfigured: z.boolean(), webhookSecretConfigured: z.boolean(),
+            brokerEntry: z.optional(z.strictObject({ id: z.uuid(), replacement: z.boolean() })),
         }),
     },
     verifyInstallation: {

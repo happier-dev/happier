@@ -76,8 +76,8 @@ function installationClientCredential({ githubHost, githubAppId, privateKey, fet
 
 function defineGitHubAppRead<K extends GitHubScopedAppRead>(
     read: K,
-    use: (input: GitHubScopedAppReadInput<K>, app: AppCredential, signal: AbortSignal, registrationId: string)
-        => Promise<GitHubScopedAppReadOutput<K>>,
+    use: (input: GitHubScopedAppReadInput<K>, app: AppCredential, signal: AbortSignal,
+        entry: Readonly<{ registrationId: string; id: string; replacement: boolean }>) => Promise<GitHubScopedAppReadOutput<K>>,
 ) {
     const { actionId, input: inputSchema } = GITHUB_SCOPED_APP_READS[read];
     return defineBrokerHostedStandingRead<GitHubScopedAppReadInput<K>>({
@@ -89,7 +89,9 @@ function defineGitHubAppRead<K extends GitHubScopedAppRead>(
             const [entry] = credentials;
             if (credentials.length !== 1 || !entry || !('service' in entry.ref)) throw new PluginError({ code: 'github_app_mismatch' });
             const app = appCredential.parse(JSON.parse(entry.grant));
-            return use(input, { ...app, fetch: createHostedBrokerProviderFetch(http, signal) }, signal, entry.ref.accountId);
+            return use(input, { ...app, fetch: createHostedBrokerProviderFetch(http, signal) }, signal, {
+                registrationId: entry.ref.accountId, id: entry.scope.entryId, replacement: entry.scope.replaces !== undefined,
+            });
         },
     });
 }
@@ -256,7 +258,9 @@ export const hostedBrokerContribution: HostedBrokerContribution = {
     },
     operations: [
         repositoryCredentialOperation,
-        defineGitHubAppRead('describe', async (_input, app, signal, registrationId) => ({ registrationId, ...await describeApp(app, signal) })),
+        defineGitHubAppRead('describe', async ({ includeBrokerEntry }, app, signal, { registrationId, ...brokerEntry }) => ({
+            registrationId, ...await describeApp(app, signal), ...(includeBrokerEntry ? { brokerEntry } : {}),
+        })),
         defineGitHubAppRead('verifyInstallation', async (input, app, signal) => {
             try {
                 const evidence = await readGitHubAppInstallationEvidence({

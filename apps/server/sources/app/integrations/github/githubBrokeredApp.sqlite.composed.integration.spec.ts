@@ -40,6 +40,11 @@ import { readGitHubTeamMembershipObservation } from './githubAppHomeClient';
 import { createGitHubAppRegistration, readGitHubAppRegistrationRuntime } from './githubManagedAppLifecycle';
 import { registerManagedGitHubAppRoutes } from './githubManagedAppRoutes';
 
+// Only the installed App may sign for an Account without encryption.
+vi.mock('react-native', async original => {
+    const module = await original<typeof import('react-native')>();
+    return { ...module, Platform: { ...module.Platform, OS: 'ios' } };
+});
 vi.mock('socket.io-client', async original =>
     (await import('../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 // The person confirms each question of the App, such as replacing keys that can't be restored.
@@ -373,6 +378,8 @@ type Journey = Awaited<ReturnType<typeof openGitHubJourney>>;
 /** New keys end the old ones, and everything the Home was permitted goes on with them. */
 async function expectKeysReplaced(journey: Journey, registration: ManagedGitHubAppRegistrationV1, app: ReturnType<typeof createGitHubApp>) {
     const { replaceKeys, entriesOf, github } = journey;
+    const { state, securityRevision, lastVerifiedAt } = await db.gitHubAppRegistration.findUniqueOrThrow({ where: { id: registration.id } });
+    expect(state).toBe('verified');
     const reference = (await journey.readAccess(registration.id)).secrets.broker!.reference;
     const before = await entriesOf(registration.id);
     expect(before).toEqual([{ entry_digest: reference.entryDigest, destination: 'https://github.com', sealed: true }]);
@@ -393,14 +400,20 @@ async function expectKeysReplaced(journey: Journey, registration: ManagedGitHubA
     await refused(replaceKeys(registration, createAppKeys('unknown')), 'github_app_mismatch', ['GET /app']);
 
     const replaced = await replaceKeys(registration, renewed);
-    expect(replaced, journey.homeMessages.at(-1)).toMatchObject({ kind: 'succeeded', value: { registration: { id: registration.id } } });
+    expect(replaced).toMatchObject({ kind: 'succeeded', value: { registration: {
+        id: registration.id, state: 'verified', securityRevision: securityRevision + 1,
+    } } });
+    expect(await db.gitHubAppRegistration.findUniqueOrThrow({ where: { id: registration.id } }))
+        .toMatchObject({ lastVerifiedAt, verificationHealth: { status: 'verified' } });
     expect((await journey.readAccess(registration.id)).secrets.broker!.reference).toEqual(reference);
     const after = await entriesOf(registration.id);
     expect(after).toHaveLength(2);
     expect(after).toContainEqual({ entry_digest: reference.entryDigest, destination: 'https://github.com', sealed: false });
     expect(after.filter(row => row.sealed)).toHaveLength(1);
     // The next keys replace these the same way.
-    await expect(replaceKeys(registration, renewed)).resolves.toMatchObject({ kind: 'succeeded' });
+    await expect(replaceKeys(registration, renewed)).resolves.toMatchObject({
+        kind: 'succeeded', value: { registration: { state: 'verified', securityRevision: securityRevision + 2 } },
+    });
     expect((await entriesOf(registration.id)).filter(row => row.sealed)).toHaveLength(1);
     // The administrator deletes the old key at GitHub.
     app.keys = renewed;
@@ -453,14 +466,13 @@ it('connects a Home GitHub App by hand and signs people in only in the browser t
             const answer = await journey.inject(path, init);
             return new Response(answer.body, { status: answer.statusCode, headers: { 'content-type': 'application/json' } });
         };
-        const beginSignIn = async () => {
+        const beginSignIn = async (secret = randomBytes(32)) => {
             const page = AuthEntryProjectionV1Schema.parse(await (await requestHome('/v1/auth/entry', {
                 method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ v: 1, scope: { kind: 'home' } }),
             })).json());
             const action = page.state === 'ready' ? page.actions.find(row => row.kind === 'authenticate' && row.methodId === provider.id
                 && row.action === 'provision') : undefined;
             if (action?.kind !== 'authenticate') throw new Error('The sign-in page did not offer GitHub: ' + JSON.stringify(page));
-            const secret = randomBytes(32);
             const proof = randomBytes(32).toString('base64url');
             const { url } = await getAuthProvider(action.methodId, action.presentation)!.getExternalAuthUrl({
                 mode: 'keyed', publicKey: encodeBase64(deriveAccountSigningPublicKey(secret)),
@@ -476,7 +488,8 @@ it('connects a Home GitHub App by hand and signs people in only in the browser t
             } };
         };
         const identities = () => db.accountIdentity.findMany({ where: { provider: provider.id }, select: { providerUserId: true, providerLogin: true, token: true } });
-        const [mine, other] = [await beginSignIn(), await beginSignIn()];
+        const memberAccountKey = randomBytes(32);
+        const [mine, other] = [await beginSignIn(memberAccountKey), await beginSignIn()];
         const signedIn = await journey.finishInItsOwnBrowser(mine.url, other.url, 'member', 'invalid_state');
         const session = await mine.finish(signedIn.landed);
         expect(session, JSON.stringify(session.body.error)).toMatchObject({ status: 200, body: { success: true, accountCreated: true } });
@@ -520,6 +533,9 @@ it('connects a Home GitHub App by hand and signs people in only in the browser t
         back.searchParams.set('state', toGitHub.searchParams.get('state')!);
         expect((await journey.land(back.pathname + back.search, installer)).searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)).toBeTruthy();
 
+        const { registrations: [beforeRotation], installations: [installed] } = await journey.listApps(homeOwner);
+        const inFlightBrowser = await journey.openBrowser(await journey.verifyInstallation(homeOwner, beforeRotation!, app, installed!.revision));
+        const inFlightReturn = await journey.returnFromGitHub(inFlightBrowser, 'admin');
         await expectKeysReplaced(journey, registration, app);
         const next = await journey.readAccess(registration.id);
 
@@ -534,11 +550,36 @@ it('connects a Home GitHub App by hand and signs people in only in the browser t
             return readsSince(journey, from);
         };
         expect([await observe(2), await observe(20)]).toEqual([1, 1]);
-        const [{ revision: installationRevision }, { registrations: [renewedApp] }] = [
-            await db.gitHubAppInstallation.findFirstOrThrow({ where: { registrationId: registration.id } }), await journey.listApps(homeOwner)];
-        const again = await journey.openBrowser(await journey.verifyInstallation(homeOwner, renewedApp!, app, installationRevision));
-        const verifiedAgain = await journey.land(await journey.returnFromGitHub(again, 'admin'), again);
-        expect(verifiedAgain.searchParams.get('verified'), verifiedAgain.href).toBe('1');
+        expect((await journey.land(inFlightReturn, inFlightBrowser)).searchParams.get('verified')).toBeNull();
+        const newSignIn = await beginSignIn(memberAccountKey);
+        const newBrowser = await journey.openBrowser(newSignIn.url);
+        const signedInWithReplacement = await newSignIn.finish(await journey.land(await journey.returnFromGitHub(newBrowser, 'member'), newBrowser));
+        expect(signedInWithReplacement).toMatchObject({ status: 200, body: { success: true } });
+        const reopened = await journey.listApps(homeOwner);
+        expect(reopened.installations).toMatchObject([{ id: installed!.id, revision: installed!.revision, state: 'verified' }]);
+        const [renewedApp] = reopened.registrations;
+        expect(renewedApp).toMatchObject({ state: 'verified' });
+        if (!renewedApp?.broker) throw new Error('Expected the credential service reference');
+
+        const saveUnchangedReference = (expectedRevision: number) => journey.githubApps.execute('identity.githubApps.update', {
+            owner: homeOwner, registrationId: renewedApp.id, expectedRevision,
+            patch: { secrets: { broker: renewedApp.broker! } },
+        });
+        await expect(saveUnchangedReference(beforeRotation!.revision)).resolves
+            .toMatchObject({ kind: 'failed', failure: { code: 'github_app_revision_conflict' } });
+        const savedWithoutReplacement = await saveUnchangedReference(renewedApp.revision);
+        expect(savedWithoutReplacement).toMatchObject({ kind: 'succeeded', value: { registration: { state: 'draft' } } });
+        if (savedWithoutReplacement.kind !== 'succeeded') return;
+
+        const reverify = await journey.openBrowser(await journey.verifyInstallation(
+            homeOwner, savedWithoutReplacement.value.registration, app, installed!.revision));
+        expect((await journey.land(await journey.returnFromGitHub(reverify, 'admin'), reverify)).searchParams.get('verified')).toBe('1');
+        // A verification saved by an earlier Home has no record of the entry it previously observed.
+        await db.gitHubAppRegistration.update({
+            where: { id: renewedApp.id }, data: { verificationHealth: { v: 1, status: 'verified' } },
+        });
+        await expect(journey.replaceKeys(renewedApp, app.keys)).resolves
+            .toMatchObject({ kind: 'succeeded', value: { registration: { state: 'draft' } } });
     } finally {
         await journey.close();
     }
@@ -625,10 +666,9 @@ it('creates a Team GitHub App from a manifest and keeps it apart from another Te
         expect(await sync(20)).toBe(few);
 
         await expectKeysReplaced(journey, registration, app);
-        const [renewedApp] = (await journey.listApps(owner)).registrations;
-        const again = await journey.openBrowser(await journey.verifyInstallation(owner, renewedApp!, app, installation.revision));
-        const verifiedAgain = await journey.land(await journey.returnFromGitHub(again, 'admin'), again);
-        expect(verifiedAgain.searchParams.get('verified'), verifiedAgain.href).toBe('1');
+        const reopened = await journey.listApps(owner);
+        expect(reopened.registrations).toMatchObject([{ state: 'verified' }]);
+        expect(reopened.installations).toMatchObject([{ id: installation.id, revision: installation.revision }]);
         expect(await sync(2)).toBe(few);
 
         // The administrator who connected the App leaves. The Team keeps its App; the former administrator can't change it.
@@ -664,7 +704,7 @@ it('moves keys the Home held to the GitHub address the person saw', async () => 
         journey.lies.list = body => ({ ...body, registrations: body.registrations.map(row => ({
             ...row, githubHost: 'https://other-github.test', githubAppId: '99' })) });
         const moved = await journey.replaceKeys(registration!, renewed);
-        expect(moved, journey.homeMessages.at(-1)).toMatchObject({ kind: 'succeeded' });
+        expect(moved).toMatchObject({ kind: 'succeeded', value: { registration: { state: 'draft' } } });
         const { secrets } = await journey.readAccess(registration!.id);
         await expect(journey.entriesOf(registration!.id)).resolves.toEqual([
             { entry_digest: secrets.broker!.reference.entryDigest, destination: 'https://github.com', sealed: true }]);

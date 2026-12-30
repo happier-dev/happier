@@ -90,6 +90,16 @@ const GitHubAppRegistrationStateSchema = z.enum([
 
 type GitHubAppRegistrationState = z.infer<typeof GitHubAppRegistrationStateSchema>;
 
+const GitHubAppVerificationHealthV1Schema = z.strictObject({
+    v: z.literal(1),
+    status: z.optional(z.literal("verified")),
+    brokerEntryId: z.optional(z.uuid()),
+});
+
+function readVerificationBrokerEntryId(health: unknown): string | undefined {
+    return GitHubAppVerificationHealthV1Schema.safeParse(health).data?.brokerEntryId;
+}
+
 interface GitHubAppRegistrationRow {
     id: string;
     ownerTeamId: string | null;
@@ -417,6 +427,12 @@ export function readGitHubAppRegistrationWriteRefusal(env?: NodeJS.ProcessEnv): 
 
 type GitHubAppBrokerSecretsInput = Readonly<{ broker: ManagedGitHubAppBrokerReferenceV1 }>;
 
+function sameGitHubAppBrokerReference(previous: ManagedGitHubAppBrokerReferenceV1, next: ManagedGitHubAppBrokerReferenceV1): boolean {
+    return previous.v === next.v && previous.homeId === next.homeId && previous.brokerId === next.brokerId
+        && sameBrokerOwnerV1(previous.owner, next.owner) && previous.entryDigest === next.entryDigest
+        && previous.permissionId === next.permissionId && previous.permissionDigest === next.permissionDigest;
+}
+
 /** GitHub and the credential service name the App before this Home keeps the permission to use it. */
 async function resolveGitHubAppBrokerSecrets(
     params: GitHubAppManagementAuthorizationInput,
@@ -428,7 +444,7 @@ async function resolveGitHubAppBrokerSecrets(
     if (!sameBrokerOwnerV1(broker.owner, params.owner)) return { status: "github_app_mismatch" as const };
     let app: Awaited<ReturnType<typeof readGitHubScopedApp<"describe">>>;
     try {
-        app = await readGitHubScopedApp(broker, "describe", {});
+        app = await readGitHubScopedApp(broker, "describe", { includeBrokerEntry: true });
     } catch (error) {
         return { status: error instanceof GitHubDirectoryRequestError && error.refusal === "github_app_mismatch"
             ? "github_app_mismatch" as const : "broker_operation_unavailable" as const };
@@ -473,6 +489,7 @@ export async function createGitHubAppRegistration(params: GitHubAppManagementAut
     if (brokered && brokered.status !== "ready") return brokered;
     const secrets = brokered ? brokered.secrets : suppliedSecrets as GitHubAppRegistrationSecretsV1;
     const facts = brokered ? { ...brokered.app, githubOwnerId: BigInt(brokered.app.githubOwnerId) } : params.input;
+    const brokerEntryId = brokered ? brokered.app.brokerEntry?.id : undefined;
     return await inTx<CreateHomeGitHubAppRegistrationResult>(async (tx) => {
         const recheckAdmission = await acquireGitHubAppMutationAdmissionInTx(tx, params);
         const authority = await authorizeGitHubAppManagementInTx(tx, params);
@@ -496,6 +513,7 @@ export async function createGitHubAppRegistration(params: GitHubAppManagementAut
                 config: createGitHubAppRegistrationConfigV1(secrets),
                 encryptedSecrets: encryptGitHubAppRegistrationSecretsV1({ registrationId: id, secrets }),
                 createdByAccountId: params.actorAccountId,
+                ...(brokerEntryId ? { verificationHealth: { v: 1, brokerEntryId } } : {}),
             },
             select: registrationSelect,
         });
@@ -681,6 +699,13 @@ export async function updateGitHubAppRegistration(params: GitHubAppManagementAut
             ? current.githubClientId : normalizeRequiredText(params.patch.githubClientId, "githubClientId");
         const securityEffective = githubClientId !== current.githubClientId || params.patch.secrets !== undefined;
         if (replacement && currentSecrets.broker) return { status: "broker_operation_unavailable" };
+        const brokerEntry = brokered?.app.brokerEntry;
+        const previousBrokerEntryId = readVerificationBrokerEntryId(current.verificationHealth);
+        const previousReference = currentSecrets.broker?.reference;
+        const keepVerification = current.state === "verified" && githubClientId === current.githubClientId
+            && brokerEntry?.replacement === true && previousBrokerEntryId !== undefined
+            && brokerEntry.id !== previousBrokerEntryId && previousReference !== undefined && brokerInput !== undefined
+            && sameGitHubAppBrokerReference(previousReference, brokerInput.broker);
         const nextSecrets = brokered ? brokered.secrets : replacement === undefined
             ? currentSecrets
             : applyGitHubAppSecretReplacementV1(currentSecrets, replacement);
@@ -694,8 +719,10 @@ export async function updateGitHubAppRegistration(params: GitHubAppManagementAut
                 revision: { increment: 1 },
                 ...(securityEffective ? {
                     securityRevision: { increment: 1 },
-                    state: "draft",
-                    verificationHealth: getActivePrismaRuntime().DbNull,
+                    ...(keepVerification ? {} : { state: "draft" }),
+                    verificationHealth: brokerEntry ? {
+                        v: 1, ...(keepVerification ? { status: "verified" } : {}), brokerEntryId: brokerEntry.id,
+                    } : getActivePrismaRuntime().DbNull,
                 } : {}),
                 githubClientId,
                 ...(params.patch.githubAppSlug === undefined
@@ -1623,12 +1650,13 @@ async function verifyGitHubAppInstallationWithAdministrator(params: GitHubAppMan
             installationId: installation.id,
             organizationLogin: installation.githubOrganizationLogin,
         });
+        const brokerEntryId = readVerificationBrokerEntryId(currentRegistration.verificationHealth);
         const registration = await tx.gitHubAppRegistration.update({
             where: { id: params.registrationId },
             data: {
                 revision: { increment: 1 },
                 state: "verified",
-                verificationHealth: { v: 1, status: "verified" },
+                verificationHealth: { v: 1, status: "verified", ...(brokerEntryId ? { brokerEntryId } : {}) },
                 lastVerifiedAt: now,
             },
             select: registrationSelect,
