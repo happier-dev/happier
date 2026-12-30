@@ -12725,6 +12725,9 @@ const machineDetailPageTranslations = { pt: translated({
                 sandboxesHere: ({ count }) => `${count} aqui`,
                 agentsReady: ({ count }) => `${count} prontos`,
                 agentNeedsSignIn: ({ agent }) => `${agent} precisa de iniciar sessão`,
+                guardAtCritical: "Liberta memória no nível crítico",
+                guardAtElevated: "Liberta memória no nível elevado",
+                separateUser: "Utilizador do sistema separado",
             },
             workHere: {
                 title: "Trabalho aqui",
@@ -12733,6 +12736,11 @@ const machineDetailPageTranslations = { pt: translated({
                 runs: "Execuções e fluxos de trabalho",
                 openInSessions: "Abrir em Sessões",
                 terminalsEmpty: "Um terminal abre num projeto. Ainda não há nenhum nesta máquina.",
+                needYou: ({ count }) => count === 1 ? "1 precisa de ti" : `${count} precisam de ti`,
+                terminalsOpen: ({ count }) => count === 1 ? "1 aberto" : `${count} abertos`,
+                terminalsNone: "Nenhum aberto",
+                runningFor: ({ duration }) => `em execução há ${duration}`,
+                nextRunAt: ({ name, time }) => `${name} às ${time}`,
             },
             connectionFollowsAccount: "Segue a sua conta",
             security: {

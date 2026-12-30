@@ -12731,6 +12731,9 @@ const machineDetailPageTranslations = { ca: translated({
                 sandboxesHere: ({ count }) => `${count} aquí`,
                 agentsReady: ({ count }) => `${count} a punt`,
                 agentNeedsSignIn: ({ agent }) => `${agent} necessita iniciar sessió`,
+                guardAtCritical: "Allibera memòria en nivell crític",
+                guardAtElevated: "Allibera memòria en nivell elevat",
+                separateUser: "Usuari del sistema separat",
             },
             workHere: {
                 title: "Feina aquí",
@@ -12739,6 +12742,11 @@ const machineDetailPageTranslations = { ca: translated({
                 runs: "Execucions i fluxos de treball",
                 openInSessions: "Obre a Sessions",
                 terminalsEmpty: "Un terminal s’obre en un projecte. Encara no hi ha cap projecte en aquesta màquina.",
+                needYou: ({ count }) => count === 1 ? "1 et necessita" : `${count} et necessiten`,
+                terminalsOpen: ({ count }) => count === 1 ? "1 obert" : `${count} oberts`,
+                terminalsNone: "Cap obert",
+                runningFor: ({ duration }) => `en marxa des de fa ${duration}`,
+                nextRunAt: ({ name, time }) => `${name} a les ${time}`,
             },
             connectionFollowsAccount: "Segueix el teu compte",
             security: {

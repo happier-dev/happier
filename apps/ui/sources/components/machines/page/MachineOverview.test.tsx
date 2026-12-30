@@ -178,6 +178,8 @@ it('uses the page Home credential scope rather than treating a reachable Machine
     );
     const screen = await renderScreen(frame(state));
     expect(screen.findByTestId('machine-detail-unavailable')).toBeNull();
+    // The resting Ask line ends with where the question goes (lab b1).
+    expect(JSON.stringify(screen.findByTestId('machine-resources-ask.line.target')?.props.children)).toContain('Overview Machine');
     // Work first (owner 2026-11-05, MPG-8 amendment): what the machine takes on and runs comes before its vitals.
     // The vitals body is a memo component; the rendered node carries its inner function.
     const vitalsType = (MachineVitalsOverview as unknown as { type: unknown }).type;

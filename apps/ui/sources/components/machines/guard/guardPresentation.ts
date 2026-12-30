@@ -156,6 +156,16 @@ export function describeMemoryGuardLine(row: MemoryGuardRowState, policy: Machin
     return { lead, detail: describeMemoryGuardRow(row, policy, machine) };
 }
 
+/**
+ * The Guard setting in one short line (the machine page's How it's set up tile). Saved rules cannot prove what a machine
+ * can see, so it stays silent where the machine reports no memory pressure, and while the memory rule is off or paused.
+ */
+export function describeMemoryGuardTile(policy: MachineGuardPolicyV1, reportsPressure: boolean, nowMs: number): string | null {
+    const guard = policy.memoryGuard;
+    if (!reportsPressure || !guard.enabled || (guard.pausedUntil !== null && guard.pausedUntil > nowMs)) return null;
+    return t(guard.actAt === 'critical' ? 'machineDetailPage.setupTiles.guardAtCritical' : 'machineDetailPage.setupTiles.guardAtElevated');
+}
+
 // ── The ladder ───────────────────────────────────────────────────────────────────────────────────────
 
 export const GUARD_RUNGS: readonly GuardRung[] = ['browsers', 'devServers', 'idleSessions'];

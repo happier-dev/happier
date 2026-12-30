@@ -75,3 +75,22 @@ export function describeMachineIsolationTile(input: Readonly<{
     });
     return [...new Set(words)].join(', ');
 }
+
+/**
+ * The quiet line under that value: how long a sandbox is kept, or that directly run work has a system user of its own.
+ * Work kinds that differ, and a separation that is not confirmed on the machine, say nothing.
+ */
+export function describeMachineIsolationTileDetail(input: Readonly<{
+    policy: MachineIsolationPolicyV1;
+    authority: Pick<MachineAuthorityPresentationV1, 'separateUsers' | 'isolation'>;
+}>): string | null {
+    const choices = MACHINE_ISOLATION_WORK_KINDS.map(kind => input.policy.workKinds[kind]);
+    if (choices.every(choice => choice.kind === 'directly')) {
+        const { placement } = input.authority.separateUsers;
+        return placement !== null && placement !== 'daemon' && input.authority.isolation?.kind === 'effective'
+            ? t('machineDetailPage.setupTiles.separateUser') : null;
+    }
+    const kept = new Set(choices.map(choice => choice.kind === 'sandbox' ? choice.lifecycle : null));
+    if (kept.size !== 1) return null;
+    return t(kept.has('fresh') ? 'machineDetailPage.isolation.newEachTime' : 'machineDetailPage.isolation.kept');
+}

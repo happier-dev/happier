@@ -12686,6 +12686,9 @@ const machineDetailPageTranslations = { ja: translated({
                 sandboxesHere: ({ count }) => `${count} 個`,
                 agentsReady: ({ count }) => `${count} 件準備完了`,
                 agentNeedsSignIn: ({ agent }) => `${agent} はサインインが必要です`,
+                guardAtCritical: "危険レベルでメモリを解放",
+                guardAtElevated: "高めレベルでメモリを解放",
+                separateUser: "専用のシステムユーザー",
             },
             workHere: {
                 title: "ここでの作業",
@@ -12694,6 +12697,11 @@ const machineDetailPageTranslations = { ja: translated({
                 runs: "実行とワークフロー",
                 openInSessions: "セッションで開く",
                 terminalsEmpty: "ターミナルはプロジェクトの中で開きます。このマシンにはまだプロジェクトがありません。",
+                needYou: ({ count }) => `${count} 件が対応待ち`,
+                terminalsOpen: ({ count }) => `${count} 件オープン`,
+                terminalsNone: "開いているものはありません",
+                runningFor: ({ duration }) => `${duration} 実行中`,
+                nextRunAt: ({ name, time }) => `${name} ${time}`,
             },
             connectionFollowsAccount: "アカウントの設定に従う",
             security: {

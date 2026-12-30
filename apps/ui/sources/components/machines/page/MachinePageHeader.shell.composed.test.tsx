@@ -34,6 +34,7 @@ vi.mock('@/components/terminal/xterm/XtermTerminalView.web', () => ({
 }));
 
 const { MachinePageHeader } = await import('./MachinePageHeader');
+const { describeOpenTerminals, MachineTerminalsSummaryRow } = await import('./MachineTerminalsSummaryRow');
 const { MachinePagePresenceProvider } = await import('./machinePagePresence');
 await import('@/sync/ops/actions/defaultActionExecutor');
 afterEach(() => standardCleanup());
@@ -221,6 +222,45 @@ it.each(['recipient_encryption_incompatible', 'recipient_access_refused', 'recip
             expect(start?.props.accessibilityState?.disabled).toBe(true);
         } finally { await screen.unmount(); await home.dispose(); }
     });
+
+it('says how many terminals are open only while the list is this reader\'s own current answer', async () => {
+    const machineId = 'terminals-row';
+    const serverUrl = 'https://terminals-row.test';
+    const serverIdentityId = 'srv_terminals_row';
+    const terminal = { terminalId: 't1', terminalKey: 'k1', cwd: '/home/bob/storefront', ended: false, exit: null };
+    let next: Promise<unknown> | null = null;
+    const list = vi.fn((): unknown => next ?? { ok: true, terminals: [terminal], machineShell: { ok: true, cwd: '/home/bob' } });
+    const boundary = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: 'bob',
+        machineId, actionId: 'machines.terminal.list', tokenEpoch: 0, requesterInvocation: 'credentials', execute: list, failure: () => null });
+    const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: 'bob', machine: {
+        activeAt: Date.now(), access: boundary.machine.access, installationId: boundary.machine.installationId,
+        installationPublicKey: boundary.machine.installationPublicKey,
+    } });
+    const home = await serveActionHomes({ homes: [{ key: 'owner', serverUrl, serverIdentityId,
+        accountId: 'bob', currentAccount: true }], route: async request => await boundary.handle(request.url, {
+        method: request.method, headers: request.headers,
+        body: request.body === undefined ? undefined : JSON.stringify(request.body), signal: request.signal,
+    }) ?? undefined });
+    const serverId = home.homes.owner!.id;
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    await publishMachineInventoryForTest({ serverId, accountId: 'bob' }, [machine]);
+    const row = (online: boolean) => <MachineTerminalsSummaryRow serverId={serverId} machineId={machineId} accountId="bob" online={online}
+        title="Terminals" icon="terminal" onPress={() => {}} />;
+    const screen = await renderScreen(row(true));
+    try {
+        const says = describeOpenTerminals([terminal]);
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.getTextContent()).toContain(says); });
+        await screen.update(row(false));
+        expect(screen.getTextContent()).not.toContain('storefront');
+        const pending = createDeferred<unknown>();
+        next = pending.promise;
+        await screen.update(row(true));
+        await flushHookEffects();
+        expect(screen.getTextContent()).not.toContain('storefront');
+        await act(async () => pending.resolve({ ok: true, terminals: [terminal], machineShell: { ok: true, cwd: '/home/bob' } }));
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.getTextContent()).toContain(says); });
+    } finally { await screen.unmount(); await home.dispose(); }
+});
 
 it.each([
     { ok: false, errorCode: 'terminal_cwd_denied', error: 'requester_root_unavailable' },

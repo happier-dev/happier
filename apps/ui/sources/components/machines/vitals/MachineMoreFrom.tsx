@@ -6,7 +6,6 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { MachineFactCells, type MachineFactCell } from '@/components/machines/MachineFactCells';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { useDeviceType } from '@/utils/platform/responsive';
 
 import {
   formatMachineBytes,
@@ -189,7 +188,6 @@ export const MachineMoreFrom = React.memo(function MachineMoreFrom(
   }>,
 ) {
   const language = usePreferredLanguage();
-  const phone = useDeviceType() === 'phone';
   const cells = React.useMemo((): readonly MachineFactCell[] => {
     const facts = buildMachineMoreFromFacts(props.extras);
     const limits = props.extras.limits;
@@ -230,8 +228,8 @@ export const MachineMoreFrom = React.memo(function MachineMoreFrom(
   return (
     <ItemGroup
       title={t('machineVitals.more.title', { machine: props.machineName })}
-      // A phone's section title stands alone (lab b1 at 390).
-      {...(phone ? {} : { description: t('machineVitals.more.reported'), descriptionPlacement: 'inline' as const })}
+      description={t('machineVitals.more.reported')}
+      descriptionPlacement="inline"
     >
       <MachineFactCells testID="machine-vitals-more" cells={cells} />
     </ItemGroup>

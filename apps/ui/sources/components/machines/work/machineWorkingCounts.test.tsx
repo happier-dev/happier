@@ -12,8 +12,10 @@ import { buildSessionListRenderableFromSession } from '@/sync/domains/session/li
 
 import {
     MachineWorkingCountsProvider,
+    useMachineNeedsYouCount,
     useMachineWorkingCount,
     useMachineRosterWorkingTotal,
+    useMachineWorkSettled,
 } from './machineWorkingCounts';
 
 // Only native platform boundaries are substituted; Activity, storage and presentation stay real.
@@ -120,6 +122,31 @@ describe('machine working counts provider', () => {
         await act(async () => publishSessions([{ ...b1, seq: b1.seq + 1 }]));
         expect(screen.findByTestId('row:b')?.props.working).toBe(0);
         expect(screen.findByTestId('total')?.props.total).toBe(0);
+    });
+
+    it('counts the Sessions waiting for the person apart from those working, for their own machine', async () => {
+        function Waiting({ machineId }: Readonly<{ machineId: string }>) {
+            const target = { serverId: 'server-a', machineId };
+            return React.createElement('Row', { testID: `waiting:${machineId}`, needsYou: useMachineNeedsYouCount(target), working: useMachineWorkingCount(target) });
+        }
+        const asking = { ...session('asking', 'a', false), agentState: { controlledByUser: null, completedRequests: {},
+            requests: { ask: { tool: 'Bash', arguments: {}, createdAt: NOW_MS - 1_000 } } } };
+        publishSessions([session('busy-a', 'a'), asking, session('busy-b', 'b')]);
+        const screen = await renderScreen(<MachineWorkingCountsProvider><Waiting machineId="a" /><Waiting machineId="b" /></MachineWorkingCountsProvider>);
+        expect(screen.findByTestId('waiting:a')?.props).toMatchObject({ needsYou: 1, working: 1 });
+        expect(screen.findByTestId('waiting:b')?.props).toMatchObject({ needsYou: 0, working: 1 });
+
+        await act(async () => publishSessions([{ ...asking, seq: asking.seq + 1, agentState: { ...asking.agentState, requests: {} } }]));
+        expect(screen.findByTestId('waiting:a')?.props).toMatchObject({ needsYou: 0, working: 1 });
+    });
+
+    it('says that nothing is known until Activity has its first answer, also when that answer changes no count', async () => {
+        storage.setState({ isDataReady: false });
+        const Settled = () => React.createElement('Row', { testID: 'settled', settled: useMachineWorkSettled() });
+        const screen = await renderScreen(<MachineWorkingCountsProvider><Settled /></MachineWorkingCountsProvider>);
+        expect(screen.findByTestId('settled')?.props.settled).toBe(false);
+        await act(async () => storage.setState({ isDataReady: true }));
+        expect(screen.findByTestId('settled')?.props.settled).toBe(true);
     });
 
     it('keeps zero and retained counts without live work while hidden, then reads current sessions on resume', async () => {

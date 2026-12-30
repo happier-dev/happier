@@ -146,7 +146,8 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
   return (
     <ItemGroup
       title={t('machineVitals.usingTheMost.title')}
-      {...(compact ? {} : { description: t('machineVitals.usingTheMost.byWhatStartedIt'), descriptionPlacement: 'inline' as const })}
+      description={t('machineVitals.usingTheMost.byWhatStartedIt')}
+      descriptionPlacement="inline"
       // One short destination: it keeps the title's line on a phone too (lab b1 at 390).
       actionLayout="trailing"
       action={

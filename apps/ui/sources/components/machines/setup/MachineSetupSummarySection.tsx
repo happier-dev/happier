@@ -18,7 +18,6 @@ import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
-import { useDeviceType } from '@/utils/platform/responsive';
 
 import { machineSetupSourceName } from './machineSetupSourceName';
 import { readAttachedMachineSetupSources } from './MachineSetupTab';
@@ -44,7 +43,6 @@ export function MachineSetupSummarySection(props: Readonly<{
   onCountChange?: (count: number | null) => void;
 }>) {
   const { theme } = useUnistyles();
-  const phone = useDeviceType() === 'phone';
   const presented = useLayoutPresentationActive();
   const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
   const setup = useMachineSetup({ serverId: props.serverId, machineId: props.machineId, active: presented,
@@ -116,8 +114,7 @@ export function MachineSetupSummarySection(props: Readonly<{
       testID="machine-tools-setup"
       title={t('machineDetailPage.toolsTab.setup')}
       titleAccessory={count !== null && count > 0 ? <ManagedSectionCount count={count} /> : undefined}
-      // The note beside the title is a wide layout's; a phone's title stands alone (lab b4).
-      description={phone ? undefined : t('machineDetailPage.toolsTab.setupDescription')}
+      description={t('machineDetailPage.toolsTab.setupDescription')}
       descriptionPlacement="inline"
       actionLayout="trailing"
       action={canManage && props.online !== false ? (

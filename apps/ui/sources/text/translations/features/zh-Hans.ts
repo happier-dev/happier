@@ -12626,6 +12626,9 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 sandboxesHere: ({ count }) => `${count} 个`,
                 agentsReady: ({ count }) => `${count} 个就绪`,
                 agentNeedsSignIn: ({ agent }) => `${agent} 需要登录`,
+                guardAtCritical: "内存压力严重时释放内存",
+                guardAtElevated: "内存压力偏高时释放内存",
+                separateUser: "独立的系统用户",
             },
             workHere: {
                 title: "此处的工作",
@@ -12634,6 +12637,11 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 runs: "运行和工作流",
                 openInSessions: "在会话中打开",
                 terminalsEmpty: "终端会在项目中打开。这台机器上还没有项目。",
+                needYou: ({ count }) => `${count} 个需要你处理`,
+                terminalsOpen: ({ count }) => `${count} 个已打开`,
+                terminalsNone: "没有打开的终端",
+                runningFor: ({ duration }) => `已运行 ${duration}`,
+                nextRunAt: ({ name, time }) => `${name} ${time}`,
             },
             connectionFollowsAccount: "跟随你的账户",
             security: {

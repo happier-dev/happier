@@ -12775,6 +12775,9 @@ const machineDetailPageTranslations = { ru: translated({
                 sandboxesHere: ({ count }) => `${count} здесь`,
                 agentsReady: ({ count }) => `Готово: ${count}`,
                 agentNeedsSignIn: ({ agent }) => `${agent}: нужен вход`,
+                guardAtCritical: "Освобождает память при критическом уровне",
+                guardAtElevated: "Освобождает память при повышенном уровне",
+                separateUser: "Отдельный системный пользователь",
             },
             workHere: {
                 title: "Работа здесь",
@@ -12783,6 +12786,11 @@ const machineDetailPageTranslations = { ru: translated({
                 runs: "Запуски и рабочие процессы",
                 openInSessions: "Открыть в сеансах",
                 terminalsEmpty: "Терминал открывается в проекте. На этой машине проектов пока нет.",
+                needYou: ({ count }) => `Ждут вас: ${count}`,
+                terminalsOpen: ({ count }) => `Открыто: ${count}`,
+                terminalsNone: "Нет открытых",
+                runningFor: ({ duration }) => `выполняется ${duration}`,
+                nextRunAt: ({ name, time }) => `${name} в ${time}`,
             },
             connectionFollowsAccount: "Как в аккаунте",
             security: {

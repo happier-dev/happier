@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import {
   HubComposerSuggestionList,
@@ -47,6 +47,7 @@ import { Modal } from '@/modal';
 import { describeMachinePresenceSummary, type MachineRuntimePresence } from '@/utils/sessions/machinePresenceLine';
 import { isMachineGuardOn } from '@/sync/domains/machines/guard/useMachineGuardView';
 import { t } from '@/text';
+import { useDefaultRoleEngineEntry, useRoleEngineCatalog } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
@@ -195,7 +196,7 @@ const AskComposer = React.memo(function AskComposer(
   return (
     <View testID={composerShown ? 'machine-resources-ask.composer-group' : undefined}
       style={composerShown ? styles.composerGroup : styles.stack}>
-      {!opened ? <AskLine machineName={props.machineName} onPress={open} /> : docked ? null : <View
+      {!opened ? <AskLine serverId={props.serverId} machineId={props.machineId} machineName={props.machineName} onPress={open} /> : docked ? null : <View
         testID="machine-resources-ask.composer"
         onFocus={demand}
         onPointerEnter={demand}
@@ -222,12 +223,15 @@ const AskComposer = React.memo(function AskComposer(
 
 /**
  * The composer at rest on the Overview (lab b1 `ask`): one line in the composer's own material, edge and corner, so opening
- * it changes only what is inside. It names the machine it asks about; pressing it opens the composer.
+ * it changes only what is inside. It names the machine it asks about and, at its end, the agent that would answer there;
+ * pressing it opens the composer.
  */
-function AskLine(props: Readonly<{ machineName: string; onPress: () => void }>) {
+function AskLine(props: Readonly<{ serverId: string; machineId: string; machineName: string; onPress: () => void }>) {
   const { theme } = useUnistyles();
   const glass = isGlassComposerSurface({ setting: useSetting('composerSurfaceStyle') });
   const placeholder = t('machineResources.ask.placeholder', { machine: props.machineName });
+  const catalog = useRoleEngineCatalog(props.serverId);
+  const agent = useDefaultRoleEngineEntry({ ...catalog, machineId: props.machineId, loadInventory: false })?.title;
   return (
     <HappierPressable testID="machine-resources-ask.line" accessibilityRole="button" accessibilityLabel={placeholder}
       onPress={props.onPress} style={glass ? styles.lineShadowGlass : styles.lineShadow}>
@@ -236,6 +240,9 @@ function AskLine(props: Readonly<{ machineName: string; onPress: () => void }>) 
           <Icon name="sparkle" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
           <Text variant="body" numberOfLines={1} style={[styles.lineText, { color: hovered ? theme.colors.text.secondary : theme.colors.input.placeholder }]}>
             {placeholder}
+          </Text>
+          <Text testID="machine-resources-ask.line.target" variant="meta" numberOfLines={1} style={styles.lineTarget}>
+            {joinHappierFacts(...(agent ? [agent] : []), props.machineName)}
           </Text>
           <Icon name="arrow-right" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
         </GlassSurface>
@@ -391,5 +398,10 @@ const styles = StyleSheet.create((theme) => ({
   lineText: {
     flex: 1,
     minWidth: 0,
+  },
+  lineTarget: {
+    flexShrink: 1,
+    maxWidth: '50%',
+    color: theme.colors.text.tertiary,
   },
 }));

@@ -448,6 +448,9 @@ export const english = {
             sandboxesHere: ({ count }: { count: number }) => `${count} here`,
             agentsReady: ({ count }: { count: number }) => `${count} ready`,
             agentNeedsSignIn: ({ agent }: { agent: string }) => `${agent} needs sign-in`,
+            guardAtCritical: "Frees memory when critical",
+            guardAtElevated: "Frees memory when elevated",
+            separateUser: "Separate system user",
         },
         workHere: {
             title: "Work here",
@@ -456,6 +459,11 @@ export const english = {
             runs: "Runs and workflows",
             openInSessions: "Open in Sessions",
             terminalsEmpty: "A terminal opens in a project. This machine has none yet.",
+            needYou: ({ count }: { count: number }) => count === 1 ? "1 needs you" : `${count} need you`,
+            terminalsOpen: ({ count }: { count: number }) => `${count} open`,
+            terminalsNone: "None open",
+            runningFor: ({ duration }: { duration: string }) => `running ${duration}`,
+            nextRunAt: ({ name, time }: { name: string; time: string }) => `${name} at ${time}`,
         },
         connectionFollowsAccount: "Follows your account",
         security: {

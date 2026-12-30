@@ -14,7 +14,6 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
-import { useDeviceType } from '@/utils/platform/responsive';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 
 import { MachineManagedInventorySection } from './MachineManagedInventorySection';
@@ -93,12 +92,12 @@ export function MachineInventoryBlock(
     router.push(href as never);
   }, [machine, props.scope, router]);
   const shown = props.sections ?? ALL_SECTIONS;
-  const phone = useDeviceType() === 'phone';
   const kindSections = React.useMemo<readonly ManagedInventoryKindSection[]>(() => [
     ...(shown.includes('installed') ? [{
       key: 'installed',
       title: t('machineDetailPage.toolsTab.installed'),
-      ...(phone ? {} : { description: t('machineDetailPage.toolsTab.installedDescription'), descriptionPlacement: 'inline' as const }),
+      description: t('machineDetailPage.toolsTab.installedDescription'),
+      descriptionPlacement: 'inline' as const,
       kinds: INSTALLED_KINDS,
       action: (
         <SectionActionButton
@@ -110,7 +109,7 @@ export function MachineInventoryBlock(
       ),
     }] : []),
     ...(shown.includes('apps') ? [{ key: 'apps', title: t('machineDetailPage.toolsTab.apps'), kinds: APP_KINDS }] : []),
-  ], [openInInstalled, phone, shown]);
+  ], [openInInstalled, shown]);
   if (!query || !props.scope) return null;
   return (
     <MachineManagedInventorySection

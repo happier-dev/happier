@@ -3,7 +3,9 @@ import * as React from 'react';
 
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
 import { createActivitySourceAddressTable } from '@/activity/source/activitySourceSessionAddresses';
-import { forEachActivitySummaryCandidate, readActivityCandidateWorkingBoundaryMs } from '@/activity/source/buildActivityOverviewFromSource';
+import {
+    forEachActivitySummaryCandidate, isActivityCandidateAwaitingPerson, readActivityCandidateWorkingBoundaryMs, readActivitySummaryCandidateNextBoundaryMs,
+} from '@/activity/source/buildActivityOverviewFromSource';
 import {
     useSharedActivitySourceProjection,
     type ActivitySourceProjector,
@@ -30,6 +32,13 @@ export type MachineWorkingCounts = Readonly<{
     byMachine: ReadonlyMap<string, number>;
     /** Every working session that names a machine. */
     total: number;
+}>;
+
+type MachineSessionCounts = MachineWorkingCounts & Readonly<{
+    /** False until the Activity owner has its first complete answer: until then an absent count is unknown, not none. */
+    settled: boolean;
+    /** Sessions waiting for the person on each machine, by {@link machineWorkingKey}; absent = none. */
+    needsYouByMachine: ReadonlyMap<string, number>;
 }>;
 
 /**
@@ -62,12 +71,12 @@ export function buildMachineWorkingCounts(params: Readonly<{
     return { byMachine, total };
 }
 
-const EMPTY_COUNTS: MachineWorkingCounts = Object.freeze({ byMachine: new Map(), total: 0 });
+const EMPTY_COUNTS: MachineSessionCounts = Object.freeze({ settled: false, byMachine: new Map(), needsYouByMachine: new Map(), total: 0 });
 
 /** The open surface's one projection; rows read their own number from it. */
 type MachineWorkingCountsStore = Readonly<{
-    current: () => MachineWorkingCounts;
-    publish: (next: MachineWorkingCounts) => void;
+    current: () => MachineSessionCounts;
+    publish: (next: MachineSessionCounts) => void;
     notify: () => void;
     subscribe: (listener: () => void) => () => void;
     retainReader: () => () => void;
@@ -132,15 +141,30 @@ function MachineWorkingCountsDemand({ store }: Readonly<{ store: MachineWorkingC
 
 type WorkingSessionFact = Readonly<{
     machineKey: string;
+    working: boolean;
+    needsYou: boolean;
     nextExpiryAtMs: number | null;
 }>;
 
-type ProjectedMachineWorkingCounts = MachineWorkingCounts & Readonly<{
+type ProjectedMachineWorkingCounts = MachineSessionCounts & Readonly<{
     nextAttentionBoundaryMs: number | null;
 }>;
 
 function areWorkingSessionFactsEqual(left: WorkingSessionFact, right: WorkingSessionFact): boolean {
-    return left.machineKey === right.machineKey && left.nextExpiryAtMs === right.nextExpiryAtMs;
+    return left.machineKey === right.machineKey && left.nextExpiryAtMs === right.nextExpiryAtMs
+        && left.working === right.working && left.needsYou === right.needsYou;
+}
+
+function areCountsEqual(left: ReadonlyMap<string, number>, right: ReadonlyMap<string, number>): boolean {
+    if (left.size !== right.size) return false;
+    for (const [key, count] of left) if (right.get(key) !== count) return false;
+    return true;
+}
+
+function countAt(counts: Map<string, number>, key: string, step: 1 | -1): void {
+    const count = (counts.get(key) ?? 0) + step;
+    if (count > 0) counts.set(key, count);
+    else counts.delete(key);
 }
 
 function retainMachineWorkingCounts(
@@ -149,25 +173,23 @@ function retainMachineWorkingCounts(
 ): ProjectedMachineWorkingCounts {
     if (
         previous
+        && previous.settled === next.settled
         && previous.total === next.total
         && previous.nextAttentionBoundaryMs === next.nextAttentionBoundaryMs
-        && previous.byMachine.size === next.byMachine.size
-    ) {
-        for (const [key, count] of previous.byMachine) {
-            if (next.byMachine.get(key) !== count) return next;
-        }
-        return previous;
-    }
+        && areCountsEqual(previous.byMachine, next.byMachine)
+        && areCountsEqual(previous.needsYouByMachine, next.needsYouByMachine)
+    ) return previous;
     return next;
 }
 
 /**
- * Per-address incremental projector for working counts per machine: a single Session update
+ * Per-address incremental projector for the working and needs-you counts per machine: a single Session update
  * reclassifies only the changed address(es) via the canonical Activity summary walk rather than
  * rescanning the entire Session corpus or projecting audience details for every Session.
  */
 function createMachineWorkingCountsProjector(): ActivitySourceProjector<ProjectedMachineWorkingCounts> {
     const byMachine = new Map<string, number>();
+    const needsYouByMachine = new Map<string, number>();
     let total = 0;
     let boundary: { ms: number | null; holders: number } = { ms: null, holders: 0 };
     let boundaryStale = false;
@@ -179,8 +201,11 @@ function createMachineWorkingCountsProjector(): ActivitySourceProjector<Projecte
             const facts = new Map<string, WorkingSessionFact>();
             forEachActivitySummaryCandidate(
                 { source, nowMs, includeWarmSourceWhenNotReady: true, addresses },
-                ({ entry, candidate }) => {
-                    if (!candidate.reasons.isThinking) return;
+                (visited) => {
+                    const { entry, candidate } = visited;
+                    const working = candidate.reasons.isThinking;
+                    const needsYou = isActivityCandidateAwaitingPerson(candidate);
+                    if (!working && !needsYou) return;
                     const machineId = resolveDisplayMachineIdForSessionFromState({
                         state: currentState,
                         serverId: entry.address.serverId,
@@ -190,7 +215,10 @@ function createMachineWorkingCountsProjector(): ActivitySourceProjector<Projecte
                     if (!machineId) return;
                     facts.set(sessionAddressKey(entry.address), {
                         machineKey: machineWorkingKey({ serverId: entry.address.serverId, machineId }),
-                        nextExpiryAtMs: readActivityCandidateWorkingBoundaryMs(candidate, nowMs),
+                        working,
+                        needsYou,
+                        nextExpiryAtMs: needsYou ? readActivitySummaryCandidateNextBoundaryMs(visited, nowMs)
+                            : readActivityCandidateWorkingBoundaryMs(candidate, nowMs),
                     });
                 },
             );
@@ -199,18 +227,22 @@ function createMachineWorkingCountsProjector(): ActivitySourceProjector<Projecte
         isSame: areWorkingSessionFactsEqual,
         onChange: (_key, previous, next) => {
             if (previous) {
-                const count = (byMachine.get(previous.machineKey) ?? 0) - 1;
-                if (count > 0) byMachine.set(previous.machineKey, count);
-                else byMachine.delete(previous.machineKey);
-                total -= 1;
+                if (previous.needsYou) countAt(needsYouByMachine, previous.machineKey, -1);
+                if (previous.working) {
+                    countAt(byMachine, previous.machineKey, -1);
+                    total -= 1;
+                }
                 if (previous.nextExpiryAtMs !== null && previous.nextExpiryAtMs === boundary.ms) {
                     boundary.holders -= 1;
                     if (boundary.holders === 0) boundaryStale = true;
                 }
             }
             if (next) {
-                byMachine.set(next.machineKey, (byMachine.get(next.machineKey) ?? 0) + 1);
-                total += 1;
+                if (next.needsYou) countAt(needsYouByMachine, next.machineKey, 1);
+                if (next.working) {
+                    countAt(byMachine, next.machineKey, 1);
+                    total += 1;
+                }
                 const ms = next.nextExpiryAtMs;
                 if (ms !== null && !boundaryStale) {
                     if (boundary.ms === null || ms < boundary.ms) boundary = { ms, holders: 1 };
@@ -236,8 +268,8 @@ function createMachineWorkingCountsProjector(): ActivitySourceProjector<Projecte
                     else if (ms === boundary.ms) boundary.holders += 1;
                 }
             }
-            if (published && !changed && published.nextAttentionBoundaryMs === boundary.ms) return published;
-            published = { byMachine: new Map(byMachine), total, nextAttentionBoundaryMs: boundary.ms };
+            if (published && !changed && published.nextAttentionBoundaryMs === boundary.ms && published.settled === source.isDataReady) return published;
+            published = { settled: source.isDataReady, byMachine: new Map(byMachine), needsYouByMachine: new Map(needsYouByMachine), total, nextAttentionBoundaryMs: boundary.ms };
             return published;
         },
         observeUnchangedSource: state => table.observeUnchangedSource(state),
@@ -256,7 +288,7 @@ function MachineWorkingCountsSource(props: Readonly<{ store: MachineWorkingCount
 }
 
 /** Rows rendered in this pass read the new counts; rows that did not re-render hear about it in the layout effect. */
-function usePublishedMachineWorkingCounts(store: MachineWorkingCountsStore, counts: MachineWorkingCounts): void {
+function usePublishedMachineWorkingCounts(store: MachineWorkingCountsStore, counts: MachineSessionCounts): void {
     store.publish(counts);
     React.useLayoutEffect(() => store.notify(), [counts, store]);
 }
@@ -271,9 +303,25 @@ function useMachineWorkingCountsReader(presented: boolean): MachineWorkingCounts
 
 /** Sessions working on one machine right now (row-local: other machines' changes do not render it). */
 export function useMachineWorkingCount(target: MachineWorkingTarget, presented = true): number {
+    return useMachineSessionCount('byMachine', target, presented);
+}
+
+/** Sessions waiting for the person on one machine, in the Activity summary's own sense of needing you. */
+export function useMachineNeedsYouCount(target: MachineWorkingTarget, presented = true): number {
+    return useMachineSessionCount('needsYouByMachine', target, presented);
+}
+
+/** Whether the Activity owner has answered yet, so an absent count means none. */
+export function useMachineWorkSettled(presented = true): boolean {
+    const store = useMachineWorkingCountsReader(presented);
+    const read = React.useCallback(() => store.current().settled, [store]);
+    return React.useSyncExternalStore(presented ? store.subscribe : subscribeInactive, read, read);
+}
+
+function useMachineSessionCount(counts: 'byMachine' | 'needsYouByMachine', target: MachineWorkingTarget, presented: boolean): number {
     const store = useMachineWorkingCountsReader(presented);
     const key = machineWorkingKey(target);
-    const read = React.useCallback(() => store.current().byMachine.get(key) ?? 0, [key, store]);
+    const read = React.useCallback(() => store.current()[counts].get(key) ?? 0, [counts, key, store]);
     return React.useSyncExternalStore(presented ? store.subscribe : subscribeInactive, read, read);
 }
 

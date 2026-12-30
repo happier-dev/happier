@@ -3,11 +3,13 @@ import { Platform } from 'react-native';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useOpenAppSection } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { useMachineWorkingCount } from '@/components/machines/work/machineWorkingCounts';
+import { useMachineNeedsYouCount, useMachineWorkingCount, useMachineWorkSettled } from '@/components/machines/work/machineWorkingCounts';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { Text } from '@/components/ui/text/Text';
+import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
 import { MachineRunsSummaryRow } from '@/components/machines/runs/MachineRunsSummaryRow';
 import { t } from '@/text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -23,6 +25,7 @@ import {
   MACHINE_WORK_PAGES,
   type MachineWorkPageId,
 } from './machineSubPages';
+import { MachineTerminalsSummaryRow } from './MachineTerminalsSummaryRow';
 import { useMachinesDoor } from './machinesDoor';
 
 const ROW_ICONS: Readonly<Record<MachineWorkPageId, IconName>> = {
@@ -57,14 +60,15 @@ export const MachineWorkHereSection = React.memo(function MachineWorkHereSection
     serverId: props.serverId,
     machineId: props.machineId,
   }, presented);
-  const summaries: Readonly<Record<MachineWorkPageId, string | undefined>> = {
-    sessions:
-      working > 0
-        ? t('machineDetailPage.work.working', { count: working })
-        : t('machineDetailPage.work.none'),
-    terminals: undefined,
-    runs: undefined,
-  };
+  const needsYou = useMachineNeedsYouCount({
+    serverId: props.serverId,
+    machineId: props.machineId,
+  }, presented);
+  const settled = useMachineWorkSettled(presented);
+  const workingLabel = working > 0 ? t('machineDetailPage.work.working', { count: working })
+    : needsYou > 0 ? null : t('machineDetailPage.work.none');
+  const openPage = (page: MachineWorkPageId) => router.push(machinePageHref({ door,
+    target: { machineId: props.machineId, serverId: props.serverId }, page }) as never);
   return (
     <ItemGroup
       testID="machine-work-here"
@@ -75,43 +79,46 @@ export const MachineWorkHereSection = React.memo(function MachineWorkHereSection
       {MACHINE_WORK_PAGES.map((page) => page === 'runs' ? (
         <MachineRunsSummaryRow key={page} machineId={props.machineId} accountScope={props.accountScope}
           online={props.online} isServerSwitching={props.isServerSwitching} refreshKey={props.refreshKey}
-          accessRole={props.accessRole} onPress={() => router.push(machinePageHref({ door,
-            target: { machineId: props.machineId, serverId: props.serverId }, page }) as never)} />
+          accessRole={props.accessRole} onPress={() => openPage(page)} />
+      ) : page === 'terminals' ? (
+        <MachineTerminalsSummaryRow key={`${page}:${props.serverId}:${props.machineId}`} serverId={props.serverId} machineId={props.machineId}
+          accountId={props.accountScope?.accountId ?? null} online={props.online} title={t(MACHINE_SUB_PAGE_TITLE_KEYS[page])}
+          icon={ROW_ICONS[page]} onPress={() => openPage(page)} />
       ) : (
         <Item
           key={page}
           testID={`machine-work-here-${page}`}
           title={t(MACHINE_SUB_PAGE_TITLE_KEYS[page])}
-          subtitle={summaries[page]}
+          // Before the first Activity answer nothing is known: the line's place stands and says nothing.
+          subtitle={!settled ? ' ' : needsYou > 0 ? <SessionsNeedYouLine working={workingLabel} needsYou={needsYou} /> : workingLabel}
           // Sessions opens the Sessions list filtered to this machine, not a page of its own (lab b1 "Open in Sessions").
           // A phone row has no room beside its title, and the row itself goes there: no label (lab b1 phone).
-          detail={page === 'sessions' && !phone ? t('machineDetailPage.workHere.openInSessions') : undefined}
+          detail={!phone ? t('machineDetailPage.workHere.openInSessions') : undefined}
           icon={<Icon name={ROW_ICONS[page]} />}
           showChevron
-          disabled={page === 'sessions' && !props.accountScope}
+          disabled={!props.accountScope}
           onPress={async () => {
-            if (page === 'sessions' && props.accountScope) {
-              const selected = await selectClientHome({ serverId: props.accountScope.serverId,
-                scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()) });
-              if (selected === 'blocked') return;
-              showMachineSessionsInSessionList(props.accountScope, props.machineId);
-              // The Sessions section, as its rail entry opens it, so the filtered list is the one shown.
-              openSection('/');
-              return;
-            }
-            router.push(
-              machinePageHref({
-                door,
-                target: {
-                  machineId: props.machineId,
-                  serverId: props.serverId,
-                },
-                page,
-              }) as never,
-            );
+            if (!props.accountScope) return;
+            const selected = await selectClientHome({ serverId: props.accountScope.serverId,
+              scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()) });
+            if (selected === 'blocked') return;
+            showMachineSessionsInSessionList(props.accountScope, props.machineId);
+            // The Sessions section, as its rail entry opens it, so the filtered list is the one shown.
+            openSection('/');
           }}
         />
       ))}
     </ItemGroup>
   );
 });
+
+/** "3 working · 1 needs you" (lab b1): the sessions waiting for the person take the attention ink. */
+function SessionsNeedYouLine(props: Readonly<{ working: string | null; needsYou: number }>) {
+  const { theme } = useUnistyles();
+  return (
+    <Text style={useItemSubtitleTextStyle()} numberOfLines={1}>
+      {props.working ? `${props.working} · ` : null}
+      <Text style={{ color: theme.colors.state.attention.textForeground }}>{t('machineDetailPage.workHere.needYou', { count: props.needsYou })}</Text>
+    </Text>
+  );
+}

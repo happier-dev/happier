@@ -12647,6 +12647,9 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 sandboxesHere: ({ count }) => `${count} 個`,
                 agentsReady: ({ count }) => `${count} 個就緒`,
                 agentNeedsSignIn: ({ agent }) => `${agent} 需要登入`,
+                guardAtCritical: "記憶體壓力嚴重時釋放記憶體",
+                guardAtElevated: "記憶體壓力偏高時釋放記憶體",
+                separateUser: "獨立的系統使用者",
             },
             workHere: {
                 title: "此處的工作",
@@ -12655,6 +12658,11 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 runs: "執行和工作流程",
                 openInSessions: "在工作階段中開啟",
                 terminalsEmpty: "終端機會在專案中開啟。這台機器上還沒有專案。",
+                needYou: ({ count }) => `${count} 個需要你處理`,
+                terminalsOpen: ({ count }) => `${count} 個已開啟`,
+                terminalsNone: "沒有開啟的終端機",
+                runningFor: ({ duration }) => `已執行 ${duration}`,
+                nextRunAt: ({ name, time }) => `${name} ${time}`,
             },
             connectionFollowsAccount: "跟隨你的帳號",
             security: {

@@ -20,6 +20,8 @@ export type MachineShellAvailabilityState = Readonly<{
 export type MachineShellAvailability = Readonly<{
     availability: DaemonTerminalShellAvailabilityV1 | null;
     failure: ActionExecuteFailure | null;
+    /** Every terminal the read listed: the Machine's, or a Session's own when one is named. */
+    terminals: readonly DaemonTerminalListEntryV1[] | null;
     sessionTerminals: readonly DaemonTerminalListEntryV1[] | null;
     state: MachineShellAvailabilityState;
 }>;
@@ -65,7 +67,7 @@ export function useMachineShellAvailability(input: Readonly<{
         unsupported: boolean;
         availability: DaemonTerminalShellAvailabilityV1 | null;
         failure?: ActionExecuteFailure;
-        sessionTerminals?: readonly DaemonTerminalListEntryV1[];
+        terminals?: readonly DaemonTerminalListEntryV1[];
     }>>({ key, settled: false, unsupported: false, availability: null });
     React.useEffect(() => {
         if (!input.enabled || !input.serverId || !input.machineId || !execution.ready) {
@@ -95,9 +97,10 @@ export function useMachineShellAvailability(input: Readonly<{
                     setState({ key, settled: true, unsupported: false, availability: null,
                         failure: { ok: false, errorCode: 'terminal_invalid_response', error: 'terminal_invalid_response' } });
                 } else if (parsed.data.ok && input.sessionId) {
-                    setState({ key, settled: true, unsupported: false, availability: null, sessionTerminals: parsed.data.terminals });
+                    setState({ key, settled: true, unsupported: false, availability: null, terminals: parsed.data.terminals });
                 } else if (parsed.data.ok) {
-                    setState({ key, settled: true, unsupported: parsed.data.machineShell == null, availability: parsed.data.machineShell ?? null });
+                    setState({ key, settled: true, unsupported: parsed.data.machineShell == null, availability: parsed.data.machineShell ?? null,
+                        terminals: parsed.data.terminals });
                 } else {
                     setState({ key, settled: true, unsupported: false, availability: parsed.data });
                 }
@@ -115,9 +118,11 @@ export function useMachineShellAvailability(input: Readonly<{
     const availability = input.enabled && execution.ready && state.key === key ? state.availability : null;
     const failure = input.enabled && execution.ready && state.key === key
         ? state.failure ?? (availability?.ok === false ? availability : null) : null;
-    const sessionTerminals = input.enabled && execution.ready && state.key === key ? state.sessionTerminals ?? null : null;
+    const terminals = input.enabled && execution.ready && state.key === key ? state.terminals ?? null : null;
+    const sessionTerminals = input.sessionId ? terminals : null;
     return {
         availability,
+        terminals,
         sessionTerminals,
         failure,
         state: resolveMachineShellAvailabilityState({ enabled: input.enabled, machineId: input.machineId,
