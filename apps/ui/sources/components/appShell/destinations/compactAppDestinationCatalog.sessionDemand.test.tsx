@@ -5,6 +5,7 @@ import { renderHook } from '@/dev/testkit';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { storage } from '@/sync/domains/state/storage';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
@@ -116,6 +117,25 @@ describe('Artifact tab titles', () => {
         await settle();
         expect(refreshArtifactsByIds).toHaveBeenCalledTimes(1);
         expect(hook.getCurrent().has('unreached')).toBe(false);
+        await hook.unmount();
+    });
+
+    it('are read again when the Home is back, only where the read failed', async () => {
+        await activateHome();
+        refreshArtifactsByIds.mockRejectedValueOnce(new Error('offline'));
+        const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entriesFor('unreached')));
+        await settle();
+        expect(hook.getCurrent().has('unreached')).toBe(false);
+
+        refreshArtifactsByIds.mockImplementation(async () => { storage.getState().applyArtifacts([row('unreached', 'Weekend itinerary')]); });
+        const { serverId } = getActiveServerSnapshot();
+        await act(async () => { publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true, firstConnect: true }); });
+        await settle();
+        expect(hook.getCurrent().get('unreached')).toBe('Weekend itinerary');
+
+        await act(async () => { publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true }); });
+        await settle();
+        expect(refreshArtifactsByIds).toHaveBeenCalledTimes(2);
         await hook.unmount();
     });
 

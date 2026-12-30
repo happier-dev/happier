@@ -109,6 +109,7 @@ import { readApprovalArtifactTitleInput, resolveApprovalRequestTitle } from '@/c
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { formatApprovalStatusLabel, readApprovalArtifactDisplayStatus } from '@/components/approvals/approvalStatusLabel';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { buildDiscussionsRouteHref } from '@/components/discussions/discussionRoutes';
 import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -1963,6 +1964,15 @@ export function useDestinationInstanceTitleSources(
         return unread.length === 0 ? EMPTY_STRING_ARRAY : [...new Set(unread)].sort();
     }), unreadArtifactScope);
     const requestedArtifacts = React.useRef<{ lifetime: typeof accountLifetime; ids: Set<string> }>({ lifetime: null, ids: new Set() });
+    // A read that failed is asked for again when this Home is back.
+    const [artifactReads, readArtifactsAgain] = React.useReducer((reads: number) => reads + 1, 0);
+    React.useEffect(() => {
+        const serverId = accountLifetime?.scope.serverId;
+        if (!serverId || unreadArtifactIds.length === 0) return;
+        const readFailed = () => unreadArtifactIds.some(id => !requestedArtifacts.current.ids.has(id));
+        return subscribeHomeAccountChange(event => { if (event.source === 'connected' && readFailed()) readArtifactsAgain(); },
+            { serverIds: [serverId], reconnect: { readNotCurrent: readFailed } });
+    }, [accountLifetime, unreadArtifactIds]);
     const [absentArtifacts, setAbsentArtifacts] = React.useState<{ lifetime: typeof accountLifetime; ids: readonly string[] } | null>(null);
     React.useEffect(() => {
         if (!accountLifetime?.isCurrent()) return;
@@ -1984,7 +1994,7 @@ export function useDestinationInstanceTitleSources(
             for (const id of ids) requested.delete(id);
             throw error;
         }), { tag: 'Workspace.artifactTitles' });
-    }, [accountLifetime, focusedArtifactId, unreadArtifactIds]);
+    }, [accountLifetime, focusedArtifactId, unreadArtifactIds, artifactReads]);
     const absentArtifactIds = React.useMemo(() => new Set(absentArtifacts?.lifetime === accountLifetime
         ? absentArtifacts?.ids.filter(id => unreadArtifactIds.includes(id)) : []), [absentArtifacts, accountLifetime, unreadArtifactIds]);
     const sessionEntries = React.useMemo(() => projections.filter(entry => entry.session && entry.entry.ref.params.id
