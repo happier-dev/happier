@@ -11,6 +11,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { resolveIconButtonGlyphSize } from '@/components/ui/icons/iconButtonGlyphSize';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Text } from '@/components/ui/text/Text';
+import { pageTitleTypography } from '@/components/ui/layout/pageTitleTypography';
 import { Typography } from '@/constants/Typography';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -96,7 +97,8 @@ export const PaneMainHideButton = React.memo(function PaneMainHideButton(
  * state is announced once. Pressing it shows the column again (or opens the narrow drawer).
  */
 export const PaneMainRestoreChip = React.memo(function PaneMainRestoreChip(
-  props: Readonly<{ testID?: string; /** The host's stand-in: it never claims, or it would hide itself. */ fallback?: boolean }>,
+  props: Readonly<{ testID?: string; /** The host's stand-in: it never claims, or it would hide itself. */ fallback?: boolean;
+    /** The first part of a page's path, in its title's size (`PaneHeader` `path`), instead of a chip. */ crumb?: boolean }>,
 ) {
   const main = usePaneMainColumn();
   const shortcut = useKeyboardShortcutLabel('panes.main.toggle');
@@ -121,7 +123,7 @@ export const PaneMainRestoreChip = React.memo(function PaneMainRestoreChip(
   const claiming = visible && props.fallback !== true;
   React.useLayoutEffect(() => (claiming && claims ? claims.claim() : undefined), [claims, claiming]);
   if (!visible || !main) return null;
-  return <PaneMainRestoreChipBody main={main} state={state} name={name} shortcut={shortcut} testID={props.testID} />;
+  return <PaneMainRestoreChipBody main={main} state={state} name={name} shortcut={shortcut} testID={props.testID} crumb={props.crumb === true} />;
 });
 
 const NO_CLAIMS_SUBSCRIBE = () => () => {};
@@ -173,6 +175,7 @@ function PaneMainRestoreChipBody(props: Readonly<{
   name: string;
   shortcut: string | undefined;
   testID?: string;
+  crumb: boolean;
 }>) {
   const { theme } = useUnistyles();
   const { main, state, name, shortcut } = props;
@@ -220,8 +223,8 @@ function PaneMainRestoreChipBody(props: Readonly<{
       keyboardShortcuts={shortcut}
       onPress={() => main.requestHidden(false)}
       style={({ hovered, pressed }) => [
-        styles.chip,
-        attention
+        props.crumb ? styles.crumb : styles.chip,
+        attention && !props.crumb
           ? { borderColor: theme.colors.state.attention.foreground }
           : null,
         hovered || pressed
@@ -229,10 +232,10 @@ function PaneMainRestoreChipBody(props: Readonly<{
           : null,
       ]}
     >
-      {main.identity.mark ? (
+      {main.identity.mark && !props.crumb ? (
         <View style={styles.mark}>{main.identity.mark}</View>
       ) : null}
-      <Text numberOfLines={1} style={styles.name}>
+      <Text numberOfLines={1} style={props.crumb ? styles.crumbName : styles.name}>
         {name}
       </Text>
       {state === 'working' ? (
@@ -288,6 +291,16 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.border.strong,
     backgroundColor: theme.colors.surface.base,
   },
+  crumb: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minWidth: 0,
+    gap: theme.space.s6,
+    paddingHorizontal: theme.space.s4,
+    marginHorizontal: -theme.space.s4,
+    borderRadius: theme.borderRadius.sm,
+  },
+  crumbName: { ...pageTitleTypography(), ...Typography.default(), color: theme.colors.text.secondary, flexShrink: 1, minWidth: 0 },
   mark: { flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
   name: {
     ...Typography.variant('meta', 'semiBold'),

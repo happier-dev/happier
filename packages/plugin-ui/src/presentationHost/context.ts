@@ -161,6 +161,9 @@ export type PluginUiWidgetAreaPresentation = Readonly<{
   testID?: string;
 }>;
 
+/** A fact on the line under a detail's title; one with `onPress` leads to the thing it names ("Part of New checkout"). */
+export type PluginUiDetailFact = string | Readonly<{ key: string; text: string; onPress: () => void }>;
+
 /**
  * Why an item is asking for its reader, said once as the first fact of its header's line: one word in the attention
  * ink (needs you) or the danger ink (failed), with its dot. Absent when the reason is already said by another fact.
@@ -185,7 +188,7 @@ export type PluginUiDetailsPanePresentation = Readonly<{
    * The line under the title. Separate facts (where it lives, who opened it, its branches) go as segments: the
    * header joins them and wraps whole facts, never inside one.
    */
-  subtitle?: string | readonly string[];
+  subtitle?: string | readonly PluginUiDetailFact[];
   /** Where the item lives, outermost first: the band draws it above the title, with its actions on that row. */
   breadcrumb?: readonly string[];
   /** The item's identity mark beside the title (a kind glyph); it stands on its own, with no tile. */

@@ -88,7 +88,7 @@ export type TriageDetailHeaderV1 = Readonly<{
   /**
    * The breadcrumb above the title, outermost first: the entry's scope, then its own designation
    * (["tidewater/checkout-web", "#2476"]). Read from the source's own two facts, never by splitting the
-   * address. `null` with no present answer, and for an issue or Task whose address below the title already says it.
+   * address. `null` with no present answer, and where the address below the title already says it.
    */
   breadcrumb: readonly string[] | null;
   /**
@@ -264,8 +264,7 @@ export function projectTriageDetailHeaderV1(
     builtInName ?? present.snapshot.scopeLabel,
     ...(present.snapshot.designation === undefined ? [] : [present.snapshot.designation]),
   ]);
-  const addressSaysBreadcrumb = kind?.workflowSubject === 'issue'
-    && breadcrumb?.join('') === addressLabel?.replace(/\s+(?=#)/u, '');
+  const addressSaysBreadcrumb = breadcrumb?.join('') === addressLabel?.replace(/\s+(?=#)/u, '');
 
   return Object.freeze({
     title: present?.snapshot.title ?? row.content?.outcome.snapshot.title ?? identity.title,
@@ -319,6 +318,9 @@ export function projectTriageDetailHeaderV1(
   });
 }
 
+/** A fact on the detail's line; the job a Task belongs to is also the way there. */
+export type TriageDetailContextFactV1 = string | Readonly<{ text: string; opens: TriageEntryRefV1 }>;
+
 function readTriageTaskPlaceWords(
   { job, phase, tasks }: TriageTaskPlaceV1,
   text: (key: string, fallback?: string, values?: Readonly<Record<string, string>>) => string,
@@ -340,7 +342,7 @@ export function readTriageDetailContextSegmentsV1(
   header: TriageDetailHeaderV1,
   text: (key: string, fallback?: string, values?: Readonly<Record<string, string>>) => string,
   clock: Readonly<{ locale: string; nowMs: number }>,
-): readonly string[] {
+): readonly TriageDetailContextFactV1[] {
   const age = header.openedAtMs === null
     ? null
     : formatTriageTimestampV1(clock.locale, header.openedAtMs, 'relative', clock.nowMs);
@@ -351,11 +353,11 @@ export function readTriageDetailContextSegmentsV1(
       : text('plugins.triage.surface.detail.openedBy', '{author} opened {age}', { author: header.authorLabel, age });
   const parts = [
     header.addressLabel,
-    header.place === null ? opened : readTriageTaskPlaceWords(header.place, text, clock.locale),
+    header.place === null ? opened : { text: readTriageTaskPlaceWords(header.place, text, clock.locale), opens: header.place.ref },
     header.connectionLabel === null || header.sourceConnections < 2
       ? null
       : text('plugins.triage.surface.detail.via', 'via {name}', { name: readOwnConnectionName(header) }),
-  ].filter((part): part is string => part !== null && part.length > 0);
+  ].filter((part): part is TriageDetailContextFactV1 => part !== null && part !== '');
   return parts;
 }
 
@@ -401,5 +403,5 @@ export function readTriageDetailContextLineV1(
   clock: Readonly<{ locale: string; nowMs: number }>,
 ): string | null {
   const parts = readTriageDetailContextSegmentsV1(header, text, clock);
-  return parts.length === 0 ? null : parts.join(' · ');
+  return parts.length === 0 ? null : parts.map(part => typeof part === 'string' ? part : part.text).join(' · ');
 }

@@ -56,7 +56,7 @@ import { MarkSlotGlyphPx } from './pageHeaderMark.js';
 import { resolveHappierIconSize } from '../presentation/content/Icon.js';
 import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../presentation/semantics.js';
 import type { HappierTypeRole, HappierUiTheme, HappierUiTypography } from '../environment/types.js';
-import { useOptionalPluginUiPresentationHost, type PluginUiDetailAttentionFact, type PluginUiDetailTitlePresentation, type PluginUiMenuSelection } from '../presentationHost/context.js';
+import { useOptionalPluginUiPresentationHost, type PluginUiDetailAttentionFact, type PluginUiDetailFact, type PluginUiDetailTitlePresentation, type PluginUiMenuSelection } from '../presentationHost/context.js';
 import { HAPPIER_MIDDLE_ELLIPSIS_STYLE, splitForWebMiddleEllipsis } from '../presentation/text/middleEllipsis.js';
 import { useCollectionScrollView } from '../presentation/collection/collectionScrollView.js';
 import { PluginUiScrollActivityProvider } from '../presentationHost/scrollActivity.js';
@@ -590,9 +590,9 @@ export type CollectionDetailHeader = Readonly<{
   title: string;
   /**
    * The line under the title. Separate facts (where it lives, who opened it, its branches) go as segments: the
-   * header joins them and wraps whole facts, never inside one.
+   * header joins them and wraps whole facts, never inside one. A fact with `onPress` leads to the thing it names.
    */
-  subtitle?: string | readonly string[];
+  subtitle?: string | readonly PluginUiDetailFact[];
   /**
    * Where the item lives, outermost first, drawn as a breadcrumb above the title in the details pane's band
    * (["tidewater/checkout-web", "#2476"]). Its own place: never the page's title, never the item's name.

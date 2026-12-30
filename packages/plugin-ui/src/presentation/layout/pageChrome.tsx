@@ -34,6 +34,15 @@ export type HappierPageActionsPlacement = 'navigation' | 'page' | 'detail';
 /** What a pushed detail stands inside, below the page it was opened from: outermost first, each opening its own page. */
 export type HappierDetailPlaceItem = Readonly<{ key: string; label: string; onPress: () => void }>;
 
+export type HappierDetailPlace = Readonly<{
+  items: readonly HappierDetailPlaceItem[];
+  /** The detail is a place itself, such as a job others stand in: a line parts its path from what it says. */
+  ruled: boolean;
+}>;
+
+/** The host's header over a detail, while it says the detail's path beside its title. `null`: the detail says it itself. */
+export const HappierDetailPlaceContext = createContext<((place: HappierDetailPlace | null) => void) | null>(null);
+
 type HappierPageLentItem = Readonly<{ id: string; label: string; icon?: string; disabled?: boolean }>;
 
 /**

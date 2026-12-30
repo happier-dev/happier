@@ -1102,7 +1102,6 @@
   "plugins.triage.tasks.job.startTasks.one": "Start {count} Task",
   "plugins.triage.tasks.job.startTasks.other": "Start {count} Tasks",
   "plugins.triage.tasks.job.removeLine": "Remove this line",
-  "plugins.triage.tasks.job.path": "Stands inside",
   "plugins.triage.tasks.job.startPhase": "Start {name}",
   "plugins.triage.tasks.job.needs": "Needs",
   "plugins.triage.tasks.job.addNeed": "Add what it needs",

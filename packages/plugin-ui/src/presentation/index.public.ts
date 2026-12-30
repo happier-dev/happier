@@ -636,6 +636,8 @@ export {
 export {
   HappierPageChromeProvider,
   useHappierPageChrome,
+  HappierDetailPlaceContext,
+  type HappierDetailPlace,
   type HappierDetailPlaceItem,
   type HappierPageChrome,
 } from './layout/pageChrome.js';

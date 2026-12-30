@@ -161,7 +161,7 @@ export function jobInventoryTaskKey(task: Task, viewer: string): string {
 }
 
 /** Where a Task stands: the job it belongs to and, for a phase whose Tasks can all be seen, how many it holds. */
-export type TriageTaskPlaceV1 = Readonly<{ job: string; phase: boolean; tasks: number | null }>;
+export type TriageTaskPlaceV1 = Readonly<{ job: string; ref: TriageEntryRefV1; phase: boolean; tasks: number | null }>;
 
 const indexed = new WeakMap<TaskList, ReturnType<typeof indexTasks>>();
 
@@ -181,7 +181,7 @@ export function readTriageTaskPlaceV1(list: TaskList | undefined, opened: Triage
   if (row === undefined || job === undefined || job === row) return null;
   const owner = row.task.ownerAccountId ?? viewer;
   const complete = owner === viewer && !list.unavailableTasks?.some(task => task.ownerAccountId === owner);
-  return { job: job.task.title, phase: row.group === true, tasks: row.group === true && complete ? row.children.length : null };
+  return { job: job.task.title, ref: internalTaskRef(job.task.id, job.task.ownerAccountId ?? viewer, viewer), phase: row.group === true, tasks: row.group === true && complete ? row.children.length : null };
 }
 
 export function countJobTaskWaiters(list: TaskList, key: string): number {

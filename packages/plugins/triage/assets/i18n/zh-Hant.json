@@ -1101,7 +1101,6 @@
   "plugins.triage.tasks.job.startTasks.one": "開始 {count} 項任務",
   "plugins.triage.tasks.job.startTasks.other": "開始 {count} 項任務",
   "plugins.triage.tasks.job.removeLine": "移除這條線",
-  "plugins.triage.tasks.job.path": "位於",
   "plugins.triage.tasks.job.startPhase": "開始{name}",
   "plugins.triage.tasks.job.needs": "需要",
   "plugins.triage.tasks.job.addNeed": "新增它需要的任務",

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { PaneHeaderScrollScope } from '@/components/appShell/panes/paneHeaderScroll';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HappierBreadcrumb, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { HappierBreadcrumb, HappierDetailPlaceContext, happierPageTextMetrics, type HappierDetailPlace } from '@happier-dev/plugin-ui/presentation';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -13,7 +13,8 @@ import { useClaimedStackHeaderActions } from '@/components/navigation/stackHeade
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useDeviceType } from '@/utils/platform/responsive';
 
-import { PaneHeader } from '../PaneHeader';
+import { PaneHeader, type PaneHeaderLineSegment } from '../PaneHeader';
+import { usePaneMainRestoreChipVisible } from '../mainColumn/PaneMainColumnControls';
 import { DetailsPaneHost, type DetailsPaneContent } from './DetailsPaneHost';
 import { useDetailsPaneAvailable } from './detailsPaneAvailability';
 
@@ -28,7 +29,7 @@ type DetailsPaneSlotFrame = Readonly<{
     title?: string;
     breadcrumb?: PluginUiDetailsPanePresentation['breadcrumb'];
     /** The facts line: one string, or separate facts the header wraps between (never inside one). */
-    subtitle?: string | readonly string[];
+    subtitle?: PluginUiDetailsPanePresentation['subtitle'];
     /** Why the item asks for the person, leading the facts line (`PaneHeaderLine.attention`). */
     subtitleAttention?: PluginUiDetailsPanePresentation['subtitleAttention'];
     /** `crumb`: the title is the last crumb after the leading control, at the line's size in secondary ink. */
@@ -81,11 +82,15 @@ function sameFrame(left: DetailsPaneSlotFrame | null, right: DetailsPaneSlotFram
 function sameHeaderFacts(left: DetailsPaneSlotFrame['subtitle'], right: DetailsPaneSlotFrame['subtitle']): boolean {
     if (left === right) return true;
     if (typeof left !== 'object' || typeof right !== 'object') return false;
-    return left.length === right.length && left.every((fact, index) => fact === right[index]);
+    return left.length === right.length && left.every((fact, index) => {
+        const other = right[index];
+        return typeof fact === 'string' || typeof other !== 'object' ? fact === other : fact.key === other.key && fact.text === other.text;
+    });
 }
 
-function subtitleSegments(subtitle: DetailsPaneSlotFrame['subtitle']): readonly string[] {
-    return subtitle === undefined ? [] : typeof subtitle === 'string' ? (subtitle ? [subtitle] : []) : subtitle;
+function subtitleSegments(subtitle: DetailsPaneSlotFrame['subtitle']): readonly PaneHeaderLineSegment[] {
+    return subtitle === undefined ? [] : typeof subtitle === 'string' ? (subtitle ? [subtitle] : [])
+        : subtitle.map(fact => typeof fact === 'string' ? fact : { text: fact.text, link: true, onPress: fact.onPress });
 }
 
 /**
@@ -181,6 +186,8 @@ function DetailsPanePublisher(props: Readonly<{ store: DetailsPaneSlotStore; inp
     return null;
 }
 
+const NO_PLACE: HappierDetailPlace['items'] = [];
+
 /** The pane's header band and the detail, read from the slot. */
 const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(props: Readonly<{
     store: DetailsPaneSlotStore;
@@ -197,6 +204,10 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
     });
     const actions = routeActions == null ? body?.actions : <>{body?.actions}{routeActions}</>;
     const testID = props.frame.testID ?? 'details-pane';
+    // The header says the detail's path only while the page it was opened from is hidden; beside it the detail does.
+    const namesPath = usePaneMainRestoreChipVisible() && Boolean(props.frame.title) && props.frame.companion !== true
+        && props.frame.titlePresentation !== 'crumb';
+    const [place, setPlace] = React.useState<HappierDetailPlace | null>(null);
     return (
         <PluginUiPresentationActivityProvider active={presented}>
         <View ref={props.store.setFocusRoot} style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
@@ -225,12 +236,15 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
                             segments: subtitleSegments(props.frame.subtitle) } })}
                     leading={body?.leading}
                     mainRestoreChip
+                    {...(namesPath ? { path: { items: place?.items ?? NO_PLACE, ruled: place?.ruled === true } } : {})}
                     actions={actions}
                     headingRef={body?.headingRef}
                     onClose={props.store.close}
                 />
             ) : null}
-            <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>{body?.children}</View>
+            <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+                <HappierDetailPlaceContext.Provider value={namesPath ? setPlace : null}>{body?.children}</HappierDetailPlaceContext.Provider>
+            </View>
             </PaneHeaderScrollScope>
         </View>
         </PluginUiPresentationActivityProvider>

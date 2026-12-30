@@ -18,7 +18,6 @@ import { editInternalTask, getInternalTask, INTERNAL_TASK_DRAFT_V1, internalTask
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../../composer/openEntryDetails.js';
 import { TriageTaskStory } from '../taskStory.js';
 import { TriageJobNoticeSeat } from './JobNotice.js';
-import { TriageJobPath } from './JobPath.js';
 import { useTriageJob, type TriageJobRead } from './useTriageJob.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
 import { readTriageJobYes, type TriageJobYes } from './jobYes.js';
@@ -136,7 +135,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     const entryRef = address ?? ref;
     const inventory = useTriageTaskInventory(entryRef.entryId);
     const job = useTriageJob({ entryRef, inventory });
-    return <TriageJobNoticeSeat foot={null}><TaskPageYes job={job} onApplied={onApplied} /><TriageJobPath path={job.path} /><TriageTaskStory narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion}
+    return <TriageJobNoticeSeat foot={null}><TaskPageYes job={job} onApplied={onApplied} /><Text testID="job-path" value={job.path.map(({ title }) => title).join(' / ')} /><TriageTaskStory narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
         relations: { blockedBy: null, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
@@ -343,7 +342,7 @@ it('reads a phase as the Task Actions do, whatever its Tasks alone would say', a
 it('keeps a phase open while its only child is ready for review', async () => {
   const ui = await openStory(build, [job, build, review]);
   try {
-    expect(section('triage-job-path').textContent).toBe(job.title);
+    expect(section('job-path').textContent).toBe(job.title);
     expect(section('triage-job-sub-tasks').textContent).toMatch(/ready for review/i);
     expect(section('triage-job-top').textContent).toMatch(/0 of 1 done/i);
   } finally { await ui.dispose(); }
@@ -511,7 +510,7 @@ it('says on a phone what of a phase can go on now and what comes after that', as
 it('knows an empty phase by the address a shared link carries', async () => {
   const ui = await openStory(empty, [job, build, review, empty], 'owner', internalTaskRef(empty.id, 'owner', 'recipient'));
   try {
-    expect(section('triage-job-path').textContent).toContain(job.title);
+    expect(section('job-path').textContent).toContain(job.title);
     expect(section('triage-job-sub-tasks').textContent).toMatch(/nothing in it yet/i);
   } finally { await ui.dispose(); }
 });
@@ -541,7 +540,7 @@ it('makes another Task wait for the open one from its own page', async () => {
 it('opens an empty phase and creates a Task within it', async () => {
   const ui = await openStory(empty, [job, build, review, empty]);
   try {
-    expect(section('triage-job-path').textContent).toContain(job.title);
+    expect(section('job-path').textContent).toContain(job.title);
     expect(section('triage-job-sub-tasks').textContent).toMatch(/nothing in it yet/i);
     expect(section('triage-job-top').textContent).not.toMatch(/0 of 0/);
     await pressLabel('Add a Task');

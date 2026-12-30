@@ -134,12 +134,12 @@ it('says which job a Task belongs to, and counts a phase only while all its Task
     task('basket', { parentId: 'build' }), task('address', { parentId: 'build' }), task('alone'),
   ]);
   const place = (id: string, from: TaskList | undefined = list) => readTriageTaskPlaceV1(from, ref(id));
-  expect(place('build')).toEqual({ job: 'New checkout', phase: true, tasks: 2 });
-  expect(place('empty')).toEqual({ job: 'New checkout', phase: true, tasks: 0 });
-  expect(place('basket')).toEqual({ job: 'New checkout', phase: false, tasks: null });
+  expect(place('build')).toEqual({ job: 'New checkout', ref: ref('job'), phase: true, tasks: 2 });
+  expect(place('empty')).toEqual({ job: 'New checkout', ref: ref('job'), phase: true, tasks: 0 });
+  expect(place('basket')).toEqual({ job: 'New checkout', ref: ref('job'), phase: false, tasks: null });
   expect(place('job')).toBeNull();
   expect(place('alone')).toBeNull();
   expect(readTriageTaskPlaceV1(undefined, ref('build'))).toBeNull();
   const partly: TaskList = { ...list, unavailableTasks: [{ ownerAccountId: 'owner', id: 'secret' }] as unknown as TaskList['unavailableTasks'] };
-  expect(place('build', partly)).toEqual({ job: 'New checkout', phase: true, tasks: null });
+  expect(place('build', partly)).toEqual({ job: 'New checkout', ref: ref('job'), phase: true, tasks: null });
 });

@@ -61,7 +61,7 @@ import { TriageLinkedTasks } from './linkedTasks.js';
 import { readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1, TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
 import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../../sourceResourceFailure.js';
 import { readTriageComparisonSource } from './readComparison.js';
-import type { PluginUiActionControlController, OpenAutomationEventRequest, PluginUiTargetedContributionOperationV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiActionControlController, OpenAutomationEventRequest, PluginUiHostApi, PluginUiTargetedContributionOperationV1 } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1 } from '../../actions/configuredActionRunProtocol.js';
 import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksResultV1Schema, normalizeTriageSourceSessionLinksCoverageV1 } from '../../actions/sessionLinksProtocol.js';
 import { applyTriageActionLaunchModeV1, readTriageActionButtonLaunchModeV1, readTriageActionTitleKeyV1, type TriageActionV1 } from '../../settings/actions.js';
@@ -1035,9 +1035,11 @@ export function renderTriageDetailHeaderV1(input: Readonly<{
   locale: string;
   nowMs: number;
   pin?: TriageDetailPinActionV1;
+  host: PluginUiHostApi;
 }>): CollectionDetailHeader {
   // Separate facts, so the host header wraps between them and never inside an address or a branch name.
-  const subtitle = readTriageDetailContextSegmentsV1(input.header, input.text, input);
+  const subtitle = readTriageDetailContextSegmentsV1(input.header, input.text, input).map(fact => typeof fact === 'string' ? fact
+    : { key: triageEntryRowKey(fact.opens), text: fact.text, onPress: () => { void openTriageLinkedEntry(input.host, fact.opens); } });
   // A reason that adds information, else the source's speaking status, leads the line as one word with its dot
   // (owner decision 4, polish-1130; lab p7Issues/issue).
   const lead = readTriageDetailLeadV1(input.header);
@@ -1073,7 +1075,7 @@ export function TriageInlineDetailIdentity({ identity, controls }: Readonly<{
             testID={TRIAGE_DETAIL_REASON_TEST_ID_V1} />
         )}
         {identity.subtitleLeading}
-        {identity.subtitle === undefined ? null : <Stack grow><Text variant="micro" tone="secondary" value={typeof identity.subtitle === 'string' ? identity.subtitle : identity.subtitle.join(' · ')} numberOfLines={1} /></Stack>}
+        {identity.subtitle === undefined ? null : <Stack grow><Text variant="micro" tone="secondary" value={typeof identity.subtitle === 'string' ? identity.subtitle : identity.subtitle.map(fact => typeof fact === 'string' ? fact : fact.text).join(' · ')} numberOfLines={1} /></Stack>}
       </Row>
     )}
   </>;
@@ -1133,7 +1135,7 @@ export function TriageDetailHeaderView(props: TriageDetailHeaderViewProps): Reac
   const text = usePluginTranslation();
   const surfaceContext = useSurfaceContext();
   const header = props.header;
-  const identity = renderTriageDetailHeaderV1({ header, text, locale: surfaceContext.locale, nowMs: Date.now(), pin: props.pin });
+  const identity = renderTriageDetailHeaderV1({ header, text, locale: surfaceContext.locale, nowMs: Date.now(), pin: props.pin, host: usePluginHostApi() });
   const presenceCopy = header.presence === 'absent'
     ? header.happierTask
       ? text('plugins.triage.surface.detail.taskDeleted', 'You can’t open this Task. It may be deleted, or not shared with you.')
@@ -2000,7 +2002,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const publishTask = publishing && openTask !== null;
   const headerContents = (
     <>
-      {headerInStory || headerInTask ? null : <TriageJobPath path={job.path} />}
+      {headerInStory || headerInTask ? null : <TriageJobPath path={job.path} job={job.model !== null} />}
       <TriageDetailHeaderView
         headerHosted={props.headerHosted}
         header={header}
@@ -2031,7 +2033,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {sessionFocus || actionRegionShown ? null : sourceActions}
     </>
   );
-  const headerLead = <Stack gap="small"><TriageJobPath path={job.path} /><TriageDetailPageTitle />{headerContents}</Stack>;
+  const headerLead = <Stack gap="small"><TriageJobPath path={job.path} job={job.model !== null} /><TriageDetailPageTitle />{headerContents}</Stack>;
   return props.lastKnown === true ? (
     <Stack gap="small">
       <TriageDetailHeaderView headerHosted={props.headerHosted} header={header} pin={props.pin}

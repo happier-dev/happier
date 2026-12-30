@@ -1101,7 +1101,6 @@
   "plugins.triage.tasks.job.startTasks.one": "开始 {count} 项任务",
   "plugins.triage.tasks.job.startTasks.other": "开始 {count} 项任务",
   "plugins.triage.tasks.job.removeLine": "移除这条线",
-  "plugins.triage.tasks.job.path": "位于",
   "plugins.triage.tasks.job.startPhase": "开始{name}",
   "plugins.triage.tasks.job.needs": "需要",
   "plugins.triage.tasks.job.addNeed": "添加它需要的任务",

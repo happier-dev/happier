@@ -328,7 +328,9 @@ function createSemanticDetailsPane(placement: Readonly<{ available: boolean }>):
     return (
       <View role="group" aria-label="Details pane">
         {input.title === undefined ? null : <NativeText accessibilityRole="header">{input.title}</NativeText>}
-        {input.subtitle === undefined ? null : <NativeText>{input.subtitle}</NativeText>}
+        {input.subtitle === undefined ? null : typeof input.subtitle === 'string' ? <NativeText>{input.subtitle}</NativeText>
+          : <NativeText>{input.subtitle.map(fact => typeof fact === 'string' ? fact
+            : <NativeText key={fact.key} accessibilityRole="link" onPress={fact.onPress}>{fact.text}</NativeText>)}</NativeText>}
         {input.actions}
         <Pressable accessibilityRole="button" accessibilityLabel="Close details" onPress={() => input.onClose()}>
           <NativeText>Close details</NativeText>

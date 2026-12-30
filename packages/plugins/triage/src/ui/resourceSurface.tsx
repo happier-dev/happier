@@ -203,7 +203,7 @@ export function TriageEntryDetail({ launch, resource, resolutionFailure, retryRe
   const pin = { row: projectTriageWindowRow(row, indexTriagePinsByEntry(pins.pins), { text }),
     handlers: { busyKey: pins.busyKey, unavailableReason: pins.unavailableReason, onSetPinned: pins.setPinned } };
   // The entry's title band, read by the same owners as the list page's pushed detail, so both pages read alike.
-  const band = renderTriageDetailHeaderV1({ text, locale: context.locale, nowMs: Date.now(), pin,
+  const band = renderTriageDetailHeaderV1({ host, text, locale: context.locale, nowMs: Date.now(), pin,
     header: projectTriageDetailHeaderV1({ row, lanes: EMPTY_LANES, connectionLabel: null, linkedSessions: [], linkedSessionsHasMore: false,
       sourceDescriptor: readTriageSourceDescriptorV1(context, row.entryRef.source, text), taskList: taskInventory.list, text }) });
   // Opened by its address, the entry is its own page: on a phone the pushed detail, its way back to PRs & Issues.

@@ -1103,7 +1103,6 @@
   "plugins.triage.tasks.job.startTasks.one": "Начать задачи: {count}",
   "plugins.triage.tasks.job.startTasks.other": "Начать задачи: {count}",
   "plugins.triage.tasks.job.removeLine": "Убрать эту линию",
-  "plugins.triage.tasks.job.path": "Находится в",
   "plugins.triage.tasks.job.startPhase": "Начать «{name}»",
   "plugins.triage.tasks.job.needs": "Нужно",
   "plugins.triage.tasks.job.addNeed": "Добавить, что ей нужно",

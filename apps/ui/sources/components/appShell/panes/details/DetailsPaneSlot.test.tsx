@@ -376,6 +376,50 @@ describe('DetailsPaneSlotHost (the page details pane a plugin DetailsPane render
         expect(screen.getTextContent()).toContain('tidewater/checkout-web #2476 · You opened 42m ago');
     });
 
+    it('says what the item stands inside before its title while its list is hidden, and leaves that to the item beside the list', async () => {
+        const { useDetailPlace } = await import('@happier-dev/plugin-ui');
+        const { PaneMainColumnContext } = await import('../mainColumn/usePaneMainColumn');
+        const openJob = vi.fn();
+        const requestHidden = vi.fn();
+        const place = [{ key: 'job', label: 'New checkout', onPress: openJob }];
+        function Item() {
+            const said = useDetailPlace(place, { ruled: true });
+            return React.createElement('ItemBody', { said });
+        }
+        const item = <Item />;
+        let setHidden: (hidden: boolean) => void = () => {};
+        function Host({ main, details }: { main: React.ReactNode; details: { content: React.ReactNode } | null }) {
+            const [hidden, set] = React.useState(true);
+            setHidden = set;
+            return <PaneMainColumnContext.Provider value={{ hidden, canHide: true, folded: false, labels: { hideLabel: 'Hide Tasks', showLabel: 'Show Tasks' },
+                identity: { name: 'Tasks', state: 'attention' }, setHidden: set, requestHidden, toggle() {} }}>{main}{details?.content}</PaneMainColumnContext.Provider>;
+        }
+        function Publisher() {
+            const binding = useDetailsPaneSlotBinding();
+            return <>{binding?.renderDetailsPane({ open: true, title: 'Build',
+                subtitle: ['Happier tasks', { key: 'job', text: 'Part of New checkout', onPress: openJob }], children: item, onClose() {}, testID: 'entry' })}</>;
+        }
+        const screen = await renderScreen(<AppPaneProvider><DetailsPaneSlotHost renderHost={(input) => <Host {...input} />}><Publisher /></DetailsPaneSlotHost></AppPaneProvider>);
+        const words = () => screen.getTextContent();
+        expect(words()).toMatch(/Tasks.*\/.*New checkout.*\/.*Build.*Happier tasks/su);
+        expect(screen.root.findByType('ItemBody' as any).props.said).toBe(true);
+        expect(screen.findAllHostsByTestId('entry.header.rule')).toHaveLength(1);
+        const restore = screen.root.findAll((node) => node.props.testID === 'pane-main-restore-chip' && typeof node.props.accessibilityLabel === 'string')[0]!;
+        expect(restore.props.accessibilityLabel).toContain('Show Tasks');
+        await act(async () => { screen.pressByTestId('pane-main-restore-chip'); });
+        expect(requestHidden).toHaveBeenCalledWith(false);
+        await act(async () => { pressTestInstance(screen.root.findAll((node) => node.props.accessibilityLabel === 'New checkout' && typeof node.props.onPress === 'function')[0]!); });
+        expect(openJob).toHaveBeenCalledOnce();
+
+        await act(async () => setHidden(false));
+        expect(words()).not.toContain('/');
+        // No path is drawn beside the list: the fact under the title is the way to the job.
+        await act(async () => { pressTestInstance(screen.root.findAll((node) => node.props.accessibilityLabel === 'Part of New checkout' && typeof node.props.onPress === 'function')[0]!); });
+        expect(openJob).toHaveBeenCalledTimes(2);
+        expect(screen.root.findByType('ItemBody' as any).props.said).toBe(false);
+        expect(screen.findAllHostsByTestId('entry.header.rule')).toHaveLength(0);
+    });
+
     it('hands the header separate facts, so the line wraps between them, and keeps an equal facts line local', async () => {
         let frames = 0;
         let refresh: () => void = () => {};

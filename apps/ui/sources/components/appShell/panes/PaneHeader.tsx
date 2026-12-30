@@ -3,7 +3,7 @@ import { useContainingGlassSurfaceGroup } from '@/components/ui/glass/GlassSurfa
 import * as React from 'react';
 import { Platform, View, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable, HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_PAGE_TEXT, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics, useHappierMaterialColorResolver, useHappierTextPresentation } from '@happier-dev/plugin-ui/presentation';
+import { HappierBreadcrumb, HappierPressable, HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_PAGE_TEXT, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics, useHappierMaterialColorResolver, useHappierTextPresentation, type HappierDetailPlaceItem } from '@happier-dev/plugin-ui/presentation';
 import type { PluginUiDetailsPanePresentation } from '@happier-dev/plugin-ui/advanced';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -41,7 +41,7 @@ function isToneSegment(segment: PaneHeaderLineSegment): boolean {
 }
 
 function isLinkSegment(segment: PaneHeaderLineSegment): boolean {
-    return typeof segment !== 'string' && ('icon' in segment || 'failure' in segment) && segment.onPress !== undefined;
+    return typeof segment !== 'string' && ('icon' in segment || 'link' in segment || 'failure' in segment) && segment.onPress !== undefined;
 }
 
 function readSegmentText(segment: PaneHeaderLineSegment): string {
@@ -139,11 +139,11 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
                 </Text>
             );
         }
-        if (typeof segment !== 'string' && 'icon' in segment) {
-            // A glyph-led fact stays one item: the separator, its glyph, then its words.
+        if (typeof segment !== 'string' && ('icon' in segment || 'link' in segment)) {
+            // A glyph-led or pressable fact stays one item: the separator, its glyph, then its words.
             const onPress = segment.onPress;
             const fact = (hovered: boolean) => <>
-                <Icon name={segment.icon} size={ICON_SIZE.xs} color={hovered ? theme.colors.text.primary : theme.colors.text.secondary} />
+                {'icon' in segment ? <Icon name={segment.icon} size={ICON_SIZE.xs} color={hovered ? theme.colors.text.primary : theme.colors.text.secondary} /> : null}
                 <Text numberOfLines={1} style={[styles.subtitle, large ? styles.largeSubtitle : null, styles.iconFactText, hovered ? styles.linkHovered : null]}>{segment.text}</Text>
             </>;
             return (
@@ -346,6 +346,12 @@ export type PaneHeaderProps = PaneHeaderContent & Readonly<{
      */
     mainRestoreChip?: boolean;
     /**
+     * A large header while main is hidden: main's restore control and what the thing stands inside lead the title on
+     * its own line, quiet and in its size ("Tasks / New checkout / Build"). `ruled` parts that line from the facts
+     * beneath it. Without it, and beside main, the header is its title alone.
+     */
+    path?: Readonly<{ items: readonly HappierDetailPlaceItem[]; ruled: boolean }>;
+    /**
      * `band` (default): the side pane's header, in the session header's band. `large`: a phone
      * screen's large title over the same live line, below the navigation bar.
      */
@@ -384,6 +390,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
     const nameRoomPx = HAPPIER_PAGE_METRICS.sectionTextMinWidthPx * textGrowth;
     const line = props.line ?? (props.subtitle ? { segments: [props.subtitle] } : null);
     const chipVisible = usePaneMainRestoreChipVisible() && props.mainRestoreChip === true;
+    const path = large && chipVisible ? props.path : undefined;
     const insets = useChromeSafeAreaInsets();
     const onNavigationPlane = useContainingGlassSurfaceGroup() === 'sidebar';
     const topInset = props.navigation?.includeTopInset ? insets.top : 0;
@@ -396,7 +403,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
             ref={props.headingRef}
             tabIndex={props.headingRef ? -1 : undefined}
             testID={`${testID}.title`}
-            numberOfLines={props.titleNumberOfLines === null ? undefined : props.titleNumberOfLines ?? (large ? pageTitleMaxLines : 1)}
+            numberOfLines={path?.ruled ? 1 : props.titleNumberOfLines === null ? undefined : props.titleNumberOfLines ?? (large ? pageTitleMaxLines : 1)}
             accessibilityRole="header"
             style={[large ? styles.largeTitle : styles.title, styles.titleText, props.titleTextStyle]}
         >
@@ -443,13 +450,23 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
     const identity = large ? (
         <View style={styles.largeIdentityColumn}>
             {props.overline ?? null}
-            <View style={styles.largeIdentityRow}>
-                {chipVisible ? <PaneMainRestoreChip /> : null}
+            <View style={[styles.largeIdentityRow, path === undefined ? null : styles.pathRow]}>
+                {path !== undefined ? <>
+                    <View style={styles.pathMain}><PaneMainRestoreChip crumb /></View>
+                    {path.items.length === 0 ? null : <>
+                        <Text style={styles.pathText}>/</Text>
+                        <HappierBreadcrumb testID={`${testID}.path`} items={path.items} style={styles.pathItems}
+                            colors={{ focus: theme.colors.border.focus, hover: theme.colors.surface.selected }} linkStyle={styles.pathLink}
+                            separator={<Text style={styles.pathText}>/</Text>}
+                            renderLabel={(item) => <Text numberOfLines={1} style={[styles.pathText, styles.titleText]}>{item.label}</Text>} />
+                    </>}
+                    <Text style={styles.pathText}>/</Text>
+                </> : chipVisible ? <PaneMainRestoreChip /> : null}
                 {props.leading ? <View testID={`${testID}.mark`} style={[styles.largeMarkSlot, { height: Math.ceil(HAPPIER_PAGE_TEXT.pageTitle.lineHeight * textGrowth) }]}>{props.leading}</View> : null}
                 {/* A host that already names the thing (a breadcrumb ending on it) passes no title: the live line stands alone. */}
-                <View style={styles.titleBlock}>{titleRow}</View>
+                <View style={path === undefined ? styles.titleBlock : styles.pathTitle}>{titleRow}</View>
             </View>
-            {lineView}
+            {path?.ruled ? null : lineView}
         </View>
     ) : (
         <View style={[styles.identity, props.toolbar ? styles.identityBesideToolbar : null]}>
@@ -540,7 +557,8 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
             columnMaxWidthPx === null ? null : styles.bandOverColumn,
             // On the navigation plane (a side panel standing on the canvas) the band takes the plane's paint.
             { backgroundColor: onNavigationPlane ? 'transparent' : materialColor(theme.colors.surface.base, 'transparent') }]}>
-            {large ? <View style={styles.largeTop}>{contents}</View> : columnMaxWidthPx === null ? contents : (
+            {large ? <><View style={styles.largeTop}>{contents}</View>
+                {path?.ruled ? <><View testID={`${testID}.rule`} style={styles.pathRule} />{lineView}</> : null}</> : columnMaxWidthPx === null ? contents : (
                 <View testID={`${testID}.column`} style={[styles.column, { maxWidth: columnMaxWidthPx }]}>{contents}</View>
             )}
             {props.shade === false ? null : <PaneHeaderShade />}
@@ -627,6 +645,20 @@ const stylesheet = StyleSheet.create((theme) => ({
     largeIdentity: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
     largeIdentityColumn: { minWidth: 0 },
     largeIdentityRow: { minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8 },
+    // Too narrow for all of it, the parts between give way first; the restore control and the thing's own name go last.
+    pathRow: { gap: theme.space.s8 },
+    pathMain: { flexShrink: 0, maxWidth: '40%' },
+    pathItems: { flexShrink: 1000, gap: theme.space.s8 },
+    pathLink: { borderRadius: theme.borderRadius.sm, paddingHorizontal: theme.space.s4, marginHorizontal: -theme.space.s4 },
+    pathText: { ...pageTitleTypography(), ...Typography.default(), color: theme.colors.text.secondary },
+    pathTitle: { flexShrink: 1, minWidth: 0 },
+    pathRule: {
+        height: StyleSheet.hairlineWidth,
+        marginTop: theme.space.s12,
+        marginBottom: theme.space.s12,
+        marginHorizontal: -HAPPIER_PAGE_METRICS.pageTextInsetPx,
+        backgroundColor: theme.colors.border.default,
+    },
     // The mark's slot is one title line tall (height set from the title's line), the mark centred in it.
     largeMarkSlot: { flexShrink: 0, justifyContent: 'center', alignItems: 'center' },
     titleBlock: {

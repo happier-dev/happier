@@ -1103,7 +1103,6 @@
   "plugins.triage.tasks.job.startTasks.one": "Uruchom {count} zadanie",
   "plugins.triage.tasks.job.startTasks.other": "Uruchom zadania: {count}",
   "plugins.triage.tasks.job.removeLine": "Usuń tę linię",
-  "plugins.triage.tasks.job.path": "Należy do",
   "plugins.triage.tasks.job.startPhase": "Rozpocznij: {name}",
   "plugins.triage.tasks.job.needs": "Potrzebuje",
   "plugins.triage.tasks.job.addNeed": "Dodaj, czego potrzebuje",

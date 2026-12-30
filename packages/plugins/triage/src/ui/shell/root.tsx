@@ -2996,9 +2996,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       ? { title: text('plugins.triage.surface.entryNotLoaded.heading', 'These details are not loaded') }
       : routeDetailHeader(openEntry);
     const pinRow = selectedRow === null ? lastKnownPinRow : projectTriageWindowRow(selectedRow, pinsByEntry, { text });
-    return renderTriageDetailHeaderV1({ header: selectedHeader, text, locale: surfaceContext.locale, nowMs: Date.now(),
+    return renderTriageDetailHeaderV1({ header: selectedHeader, host: hostApi, text, locale: surfaceContext.locale, nowMs: Date.now(),
       ...(pinRow === null ? {} : { pin: { row: pinRow, handlers: pinHandlers } }) });
-  }, [draftCrumbSlot, lastKnownPinRow, openEntry, pinHandlers, pinsByEntry, routeDetailHeader, selectedHeader, selectedRow, surfaceContext.locale, text]);
+  }, [draftCrumbSlot, hostApi, lastKnownPinRow, openEntry, pinHandlers, pinsByEntry, routeDetailHeader, selectedHeader, selectedRow, surfaceContext.locale, text]);
   const readPublishedHeader = React.useCallback((key: string, row: TriageListRowV1 | null) => {
     if (row === null || key === TRIAGE_TASK_DRAFT_KEY_V1) return detailHeader(key);
     const selected = selectedWindowRow?.selected;
@@ -3009,9 +3009,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       sourceDescriptor: readSourceDescriptor(detail.entryRef.source),
       linkedSessions: [], linkedSessionsHasMore: false, taskList: taskInventory.list, text,
     });
-    return renderTriageDetailHeaderV1({ header, text, locale: surfaceContext.locale, nowMs: Date.now(),
+    return renderTriageDetailHeaderV1({ header, host: hostApi, text, locale: surfaceContext.locale, nowMs: Date.now(),
       pin: { row: projectTriageWindowRow(detail, pinsByEntry, { text }), handlers: pinHandlers } });
-  }, [detailHeader, listWindow?.window.lanes, pinHandlers, pinsByEntry, readSourceDescriptor, selectedConnectionLabel, selectedWindowRow?.selected, surfaceContext.locale, taskInventory.list, text, window.readOwner]);
+  }, [detailHeader, hostApi, listWindow?.window.lanes, pinHandlers, pinsByEntry, readSourceDescriptor, selectedConnectionLabel, selectedWindowRow?.selected, surfaceContext.locale, taskInventory.list, text, window.readOwner]);
   /** The window-honesty line (COLLECTION.md §2): how many rows are loaded and which connections have more. */
   const windowStatement = readTriageWindowStatementV1({
     loadedCount: rowCount,

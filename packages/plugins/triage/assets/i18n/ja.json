@@ -1101,7 +1101,6 @@
   "plugins.triage.tasks.job.startTasks.one": "{count}件のタスクを開始",
   "plugins.triage.tasks.job.startTasks.other": "{count}件のタスクを開始",
   "plugins.triage.tasks.job.removeLine": "この線を外す",
-  "plugins.triage.tasks.job.path": "上位のタスク",
   "plugins.triage.tasks.job.startPhase": "{name}を開始",
   "plugins.triage.tasks.job.needs": "必要なもの",
   "plugins.triage.tasks.job.addNeed": "必要なものを追加",

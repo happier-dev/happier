@@ -18,7 +18,7 @@ import { foldTriagePostMutationObservation, type TriageListLaneV1, type TriageLi
 import type { TaskList } from '../../internalTasks/source.js';
 import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../../internalTasks/contribution.js';
 import { INTERNAL_TASK_SOURCE_LABEL_V1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
-import { projectTriageDetailHeaderV1, readTriageDetailAttentionReasonV1, readTriageDetailContextLineV1, readTriageDetailLeadV1 } from './header.js';
+import { projectTriageDetailHeaderV1, readTriageDetailAttentionReasonV1, readTriageDetailContextLineV1, readTriageDetailContextSegmentsV1, readTriageDetailLeadV1 } from './header.js';
 
 /**
  * The common header's own boundary.
@@ -140,12 +140,16 @@ describe('projectTriageDetailHeaderV1', () => {
             task('job', { title: 'New checkout', group: true }), task('build', { group: true, parentId: 'job' }),
             task('basket', { parentId: 'build' }), task('address', { parentId: 'build' }),
         ] };
-        const line = (id: string, list?: TaskList) => readTriageDetailContextLineV1(projectTriageDetailHeaderV1({
+        const read = (id: string, list?: TaskList) => projectTriageDetailHeaderV1({
             row: { ...row(), entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id) } },
             lanes: [HEALTHY_LANE], connectionLabel: null, sourceDescriptor: DESCRIPTOR, linkedSessions: [], linkedSessionsHasMore: false, taskList: list,
-        }), (_key, fallback = '', values = {}) => fallback.replace(/\{(\w+)\}/gu, (_match, name: string) => values[name] ?? ''), { locale: 'en', nowMs: 2_000 });
+        });
+        const english = (_key: string, fallback = '', values: Readonly<Record<string, string>> = {}) => fallback.replace(/\{(\w+)\}/gu, (_match, name: string) => values[name] ?? '');
+        const line = (id: string, list?: TaskList) => readTriageDetailContextLineV1(read(id, list), english, { locale: 'en', nowMs: 2_000 });
+        const facts = (id: string, list: TaskList) => readTriageDetailContextSegmentsV1(read(id, list), english, { locale: 'en', nowMs: 2_000 });
         expect(line('build', taskList)).toContain('2 Tasks of New checkout');
         expect(line('basket', taskList)).toContain('Part of New checkout');
+        expect(facts('basket', taskList)).toContainEqual({ text: 'Part of New checkout', opens: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') } });
         expect(line('job', taskList)).toBe(line('build'));
     });
 
@@ -207,7 +211,8 @@ describe('projectTriageDetailHeaderV1', () => {
         ['issue', 'octo-org/example-app#7', null],
         ['issue', 'octo-org/example-app #7', null],
         ['issue', 'example-app#7', ['octo-org/example-app', '#7']],
-        ['pull-request', 'octo-org/example-app#7', ['octo-org/example-app', '#7']],
+        ['pull-request', 'octo-org/example-app#7', null],
+        ['pull-request', 'example-app#7', ['octo-org/example-app', '#7']],
     ] as const)('gives an %s addressed as "%s" the breadcrumb %j', (kindId, displayPath, breadcrumb) => {
         const outcome = testkitPresentOutcome({ locator: testkitLocator({ displayPath }),
             snapshot: testkitSnapshot({ title: 'Reconnect loop', scopeLabel: 'octo-org/example-app', designation: '#7' }), viewer: testkitViewer() });

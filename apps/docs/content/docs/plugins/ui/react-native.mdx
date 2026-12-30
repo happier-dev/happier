@@ -2726,8 +2726,11 @@ detail draws its own header and actions.
 When the open item stands inside others (a Task in its job), pass them to
 `useDetailPlace(place)`, outermost first, each with `key`, `label` and
 `onPress`. It returns `true` where the phone's bar says them after this detail's
-Back, so the detail draws no path of its own; anywhere else it returns `false`
-and the detail draws the path. Keep `place` stable between renders.
+Back, or the pane's header says them before the title because the item's list is
+hidden, so the detail draws no path of its own; anywhere else it returns `false`
+and the detail draws the path. Keep `place` stable between renders. Pass
+`{ ruled: true }` for an item others stand in, such as a whole job: the pane's
+header then draws a line under the path.
 
 A row can open in place: pass `expanded` and `expandedContent` to `List.Item`
 and toggle `expanded` from its `onPress`. Put a few calm facts in it

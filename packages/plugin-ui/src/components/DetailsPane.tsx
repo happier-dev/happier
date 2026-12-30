@@ -1,5 +1,5 @@
 import { useHappierMaterialColorResolver } from '../presentation/layout/Surface.js';
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { resolveHappierUiPalette, useHappierUiInsets, useOptionalHappierUiPalette } from '../environment/context.js';
@@ -10,6 +10,7 @@ import {
   useOptionalPluginUiPresentationHost,
   type PluginUiDetailsPaneHost,
   type PluginUiDetailAttentionFact,
+  type PluginUiDetailFact,
   type PluginUiDetailTitlePresentation,
 } from '../presentationHost/context.js';
 import { HappierPageHeader, HappierPageHeadingBindingContext } from '../presentation/layout/PageHeader.js';
@@ -24,7 +25,7 @@ import { HappierColumnEdgeContext, useHappierColumnEdgePx } from '../presentatio
 import { HappierPageBarFrameProvider } from '../presentation/layout/pageBarFrame.js';
 import { HappierContentInset, HappierContentInsetPaddingContext } from '../presentation/layout/ContentInset.js';
 import { HappierTextActionEdgeContext } from '../presentation/interaction/textActionEdge.js';
-import { useHappierPageChromeInternal, type HappierDetailPlaceItem, type HappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
+import { useHappierPageChromeInternal, HappierDetailPlaceContext, type HappierDetailPlaceItem, type HappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
 import { normalizeHappierPageOperations } from '../presentation/layout/pageOperations.js';
 import { resolveAuthorText } from './resolveAuthorText.js';
 
@@ -35,9 +36,9 @@ export type DetailsPaneProps = Readonly<{
   title?: string;
   /**
    * The line under the title. Separate facts (where it lives, who opened it, its branches) go as segments: the
-   * header joins them and wraps whole facts, never inside one.
+   * header joins them and wraps whole facts, never inside one. A fact with `onPress` leads to the thing it names.
    */
-  subtitle?: string | readonly string[];
+  subtitle?: string | readonly PluginUiDetailFact[];
   /**
    * Where the item lives, outermost first, above the title in the pane's band ("owner/repo › #2476"). A detail
    * pushed as the page names its place in its facts line instead, so the pushed header does not draw it.
@@ -251,13 +252,20 @@ export type DetailPlaceItem = HappierDetailPlaceItem;
 
 /**
  * What the open item stands inside (a Task's job), outermost first. On a phone the bar over a pushed detail says it
- * after its Back, and this answers `true`: the detail then draws no path of its own. Anywhere else it answers `false`
- * and the detail draws the path itself. Keep `place` stable between renders.
+ * after its Back, and the details pane's header says it before the title while the item's list is hidden. There this
+ * answers `true`: the detail then draws no path of its own. Anywhere else it answers `false` and the detail draws the
+ * path itself. Keep `place` stable between renders. `ruled` is for an item that others stand in: the pane's header
+ * draws a line under its path.
  */
-export function useDetailPlace(place: readonly DetailPlaceItem[]): boolean {
-  const publish = useContext(PushedDetailLeadContextInternal)?.publishPlace;
-  const shown = publish !== undefined && place.length > 0;
-  useEffect(() => {
+export function useDetailPlace(place: readonly DetailPlaceItem[], options: Readonly<{ ruled?: boolean }> = {}): boolean {
+  const publishInBar = useContext(PushedDetailLeadContextInternal)?.publishPlace;
+  const publishInHeader = useContext(HappierDetailPlaceContext);
+  const ruled = options.ruled === true;
+  const publish = useMemo(() => publishInHeader === null ? publishInBar
+    : (items: readonly DetailPlaceItem[] | null) => publishInHeader(items === null ? null : { items, ruled }), [publishInBar, publishInHeader, ruled]);
+  const shown = publish !== undefined && (place.length > 0 || (ruled && publishInHeader !== null));
+  // Before the first paint: a header drawn without its place would show the title at the edge, then push it aside.
+  useLayoutEffect(() => {
     if (!shown) return undefined;
     publish?.(place);
     return () => publish?.(null);
@@ -346,6 +354,10 @@ export function DetailPage(props: DetailPageProps): ReactElement {
   );
 }
 
+function readFactText(fact: PluginUiDetailFact): string {
+  return typeof fact === 'string' ? fact : fact.text;
+}
+
 /**
  * Where a pushed detail's header stands: `band` (fixed above the detail, the default); `story`, the title leading the
  * detail's own scrolling story (`useDetailPageLead`), which leaves the way back to the band; `backOnly`, the band's
@@ -371,6 +383,7 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
   const chromeBack = chrome?.navigationBackSpendsStep === true;
   const collectionBack = useContext(HappierCollectionNavigationBackClosesDetailContext);
   const hostBack = collectionBack || chromeBack;
+  const placeInBar = !collectionBack && chrome?.publishBack !== undefined && chrome.publishPlace !== undefined;
   // One band above a pushed detail: where the navigation draws one, the way back joins it (lab alert-detail-pr 390).
   // Never read from `chromeBack`: the published Back itself makes the navigation show one, and would withdraw itself.
   // Only one placement publishes the way back: the story's title leaves it to the band (never two publishers).
@@ -441,12 +454,16 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
         {...(backInBand && !inlineSplit ? { underChrome: true } : {})}
         // A line led by a mark is the item's facts line (the header's meta), its mark before the words.
         {...(props.subtitle === undefined ? {} : props.subtitleLeading === undefined && props.subtitleAttention === undefined
-          ? { description: typeof props.subtitle === 'string' ? props.subtitle : props.subtitle.join(' · ') }
+          ? { description: typeof props.subtitle === 'string' ? props.subtitle : props.subtitle.map(readFactText).join(' · ') }
           // Each fact its own meta item, so the line wraps between facts; the reason leads, then the mark leads the first.
           : { meta: [
             ...(props.subtitleAttention === undefined ? [] : [{ key: 'attention', text: props.subtitleAttention.text, tone: props.subtitleAttention.tone }]),
-            ...(typeof props.subtitle === 'string' ? [props.subtitle] : props.subtitle).map((text, index) => (
-              index === 0 ? { key: 'subtitle', text, icon: props.subtitleLeading } : { key: `subtitle:${index}`, text })),
+            ...(typeof props.subtitle === 'string' ? [props.subtitle] : props.subtitle).map((fact, index) => ({
+              key: index === 0 ? 'subtitle' : `subtitle:${index}`, text: readFactText(fact),
+              ...(index === 0 ? { icon: props.subtitleLeading } : {}),
+              // Where the bar above names the item's place, the way there stands in the bar.
+              ...(typeof fact === 'string' || placeInBar ? {} : { onPress: fact.onPress }),
+            })),
           ] })}
         // A crumb title leads with a control only beside the list (the pane's band); the pushed page names itself.
         {...(props.leading === undefined || props.titlePresentation === 'crumb' ? {} : { leading: props.leading, markSpan: 'title' as const })}

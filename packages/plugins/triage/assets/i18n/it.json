@@ -1101,7 +1101,6 @@
   "plugins.triage.tasks.job.startTasks.one": "Avvia {count} attività",
   "plugins.triage.tasks.job.startTasks.other": "Avvia {count} attività",
   "plugins.triage.tasks.job.removeLine": "Rimuovi questa linea",
-  "plugins.triage.tasks.job.path": "Si trova in",
   "plugins.triage.tasks.job.startPhase": "Avvia {name}",
   "plugins.triage.tasks.job.needs": "Ha bisogno di",
   "plugins.triage.tasks.job.addNeed": "Aggiungi ciò che le serve",
