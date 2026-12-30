@@ -40,7 +40,8 @@ export type ConnectedEditorState =
     | Readonly<{ kind: 'unreachable'; code?: string }>
     | Readonly<{ kind: 'open'; launch: ConnectedEditorLaunch }>
     | Readonly<{ kind: 'openElsewhere' | 'closing'; review: ConnectedEditorIdentity }>
-    | Readonly<{ kind: 'ended'; review: ConnectedEditorIdentity; outcome:
+    /** neverOpened: the request to open was itself refused, so there is nothing that could have been saved. */
+    | Readonly<{ kind: 'ended'; review: ConnectedEditorIdentity; neverOpened?: true; outcome:
         | Readonly<{ kind: 'saved' | 'unchanged'; edition: Edition }>
         | Readonly<{ kind: 'refused'; code: string; edition?: Edition; recovery?: Recovery }>
         | Readonly<{ kind: 'stopped'; edition: Edition; lastSave: 'none' | 'saved' | 'refused'; recovery?: Recovery }> }>;
@@ -82,6 +83,6 @@ export function resolveConnectedEditorView(state: ConnectedEditorState): Connect
     if (outcome.recovery) return { kind: 'twoVersions', recovery: outcome.recovery,
         changed: outcome.kind === 'refused' && SAVED_FIRST_CODES.includes(outcome.code), stopped: outcome.kind === 'stopped' };
     if (outcome.kind === 'stopped') return viewer({ kind: 'stopped', lastSave: outcome.lastSave });
-    const why = NOT_OPENED_CODES[outcome.code];
+    const why = NOT_OPENED_CODES[outcome.code] ?? (state.neverOpened && 'cannotLoad');
     return viewer(why ? { kind: 'notOpened', why } : { kind: 'notSaved' });
 }

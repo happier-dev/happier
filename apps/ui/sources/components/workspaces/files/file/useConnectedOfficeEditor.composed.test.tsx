@@ -103,8 +103,10 @@ async function arrange(value: unknown, guest?: GuestOperation) {
     const requests: unknown[] = [];
     await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.invoke', tokenEpoch: 0, machineId, ...access,
         installationId: 'office-machine-installation',
-        failure: () => guest?.unavailable
-            ? { errorCode: MACHINE_RPC_UNREACHABLE_ERROR_CODE, error: 'Machine unreachable', effectAttempted: false } : null,
+        failure: result => guest?.unavailable
+            ? { errorCode: MACHINE_RPC_UNREACHABLE_ERROR_CODE, error: 'Machine unreachable', effectAttempted: false }
+            : result && typeof result === 'object' && 'errorCode' in result
+                ? { errorCode: String(result.errorCode), error: 'Refused', effectAttempted: false } : null,
         async execute(input, context) {
             requests.push(input);
             if (!context.requestId) throw new Error('The original request must have an identity');
@@ -197,6 +199,18 @@ it('keeps acceptance in the opening view and follows only its original requester
         expect(caller.getCurrent().state).toEqual({ kind: 'ended', review: recordedReview, outcome: { kind: 'saved', edition: savedEdition } });
         expect(secondView.getCurrent().state).toEqual({ kind: 'idle' });
         expect(homes.requestsFor('/v1/actions/action.operations.cancel')).toHaveLength(0);
+    } finally { fixture.withdraw(); }
+});
+
+it.each([
+    ['the computer refuses the call', { errorCode: 'office_editor_document_route_unavailable' }],
+    ['the document is refused', { kind: 'refused', code: 'workspace_target_unavailable', edition: openedEdition, review: recordedReview }],
+])('says the document did not open there when %s before the editor opened', async (_name, answer) => {
+    const fixture = await arrange(answer);
+    const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
+    try {
+        await act(async () => { await hook.getCurrent().open(connection); });
+        expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual({ kind: 'viewer', news: { kind: 'notOpened', why: 'cannotLoad' } });
     } finally { fixture.withdraw(); }
 });
 

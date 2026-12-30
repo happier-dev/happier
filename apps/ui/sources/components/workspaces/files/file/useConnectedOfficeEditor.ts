@@ -53,7 +53,7 @@ export type ConnectedOfficeEditorState =
     | Readonly<{ kind: 'unreachable' }>
     | Readonly<{ kind: 'open'; launch: OfficeEditorLaunch }>
     | Readonly<{ kind: 'openElsewhere' | 'closing'; review: Review }>
-    | Readonly<{ kind: 'ended'; review: Review; outcome: Outcome }>;
+    | Readonly<{ kind: 'ended'; review: Review; neverOpened?: true; outcome: Outcome }>;
 
 type Mount = Readonly<{ key: string; lifetime: ServerAccountScopeLifetime }>;
 
@@ -172,7 +172,10 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
         const { serverId, accountId } = mount.lifetime.scope;
         const { machineId, source, edition, parentOrigin } = input;
         const signal = current.controller.signal;
-        const conclude = (outcome: Outcome) => publish(current, { kind: 'ended', review: current.review, outcome });
+        // Only an admitted opening is observed; every refusal before that is a document that never opened.
+        let observed = false;
+        const conclude = (outcome: Outcome) => publish(current, { kind: 'ended', review: current.review,
+            ...(!observed && outcome.kind === 'refused' && { neverOpened: true as const }), outcome });
         const refuse = (code: string) => conclude({ kind: 'refused', code, edition });
         const finishWithoutSave = (opened: OfficeEditorOpenInput['edition']) => {
             if (current.stopReason === 'close') {
@@ -197,6 +200,7 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
         const observe = () => {
             if (current.watching) return;
             current.watching = true;
+            observed = true;
             void observeActionOperationByRequestId({
                 serverId, accountId, machineId, requestIdentity: { actionId, requestId },
                 requesterScopedLookup: true, signal,
