@@ -1503,11 +1503,11 @@ export class RpcHandlerManager {
                         actionId: childFamily === 'deployment' && deploymentChild ? deploymentChild.actionId : execution.effectActionId,
                         machineId: this.scopePrefix, params: decryptedParams, method: targetMethod,
                         target: execution.target, reviewedChild: execution.reviewedChild };
-                    if (childFamily === 'creation' && targetMethod === RPC_METHODS.SESSION_SPAWN_NEW) {
+                    if (childFamily === 'creation') {
                         const admitted = await readReviewedSessionActionCreation(review);
                         if (!admitted) return await deny('caller_input_authorization');
                         const binding = callerInputAuthorization.binding;
-                        // Carry the receiver's exact admission through Session Start to its readiness children.
+                        // Carry the receiver's exact admission through the folder check and Session Start to its readiness children.
                         const issued = await invokeHostReviewedChildV1<{
                             ok: true; context: NonNullable<RpcHandlerContext['reviewedChildActionContext']>;
                         }>({
@@ -1850,7 +1850,7 @@ export class RpcHandlerManager {
         rpcContext?: Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'callerInputAuthorization'
             | 'callerAuthority' | 'callerInputConstraints' | 'sessionActionOrigin' | 'originalActionEnvelope'
             | 'followHostResource' | 'requesterSessionBootstrap' | 'localActionContext' | 'workspaceSyncSourceWriterTargetRouting'
-            | 'retainedCheckoutTeardown' | 'sessionProjectOpenRows' | 'verifiedLocalPeer'>;
+            | 'retainedCheckoutTeardown' | 'sessionProjectOpenRows' | 'verifiedLocalPeer' | 'reviewedChildActionContext'>;
     }>): Promise<unknown> {
         return await this.invokeLocalHandler(method, params, this.handlers.get(this.getPrefixedMethod(method)), options);
     }
@@ -1955,6 +1955,8 @@ export class RpcHandlerManager {
                         originalActionEnvelope: options.rpcContext.originalActionEnvelope,
                         followHostResource: options.rpcContext.followHostResource,
                         requesterSessionBootstrap: options.rpcContext.requesterSessionBootstrap,
+                        ...(options.rpcContext.reviewedChildActionContext ? {
+                            reviewedChildActionContext: options.rpcContext.reviewedChildActionContext } : {}),
                         ...(options.rpcContext.sessionProjectOpenRows ? {
                             sessionProjectOpenRows: options.rpcContext.sessionProjectOpenRows } : {}),
                         ...(options.rpcContext.workspaceSyncSourceWriterTargetRouting ? {

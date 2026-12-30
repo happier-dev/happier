@@ -168,8 +168,8 @@ import { projectInstalledCredentialsForCall, projectRequesterAccountActionAuthor
 import { observeManagedChildApprovalExecution } from '@/api/managedChildApproval';
 import { ManagedResourceTargetV1Schema, MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readManagedMachineRead } from '@/machines/managed/readManagedMachine';
-import { isMachineSetupPlanOrApplyActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { isMachineSetupPlanOrApplyActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, readSessionAgentReadinessRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1, readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import {
   fetchServerFeaturesSnapshot,
   type CliServerFeaturesSnapshot,
@@ -1549,11 +1549,17 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           // A receiving RPC already owns its host-stamped route. Keep its
           // existing local dependency/Session transport after the same semantic
           // selector proves that this child does not retarget that receiver.
-          const receiverMachineId = params.machineActionDirectTargetTransport?.machineId
-            ?? (context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : null);
+          // A Session start received from another computer, and its readiness steps, belong to
+          // the computer that admitted that start; the root keeps naming the first computer.
+          const startReceiver = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || readSessionAgentReadinessRoleV1(actionId)
+            ? readHostReviewedChildReceivingAdmissionV1(context) : null;
+          const target = startReceiver
+            ? { kind: 'machine' as const, machineId: startReceiver.machineId } : context.externalActionTarget;
+          const receiverMachineId = startReceiver?.machineId ?? params.machineActionDirectTargetTransport?.machineId
+            ?? (target?.kind === 'machine' ? target.machineId : null);
           if (!receiverMachineId) return routingFailure(actionId, actionFailure('target_unavailable'));
           const selected = resolveExternalActionMachineTarget({ actionId, rawInput: input,
-            target: context.externalActionTarget, ownerMachineId: receiverMachineId, context });
+            target, ownerMachineId: receiverMachineId, context });
           if (selected.kind === 'rejected') return routingFailure(actionId, selected.execution);
           if (isMachineSetupPlanOrApplyActionIdV1(actionId)) {
             const operation = readHostReviewedChildOperationV1(context, actionId, input);

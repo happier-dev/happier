@@ -73,7 +73,7 @@ import { prepareTypedArtifactWriteV1, refuseGenericTypedArtifactWriteV1, restore
 import { admitDeliveredApprovalV1, admitPresentUserConfirmationV1, bindPresentUserActionConfirmationV1, recordPresentUserApprovalV1 } from './executor/approvalReview.js';
 import { withScmRefineInputAuthorizationV1 } from './executor/scmRefineInputPurpose.js';
 import { readHostRootInputCredentialActionV1 } from './executor/hostRootInputCredentialAction.js';
-import { createHostReviewedChildPortV1, invokeHostReviewedChildV1, isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildV1, readHostAdmittedReviewedChildRoleV1, readHostAdmittedReviewedChildPlanV1, readHostAdmittedReviewedParentV1, readHostReviewedChildOperationV1, readHostReviewedChildRootV1, readDeploymentRoleRootInputV1, hasHostReviewedChildCredentialScopeAdmissionV1, retainHostReviewedChildAdmissionV1, retainHostReviewedChildOperationContextV1 } from './executor/deploymentRoleChild.js';
+import { createHostReviewedChildPortV1, invokeHostReviewedChildV1, isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildV1, readHostAdmittedReviewedChildRoleV1, readHostAdmittedReviewedChildPlanV1, readHostAdmittedReviewedParentV1, readHostReviewedChildOperationV1, readHostReviewedChildReceivingAdmissionV1, readHostReviewedChildRootV1, readDeploymentRoleRootInputV1, hasHostReviewedChildCredentialScopeAdmissionV1, retainHostReviewedChildAdmissionV1, retainHostReviewedChildOperationContextV1 } from './executor/deploymentRoleChild.js';
 import { prepareHostReviewedChildrenV1, readHostReviewedChildrenPlanV1 } from './executor/deploymentRoleApproval.js';
 import { describeTeamSetupBatch, runTeamSetupBatch } from './executor/teamSetup.js';
 import { TEAM_SETUP_RUN_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
@@ -9688,7 +9688,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               if (!role) return Promise.resolve<ActionExecuteResult>({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' });
               const normalized = getActionSpec(childId).inputSchema.parse(childInput);
               const reviewedParent = readHostAdmittedReviewedChildV1(ctx);
+              // A start received from another computer keeps the receiving computer's admission for its readiness.
+              const receivingAdmission = readHostReviewedChildReceivingAdmissionV1(ctx);
               return invokeHostReviewedChildV1({
+                ...(receivingAdmission ? { receivingAdmission } : {}),
                 parent: { actionId, input: projectNativeJsonValueForTransport(
                   reviewedParent?.actionId === actionId ? reviewedParent.input : admittedInput,
                 ) as Record<string, JsonValue> },

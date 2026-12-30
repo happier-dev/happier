@@ -3,7 +3,7 @@ import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/action
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1, readProjectExecutionOutputMachineAdmissionMethodV1, readSessionAgentReadinessChildActionV1, resolveCapabilityInvocationExternalActionEffectV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
-import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthorizationV1, readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { CliActionDepsParams } from './types';
 import { readExternalActionHandoffControllerV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -458,6 +458,16 @@ export function createCliMachineActionTransport(
         || input.effectActionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1 && input.method === ACTION_OPERATION_RPC_METHODS_V1.cancel)
       && readRetainedVerifiedExternalActionRequester(executionAuthorization) !== undefined;
     const reviewedChild = readHostAdmittedReviewedChildV1(input.context) ?? undefined;
+    // A Session start that reached this computer from another one of the person's keeps that computer's root.
+    // This computer already admitted the start; its folder check and Agent readiness spend that admission here.
+    const receivingAdmission = readHostReviewedChildReceivingAdmissionV1(input.context);
+    const receivedFamily = receivingAdmission && managedBinding && managedBinding.machineId !== input.machineId
+      && receivingAdmission.machineId === input.machineId
+      && receivingAdmission.installationId === params.externalActionMachineInstallationId
+      && receivingAdmission.actorAccountId === managedBinding.accountId
+      ? readReviewedMachineRpcChildFamilyV1({ binding: managedBinding, effectActionId: input.effectActionId,
+        method: input.method, reviewedChild }) : null;
+    const receivedSessionStart = receivedFamily === 'creation' || receivedFamily === 'readiness';
     // Guard Undo's way back is a host child on this same Machine: the Activity
     // owner selected it from its own receipt (or its installation-signed Ask
     // replays it). It spends the receiving Manage admission of the Undo on the
@@ -522,7 +532,7 @@ export function createCliMachineActionTransport(
       && admittedRecapController?.machineId === input.machineId
       && admittedRecapController.installationId === managedBinding.installationId
       && Boolean(input.context?.continueHandoffRecap);
-    const admittedLocalAction = Boolean(boundToThisMachine && managedBinding
+    const admittedLocalAction = receivedSessionStart || Boolean(boundToThisMachine && managedBinding
       && managedBinding.installationId === params.externalActionMachineInstallationId
       && (guardUndoWayBack || (managedBinding.actionId === input.effectActionId
         || readSessionAgentReadinessChildActionV1(managedBinding, reviewedChild) === input.effectActionId)
@@ -750,6 +760,7 @@ export function createCliMachineActionTransport(
         sessionActionOrigin: host.sessionActionOrigin,
         originalActionEnvelope: host.originalActionEnvelope,
         requesterSessionBootstrap: host.requesterSessionBootstrap,
+        ...(receivedSessionStart ? { reviewedChildActionContext: host } : {}),
       } : undefined;
       return readMachineActionRpcResult(await direct.invoke(
         input.method,

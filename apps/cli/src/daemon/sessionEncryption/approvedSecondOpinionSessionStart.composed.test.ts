@@ -30,9 +30,9 @@ afterEach(async () => {
 });
 
 it.each([
-  { choice: 'Code', failure: null }, { choice: 'Claude Preset', failure: null }, { choice: 'named model', failure: null },
+  { choice: 'Code', failure: null }, { choice: 'Code', failure: null, computer: 'other' }, { choice: 'Claude Preset', failure: null }, { choice: 'named model', failure: null },
   { choice: 'Code', failure: 'offline' }, { choice: 'Code', failure: 'home_birth' },
-] as const)('replays an Agent approval into the installed $choice reviewer (failure: $failure)', async ({ choice, failure }) => {
+] satisfies { choice: string; failure: string | null; computer?: 'other' }[])('replays an Agent approval into the installed $choice reviewer (failure: $failure, computer: $computer)', async ({ choice, failure, computer }) => {
   const { DiscussionMessageV1Schema } = await import('@happier-dev/protocol/discussions');
   const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
   const { createCliActionExecutorFromCredentials } = await import('@/session/actions/createCliActionExecutorFromCredentials');
@@ -41,7 +41,8 @@ it.each([
   const { createSpawnNewSessionLifecycleActionHandler } = await import('@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler');
   const { SESSION_RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
   const { registerDaemonContributionRegistryProjectionHandler } = await import('@/rpc/handlers/daemonContributionRegistryProjection');
-  const { registerSessionCreationDirectoryPreflightRpc } = await import('@/session/creation/registerSessionCreationTargetPreparationRpc');
+  const { createFilesystemEffectAdmission } = await import('@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission');
+  const { registerSessionCreationTargetPreparationRpc } = await import('@/session/creation/registerSessionCreationTargetPreparationRpc');
   const { createResolvedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
   const { resolveBuiltInContributions } = await import('@/plugins/projection/registry/resolveBuiltInContributions');
   const { SessionOwnerMetadataEnvelopeV1Schema } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
@@ -68,7 +69,8 @@ it.each([
   const serverId = home;
   const url = channel.serverUrl;
   const sourceMachine = 'source-machine';
-  const targetMachine = sourceMachine;
+  const targetMachine = computer === 'other' ? 'other-machine' : sourceMachine;
+  const targetInstallation = computer === 'other' ? 'other-installation' : 'source-installation';
   const sourceSession = 'cmv3sourceopinion';
   const reviewerSession = 'reviewer-session';
   const slot = 'reviewed-slot';
@@ -77,8 +79,8 @@ it.each([
   const credentials = { token: `fixture.${tokenBody}.signature`, encryption: null };
   const installedCredentials = credentials;
   const sourceKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(52));
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(52));
-  const installation = { version: 1 as const, installationId: 'source-installation', createdAt: 1,
+  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(computer === 'other' ? 53 : 52));
+  const installation = { version: 1 as const, installationId: targetInstallation, createdAt: 1,
     publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
   const sourceInstallation = { version: 1 as const, installationId: 'source-installation', createdAt: 1,
     publicKey: Buffer.from(sourceKeys.publicKey).toString('base64url'), privateKey: Buffer.from(sourceKeys.secretKey).toString('base64url') };
@@ -200,7 +202,14 @@ it.each([
         install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
       } }])),
     }));
-    registerSessionCreationDirectoryPreflightRpc({ rpcHandlerManager: receiver });
+    registerSessionCreationTargetPreparationRpc({ rpcHandlerManager: receiver,
+      directoryPreflightAdmission: createFilesystemEffectAdmission({
+        readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+        resolveHomeServerIdentityId: async () => home,
+        resolveHostIdentity: async () => ({ machineId: targetMachine, installationId: installation.installationId, custodianAccountId: accountId }),
+        resolveSessionRequester: async () => null,
+        executeNativeRpc: async () => { throw new Error('This computer does not separate its Agents'); },
+      }) });
     const preflight = RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;
     const paths: string[] = [];
     const methods: string[] = [];
@@ -344,19 +353,18 @@ it.each([
             modelId: null, connectedServices: null } } });
           return;
         }
-        const readMethod = [preflight, RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE]
-          .find(method => payload.method === `${targetMachine}:${method}`);
-        if (readMethod) {
+        const readMethod = RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE;
+        if (payload.method === `${targetMachine}:${readMethod}`) {
           void runWithServerHttpBaseUrl(url, () => receiver.invokeLocal(readMethod, payload.params))
             .then(result => ack({ ok: true, result }), error => ack({ ok: false,
               error: error instanceof Error ? error.name : 'Fixture read transport rejected' }));
           return;
         }
-        if (payload.method !== `${targetMachine}:${RPC_METHODS.SESSION_SPAWN_NEW}` || !payload.externalActionExecution) {
+        if (![RPC_METHODS.SESSION_SPAWN_NEW, preflight].some(method => payload.method === `${targetMachine}:${method}`) || !payload.externalActionExecution) {
           ack({ ok: false, error: 'Unhandled fixture RPC' });
           return;
         }
-        if (failure === 'offline') {
+        if (failure === 'offline' && payload.method === `${targetMachine}:${RPC_METHODS.SESSION_SPAWN_NEW}`) {
           ack({ ok: false, error: 'Machine offline', errorCode: 'target_unavailable', effectAttempted: false,
             machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
           return;
