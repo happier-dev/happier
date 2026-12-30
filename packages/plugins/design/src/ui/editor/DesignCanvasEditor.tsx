@@ -703,7 +703,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const importInput = useRef<HTMLInputElement>(null);
   const [duplicating, setDuplicating] = useState(false);
   const [implementing, setImplementing] = useState(false);
-  const [improveSetup, setImproveSetup] = useState<DesignImproveSetup>(() => {
+  const [improveSetup, setImproveSetup] = useState<DesignImproveSetup | undefined>(() => {
     const improve = props.keepImproving;
     return improve?.initialFrameId ? improve.setup(improve.initialFrameId) : undefined;
   });
