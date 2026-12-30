@@ -304,6 +304,8 @@ export function connectUiActionClient(params: Readonly<{
         settledQuestion(request: Readonly<{ id: string; createdAt: number }>): Promise<string | null>;
         requestCreatedAt(requestId: string, turnId?: string): number | undefined;
         questions(): Promise<import('@happier-dev/session-core/pending').SessionPendingRequest[]>;
+        giveQuestion(input: Omit<Parameters<typeof import('../../sync/ops/questions/questionHandover.js')['giveQuestion']>[0], 'scope' | 'sessionId'>):
+            Promise<import('../../sync/ops/questions/questionHandover.js').QuestionHandoverOutcome>;
         openFile(name: string): Promise<string | null>;
         ask(method: string, input: Readonly<Record<string, unknown>>): Promise<unknown> }>>;
     createPrivateSavedSecret(input: Readonly<{ name: string; kind: 'password' | 'token'; value: string }>): Promise<

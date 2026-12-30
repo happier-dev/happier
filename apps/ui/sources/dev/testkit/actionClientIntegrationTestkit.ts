@@ -617,6 +617,13 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                         const session = storage.getState().sessions[sessionId];
                         return session ? listPendingUserActionRequestsFromSession(session) : [];
                     },
+                    /** As Give in the question's menu does, message to the other person included. */
+                    giveQuestion: async (input: Omit<Parameters<typeof import('@/sync/ops/questions/questionHandover')['giveQuestion']>[0], 'scope' | 'sessionId'>) => {
+                        const scope = getActiveServerAccountScope();
+                        if (!scope) throw new Error('No signed-in Account gives this question');
+                        const { giveQuestion } = await import('@/sync/ops/questions/questionHandover');
+                        return giveQuestion({ ...input, scope, sessionId });
+                    },
                     /** Pressing a file of the conversation: its text as the file page reads it, or `null` while no message has that file. */
                     openFile: async (name: string) => {
                         const [{ readTranscriptAttachmentsMeta }, { resolveWorkspaceFilePath }, { resolveWorkspaceTargetForSession },

@@ -502,7 +502,7 @@ it('prepares no private rule or source facts for refused occurrences and reads f
   } finally { dispatcher.dispose(); }
 });
 
-it('logs the typed admission rejection and exact question id without private content or extra admission records', async () => {
+it.each(['manager', 'ordinary follower', 'addressed follower'] as const)('skips an addressed recipient who also follows the asker (%s)', async handlerKind => {
   const sourceSessionId = 'c111111111111111111111111';
   const destinationSessionId = 'c222222222222222222222222';
   const requestId = 'question-admission';
@@ -535,7 +535,10 @@ it('logs the typed admission rejection and exact question id without private con
   vi.spyOn(axios, 'post').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
     if (path.endsWith('/follows/occurrence-routes')) return { status: 200,
-      data: { ok: true, v: 1, sourceSessionId, routes: [] } };
+      data: { ok: true, v: 1, sourceSessionId, routes: handlerKind === 'manager' ? [] : [{
+        sourceSessionId, destinationSessionId, relation: 'follower', policy: { preset: 'everything' },
+        delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1, observed: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, agentStateVersion },
+      }] } };
     if (path.endsWith('/pending')) {
       pendingAttempts++;
       throw new axios.AxiosError(privateContent, undefined, undefined, undefined, {
@@ -553,7 +556,8 @@ it('logs the typed admission rejection and exact question id without private con
     await store.publishRequestAndWait({ requestId, toolName: 'AskUserQuestion',
       toolInput: { questions: [{ question: privateContent }] }, createdAt: 7, turnId: 'worker-turn',
       questionV1: { mode: 'wait', lasting: false, type: 'decision' },
-      currentHandler: { kind: 'session', sessionId: destinationSessionId } });
+      currentHandler: handlerKind === 'ordinary follower' ? { kind: 'person' } : { kind: 'session', sessionId: destinationSessionId,
+        ...(handlerKind === 'addressed follower' ? { handover: { localId: 'addressed-original', byAccountId: 'account-1' } } : {}) } });
     const event = readForegroundAgentRequestFollowEvent(state.requests![requestId]!);
     if (!event) throw new Error('The real question producer did not expose its Follow event');
     await dispatcher.dispatch(SessionFollowRuleSourceOccurrenceV1Schema.parse({ sourceSessionId,
@@ -561,8 +565,13 @@ it('logs the typed admission rejection and exact question id without private con
       sourceRequests: { agentStateVersion, requests: [{ requestId, createdAt: 7, turnId: 'worker-turn' }] },
       requestEvidence: [{ requestId, evidence: { v: 1, ownerAccountId: 'account-1',
         event, facts: { serverId: 'home', kind: 'session' } } }] }));
-    expect(pendingAttempts, 'a rejected question settles without a retry').toBe(1);
     const admissions = log.mock.calls.filter(([message]) => message === '[Session Follow] Original admission completed');
+    if (handlerKind === 'addressed follower') {
+      expect(pendingAttempts).toBe(0);
+      expect(admissions).toEqual([]);
+      return;
+    }
+    expect(pendingAttempts, 'a rejected question settles without a retry').toBe(1);
     expect(admissions).toEqual([['[Session Follow] Original admission completed', {
       sourceSessionId, destinationSessionId, requestId, agentStateVersion,
       ok: false, code: 'admission_rejected', admissionResultCode: 'session_input_untrusted_assertion',

@@ -11,7 +11,7 @@ import {
   buildSessionPermissionRespondRpcParamsV1,
   buildSessionUserActionAnswerMap,
   buildSessionUserActionAnswerDetails,
-  SessionUserActionPassUpRpcParamsV1Schema,
+  buildSessionUserActionDispositionRpcParamsV1,
   type SessionPermissionAutomationAttributionV1,
 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
@@ -540,6 +540,8 @@ export function createCliPermissionActionDeps(
       turnId,
       requestCreatedAt,
       disposition,
+      handover,
+      handoverLocalId,
       answers,
       decision,
       reason,
@@ -596,7 +598,7 @@ export function createCliPermissionActionDeps(
       }
       const normalizedAnswers = buildSessionUserActionAnswerMap(answers);
       const answerDetails = buildSessionUserActionAnswerDetails(answers);
-      if (disposition !== 'pass_up' && !decision && Object.keys(normalizedAnswers).length === 0) {
+      if (!disposition && !decision && Object.keys(normalizedAnswers).length === 0) {
         return { ok: false, errorCode: 'invalid_parameters', errorMessage: 'invalid_parameters', sessionId: transport.sessionId };
       }
 
@@ -608,17 +610,13 @@ export function createCliPermissionActionDeps(
             : 'approved';
       try {
         const automationAttribution = readAutomationPermissionAttribution(context);
-        const request = disposition === 'pass_up'
-          ? SessionUserActionPassUpRpcParamsV1Schema.parse({ id: reqId, disposition,
-              ...(reason ? { reason } : {}),
-              ...(decision ? { decision } : {}),
-              ...(Object.keys(normalizedAnswers).length ? { answers: normalizedAnswers } : {}),
-              ...(updatedPermissions === undefined ? {} : { updatedPermissions }),
-            })
+        const request = disposition
+          ? buildSessionUserActionDispositionRpcParamsV1({ id: reqId, disposition, reason, turnId, requestCreatedAt, handover, handoverLocalId })
           : { ...buildSessionPermissionRespondRpcParamsV1({
               id: reqId,
               decision: legacyDecision,
               ...(turnId ? { turnId } : {}),
+              ...(handoverLocalId ? { handoverLocalId } : {}),
               ...(Object.keys(normalizedAnswers).length > 0 ? { answers: normalizedAnswers } : {}),
               ...(Object.keys(answerDetails).length > 0 ? { answerDetails } : {}),
               ...(typeof reason === 'string' && reason.trim().length > 0 ? { reason: reason.trim() } : {}),

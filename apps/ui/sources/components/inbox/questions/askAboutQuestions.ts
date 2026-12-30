@@ -19,5 +19,6 @@ export function askAboutQuestions(members: readonly QuestionSetMember[], line?: 
     openAskSomebody({ scope, line, approvalsStay, items: members.map(member => ({
         occurrence: questionSetOccurrence(scope, member),
         questions: normalizeAskUserQuestionInput(member.request.arguments)?.questions ?? [],
+        request: member.request,
     })) });
 }

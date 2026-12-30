@@ -25,6 +25,8 @@ export type QuestionHelp = Readonly<{
     mayOpen?: boolean;
     /** They may answer it themselves; the person still can too. */
     mayAnswer?: boolean;
+    /** Giving it to them waits for the computer, so the person still has it. */
+    goesOver?: boolean;
     /** Taking it back waits for the computer, so they still have it. */
     takingBack?: boolean;
     /** They may answer, but the message that tells them is missing. */
@@ -41,12 +43,14 @@ export type QuestionHelpActions = Readonly<{
     onStop?: (id: string) => void;
     onTryAgain?: (id: string) => void;
     onAskAgain?: (id: string) => void;
+    /** Sends the message that is missing. */
+    onTellAgain?: (id: string) => void;
     onUse?: (id: string, questionIndex: number) => void;
     onOpen?: (id: string) => void;
 }>;
 
 /** The strip under a question: who looks at it, what they may, with the one way back, or what they said about it. */
-export function QuestionHelpLine({ help, questionIndex = 0, listed, onStop, onTryAgain, onAskAgain, onUse, onOpen }: Readonly<{ help: QuestionHelp; questionIndex?: number; /** Among several questions in a window: what was said is a quiet line. */ listed?: boolean }> & QuestionHelpActions) {
+export function QuestionHelpLine({ help, questionIndex = 0, listed, onStop, onTryAgain, onAskAgain, onTellAgain, onUse, onOpen }: Readonly<{ help: QuestionHelp; questionIndex?: number; /** Among several questions in a window: what was said is a quiet line. */ listed?: boolean }> & QuestionHelpActions) {
     const { theme } = useUnistyles();
     const { id, name, person, state, said, adviser } = help;
     const open = onOpen && (() => onOpen(id));
@@ -65,13 +69,14 @@ export function QuestionHelpLine({ help, questionIndex = 0, listed, onStop, onTr
     // Taken back, the question is as it was before anybody was asked.
     if (state === 'stopped') return null;
     const lost = state === 'failed' || state === 'notConfirmed';
-    const looking = !help.untold && !help.takingBack && (state === 'sent' || state === 'working');
-    const busy = !help.untold && (state === 'asking' || (!person && looking));
-    const icon: IconName | null = help.untold || lost ? 'warning-circle' : state === 'waitingForComputer' || help.takingBack ? 'clock' : null;
+    const waits = help.takingBack || help.goesOver;
+    const looking = !help.untold && !waits && (state === 'sent' || state === 'working');
+    const busy = !help.untold && !waits && (state === 'asking' || (!person && looking));
+    const icon: IconName | null = help.untold || lost ? 'warning-circle' : state === 'waitingForComputer' || waits ? 'clock' : null;
     const second = lost ? consultationFailureWithSharing(help.failure, name, help.sourceSharing, state === 'failed')
-        : looking ? t(help.mayAnswer ? help.mayOpen ? 'askSomebody.help.mayAnswerAndOpen' : 'askSomebody.help.mayAnswer'
-            : help.mayOpen ? 'askSomebody.help.mayOpen' : 'askSomebody.help.youCan') : '';
-    return <View testID={`question-help.${state}`} accessibilityLiveRegion="polite" style={styles.strip}>
+        : looking ? t(help.mayAnswer ? help.mayOpen ? 'askSomebody.help.mayAnswerAndOpen' : person ? 'askSomebody.help.mayAnswer' : 'askSomebody.help.agentMayAnswer'
+            : help.mayOpen ? 'askSomebody.help.mayOpen' : 'askSomebody.help.youCan') : waits ? t('askSomebody.help.youCan') : '';
+    return <View testID={`question-help.${state}`} accessibilityLiveRegion="polite" style={[styles.strip, (help.untold || lost) && styles.wraps]}>
         <Opens onPress={open} label={[describe(help), second].filter(Boolean).join('. ')} style={styles.opens}>
             <View style={styles.mark}>{icon ? <Icon name={icon} size={ICON_SIZE.md} color={theme.colors.text.secondary} /> : <AdviserMark {...adviser} person={person} />}</View>
             <View style={styles.words}>
@@ -80,9 +85,10 @@ export function QuestionHelpLine({ help, questionIndex = 0, listed, onStop, onTr
             </View>
         </Opens>
         {busy ? <ActivitySpinner size="small" color={theme.colors.text.secondary} /> : null}
+        {help.untold ? <Way id="tell-again" label={t('askSomebody.help.tellAgain')} onPress={onTellAgain && (() => onTellAgain(id))} /> : null}
         {lost ? <Way id="retry" label={t(state === 'failed' ? 'askSomebody.help.tryAgain' : 'askSomebody.help.checkAgain')} onPress={onTryAgain && (() => onTryAgain(id))} />
             : state === 'advised' ? <Way id="again" label={t('askSomebody.help.askAgain')} onPress={onAskAgain && (() => onAskAgain(id))} />
-                : help.takingBack ? null : <Way id="stop" label={t('askSomebody.help.takeBack')} onPress={onStop && (() => onStop(id))} />}
+                : waits ? null : <Way id="stop" label={t('askSomebody.help.takeBack')} onPress={onStop && (() => onStop(id))} />}
     </View>;
 }
 
@@ -93,8 +99,9 @@ function Opens(props: React.PropsWithChildren<Readonly<{ onPress?: () => void; l
         : <View style={props.style}>{props.children}</View>;
 }
 
-function describe({ name, person, state, takingBack, untold }: QuestionHelp): string {
+function describe({ name, person, state, goesOver, takingBack, untold }: QuestionHelp): string {
     if (untold) return t('askSomebody.help.untold', { name });
+    if (goesOver) return t('askSomebody.help.goesOver', { name });
     if (takingBack) return t('askSomebody.help.takingBack', { name });
     switch (state) {
         case 'asking': return t('askSomebody.help.asking', { name });
@@ -113,9 +120,11 @@ function Way(props: Readonly<{ id: string; label: string; onPress?: () => void }
 }
 
 const styles = StyleSheet.create((theme) => ({
-    strip: { flexDirection: 'row', flexWrap: { xs: 'wrap', md: 'nowrap' }, alignItems: 'center', justifyContent: 'flex-end', gap: theme.space.s10, paddingLeft: theme.space.s12, paddingRight: theme.space.s10, paddingVertical: theme.space.s8,
+    strip: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: theme.space.s10, paddingLeft: theme.space.s12, paddingRight: theme.space.s10, paddingVertical: theme.space.s8,
         borderRadius: theme.borderRadius.md, backgroundColor: theme.colors.surface.inset },
-    said: { alignItems: 'flex-start', flexWrap: 'nowrap' },
+    // Longer words and a second way take a line of their own on a phone.
+    wraps: { flexWrap: { xs: 'wrap', md: 'nowrap' } },
+    said: { alignItems: 'flex-start' },
     saidListed: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8, marginTop: theme.space.s2 },
     opens: { flexGrow: 1, flexShrink: 1, flexBasis: { xs: 200, md: 0 }, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 },
     row: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 },

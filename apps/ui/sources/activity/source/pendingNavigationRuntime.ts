@@ -72,10 +72,12 @@ export async function invokeNextPendingRequest(options: PendingNavigationInvocat
 }
 
 /** Ephemeral landing intent; never a pending-request authority or a saved cursor. */
-export function setPendingNavigationLanding(address: SessionAddress, requestId: string, state: 'pending' | 'settled' = 'pending', focusTarget: 'transcript' | 'prompt' = 'prompt', requestSource?: string, occurrence?: PendingRequestOccurrence, matchTranscript?: 'exact'): void {
+export function setPendingNavigationLanding(address: SessionAddress, requestId: string, state: 'pending' | 'settled' = 'pending', focusTarget: 'transcript' | 'prompt' = 'prompt', requestSource?: string, occurrence?: PendingRequestOccurrence, matchTranscript?: 'exact'): PendingNavigationLanding {
     landing = { address, requestId, state, focusTarget, ...(requestSource ? { requestSource } : {}),
         occurrence: occurrence ?? { ...address, requestId }, matchTranscript, token: nextToken++ };
+    const result = landing;
     emit();
+    return result;
 }
 
 export function markPendingNavigationSettled(expected: PendingNavigationLanding): void {

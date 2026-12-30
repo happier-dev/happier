@@ -25,6 +25,7 @@ import { resolveTerminalSpawnOptions } from '../domains/settings/terminalSetting
 import { readAccountSettingsForScope } from '../domains/state/accountSettingsPersistence';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '../domains/session/spawn/spawnSessionRpcTimeout';
 import { storage } from '../domains/state/storage';
+import type { PendingMessage } from '../domains/state/storageTypes';
 import { refreshMachineAgentsAfterLaunchRefusal } from '@/agents/machineAgents/useMachineAgents';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -1002,7 +1003,7 @@ export function readRetainedSessionAnswer(result: unknown): RetainedSessionAnswe
 
 /** The request's card shows the accepted answer from here on; the next read of the queue replaces this row. */
 function showRetainedSessionAnswer(sessionId: string, retained: RetainedSessionAnswer,
-    answer: SessionUserActionResponseRpcParamsV1, scope: ServerAccountScope | null, serverId: string): void {
+    answer: NonNullable<PendingMessage['pendingNativeAnswer']>, scope: ServerAccountScope | null, serverId: string): void {
     if (!scope || !areServerProfileIdentifiersEquivalent(scope.serverId, serverId)) return;
     const localId = retained.pendingAnswerLocalId;
     const now = nowServerMs();
@@ -1270,7 +1271,7 @@ export async function sessionRespondToUserAction(
         method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
         ...(options?.signal ? { signal: options.signal } : {}),
         ...(options?.onIssued ? { onIssued: options.onIssued } : {}),
-        ...(options?.retainNativeAnswer && !('disposition' in params) && TurnIdSchema.safeParse(params.turnId).success
+        ...(options?.retainNativeAnswer && 'turnId' in params && TurnIdSchema.safeParse(params.turnId).success
             ? { retainNativeAnswer: true as const } : {}),
         payload: 'disposition' in params ? params : encodeSessionPermissionResponseV1({ ...params, answeringClientCategory: readAnsweringClientCategory() }),
     };
@@ -1283,7 +1284,7 @@ export async function sessionRespondToUserAction(
         });
     assertSessionInteractionResponseApplied(result);
     const retained = readRetainedSessionAnswer(result);
-    if (retained && !('disposition' in request.payload)) {
+    if (retained && !('disposition' in request.payload && request.payload.disposition === 'pass_up')) {
         showRetainedSessionAnswer(sessionId, retained, request.payload, options?.scope ?? getActiveServerAccountScope(),
             options?.scope?.serverId ?? serverId ?? getActiveServerSnapshot().serverId);
     }

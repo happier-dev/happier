@@ -279,8 +279,8 @@ export interface PendingMessage extends TranscriptAccountActorMetadata {
     pendingDeliveryRuntimeIssue?: SessionRuntimeIssueV1;
     /** Server-owned action intent for this durable Pending row. */
     pendingRequestedAction?: import('@happier-dev/protocol/sessions/pending/pendingRequestedActionV1').PendingRequestedActionV1;
-    /** The answer this row keeps for the Agent's waiting request; absent when this device can't open it. */
-    pendingNativeAnswer?: PendingNativeAnswerContent;
+    /** A kept answer or handover, when this device can open the row. */
+    pendingNativeAnswer?: PendingNativeAnswerContent | import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').SessionUserActionHandoverRpcParamsV1;
     /** Corrupt non-null action data is visible and never treated as ordinary enqueue. */
     pendingRequestedActionMalformed?: boolean;
     /** Protocol-owned role for eligibility decisions; null means an older/unknown row. */

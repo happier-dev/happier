@@ -49,7 +49,10 @@ export async function inspectSessionAccessCandidatesInTx(input: Readonly<{
         return {
             subject,
             reason: external[index] ? externalSharingReason : null,
-            ...(access === "allowed" || access === "denied" ? { canReadSession: access === "allowed" } : {}),
+            ...(access ? {
+                canReadSession: access.transcriptAccess === "conditional" ? undefined : access.transcriptAccess === "allowed",
+                canAnswerQuestion: access.canAnswerQuestion,
+            } : undefined),
         };
     });
     const value: SessionAccessCandidatesInspectResponseV1 = {

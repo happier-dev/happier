@@ -64,6 +64,18 @@ export type AskSomebodyCopy = Readonly<{
     ask: (params: { name: string }) => string;
     shareFirst: (params: { count: number }) => string;
     shareFirstLine: (params: { name: string }) => string;
+    /** Why a question can’t be given away; it stands under the question. */
+    stays: Readonly<{
+        moneyPerson: (params: { name: string }) => string;
+        money: string;
+        customers: string;
+        people: string;
+        notYours: string;
+        notKnown: string;
+    }>;
+    /** They can open the chat but not answer in it. */
+    shareEditLine: (params: { name: string }) => string;
+    changed: string;
     failed: string;
     leftOutTitle: string;
     leftOut: (params: { name: string; questions: string }) => string;
@@ -86,11 +98,19 @@ export type AskSomebodyCopy = Readonly<{
         sent: string;
         couldNotSay: string;
         hasIt: (params: { name: string }) => string;
+        /** The question was given to them: what stands in place of `sends`, `send` and `hasIt`. */
+        counts: string;
+        sendAnswer: string;
+        settled: string;
+        openToAnswer: string;
+        fromYou: (params: { name: string }) => string;
+        waits: string;
     }>;
     help: Readonly<{
         asking: (params: { name: string }) => string;
         looking: (params: { name: string }) => string;
         lookingMayAnswer: (params: { name: string }) => string;
+        agentMayAnswer: string;
         has: (params: { name: string }) => string;
         /** The second line: what the person can still do, and what the other one may. */
         youCan: string;
@@ -113,6 +133,9 @@ export type AskSomebodyCopy = Readonly<{
         checkAgain: string;
         askAgain: string;
         askElse: string;
+        /** Given away while the asking computer is off. */
+        goesOver: (params: { name: string }) => string;
+        tellAgain: string;
         use: string;
         kept: string;
     }>;

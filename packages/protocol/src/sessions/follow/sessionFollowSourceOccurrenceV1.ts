@@ -10,7 +10,7 @@ import { defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { ExecutionRunFollowSourceV1Schema } from './sessionDeliveryMuteV1.js';
 import { SessionFollowTerminalTurnV1Schema } from './sessionFollowFrontierV1.js';
 import { SessionFollowSelectedDeliveryV1Schema } from './sessionFollowSelectedDeliveryV1.js';
-import { SessionQuestionHandlerV1Schema } from '../permissions/questionV1.js';
+import { isSessionQuestionManagerHandlerV1, SessionQuestionHandlerV1Schema } from '../permissions/questionV1.js';
 
 /** Existing committed presence fence + exact in-flight Turn; not a Message or a delivery cursor. */
 export const SessionFollowStalledOccurrenceV1Schema = lazyZodSchema(() => z.strictObject({
@@ -67,7 +67,7 @@ export const SessionFollowSourceRequestsV1Schema = lazyZodSchema(() => z.strictO
     const ids = new Set<string>();
     for (const [index, request] of requests.entries()) {
       if (ids.has(request.requestId)) context.addIssue({ code: 'custom', path: [index, 'requestId'], message: 'Request identities must be unique' });
-      if (request.currentHandler && (requests.length !== 1 || request.currentHandler.kind !== 'session')) {
+      if (request.currentHandler && (requests.length !== 1 || !isSessionQuestionManagerHandlerV1(request.currentHandler))) {
         context.addIssue({ code: 'custom', path: [index, 'currentHandler'], message: 'A question offer names one assigned Session handler' });
       }
       ids.add(request.requestId);

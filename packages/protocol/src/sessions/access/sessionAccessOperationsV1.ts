@@ -48,6 +48,7 @@ export const SessionAccessCandidatesInspectResponseV1Schema = lazyZodSchema(() =
     reason: z.nullable(SessionAccessErrorCodeV1Schema),
     /** Omitted for non-Account subjects or when current access cannot be determined. */
     canReadSession: z.optional(z.boolean()),
+    canAnswerQuestion: z.optional(z.boolean()),
   })),
 }));
 export type SessionAccessCandidatesInspectResponseV1 = z.infer<typeof SessionAccessCandidatesInspectResponseV1Schema>;

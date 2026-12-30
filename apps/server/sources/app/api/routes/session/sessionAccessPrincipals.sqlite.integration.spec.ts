@@ -335,11 +335,11 @@ describe("Selected Session access principals (SQLite HTTP integration)", () => {
         } });
         const grant = { sessionId: session.id, createdByAccountId: owner.id, accessLevel: "view" as const };
         await db.sessionGrant.createMany({ data: [
-            { ...grant, principalKind: "account", accountId: direct.id },
+            { ...grant, principalKind: "account", accountId: direct.id, accessLevel: "edit" },
             { ...grant, principalKind: "account", accountId: revoked.id },
             { ...grant, principalKind: "team", teamId: team.id, effectiveAt: new Date() },
             { ...grant, principalKind: "group", teamGroupId: group.id, effectiveAt: new Date() },
-            { ...grant, principalKind: "team", teamId: signInTeam.id, effectiveAt: new Date() },
+            { ...grant, principalKind: "team", teamId: signInTeam.id, accessLevel: "edit", effectiveAt: new Date() },
         ] });
         const accountSubjects = [direct, teammate, groupmate, unshared, revoked, signInMember].map(
             ({ id: accountId }) => ({ kind: "account" as const, accountId }),
@@ -356,7 +356,7 @@ describe("Selected Session access principals (SQLite HTTP integration)", () => {
 
         const expected = (revokedCanRead: boolean) => [
             ...[true, true, true, false, revokedCanRead].map((canReadSession, index) => ({
-                subject: accountSubjects[index], reason: null, canReadSession,
+                subject: accountSubjects[index], reason: null, canReadSession, canAnswerQuestion: index === 0,
             })),
             { subject: accountSubjects[5], reason: null },
             { subject: subjects[6], reason: null },

@@ -85,6 +85,7 @@ export function createAppSessionTranscriptActions(
             const result = await execute('session.user_action.answer', { sessionId, requestId: params.id,
                 ...(params.turnId ? { turnId: params.turnId } : {}),
                 ...(params.requestCreatedAt === undefined ? {} : { requestCreatedAt: params.requestCreatedAt }),
+                ...(params.handoverLocalId ? { handoverLocalId: params.handoverLocalId } : {}),
                 ...(params.decision === 'reject'
                     ? { decision: 'reject' as const }
                     : { answers: buildSessionUserActionAnswerItems(params.answers, params.answerDetails) }),

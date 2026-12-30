@@ -1,6 +1,9 @@
 import { randomUUID } from '@/platform/randomUUID';
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 
+import type { GroupedQuestionResult } from '@/components/tools/renderers/workflow/QuestionSendGroup';
+import { t } from '@/text';
+
 import { writeAskedAnswer, type AskedRequest } from './askedRequest';
 
 /** One question somebody asked this person: the request it belongs to, by its message, and its place in it. */
@@ -10,12 +13,17 @@ export type AskedAnswerEntry = Readonly<{
     ref: AskedQuestionRef;
     choice: number | null;
     text: string;
-    phase: 'writing' | 'sending' | 'unsure' | 'failed' | 'sent';
+    /** `gone`: given to them, but answered or taken back by now. */
+    phase: 'writing' | 'sending' | 'unsure' | 'failed' | 'sent' | 'gone';
     errorCode?: string;
+    /** Why the asking Session didn't take it, in its own words. */
+    failure?: string;
     /** Names the post, so that checking on an uncertain one never sends a second. */
     localId?: string;
     /** What went out, as it went out; `said`, for the line under **Sent**, is null for "I can't say". */
-    sent?: Readonly<{ content: ReturnType<typeof writeAskedAnswer>; said: string | null; question: string; to: string }>;
+    sent?: Readonly<{ content: ReturnType<typeof writeAskedAnswer>; said: string | null; question: string; to: string;
+        /** The answer went to the question itself; `waits` for its computer. */
+        counts?: 'now' | 'waits' }>;
 }>;
 
 const entries = new Map<string, AskedAnswerEntry>();
@@ -81,4 +89,36 @@ export async function sendAskedAnswer(input: Readonly<{
     if (outcome.kind === 'succeeded') write({ ...going, phase: 'sent' });
     else if (outcome.kind === 'checking') write({ ...going, phase: 'unsure' });
     else write({ ...going, phase: 'failed', errorCode: outcome.kind === 'failed' ? outcome.errorCode : 'approval_required' });
+}
+
+/**
+ * Answers a question that was given to this person: the answer goes to the question itself, with the giving it belongs
+ * to, and then the same words stand as a reply to who gave it, which also settles the request on their other devices.
+ */
+export async function sendGivenAnswer(input: Readonly<{
+    /** The request as a whole, by its first question: its questions go out together. */
+    ref: AskedQuestionRef;
+    request: AskedRequest;
+    to: string;
+    /** What was answered to each question, in words. */
+    words: readonly string[];
+    /** `replaced`: taken back, or answered by now. */
+    answer: () => Promise<GroupedQuestionResult>;
+    repository: Pick<DiscussionRepository, 'reply'>;
+}>): Promise<void> {
+    const { ref, request, to, words } = input;
+    const entry = readAskedAnswerEntry(ref) ?? { ref, choice: null, text: '', phase: 'writing' as const };
+    if (entry.phase === 'sending' || entry.phase === 'sent' || entry.phase === 'gone') return;
+    const going = { ...entry, errorCode: undefined, failure: undefined };
+    write({ ...going, phase: 'sending' });
+    const result = await input.answer().catch((): GroupedQuestionResult => 'unconfirmed');
+    if (result === 'replaced') return write({ ...going, phase: 'gone' });
+    if (result === 'unconfirmed') return write({ ...going, phase: 'unsure' });
+    if (result !== 'sent' && result !== 'waiting') return write({ ...going, phase: 'failed', failure: typeof result === 'object' ? result.failure : t('errors.failedToSendMessage') });
+    const said = request.questions.length === 1 ? words[0] ?? '' : request.questions.map(({ question }, index) => `${question}\n${words[index] || '–'}`).join('\n\n');
+    const content = writeAskedAnswer({ ...request, questions: request.questions.slice(0, 1) }, 0, { choice: null, text: said || '–' });
+    write({ ...going, phase: 'sent', sent: { content, said: words.filter(Boolean).join(', '), question: request.questions[0]?.question ?? '', to, counts: result === 'waiting' ? 'waits' : 'now' } });
+    // The answer has arrived; a reply that doesn't only leaves the request standing on another device.
+    await input.repository.reply({ discussionId: ref.discussionId, localId: `${ref.messageId}:answer`, content,
+        replyTarget: { kind: 'message', messageId: ref.messageId } }).catch(() => undefined);
 }

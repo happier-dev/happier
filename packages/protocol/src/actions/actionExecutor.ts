@@ -6714,8 +6714,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
       // Pass-up is a manager disposition: without the host-validated Session
       // question origin it is refused, never delegated (identity proof, not a floor).
-      if (actionId === 'session.user_action.answer' && readRecord(admittedInput).disposition === 'pass_up'
-        && !hasSessionQuestionAnswerOrigin(actionId, ctx) && resolveHostStampedAuthority(ctx) !== 'present_user') {
+      // Giving a question away and taking it back are the present person's alone.
+      const questionDisposition = actionId === 'session.user_action.answer' ? readRecord(admittedInput).disposition : undefined;
+      if (questionDisposition !== undefined
+        && (questionDisposition !== 'pass_up' || !hasSessionQuestionAnswerOrigin(actionId, ctx)) && resolveHostStampedAuthority(ctx) !== 'present_user') {
         return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
       }
 

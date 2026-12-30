@@ -1034,7 +1034,7 @@ export async function putSessionAccessGrantInTx(
     const minimumSubject = params.atLeastView && params.subject.kind === "account" ? params.subject : null;
     const minimumAccess = minimumSubject && (await readSessionRecipientTranscriptAccessInTx(tx, {
         sessionId: params.sessionId, accountIds: [minimumSubject.accountId],
-    })).get(minimumSubject.accountId);
+    })).get(minimumSubject.accountId)?.transcriptAccess;
     if (minimumAccess === undefined) return { ok: false, error: "session_access_session_not_found" };
     const alreadyHadAccess = minimumAccess === "allowed" || minimumAccess === "conditional";
     if (minimumSubject && alreadyHadAccess && stored === null) {

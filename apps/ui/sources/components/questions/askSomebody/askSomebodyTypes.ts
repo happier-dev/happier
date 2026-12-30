@@ -1,7 +1,7 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions/references';
 import type { AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
-import type { PendingRequestOccurrence } from '@happier-dev/session-core/pending';
+import type { PendingRequestOccurrence, SessionPendingRequest } from '@happier-dev/session-core/pending';
 
 import type { Question } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import type { DiscussionClientFailure } from '@/sync/api/discussions/discussionActions';
@@ -9,9 +9,13 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 
 import type { AskedSource } from './askedRequest';
 
+export type HeldQuestion = Pick<SessionPendingRequest, 'questionV1' | 'questionKind' | 'currentHandler'>;
+
 export type AskSomebodyItem = Readonly<{
     occurrence: PendingRequestOccurrence;
     questions: readonly Question[];
+    /** What the question's Session says about it: whether and to whom the answer can be given away. */
+    request?: HeldQuestion;
 }>;
 
 export type ConsultationAdviser = Readonly<{ name: string }> & (

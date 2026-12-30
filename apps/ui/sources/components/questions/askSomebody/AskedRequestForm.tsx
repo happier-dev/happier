@@ -1,14 +1,10 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierFieldBoxHeightScope } from '@happier-dev/plugin-ui/presentation';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
-import { AskUserQuestionChoices } from '@/components/tools/renderers/workflow/AskUserQuestionChoices';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
@@ -21,6 +17,9 @@ import { t } from '@/text';
 
 import { changeAskedAnswer, readAskedAnswerEntry, sendAskedAnswer, subscribeToAskedAnswers, type AskedQuestionRef } from './askedAnswers';
 import type { AskedQuestion, AskedRequest, AskedSource } from './askedRequest';
+import { AskedFoot } from './AskedFoot';
+import { AskedQuestionCard } from './AskedQuestionCard';
+import { GivenRequestForm } from './GivenRequestForm';
 import { SessionFace } from './AdviserMark';
 
 const NO_MESSAGES: readonly DiscussionOpenedMessageV1[] = [];
@@ -45,16 +44,17 @@ export function AskedRequestForm(props: Readonly<{
         scope: lifetime.scope, address: { serverId: lifetime.scope.serverId }, accountLifetime: lifetime,
         client: createDiscussionClient({ scope: lifetime.scope, availability: 'available' }),
     }) : null, [lifetime]);
-    const answered = useAnsweredQuestions(request.questions.length > 1 ? repository : null, discussionId, messageId, props.accountId);
+    const answered = useAnsweredQuestions(request.questions.length > 1 && !request.given ? repository : null, discussionId, messageId, props.accountId);
     const open = request.questions.flatMap((asked, index) => answered?.has(index) ? [] : [{ asked, index }]);
     const [source, ...others] = request.sources;
-    const links = request.sources.map(chat => <OpenChat key={chat.sessionId} serverId={serverId} chat={chat} />);
+    const links = request.sources.map(chat => <OpenChat key={chat.sessionId} serverId={serverId} chat={chat} given={request.given} />);
     return <View testID={`asked-request.${messageId}`}>
         {request.picked.map((passage, index) => <View key={index} style={[styles.passage, index === 0 && styles.firstPassage]}>
             <Icon name="quotes" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
             <Text selectable variant="body" style={[styles.grow, styles.quiet]}>{passage}</Text>
         </View>)}
-        {open.map(({ asked, index }, at) => <Question key={index} asked={asked} request={request} name={name} repository={repository} leads={at === 0}
+        {request.given ? <GivenRequestForm target={{ serverId, accountId: props.accountId, discussionId, messageId }} request={request} route={request.given}
+            name={name} lifetime={lifetime} repository={repository}>{links}</GivenRequestForm> : open.map(({ asked, index }, at) => <Question key={index} asked={asked} request={request} name={name} repository={repository} leads={at === 0}
             target={{ serverId, accountId: props.accountId, discussionId, messageId, index }}
             // One chat stands over its question; with several, which is whose isn't known.
             from={source && others.length === 0 ? source.title : undefined}>
@@ -106,50 +106,37 @@ function Question(props: React.PropsWithChildren<Readonly<{
     const send = (cannotSay?: string) => { if (repository) void sendAskedAnswer({ ref, request, to: name, repository, cannotSay }); };
     const testID = `asked-request.${messageId}.${index}`;
     const trouble = phase === 'unsure' ? t('askSomebody.help.notConfirmed', { name }) : phase === 'failed' ? discussionFailureLabel(entry?.errorCode) : null;
-    return <View testID={testID} style={styles.question}>
-        <View>
-            {props.from ? <Text variant="body" style={styles.quiet}>{props.from}</Text> : null}
-            <Text role="heading" aria-level={3} variant="heading">{asked.question}</Text>
-            {asked.description ? <Text variant="body" style={styles.quiet}>{asked.description}</Text> : null}
-        </View>
-        {choices.length > 0 ? <AskUserQuestionChoices paired questionIndex={index} questionLabel={asked.question} choices={choices} multiSelect={false}
-            selected={selected} recommendedIndex={null} canInteract={!closed} inTray={false} messageId={messageId}
-            onToggle={pressed => changeAskedAnswer(ref, { choice: pressed === choice ? null : pressed })}
-            onSubmitKey={() => { if (!ready || closed) return false; send(); return true; }} /> : null}
-        <HappierFieldBoxHeightScope heightPx={42}><FieldTextInput testID={`${testID}.words`} value={entry?.text ?? ''} editable={!closed} accessibilityLabel={t(choices.length > 0 ? 'askSomebody.you.more' : 'askSomebody.you.answer')}
-            placeholder={t(choices.length === 0 ? 'askSomebody.you.answer' : choice === null ? 'askSomebody.you.orWrite' : 'askSomebody.you.why')}
-            onChangeText={text => changeAskedAnswer(ref, { text })} onSubmitEditing={() => { if (ready && !closed) send(); }} /></HappierFieldBoxHeightScope>
+    return <AskedQuestionCard testID={testID} messageId={messageId} index={index} from={props.from} question={asked.question} description={asked.description}
+        choices={choices} multiSelect={false} selected={selected} closed={closed}
+        onToggle={pressed => changeAskedAnswer(ref, { choice: pressed === choice ? null : pressed })}
+        onSubmit={() => { if (!ready || closed) return false; send(); return true; }}
+        words={{ value: entry?.text ?? '', label: t(choices.length > 0 ? 'askSomebody.you.more' : 'askSomebody.you.answer'),
+            placeholder: t(choices.length === 0 ? 'askSomebody.you.answer' : choice === null ? 'askSomebody.you.orWrite' : 'askSomebody.you.why'),
+            onChange: text => changeAskedAnswer(ref, { text }) }}>
         {props.children}
-        {trouble ? <Text testID={`${testID}.trouble`} accessibilityLiveRegion="polite" variant="body" style={phase === 'failed' ? styles.failed : styles.quiet}>{trouble}</Text> : null}
-        <View style={styles.foot}>
-            <View style={styles.cannot}><RoundButton testID={`${testID}.cannot-say`} size="normal" display="ghost" disabled={closed || !repository} title={t('askSomebody.you.cannotSay')} onPress={() => send(t('askSomebody.you.cannotSayWords'))} /></View>
-            {phase === 'unsure' ? <RoundButton testID={`${testID}.check`} size="normal" display="secondary" title={t('askSomebody.help.checkAgain')} onPress={() => send()} />
-                : <RoundButton testID={`${testID}.send`} size="normal" display={props.leads ? 'default' : 'secondary'} loading={phase === 'sending'} disabled={!ready || closed || !repository}
-                    title={t('askSomebody.you.send', { name })} onPress={() => send()} />}
-        </View>
-    </View>;
+        <AskedFoot testID={testID} leads={props.leads} phase={phase} trouble={trouble} sendTitle={t('askSomebody.you.send', { name })}
+            canSend={ready && repository !== null} canSay={repository !== null}
+            onCannotSay={() => send(t('askSomebody.you.cannotSayWords'))} onSend={() => send()} />
+    </AskedQuestionCard>;
 }
 
 /** The way to the chat behind it, only where it was opened to this person. */
-function OpenChat({ serverId, chat }: Readonly<{ serverId: string; chat: AskedSource }>) {
+function OpenChat({ serverId, chat, given }: Readonly<{ serverId: string; chat: AskedSource; given?: AskedRequest['given'] }>) {
     const navigate = useNavigateToSession();
     return <View style={styles.open}>
         <SessionFace serverId={serverId} sessionId={chat.sessionId} size={ICON_SIZE.sm} />
         <TextLinkButton testID={`asked-request.open.${chat.sessionId}`} presentation="inline" size="body" tone="strong" label={t('askSomebody.you.openChat', { title: chat.title })}
-            onPress={() => { void navigate(chat.sessionId, { serverId }); }} />
+            // A question that was given opens with its giving, so that an answer there counts for it too.
+            onPress={() => { void navigate(chat.sessionId, { serverId, ...(given ? { query: { requestId: given.requestId, turnId: given.turnId,
+                requestCreatedAt: given.requestCreatedAt, handoverLocalId: given.handoverLocalId } } : {}) }); }} />
     </View>;
 }
 
 const styles = StyleSheet.create((theme) => ({
     grow: { flex: 1, minWidth: 0 },
     quiet: { color: theme.colors.text.secondary },
-    failed: { color: theme.colors.state.danger.textForeground },
     passage: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8, paddingBottom: theme.space.s10 },
     firstPassage: { paddingTop: theme.space.s12 },
-    question: { gap: theme.space.s10, paddingTop: 14, paddingBottom: theme.space.s10, borderTopWidth: 1, borderTopColor: theme.colors.border.default },
-    foot: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s8 },
-    // The quiet button's words stand on the form's edge.
-    cannot: { marginLeft: -14 },
     open: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minHeight: 24 },
     sees: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, paddingTop: theme.space.s12, borderTopWidth: 1, borderTopColor: theme.colors.border.default },
 }));

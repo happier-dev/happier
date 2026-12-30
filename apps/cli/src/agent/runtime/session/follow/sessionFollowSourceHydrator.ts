@@ -42,6 +42,7 @@ import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { StoredCredentials } from '@/persistence';
 import { classifyHomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
 import { readActiveForegroundAgentRequests, readForegroundAgentRequestFollowEvent } from '@/agent/permissions/activeForegroundRequests';
+import { isSessionQuestionManagerHandlerV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { readStructuredQuestionPermissionQuestions } from '@/agent/permissions/structuredQuestionAnswers';
 import {
   projectCliSessionAwarenessFromPresentationV1,
@@ -732,12 +733,13 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
           const active = await readLiveRequests(source, original.agentStateVersion, sourceMode);
           const live = active !== null && original.requests.every(request => active.some(([requestId, current]) => requestId === request.requestId
             && current.createdAt === request.createdAt && current.turnId === request.turnId
-            && (!request.currentHandler || request.currentHandler.kind === 'session'
+            && (!request.currentHandler || isSessionQuestionManagerHandlerV1(request.currentHandler)
               && request.currentHandler.sessionId === observation.destinationSessionId
-              && current.currentHandler?.kind === 'session' && current.currentHandler.sessionId === request.currentHandler.sessionId)));
+              && isSessionQuestionManagerHandlerV1(current.currentHandler)
+              && current.currentHandler.sessionId === request.currentHandler.sessionId)));
           withdrawn = active !== null && !live;
           return live && (!questionOffers?.length || questionOffers.every(offer => active?.some(([id, request]) =>
-            id === offer.requestId && request.currentHandler?.kind === 'session'
+            id === offer.requestId && isSessionQuestionManagerHandlerV1(request.currentHandler)
             && request.currentHandler.sessionId === observation.destinationSessionId))) ? active : null;
         };
         workerAdmission = { isOriginalRequestWithdrawn: () => withdrawn,
@@ -769,9 +771,9 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         // never another manager/answer-eligibility decision.
         questionOffers = active.flatMap(([requestId, request]) => {
           const event = readForegroundAgentRequestFollowEvent(request);
-          if (!original.requests.some(original => original.requestId === requestId && original.currentHandler?.kind === 'session'
+          if (!original.requests.some(original => original.requestId === requestId && isSessionQuestionManagerHandlerV1(original.currentHandler)
               && original.currentHandler.sessionId === observation.destinationSessionId)
-            || request.currentHandler?.kind !== 'session'
+            || !isSessionQuestionManagerHandlerV1(request.currentHandler)
             || request.currentHandler.sessionId !== observation.destinationSessionId
             || event?.kind !== 'needs_you' || event.type === 'approval') return [];
           const questions = readStructuredQuestionPermissionQuestions({

@@ -3,7 +3,7 @@ import { DiscussionMessageContentV1Schema, type DiscussionMessageContentV1 } fro
 
 import { normalizeAskUserQuestionInput } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 
-import { changeAskedAnswer, putAwaySentAskedAnswers, readAskedAnswerEntry, readSentAskedAnswers, sendAskedAnswer } from './askedAnswers';
+import { changeAskedAnswer, putAwaySentAskedAnswers, readAskedAnswerEntry, readSentAskedAnswers, sendAskedAnswer, sendGivenAnswer } from './askedAnswers';
 import { readAskedAnswer, type AskedRequest } from './askedRequest';
 import { readAdviceForQuestion } from './readAdviceForQuestion';
 
@@ -81,5 +81,32 @@ describe('answering what somebody asked', () => {
         expect(reply).toHaveBeenCalledTimes(3);
         expect(words(post(2).content)).toBe('Rome');
         expect(post(2).localId).not.toBe(post(0).localId);
+    });
+
+    it('says to who gave it what was answered, only once the question took it', async () => {
+        const { repository, reply, post } = home();
+        const answer = vi.fn().mockResolvedValueOnce({ failure: 'Away' }).mockResolvedValueOnce('sent');
+        const send = () => sendGivenAnswer({ ref: ref('g1'), request: two, to: 'Nora', words: ['Rome', 'May'], answer, repository });
+        await send();
+        expect(readAskedAnswerEntry(ref('g1'))).toMatchObject({ phase: 'failed', failure: 'Away' });
+        expect(reply).not.toHaveBeenCalled();
+        await send();
+        await send();
+        expect(answer).toHaveBeenCalledTimes(2);
+        expect(readAskedAnswerEntry(ref('g1'))).toMatchObject({ phase: 'sent', sent: { said: 'Rome, May', counts: 'now' } });
+        // One reply settles the whole request on the person's other devices.
+        expect(readAskedAnswer(post().content)).toEqual({ index: null, cannotSay: false });
+        expect(post().replyTarget).toEqual({ kind: 'message', messageId: 'g1' });
+    });
+
+    it('sends nothing more for a question that was taken back', async () => {
+        const { repository, reply } = home();
+        const answer = vi.fn(async () => 'replaced' as const);
+        const send = () => sendGivenAnswer({ ref: ref('g2'), request: one, to: 'Nora', words: ['Rome'], answer, repository });
+        await send();
+        await send();
+        expect(readAskedAnswerEntry(ref('g2'))?.phase).toBe('gone');
+        expect(answer).toHaveBeenCalledTimes(1);
+        expect(reply).not.toHaveBeenCalled();
     });
 });

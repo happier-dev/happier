@@ -11,18 +11,19 @@ import { t } from '@/text';
 
 import { readAdviserFace } from './AdviserMark';
 import { canAskSomebody } from './canAskSomebody';
-import type { AdviceSuggestion, Consultation, ConsultationAdvice, ConsultationResult } from './askSomebodyTypes';
+import type { HeldQuestion, AdviceSuggestion, Consultation, ConsultationAdvice, ConsultationResult } from './askSomebodyTypes';
 import { consultationFailureLabel } from './consultationFailureLabel';
 import { createConsultationActions } from './consultationActions';
 import { consultationOccurrenceKey, readConsultationRecord, type ConsultationRecord } from './consultationState';
 import type { QuestionHelp, QuestionHelpActions } from './QuestionHelpLine';
 import { readAdviceForQuestion, readAdvicePart } from './readAdviceForQuestion';
 import { useConsultationAdvice } from './useConsultationAdvice';
+import { useQuestionHolder } from './useQuestionHolder';
 import { useQuestionConsultations } from './useQuestionConsultations';
 
 type QuestionEditor = Pick<ReturnType<typeof useQuestionForm>, 'tryApplyAdviceDraft' | 'update'>;
 type QuestionReply = Readonly<{ text: string; suggestion: AdviceSuggestion | null }>;
-const noHelp: readonly QuestionHelp[] = [];
+const noHelp: readonly (QuestionHelp | undefined)[] = [];
 
 // The update function identifies the retained form across presentations. The
 // form still decides whether the person edited the field and whether it can be written.
@@ -86,9 +87,13 @@ export function useQuestionHelp(input: Readonly<{
     questions: readonly Question[];
     editor: QuestionEditor;
     canAnswer: boolean;
-}>): Readonly<{ mayAsk: boolean; help: readonly QuestionHelp[]; open(): void; actions: QuestionHelpActions }> {
+    /** The request as its Session holds it: who has the question, and whether it can be given away. */
+    request?: HeldQuestion | null;
+}>): Readonly<{ mayAsk: boolean; help: readonly (QuestionHelp | undefined)[]; open(): void; actions: QuestionHelpActions }> {
     const { scope, occurrence, questions, editor, canAnswer } = input;
+    const request = input.request ?? null;
     const visibleOccurrence = canAskSomebody(questions) ? occurrence : null;
+    const holder = useQuestionHolder({ scope, occurrence: visibleOccurrence, request, questions, canAnswer });
     const consultations = useQuestionConsultations(scope, visibleOccurrence);
     const latest = consultations.reduce<Consultation | null>(
         (newest, item) => !newest || item.askedAt > newest.askedAt ? item : newest, null);
@@ -116,8 +121,8 @@ export function useQuestionHelp(input: Readonly<{
     const open = React.useCallback(() => {
         if (!canAnswer || !scope || !visibleOccurrence) return;
         void import('./openAskSomebody').then(({ openAskSomebody }) =>
-            openAskSomebody({ scope, items: [{ occurrence: visibleOccurrence, questions }] }));
-    }, [canAnswer, questions, scope, visibleOccurrence]);
+            openAskSomebody({ scope, items: [{ occurrence: visibleOccurrence, questions, ...(request ? { request } : {}) }] }));
+    }, [canAnswer, questions, request, scope, visibleOccurrence]);
 
     const runAction = React.useCallback((action: 'stop' | 'retry', selected: string) => {
         if (!latest || latest.id !== selected) return;
@@ -151,8 +156,9 @@ export function useQuestionHelp(input: Readonly<{
     return {
         mayAsk: Boolean(canAnswer && scope && visibleOccurrence),
         open,
-        actions,
-        help: latest ? questions.map((_, index) => {
+        actions: holder?.actions ?? actions,
+        // The whole request went to them, so its last question says so.
+        help: holder ? questions.map((_, index) => index === questions.length - 1 ? holder.help : undefined) : latest ? questions.map((_, index) => {
             const reply = replies[index];
             return {
                 ...describeConsultation(latest), state: replies.length > 0 && !reply ? 'sent' : advice.status, failure,

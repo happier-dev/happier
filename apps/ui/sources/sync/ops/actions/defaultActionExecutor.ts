@@ -84,6 +84,7 @@ import { readFoundSkillBundle } from '@/sync/domains/transfers/runtime/transferR
 import { SKILL_MACHINE_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { createUiProjectContextAction } from './projectContextAction';
 import { buildAgentRequestSemanticSummary, hasSecretAgentRequestQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { readPublishedQuestionForAnswer } from '@/sync/domains/session/pending/publishedQuestionOccurrences';
 import { readUiSessionStatus } from './sessionStatusAction';
 import { createUiSessionHandoffRecoveryActionDeps } from './sessionHandoffRecoveryActionDeps';
 import { createUiPetChooseAction } from './petChooseAction';
@@ -128,7 +129,7 @@ import type { SettingsDeclarationOperationInputV1 } from '@happier-dev/protocol/
 import { readAccountEncryptionConversionTargetV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { recoverHistoricalAutomationTemplates } from '@/sync/ops/account/recoverHistoricalAutomationTemplates';
 import { startAgentSignInRpc, checkAgentSignInRpc } from '@/agents/machineAgents/signIn/api';
-import { buildSessionPermissionRespondRpcParamsV1, buildSessionUserActionAnswerDetails, buildSessionUserActionAnswerMap } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { buildSessionPermissionRespondRpcParamsV1, buildSessionUserActionAnswerDetails, buildSessionUserActionAnswerMap, buildSessionUserActionDispositionRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { buildMachineAgentInventoryKey, buildMachineAgentsDetectRequest, projectMachineAgentsDetectResponse, projectAcpCatalogForMachineInventory, MachineAgentInventoryUnavailableError } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { agentRoutingIdAddressesContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
@@ -2675,9 +2676,12 @@ function deferActionPort<T>(create: () => T): () => T {
               request.context.signal?.throwIfAborted();
               account.assertCurrent();
             }
-            if (pending?.kind !== 'user_action') return null;
+            const published = !pending && occurrence && typeof request.input.handoverLocalId === 'string'
+              ? readPublishedQuestionForAnswer(account.accountLifetime, sessionId, occurrence) : undefined;
+            const answerable = pending?.kind === 'user_action' ? pending : published;
+            if (!answerable) return null;
             const { questions } = buildAgentRequestSemanticSummary({
-              kind: 'user_action', toolName: pending.tool, toolInput: pending.arguments,
+              kind: 'user_action', toolName: answerable.tool, toolInput: answerable.arguments,
             });
             if (questions.length === 0 || hasSecretAgentRequestQuestion(questions)) return null;
           }
@@ -6385,23 +6389,23 @@ function deferActionPort<T>(create: () => T): () => T {
         throw error;
       }
     },
-    sessionUserActionAnswer: async ({ sessionId, requestId, turnId, requestCreatedAt, answers, disposition, decision, reason, updatedPermissions, serverId, signal, context }) => {
+    sessionUserActionAnswer: async ({ sessionId, requestId, turnId, requestCreatedAt, answers, disposition, handover, handoverLocalId, decision, reason, updatedPermissions, serverId, signal, context }) => {
       const reqId = String(requestId ?? '').trim();
       if (!reqId) {
         return { ok: false, errorCode: 'permission_request_not_found', errorMessage: 'permission_request_not_found', sessionId };
       }
       const normalizedAnswers = buildSessionUserActionAnswerMap(answers);
       const answerDetails = buildSessionUserActionAnswerDetails(answers);
-      if (disposition !== 'pass_up' && !decision && Object.keys(normalizedAnswers).length === 0) {
+      if (!disposition && !decision && Object.keys(normalizedAnswers).length === 0) {
         return { ok: false, errorCode: 'invalid_parameters', errorMessage: 'invalid_parameters', sessionId };
       }
       const approved = decision ? decision === 'approve' : true;
       try {
-        const answered = await withAccountLifetime(signal, ownedSignal => sessionRespondToUserAction(sessionId, disposition === 'pass_up' ? {
-          id: reqId, disposition,
-          ...(typeof reason === 'string' && reason.trim().length > 0 ? { reason: reason.trim() } : {}),
-        } : {
+        const answered = await withAccountLifetime(signal, ownedSignal => sessionRespondToUserAction(sessionId, disposition ? buildSessionUserActionDispositionRpcParamsV1({
+          id: reqId, disposition, reason, turnId, requestCreatedAt, handover, handoverLocalId,
+        }) : {
           id: reqId,
+          ...(handoverLocalId ? { handoverLocalId } : {}),
           ...(requestCreatedAt === undefined
             ? (approved ? { approved: true as const } : { approved: false as const })
             : { approved, requestCreatedAt }),
@@ -6413,7 +6417,7 @@ function deferActionPort<T>(create: () => T): () => T {
         }, { serverId: serverId ?? undefined, signal: ownedSignal,
           ...((context as NativeAnswerDeliveryContext)[nativeAnswerDelivery] === 'retained' ? { retainNativeAnswer: true } : {}),
         }));
-        if (accountContext && approved && disposition !== 'pass_up' && readRetainedSessionAnswer(answered)) {
+        if (accountContext && approved && !disposition && readRetainedSessionAnswer(answered)) {
           await startSessionForAnswer(accountContext, sessionId, context, signal);
         }
         return projectSessionInteractionRpcResult(answered);

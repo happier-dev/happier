@@ -26,6 +26,7 @@ import { SessionPermissionApprovalReviewerClaimV1Schema, SessionPermissionAccoun
 import type { SessionTurnUsageWaitV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema, SessionQuestionKindV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import { readSessionQuestionHandoverV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import type { TranscriptSessionPort } from '@/api/session/transcriptPort';
 import { readForegroundAgentRequestFollowEvent as readRequestFollowEvent } from './activeForegroundRequests';
@@ -558,6 +559,21 @@ function readOfferedToolInput(tool: string, input: unknown): unknown {
     return input;
 }
 
+/** The authored prompt is shared with Session readers. A secret text prefill stays private. */
+function readOfferedQuestionInput(input: unknown): unknown {
+    const form = clonePlainObjectToNullProto(input);
+    if (!form || !Array.isArray(form.questions)) return {};
+    return {
+        ...(typeof form.title === 'string' ? { title: form.title } : {}),
+        questions: form.questions.map((question: unknown) => {
+            const field = clonePlainObjectToNullProto(question);
+            if (field?.isSecret !== true) return question;
+            delete field.presentation;
+            return field;
+        }),
+    };
+}
+
 export class AgentStateRequestStore {
     readTurnUsageWaits(turnId: string): SessionTurnUsageWaitV1[] {
         const state = this.target.readState();
@@ -931,7 +947,7 @@ export class AgentStateRequestStore {
         }
     }
 
-    /** Pass-up changes the same live question, without settling its answer or waiters. */
+    /** Change custody of the same live question without settling its answer or waiters. */
     async changeQuestionHandler(params: AgentStateQuestionHandlerChange): Promise<boolean> {
         if (this.isSessionArchived()) return false;
         const nextHandler = SessionQuestionHandlerV1Schema.parse(params.currentHandler);
@@ -955,9 +971,8 @@ export class AgentStateRequestStore {
         }));
         if (!changed) return false;
         const pending = this.readOutstandingRequest(params.requestId);
-        // The incumbent notifier sends Session handlers through source Follow
-        // admission and person handlers through the existing push owner.
-        if (pending?.createdAt === params.expectedCreatedAt && deepEqual(pending.currentHandler, nextHandler)) {
+        if (pending?.createdAt === params.expectedCreatedAt
+            && deepEqual(pending.currentHandler, nextHandler)) {
             this.notifyPermissionRequestPushBestEffort({ permissionId: params.requestId,
                 toolName: pending.toolName, toolInput: pending.toolInput, createdAtMs: pending.createdAt });
         }
@@ -1310,6 +1325,7 @@ export class AgentStateRequestStore {
         const turnStart = params.turnId ? this.session?.readTurnStartPublication?.(params.turnId)?.catch(() => undefined) : undefined;
         const persist = (update: (state: AgentState) => AgentState) => {
             const ownRequestPush = !target.notifyRequest && entryTemplate.currentHandler?.kind !== 'session'
+                && !readSessionQuestionHandoverV1(entryTemplate.currentHandler)
                 && this.getOrCreatePermissionRequestPushNotifier()?.isTooOldToSend(params.createdAt) === false
                 && sendsOwnRequestExpoPush({
                     pushSender: this.getPushSender(), operationContext: this.readNotificationAccountOperation?.(),
@@ -2015,7 +2031,9 @@ export class AgentStateRequestStore {
         toolInput: unknown;
         createdAtMs?: number;
     }>): void {
-        if (this.target.readState()?.requests?.[params.permissionId]?.currentHandler?.kind === 'session') {
+        const existing = this.target.readState()?.requests?.[params.permissionId];
+        const handler = existing?.currentHandler;
+        if (handler?.kind === 'session' || readSessionQuestionHandoverV1(handler)) {
             void this.notifyRequestSourceCommitted(params.permissionId);
             return;
         }
@@ -2040,7 +2058,6 @@ export class AgentStateRequestStore {
             return;
         }
 
-        const existing = this.target.readState()?.requests?.[params.permissionId];
         try {
             const notifiedAt = typeof existing?.pushNotifiedAt === 'number' ? existing.pushNotifiedAt : null;
             if (typeof notifiedAt === 'number' && Number.isFinite(notifiedAt) && notifiedAt > 0) {
@@ -2127,7 +2144,8 @@ export class AgentStateRequestStore {
         const { source, nativeChoices, turnId, sidechainId, toolCallId, createdAt, tool } = request;
         const completed = 'status' in request ? request : undefined;
         const reason = completed?.status === 'denied' ? readWorkspaceWriteRefusalReasonV1(completed.reason) : undefined;
-        if ((!nativeChoices && !reason) || typeof createdAt !== 'number') return;
+        const raisedQuestion = source === SESSION_NEEDS_YOU_REQUEST_SOURCE;
+        if ((!nativeChoices && !reason && !raisedQuestion) || typeof createdAt !== 'number') return;
         // A shared Run transcript can show why its visible call did not execute.
         const scopedRefusal = sidechainId && completed?.status === 'denied'
             && (reason || (toolCallId && completed.decision === 'denied'));
@@ -2143,15 +2161,16 @@ export class AgentStateRequestStore {
             } : {}),
             ...(completed.decision ? { decision: completed.decision } : {}),
             ...(reason ? { reason } : {}),
-        } : nativeChoices ? {
+        } : {
             id: requestId, status: 'pending' as const, ...(source ? { source } : {}),
-            ...(turnId ? { turnId } : {}), ...link, nativeChoices,
-        } : null;
-        if (!permission) return;
+            ...(turnId ? { turnId } : {}), ...link, ...(nativeChoices ? { nativeChoices } : {}),
+        };
         const body: ACPMessageData = {
             type: 'tool-call', callId: requestId, id: localId, name: tool,
             ...(scopedRefusal ? { sidechainId } : {}),
-            input: completed ? {} : readOfferedToolInput(tool, request.arguments),
+            input: completed ? {} : raisedQuestion
+                ? readOfferedQuestionInput(request.arguments)
+                : readOfferedToolInput(tool, request.arguments),
             permission,
         };
         // Transcript readers get the offered operands, never a copy of the private request entry.
@@ -2262,7 +2281,8 @@ export class AgentStateRequestStore {
             },
             prepareRequestNotification: async (requestId) => {
                 const request = this.target.readState()?.requests?.[requestId];
-                if (!request || request.currentHandler?.kind === 'session') return null;
+                if (!request || request.currentHandler?.kind === 'session'
+                    || readSessionQuestionHandoverV1(request.currentHandler)) return null;
                 const isCurrent = () => {
                     const current = this.target.readState()?.requests?.[requestId];
                     return Boolean(current && isSameAgentStateRequestOccurrence(current, request)

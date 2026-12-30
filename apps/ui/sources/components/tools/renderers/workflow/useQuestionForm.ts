@@ -144,13 +144,15 @@ subscribeHomeCredentialMutations(event => {
     }
 });
 
-export type QuestionFormRequest = Readonly<{ id: string; turnId?: string; createdAt: number | null }>;
+export type QuestionFormRequest = Readonly<{ id: string; turnId?: string; createdAt: number | null; handoverLocalId?: string }>;
 
 type QuestionFormOrigin = string | Readonly<{ runId: string }>;
 
-function questionFormFamily(scope: ServerAccountScope, origin: QuestionFormOrigin, requestId: string): string {
-    return typeof origin === 'string' ? serverAccountScopedResourceKey(scope, origin, requestId)
-        : serverAccountScopedResourceKey(scope, 'run', origin.runId, requestId);
+function questionFormFamily(scope: ServerAccountScope, origin: QuestionFormOrigin, request: QuestionFormRequest): string {
+    if (typeof origin !== 'string') return serverAccountScopedResourceKey(scope, 'run', origin.runId, request.id);
+    return request.handoverLocalId
+        ? serverAccountScopedResourceKey(scope, 'handover', origin, request.id, request.handoverLocalId)
+        : serverAccountScopedResourceKey(scope, origin, request.id);
 }
 
 function questionFormOccurrence(scope: ServerAccountScope, origin: QuestionFormOrigin, request: QuestionFormRequest): PendingRequestOccurrence {
@@ -160,7 +162,7 @@ function questionFormOccurrence(scope: ServerAccountScope, origin: QuestionFormO
 
 function acquireQuestionForm(scope: ServerAccountScope, origin: QuestionFormOrigin, request: QuestionFormRequest) {
     const { serverId } = scope;
-    const family = questionFormFamily(scope, origin, request.id);
+    const family = questionFormFamily(scope, origin, request);
     const key = questionFormVersion(request);
     const questionScope = questionScopes.get(family) ?? { serverId, forms: new Map<string, Form>() };
     questionScopes.set(family, questionScope);
@@ -213,7 +215,7 @@ export function useQuestionForm(
 ) {
     const sessionId = typeof origin === 'string' ? origin : undefined;
     const runId = typeof origin === 'object' ? origin.runId : undefined;
-    const family = scope && origin && request ? questionFormFamily(scope, origin, request.id) : null;
+    const family = scope && origin && request ? questionFormFamily(scope, origin, request) : null;
     const key = request ? questionFormVersion(request) : null;
     const [localForm] = React.useState(createQuestionForm);
     const [copy] = React.useState(() => ({}));
@@ -224,12 +226,13 @@ export function useQuestionForm(
     const requestId = request?.id;
     const turnId = request?.turnId;
     const createdAt = request?.createdAt;
+    const handoverLocalId = request?.handoverLocalId;
     React.useLayoutEffect(() => {
         if (!family || !key || !serverId || !accountId || !requestId || !eligible || !presented) return;
         const origin = runId ? { runId } : sessionId;
         if (!origin) return;
         const scope = { serverId, accountId };
-        const request = { id: requestId, turnId, createdAt: createdAt ?? null };
+        const request = { id: requestId, turnId, createdAt: createdAt ?? null, handoverLocalId };
         const { form, forms, release } = acquireQuestionForm(scope, origin, request);
         let previous: Form | undefined;
         if (purpose === 'tellLead') {
@@ -245,7 +248,7 @@ export function useQuestionForm(
         }
         setSharedForm({ family, key, form, previous });
         return form.present({ identity: copy, presentation, purpose }, release);
-    }, [accountId, copy, createdAt, eligible, family, key, presentation, presented, purpose, requestId, runId, serverId, sessionId, turnId]);
+    }, [accountId, copy, createdAt, eligible, family, handoverLocalId, key, presentation, presented, purpose, requestId, runId, serverId, sessionId, turnId]);
 
     const currentShared = sharedForm?.family === family && sharedForm?.key === key ? sharedForm : undefined;
     const form = currentShared?.form ?? localForm;

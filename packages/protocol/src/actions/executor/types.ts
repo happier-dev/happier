@@ -151,7 +151,7 @@ import type { WorkflowWebhookInputV1Schema, WorkflowWebhookOutputV1Schema,
   WorkflowMachineCommandInputV1Schema } from '../../workflows/stepActionsV1.js';
 import type { WorkflowMachineCommandRunnerOutputV1 } from '../../workflows/commandOutputV1.js';
 import type { ApiTokenGrantV1, CallerInputConstraintsV1 } from '../../auth/apiTokenGrant.js';
-import type { SessionPermissionRespondActionDecisionV1, SessionPermissionRespondRpcParamsV1 } from '../../sessions/permissions/respondRpcParamsV1.js';
+import type { SessionPermissionRespondActionDecisionV1, SessionPermissionRespondRpcParamsV1, SessionQuestionHandoverChangeV1 } from '../../sessions/permissions/respondRpcParamsV1.js';
 import type { AgentsBackendsListOutput } from '../agentBackendInventory.js';
 import type { MachineAcpInventoryDefinition, MachineAgentExecutionStateV1, MachinesAgentsListInput, MachinesAgentsListOutput } from '../../capabilities/machineAgentInventory.js';
 import type { WorkflowEventsListInputV1, WorkflowEventsListOutputV1 } from '../specs/workflowEvents.js';
@@ -3680,7 +3680,9 @@ export type ActionExecutorDeps = Readonly<{
     requestId?: string | null;
     turnId?: string;
     requestCreatedAt?: number;
-    disposition?: 'pass_up';
+    disposition?: 'pass_up' | 'hand_over' | 'take_back';
+    handover?: SessionQuestionHandoverChangeV1;
+    handoverLocalId?: string;
     answers: readonly Readonly<{ question: string; values: readonly string[]; freeText?: string; note?: string }>[];
     decision?: 'approve' | 'reject' | 'request_changes';
     reason?: string;

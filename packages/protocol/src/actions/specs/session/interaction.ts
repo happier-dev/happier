@@ -3,10 +3,10 @@ import { requirePluginBindingCaller } from '../pluginPermissions.js';
 import type { ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from '../../sessionTargetV1.js';
-import { SessionNeedsYouRaiseInputV1Schema, SessionNeedsYouRaiseOutputV1Schema } from '../../../sessions/permissions/questionV1.js';
+import { SessionNeedsYouRaiseInputV1Schema, SessionNeedsYouRaiseOutputV1Schema, SessionQuestionHandoverMessageV1Schema } from '../../../sessions/permissions/questionV1.js';
 import { PendingNativeAnswerLocalIdV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondPayloadV1Schema, SessionQuestionRequestCreatedAtSchema } from '../../../sessions/permissions/respondRpcParamsV1.js';
+import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondPayloadV1Schema, SessionQuestionHandoverChangeV1Schema, SessionQuestionRequestCreatedAtSchema } from '../../../sessions/permissions/respondRpcParamsV1.js';
 import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchRoutingSchema, SessionConnectedServiceAuthSwitchSuccessSchema } from '../../../connect/sessionConnectedServiceAuthSwitch.js';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 } from '../../actionIds.js';
 import { SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, SessionConfigOptionRequestSchema, SessionConfigOptionWriteReceiptSchema } from '../../../sessions/control/sessionConfigOptionV1.js';
@@ -72,7 +72,9 @@ export const SessionUserActionAnswerItemSchema = lazyZodSchema(() =>
 export function validateSessionUserActionAnswer(
   value: Readonly<{
     decision?: 'approve' | 'reject' | 'request_changes';
-    disposition?: 'pass_up';
+    disposition?: 'pass_up' | 'hand_over' | 'take_back';
+    handover?: unknown;
+    handoverLocalId?: string;
     requestCreatedAt?: number;
     updatedPermissions?: unknown;
     reason?: string;
@@ -86,10 +88,20 @@ export function validateSessionUserActionAnswer(
   }>,
   ctx: z.core.$RefinementCtx,
 ): void {
-  if (value.disposition === 'pass_up') {
-    if (value.decision !== undefined || value.answers !== undefined || value.updatedPermissions !== undefined || value.requestCreatedAt !== undefined
+  if ((value.disposition === 'hand_over') !== (value.handover !== undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['handover'], message: 'handover belongs to hand_over' });
+  }
+  if (value.disposition !== undefined) {
+    const given = value.disposition !== 'pass_up';
+    if (given && value.requestCreatedAt === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['requestCreatedAt'], message: 'Name the question by its creation time' });
+    }
+    if (value.disposition === 'take_back' && value.handoverLocalId === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['handoverLocalId'], message: 'Name the message that gave the question away' });
+    }
+    if (value.decision !== undefined || value.answers !== undefined || value.updatedPermissions !== undefined || (!given && value.requestCreatedAt !== undefined)
       || ['allowedTools', 'execPolicyAmendment', 'mode', 'approved'].some(key => Object.prototype.hasOwnProperty.call(value, key))) {
-      ctx.addIssue({ code: 'custom', message: 'pass_up cannot include an answer or permission decision' });
+      ctx.addIssue({ code: 'custom', message: `${value.disposition} cannot include an answer or permission decision` });
     }
     return;
   }
@@ -161,7 +173,10 @@ export const SessionUserActionAnswerInputSchema = lazyZodSchema(() => z.strictOb
   sessionId: z.optional(z.string().check(z.minLength(1))),
   requestId: z.optional(z.string().check(z.minLength(1))),
   decision: z.optional(z.enum(['approve', 'reject', 'request_changes'])),
-  disposition: z.optional(z.literal('pass_up')),
+  disposition: z.optional(z.enum(['pass_up', 'hand_over', 'take_back'])),
+  /** Only a present person gives a question away; the message itself is posted by the giver's client afterwards. */
+  handover: z.optional(SessionQuestionHandoverChangeV1Schema),
+  handoverLocalId: z.optional(SessionQuestionHandoverMessageV1Schema.shape.localId),
   reason: z.optional(userActionAnswerReason),
   answers: z.optional(z.array(SessionUserActionAnswerItemSchema).check(z.minLength(1))),
   updatedPermissions: z.optional(StrictJsonValueSchema),
@@ -174,8 +189,10 @@ const SessionUserActionAnswerVoiceInputSchema = lazyZodSchema(() => {
   const shape = userActionAnswerItemShape();
   const item = z.strictObject({ ...shape, question: z.optional(shape.question) })
     .check(z.superRefine(validateUserActionAnswerItem));
+  const { handover: _handover, ...answerShape } = SessionUserActionAnswerInputSchema.shape;
   return z.strictObject({
-    ...SessionUserActionAnswerInputSchema.shape,
+    ...answerShape,
+    disposition: z.optional(z.literal('pass_up')),
     answers: z.optional(z.array(item).check(z.minLength(1))),
   }).check(z.superRefine((value, ctx) => {
     if (value.answers && value.answers.length > 1 && value.answers.some(answer => answer.question === undefined)) {
@@ -193,7 +210,7 @@ const SessionUserActionAnswerVoiceInputSchema = lazyZodSchema(() => {
 
 const SessionUserActionAnswerVoiceToolInputSchema = lazyZodSchema(() => {
   const { answer: _legacy, ...shape } = userActionAnswerItemShape();
-  const { requestCreatedAt: _createdAt, turnId: _turnId, ...voiceShape } = SessionUserActionAnswerVoiceInputSchema.shape;
+  const { requestCreatedAt: _createdAt, turnId: _turnId, handoverLocalId: _handoverLocalId, ...voiceShape } = SessionUserActionAnswerVoiceInputSchema.shape;
   const item = z.strictObject({ ...shape, question: z.optional(shape.question) });
   return z.strictObject({
     ...voiceShape,

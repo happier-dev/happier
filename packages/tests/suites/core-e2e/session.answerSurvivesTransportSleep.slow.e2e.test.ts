@@ -818,6 +818,83 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
     }
   }
 
+  /** The question goes by its own message; only the grant opens the Session. */
+  async function givenQuestionJourney() {
+    const fixture = home!;
+    const { baseUrl } = fixture.server;
+    const sam = await fixture.createAccount('question-handover-sam', accountMode === 'plain' ? { encryptionMode: 'plain' } : {});
+    const [ownerId, samId] = await Promise.all([owner, sam].map(person => fetchAccountId(baseUrl, person.auth.token)));
+    await Promise.all([
+      setUsername(baseUrl, owner.auth.token, 'question_owner'),
+      setUsername(baseUrl, sam.auth.token, 'question_sam'),
+    ]);
+    await addFriend(baseUrl, owner.auth.token, samId);
+    await addFriend(baseUrl, sam.auth.token, ownerId);
+    const { sessionId, prompt } = await startOpenRequest(answers[2]);
+    try {
+      expect(await owner.executeAsPerson('session.access.grant.set', {
+        sessionId, subject: { kind: 'account', accountId: samId }, accessLevel: 'edit', canApprovePermissions: true,
+      })).toMatchObject({ ok: true });
+      const text = `Which colour? Blue or Green ${randomUUID()}`;
+      const localId = randomUUID();
+      const given = await owner.withPersonActionClient(async (_execute, _compose, openSession) => {
+        const page = await openSession(sessionId);
+        try {
+          await waitFor(async () => (await page.questions()).length === 1, { timeoutMs: 60_000, context: 'the owner sees the question' });
+          const question = (await page.questions())[0]!;
+          if (question.createdAt === null) throw new Error('The question has no creation time');
+          const outcome = await page.giveQuestion({
+            requestId: question.id, ...(question.turnId ? { turnId: question.turnId } : {}), requestCreatedAt: question.createdAt,
+            to: { kind: 'person', accountId: samId }, text, questions: [], localId,
+            discussion: { creationLocalId: randomUUID(), title: 'A colour' },
+          });
+          expect(outcome, JSON.stringify(outcome)).toMatchObject({ state: 'told', message: { localId, discussionId: expect.any(String) } });
+          await waitFor(async () => (await page.questions())[0]?.currentHandler?.kind === 'person'
+            && JSON.stringify((await page.questions())[0]?.currentHandler).includes(localId), {
+            timeoutMs: 60_000, context: 'the question shows who has it now',
+          });
+          expect((await page.questions())[0]?.currentHandler).toEqual({ kind: 'person', accountId: samId,
+            handover: { localId, discussionId: expect.any(String), byAccountId: ownerId } });
+          if (outcome.state !== 'told' || !outcome.message.discussionId) throw new Error('No Discussion carries the question');
+          return { question, discussionId: outcome.message.discussionId };
+        } finally { page.close(); }
+      });
+      const native = (await nativeHistory()).find(entry => entry.event === 'prompt' && entry.text?.includes(prompt));
+      const replies = async () => (await nativeHistory()).filter(entry => entry.event === 'request response' && entry.sessionId === native?.sessionId);
+      expect(await replies(), 'giving a question away does not answer it').toEqual([]);
+
+      const read = await sam.withPersonActionClient(async execute => {
+        expect(await execute(SESSION_STATUS_GET_ACTION_ID_V1, { sessionId })).toMatchObject({ ok: true });
+        return await execute('discussion.read', { discussionId: given.discussionId });
+      });
+      expect(read, JSON.stringify(read)).toMatchObject({ ok: true });
+      expect(JSON.stringify(read)).toContain(text);
+
+      const freeText = `Blue, says Sam ${randomUUID()}`;
+      await sam.withPersonActionClient(async (execute, _compose, openSession) => {
+        const page = await openSession(sessionId);
+        try {
+          await waitFor(async () => (await page.questions()).some(row => row.id === given.question.id), {
+            timeoutMs: 60_000, context: 'Sam sees the given question in the shared Session' });
+          const answered = await execute(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, {
+            sessionId, requestId: given.question.id, ...(given.question.turnId ? { turnId: given.question.turnId } : {}),
+            handoverLocalId: localId,
+            answers: [{ question: questionArguments.parse(given.question.arguments).questions[0].id, values: [], freeText }],
+          });
+          expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true });
+          await waitFor(async () => (await page.questions()).length === 0, { timeoutMs: 60_000, context: 'the answered question is settled' });
+        } finally { page.close(); }
+      });
+      await waitFor(async () => JSON.stringify(await nativeHistory()).includes(freeText), {
+        timeoutMs: 60_000, context: 'the Agent goes on with the answer of the person it was given to' });
+      expect(await replies()).toHaveLength(1);
+    } finally {
+      await owner.executeAsPerson(SESSION_STOP_ACTION_ID_V1, { sessionId });
+    }
+  }
+
+  it('gives a question to a person with access, who answers it in the Session', givenQuestionJourney, 300_000);
+
   it('keeps the existing direct Allow-once response awake', async () => {
     await answerJourney(answers[0], 'awake');
   }, 180_000);

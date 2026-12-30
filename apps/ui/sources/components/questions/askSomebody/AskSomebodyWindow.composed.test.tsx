@@ -79,7 +79,7 @@ async function openWindow({ advisers = [], borrowed = [], people = [], holdAdvis
         const session = createSessionFixture({ id, serverId, encryptionMode: 'plain', access: createSessionAccessFixture(borrowed.includes(id) ? 'edit' : 'owner'),
             ...(source ? { active: true, agentState: { requests: {
                 'inbox-question': { tool: 'AskUserQuestion', arguments: { questions: [{ question, options: [] }] },
-                    kind: 'user_action' as const, turnId: 'inbox-turn', createdAt: 1 },
+                    kind: 'user_action' as const, turnId: 'inbox-turn', createdAt: 1, currentHandler: { kind: 'person' as const, accountId } },
             }, completedRequests: {} } } : {}),
             metadata: id === sourceId ? { path: '/travel', host: 'laptop' } : { path: `/${id}`, host: 'laptop', flavor: 'codex' } });
         home.http.answer(serverId, `/v2/sessions/${id}`, { body: createPlainSessionByIdResponseFixture(session) });
@@ -91,7 +91,7 @@ async function openWindow({ advisers = [], borrowed = [], people = [], holdAdvis
     const screen = rendered = await renderScreen(<AppPaneProvider><ModalProvider /></AppPaneProvider>);
     const member = (id: string, asked: string, sessionId = sourceId) => ({
         key: id, address: { serverId, sessionId }, sessionTitle: 'Travel',
-        request: { kind: 'user_action' as const, tool: 'AskUserQuestion', id, turnId: 'inbox-turn', createdAt: 1,
+        request: { kind: 'user_action' as const, tool: 'AskUserQuestion', id, turnId: 'inbox-turn', createdAt: 1, currentHandler: { kind: 'person' as const, accountId },
             arguments: { questions: [{ question: asked, options: [] }] } },
     });
     await act(async () => askAboutQuestions([
@@ -541,5 +541,25 @@ it('reports the confirmed share when the last question settles while Home grants
     })]));
     await act(async () => { granted.resolve(); await sending; });
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(singleShareFailure));
+    expect(posts(home)).toHaveLength(0);
+});
+
+it('gives a question away only to a person who may answer in its chat, and raises no right by itself', async () => {
+    const { screen, home, serverId } = await openWindow({ people: [ada], minimumView: true });
+    home.http.answer(serverId, 'POST ' + inspectPath, { select: input => {
+        const answered = inspectResponse(input, true);
+        return { body: { ...answered.body, candidates: answered.body.candidates.map(candidate => ({ ...candidate, canAnswerQuestion: false })) } };
+    } });
+    await chooseVisibleAda(screen);
+    await vi.waitFor(() => expect(screen.findByTestId('ask-somebody.mode:theirs')).not.toBeNull());
+    await screen.pressByTestIdAsync('ask-somebody.mode:theirs');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('askSomebody.shareEditLine', { name: 'Ada' })));
+    expect(screen.findByTestId('ask-somebody.can-open')).toBeNull();
+    expect(askButton(screen)?.props.disabled).toBe(true);
+    // Asked for advice, nothing has to be opened to her.
+    await screen.pressByTestIdAsync('ask-somebody.mode:mine');
+    expect(askButton(screen)?.props.disabled).toBe(false);
+    await act(async () => Modal.hideAll());
+    expect(home.http.requests.filter(request => request.path.includes('/access') && request.path !== inspectPath)).toHaveLength(0);
     expect(posts(home)).toHaveLength(0);
 });

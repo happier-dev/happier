@@ -781,7 +781,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   const nativePermissionAnswer = params.actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1
     && readRecord(params.input).nativeChoice !== undefined;
   const answerInput = readRecord(params.input);
-  const isQuestionAnswer = params.actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 && answerInput.disposition !== 'pass_up';
+  const isQuestionAnswer = params.actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 && answerInput.disposition === undefined;
   const questionAnswers = isQuestionAnswer && Array.isArray(answerInput.answers)
     ? answerInput.answers as readonly unknown[] : undefined;
   const inputRequestCreatedAt = isQuestionAnswer && typeof answerInput.requestCreatedAt === 'number'

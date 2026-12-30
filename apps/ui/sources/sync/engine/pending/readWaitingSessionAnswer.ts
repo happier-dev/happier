@@ -1,4 +1,5 @@
 import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION, PendingNativeAnswerRefusalV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { SessionUserActionHandoverRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 
 import type { DiscardedPendingMessage, PendingMessage, PendingNativeAnswerContent } from '@/sync/domains/state/storageTypes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -45,19 +46,41 @@ export function readWaitingSessionAnswer(
         ?? (hasOpeningSessionAnswer(messages, scope) ? 'loading' : null);
 }
 
+type KeptMessage<Kept = NonNullable<PendingMessage['pendingNativeAnswer']>> = PendingMessage & Readonly<{ pendingNativeAnswer: Kept }>;
+
+function listKept(
+    messages: readonly PendingMessage[] | undefined,
+    request: Readonly<{ id: string; turnId?: string; createdAt?: number | null }> | null,
+    scope?: ServerAccountScope | null,
+): readonly KeptMessage[] {
+    if (!request) return [];
+    return (messages ?? []).filter((message): message is KeptMessage => {
+        const kept = message.pendingNativeAnswer;
+        return kept?.id === request.id
+            && (request.turnId === undefined || kept.turnId === request.turnId)
+            && (request.createdAt == null || kept.requestCreatedAt === undefined || kept.requestCreatedAt === request.createdAt)
+            && isPendingOutboxProjectionVisible(message, scope);
+    });
+}
+
 export function readWaitingSessionAnswerMessage(
     messages: readonly PendingMessage[] | undefined,
     request: Readonly<{ id: string; turnId?: string; createdAt?: number | null }> | null,
     scope?: ServerAccountScope | null,
-): PendingMessage | null {
-    if (!request) return null;
-    return messages?.find(message => {
-        const answer = message.pendingNativeAnswer;
-        return answer?.id === request.id
-            && (request.turnId === undefined || answer.turnId === request.turnId)
-            && (request.createdAt == null || answer.requestCreatedAt === undefined || answer.requestCreatedAt === request.createdAt)
-            && isPendingOutboxProjectionVisible(message, scope);
-    }) ?? null;
+): KeptMessage<PendingNativeAnswerContent> | null {
+    return listKept(messages, request, scope)
+        .find((message): message is KeptMessage<PendingNativeAnswerContent> => !('disposition' in message.pendingNativeAnswer)) ?? null;
+}
+
+/** The newest kept give or take back of this question. It waits for the asker's computer and answers nothing. */
+export function readWaitingQuestionHandover(
+    messages: readonly PendingMessage[] | undefined,
+    request: Readonly<{ id: string; turnId?: string }> | null,
+    scope?: ServerAccountScope | null,
+): SessionUserActionHandoverRpcParamsV1 | null {
+    let newest: SessionUserActionHandoverRpcParamsV1 | null = null;
+    for (const { pendingNativeAnswer } of listKept(messages, request, scope)) if ('disposition' in pendingNativeAnswer) newest = pendingNativeAnswer;
+    return newest;
 }
 
 /** Requests whose controls wait for the Home’s kept answers to open or reach the computer. */

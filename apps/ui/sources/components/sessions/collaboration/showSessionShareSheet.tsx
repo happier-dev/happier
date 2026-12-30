@@ -47,8 +47,8 @@ function readRowSessionTitle(row: SessionListRenderableSession | null): string |
 }
 
 /** Every full Session Share entry uses the same responsive modal and exact-Home body. */
-export function showSessionShareSheet(request: SessionShareRequest & Readonly<{ anchor?: ShareSheetAnchor }>): string {
-    const { anchor, ...props } = request;
+export function showSessionShareSheet(request: SessionShareRequest & Readonly<{ anchor?: ShareSheetAnchor; onDismiss?: () => void }>): string {
+    const { anchor, onDismiss, ...props } = request;
     const row = readSessionListRowForServerId(storage.getState().sessionListRowsByServerId, props.target.serverId, props.target.sessionId);
     return presentShareSheet({
         component: SessionShareModal,
@@ -57,6 +57,7 @@ export function showSessionShareSheet(request: SessionShareRequest & Readonly<{ 
         subtitle: t('session.sharing.session'),
         testID: 'session-share-modal',
         ...(anchor ? { anchor } : {}),
+        ...(onDismiss ? { onDismissRequest: () => { onDismiss(); return true; } } : {}),
     });
 }
 

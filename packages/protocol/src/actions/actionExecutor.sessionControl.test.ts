@@ -3915,6 +3915,28 @@ describe('createActionExecutor (session control)', () => {
     expect(question.mock.calls[0]?.[0]).toMatchObject({ turnId: 'turn-1', updatedPermissions: [] });
   });
 
+  it('lets only a present person give a question away or take it back', async () => {
+    const question = vi.fn<NonNullable<ActionExecutorDeps['sessionUserActionAnswer']>>(async () => ({ ok: true }));
+    const executor = createExecutor({ sessionUserActionAnswer: question });
+    const occurrence = { sessionId: 'worker', requestId: 'q1', requestCreatedAt: 200 };
+    const give = { ...occurrence, disposition: 'hand_over',
+      handover: { to: { kind: 'session', sessionId: 'bot' }, message: { localId: 'm1' } } };
+    const takeBack = { ...occurrence, disposition: 'take_back', handoverLocalId: 'm1' };
+    for (const change of [give, takeBack]) {
+      expect(await executor.execute('session.user_action.answer', change, {
+        surface: 'agent', authority: 'account_automation', sessionListAccess: 'current_session', defaultSessionId: 'manager',
+        actionCaller: { kind: 'session', sessionId: 'manager', starterDepth: 0, turnDepth: 1 }, actionRequestId: 'give-1',
+        sessionInputSource: { sourceSessionId: 'manager', sourceTurnId: 'turn-1' },
+      })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    }
+    expect(question).not.toHaveBeenCalled();
+    for (const change of [give, takeBack]) {
+      expect(await executor.execute('session.user_action.answer', change,
+        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } })).toMatchObject({ ok: true });
+      expect(question.mock.lastCall?.[0]).toMatchObject(change);
+    }
+  });
+
   it('passes exact plugin question occurrences, Session answers and pass-up to the question owner', async () => {
     const requests: Parameters<NonNullable<ActionExecutorDeps['sessionUserActionAnswer']>>[0][] = [];
     // The Session RPC adapter is the boundary; manager policy is deliberately

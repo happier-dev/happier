@@ -22,12 +22,15 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { inspectSessionAccessCandidates } from '@/sync/api/session/sessionAccessApi';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
+import { showSessionShareSheet } from '@/components/sessions/collaboration/showSessionShareSheet';
+import { readQuestionHandoverAvailability } from '@/sync/ops/questions/questionHandover';
 import { SharePrincipalVisual } from '@happier-dev/plugin-ui/components';
 
 import { AskPassagesForm } from './AskPassagesForm';
@@ -37,8 +40,9 @@ import { showLeftOutQuestions } from './showLeftOutQuestions';
 import { consultationOccurrenceKey, type ConsultationDraft } from './consultationState';
 import { useQuestionContextPassages } from './useQuestionContextPassages';
 import { createConsultationActions } from './consultationActions';
+import { createGiveIds, giveFailureLabel, giveItem, ownsAskingSession, readGivable, readGiveRecipient, readWhyItStays } from './giveQuestions';
 import type { OpenAskSomebodyInput } from './openAskSomebody';
-import type { Consultation, ConsultationAdviser, ConsultationRecipient } from './askSomebodyTypes';
+import type { AskSomebodyItem, Consultation, ConsultationAdviser, ConsultationRecipient } from './askSomebodyTypes';
 
 const WHO: ContextualStartAdmissibleSet = {
     who: ['role', 'preset', 'newAgent', 'session', 'bot', 'person'], machine: 'select', folder: 'select',
@@ -88,6 +92,9 @@ function BoundWindow(props: WindowProps & Readonly<{
     const [pending, setPending] = React.useState(false);
     const [failure, setFailure] = React.useState<string | null>(null);
     const retryId = React.useRef<string | null>(null);
+    const giveIds = React.useRef(createGiveIds());
+    /** What went out already, when another one of the same press didn't. */
+    const [gone, setGone] = React.useState<ReadonlySet<string>>(NOTHING_GONE);
 
     // Who asked: only a question of one Session has one asker to ask back.
     const occurrences = React.useMemo(() => again?.occurrences ?? items.map(item => item.occurrence), [again?.occurrences, items]);
@@ -101,6 +108,7 @@ function BoundWindow(props: WindowProps & Readonly<{
     const choose = React.useCallback((next: Chosen) => {
         hasChosen.current = true;
         retryId.current = null;
+        giveIds.current = createGiveIds();
         setChosen(next);
         setFailure(null);
         // Opening the chat is off again for everybody else who is asked.
@@ -186,6 +194,16 @@ function BoundWindow(props: WindowProps & Readonly<{
         pressPick(first.pick.id);
     }, [offered, pressPick]);
 
+    const recipient = readGiveRecipient(scope, adviser);
+    const availability = useGiveAvailability(scope, items, again === undefined);
+    const stays = React.useMemo<ReadonlyMap<string, string | null>>(() => {
+        const person = adviser?.kind === 'person';
+        return new Map(items.map(item => {
+            const known = availability.get(item);
+            return [consultationOccurrenceKey(scope, item.occurrence), known === 'no' || !readGivable(scope, item) ? t('askSomebody.stays.notYours')
+                : known === 'notKnown' ? t('askSomebody.stays.notKnown') : readWhyItStays(item.request!, person, adviser?.name ?? '')];
+        }));
+    }, [adviser, availability, items, scope]);
     const cards = React.useMemo<AskCard[]>(() => {
         // A kept question carries its choices below its first line.
         const entries = repeat ? repeat.questions.map(({ key, lines }) => ({ key, lines: lines.map(line => line.split('\n', 1)[0]!) })) : items.map(item => ({
@@ -194,28 +212,82 @@ function BoundWindow(props: WindowProps & Readonly<{
         }));
         const from = new Map(occurrences.flatMap(occurrence =>
             'sessionId' in occurrence ? [[consultationOccurrenceKey(scope, occurrence), titles[sessionIds.indexOf(occurrence.sessionId)]]] as const : []));
-        return entries.flatMap(({ key, lines }) => lines.map((question, index) => {
+        return entries.filter(({ key }) => !gone.has(key)).flatMap(({ key, lines }) => lines.map((question, index) => {
             const title = from.get(key);
-            return { key: `${key}:${index}`, question, ...(sessionIds.length > 1 && title ? { from: title } : {}) };
+            const why = stays.get(key);
+            return { key: `${key}:${index}`, question, ...(why ? { stays: why } : {}), ...(sessionIds.length > 1 && title ? { from: title } : {}) };
         }));
-    }, [items, occurrences, repeat, scope, sessionIds, titles]);
+    }, [gone, items, occurrences, repeat, scope, sessionIds, stays, titles]);
+    // The choice stands from the start where the question is the person's own; its Home then says whether that still holds.
+    const own = useStorage(store => items.some(item => { const asking = readGivable(scope, item); return asking !== null && ownsAskingSession(store, scope, asking.sessionId); }),
+        { sessions: sessionIds, sessionLocalStateScope: true });
+    const give = recipient && again === undefined && (own || [...availability.values()].includes('yes'))
+        ? { closed: cards.every(card => card.stays) ? cards[0]?.stays ?? null : null } : null;
+    const giving = value.mayAnswer && give !== null && give.closed === null;
 
     const shareCandidateId = adviser?.kind === 'person' && occurrences.every(occurrence => 'sessionId' in occurrence)
         ? adviser.accountId : null;
-    const access = useSourceAccess(passageLifetime, shareCandidateId, sessionIds);
+    const { access, rights, recheck } = useSourceAccess(passageLifetime, shareCandidateId, sessionIds);
+    // Answering in a Session takes the right to edit it; only the person's own press in the Share sheet gives it.
+    const missing = giving && adviser?.kind === 'person' ? sessionIds.filter(sessionId => rights?.get(sessionId)?.answer === false
+        && items.some(({ occurrence }) => 'sessionId' in occurrence && occurrence.sessionId === sessionId
+            && !stays.get(consultationOccurrenceKey(scope, occurrence)) && !gone.has(consultationOccurrenceKey(scope, occurrence)))) : [];
+    const shareFirst = missing[0] && adviser ? { count: missing.length,
+        line: t(missing.some(sessionId => rights?.get(sessionId)?.read === false) ? 'askSomebody.shareFirstLine' : 'askSomebody.shareEditLine', { name: adviser.name }),
+        onShare: () => { showSessionShareSheet({ target: { sessionId: missing[0]!, serverId }, focusTarget: 'access', onDismiss: recheck }); } } : null;
     const ask = React.useCallback(async () => {
         if (!adviser) return;
         setPending(true);
         setFailure(null);
         try {
             const actions = createConsultationActions(scope);
-            const recipient: ConsultationRecipient = adviser.kind === 'person' ? { adviser, share: access === 'offer' && value.share } : { adviser, share: false };
-            const opened = adviser.kind === 'person' && (access === 'open' || recipient.share === true);
-            const content = { ...recipient, line: value.line.trim(), picked: value.picked,
+            let asked = items.filter(item => !gone.has(consultationOccurrenceKey(scope, item.occurrence)));
+            let refused: string | null = null;
+            if (giving && recipient) {
+                const mine = asked.filter(item => stays.get(consultationOccurrenceKey(scope, item.occurrence)));
+                const went = new Set(gone);
+                let given = 0;
+                const settled: string[] = [];
+                for (const item of asked) {
+                    const itemKey = consultationOccurrenceKey(scope, item.occurrence);
+                    const asking = readGivable(scope, item);
+                    if (mine.includes(item) || !asking) continue;
+                    const outcome = await giveItem({ asking, to: recipient, item, itemKey, name: adviser.name, line: value.line.trim(), picked: value.picked,
+                        chat: titles[sessionIds.indexOf(asking.sessionId)] ?? '', title: cards[0]!.question, ids: giveIds.current });
+                    if (outcome.state === 'refused' || outcome.state === 'returned') {
+                        // One that came back needs a message of its own the next time.
+                        if (outcome.state === 'returned') giveIds.current.messages.delete(itemKey);
+                        if (outcome.failure.errorCode === 'permission_request_not_found') {
+                            settled.push(...item.questions.map(({ question }) => question));
+                            went.add(itemKey);
+                        } else refused ??= giveFailureLabel(outcome.failure, adviser.name);
+                    } else {
+                        went.add(itemKey);
+                        given += 1;
+                    }
+                }
+                if (readCurrentServerCredentialAccountScopeLifetime(serverId)?.scope.accountId !== scope.accountId) return;
+                setGone(went);
+                if (settled.length) showLeftOutQuestions(settled, given > 0 ? adviser.name : null);
+                if (refused) {
+                    setFailure(refused);
+                    recheck();
+                    return;
+                }
+                if (mine.length === 0) {
+                    onClose();
+                    return;
+                }
+                // What stays is looked at as before: they say what they think, the person sends it.
+                asked = mine;
+            }
+            const who: ConsultationRecipient = adviser.kind === 'person' ? { adviser, share: access === 'offer' && value.share } : { adviser, share: false };
+            const opened = adviser.kind === 'person' && (access === 'open' || who.share === true);
+            const content = { ...who, line: value.line.trim(), picked: value.picked,
                 sources: opened ? sessionIds.map((sessionId, index) => ({ sessionId, title: titles[index] ?? '' })) : [] };
             const result = retryId.current ? await actions.retry(retryId.current)
                 : again ? await actions.askAgain(again.id, content) : await actions.ask({
-                items, ...content, title: cards[0]!.question,
+                items: asked, ...content, title: cards[0]!.question,
             });
             // Another Account took over meanwhile: these questions aren't theirs to see.
             if (readCurrentServerCredentialAccountScopeLifetime(serverId)?.scope.accountId !== scope.accountId) return;
@@ -237,7 +309,7 @@ function BoundWindow(props: WindowProps & Readonly<{
         } finally {
             setPending(false);
         }
-    }, [access, adviser, again, cards, items, onClose, scope, serverId, sessionIds, titles, value]);
+    }, [access, adviser, again, cards, giving, gone, items, onClose, recheck, recipient, scope, serverId, sessionIds, stays, titles, value]);
 
     // The chosen person's line follows whether the chat is open to them.
     const shownPicks = React.useMemo(() => picks.map(pick => pick.kind === 'person' && pick.id === chosenId && (access === 'open' || (access === 'offer' && value.share))
@@ -266,9 +338,9 @@ function BoundWindow(props: WindowProps & Readonly<{
             footer: <ModalCardFooterActions cancel={{ onPress: onClose, disabled: pending }} status={failure} statusTestID="ask-somebody.failure"
                 lead={!adviser || failure ? null : <FooterNote person={adviser.kind === 'person'} name={adviser.name} />}>
                 <RoundButton testID="ask-somebody.ask" title={adviser ? t('askSomebody.ask', { name: adviser.name }) : t('sideQuestion.ask')}
-                    disabled={!adviser || pending} loading={pending} action={ask} />
+                    disabled={!adviser || pending || shareFirst !== null} loading={pending} action={ask} />
             </ModalCardFooterActions> });
-    }, [adviser, ask, count, failure, onClose, pending, screen, setChrome, subtitle]);
+    }, [adviser, ask, count, failure, onClose, pending, screen, setChrome, shareFirst !== null, subtitle]);
 
     return <View style={{ paddingHorizontal: gutter }}>
         {screen === 'who' ? <ContextualStartComposerBody model={composer} choice="single" whoLabel={t('askSomebody.who')}
@@ -276,7 +348,7 @@ function BoundWindow(props: WindowProps & Readonly<{
             question={<></>} />
             : screen === 'passages' ? <QuestionContextPassages lifetime={passageLifetime} occurrences={occurrences} picked={value.picked} onToggle={togglePassage} />
             : <AskSomebodyForm picks={shownPicks} loading={loading} cards={cards} sources={titles}
-                value={{ ...value, pick: chosenId }} canGive={false} access={access} approvalsStay={props.approvalsStay} disabled={pending}
+                value={{ ...value, pick: chosenId }} give={give} shareFirst={shareFirst} access={access} approvalsStay={props.approvalsStay} disabled={pending}
                 onChange={({ pick, ...change }) => {
                     if (pick) pressPick(pick);
                     if (Object.keys(change).length > 0) {
@@ -302,12 +374,32 @@ function FooterNote({ person, name }: Readonly<{ person: boolean; name: string }
     </View>;
 }
 
-type SourcePreview = SourceAccess | 'refused' | 'unknown';
+type SourcePreview = Readonly<{
+    access: SourceAccess | 'refused' | 'unknown';
+    /** What they may do in that chat now; absent where the Home doesn't say. */
+    read?: boolean; answer?: boolean;
+}>;
 
-function useSourceAccess(binding: ServerAccountScopeLifetime | null, accountId: string | null, sessionIds: readonly string[]): SourceAccess | null {
-    const requests = React.useMemo(() => new Map<string, Promise<SourcePreview>>(), [binding]);
+/** Whether each question can be given away at all: only by who owns its Session. */
+function useGiveAvailability(scope: ServerAccountScopeLifetime['scope'], items: readonly AskSomebodyItem[], enabled: boolean) {
+    const [known, setKnown] = React.useState<ReadonlyMap<AskSomebodyItem, 'yes' | 'no' | 'notKnown'>>(new Map());
+    React.useEffect(() => {
+        if (!enabled) return;
+        let active = true;
+        void Promise.all(items.map(async item => {
+            const asking = readGivable(scope, item);
+            return [item, asking ? await readQuestionHandoverAvailability(asking).catch(() => 'notKnown' as const) : 'no'] as const;
+        })).then(entries => { if (active) setKnown(new Map(entries)); });
+        return () => { active = false; };
+    }, [enabled, items, scope]);
+    return known;
+}
+
+function useSourceAccess(binding: ServerAccountScopeLifetime | null, accountId: string | null, sessionIds: readonly string[]) {
+    const [check, recheck] = React.useReducer((value: number) => value + 1, 0);
+    const requests = React.useMemo(() => new Map<string, Promise<SourcePreview>>(), [binding, check]);
     const selection = React.useMemo(() => ({ requests, accountId, sessionIds }), [requests, accountId, sessionIds]);
-    const [known, setKnown] = React.useState<Readonly<{ selection: typeof selection; access: SourceAccess }> | null>(null);
+    const [known, setKnown] = React.useState<Readonly<{ accountId: string; sessionIds: readonly string[]; access: SourceAccess | null; rights: ReadonlyMap<string, SourcePreview> }> | null>(null);
     React.useEffect(() => {
         if (!binding || !accountId) return;
         let active = true;
@@ -320,24 +412,28 @@ function useSourceAccess(binding: ServerAccountScopeLifetime | null, accountId: 
                     subjects: [{ kind: 'account', accountId }], includeRecipientReadAccess: true,
                 }).then((result): SourcePreview => {
                     const candidate = result.candidates.find(({ subject }) => subject.kind === 'account' && subject.accountId === accountId);
-                    if (candidate?.canReadSession === true) return 'open';
-                    if (candidate?.canReadSession !== false) return candidate?.reason ? 'refused' : 'unknown';
-                    return candidate.reason === null ? 'offer' : 'stays';
-                }, (): SourcePreview => 'unknown');
+                    const rights = { read: candidate?.canReadSession, answer: candidate?.canAnswerQuestion };
+                    if (candidate?.canReadSession === true) return { access: 'open', ...rights };
+                    if (candidate?.canReadSession !== false) return { access: candidate?.reason ? 'refused' : 'unknown', ...rights };
+                    return { access: candidate.reason === null ? 'offer' : 'stays', ...rights };
+                }, (): SourcePreview => ({ access: 'unknown' }));
                 requests.set(key, preview);
             }
             return preview;
         });
-        void Promise.all(previews).then(results => {
-            if (!active || !binding.isCurrent() || results.length === 0) return;
+        void Promise.all(previews).then(found => {
+            if (!active || !binding.isCurrent() || found.length === 0) return;
+            const results = found.map(preview => preview.access);
             // One that can't be opened to them keeps the switch away; one that isn't known says nothing about the others.
             const access = results.every(result => result === 'open') ? 'open' : results.includes('stays') ? 'stays'
                 : results.includes('offer') && !results.includes('refused') ? 'offer' : null;
-            if (access) setKnown({ selection, access });
+            setKnown({ accountId, sessionIds, access, rights: new Map(sessionIds.map((sessionId, index) => [sessionId, found[index]!])) });
         });
         return () => { active = false; };
     }, [accountId, binding, requests, selection, sessionIds]);
-    return known?.selection === selection ? known.access : null;
+    // What was known stands while it is read again, so nothing jumps after the Share sheet closes.
+    const current = known?.accountId === accountId && known.sessionIds === sessionIds ? known : null;
+    return { access: current?.access ?? null, rights: current?.rights ?? null, recheck };
 }
 
 function QuestionContextPassages(props: Readonly<{
@@ -351,6 +447,7 @@ function QuestionContextPassages(props: Readonly<{
 }
 
 const NO_PEOPLE: readonly SelectionListOption[] = [];
+const NOTHING_GONE: ReadonlySet<string> = new Set();
 
 function noop() {}
 

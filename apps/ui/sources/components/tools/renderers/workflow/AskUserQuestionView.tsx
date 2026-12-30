@@ -1,3 +1,5 @@
+import { SessionQuestionHandoverRouteContext } from '@/components/sessions/shell/SessionQuestionHandoverRouteContext';
+import { readSessionQuestionHandoverClaim } from '@/hooks/session/sessionRouteServerScope';
 import { Typography } from '@/constants/Typography';
 import { pendingRequestOccurrenceFacts, pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
 import * as React from 'react';
@@ -33,7 +35,7 @@ import { matchesQuestionFormRequest, PresentedQuestionRequest, useQuestionForm, 
 import { ReadyQuestionEntry, useQuestionFootNote, useQuestionSendGroup, WaitingQuestionEntry, type GroupedQuestionResult } from './QuestionSendGroup';
 import { watchQuestionWithdrawal } from './watchQuestionWithdrawal';
 import { areAllQuestionsAnswered, buildQuestionFormAnswers, editFreeformAnswer, resolveFreeformAnswer } from './questionAnswers';
-import { describeQuestionResponseFailure, readQuestionSendFailure, sendQuestionAnswer } from './sendQuestionAnswer';
+import { describeQuestionResponseFailure, questionHandoverClaim, readQuestionSendFailure, sendQuestionAnswer } from './sendQuestionAnswer';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/machineContributionRegistryProjection';
@@ -73,6 +75,7 @@ import { useQuestionHelp } from '@/components/questions/askSomebody/useQuestionH
 import { QuestionAnswerPage, QuestionHeldAnswer, QuestionKeptPicture } from './QuestionAnswerMedia';
 import { QuestionFields, QuestionNoteField, QuestionOwnAnswerField, type OwnAnswerPlace } from './QuestionFields';
 import { TellLeadNote } from './TellLeadNote';
+import { readSessionQuestionHandoverV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { useAskUserQuestionAnsweredByLabel, useAskUserQuestionHandler } from './useAskUserQuestionHandler';
 import {
     describeChosenMeaning,
@@ -659,9 +662,12 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const questionScope = accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null;
     const runId = executionRun?.executionRunId;
     const runRequestDate = tool.permission?.date ?? null;
-    const formRequest = React.useMemo(() => runId && toolCallId
-        ? { id: toolCallId, turnId: transcriptTurnId, createdAt: runRequestDate }
-        : request, [request, runId, runRequestDate, toolCallId, transcriptTurnId]);
+    const handoverRoute = React.useContext(SessionQuestionHandoverRouteContext);
+    const formRequest = React.useMemo(() => {
+        if (runId && toolCallId) return { id: toolCallId, turnId: transcriptTurnId, createdAt: runRequestDate };
+        const claim = readSessionQuestionHandoverClaim(handoverRoute, { sessionId, serverId: source.serverId }, request);
+        return request && claim ? { ...request, ...claim } : request;
+    }, [handoverRoute, request, runId, runRequestDate, sessionId, source.serverId, toolCallId, transcriptTurnId]);
     const questionForm = useQuestionForm(questionScope, runId ? { runId } : sessionId, formRequest ?? tellLeadRequest, eligible, presentation);
     const { state: form, previousDraft, update: updateForm, applyPageProposal, takeHeldProposal, markPersonEdit, canEdit, isEditor, otherPresentation } = questionForm;
     // The form leaves this row for the composer or Work after it was laid out here: the row gives back its room.
@@ -686,10 +692,12 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const computerAway = sleepingComputer !== null
         || (!containsSecret && eligible && executionRun === undefined && !waitingAnswerState && (sourceInteraction.machineOffline === true || answeredAfterResume));
     const canInteract = eligible && !waitingAnswerState && canEdit && !submissionOutcome && !isSubmitting && !answerUnconfirmed;
-    const primaryAnswerRef = usePendingPromptPrimaryFocus(toolCallId, executionRun === undefined && canInteract, messageId, pendingRequestOccurrenceFacts(request));
+    const primaryAnswerRef = usePendingPromptPrimaryFocus(toolCallId, executionRun === undefined && canInteract, messageId, pendingRequestOccurrenceFacts(formRequest ?? request));
     const questionV1 = activeMatchingRequest?.questionV1 ?? completedRequest?.questionV1;
-    const handler = useAskUserQuestionHandler(isRunning ? activeMatchingRequest?.currentHandler : undefined, source.serverId ?? null,
-        isRunning && activeMatchingRequest?.questionV1 && sessionId
+    // Whoever a person gave the question to stands on its own strip below the choices.
+    const givenAway = readSessionQuestionHandoverV1(activeMatchingRequest?.currentHandler) !== undefined;
+    const handler = useAskUserQuestionHandler(isRunning && !givenAway ? activeMatchingRequest?.currentHandler : undefined, source.serverId ?? null,
+        isRunning && !givenAway && activeMatchingRequest?.questionV1 && sessionId
             ? { sessionId, questionV1: activeMatchingRequest.questionV1 } : undefined);
     const answeredByLabel = useAskUserQuestionAnsweredByLabel(tool.permission?.status === 'approved' ? tool.permission.answeredBy : undefined, source.serverId ?? null);
     const rememberAnchorRef = React.useRef<View>(null);
@@ -714,7 +722,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         return asker ? { ...questionScope, ...asker, requestId: formRequest.id, ...pendingRequestOccurrenceFacts(formRequest) } : null;
     }, [formRequest, questionScope, runId, sessionId, showsQuestionHelp]);
     const questionHelp = useQuestionHelp({
-        scope: occurrence ? questionScope : null, occurrence, questions, editor: questionForm, canAnswer: canInteract,
+        scope: occurrence ? questionScope : null, occurrence, questions, editor: questionForm, canAnswer: canInteract, request: sessionId ? activeMatchingRequest : null,
     });
     const attachedTerminalSecondaryAction = declaredDialog?.terminalSecondaryAction;
     const canOpenAttachedTerminal = Boolean(
@@ -807,7 +815,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
 
             const outcome = await sendQuestionAnswer({
                 answer: actions.answerUserAction,
-                request,
+                request: formRequest ?? request,
                 payload: { answers, answerDetails },
                 ...(containsSecret ? { liveQuestionAnswer: true } : {}),
                 requestKey: answerRequestKey,
@@ -890,6 +898,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         toolCallId,
         answerRequestKey,
         request,
+        formRequest,
         isEditor,
         updateForm,
         containsSecret,
@@ -905,9 +914,11 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 return () => send({ requestId: toolCallId, approved: false });
             }
             if (!sessionId || !actions || !request || !currentFacts.current.request || !matchesQuestionFormRequest(currentFacts.current.request, request)) return null;
+            const decline = formRequest ?? request;
             return () => actions.answerUserAction({ id: toolCallId, decision: 'reject',
-                ...(request.turnId ? { turnId: request.turnId } : {}),
-                ...(request.createdAt === null ? {} : { requestCreatedAt: request.createdAt }) });
+                ...questionHandoverClaim(decline),
+                ...(decline.turnId ? { turnId: decline.turnId } : {}),
+                ...(decline.createdAt === null ? {} : { requestCreatedAt: decline.createdAt }) });
         })();
         if (!respond) return;
         updateForm(current => ({ ...current, busy: true }));
@@ -924,7 +935,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         } finally {
             updateForm(current => ({ ...current, busy: false }));
         }
-    }, [sessionId, toolCallId, actions, executionRun, canInteract, source, answerRequestKey, request, isEditor, updateForm, grouped, groupedQuestionId, settleGroupedQuestion, requestAccountId]);
+    }, [sessionId, toolCallId, actions, executionRun, canInteract, source, answerRequestKey, request, formRequest, isEditor, updateForm, grouped, groupedQuestionId, settleGroupedQuestion, requestAccountId]);
 
     // In a set the window has the one Send, and leaving a question out needs no button of its own.
     const showActions = presentation !== 'set' && (canInteract || isSubmitting || answerUnconfirmed);

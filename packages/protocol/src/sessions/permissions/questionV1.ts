@@ -7,9 +7,30 @@ import * as sessionPermissions from './v1.js';
 
 const NonemptyText = z.string().check(z.trim(), z.minLength(1));
 
-export const SessionQuestionHandlerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('person'), accountId: z.optional(sessionPermissions.SessionPermissionAccountIdV1Schema) }),
+/** The one ordinary message that gave this question away; the giver's own client makes the id before giving and posts it afterwards. */
+export const SessionQuestionHandoverMessageV1Schema = lazyZodSchema(() => z.strictObject({
+    localId: NonemptyText,
+    /** The Discussion the message goes to; absent for an ordinary Session message. */
+    discussionId: z.optional(NonemptyText),
+}));
+export type SessionQuestionHandoverMessageV1 = z.infer<typeof SessionQuestionHandoverMessageV1Schema>;
+
+const SessionQuestionHandoverV1Schema = lazyZodSchema(() => z.strictObject({
+    ...SessionQuestionHandoverMessageV1Schema.shape,
+    byAccountId: sessionPermissions.SessionPermissionAccountIdV1Schema,
+}));
+
+/** Whom a person may give a question to; the recorded giver comes from the authenticated caller. */
+export const SessionQuestionHandoverRecipientV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('person'), accountId: sessionPermissions.SessionPermissionAccountIdV1Schema }),
     z.strictObject({ kind: z.literal('session'), sessionId: NonemptyText }),
+]));
+export type SessionQuestionHandoverRecipientV1 = z.infer<typeof SessionQuestionHandoverRecipientV1Schema>;
+
+export const SessionQuestionHandlerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('person'), accountId: z.optional(sessionPermissions.SessionPermissionAccountIdV1Schema),
+        handover: z.optional(SessionQuestionHandoverV1Schema), retiredHandoverLocalId: z.optional(NonemptyText) }),
+    z.strictObject({ kind: z.literal('session'), sessionId: NonemptyText, handover: z.optional(SessionQuestionHandoverV1Schema) }),
     z.strictObject({
         kind: z.literal('automation'),
         accountId: z.optional(sessionPermissions.SessionPermissionAccountIdV1Schema),
@@ -18,6 +39,22 @@ export const SessionQuestionHandlerV1Schema = lazyZodSchema(() => z.discriminate
     }),
 ]));
 export type SessionQuestionHandlerV1 = z.infer<typeof SessionQuestionHandlerV1Schema>;
+
+export function readSessionQuestionHandoverV1(handler: SessionQuestionHandlerV1 | undefined):
+    z.infer<typeof SessionQuestionHandoverV1Schema> | undefined {
+    return handler?.kind === 'person' || handler?.kind === 'session' ? handler.handover : undefined;
+}
+
+/** The message the new giving replaces, including the last one a person took back. */
+export function readSessionQuestionHandoverPredecessorV1(handler: SessionQuestionHandlerV1 | undefined): string | undefined {
+    return readSessionQuestionHandoverV1(handler)?.localId ?? (handler?.kind === 'person' ? handler.retiredHandoverLocalId : undefined);
+}
+
+/** A manager holds a question through Follow. A question given away goes by its own message. */
+export function isSessionQuestionManagerHandlerV1(handler: SessionQuestionHandlerV1 | undefined):
+    handler is Extract<SessionQuestionHandlerV1, { kind: 'session' }> & { handover?: undefined } {
+    return handler?.kind === 'session' && !handler.handover;
+}
 
 export const SessionQuestionKindV1Schema = lazyZodSchema(() => z.enum([
     'wording', 'pictures', 'money', 'customer_message',

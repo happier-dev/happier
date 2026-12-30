@@ -601,6 +601,26 @@ describe('ActionExecutor API token grant admission', () => {
     }
   });
 
+  it('names the occurrence and the giving in a give or take back and never carries an answer with it', () => {
+    const occurrence = { id: 'q1', requestCreatedAt: 200 };
+    const handover = { to: { kind: 'person', accountId: 'sam' }, message: { localId: 'm1', discussionId: 'd1' } };
+    const give = { ...occurrence, disposition: 'hand_over', handover };
+    const takeBack = { ...occurrence, disposition: 'take_back', handoverLocalId: 'm1' };
+    for (const accepted of [give, { ...give, handoverLocalId: 'm0' }, takeBack]) {
+      expect(SessionUserActionAnswerRpcParamsV1Schema.parse(accepted)).toEqual(accepted);
+    }
+    for (const refused of [
+      { ...occurrence, disposition: 'hand_over' },
+      { ...occurrence, disposition: 'take_back' },
+      { id: 'q1', disposition: 'hand_over', handover },
+      { id: 'q1', disposition: 'take_back', handoverLocalId: 'm1' },
+      { ...give, answers: { branch: ['dev'] } },
+      { ...takeBack, approved: true },
+      { ...give, handover: { ...handover, to: { kind: 'automation' } } },
+      { ...give, handover: { ...handover, byAccountId: 'somebody-else' } },
+    ]) expect(SessionUserActionAnswerRpcParamsV1Schema.safeParse(refused).success, JSON.stringify(refused)).toBe(false);
+  });
+
   it.each(['approved_for_session', 'abort'] as const)('preserves %s and response metadata at the Session RPC boundary', async (decision) => {
     const requests: SessionPermissionRespondRpcParamsV1[] = [];
     const sessionPermissionRespond: NonNullable<ActionExecutorDeps['sessionPermissionRespond']> = async (args) => {

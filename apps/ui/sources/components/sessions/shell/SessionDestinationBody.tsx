@@ -19,7 +19,7 @@ import {
 } from '@/components/workspaceCockpit/session/sessionCockpitState';
 import { useMobileWorkspaceExperienceState } from '@/components/workspaceCockpit/useMobileWorkspaceExperienceState';
 import { getTempData } from '@/utils/sessions/tempDataStore';
-import { createSessionRouteServerScope, readSessionRouteJumpSeq } from '@/hooks/session/sessionRouteServerScope';
+import { createSessionRouteServerScope, readSessionQuestionHandoverRoute, readSessionRouteJumpSeq } from '@/hooks/session/sessionRouteServerScope';
 import { resolveSessionRouteAuthRecoveryState } from '@/hooks/session/sessionRouteAuthRecovery';
 import { SessionRouteHydrationPublication, useReadSessionRouteHydration } from '@/hooks/session/useHydrateSessionForRoute';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -45,6 +45,8 @@ import { selectSessionViewShellSessionForRouteState } from '@/components/session
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { readPromptLinkOffer, readPromptLinkTextParam } from '@/components/appShell/workspace/promptLinkParams';
 import { SessionPromptLinkOfferContext } from '@/components/sessions/composerBanners/PromptLinkComposerBanner';
+
+import { SessionQuestionHandoverLanding, SessionQuestionHandoverRouteContext } from './SessionQuestionHandoverRouteContext';
 
 type InitialMobileSurfaceHintCache = Readonly<{
     sessionId: string;
@@ -125,6 +127,10 @@ type SessionDestinationParams = {
         sha?: string | string[];
         recoveryDataId?: string | string[];
         prompt?: string | string[];
+        requestId?: string | string[];
+        turnId?: string | string[];
+        requestCreatedAt?: string | string[];
+        handoverLocalId?: string | string[];
 };
 
 export function SessionDestinationBody(props: SessionDestinationBodyProps = {}) {
@@ -212,6 +218,10 @@ export function SessionDestinationBody(props: SessionDestinationBodyProps = {}) 
     const promptLinkContext = React.useMemo(() => promptLinkOffer && routeSessionAddress
         ? { address: routeSessionAddress, offer: promptLinkOffer } : null, [promptLinkOffer, routeSessionAddress]);
     const sessionSurfaceKey = routeSessionAddress ? sessionAddressKey(routeSessionAddress) : null;
+    const { serverId: questionServerId, requestId, turnId, requestCreatedAt, handoverLocalId } = params;
+    const questionHandoverRoute = React.useMemo(() => readSessionQuestionHandoverRoute({
+        id: sessionId, serverId: questionServerId, requestId, turnId, requestCreatedAt, handoverLocalId,
+    }), [sessionId, questionServerId, requestId, turnId, requestCreatedAt, handoverLocalId]);
     // Companion has no feature of its own, so a Companion route hint claims the
     // Cockpit experience as soon as the route resolves to an exact Session
     // address; the Board content it presents stays behind `sessions.board`.
@@ -306,7 +316,7 @@ export function SessionDestinationBody(props: SessionDestinationBodyProps = {}) 
                             routeKind: revealDetails ? 'details' : 'index',
                             activeRightTabId: surfaceFacts.activeRightTabId,
                             detailsTargetPresent: surfaceFacts.detailsTargetPresent,
-                            persistedSurface: props.messageTarget ? 'chat' : initialMobileSurfaceHint,
+                            persistedSurface: props.messageTarget || questionHandoverRoute ? 'chat' : initialMobileSurfaceHint,
                             terminalTabAvailable,
                         })}
                         jumpToSeq={jumpToSeq}
@@ -322,5 +332,9 @@ export function SessionDestinationBody(props: SessionDestinationBodyProps = {}) 
             )}
         </TranscriptSameSessionHandoffProvider>;
     }
-    return <>{body}<SessionRouteHydrationPublication hydration={routeHydrationState} /></>;
+    return <SessionQuestionHandoverRouteContext.Provider value={questionHandoverRoute}>
+        {questionHandoverRoute && <SessionQuestionHandoverLanding route={questionHandoverRoute} />}
+        {body}
+        <SessionRouteHydrationPublication hydration={routeHydrationState} />
+    </SessionQuestionHandoverRouteContext.Provider>;
 }

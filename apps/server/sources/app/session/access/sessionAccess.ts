@@ -845,7 +845,10 @@ function createOwnerEffectiveSessionAccess(accountId: string, row: SessionAccess
 }
 
 /** Single-operation callers consume the same batch-of-one capability decision. */
-export async function resolveSessionAccessForOperation(reader: Tx, input: SessionAccessOperationInput): Promise<SessionAccessOperationDecision> {
+export async function resolveSessionAccessForOperation(
+    reader: Tx,
+    input: SessionAccessOperationInput,
+): Promise<SessionAccessOperationDecision> {
     const auth = input.authentication;
     if (
         input.row !== undefined
@@ -869,13 +872,23 @@ export async function resolveSessionAccessForOperation(reader: Tx, input: Sessio
 }
 
 type SessionRecipientReadAccess = "allowed" | "conditional" | "denied";
+type SessionRecipientQuestionAccess = Readonly<{
+    transcriptAccess: SessionRecipientReadAccess;
+    canAnswerQuestion?: boolean;
+}>;
 
-/** A recipient's transcript access without borrowing the manager's credential. */
+function classifyRecipientCapability(decision: SessionAccessOperationDecision): SessionRecipientReadAccess {
+    if (decision.status === "allowed") return "allowed";
+    if (decision.status === "authentication_required" || decision.status === "authentication_unavailable") return "conditional";
+    return "denied";
+}
+
+/** Manager inspection shares access facts for the listed recipients without borrowing the viewer's credential. */
 export async function readSessionRecipientTranscriptAccessInTx(tx: Tx, input: Readonly<{
     sessionId: string;
     accountIds: readonly string[];
-}>): Promise<ReadonlyMap<string, SessionRecipientReadAccess>> {
-    const verdicts = new Map<string, SessionRecipientReadAccess>();
+}>): Promise<ReadonlyMap<string, SessionRecipientQuestionAccess>> {
+    const verdicts = new Map<string, SessionRecipientQuestionAccess>();
     const authentication = backgroundDeliveryAuthentication();
     const accountIds = [...new Set(input.accountIds)];
     for (let offset = 0; offset < accountIds.length; offset += SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE) {
@@ -887,13 +900,15 @@ export async function readSessionRecipientTranscriptAccessInTx(tx: Tx, input: Re
             accountId: batch[0]!, teams: sessionGrantTeams(row), authentication,
         });
         for (const accountId of batch) {
-            const [decision] = await resolveSessionAccessCapabilityDecisionsFromRow(
-                tx, { accountId, sessionId: input.sessionId, authentication }, [{ capability: "readTranscript" }], row, teamQualifications,
+            const [read, answer] = await resolveSessionAccessCapabilityDecisionsFromRow(
+                tx, { accountId, sessionId: input.sessionId, authentication },
+                [{ capability: "readTranscript" }, { capability: "submitAgentInput" }], row, teamQualifications,
             );
-            const status = decision!.status;
-            if (status === "allowed") verdicts.set(accountId, "allowed");
-            else if (status === "authentication_required" || status === "authentication_unavailable") verdicts.set(accountId, "conditional");
-            else verdicts.set(accountId, "denied");
+            const answerAccess = classifyRecipientCapability(answer!);
+            verdicts.set(accountId, {
+                transcriptAccess: classifyRecipientCapability(read!),
+                canAnswerQuestion: answerAccess === "conditional" ? undefined : answerAccess === "allowed",
+            });
         }
     }
     return verdicts;

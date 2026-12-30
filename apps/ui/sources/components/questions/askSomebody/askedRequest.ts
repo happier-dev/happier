@@ -1,6 +1,7 @@
 import type { DiscussionMessageContentV1, DiscussionMessagePartV1, DiscussionTextMessageContentV1 } from '@happier-dev/protocol/discussions/content';
 import { MENTION_KIND_V1, readMentionRefOpaqueForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 
+import { readSessionQuestionHandoverRoute, type SessionQuestionHandoverRoute } from '@/hooks/session/sessionRouteServerScope';
 import { buildComposerSessionReferenceSelection } from '@/sync/domains/input/composerReferenceSelection';
 
 /**
@@ -24,12 +25,31 @@ export type AskedRequest = Readonly<{
     picked: readonly string[];
     /** The chats behind the questions, only when the person can open them. */
     sources: readonly AskedSource[];
+    /** The question itself was given to them: where it waits, and the giving that their answer belongs to. */
+    given?: SessionQuestionHandoverRoute;
 }>;
 
 const text = (value: string): DiscussionMessagePartV1 => ({ t: 'text', text: value.normalize('NFC') });
 const QUOTE = '\n\n> ';
 const OPTION = /^\n {3}(\d+)\. $/;
 const BETWEEN_LABEL_AND_DESCRIPTION = ' — ';
+
+const GIVEN = /^\n\n\[([^\]]*)\]\(([^)]+)\)$/;
+
+/** The last part of a question that was given away: its chat's name, linked to the question with the giving's id. */
+export const writeGivenLink = (chat: string, link: string): DiscussionMessagePartV1 => text(`\n\n[${chat.replace(/[[\]\n]/g, ' ').trim()}](${link})`);
+
+function readGivenLink(value: string | null): Readonly<{ chat: string; route: SessionQuestionHandoverRoute }> | null {
+    const [, chat, link] = GIVEN.exec(value ?? '') ?? [];
+    const [, id, query] = /\/session\/([^/?#]+)\?([^#]+)$/.exec(link ?? '') ?? [];
+    if (chat === undefined || !id || !query) return null;
+    try {
+        const route = readSessionQuestionHandoverRoute({ ...Object.fromEntries(new URLSearchParams(query)), id: decodeURIComponent(id) });
+        return route ? { chat, route } : null;
+    } catch {
+        return null;
+    }
+}
 
 /** Everything after the mention. `sourceLabel` stands before each chat's link, in the sender's language. */
 export function writeAskedRequest(request: AskedRequest, sourceLabel: string): DiscussionMessagePartV1[] {
@@ -85,6 +105,8 @@ export function readAskedRequest(content: DiscussionMessageContentV1 | null | un
         questions.push(entry);
     } while (many && peek() === `\n\n${questions.length + 1}. `);
 
+    const given = parts.at(-1)?.t === 'text' ? readGivenLink(peek(parts.length - 1 - at)) : null;
+    if (given) parts.pop();
     let line = '';
     const first = peek();
     if (first?.startsWith('\n\n') && first !== QUOTE && parts[at + 1]?.t !== 'reference') line = take()!.slice(2);
@@ -104,7 +126,8 @@ export function readAskedRequest(content: DiscussionMessageContentV1 | null | un
         sources.push({ sessionId, title: reference.reference.label ?? '' });
         at += 2;
     }
-    return { questions, line, picked, sources };
+    if (!given) return { questions, line, picked, sources };
+    return { questions, line, picked, sources: [{ sessionId: given.route.sessionId, title: given.chat }], given: given.route };
 }
 
 /** What the person answers to one question: a choice, their own words, both, or that they can't say. */

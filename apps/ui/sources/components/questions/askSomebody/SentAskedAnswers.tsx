@@ -22,7 +22,7 @@ export function SentAskedAnswers({ answers }: Readonly<{ answers: ReturnType<typ
         <View style={styles.words}>
             <Text variant="body" emphasis="semiBold" numberOfLines={3}>{sent.said ?? t('askSomebody.you.couldNotSay')}</Text>
             <Text variant="body" numberOfLines={2} style={styles.quiet}>{sent.question}</Text>
-            <Text variant="body" style={styles.quiet}>{t('askSomebody.you.hasIt', { name: sent.to })}</Text>
+            <Text variant="body" style={styles.quiet}>{sent.counts === 'waits' ? t('askSomebody.you.waits') : t(sent.counts ? 'askSomebody.you.fromYou' : 'askSomebody.you.hasIt', { name: sent.to })}</Text>
         </View>
     </View> : null)}</>;
 }

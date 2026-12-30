@@ -2,7 +2,7 @@ import { pendingRequestOccurrenceFacts, type PendingRequestOccurrence } from '@h
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 
 import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
-import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { readRegisteredStorageState, subscribeRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import type { StorageState } from '@/sync/store/types';
@@ -19,9 +19,12 @@ export function projectPublishedQuestionOccurrences(
         .map(request => ({ ...scope, sessionId, requestId: request.id, ...pendingRequestOccurrenceFacts(request) }));
 }
 
-function readPublishedQuestionSource(state: StorageState | null, scope: ServerAccountScope, sessionId: string): Session | null {
+function readPublishedQuestionSource(
+    state: StorageState | null, scope: ServerAccountScope, sessionId: string,
+    lifetime = readCurrentServerCredentialAccountScopeLifetime(scope.serverId),
+): Session | null {
     if (!state || !areServerAccountScopesEqual(state.sessionLocalStateScope, scope)
-        || readCurrentServerCredentialAccountScopeLifetime(scope.serverId)?.scope.accountId !== scope.accountId) return null;
+        || !lifetime?.isCurrent() || !areServerAccountScopesEqual(lifetime.scope, scope)) return null;
     const activeServerId = state.sessionLocalStateScope?.serverId;
     const session = selectHomeQualifiedSession(state, sessionId, scope.serverId, activeServerId);
     if (!session || !isSessionContentReadable(readSessionContentAvailability(session))) return null;
@@ -33,15 +36,35 @@ export function hasPublishedQuestionSource(scope: ServerAccountScope, sessionId:
     return session !== null && (session.agentState != null || session.pendingUserActionRequestCount === 0);
 }
 
-function read(state: StorageState | null, scope: ServerAccountScope, sessionId: string): readonly PendingRequestOccurrence[] | null {
+function readPublishedQuestions(
+    state: StorageState | null, scope: ServerAccountScope, sessionId: string, lifetime?: ServerAccountScopeLifetime,
+) {
     if (!state) return null;
-    const session = readPublishedQuestionSource(state, scope, sessionId);
+    const session = readPublishedQuestionSource(state, scope, sessionId, lifetime);
     if (!session) return null;
     const activeServerId = state.sessionLocalStateScope?.serverId;
     const requests = listPendingRequestListsFromSession(session, undefined,
         () => readStoredSessionTranscriptForAddress(state, { serverId: scope.serverId, sessionId }, { activeServerId })).userActionRequests;
+    return { session, requests };
+}
+
+function read(state: StorageState | null, scope: ServerAccountScope, sessionId: string): readonly PendingRequestOccurrence[] | null {
+    const source = readPublishedQuestions(state, scope, sessionId);
+    if (!source) return null;
+    const { session, requests } = source;
     if (session.agentState == null && (session.pendingUserActionRequestCount ?? 0) > requests.length) return null;
     return projectPublishedQuestionOccurrences(scope, sessionId, requests);
+}
+
+/** For retaining an answer from a shared form, read the same open question the form can see. */
+export function readPublishedQuestionForAnswer(
+    lifetime: ServerAccountScopeLifetime, sessionId: string,
+    occurrence: Readonly<{ requestId: string; turnId?: string; requestCreatedAt: number }>,
+): SessionPendingRequest | undefined {
+    return readPublishedQuestions(readRegisteredStorageState(), lifetime.scope, sessionId, lifetime)?.requests.find(request =>
+        request.id === occurrence.requestId && request.turnId === occurrence.turnId
+        && (request.createdAt === null || request.createdAt === occurrence.requestCreatedAt)
+        && resolvePendingRequestAttentionReasonV1(request) === 'user_action_required');
 }
 
 export function readPublishedQuestionOccurrences(scope: ServerAccountScope, sessionId: string): readonly PendingRequestOccurrence[] | null {

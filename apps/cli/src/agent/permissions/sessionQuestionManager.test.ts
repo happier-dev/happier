@@ -64,6 +64,17 @@ describe('question owner manager decision', () => {
         },
     );
 
+    it('admits exactly the Session of this Account that was given the question, whatever its manager settings', async () => {
+        const { sessions, readSession } = corpus();
+        sessions.set('sibling', { ...sessions.get('lead')!, sessionId: 'sibling', answersWorkerQuestions: false });
+        const input = { sessionId: 'worker', accountId: 'account', question: true, lasting: false, readSession,
+            handler: { kind: 'session' as const, sessionId: 'sibling', handover: { localId: 'given', byAccountId: 'account' } } };
+        expect(await admitManagerQuestionAnswer({ ...input, callerSessionId: 'sibling' })).toBe(true);
+        expect(await admitManagerQuestionAnswer({ ...input, callerSessionId: 'manager' })).toBe(false);
+        sessions.set('sibling', { ...sessions.get('sibling')!, accountId: 'other' });
+        expect(await admitManagerQuestionAnswer({ ...input, callerSessionId: 'sibling' })).toBe(false);
+    });
+
     it('allows the next manager after pass-up only while the live manager chain still binds it', async () => {
         const { sessions, readSession } = corpus();
         const input = { sessionId: 'worker', callerSessionId: 'lead', accountId: 'account',

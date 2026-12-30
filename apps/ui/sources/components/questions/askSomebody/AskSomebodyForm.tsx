@@ -5,6 +5,7 @@ import { HappierRadioChoiceList, joinHappierFacts, type HappierRadioChoiceOption
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -56,8 +57,10 @@ export function AskSomebodyForm(props: Readonly<{
     /** The names of the chats the questions come from. */
     sources: readonly string[];
     value: AskSomebodyValue;
-    /** Giving the answer away; absent where nobody but the person may answer. */
-    canGive: boolean;
+    /** Giving the answer away; absent where nobody but the person may answer. `closed` says why none of these can go to this one. */
+    give: Readonly<{ closed: string | null }> | null;
+    /** They can't answer in the chats yet, which giving needs. Nothing is opened to them without this press. */
+    shareFirst: Readonly<{ count: number; line: string; onShare: () => void }> | null;
     /** Whether the chosen person can open those chats: `offer` leaves it to the switch, null says nothing. */
     access: SourceAccess | null;
     onChange: (change: Partial<AskSomebodyValue>) => void;
@@ -79,8 +82,10 @@ export function AskSomebodyForm(props: Readonly<{
     const opened = props.access === 'open' || (props.access === 'offer' && value.share);
     const options = React.useMemo<HappierRadioChoiceOption[]>(() => props.picks.map(entry => ({ id: entry.id, title: entry.name,
         tag: entry.tag, description: entry.line, leading: entry.mark })), [props.picks]);
-    const given = value.mayAnswer ? cards.filter(card => !card.stays) : [];
-    const kept = value.mayAnswer ? cards.filter(card => card.stays) : [];
+    const giving = value.mayAnswer && props.give !== null && props.give.closed === null;
+    const given = giving ? cards.filter(card => !card.stays) : [];
+    const kept = giving ? cards.filter(card => card.stays) : [];
+    const shareFirst = giving && person ? props.shareFirst : null;
 
     return <View style={styles.form}>
         <View style={styles.who}>
@@ -92,12 +97,13 @@ export function AskSomebodyForm(props: Readonly<{
                 onPress={props.onSomebodyElse} />
         </View>
         {pick ? <View style={styles.mode}>
-            {props.canGive ? <SegmentedTabBar<'mine' | 'theirs'> role="radiogroup" accessibilityLabel={t('askSomebody.sendMode')}
-                testIDPrefix="ask-somebody.mode" activeTabId={value.mayAnswer ? 'theirs' : 'mine'} labelSize="field"
-                tabs={[{ id: 'mine', label: t('askSomebody.iSend', { count }) }, { id: 'theirs', label: t('askSomebody.theyAnswer', { count }) }]}
+            {props.give ? <SegmentedTabBar<'mine' | 'theirs'> role="radiogroup" accessibilityLabel={t('askSomebody.sendMode')}
+                testIDPrefix="ask-somebody.mode" activeTabId={giving ? 'theirs' : 'mine'} disabled={props.disabled} labelSize="field"
+                tabs={[{ id: 'mine', label: t('askSomebody.iSend', { count }) }, { id: 'theirs', label: t('askSomebody.theyAnswer', { count }),
+                    disabled: props.give.closed !== null, unavailableReason: props.give.closed ?? undefined }]}
                 onSelectTab={id => onChange({ mayAnswer: id === 'theirs' })} /> : null}
             <Text testID="ask-somebody.mode.line" variant="body" accessibilityLiveRegion="polite" style={styles.quiet}>
-                {!value.mayAnswer ? t('askSomebody.iSendLine', { name: pick.name })
+                {!giving ? `${props.give?.closed ? `${props.give.closed}. ` : ''}${t('askSomebody.iSendLine', { name: pick.name })}`
                     : person ? t('askSomebody.personAnswersLine', { name: pick.name })
                         : t('askSomebody.agentAnswersLine', { name: pick.name, count })}
             </Text>
@@ -108,7 +114,10 @@ export function AskSomebodyForm(props: Readonly<{
             <Gets icon="check" title={t('askSomebody.getsLine')} />
             {value.picked.map((text, index) => <Passage key={index} text={text} disabled={props.disabled}
                 onRemove={() => onChange({ picked: value.picked.filter((_, at) => at !== index) })} />)}
-            {props.access ? <Gets icon={opened ? 'check' : 'lock'} quiet={!opened} testID="ask-somebody.source"
+            {shareFirst ? <Gets icon="lock" quiet testID="ask-somebody.share-first" title={t('askSomebody.source', { count: chats, title: props.sources[0] ?? '' })} line={shareFirst.line}>
+                <RoundButton testID="ask-somebody.share" size="small" display="secondary" title={t('askSomebody.shareFirst', { count: shareFirst.count })}
+                    disabled={props.disabled} onPress={shareFirst.onShare} />
+            </Gets> : props.access ? <Gets icon={opened ? 'check' : 'lock'} quiet={!opened} testID="ask-somebody.source"
                 title={t('askSomebody.source', { count: chats, title: props.sources[0] ?? '' })}
                 line={props.access === 'open' ? t('askSomebody.alreadyOpen', { name: pick.name, count: chats })
                     : value.share && opened ? t('askSomebody.sourceOpen', { name: pick.name, count: chats }) : t('askSomebody.sourceStays', { count: chats })}>
@@ -120,7 +129,7 @@ export function AskSomebodyForm(props: Readonly<{
             </Gets> : null}
         </View> : null}
         {count > 1 && pick ? <View style={[styles.groups, phone && styles.stacked]}>
-            {value.mayAnswer ? <>
+            {giving ? <>
                 <Cards title={t('askSomebody.mayAnswer', { name: pick.name })} cards={given} columns={kept.length > 0 || phone ? 1 : 2} />
                 <Cards title={t('askSomebody.youAnswer')} cards={kept} columns={given.length > 0 || phone ? 1 : 2} />
             </> : <Cards title={t('askSomebody.looksAt', { name: pick.name })} cards={cards.map(card => ({ ...card, stays: undefined }))} columns={phone ? 1 : 2} />}

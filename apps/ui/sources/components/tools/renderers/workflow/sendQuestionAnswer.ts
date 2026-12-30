@@ -49,6 +49,10 @@ export function sessionQuestionAnswerKey(address: SessionAddress, accountId: str
     });
 }
 
+export function questionHandoverClaim(request: QuestionFormRequest): Readonly<{ handoverLocalId?: string }> {
+    return request.handoverLocalId ? { handoverLocalId: request.handoverLocalId } : {};
+}
+
 export async function sendQuestionAnswer(input: Readonly<{
     answer: SessionTranscriptActions['answerUserAction'];
     request: QuestionFormRequest;
@@ -64,6 +68,7 @@ export async function sendQuestionAnswer(input: Readonly<{
         outcome = await input.answer({
             id: request.id,
             answers: payload.answers,
+            ...questionHandoverClaim(request),
             ...(input.liveQuestionAnswer ? { liveQuestionAnswer: true } : {}),
             ...(request.turnId ? { turnId: request.turnId } : {}),
             ...(request.createdAt === null ? {} : { requestCreatedAt: request.createdAt }),

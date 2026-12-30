@@ -13,7 +13,7 @@ import { deriveSessionFollowInputLocalIdV1, RunFollowOccurrenceV1Schema, resolve
 import type { SessionFollowRunOccurrence } from '@/daemon/sessions/sessionActivityChangedContract';
 import { isFollowDeliveryMutedV1, followDeliveryMuteScopeKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1, type OtherAccountFollowV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
-import type { SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
+import { isSessionQuestionManagerHandlerV1, readSessionQuestionHandoverV1, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionFollowRelationWitnessesV1Schema, type SessionFollowRelationWitnessV1, type SessionFollowSourceOccurrenceWitnessV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
 import { SessionFollowSourceTurnV1Schema, SessionFollowStalledOccurrenceV1Schema, isSessionFollowStalledOccurrenceCurrentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
@@ -560,9 +560,10 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
           && pending.turnId === requestOriginal.turnId && evidence.event.kind === 'needs_you'
           && evidence.event.type !== 'approval' ? pending : null;
         const handler = question?.currentHandler;
-        const routeOriginal = 'sourceRequests' in original && handler?.kind === 'session'
+        const managerHandler = isSessionQuestionManagerHandlerV1(handler) ? handler : undefined;
+        const routeOriginal = 'sourceRequests' in original && managerHandler
           ? { ...original, sourceRequests: { ...original.sourceRequests,
-              requests: original.sourceRequests.requests.map(request => ({ ...request, currentHandler: handler })) } }
+              requests: original.sourceRequests.requests.map(request => ({ ...request, currentHandler: managerHandler })) } }
           : original;
         checkpoint(diagnostic, 'routes', 'started');
         const ordinary: Awaited<ReturnType<typeof readRoutes>> = scoped
@@ -592,7 +593,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         // The source row and its list facts serve only an ordinary edge, an
         // assigned handler, or a rule/default that matches against them. With
         // none, no receiver can be selected, so reading them is work for nobody.
-        const readsSource = !scoped && (ordinary.routes.length > 0 || handler?.kind === 'session'
+        const readsSource = !scoped && (ordinary.routes.length > 0 || managerHandler !== undefined
           || sessionFollowRuleOccurrenceReadsCurrentFactsV1({ ...evaluation, serverId: input.serverId }));
         if (readsSource) {
           ruleFacts ??= await prepareRuleFacts(opened);
@@ -613,8 +614,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         for (const route of ordinary.routes) {
           if (isQuiet && route.relation !== 'manager') continue;
           if (receiverSessionId && route.destinationSessionId !== receiverSessionId) continue;
-          if (route.relation === 'manager' && question?.currentHandler
-            && (question.currentHandler.kind !== 'session' || question.currentHandler.sessionId !== route.destinationSessionId)) continue;
+          if (route.relation === 'manager' && handler && managerHandler?.sessionId !== route.destinationSessionId) continue;
           if (!resolveFollowDeliveryV1({ policies: [route.policy], event: evidence.event }).selected) continue;
           const candidate = candidates.get(route.destinationSessionId) ?? { policies: [], witnesses: [], relations: [] };
           if (route.relation === 'manager') candidate.managerPolicy = route.policy;
@@ -628,11 +628,11 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         }
         // Assignment belongs to the original question, not to permanent W → G
         // membership. Merge its exact handler with all ordinary/rule reasons.
-        if (!scoped && handler?.kind === 'session' && handler.sessionId !== original.sourceSessionId
-          && (!receiverSessionId || handler.sessionId === receiverSessionId)) {
-          const candidate = candidates.get(handler.sessionId) ?? { policies: [], witnesses: [], relations: [] };
-          const directManager = ordinary.routes.find(route => route.relation === 'manager' && route.destinationSessionId === handler.sessionId);
-          candidates.set(handler.sessionId, { ...candidate, currentHandler: handler,
+        if (!scoped && managerHandler && managerHandler.sessionId !== original.sourceSessionId
+          && (!receiverSessionId || managerHandler.sessionId === receiverSessionId)) {
+          const candidate = candidates.get(managerHandler.sessionId) ?? { policies: [], witnesses: [], relations: [] };
+          const directManager = ordinary.routes.find(route => route.relation === 'manager' && route.destinationSessionId === managerHandler.sessionId);
+          candidates.set(managerHandler.sessionId, { ...candidate, currentHandler: managerHandler,
             policies: [...candidate.policies, directManager?.policy ?? opened.defaultPreferences?.managerPolicy
               ?? DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1.managerPolicy] });
         }
@@ -761,6 +761,8 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
           }
           candidates.set(route.receiver.sessionId, candidate);
         }
+        // An explicitly addressed recipient gets this question through the ordinary message, even if they also follow the asker.
+        if (handler?.kind === 'session' && readSessionQuestionHandoverV1(handler)) candidates.delete(handler.sessionId);
         checkpoint(diagnostic, 'selection', 'completed', { candidateCount: candidates.size });
         for (const [destinationSessionId, candidate] of candidates) {
           // Source publication and receiver catch-up share the existing input

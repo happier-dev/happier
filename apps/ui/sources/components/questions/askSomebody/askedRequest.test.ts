@@ -3,7 +3,9 @@ import { DiscussionMessageContentV1Schema, type DiscussionMessagePartV1 } from '
 
 import { buildDiscussionContent, prepareDiscussionContentForRecipients } from '@/components/discussions/discussionComposerDocument';
 
-import { readAskedRequest, writeAskedRequest, type AskedRequest } from './askedRequest';
+import { buildSessionQuestionHandoverHref } from '@/hooks/session/sessionRouteServerScope';
+
+import { readAskedRequest, writeAskedRequest, writeGivenLink, type AskedRequest } from './askedRequest';
 
 const plain: AskedRequest = { questions: [{ question: 'Which day?', options: [] }], line: '', picked: [], sources: [] };
 const mention = (accountId = 'sam'): DiscussionMessagePartV1 => ({ t: 'mention', participant: { kind: 'account', accountId } });
@@ -55,5 +57,15 @@ describe('a question asked in a message', () => {
         if ('kind' in content) throw new Error('expected text');
         expect(read({ v: 1, parts: content.parts.slice(0, -1) })).toBeNull();
         expect(read({ v: 1, parts: [...content.parts, mention('nora')] })).toBeNull();
+    });
+
+    it('carries the giving of a question that was given away, and takes no other link for one', () => {
+        const route = { serverId: 'home', sessionId: 'letters', requestId: 'day (1)', turnId: 'turn', requestCreatedAt: 7, handoverLocalId: 'giving' };
+        const asked: AskedRequest = { questions: [{ question: 'Which day?', options: [{ label: 'Monday' }] }], line: 'You pack', picked: ['Lena takes two days'], sources: [] };
+        const give = (request: AskedRequest, link: string) => read({ v: 1, parts: [mention(), ...writeAskedRequest(request, ''), writeGivenLink('Spring [letters]', link)] });
+        const link = `happier://${buildSessionQuestionHandoverHref(route)}`;
+        expect(give(asked, link)).toEqual({ ...asked, sources: [{ sessionId: 'letters', title: 'Spring  letters' }], given: route });
+        expect(give({ ...asked, line: '', picked: [] }, link)).toMatchObject({ line: '', given: route });
+        expect(give({ ...asked, line: '', picked: [] }, 'https://example.com/session/letters?tab=1')?.given).toBeUndefined();
     });
 });

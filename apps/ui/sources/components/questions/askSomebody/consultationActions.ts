@@ -35,21 +35,28 @@ export function isConsultationInFlight(scope: ServerAccountScope, id: string): b
 function authorDraft(scope: ServerAccountScope, input: AskConsultationInput): Draft {
     return {
         title: input.title, line: input.line, picked: [...input.picked], sources: [...input.sources ?? []],
-        questions: input.items.map(item => ({
-            key: consultationOccurrenceKey(scope, item.occurrence),
-            asked: item.questions.map(({ question, description, options }) => ({
-                question, description, options: options.map(option => ({ label: option.label, description: option.description })),
-            })),
-            lines: item.questions.map(question => [
-                question.question, question.description,
-                ...question.options.map((option, index) => '   ' + (index + 1) + '. ' + option.label
-                    + (option.description ? ' — ' + option.description : '')),
-            ].filter(Boolean).join('\n')),
-        })),
+        questions: input.items.map(item => ({ key: consultationOccurrenceKey(scope, item.occurrence), ...describeItem(item) })),
     };
 }
 
-function questionText(draft: Draft): string {
+const describeItem = ({ questions }: Pick<AskSomebodyItem, 'questions'>) => ({
+    asked: questions.map(({ question, description, options }) => ({
+        question, description, options: options.map(option => ({ label: option.label, description: option.description })),
+    })),
+    lines: questions.map(question => [
+        question.question, question.description,
+        ...question.options.map((option, index) => '   ' + (index + 1) + '. ' + option.label
+            + (option.description ? ' — ' + option.description : '')),
+    ].filter(Boolean).join('\n')),
+});
+
+/** The same words for a question that is given away: as parts for a person, as text for an agent. */
+export function describeAsked(items: readonly Pick<AskSomebodyItem, 'questions'>[], line: string, picked: readonly string[]) {
+    const questions = items.map(describeItem);
+    return { asked: questions.flatMap(item => item.asked), text: questionText({ questions, line, picked }) };
+}
+
+function questionText(draft: Readonly<{ questions: readonly Pick<Draft['questions'][number], 'lines'>[]; line: string; picked: readonly string[] }>): string {
     const questions = draft.questions.flatMap(item => item.lines);
     return [
         questions.length === 1 ? questions[0]! : questions.map((question, index) => (index + 1) + '. ' + question).join('\n\n'),

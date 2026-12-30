@@ -42,6 +42,18 @@ export async function resolveInitialQuestionHandler(input: Readonly<{
         : { kind: 'person' };
 }
 
+/** A question may be given only to another Session or Bot of the asking Session's own Account. */
+export async function isQuestionHandoverSession(input: Readonly<{
+    sessionId: string;
+    holderSessionId: string;
+    accountId: string;
+    readSession: QuestionSessionReader;
+}>): Promise<boolean> {
+    if (input.holderSessionId === input.sessionId) return false;
+    const [asker, holder] = await Promise.all([input.readSession(input.sessionId), input.readSession(input.holderSessionId)]);
+    return asker?.accountId === input.accountId && holder?.sessionId === input.holderSessionId && holder.accountId === input.accountId;
+}
+
 export async function admitManagerQuestionAnswer(input: Readonly<{
     sessionId: string;
     callerSessionId: string;
@@ -52,6 +64,8 @@ export async function admitManagerQuestionAnswer(input: Readonly<{
 }>): Promise<boolean> {
     if (!input.question || input.handler.kind !== 'session'
         || input.handler.sessionId !== input.callerSessionId || input.callerSessionId === input.sessionId) return false;
+    // A person gave the question to exactly this Session: no manager chain and no manager setting decides.
+    if (input.handler.handover) return await isQuestionHandoverSession({ ...input, holderSessionId: input.callerSessionId });
     const worker = await input.readSession(input.sessionId);
     if (!worker || worker.accountId !== input.accountId) return false;
     const seen = new Set([input.sessionId]);

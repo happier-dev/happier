@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { readDiscussionMessagePartsV1 } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useExecutionRunHeaders } from '@/hooks/session/useExecutionRunHeaders';
 import { useEnsureSidechainsLoaded } from '@/hooks/session/useEnsureSidechainsLoaded';
@@ -50,6 +50,25 @@ function adviceRows(messages: readonly DiscussionOpenedMessageV1[], route: Discu
     });
 }
 
+/** One Discussion, read and kept current while something shows it. */
+export function useDiscussionThread(scope: ServerAccountScope | null | undefined, threadId: string | null | undefined) {
+    const { binding } = useServerCredentialAccountScopeBinding(threadId ? scope?.serverId : undefined);
+    const lifetime = binding?.isCurrent() && areServerAccountScopesEqual(binding.scope, scope) ? binding : null;
+    const repository = useMemo(() => threadId && lifetime ? getDiscussionRepository({
+        scope: lifetime.scope, address: { serverId: lifetime.scope.serverId }, accountLifetime: lifetime,
+        client: createDiscussionClient({ scope: lifetime.scope, availability: 'available' }),
+    }) : null, [threadId, lifetime]);
+    useEffect(() => {
+        if (!repository || !threadId) return;
+        const abort = new AbortController();
+        const unmount = repository.mount({ discussionId: threadId });
+        void repository.refreshDiscussion(threadId, abort.signal).catch(() => {});
+        return () => { abort.abort(); unmount(); };
+    }, [repository, threadId]);
+    const readThread = useCallback(() => threadId ? repository?.getSnapshot().threads[threadId] : undefined, [repository, threadId]);
+    return useSyncExternalStore(repository?.subscribe ?? noopSubscribe, readThread, readThread);
+}
+
 export function useConsultationAdvice(consultation: Consultation | null, target?: QuestionAdviceTarget): ConsultationAdvice {
     const scope = consultation?.scope;
     const id = consultation?.id;
@@ -62,20 +81,7 @@ export function useConsultationAdvice(consultation: Consultation | null, target?
     const lifetime = binding?.isCurrent() && areServerAccountScopesEqual(binding.scope, scope) ? binding : null;
 
     const discussion = route?.kind === 'discussion' ? route : null;
-    const repository = useMemo(() => discussion && lifetime ? getDiscussionRepository({
-        scope: lifetime.scope, address: { serverId: discussion.serverId }, accountLifetime: lifetime,
-        client: createDiscussionClient({ scope: lifetime.scope, availability: 'available' }),
-    }) : null, [discussion, lifetime]);
-    const threadId = discussion?.discussionId;
-    useEffect(() => {
-        if (!repository || !threadId) return;
-        const abort = new AbortController();
-        const unmount = repository.mount({ discussionId: threadId });
-        void repository.refreshDiscussion(threadId, abort.signal).catch(() => {});
-        return () => { abort.abort(); unmount(); };
-    }, [repository, threadId]);
-    const readThread = useCallback(() => threadId ? repository?.getSnapshot().threads[threadId] : undefined, [repository, threadId]);
-    const thread = useSyncExternalStore(repository?.subscribe ?? noopSubscribe, readThread, readThread);
+    const thread = useDiscussionThread(scope, discussion?.discussionId);
     const messages = thread?.messages ?? noMessages;
     const discussionAdvice = useMemo(() => discussion && consultation ? adviceRows(messages, discussion, consultation.adviser) : noAdvice,
         [messages, discussion, consultation?.adviser]);

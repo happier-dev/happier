@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema, type StructuredQuestionAnswerDetailsV1, type StructuredQuestionAnswersV1 } from '../../tools/structuredQuestionAnswersV1.js';
 
+import { SessionQuestionHandoverMessageV1Schema, SessionQuestionHandoverRecipientV1Schema } from './questionV1.js';
 import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondPayloadV1Schema,
   type SessionPermissionRespondActionDecisionV1 } from './nativeChoicesV1.js';
 export * from './nativeChoicesV1.js';
@@ -20,9 +21,18 @@ const requestCreatedAt = z.number();
 /** The displayed creation time selects an occurrence within the request and turn. */
 export const SessionQuestionRequestCreatedAtSchema = requestCreatedAt;
 
+/** The giving a sender saw: `localId` of the message that gave the question away. Another one than it holds now is refused. */
+const handoverLocalId = z.string().check(z.trim(), z.minLength(1));
+export const SessionQuestionHandoverChangeV1Schema = lazyZodSchema(() => z.strictObject({
+  to: SessionQuestionHandoverRecipientV1Schema,
+  message: SessionQuestionHandoverMessageV1Schema,
+}));
+export type SessionQuestionHandoverChangeV1 = z.infer<typeof SessionQuestionHandoverChangeV1Schema>;
+
 const common = {
   ...SessionPermissionRespondPayloadV1Schema.shape,
   id: z.string(), turnId: z.optional(z.string()), requestCreatedAt: z.optional(requestCreatedAt),
+  handoverLocalId: z.optional(handoverLocalId),
   answers: z.optional(StructuredQuestionAnswersV1Schema),
   answerDetails: z.optional(StructuredQuestionAnswerDetailsV1Schema),
   nativeChoice: z.optional(NativePermissionChoiceAnswerV1Schema),
@@ -40,16 +50,46 @@ export type SessionPermissionRespondRpcParamsV1 = z.infer<typeof SessionPermissi
 export const SessionUserActionPassUpRpcParamsV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.trim(), z.minLength(1)),
   disposition: z.literal('pass_up'),
+  handoverLocalId: z.optional(handoverLocalId),
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));
 export type SessionUserActionPassUpRpcParamsV1 = z.infer<typeof SessionUserActionPassUpRpcParamsV1Schema>;
 
+const handoverOccurrence = {
+  id: z.string().check(z.trim(), z.minLength(1)),
+  turnId: z.optional(z.string()),
+  requestCreatedAt,
+};
+/** A present person gives the waiting question away or takes it back; neither answers it. */
+export const SessionUserActionHandoverRpcParamsV1Schema = lazyZodSchema(() => z.discriminatedUnion('disposition', [
+  z.strictObject({ ...handoverOccurrence, disposition: z.literal('hand_over'),
+    handover: SessionQuestionHandoverChangeV1Schema, handoverLocalId: z.optional(handoverLocalId) }),
+  z.strictObject({ ...handoverOccurrence, disposition: z.literal('take_back'), handoverLocalId }),
+]));
+export type SessionUserActionHandoverRpcParamsV1 = z.infer<typeof SessionUserActionHandoverRpcParamsV1Schema>;
+
 export const SessionUserActionAnswerRpcParamsV1Schema = lazyZodSchema(() => z.union([
   SessionPermissionRespondRpcParamsV1Schema,
   SessionUserActionPassUpRpcParamsV1Schema,
+  SessionUserActionHandoverRpcParamsV1Schema,
 ]));
 export type SessionUserActionAnswerRpcParamsV1 = z.infer<typeof SessionUserActionAnswerRpcParamsV1Schema>;
-export type SessionUserActionResponseRpcParamsV1 = Exclude<SessionUserActionAnswerRpcParamsV1, SessionUserActionPassUpRpcParamsV1>;
+export type SessionUserActionResponseRpcParamsV1 = Exclude<SessionUserActionAnswerRpcParamsV1, SessionUserActionPassUpRpcParamsV1 | SessionUserActionHandoverRpcParamsV1>;
+
+/** The Action-to-RPC form of a disposition, shared by both first-party hosts. Throws on a malformed one. */
+export function buildSessionUserActionDispositionRpcParamsV1(input: Readonly<{
+  id: string; disposition: 'pass_up' | 'hand_over' | 'take_back'; reason?: string;
+  turnId?: string; requestCreatedAt?: number; handover?: SessionQuestionHandoverChangeV1; handoverLocalId?: string;
+}>): SessionUserActionPassUpRpcParamsV1 | SessionUserActionHandoverRpcParamsV1 {
+  const held = input.handoverLocalId === undefined ? {} : { handoverLocalId: input.handoverLocalId };
+  if (input.disposition === 'pass_up') {
+    const reason = input.reason?.trim();
+    return SessionUserActionPassUpRpcParamsV1Schema.parse({ id: input.id, disposition: input.disposition, ...held, ...(reason ? { reason } : {}) });
+  }
+  return SessionUserActionHandoverRpcParamsV1Schema.parse({ id: input.id, disposition: input.disposition,
+    ...(input.turnId === undefined ? {} : { turnId: input.turnId }), requestCreatedAt: input.requestCreatedAt,
+    ...(input.disposition === 'hand_over' ? { handover: input.handover } : {}), ...held });
+}
 
 /** Older Session processes require the approval arm when a native choice carries a creation time.
  * The stored native offer decides the effect of this choice; the compatibility bit carries no grant.

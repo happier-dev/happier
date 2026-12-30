@@ -249,7 +249,7 @@ const InboxAskedRequestRow = React.memo(function InboxAskedRequestRow(props: Rea
     }, [item, navigate, onSelectItem]);
     return <View>
         <InboxWorkRow testID={`inbox.item.${item.key}`} title={t('askSomebody.you.asks', { name, count })}
-            facts={[request.line ? `“${request.line}”` : t('askSomebody.you.sends', { name, count })]} wrapNoticeCopy
+            facts={[request.line ? `“${request.line}”` : request.given ? t('askSomebody.you.counts') : t('askSomebody.you.sends', { name, count })]} wrapNoticeCopy
             selected={props.selected} narrow={props.narrow} phase="attention"
             time={item.createdAt > 0 && !props.narrow ? <InboxRelativeTime timestamp={item.createdAt} /> : undefined}
             mark={item.author?.avatar ? <Avatar id={item.author.avatar.id} imageUrl={item.author.avatar.imageUrl} size={SESSION_LIST_ROW_IDENTITY_METRICS.compact.slotSize} />

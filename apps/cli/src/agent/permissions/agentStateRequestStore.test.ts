@@ -1099,6 +1099,50 @@ describe('AgentStateRequestStore', () => {
             currentHandler: manager })).resolves.toBe(false);
         store.dispose();
     });
+    it('reopens the latest addressed handover to the same person without notifying through the original question', async () => {
+        let state: AgentState = { requests: {}, completedRequests: {} };
+        const notifyRequest = vi.fn();
+        const open = () => new AgentStateRequestStore({
+            logPrefix: '[Handover]',
+            target: {
+                scopeId: 'asking-session',
+                readState: () => state,
+                updateState: update => {
+                    const snapshot = structuredClone(update(state));
+                    const durable = AgentStateSchema.parse(JSON.stringify(snapshot));
+                    expect(durable.requests).toEqual(snapshot.requests);
+                    expect(durable.completedRequests).toEqual(snapshot.completedRequests);
+                    state = snapshot;
+                },
+                notifyRequest,
+            },
+        });
+        const firstStore = open();
+        const original = { kind: 'person' } as const;
+        const first = { kind: 'person', accountId: 'sam', handover: { localId: 'post-1', discussionId: 'talk', byAccountId: 'alex' } } as const;
+        const second = { ...first, handover: { ...first.handover, localId: 'post-2' } } as const;
+        firstStore.publishRequest({
+            requestId: 'question', toolName: 'AskUserQuestion', toolInput: { questions: [{ question: 'Choose a revision' }] },
+            kind: 'user_action', createdAt: 100, turnId: 'source-turn',
+            questionV1: { mode: 'wait', lasting: false }, currentHandler: original,
+        });
+        notifyRequest.mockClear();
+
+        const occurrence = { requestId: 'question', expectedCreatedAt: 100 };
+        await expect(firstStore.changeQuestionHandler({ ...occurrence, expectedHandler: original, currentHandler: first })).resolves.toBe(true);
+        expect(notifyRequest).not.toHaveBeenCalled();
+        firstStore.dispose();
+
+        const reopened = open();
+        expect(reopened.readOutstandingRequest('question')?.currentHandler).toEqual(first);
+        await expect(reopened.changeQuestionHandler({ ...occurrence, expectedHandler: first, currentHandler: original })).resolves.toBe(true);
+        await expect(reopened.changeQuestionHandler({ ...occurrence, expectedHandler: original, currentHandler: second })).resolves.toBe(true);
+        await expect(reopened.changeQuestionHandler({ ...occurrence, expectedHandler: first, currentHandler: original })).resolves.toBe(false);
+        expect(reopened.readOutstandingRequest('question')?.currentHandler).toEqual(second);
+        expect(state.completedRequests).toEqual({});
+        reopened.dispose();
+    });
+
     it('withdraws nothing and writes nothing when a Stop finds no request to cancel', async () => {
         // Every person Stop and "Send now" interrupt awaits this withdrawal before the
         // abort answers; with nothing pending it must not queue an Agent-state write.

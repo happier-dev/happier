@@ -1,3 +1,4 @@
+import { isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { readWorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import { readClaudeAssistantModelId } from '@happier-dev/protocol/agents/claude';
 import { readReleasedOutputNonTranscriptRecordTypes } from '@happier-dev/agents/definitions/released-output-transcript-record-reader';
@@ -1055,11 +1056,11 @@ function normalizeRawMessageFromRaw(
                     status: outcome, ...(decision ? { decision } : {}), ...(reason ? { reason } : {}), ...link,
                     ...(choices?.success ? { nativeChoices: choices.data } : {}),
                     ...(nativeChoice?.success ? { nativeChoice: nativeChoice.data } : {}),
-                } : pending && choices?.success ? {
+                } : pending && (choices?.success || isStructuredAgentQuestion({ toolName })) ? {
                     status: 'pending' as const,
                     ...(typeof pending.turnId === 'string' ? { turnId: pending.turnId } : {}),
                     ...(typeof pending.source === 'string' ? { source: pending.source } : {}),
-                    nativeChoices: choices.data,
+                    ...(choices?.success ? { nativeChoices: choices.data } : {}),
                     ...link,
                     ...(availability?.success ? { nativeChoiceAvailability: availability.data } : {}),
                 } : undefined;

@@ -107,6 +107,21 @@ describe('protected source-selected Follow input', () => {
     expect(createStoredReadSchema(SessionFollowRelationWitnessesV1Schema).parse([{ relation: 'follower' }]))
       .toEqual([{ relation: 'follower' }]);
   });
+  it('admits a manager offer but excludes an explicitly addressed handover from Follow custody', () => {
+    const manager = { kind: 'session', sessionId: 'receiver' };
+    const exactRequest = (currentHandler: unknown) => ({
+      v: 1, delivery: 'wake', original: { sourceSessionId: 'source', sourceRequests: { agentStateVersion: 4,
+        requests: [{ requestId: 'question', createdAt: 3, currentHandler }] } },
+      requestEvents: [{ requestId: 'question', event: { kind: 'needs_you', type: 'decision', handling: 'manager' } }],
+    });
+    const addressed = exactRequest({ ...manager, handover: { localId: 'addressed-message', byAccountId: 'alex' } });
+    expect(SessionFollowInputV1Schema.safeParse(exactRequest(manager)).success).toBe(true);
+    expect(SessionFollowInputV1Schema.safeParse(addressed).success).toBe(false);
+    expect(createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse({
+      v: 1, issuer: 'authenticatedAccount', actorAccountId: 'alex', sessionRelationship: 'owner', followDeliveryV1: addressed,
+    }).success).toBe(false);
+  });
+
   it('requires needs_you to name a current request original, never an immutable message', () => {
     for (const type of ['decision', 'approval', 'blocked'] as const) {
       const event = { kind: 'needs_you', type, mode: 'wait', handling: 'person' };
