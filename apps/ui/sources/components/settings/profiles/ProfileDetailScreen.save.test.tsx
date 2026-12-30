@@ -32,6 +32,7 @@ import type { AlertButton } from '@/modal/types';
 import { HeaderHeightContext } from 'expo-router/build/react-navigation/elements/index';
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { t } from '@/text';
+import { portableSetupOmissionLabel } from '@/components/profiles/portableSetupOmissionLabel';
 import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { formatTriggerSetSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { Modal } from '@/modal';
@@ -560,6 +561,122 @@ describe('Profile editor acknowledged save', () => {
         const visibleId = surface === 'saved detail' ? 'settings.profiles.detail.header' : `settings.profiles.row.${profile.id}`;
         await vi.waitFor(() => expect(screen.findByTestId(visibleId)).not.toBeNull());
         expect(save.catalogRequests()).toBe(1);
+    });
+
+    it('opens the finished Session start as an unsaved Preset and saves its setup', async () => {
+        const save = await setupAcknowledgedSave();
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { buildSessionCreationCorrespondence } = await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
+        const { buildCommittedLaunchMetadata } = await import('../../../../../cli/src/agent/runtime/createSessionMetadata');
+        const { NewProfileRoute } = await import('@/app/(app)/settings/profiles/new');
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+        const targetKey = 'agent:happier.agent.claude/claude';
+        const directory = '/work/releases';
+        const modelSelection = { v: 2, updatedAt: 12, ref: {
+            source: 'account_provider_connection', agentTargetKey: targetKey,
+            providerConnectionId: 'release-provider', modelId: 'release-model',
+        } } as const;
+        const configuration = {
+            model: { value: 'release-model', updatedAtMs: 12 }, mode: { value: null, updatedAtMs: 12 },
+            permissionIntent: { value: null, updatedAtMs: 12 }, options: { effort: { value: 'high', updatedAtMs: 12 } },
+        };
+        const approvalProfileId = 'release-review';
+        const correspondence = buildSessionCreationCorrespondence({
+            identity: { callerCreationNamespace: 'fixture', creationKey: 'finished-release-session' },
+            recipe: { agentTarget, execution: { machineId: 'original-home-machine', directory: { kind: 'path', path: directory } },
+                organization: { folderId: null, tagIds: [] }, requestedPermissionMode: 'read-only',
+                modelSelection, configuration, approvalProfileId,
+                checkout: { kind: 'git_worktree', finalDirectory: directory, baseRef: 'main', branchMode: 'new' } },
+        });
+        const metadata = buildCommittedLaunchMetadata({
+            options: { sessionCreationCorrespondence: correspondence }, directory,
+        });
+        const session = createSessionFixture({
+            id: 'finished-release-session', serverId: save.scope.serverId, active: false,
+            metadata: { ...metadata, host: 'dev', homeDir: '/home/alice', path: '/work/moved',
+                summary: { text: 'Private Session conversation', updatedAt: 1 } },
+        });
+        await act(async () => storage.getState().applySessions([session]));
+        const { projectSessionStartPresetEditorSetup } = await import('@/components/profiles/edit/projectPresetEditorSetup');
+        expect(projectSessionStartPresetEditorSetup(session, save.scope.serverId)).toMatchObject({
+            status: 'ready', removed: ['placement', 'model'],
+        });
+        const { newProfileFromSessionRoute } = await import('./profileCollectionRoutes');
+        const route = new URL(newProfileFromSessionRoute(session.id, save.scope), 'https://app.example.test');
+        routeParams.newProfile = Object.fromEntries(route.searchParams);
+        onTestFinished(() => { routeParams.newProfile = undefined; });
+
+        const screen = await renderScreen(<NewProfileRoute />);
+        await vi.waitFor(() => expect(screen.findByTestId('profile-slim-name')).not.toBeNull());
+        const setup = {
+            preferredAgentTargetKey: targetKey, approvalProfileId, checkout: 'create_worktree',
+            configuration: { ...configuration, model: { value: null, updatedAtMs: 12 } },
+            defaultPermissionModeByTargetKey: { [targetKey]: 'read-only' },
+        };
+        const draftProfile = screen.findByType(LaunchProfileEditForm).props.profile;
+        expect(draftProfile).not.toHaveProperty('placement');
+        expect(draftProfile).not.toHaveProperty('preferredModelSelection');
+        expect(draftProfile).toMatchObject(setup);
+        expect(screen.findByTestId('settings.profiles.draft.staysBehind')).not.toBeNull();
+        for (const removed of ['placement', 'model'] as const) expect(screen.getTextContent()).toContain(portableSetupOmissionLabel(removed));
+        expect(save.writtenRecord()).toBeNull();
+
+        await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Release work'); });
+        await act(async () => { screen.tree.pressByTestId('settings.profiles.detail.save'); });
+        await vi.waitFor(() => expect(save.writtenRecord()?.definition).toMatchObject({
+            kind: 'inline', profile: { ...setup, name: 'Release work' },
+        }));
+        const serialized = JSON.stringify(save.writtenRecord());
+        for (const privateValue of [directory, 'original-home-machine', 'release-provider', 'release-model', 'Private Session conversation']) {
+            expect(serialized).not.toContain(privateValue);
+        }
+        await act(async () => { save.acknowledge(); });
+        const savedId = save.writtenId();
+        await vi.waitFor(() => expect(save.catalog()?.data?.some(row => row.record.id === savedId)).toBe(true));
+        const { readAiLaunchProfileRecords } = await import('@happier-dev/protocol/profiles/read');
+        const { projectSessionSpawnStartV1 } = await import('@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1');
+        const preset = readAiLaunchProfileRecords(save.catalog()?.data?.filter(row => row.record.id === savedId)
+            .map(row => row.record) ?? []).entries.flatMap(entry => entry.kind === 'opaque' ? [] : [entry.profile])[0];
+        expect(preset?.id).toBe(savedId);
+        const newDirectory = { kind: 'path', path: '/work/reviewer' } as const;
+        const newPlacement = { kind: 'machine', target: { serverId: save.scope.serverId, machineId: 'reviewer-machine' } } as const;
+        const restarted = projectSessionSpawnStartV1({ directory: newDirectory, sessionPlacement: newPlacement }, {
+            documents: { preset }, managed: {},
+            routingFor: candidate => candidate === targetKey ? { target: agentTarget, key: targetKey } : undefined,
+        });
+        expect(restarted).toMatchObject({ ok: true, fields: {
+            agentTarget, configuration: setup.configuration, approvalProfileId, permissionMode: 'read-only',
+            checkout: 'create_worktree', directory: newDirectory, sessionPlacement: newPlacement,
+        } });
+        expect(restarted.ok && restarted.input.modelSelection).toBeUndefined();
+        expect(restarted.ok && restarted.input.checkoutCreationDraft).toMatchObject({ kind: 'git_worktree', automatic: true });
+    });
+
+    it('retains managed placement when drafting a Preset without retaining its resolved computer', async () => {
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { buildSessionCreationCorrespondence } = await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
+        const { buildCommittedLaunchMetadata } = await import('../../../../../cli/src/agent/runtime/createSessionMetadata');
+        const { projectSessionStartPresetEditorSetup } = await import('@/components/profiles/edit/projectPresetEditorSetup');
+        const serverId = 'profile-save.example.test';
+        const directory = '/managed/original';
+        const correspondence = buildSessionCreationCorrespondence({
+            identity: { callerCreationNamespace: 'fixture', creationKey: 'finished-managed-session' },
+            recipe: {
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                execution: { machineId: 'original-pool-machine', directory: { kind: 'managed' } },
+                organization: { folderId: null, tagIds: [] },
+            },
+        });
+        const metadata = buildCommittedLaunchMetadata({
+            options: { sessionCreationCorrespondence: correspondence }, directory,
+        });
+        const session = createSessionFixture({
+            id: 'finished-managed-session', serverId, active: false,
+            metadata: { ...metadata, host: 'dev', homeDir: '/home/alice', path: directory },
+        });
+        const projected = projectSessionStartPresetEditorSetup(session, serverId);
+        expect(projected).toMatchObject({ status: 'ready', removed: ['placement'] });
+        expect(projected.status === 'ready' && projected.setup.placement).toEqual({ kind: 'managed' });
     });
 
     it('saves the composer setup through the collection and selects it without changing the message', async () => {

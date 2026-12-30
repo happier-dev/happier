@@ -32,7 +32,7 @@ import { useLocalServicePresentationFeatures } from '@/components/sessions/local
 import { SessionLineageBreadcrumb } from "@/components/sessions/work/SessionLineageBreadcrumb";
 import { PhoneOpenTabsRail } from "@/components/appShell/workspace/PhoneOpenTabsRail";
 import { SessionAllTabsOpenerBridge } from "@/components/sessions/shell/useSessionAllTabsOpener";
-import { useWorkflowMakeRepeatable } from "@/components/workflows/authoring/useWorkflowMakeRepeatable";
+import { useSessionUseAgain } from "@/components/sessions/work/useSessionUseAgain";
 import { mergeAbortSignals } from "@/utils/runtime/abortSignals";
 import { useOpenAttachedSessionTerminal } from "@/components/sessions/terminal/openAttachedSessionTerminal";
 import { ChatList, type TranscriptViewportChangeState } from "@/components/sessions/transcript/ChatList";
@@ -1564,16 +1564,18 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     // The same exact-Home `sessions.board` decision the sidebar tab, the Details
     // destination, the Companion surfaces and the mobile Cockpit apply.
     const boardDestinationAvailable = useSessionBoardFeatureEnabled(currentSessionRouteServerId);
-    const repeatableWorkflow = useWorkflowMakeRepeatable({ sessionId, serverId: currentSessionRouteServerId });
+    const openSessionWork = React.useCallback(() => {
+        paneRef.current.openRight({ tabId: 'agents' });
+        paneRef.current.setRightTab('agents');
+    }, []);
+    const { item: useAgainItem, select: selectUseAgain } = useSessionUseAgain({ sessionId, serverId: currentSessionRouteServerId ?? null, session,
+        accountScope: sessionAccountBinding?.scope ?? null, iconColor: theme.colors.text.secondary, openWork: openSessionWork });
     const handleHeaderExtraItemSelect = React.useCallback((actionId: string, anchor?: ShareSheetAnchor) => {
         if (actionId === 'header.openRunningPrograms' && programsAvailable) {
             setProgramsPanel({ key: programsKey, fromOverflow: true });
             return true;
         }
-        if (actionId === 'header.makeRepeatable') {
-            repeatableWorkflow.openRepeatable();
-            return true;
-        }
+        if (selectUseAgain(actionId)) return true;
         if (actionId === 'header.openCollaboration') {
             openSessionCollaboration();
             return true;
@@ -1600,8 +1602,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
             return true;
         }
         if (actionId === 'header.openSubagents') {
-            paneRef.current.openRight({ tabId: 'agents' });
-            paneRef.current.setRightTab('agents');
+            openSessionWork();
             return true;
         }
         if (actionId === 'header.openAutomations') {
@@ -1641,7 +1642,8 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     }, [
         programsAvailable,
         programsKey,
-        repeatableWorkflow.openRepeatable,
+        selectUseAgain,
+        openSessionWork,
         openSessionCollaboration,
         openSessionAccess,
         openSessionBoard,
@@ -1664,14 +1666,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                 icon: <Icon name="list-bullets" size={16} color={theme.colors.text.secondary} />,
             });
         }
-        if (repeatableWorkflow.available) {
-            items.push({
-                id: 'header.makeRepeatable',
-                title: t('workflows.authoring.repeatable'),
-                subtitle: t('workflows.authoring.repeatableDescription'),
-                icon: <Icon name="arrows-clockwise" size={16} color={theme.colors.text.secondary} />,
-            });
-        }
+        if (useAgainItem) items.push(useAgainItem);
         if (attachedSessionTerminal.available) {
             items.push({
                 id: 'header.openAttachedSessionTerminal',
@@ -1695,7 +1690,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
             });
         }
         return items.length > 0 ? items : undefined;
-    }, [attachedSessionTerminal.available, mobileWorkspaceExperience, programsAvailable, repeatableWorkflow.available, showAutomations, showWorkspaceExperienceToggle, theme.colors.text.secondary, workspaceExperienceToggleLabelKey]);
+    }, [attachedSessionTerminal.available, mobileWorkspaceExperience, programsAvailable, showAutomations, showWorkspaceExperienceToggle, theme.colors.text.secondary, useAgainItem, workspaceExperienceToggleLabelKey]);
 
     const headerWorkspaceDisplay = useSessionWorkspaceDisplayPresentation({
         serverId: currentSessionRouteServerId,

@@ -123,6 +123,7 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, c
         onOpenListing={source => router.push(buildStoreListingRoute({ type: 'registryItem', kind: 'crew', ...source }) as never)}
         storeUpdate={storeUpdate}
         fromSession={fromSession ?? undefined}
+        portability={seed?.portability}
         onOpenSession={sessionId => router.push(buildScopedSessionRouteHref({ sessionId, serverId: scope?.serverId ?? serverId }) as never)}
         usedBy={crewId !== null ? <CrewUsedBy crewId={crewId} scope={scope} /> : undefined}
         onCreated={createdId => {

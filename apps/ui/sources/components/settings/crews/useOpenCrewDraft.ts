@@ -1,3 +1,5 @@
+import type { PortableCrewOmittedRoleRowV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
+import type { PortableStartOmissionV1 } from '@happier-dev/protocol/artifacts/portableStartArtifactsV1';
 import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
@@ -11,21 +13,27 @@ import { readCrewDraftAccount, type PreparedPortableCrewDraft } from './prepareP
 /** The Session a draft or a just updated Crew came from, for the page it opens; nothing stores it. */
 export type CrewSourceSession = Readonly<{ sessionId: string; name: string }>;
 
+export type CrewDraftPortability = Readonly<{
+    removed: readonly PortableStartOmissionV1[];
+    omittedRoleRows: readonly PortableCrewOmittedRoleRowV1[];
+}>;
+
 type CrewDraftSeed = Readonly<{
     kind: 'crew-draft';
     crew: CrewArtifactV1;
     fromSession?: CrewSourceSession;
+    portability?: CrewDraftPortability;
     lifetime: ServerAccountScopeLifetime;
 }> & Partial<Pick<PreparedPortableCrewDraft, 'save' | 'roles' | 'presets' | 'storeCopy' | 'readSavedDestination'>>;
 
 /** Hands an unsaved copy to the ordinary Crew editor for the source Home. */
 export function useOpenCrewDraft() {
     const router = useRouter();
-    return useEventCallback((draft: CrewArtifactV1 | PreparedPortableCrewDraft, scope: ServerAccountScope, fromSession?: CrewSourceSession): boolean => {
+    return useEventCallback((draft: CrewArtifactV1 | PreparedPortableCrewDraft, scope: ServerAccountScope, fromSession?: CrewSourceSession, portability?: CrewDraftPortability): boolean => {
         const lifetime = readCrewDraftAccount(scope);
         if (!lifetime) return false;
         const seed = 'crew' in draft ? draft : { crew: draft };
-        const crewDraftId = storeTempData({ kind: 'crew-draft', ...seed, fromSession, lifetime } satisfies CrewDraftSeed);
+        const crewDraftId = storeTempData({ kind: 'crew-draft', ...seed, fromSession, portability, lifetime } satisfies CrewDraftSeed);
         router.push({ pathname: newCrewRoute(), params: { crewDraftId, serverId: lifetime.scope.serverId } } as Href);
         return true;
     });

@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { acknowledgeSessionCrewUpdateV1, applySessionCrewRowEditV1, readSessionRolesV1, snapshotSessionRolesAtSpawnV1,
     type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { CREW_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions';
 import { buildCrewArtifactHeaderV1, CrewRowV1Schema, type CrewArtifactV1, type CrewRowV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -33,13 +35,17 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { listSpawnConnectedServicesForActions } from '@/sync/ops/actions/agentInventoryActionDeps';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { storage } from '@/sync/domains/state/storageStore';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { buildCommittedLaunchMetadata } from '../../../../../cli/src/agent/runtime/createSessionMetadata';
 import { createPrepareSessionSpawnInput } from '../../../../../cli/src/session/creation/prepareSessionSpawnInput';
 
 import { SessionCrewLine } from './SessionCrewLine';
 import { SessionCrewUpdateSheet } from './SessionCrewUpdateSheet';
 import { useSessionWorkMenuActions } from './sessionWorkMenuActions';
 import { useSessionCrewOffer } from './useSessionCrewOffer';
+import { useSessionUseAgain } from './useSessionUseAgain';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 const modal = vi.hoisted(() => ({ show: vi.fn(), alert: vi.fn() }));
@@ -129,10 +135,83 @@ async function renderPanel(serverId: string, roles: SessionRolesV1 | null) {
 }
 
 /** The draft the Crew page would open from the route the offer pushed. */
-function openedDraft(): CrewArtifactV1 | null {
+function openedDraftSeed() {
     const params = navigation.push.mock.calls.at(-1)?.[0]?.params as { crewDraftId: string; serverId: string } | undefined;
-    return params ? readCrewDraft(params.crewDraftId, { serverId: params.serverId, accountId: 'account' })?.crew ?? null : null;
+    return params ? readCrewDraft(params.crewDraftId, { serverId: params.serverId, accountId: 'account' }) ?? null : null;
 }
+
+function openedDraft(): CrewArtifactV1 | null {
+    return openedDraftSeed()?.crew ?? null;
+}
+
+describe('Use again in the Session menu', () => {
+    const openWork = vi.fn();
+    async function openUseAgain(session: Session, serverId: string) {
+        openWork.mockReset();
+        let latest: ReturnType<typeof useSessionUseAgain> | undefined;
+        function Host() {
+            latest = useSessionUseAgain({ sessionId: session.id, serverId, session, iconColor: 'black', openWork,
+                accountScope: { serverId, accountId: 'account' } });
+            return null;
+        }
+        await renderScreen(<Host />);
+        return { choices: () => latest?.item?.submenu?.readChoices?.() ?? [], select: (id: string) => act(async () => { latest!.select(id); }) };
+    }
+    const finished = (roles: SessionRolesV1 | null, start = true) => {
+        const correspondence = buildSessionCreationCorrespondence({
+            identity: { callerCreationNamespace: 'fixture', creationKey: 'finished' },
+            recipe: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                execution: { machineId: 'old-machine', directory: { kind: 'path', path: '/work/app' } },
+                organization: { folderId: null, tagIds: [] } },
+        });
+        return createSessionFixture({ id: 'lead-session', active: false, metadata: { ...leadSession.metadata!, path: '/tmp/project', host: 'home',
+            ...(start ? buildCommittedLaunchMetadata({ options: { sessionCreationCorrespondence: correspondence }, directory: '/work/app' }) : {}),
+            ...(roles ? { work: { sessionRolesV1: roles } } : {}) } });
+    };
+
+    it('opens the unsaved Preset and the unsaved Crew, which says what stays with the Session', async () => {
+        const { serverId } = await serveCrew();
+        const menu = await openUseAgain(finished(editRoles(snapshotSessionRolesAtSpawnV1({ roles: {} }), builder)), serverId);
+        await vi.waitFor(() => expect(menu.choices().map(row => [row.title, row.disabled]).slice(0, 2)).toEqual([
+            [t('crews.useAgainPreset'), false], [t('crews.useAgainCrew'), false],
+        ]));
+        await menu.select('header.useAgain.preset');
+        expect(navigation.push.mock.calls.at(-1)?.[0]).toContain('fromSession=lead-session');
+
+        await menu.select('header.useAgain.crew');
+        await vi.waitFor(() => expect(openedDraft()?.members).toMatchObject([{ label: 'Builder', job: 'Fix blockers' }]));
+        const { crewDraftId } = navigation.push.mock.calls.at(-1)![0].params;
+        const page = await renderScreen(<CrewDetailScreen crewId={null} crewDraftId={crewDraftId} serverId={serverId} />);
+        await vi.waitFor(() => expect(page.findByTestId('crew.staysBehind')).not.toBeNull());
+        const said = page.getTextContent();
+        expect(said).toContain(t('crews.staysBehindConversation'));
+        expect(said).toContain(t('newSession.wizardSection.model'));
+    });
+
+    it('says why a Session without a recorded start has no setup, and offers no team when it had none', async () => {
+        const { serverId } = await serveCrew();
+        const menu = await openUseAgain(finished(null, false), serverId);
+        await vi.waitFor(() => expect(menu.choices()).not.toEqual([]));
+        expect(menu.choices().find(row => row.id === 'header.useAgain.preset')).toMatchObject({
+            disabled: true, subtitle: t('crews.useAgainPresetUnavailable'),
+        });
+        expect(menu.choices().some(row => row.id === 'header.useAgain.crew')).toBe(false);
+    });
+
+    it('opens the Crew the Session started from, or its Work when the Session changed it', async () => {
+        const { serverId } = await serveCrew();
+        const same = await openUseAgain(finished(startedRoles()), serverId);
+        await same.select('header.useAgain.crew');
+        expect(navigation.push.mock.calls.at(-1)?.[0]).toMatchObject({ pathname: '/settings/crews/release', params: { serverId } });
+        expect(openWork).not.toHaveBeenCalled();
+
+        navigation.push.mockReset();
+        const changed = await openUseAgain(finished(startedRoles(scout)), serverId);
+        await changed.select('header.useAgain.crew');
+        expect(openWork).toHaveBeenCalledTimes(1);
+        expect(navigation.push).not.toHaveBeenCalled();
+    });
+});
 
 describe('what a session list can become (lab saveCrew, updateCrew)', () => {
     it('opens a Session that lists nobody as a one-agent draft, and the page says which Session it came from', async () => {
@@ -141,9 +220,10 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         await vi.waitFor(() => expect(panel.actions().map(action => action.id)).toEqual(['crew.saveAsNew']));
         expect(panel.actions()[0]!.title).toBe(t('crews.saveSession'));
         await act(async () => { panel.actions()[0]!.onPress?.(); });
-        expect(openedDraft()).toMatchObject({ name: 'Ship 3.0', members: [], lead: { label: 'Ship 3.0', setup: { kind: 'custom', setup: {
-            preferredAgentTargetKey: claude, preferredModelSelection: { ref: glm },
-        } } } });
+        await vi.waitFor(() => expect(openedDraft()).toMatchObject({ name: 'Ship 3.0', members: [], lead: {
+            label: 'Ship 3.0', setup: { kind: 'custom', setup: { preferredAgentTargetKey: claude } },
+        } }));
+        expect(openedDraftSeed()?.portability?.removed).toContain('model');
         const { crewDraftId } = navigation.push.mock.calls.at(-1)![0].params;
         const page = await renderScreen(<CrewDetailScreen crewId={null} crewDraftId={crewDraftId} serverId={serverId} />);
         await vi.waitFor(() => expect(page.getTextContent()).toContain(t('crews.fromNamedSession', { name: 'Ship 3.0' })));
@@ -151,6 +231,29 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
             .findAll(child => typeof child.props.onPress === 'function')[0]!;
         await act(async () => { link.props.onPress(); });
         expect(JSON.stringify(navigation.push.mock.calls.at(-1))).toContain('lead-session');
+    });
+
+    it('stages an ordinary Session Role until the Crew draft is saved', async () => {
+        const { store, serverId } = await serveCrew();
+        const scope = { serverId, accountId: 'account' };
+        const role = { ...BUILT_IN_ROLES_V1.builder, name: 'Release coordinator' };
+        const result = await scopedHomeActionExecutor(scope).confirmed('roles.create', { role },
+            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+        if (!result.ok) throw new Error(result.errorCode);
+        const { roleId } = RoleActionOutputSchemasV1['roles.create'].parse(result.result);
+        const roles = editRoles(snapshotSessionRolesAtSpawnV1({ roles: {} }), { ...builder, roleId });
+        const before = store.list().map(row => row.id);
+        const panel = await renderPanel(serverId, roles);
+        await panel.screen.pressByTestIdAsync('session-crew-save-open');
+        await vi.waitFor(() => expect(openedDraftSeed()).not.toBeNull());
+
+        const seed = openedDraftSeed();
+        const copiedRoleId = seed?.crew.members[0]?.roleId;
+        expect(copiedRoleId).not.toBe(roleId);
+        expect(seed?.roles).toEqual([{ roleId: copiedRoleId, role }]);
+        expect(store.list().map(row => row.id)).toEqual(before);
+        expect(seed?.save && await seed.save(seed.crew)).toMatchObject({ ok: true });
+        expect(store.list().filter(row => !before.includes(row.id))).toHaveLength(2);
     });
 
     it('names the Session on the Crew page opened right after its update', async () => {
@@ -184,9 +287,12 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         await vi.waitFor(() => expect(panel.screen.findByTestId('session-crew-save-open')).not.toBeNull());
         expect(panel.actions().map(action => [action.id, action.title])).toEqual([['crew.saveAsNew', t('crews.saveFromSession')]]);
         await panel.screen.pressByTestIdAsync('session-crew-save-open');
-        expect(openedDraft()).toMatchObject({ name: 'Ship 3.0', lead: { label: 'Ship 3.0', setup: { kind: 'custom', setup: {
-            preferredAgentTargetKey: claude, preferredModelSelection: { ref: glm },
-        } } }, members: [builder, scout] });
+        await vi.waitFor(() => expect(openedDraft()).toMatchObject({ name: 'Ship 3.0', lead: {
+            label: 'Ship 3.0', setup: { kind: 'custom', setup: { preferredAgentTargetKey: claude } },
+        }, members: [
+            { as: builder.as, label: builder.label, job: builder.job },
+            { as: scout.as, label: scout.label, job: scout.job },
+        ] }));
     });
 
     it('counts the edits, reviews them from the line and the menu, and keeps the result until the next edit', async () => {

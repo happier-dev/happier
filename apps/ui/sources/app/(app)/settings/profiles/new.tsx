@@ -11,6 +11,7 @@ export function NewProfileRoute() {
     const params = useLocalSearchParams<{
         cloneFrom?: string | string[];
         fromDraft?: string | string[];
+        fromSession?: string | string[];
         draftServerId?: string;
         draftAccountId?: string;
         serverId?: string | string[];
@@ -19,10 +20,12 @@ export function NewProfileRoute() {
     const cloneFrom = (Array.isArray(params.cloneFrom) ? params.cloneFrom[0] : params.cloneFrom) ?? null;
     const fromDraftId = (Array.isArray(params.fromDraft) ? params.fromDraft[0] : params.fromDraft) ?? null;
     const returnToHost = useNewSessionPickerReturnHost();
-    const fromDraftScope = fromDraftId ? createServerAccountScope(params.draftServerId, params.draftAccountId) : null;
-    const fromTeam = fromDraftId ? null : readTeamRouteAddress(params);
-    const editorKey = fromTeam ? JSON.stringify([teamAddressKey(fromTeam), cloneFrom]) : fromDraftId ?? cloneFrom ?? 'blank';
-    return <ProfileDetailScreen key={editorKey} target={{ kind: 'draft', cloneFrom, fromDraftId, fromDraftScope, fromTeam }}
+    const fromSessionId = (Array.isArray(params.fromSession) ? params.fromSession[0] : params.fromSession) ?? null;
+    const fromDraftScope = fromDraftId || fromSessionId ? createServerAccountScope(params.draftServerId, params.draftAccountId) : null;
+    const fromTeam = fromDraftId || fromSessionId ? null : readTeamRouteAddress(params);
+    const editorKey = fromTeam ? JSON.stringify([teamAddressKey(fromTeam), cloneFrom])
+        : fromSessionId ? JSON.stringify(['session', fromDraftScope, fromSessionId]) : fromDraftId ?? cloneFrom ?? 'blank';
+    return <ProfileDetailScreen key={editorKey} target={{ kind: 'draft', cloneFrom, fromDraftId, fromSessionId, fromDraftScope, fromTeam }}
         returnToComposerHost={returnToHost} />;
 }
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';

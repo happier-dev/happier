@@ -18,6 +18,7 @@ import { useMemoryOffline } from '@/components/memory/useMemoryOffline';
 import { CrewIconTiles } from '@/components/sessions/organization/CrewIconTiles';
 import { useSaveLaunchProfile, type LaunchProfileSaveRefusal } from '@/components/profiles/edit/useSaveLaunchProfile';
 import { STORE_KIND_GLYPHS } from '@/components/store/catalog/StoreItemMark';
+import { StaysBehindNotice } from '@/components/profiles/StaysBehindNotice';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { useCommitOnBlurDraft, type RegisterCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
 import { useCommitOnBlurDrafts } from '@/components/ui/forms/useCommitOnBlurDrafts';
@@ -61,7 +62,7 @@ import { crewCopiesInUse, type PreparedPortableCrewDraft } from './preparePortab
 import type { CrewEditorActions } from './crewEditorActions';
 import { acceptsCrewChildren, crewBranch, deleteCrewBranch, moveCrewBranch, projectCrewRows, crewRowStarters, updateCrewRow } from './crewRows';
 import type { useCrewRowEngines } from './useCrewRowEngines';
-import type { CrewSourceSession } from './useOpenCrewDraft';
+import type { CrewDraftPortability, CrewSourceSession } from './useOpenCrewDraft';
 import { useCrewEditor, type CrewEditorInitial } from './useCrewEditor';
 import type { CrewRowDragContext } from './useCrewRowDrag';
 import { useCrewRowMove } from './useCrewRowMove';
@@ -97,6 +98,8 @@ type CrewEditorProps = Readonly<{
     storeUpdate?: CrewStoreCopyV1['lineage']['source'] | null;
     /** The Session this draft, or the update just saved, came from. */
     fromSession?: CrewSourceSession;
+    /** What a copy made from a Session left with it; said until the Crew is saved. */
+    portability?: CrewDraftPortability;
     onOpenSession?: (sessionId: string) => void;
     onStart?: (crewId: string) => void;
     onShare?: (crewId: string, crew: CrewArtifactV1) => void;
@@ -403,6 +406,7 @@ export function CrewEditor(props: CrewEditorProps) {
             serverId={props.scope.serverId} owner={owner} onChange={setOwner} disabled={!editable || Boolean(savedDestination) || (props.readSavedDestination !== undefined && model.pending === 'identity')} /> : null}
         {offlineNotice ? <SurfaceFreshnessLine testID="crew.offline" glyph="cloud-slash" asOf={offlineSince}
             reason={t(offlineNotice)} /> : null}
+        {creating && props.portability ? <StaysBehindNotice testID="crew.staysBehind" {...props.portability} /> : null}
         <View style={styles.notice}>
             <CrewSaveNotice model={model} location="identity" testID="crew.identity.failure" />
             <CrewSaveNotice model={model} location="lead" testID="crew.lead.failure" />
