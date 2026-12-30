@@ -143,6 +143,16 @@ export type ViewCheckCopy = Readonly<{
     /** `day` is "tomorrow" and the like, or null for today. */
     firstLookAt: (params: Readonly<{ day: string | null; time: string }>) => string;
     lastLookAt: (params: Readonly<{ time: string }>) => string;
+    /** The quiet line of "Check now" in a menu. */
+    usesNoAi: string;
+    /** On the check's own line while it looks because somebody asked, and right after. */
+    looking: string;
+    readNow: string;
+    checkNowFailed: string;
+    checkNowPaused: string;
+    /** `computer` is null where its name isn't known. */
+    checkNowOffline: (params: Readonly<{ computer: string | null }>) => string;
+    checkNowUnsupported: string;
     /** Written at the limit's line on the chart. */
     limitMark: (params: Limit) => string;
     /** After a change on the check's own page. */

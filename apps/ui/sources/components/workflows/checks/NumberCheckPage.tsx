@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
@@ -12,11 +12,13 @@ import { formatServiceCheckMoment } from '@/components/projects/deployments/form
 import { metricCheckByline, MetricCheckActionsContext, metricCheckListFacts, metricCheckListRows, metricCheckPausedUntil, metricCheckState, metricCheckTitle, type MetricCheckListRow } from '@/components/projects/deployments/metricCheckRows';
 import { ServiceCheckBars, type ServiceCheckBarCell } from '@/components/projects/deployments/ServiceCheckBars';
 import { SERVICE_CHECK_ROW_BARS, serviceCheckStatusWord } from '@/components/projects/deployments/serviceCheckPresentation';
-import { useMetricCheckRowActions } from '@/components/projects/deployments/useMetricCheckRowActions';
+import { useMetricCheckNow, useMetricCheckRowActions } from '@/components/projects/deployments/useMetricCheckRowActions';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Switch } from '@/components/ui/forms/Switch';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { PageHeaderMenu, type PageHeaderMenuIntent } from '@/components/ui/layout/PageHeaderEntityParts';
 import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
@@ -154,7 +156,10 @@ export function NumberCheckDetail(props: Readonly<{
     /** A result of today says so: its clock time alone would name no day. */
     const lookedAt = (at: number) => [...(new Date(at).toDateString() === new Date(nowMs).toDateString() ? [t(`${m}.today`)] : []), formatServiceCheckMoment(at, nowMs)].join(', ');
     const phone = useDeviceType() === 'phone';
-    const rowActions = useMetricCheckRowActions(row);
+    const { theme } = useUnistyles();
+    const [noLook, setNoLook] = React.useState<string | null>(null);
+    const now = useMetricCheckNow(metric);
+    const rowActions = useMetricCheckRowActions(row, setNoLook);
     const [shown, setShown] = React.useState(RESULTS_FIRST);
     const [factsWidth, setFactsWidth] = React.useState<number | null>(null);
     const title = metricCheckTitle(metric);
@@ -207,21 +212,27 @@ export function NumberCheckDetail(props: Readonly<{
     const summary = formatTriggerSummary(metric.trigger);
     const looksWhen = joinHappierFacts(summary, props.looker ? t('viewChecks.computerLooks', { computer: props.looker }) : metric.looker === 'home' ? t('viewChecks.homeLooks') : null);
     const act = (id: string) => rowActions.secondaryActions?.some(action => action.id === id) ? (anchorRef?: React.RefObject<View | null>) => rowActions.onSecondaryAction?.(id, { anchorRef }) : null;
+    const look = act('check-now');
     const change = act('change');
     const goOn = act('resume');
     const pause = act('pause');
     const pressable = change ? { onPress: () => change() } : { mode: 'info' as const };
     const pausedRow = React.useRef<View>(null);
-    const menu = <PageHeaderMenu triggerTestID="number-check.menu" actions={[
-        { id: 'workflow', testID: 'number-check.menu.workflow', title: t('viewChecks.openWorkflow'), onSelect: props.onOpenWorkflow },
-        ...(rowActions.secondaryActions ?? []).map(({ id, label, subtitle, disabled, destructive }) => ({ id, testID: `number-check.menu.${id}`, title: label, subtitle: typeof subtitle === 'function' ? subtitle() : subtitle, disabled, destructive,
-            onSelect: (intent?: PageHeaderMenuIntent) => { rowActions.onSecondaryAction?.(id, { anchorRef: intent?.anchor?.kind === 'view' ? intent.anchor.ref : undefined }); } })),
-    ]} />;
+    const workflowAction = { id: 'workflow', icon: 'tree-structure' as const, testID: 'number-check.menu.workflow', title: t('viewChecks.openWorkflow'), onSelect: props.onOpenWorkflow };
+    const menuActions = (rowActions.secondaryActions ?? []).map(({ id, label, subtitle, disabled, destructive }) => ({ id, icon: ACTION_ICONS[id], testID: `number-check.menu.${id}`, title: label, subtitle: typeof subtitle === 'function' ? subtitle() : subtitle, disabled, destructive,
+            onSelect: (intent?: PageHeaderMenuIntent) => { rowActions.onSecondaryAction?.(id, { anchorRef: intent?.anchor?.kind === 'view' ? intent.anchor.ref : undefined }); } }));
+    // Its rows below change it, so the menu needn't; stopping stands last.
+    const menu = <PageHeaderMenu triggerTestID="number-check.menu" actions={[...menuActions.filter(({ id }) => id !== 'change' && id !== 'stop'), workflowAction, ...menuActions.filter(({ id }) => id === 'stop')]} />;
     const meta = (text: string, testID?: string) => <Text testID={testID} variant="meta" style={styles.quiet}>{text}</Text>;
     return <CorePluginUiPresentationScope><ItemList testID="number-check.page">
         <MainScreenHeader testID="number-check.header" title={title} alwaysShowTitle leading={<PageHeaderMarkIcon name="pulse" />}
             description={sided ? t('viewChecks.tellsYou', { name: title, ...sided, row: kept?.row ?? null }) : metricCheckByline(row)}
-            actions={menu} />
+            actions={look && !phone ? <View style={styles.actions}>
+                <RoundButton testID="number-check.check-now" display="secondary" title={t('projects.deployments.services.checkNow')} loading={now.looking}
+                    leading={<Icon name="arrow-clockwise" size={16} color={theme.colors.text.primary} />} onPress={() => look()} />
+                {menu}
+            </View> : menu} />
+        {noLook ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.no-look" kind="error" size="line" title={noLook} /></View></ItemGroup> : null}
         {paused || stopped ? <PageNotice testID={`number-check.${kind}`} tone="neutral" iconName={paused ? 'pause-circle' : 'stop-circle'}
             title={(paused ? pausedUntil : null) ?? word(metric.state)} description={t(paused ? 'viewChecks.pausedLine' : 'viewChecks.stoppedForGood')}
             action={goOn ? { testID: 'number-check.go-on', label: t(paused ? 'viewChecks.goOnNow' : `${n}.startAgain`), loading: rowActions.busy, onPress: () => goOn() } : null} /> : null}
@@ -232,7 +243,7 @@ export function NumberCheckDetail(props: Readonly<{
         <ItemGroup surface="none" testID="number-check.recent"><View style={styles.bars}>
             <ServiceCheckBars cells={bars.map(cell)} slots={NUMBER_CHECK_LOOKS} size="full" label={t(`${m}.columnRecent`, { count: NUMBER_CHECK_LOOKS })} decorative={false} testID="number-check.bars" />
             <View style={styles.caption}>{meta(firstBar)}
-                {meta(joinHappierFacts(lastBar, last ? t(`${m}.checkedAt`, { time: formatServiceCheckMoment(last.at, nowMs) }) : null) ?? '', 'number-check.state')}</View>
+                {meta(now.looking && now.words ? now.words : joinHappierFacts(lastBar, last ? t(`${m}.checkedAt`, { time: formatServiceCheckMoment(last.at, nowMs) }) : null) ?? '', 'number-check.state')}</View>
         </View></ItemGroup>
         <ItemGroup surface="none" testID="number-check.facts"><View style={styles.aligned} onLayout={event => setFactsWidth(Math.round(event.nativeEvent.layout.width))}>
             <FactStrip facts={strip} layout="columns" scale="headline" narrow={factsWidth !== null && factsWidth < strip.length * FACT_MIN_WIDTH_PX} />
@@ -326,7 +337,11 @@ function looksNext(at: number, nowMs: number, first: boolean): string {
         time: formatWithCachedDateTimeFormatter(at, undefined, { hour: 'numeric', minute: '2-digit' }) });
 }
 
+/** The page menu's glyph for each of a check's own actions. */
+const ACTION_ICONS: Readonly<Record<string, IconName>> = { 'check-now': 'arrow-clockwise', pause: 'pause', resume: 'play', stop: 'stop' };
+
 const stylesheet = StyleSheet.create(theme => ({
+    actions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     aligned: { paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx },
     bars: { gap: theme.space.s8, paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx },
     older: { alignItems: 'flex-start', paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx, paddingTop: theme.space.s12 },

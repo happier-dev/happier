@@ -12,6 +12,7 @@ import type { CheckPreviewRead } from '@/components/workflows/checks/useCheckPre
 import { AT_ONCE, defaultCheckSchedule, type ViewCheckRecord } from '@/components/workflows/checks/viewCheck';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 
@@ -46,20 +47,20 @@ const QUIET = [61, 59, 60, 62, 58, 61, 63, 60, 59, 61, 62, 60, 57, 59, 61, 60, 6
 const LOOKS = { loaded: true, complete: true, reading: false, failed: false, read: async () => {} };
 
 /** A check three weeks after it was set: quiet all the while, past its limit today, unread, paused, stopped, on an encrypted Account, or not looked yet. */
-function pageRow(scene: string, name: string, nowMs: number): MetricCheckListRow {
+function pageRow(scene: string, name: string, nowMs: number, asked: readonly MetricCheckReading[] = []): MetricCheckListRow {
     const today = Math.floor(nowMs / DAY) * DAY;
     const values = scene === 'page-first' ? [] : scene === 'page-told' ? [...QUIET, 62, 41] : QUIET;
     const sealed = scene === 'page-sealed';
-    const readings = values.map((value, index): MetricCheckReading => {
+    const readings = [...values.map((value, index): MetricCheckReading => {
         const at = nowMs - (values.length - 1 - index) * DAY - 5 * 60_000;
         const unread = scene === 'page-unread' && index === values.length - 1;
         return { runId: `check-specimen-run-${index}`, at, period: { from: today - (values.length - index) * DAY, to: today - (values.length - 1 - index) * DAY },
             value: unread || sealed ? { kind: 'unavailable' } : { kind: 'available', value }, state: unread ? 'source_not_reachable' : value < 50 ? 'crossed' : 'fine' };
-    });
+    }), ...asked];
     const last = readings.at(-1);
-    const metric: MetricCheckRow = { key: 'specimen', automationId: 'specimen', triggerId: 'specimen', name, projectId: null, sourceKind: 'data_view', looker: 'home', nextLookAt: nowMs + DAY, lastValue: { kind: 'unavailable' }, unit: { kind: 'unavailable' },
+    const metric: MetricCheckRow = { key: 'specimen', automationId: 'specimen', triggerId: 'specimen', name, projectId: null, sourceKind: 'data_view', looker: scene.startsWith('page-now') ? 'computer' : 'home', nextLookAt: nowMs + DAY, lastValue: { kind: 'unavailable' }, unit: { kind: 'unavailable' },
         limits: sealed ? { kind: 'unavailable' } : { kind: 'available', value: [{ value: 50, direction: 'below' }] }, lastReadingAt: null, canChange: true, setUpBy: null,
-        state: scene === 'page-paused' ? { kind: 'paused', until: nowMs + 7 * DAY } : scene === 'page-stopped' ? { kind: 'stopped' } : last ? { kind: last.state } : { kind: 'unavailable' },
+        state: scene.endsWith('-paused') ? { kind: 'paused', until: nowMs + 7 * DAY } : scene === 'page-stopped' ? { kind: 'stopped' } : last ? { kind: last.state } : { kind: 'unavailable' },
         trigger: { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 8 * * *', everyMs: null } }, destination: { kind: 'data_view', artifactId: 'specimen' } };
     return metricCheckListRows({ serverId: 'specimen', accountId: 'specimen' }, [metric], new Map([['specimen', readings]]))[0]!;
 }
@@ -94,13 +95,24 @@ function SendToSpecimen() {
     </View></ItemGroup></ItemList>;
 }
 
+/** What the computer answers when somebody asks it to look now; every other scene looks and reads a new number. */
+const NO_LOOK: Readonly<Record<string, string>> = { 'page-now-offline': 'machine_offline', 'page-now-paused': 'check_now_paused', 'page-now-unsupported': 'check_now_unsupported' };
+const NEVER_RETIRES = { scope: { serverId: 'specimen', accountId: 'specimen' }, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
+
 function NumberCheckSpecimen({ scene, name }: Readonly<{ scene: string; name: string }>) {
     const nowMs = React.useMemo(() => Date.now(), []);
-    const row = React.useMemo(() => pageRow(scene, name, nowMs), [scene, name, nowMs]);
+    const [asked, setAsked] = React.useState<readonly MetricCheckReading[]>([]);
+    const row = React.useMemo(() => pageRow(scene, name, nowMs, asked), [scene, name, nowMs, asked]);
     const nothing = async () => {};
     const lifetime = useActiveServerAccountScopeLifetime();
-    return <MetricCheckActionsContext.Provider value={React.useMemo(() => ({ open: nothing, pause: nothing, resume: nothing, stop: async () => ({ undo: nothing }) }), [])}>
-        <NumberCheckDetail row={row} record={scene === 'page-elsewhere' || scene === 'page-sealed' ? null : HOME_CHECK} looks={LOOKS} sealed={scene === 'page-sealed'} viewTitle={name} looker={null} channelOptions={null} nowMs={nowMs}
+    const look = async () => {
+        const refused = NO_LOOK[scene];
+        if (refused) throw new WorkflowActionError({ rawCode: refused, message: refused });
+        await new Promise<void>(resolve => { if (scene !== 'page-now-looking') setTimeout(resolve, 1_500); });
+        setAsked([{ runId: 'asked', at: nowMs, value: { kind: 'available', value: 64 }, state: 'fine' }]);
+    };
+    return <MetricCheckActionsContext.Provider value={React.useMemo(() => ({ open: nothing, pause: nothing, resume: nothing, stop: async () => ({ undo: nothing }), checkNow: { accountLifetime: NEVER_RETIRES, look } }), [scene])}>
+        <NumberCheckDetail row={row} record={scene === 'page-elsewhere' || scene === 'page-sealed' ? null : HOME_CHECK} looks={LOOKS} sealed={scene === 'page-sealed'} viewTitle={name} looker={scene.startsWith('page-now') ? 'Studio Mac' : null} channelOptions={null} nowMs={nowMs}
             change={{ artifactId: 'specimen', lifetime, canApprove: scene !== 'page-browser' }} onOpenView={() => {}} onOpenWorkflow={() => {}} />
     </MetricCheckActionsContext.Provider>;
 }

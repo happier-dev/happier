@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -34,11 +34,11 @@ it('puts a crossed number first, offers a menu only for the person’s own check
   };
   order('Money paid back this week', 'littlekiln.example');
   order('littlekiln.example', 'Baskets that are bought');
-  expect(menu('baskets')?.secondaryActions.map(({ id }) => id)).toEqual(['pause', 'change', 'stop']);
+  expect(menu('baskets')?.secondaryActions.map(({ id }) => id)).toEqual(['check-now', 'pause', 'change', 'stop']);
   expect(menu('baskets')?.secondaryActions.at(-1)?.subtitle).toBe('What it saw is kept');
-  expect(menu('orders')?.secondaryActions.map(({ id }) => id)).toEqual(['resume', 'change', 'stop']);
+  expect(menu('orders')?.secondaryActions.map(({ id }) => id)).toEqual(['check-now', 'resume', 'change', 'stop']);
   // Until when it is paused stands where it can go on, not in its row.
-  expect(menu('orders')?.secondaryActions[0]?.subtitle).toMatch(/^Paused until \S/);
+  expect(menu('orders')?.secondaryActions[1]?.subtitle).toMatch(/^Paused until \S/);
   expect(menu('packed')).toBeUndefined();
   await act(async () => menu('baskets')!.onSecondaryAction('stop'));
   expect(menu('baskets')?.secondaryActions.map(({ id }) => id)).toEqual(['resume']);
@@ -66,6 +66,17 @@ it('counts as needing the person exactly the checks under Needs you, and shows w
   expect(row('orders')).toMatch(/Above\s25/);
   expect(row('orders')).toContain('Paused');
   expect(row('orders')).not.toContain('Until');
+}, 60_000);
+
+it('looks from a row’s menu and says so in the row', async () => {
+  const screen = await renderScreen(<MetricChecksSpecimen state="mixed" view="list" />);
+  const row = () => screen.root.findAll((node) => node.props.testID === rowId('baskets') && typeof node.props.onSecondaryAction === 'function')[0]!;
+  const words = () => row().findAll((node) => typeof node.type === 'string').flatMap((node) => node.children.filter((child) => typeof child === 'string')).join('');
+  const menu = () => row().props as Menu;
+  expect(menu().secondaryActions[0]?.subtitle).toBe('Uses no AI');
+  await act(async () => menu().onSecondaryAction('check-now'));
+  expect(words()).toContain('Looking now');
+  await vi.waitFor(async () => { await act(async () => {}); expect(words()).toContain('read just now'); }, { timeout: 5_000 });
 }, 60_000);
 
 it('pauses at once for the morning that is pressed, and says why when it could not', async () => {

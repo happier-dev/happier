@@ -114,6 +114,13 @@ export const viewChecks = createViewCheckTranslations({
     sealedNumbers: 'Il tuo account è cifrato. La tua Home conserva se il numero ha superato il limite, ma non il numero.',
     firstLookAt: ({ day, time }) => day === null ? `Guarda per la prima volta alle ${time}.` : `Guarda per la prima volta ${day} alle ${time}.`,
     lastLookAt: ({ time }) => `Ultimo controllo: ${time}.`,
+    usesNoAi: 'Non usa l’IA',
+    looking: 'Sta guardando…',
+    readNow: 'letto ora',
+    checkNowFailed: 'Non è stato possibile guardare ora',
+    checkNowPaused: 'Questo controllo è in pausa. Riprendilo perché possa guardare.',
+    checkNowOffline: ({ computer }) => `${computer ?? 'Il computer che guarda'} è spento o non connesso. Accendilo, poi controlla di nuovo.`,
+    checkNowUnsupported: 'Questo controllo può guardare solo ai suoi orari.',
     limitMark: ({ side, limit }) => `${side === 'above' ? 'Sopra' : 'Sotto'} ${limit}`,
     savedCounts: 'Salvato. Vale dal prossimo controllo.',
 });

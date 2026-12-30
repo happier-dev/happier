@@ -17,7 +17,14 @@ const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { ViewCheckSpecimen } = await import('@/components/dev/viewCheck/ViewCheckSpecimen');
 
 let close: (() => Promise<void>) | null = null;
-afterEach(async () => { await close?.(); close = null; });
+afterEach(async () => { await close?.(); close = null; vi.restoreAllMocks(); });
+
+/** The button stands in the header beside the menu; a phone has it in the menu only. */
+function onAComputer() {
+    vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1440);
+    vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(900);
+    window.dispatchEvent(new Event('resize'));
+}
 
 async function openPage(scene: string) {
     const container = document.createElement('div');
@@ -123,4 +130,33 @@ it('says of an encrypted Account’s check that its numbers stay unread here, ne
     expect(page.text('number-check.limit')).toContain('Number not shown here');
     // Its looks still count, and so do the times it told.
     expect(page.text('number-check.happened')).toMatch(/^21 days since /u);
+});
+
+it('looks when it is asked, says so in the button’s place, and shows the new result where the last one stood', async () => {
+    onAComputer();
+    const page = await openPage('page-now');
+    const button = page.find('number-check.check-now')!;
+    expect(page.text('number-check.results')).not.toContain('64');
+    await act(async () => button.click());
+    expect(page.text('number-check.state')).toContain('Looking now');
+    await vi.waitFor(async () => { await act(async () => {}); expect(page.text('number-check.results')).toContain('64'); }, { timeout: 5_000 });
+    expect(page.text('number-check.state')).not.toContain('Looking now');
+    expect(page.find('number-check.no-look')).toBeNull();
+});
+
+it.each([
+    ['page-now-offline', /not connected/iu],
+    ['page-now-paused', /paused/iu],
+    ['page-now-unsupported', /\S/u],
+])('says why nobody could look (%s)', async (scene, why) => {
+    onAComputer();
+    const page = await openPage(scene);
+    await act(async () => page.find('number-check.check-now')!.click());
+    await vi.waitFor(async () => { await act(async () => {}); expect(page.text('number-check.no-look')).toMatch(why); }, { timeout: 5_000 });
+    expect(page.text('number-check.state')).not.toContain('Looking now');
+});
+
+it('offers no look of a stopped check', async () => {
+    onAComputer();
+    expect((await openPage('page-stopped')).find('number-check.check-now')).toBeNull();
 });

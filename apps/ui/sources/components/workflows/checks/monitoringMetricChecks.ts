@@ -16,6 +16,8 @@ import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/work
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { listWorkflowTriggerSets, updateWorkflowTrigger, writeAccountTriggerEnabled } from '@/sync/domains/workflows/workflowTriggerActions';
 
+import { lookAtMonitoringMetricNow } from './monitoringCheckNow';
+
 export type MetricCheckIdentity = Readonly<{ automationId: string; triggerId: string }>;
 export type MetricCheckValue<T> = Readonly<{ kind: 'available'; value: T }> | Readonly<{ kind: 'unavailable' }>;
 export type MetricCheckReadingState = 'fine' | 'crossed' | 'crossed_second_limit' | 'not_enough_data' | 'source_not_reachable';
@@ -37,6 +39,8 @@ export type MetricCheckRow = Readonly<MetricCheckIdentity & {
     projectId: string | null;
     sourceKind: 'data_view' | 'workflow_metric';
     looker?: 'home' | 'computer';
+    /** The computer that looks, where one is chosen. */
+    machineId?: string;
     nextLookAt?: number | null;
     lastValue: MetricCheckValue<number>;
     unit: MetricCheckValue<string>;
@@ -92,6 +96,7 @@ export function projectMonitoringMetricChecks(sets: readonly WorkflowTriggerSetV
                 projectId: set.deploymentEnvironment?.projectSourceId ?? null,
                 sourceKind: destination.kind === 'data_view' ? 'data_view' : 'workflow_metric',
                 looker: destination.kind === 'data_view' || set.executionPlacement === 'cloud' ? 'home' : 'computer',
+                ...(set.project?.machineId ? { machineId: set.project.machineId } : {}),
                 nextLookAt: set.enabled && trigger.enabled && trigger.kind === 'schedule' ? trigger.nextRunAt ?? null : null,
                 lastValue: UNAVAILABLE, unit: UNAVAILABLE, lastReadingAt: null,
                 limits: numericLimits.length > 0 && numericLimits.length === conditions.length ? { kind: 'available', value: numericLimits } : UNAVAILABLE,
@@ -366,6 +371,7 @@ export const monitoringMetricCheckActions = (lifetime: ServerAccountScopeLifetim
     open: (row: MetricCheckRow) => openMonitoringMetricCheck(row, lifetime),
     pause: (row: MetricCheckRow, until: number) => pauseMonitoringMetricCheck(row, until, lifetime),
     resume: (row: MetricCheckRow) => resumeMonitoringMetricCheck(row, lifetime),
+    checkNow: { accountLifetime: lifetime, look: (row: MetricCheckRow) => lookAtMonitoringMetricNow(row, lifetime) },
     stop: (row: MetricCheckRow) => stopMonitoringMetricCheck(row, lifetime),
 });
 

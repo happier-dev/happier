@@ -32,7 +32,7 @@ import { ServiceCheckBars, type ServiceCheckBarCell } from './ServiceCheckBars';
 import { ServiceCheckDetail, useServiceCheckMeta } from './ServiceCheckDetail';
 import { ServiceCheckResponseTrend, serviceCheckHasResponseTrend } from './ServiceCheckResponseTrend';
 import { MetricCheckActionsContext, metricCheckByline, metricCheckListFacts, metricCheckRests, metricCheckState, metricCheckSummary, type MetricCheckListRow } from './metricCheckRows';
-import { openMetricCheckRow, useMetricCheckRowActions } from './useMetricCheckRowActions';
+import { openMetricCheckRow, useMetricCheckNow, useMetricCheckRowActions } from './useMetricCheckRowActions';
 import { SharedServiceCheckDetail, sharedServiceCheckMeta } from './SharedServiceCheckDetail';
 import { serviceCheckRowHref, type ServiceCheckRow } from './sharedServiceChecks';
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
@@ -734,7 +734,8 @@ const MetricCheckByline = React.memo(function MetricCheckByline(
   const { theme } = useUnistyles();
   const { row, facts, columns } = props;
   const meta = { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1 } as const;
-  const words = metricCheckByline(row);
+  const now = useMetricCheckNow(row.metric).words;
+  const words = metricCheckByline(row, now);
   const speaks = metricCheckSpeaks(row.metric);
   const quietState = speaks ? null : metricCheckState(row.metric)?.label;
   // Why one of the person's own needs them stands in its tone, as a failing address says it.
@@ -747,6 +748,7 @@ const MetricCheckByline = React.memo(function MetricCheckByline(
   // A fine one shows what an address's row shows there: its looks and its figures.
   const figures = [serviceCheckUptimeText(facts.uptimePercent), facts.valueText].filter(Boolean).join(' · ');
   // Nobody looks at a paused or stopped one: it says so and what it would look for, not its old looks.
+  if (now && row.readings.length === 0) return line(words);
   if (metricCheckRests(row.metric)) return line([quietState, words].filter(Boolean).join(' · '));
   const fineAlone = row.metric.state.kind === 'fine' && row.metric.canChange && row.readings.length > 0;
   return (
@@ -754,7 +756,7 @@ const MetricCheckByline = React.memo(function MetricCheckByline(
       {row.readings.length > 0 ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 }}>
           <CheckRowBars facts={facts} stale={false} loading={false} />
-          <Text style={{ ...meta, fontVariant: ['tabular-nums'] }} numberOfLines={1}>{figures}</Text>
+          <Text style={{ ...meta, fontVariant: ['tabular-nums'] }} numberOfLines={1}>{now ?? figures}</Text>
         </View>
       ) : null}
       {fineAlone ? null : line([quietState, row.readings.length > 0 ? null : facts.valueText, words].filter(Boolean).join(' · '))}

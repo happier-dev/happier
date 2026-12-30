@@ -4,7 +4,7 @@ import type { MetricCheckLimit, MetricCheckReading, MetricCheckReadingState, Met
 import { formatCheckNumber } from '@/components/workflows/checks/checkFormat';
 import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { findLast } from '@/utils/findLast';
@@ -32,6 +32,8 @@ export type MetricCheckRowActions = Readonly<{
   pause?: (row: MetricCheckRow, until: number) => Promise<void>;
   resume: (row: MetricCheckRow) => Promise<void>;
   stop: (row: MetricCheckRow) => Promise<Readonly<{ undo: () => Promise<void> }>>;
+  /** Looks once, between its own times. `look` ends when that look did, and throws why there was none. */
+  checkNow?: Readonly<{ accountLifetime: ServerAccountScopeLifetime; look: (row: MetricCheckRow) => Promise<void> }>;
 }>;
 export const MetricCheckActionsContext = React.createContext<MetricCheckRowActions | null>(null);
 
@@ -136,12 +138,16 @@ function daysWithinLimit(readings: readonly MetricCheckReading[], nowMs = Date.n
   return days.size === 0 ? null : Math.round([...days.values()].filter(Boolean).length / days.size * 100);
 }
 
-/** Line 2: why it can't be read, since when it is past its limit, else its limit and how often it looks. */
-export function metricCheckByline(row: MetricCheckListRow): string {
+/**
+ * Line 2: why it can't be read, since when it is past its limit, else its limit and how often it looks. `now` is what
+ * a look asked for just now has to say; it stands in place of everything but the limit.
+ */
+export function metricCheckByline(row: MetricCheckListRow, now: string | null = null): string {
   const { metric } = row;
   const { state, lastReadingAt } = metric;
   // The state beside it already names the limit it is past, and one that can't be read isn't about its limit.
   const limit = state.kind === 'source_not_reachable' || (isCrossed(state.kind) && pastLimitText(metric)) ? undefined : crossedLimit(metric);
+  if (now) return [limit ? limitText(limit) : null, now].filter(Boolean).join(' · ');
   const reason = state.kind === 'source_not_reachable' ? row.readings.at(-1)?.reason : undefined;
   const since = isCrossed(state.kind) ? crossedSince(row.readings) : null;
   const readAt = lastReadingAt === null ? null : formatServiceCheckMoment(lastReadingAt);

@@ -1,11 +1,16 @@
 import * as React from 'react';
 import type { CollectionRowActions } from '@happier-dev/plugin-ui';
+import { isWorkflowCheckNowRefusalCodeV1, type WorkflowCheckNowRefusalCodeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { MonitoringLookFailed } from '@/components/workflows/checks/monitoringCheckNow';
 import type { MetricCheckRow } from '@/components/workflows/checks/monitoringMetricChecks';
+import { useTransientCommandAcknowledgement } from '@/hooks/ui/useTransientCommandAcknowledgement';
 import { Modal } from '@/modal';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import { MetricCheckActionsContext, metricCheckPausedUntil, metricCheckTitle, type MetricCheckListRow, type MetricCheckRowActions } from './metricCheckRows';
@@ -23,9 +28,41 @@ export async function openMetricCheckRow(actions: MetricCheckRowActions | null, 
   }
 }
 
-/** The menu of a check of a number: pause it until a day, let it go on, change it, or stop it, with Undo. Somebody else's has none. */
-export function useMetricCheckRowActions(row: MetricCheckListRow | null): CollectionRowActions {
+/** Why a look asked for now found nothing to look at, in the person's words. */
+function describeNoLook(error: unknown, computer: string | null): string {
+  const refused: Readonly<Record<WorkflowCheckNowRefusalCodeV1, string>> = { check_now_paused: t('viewChecks.checkNowPaused'),
+    machine_offline: t('viewChecks.checkNowOffline', { computer }), check_now_unsupported: t('viewChecks.checkNowUnsupported') };
+  const code = error instanceof WorkflowActionError || error instanceof MonitoringLookFailed ? error.code : null;
+  if (isWorkflowCheckNowRefusalCodeV1(code)) return refused[code];
+  if (error instanceof MonitoringLookFailed) {
+    return (code === null ? null : describeKnownWorkflowRunFailure(code, undefined, computer)?.message) ?? t('viewChecks.notRead');
+  }
+  return resolveWorkflowProblemPresentation(error, undefined, { machineName: computer }).message;
+}
+
+/**
+ * The look a person asked for between a check's own times, the same wherever the check is shown. `look` is null where
+ * nobody can ask: a stopped check, somebody else's, and for now one the Home looks at.
+ */
+export function useMetricCheckNow(metric: MetricCheckRow | null) {
+  const checkNow = React.useContext(MetricCheckActionsContext)?.checkNow;
+  const able = checkNow && metric?.canChange && metric.state.kind !== 'stopped' && metric.looker !== 'home' ? checkNow : null;
+  const command = useTransientCommandAcknowledgement<true>('monitoring.checkNow', able?.accountLifetime ?? null, able && metric ? metric.key : null);
+  const computer = useServerScopedMachineLabel(able?.accountLifetime.scope.serverId ?? null, able ? metric?.machineId ?? null : null);
+  const state = able && metric ? command.stateFor(metric.key) : 'idle';
+  return {
+    looking: state === 'submitting',
+    /** What its line says while it looks and right after. */
+    words: state === 'submitting' ? t('viewChecks.looking') : state === 'acknowledged' ? t('viewChecks.readNow') : null,
+    look: !able || !metric ? null : (onFailed: (why: string) => void) => void command.run({ commandId: metric.key,
+      submit: async () => { await able.look(metric); return true; }, onError: (error) => onFailed(describeNoLook(error, computer)) }),
+  };
+}
+
+/** The menu of a check of a number: look now, pause it until a day, let it go on, change it, or stop it, with Undo. Somebody else's has none. A page says itself why it could not look (`onLook`, null when it starts); a list tells it. */
+export function useMetricCheckRowActions(row: MetricCheckListRow | null, onLook?: (failed: string | null) => void): CollectionRowActions {
   const actions = React.useContext(MetricCheckActionsContext);
+  const { looking, look } = useMetricCheckNow(row?.metric ?? null);
   const [busy, setBusy] = React.useState(false);
   if (!row || !actions || !row.metric.canChange) return NONE;
   const { metric } = row;
@@ -56,6 +93,7 @@ export function useMetricCheckRowActions(row: MetricCheckListRow | null): Collec
   return {
     busy,
     secondaryActions: [
+      look ? { id: 'check-now', label: t('projects.deployments.services.checkNow'), subtitle: t('viewChecks.usesNoAi'), disabled: looking } : null,
       kind === 'paused' ? { id: 'resume', label: t(`${n}.goOn`), disabled: busy, ...(pausedUntil ? { subtitle: pausedUntil } : {}) }
         : kind === 'stopped' ? { id: 'resume', label: t(`${n}.startAgain`), disabled: busy }
           : pause ? { id: 'pause', label: t(`${n}.pauseUntil`), disabled: busy } : null,
@@ -65,7 +103,10 @@ export function useMetricCheckRowActions(row: MetricCheckListRow | null): Collec
     ].filter((action) => action !== null),
     secondaryActionsSheet: { title: name },
     onSecondaryAction: (id, selection) => {
-      if (id === 'pause' && pause) showPauseMetricCheckSheet({ onPause: (until) => pause(metric, until),
+      if (id === 'check-now') {
+        onLook?.(null);
+        look?.(onLook ?? ((why) => void Modal.alert(t('viewChecks.checkNowFailed'), why)));
+      } else if (id === 'pause' && pause) showPauseMetricCheckSheet({ onPause: (until) => pause(metric, until),
         anchor: resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }) });
       else if (id === 'change') void openMetricCheckRow(actions, metric);
       else if (id === 'resume') void attempt(t(`${n}.startFailed`), () => actions.resume(metric));

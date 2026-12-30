@@ -114,6 +114,13 @@ export const viewChecks = createViewCheckTranslations({
     sealedNumbers: 'Ton compte est chiffré. Ton Home garde si le nombre a dépassé ta limite, mais pas le nombre.',
     firstLookAt: ({ day, time }) => day === null ? `Il regarde pour la première fois à ${time}.` : `Il regarde pour la première fois ${day} à ${time}.`,
     lastLookAt: ({ time }) => `Dernière vérification : ${time}.`,
+    usesNoAi: 'N’utilise pas d’IA',
+    looking: 'Elle regarde…',
+    readNow: 'lu à l’instant',
+    checkNowFailed: 'Impossible de regarder maintenant',
+    checkNowPaused: 'Cette vérification est en pause. Reprends-la pour qu’elle puisse regarder.',
+    checkNowOffline: ({ computer }) => `${computer ?? 'L’ordinateur qui regarde'} est éteint ou déconnecté. Allume-le, puis vérifie à nouveau.`,
+    checkNowUnsupported: 'Cette vérification ne peut regarder qu’à ses propres heures.',
     limitMark: ({ side, limit }) => `${side === 'above' ? 'Au-dessus de' : 'En dessous de'} ${limit}`,
     savedCounts: 'Enregistré. Cela compte à partir de la prochaine vérification.',
 });

@@ -116,6 +116,13 @@ export const viewChecks = createViewCheckTranslations({
     sealedNumbers: 'Ваш аккаунт зашифрован. Ваш Home хранит, было ли число за пределом, но не само число.',
     firstLookAt: ({ day, time }) => day === null ? `Первая проверка в ${time}.` : `Первая проверка ${day} в ${time}.`,
     lastLookAt: ({ time }) => `Последняя проверка: ${time}.`,
+    usesNoAi: 'ИИ не используется',
+    looking: 'Смотрит сейчас…',
+    readNow: 'прочитано только что',
+    checkNowFailed: 'Сейчас посмотреть не удалось',
+    checkNowPaused: 'Эта проверка на паузе. Продолжите её, и она сможет посмотреть.',
+    checkNowOffline: ({ computer }) => `${computer ?? 'Компьютер, который смотрит,'} выключен или не подключён. Включите его и проверьте ещё раз.`,
+    checkNowUnsupported: 'Эта проверка может смотреть только в своё время.',
     limitMark: ({ side, limit }) => `${side === 'above' ? 'Выше' : 'Ниже'} ${limit}`,
     savedCounts: 'Сохранено. Действует со следующей проверки.',
 });

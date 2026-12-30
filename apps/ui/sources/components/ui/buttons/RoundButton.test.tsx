@@ -210,7 +210,7 @@ describe('RoundButton', () => {
         expect(screen.findByTestId('loading-round-button')?.props.accessibilityState?.busy).toBe(true);
     });
 
-    it('keeps its label readable while busy, trading only the leading mark for the spinner', async () => {
+    it('keeps its label readable while busy, trading only the leading mark for the spinner, which keeps its room', async () => {
         const mark = React.createElement('Mark', { testID: 'refresh-mark' });
         const idle = await renderScreen(<RoundButton title="Refresh now" leading={mark} testID="idle-button" />);
         const busy = await renderScreen(<RoundButton title="Refresh now" leading={mark} loading={true} testID="busy-button" />);
@@ -222,7 +222,12 @@ describe('RoundButton', () => {
         expect(labelOpacity(idle)).toBe(1);
         expect(labelOpacity(busy)).toBe(1);
         expect(idle.findByTestId('refresh-mark')).toBeTruthy();
-        expect(busy.findByTestId('refresh-mark')).toBeNull();
+        // Unseen, but still as wide: the button must not shrink when it starts to work.
+        const held = busy.tree.root.findAll((node) => node.props.testID === 'refresh-mark')[0];
+        let hidden = false;
+        for (let node = held?.parent ?? null; node; node = node.parent) hidden ||= flattenTestStyle(node.props.style)?.opacity === 0;
+        expect(held).toBeDefined();
+        expect(hidden).toBe(true);
         expect(busy.findByTestId('busy-button')?.props.accessibilityState?.busy).toBe(true);
     });
 

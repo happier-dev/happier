@@ -4,6 +4,9 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY } from '@happier-dev/protocol/automations/automationApiV3';
+import { createWorkflowAutomationDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+import { createAutomationRunFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 
 const home = createHomeGovernanceHarness();
@@ -17,6 +20,8 @@ const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, p
     await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { useMonitoringMetricCheckHistory } = await import('./monitoringMetricChecks');
+
+const { lookAtMonitoringMetricNow } = await import('./monitoringCheckNow');
 
 const path = '/v3/automations/runs/workflow-storage';
 let serverId: string;
@@ -84,6 +89,36 @@ describe('Monitoring check history', () => {
             });
             expect(home.requestsFor(path)).toHaveLength(2);
             await hook.unmount();
+        } finally { account.dispose(); }
+    });
+
+    it('waits for a look that was asked for until its Run ends, and passes on the computer’s own reason', async () => {
+        const check = { automationId: 'automation-1', triggerId: '11111111-1111-4111-8111-111111111111' };
+        const run = createAutomationRunFixture({ id: '33333333-3333-4333-8333-333333333333', automationId: check.automationId });
+        home.answer(serverId, `/v3/automations/${check.automationId}`, { body: createWorkflowAutomationDetailFixture({ id: check.automationId, revision: 1, triggerId: check.triggerId }) });
+        const detailPath = `/v3/automations/${check.automationId}/runs/${run.id}`;
+        const detailRequest = `${detailPath}?${AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY}=1`;
+        home.answer(serverId, `POST /v3/automations/${check.automationId}/run-now`, { select: input => {
+            expect(input).toEqual({ checkTriggerId: check.triggerId });
+            return { body: { run } };
+        } });
+        let ended = {};
+        home.answer(serverId, detailPath, { select: () => ({ body: { ...run, ...ended, triggerEvidenceEnvelope: null, executionInputEnvelope: null,
+            resultEnvelope: null, legacySummaryCiphertext: null, executionNativeRunId: null, executionNativeCallId: null,
+            executionNativeSidechainId: null, events: [] } }) });
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            let outcome: unknown = 'looking';
+            const look = lookAtMonitoringMetricNow(check, account.accountLifetime).then(() => { outcome = 'read'; }, error => { outcome = error; });
+            await waitForHomeGovernance(() => expect([outcome, home.requestsFor(detailRequest).length]).toEqual(['looking', 1]));
+            ended = { state: 'failed', finishedAt: 2, errorCode: 'machine_offline' };
+            const changeKey = `workflow-run:${run.id}`;
+            await act(async () => publishHomeAccountChange(serverId, [changeKey], { workflowRunChanges: new Map([[changeKey, {
+                summary: { sourceArtifactId: null, automationId: check.automationId }, attentionChanged: false, previousCursor: null,
+            }]]) }));
+            await look;
+            expect(outcome).toMatchObject({ code: 'machine_offline' });
+            expect(home.requestsFor(detailRequest)).toHaveLength(2);
         } finally { account.dispose(); }
     });
 });

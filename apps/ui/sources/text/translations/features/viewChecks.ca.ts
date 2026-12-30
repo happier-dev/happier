@@ -114,6 +114,13 @@ export const viewChecks = createViewCheckTranslations({
     sealedNumbers: 'El teu compte està xifrat. El teu Home desa si el nombre ha passat el límit, però no el nombre.',
     firstLookAt: ({ day, time }) => day === null ? `Mira per primera vegada a les ${time}.` : `Mira per primera vegada ${day} a les ${time}.`,
     lastLookAt: ({ time }) => `Última comprovació: ${time}.`,
+    usesNoAi: 'No fa servir IA',
+    looking: 'Està mirant…',
+    readNow: 'llegit ara mateix',
+    checkNowFailed: 'Ara no s’ha pogut mirar',
+    checkNowPaused: 'Aquesta comprovació està en pausa. Reprèn-la perquè pugui mirar.',
+    checkNowOffline: ({ computer }) => `${computer ?? 'L’ordinador que mira'} està apagat o sense connexió. Encén-lo i torna-ho a comprovar.`,
+    checkNowUnsupported: 'Aquesta comprovació només pot mirar a les seves hores.',
     limitMark: ({ side, limit }) => `${side === 'above' ? 'Per sobre de' : 'Per sota de'} ${limit}`,
     savedCounts: 'Desat. Compta a partir de la pròxima comprovació.',
 });

@@ -217,6 +217,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     // the cap midline of the words beside it: 0.03pt with the slot centred as-is,
     // against 0.31pt once the label's legacy `size.pad` lift is mirrored onto the
     // mark — mirroring it double-counts a nudge the text has already spent.
+    heldMark: {
+        opacity: 0,
+    },
     markSlot: {
         alignItems: 'center',
         justifyContent: 'center',
@@ -580,7 +583,9 @@ export const RoundButton = React.memo((props: {
                         {props.leading ? (
                             <View {...{ dataSet: themeSurfaceDataSet('button', 'icon', buttonState) }} style={[styles.markSlot, { opacity: state.busy && !busyKeepsWords ? 0 : 1 }, iconSurfaceStyle]}>
                                 {state.busy && busyTradesMark
-                                    ? <ActivitySpinner color={textColor} size={iconMatchedSpinnerSize(BUSY_MARK_SIZE)} />
+                                    // The mark keeps its room under the spinner, so the button keeps its width.
+                                    ? <><View style={styles.heldMark}><IconsBesideLabel>{props.leading}</IconsBesideLabel></View>
+                                        <View style={styles.loadingContainer}><ActivitySpinner color={textColor} size={iconMatchedSpinnerSize(BUSY_MARK_SIZE)} /></View></>
                                     // A mark beside the label grows with its text; an untitled button's icon keeps its size.
                                     : hasTitle ? <IconsBesideLabel>{props.leading}</IconsBesideLabel> : props.leading}
                             </View>

@@ -119,6 +119,13 @@ export const viewChecks = createViewCheckTranslations({
     sealedNumbers: 'Your account is encrypted. Your Home keeps whether the number was past your limit, but not the number.',
     firstLookAt: ({ day, time }) => day === null ? `The first look is at ${time}.` : `The first look is ${day} at ${time}.`,
     lastLookAt: ({ time }) => `Last look: ${time}.`,
+    usesNoAi: 'Uses no AI',
+    looking: 'Looking now…',
+    readNow: 'read just now',
+    checkNowFailed: 'It couldn’t look now',
+    checkNowPaused: 'This check is paused. Let it go on, then it can look.',
+    checkNowOffline: ({ computer }) => `${computer ?? 'The computer that looks'} is off or not connected. Turn it on, then check again.`,
+    checkNowUnsupported: 'This check can only look at its own times.',
     limitMark: ({ side, limit }) => `${side === 'above' ? 'Above' : 'Below'} ${limit}`,
     savedCounts: 'Saved. It counts from the next look.',
 });

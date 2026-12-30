@@ -116,6 +116,13 @@ export const viewChecks = createViewCheckTranslations({
     sealedNumbers: 'Twoje konto jest zaszyfrowane. Twój Home zapisuje, czy liczba przekroczyła limit, ale nie samą liczbę.',
     firstLookAt: ({ day, time }) => day === null ? `Pierwsze sprawdzenie o ${time}.` : `Pierwsze sprawdzenie ${day} o ${time}.`,
     lastLookAt: ({ time }) => `Ostatnie sprawdzenie: ${time}.`,
+    usesNoAi: 'Nie używa AI',
+    looking: 'Sprawdza teraz…',
+    readNow: 'odczytano przed chwilą',
+    checkNowFailed: 'Nie udało się teraz sprawdzić',
+    checkNowPaused: 'To sprawdzanie jest wstrzymane. Wznów je, a będzie mogło sprawdzić.',
+    checkNowOffline: ({ computer }) => `${computer ?? 'Komputer, który sprawdza,'} jest wyłączony lub niepołączony. Włącz go i sprawdź ponownie.`,
+    checkNowUnsupported: 'To sprawdzanie działa tylko o swoich godzinach.',
     limitMark: ({ side, limit }) => `${side === 'above' ? 'Powyżej' : 'Poniżej'} ${limit}`,
     savedCounts: 'Zapisano. Liczy się od następnego sprawdzenia.',
 });

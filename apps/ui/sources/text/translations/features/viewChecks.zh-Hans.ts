@@ -114,6 +114,13 @@ export const viewChecks = createViewCheckTranslations({
     sealedNumbers: '你的账户已加密。你的 Home 只保存数字是否超过限值，不保存数字本身。',
     firstLookAt: ({ day, time }) => day === null ? `首次查看在 ${time}。` : `首次查看在${day} ${time}。`,
     lastLookAt: ({ time }) => `上次查看：${time}。`,
+    usesNoAi: '不使用 AI',
+    looking: '正在查看…',
+    readNow: '刚刚读取',
+    checkNowFailed: '现在无法查看',
+    checkNowPaused: '此检查已暂停。让它继续后即可查看。',
+    checkNowOffline: ({ computer }) => `${computer ?? '负责查看的电脑'} 已关机或未连接。请打开它，然后再次检查。`,
+    checkNowUnsupported: '此检查只能在它自己的时间查看。',
     limitMark: ({ side, limit }) => `${side === 'above' ? '高于' : '低于'} ${limit}`,
     savedCounts: '已保存。从下次查看起生效。',
 });

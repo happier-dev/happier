@@ -114,6 +114,13 @@ export const viewChecks = createViewCheckTranslations({
     sealedNumbers: 'Dein Konto ist verschlüsselt. Dein Home behält, ob die Zahl deine Grenze überschritten hat, aber nicht die Zahl.',
     firstLookAt: ({ day, time }) => day === null ? `Um ${time} schaut es zum ersten Mal nach.` : `Es schaut ${day} um ${time} zum ersten Mal nach.`,
     lastLookAt: ({ time }) => `Zuletzt nachgesehen: ${time}.`,
+    usesNoAi: 'Nutzt keine KI',
+    looking: 'Schaut gerade nach …',
+    readNow: 'gerade gelesen',
+    checkNowFailed: 'Sie konnte jetzt nicht nachschauen',
+    checkNowPaused: 'Diese Prüfung ist pausiert. Lass sie weitermachen, dann kann sie nachschauen.',
+    checkNowOffline: ({ computer }) => `${computer ?? 'Der Computer, der nachschaut,'} ist aus oder nicht verbunden. Schalte ihn ein und prüfe dann noch einmal.`,
+    checkNowUnsupported: 'Diese Prüfung kann nur zu ihren eigenen Zeiten nachschauen.',
     limitMark: ({ side, limit }) => `${side === 'above' ? 'Über' : 'Unter'} ${limit}`,
     savedCounts: 'Gespeichert. Es gilt ab dem nächsten Nachsehen.',
 });

@@ -113,6 +113,13 @@ export const viewChecks = createViewCheckTranslations({
     sealedNumbers: 'アカウントは暗号化されています。Homeは数値が上限や下限を越えたかだけを保存し、数値は保存しません。',
     firstLookAt: ({ day, time }) => day === null ? `最初の確認は${time}です。` : `最初の確認は${day}の${time}です。`,
     lastLookAt: ({ time }) => `前回の確認：${time}。`,
+    usesNoAi: 'AIは使いません',
+    looking: '確認しています…',
+    readNow: 'たった今読み取り',
+    checkNowFailed: '今は確認できませんでした',
+    checkNowPaused: 'このチェックは一時停止中です。再開すると確認できます。',
+    checkNowOffline: ({ computer }) => `${computer ?? '確認するコンピューター'}の電源が入っていないか、接続されていません。起動してからもう一度確認してください。`,
+    checkNowUnsupported: 'このチェックは決まった時刻にだけ確認できます。',
     limitMark: ({ side, limit }) => `${limit}${side === 'above' ? '超' : '未満'}`,
     savedCounts: '保存しました。次の確認から有効です。',
 });
