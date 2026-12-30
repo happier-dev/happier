@@ -151,12 +151,9 @@ const focusedFieldProtectedExpression = `(() => {
     return el.tagName === 'IFRAME' || el.tagName === 'FRAME' || (${synthesizeBrowserCheckPrivacyPredicate()})(el);
   })()`;
 
-// Resolves a selector to a rendered fragment's center and optionally focuses it.
-// An ambiguous edit locator is refused before focus. Never carries field values.
-function elementCenterExpression(selector: string | ParsedLocator, prepareInput: boolean, requireFocus: boolean, visible: boolean, observeOperand: boolean): string {
-  const locator = parseLocator(selector);
-  return `(() => {
-    const target = ${synthesizeLocatorTargetExpression(locator, !visible, !visible)};
+// Reads the matched element's center and optionally focuses it. Never carries field values.
+function elementCenterReader(locator: ParsedLocator, prepareInput: boolean, requireFocus: boolean, visible: boolean, observeOperand: boolean): string {
+  return `(target => {
     if ('errorCode' in target) return target;
     const el = target.element;
     ${prepareInput ? "el.scrollIntoView({ block: 'center', inline: 'center' });" : ''}
@@ -171,6 +168,20 @@ function elementCenterExpression(selector: string | ParsedLocator, prepareInput:
     ${observeOperand ? protectedOperandExpression : ''}
     return { x: pointRect.left + pointRect.width / 2, y: pointRect.top + pointRect.height / 2, activeTarget
       ${observeOperand ? ', protectedOperand' : ''} };
+  })`;
+}
+
+function dragPointsExpression(source: ParsedLocator | null, destination: ParsedLocator | null): string {
+  return `(() => {
+    // Resolving both endpoints before preparing either keeps a refused drag from scrolling or focusing the page.
+    const source = ${source ? synthesizeLocatorTargetExpression(source, true) : 'null'};
+    if (source && 'errorCode' in source) return source;
+    const destination = ${destination ? synthesizeLocatorTargetExpression(destination, true) : 'null'};
+    if (destination && 'errorCode' in destination) return destination;
+    return {
+      from: ${source ? `${elementCenterReader(source, true, false, false, false)}(source)` : 'null'},
+      to: ${destination ? `${elementCenterReader(destination, true, false, false, false)}(destination)` : 'null'},
+    };
   })()`;
 }
 
@@ -956,8 +967,12 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     };
 
     const resolveTargetPoint = async (locator: string | ParsedLocator, prepareInput: boolean, requireFocus = false, visible = false, observeOperand = false) => {
+      const parsed = parseLocator(locator);
+      const legacyFirstMatch = command.actionKind === 'upload';
+      const target = synthesizeLocatorTargetExpression(parsed, !visible, legacyFirstMatch);
+      const center = elementCenterReader(parsed, prepareInput, requireFocus, visible, observeOperand);
       const value = await lookWhileLoading(
-        async () => evaluateValue(await readAndCheck(elementCenterExpression(locator, prepareInput, requireFocus, visible, observeOperand), prepareInput)),
+        async () => evaluateValue(await readAndCheck(`${center}(${target})`, prepareInput)),
         found => !readPoint(found) && record(found)?.errorCode !== 'selector_ambiguous');
       const point = readPoint(value);
       if (!point) return { ok: false, errorCode: record(value)?.errorCode === 'selector_ambiguous'
@@ -1160,13 +1175,24 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           const fromCoordinates = readPoint(command.payload.from);
           const toCoordinates = readPoint(command.payload.to);
           if ((!fromCoordinates && !source) || (!toCoordinates && !target)) return { ok: false, errorCode: 'unsupported_action' };
-          const sourceTarget = !fromCoordinates && source ? await resolveTargetPoint(source, true) : null;
-          if (sourceTarget && !sourceTarget.ok) return sourceTarget;
-          const destinationTarget = !toCoordinates && target ? await resolveTargetPoint(target, true) : null;
-          if (destinationTarget && !destinationTarget.ok) return destinationTarget;
-          const from = fromCoordinates ?? sourceTarget?.point;
-          const to = toCoordinates ?? destinationTarget?.point;
-          if (!from || !to) return { ok: false, errorCode: 'selector_not_found' };
+          let from = fromCoordinates;
+          let to = toCoordinates;
+          if (!from || !to) {
+            const expression = dragPointsExpression(from ? null : source, to ? null : target);
+            const missing = (found: unknown) => {
+              const value = record(found);
+              return value?.errorCode !== 'selector_ambiguous'
+                && ((!fromCoordinates && !readPoint(value?.from)) || (!toCoordinates && !readPoint(value?.to)));
+            };
+            const points = record(await lookWhileLoading(
+              async () => evaluateValue(await readAndCheck(expression, true)), missing));
+            if (points?.errorCode === 'selector_ambiguous') return { ok: false, errorCode: 'selector_ambiguous' };
+            from ??= readPoint(points?.from);
+            to ??= readPoint(points?.to);
+            if (!from || !to) return { ok: false, errorCode: 'selector_not_found' };
+            publishActiveTarget(points?.from);
+            publishActiveTarget(points?.to);
+          }
           await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...from, button: 'left', buttons: 1, clickCount: 1 });
           await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...to, button: 'left', buttons: 1 });
           // The first move can start a native drag. A second move lets Chromium deliver dragover.

@@ -592,8 +592,8 @@ export const INJECTED_ELEMENTS_RUNTIME = `
 
   function handleAutomationDrag(command, startedAt) {
     var payload = command.payload || {};
-    var from = automationEditTarget({ locator: payload.from || payload.locator || payload.source }, true, true);
-    var to = automationEditTarget({ locator: payload.to || payload.target || payload.destination }, true, true);
+    var from = automationEditTarget({ locator: payload.from || payload.locator || payload.source }, true);
+    var to = automationEditTarget({ locator: payload.to || payload.target || payload.destination }, true);
     var source = from.element;
     var target = to.element;
     if (!source || !target) {
@@ -629,7 +629,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   // command router had no case for them, so each one round-tripped to 'unsupported_action' at the
   // engine. Found by the UB-1 matrix pass; these are the missing halves of that promise.
   function handleAutomationHover(command, startedAt) {
-    var target = automationEditTarget(command.payload || {}, true, true);
+    var target = automationEditTarget(command.payload || {}, true);
     var node = target.element;
     if (!node) {
       postAutomationResult(command, startedAt, false, {}, target.errorCode);
@@ -724,7 +724,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     var deltaX = Number(payload.deltaX || 0);
     var deltaY = Number(payload.deltaY || payload.y || 0);
     var locator = normalizeBrowserAutomationLocator(payload);
-    var target = locator ? resolveAutomationTarget(locator, true, true) : null;
+    var target = locator ? resolveAutomationTarget(locator, true) : null;
     if (target && target.errorCode) {
       postAutomationResult(command, startedAt, false, {}, target.errorCode);
       return;

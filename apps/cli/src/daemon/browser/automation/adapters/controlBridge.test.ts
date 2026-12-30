@@ -1635,7 +1635,8 @@ describe('control adapter automation transport bridge', () => {
     const started = new Promise<void>((resolve) => { entered = resolve; });
     const blocked = new Promise<void>((resolve) => { release = resolve; });
     const { surface, calls } = fakeContextCapture((method, params) => {
-      if (method === 'Runtime.evaluate') return cdpEvaluateValue({ x: 60, y: 40 });
+      if (method === 'Runtime.evaluate') return cdpEvaluateValue(actionKind === 'drag'
+        ? { from: { x: 60, y: 40 }, to: { x: 100, y: 80 } } : { x: 60, y: 40 });
       if (params?.type === 'mousePressed' || params?.type === 'keyDown') {
         entered();
         return blocked;
