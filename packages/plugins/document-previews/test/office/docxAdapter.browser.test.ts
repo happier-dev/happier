@@ -1,13 +1,16 @@
-import { readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { basename, delimiter, dirname, extname, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { basename, delimiter, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build, type BuildOptions, type OutputFile } from 'esbuild';
 import { unzipSync, zipSync } from 'fflate';
 import { expect, test } from 'vitest';
 
+import { buildUniversalPluginUiArtifacts } from '../../../../plugin-sdk/src/ui/build/buildUniversalUiArtifacts.js';
 import { hostedWebModuleAssets, hostedWebModuleOutputNames } from '../../../../plugin-sdk/src/ui/build/hostedWebModuleAssets.js';
+import { buildArtifactHtmlDocumentV1 } from '../../../../protocol/src/artifacts/artifactHtmlDocumentV1.js';
 import { buildWebAppContentSecurityPolicy } from '../../../../protocol/src/webAppCsp.js';
 import type { OfficeAdapter, OfficeMissingFont, OfficeSelection } from '../../src/office/viewer/adapter.js';
 
@@ -83,7 +86,7 @@ async function withWordBrowser(
     await new Promise<void>(ready => server.listen(0, '127.0.0.1', ready));
     let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
     try {
-        browser = await chromium.launch();
+        browser = await chromium.launch({ chromiumSandbox: true });
         const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
         const address = server.address();
         if (!address || typeof address === 'string') throw new Error('Word test server unavailable');
@@ -358,3 +361,73 @@ test('Word keeps the letter painted at the same scroll position while opening ne
         await page.evaluate(() => window.word.adapter.dispose());
     });
 }, 60_000);
+
+/** Built by the real page builder and shown as the App shows a plugin's page: in an opaque frame that asks for its files. */
+async function withHostedWord(run: (frame: import('@playwright/test').Frame) => Promise<void>) {
+    const adapterFile = fileURLToPath(new URL('../../src/office/viewer/docx.ts', import.meta.url));
+    const root = await mkdtemp(join(tmpdir(), 'happier-hosted-word-'));
+    const source = join(root, '.happier-plugin/ui/hosted-web/word');
+    let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+    let server: ReturnType<typeof createServer> | undefined;
+    try {
+        await mkdir(source, { recursive: true });
+        await writeFile(join(root, 'package.json'), '{"name":"fixture"}');
+        await writeFile(join(root, '.happier-plugin/plugin.json'), JSON.stringify({ contributes: { ui: { renderers: [
+            { id: 'word', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'word' } },
+        ] } } }));
+        await writeFile(join(source, 'index.html'), `<!doctype html><link rel="stylesheet" href="./assets/app.css">
+            <style>#word { position: relative; height: 760px; width: 100%; }</style><div id="word"></div><script type="module" src="./assets/app.js"></script>`);
+        await writeFile(join(source, 'entry.ts'), `import { createOfficeAdapter } from ${JSON.stringify(adapterFile)};
+            window.word = { adapter: createOfficeAdapter(document.getElementById('word'), { signal: new AbortController().signal, beforeLabel: 'Before' }) };`);
+        const { artifactsRoot, manifest } = await buildUniversalPluginUiArtifacts(root, undefined, { exportConditions: ['happier-source'] });
+        const files = new Map(await Promise.all(manifest.entries[0]!.files.map(async ({ relativePath }) =>
+            [relativePath.replace('hosted-web/word/', ''), await readFile(join(artifactsRoot, relativePath))] as const)));
+        const types: Record<string, string> = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.wasm': 'application/wasm' };
+        const type = (name: string) => types[extname(name)] ?? 'application/octet-stream';
+        const inPage = (name: string) => /\.(?:html|css|js)$/u.test(name) && !name.includes('.worker');
+        const document = buildArtifactHtmlDocumentV1({ v: 1, entrypoint: 'index.html', files: Object.fromEntries([...files].filter(([name]) => inPage(name))
+            .map(([name, bytes]) => [name, { mime: type(name), contentBase64: bytes.toString('base64') }])) }, {
+            generatedArtifactNonce: 'n', pluginAuthored: true,
+            deferredResources: Object.fromEntries([...files.keys()].filter(name => !inPage(name)).map(name => [name, type(name)])),
+            guestBootstrapScript: `(()=>{const t=globalThis.__HAPPIER_HTML_BUNDLE_RESOURCE_TRANSPORT_V1__;addEventListener('message',e=>t.receive(e.data));t.connect(q=>parent.postMessage(q,'*'));})()`,
+        });
+        const app = `<!doctype html><script>addEventListener('message', async ({ data, source }) => {
+            if (data?.kind !== 'artifact-html-resource-read-v1') return;
+            const bytes = await (await fetch('/' + data.path)).arrayBuffer();
+            source.postMessage({ kind: 'artifact-html-resource-result-v1', id: data.id, bytes }, '*', [bytes]);
+        });</script><iframe sandbox="allow-scripts" src="/page" width="1200" height="800"></iframe>`;
+        server = createServer((request, response) => {
+            const name = (request.url ?? '/').slice(1);
+            const body = name === '' ? app : name === 'page' ? document : files.get(name);
+            response.writeHead(body ? 200 : 404, { 'content-type': name === '' || name === 'page' ? 'text/html' : type(name) }).end(body);
+        });
+        await new Promise<void>(ready => server!.listen(0, '127.0.0.1', ready));
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Hosted Word test server unavailable');
+        browser = await chromium.launch({ chromiumSandbox: true });
+        const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+        await page.goto(`http://127.0.0.1:${address.port}/`);
+        const frame = page.frames()[1]!;
+        await frame.waitForFunction(() => !!window.word);
+        await run(frame);
+    } finally {
+        await browser?.close();
+        if (server) await new Promise<void>(done => server!.close(() => done()));
+        await rm(root, { recursive: true, force: true });
+    }
+}
+
+test('a letter is saved from the page as the App shows it, and opens again with the typed words', async () => {
+    const letter = await wordFixture('<w:p><w:r><w:t>Dear shop owners,</w:t></w:r></w:p><w:p><w:r><w:t>Orders must be received by 27 March.</w:t></w:r></w:p>');
+    await withHostedWord(async frame => {
+        const reopened = await frame.evaluate(async bytes => {
+            const { adapter } = window.word;
+            await adapter.open(Uint8Array.from(bytes));
+            await adapter.edit({ kind: 'replaceText', place: { format: 'docx', paragraph: 1, text: 'Orders must be received by 27 March.' }, text: 'Orders must be received by 27 March. We pay the postage.' });
+            const saved = await adapter.save();
+            await adapter.open(saved);
+            return { origin: self.origin, paragraphs: (await adapter.paragraphs?.())?.slice(0, 2) };
+        }, [...letter]);
+        expect(reopened).toEqual({ origin: 'null', paragraphs: ['Dear shop owners,', 'Orders must be received by 27 March. We pay the postage.'] });
+    });
+}, 120_000);

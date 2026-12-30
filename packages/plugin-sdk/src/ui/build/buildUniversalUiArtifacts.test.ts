@@ -372,10 +372,15 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
         expect(page.opened).toBe(true);
     });
 
-    it('gives a page and its worker crypto.randomUUID where the browser leaves it out', async () => {
+    it('gives a page and its worker the crypto functions the browser leaves out', async () => {
         const root = await hostedFixture();
         await mkdir(join(root, 'vendor'), { recursive: true });
-        const create = 'globalThis.ids = [crypto.randomUUID(), crypto.randomUUID()];';
+        const create = `globalThis.ids = [crypto.randomUUID(), crypto.randomUUID()];
+            globalThis.hashed = Promise.all(inputs.map(input => crypto.subtle.digest('SHA-256', input)));
+            globalThis.refused = crypto.subtle.digest({ name: 'SHA-1' }, inputs[0]).catch(error => error.name);`;
+        const large = webcrypto.getRandomValues(new Uint32Array(16_384)).buffer;
+        const inputs = [new Uint8Array(), new TextEncoder().encode('abc'), Buffer.alloc(3_000_001, 7), large, new DataView(large, 5, 1_000)];
+        const expected = await Promise.all(inputs.map(input => webcrypto.subtle.digest('SHA-256', input)));
         await writeFile(join(root, 'vendor/engine.mjs'), create);
         await writeFile(join(root, '.happier-plugin/ui/hosted-web/panel/entry.ts'),
             `${create} globalThis.open = () => new Worker(new URL("../../../../vendor/engine.mjs", import.meta.url), { type: "module" });`);
@@ -386,15 +391,19 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
         for (const { relativePath } of scripts) {
             const script = await readFile(join(result.artifactsRoot, relativePath), 'utf8');
             // An opaque frame and an HTTP page have crypto, but no secure context.
-            const realm: { ids?: string[]; crypto: object } = { crypto: { getRandomValues: (bytes: Uint8Array) => webcrypto.getRandomValues(bytes) } };
+            const realm: { ids?: string[]; hashed?: Promise<ArrayBuffer[]>; refused?: Promise<string>; [name: string]: unknown } = { inputs, ArrayBuffer, Uint8Array, DOMException, crypto: { getRandomValues: (bytes: Uint8Array) => webcrypto.getRandomValues(bytes) } };
             runInNewContext(script.replaceAll('import.meta.url', '"https://page.test/app.js"'), realm);
             expect(new Set(realm.ids).size).toBe(2);
+            expect((await realm.hashed!).map(hash => Buffer.from(hash).toString('hex'))).toEqual(expected.map(hash => Buffer.from(hash).toString('hex')));
+            expect(await realm.refused).toBe('NotSupportedError');
             for (const id of realm.ids!) expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
 
             // Where the browser has its own, that one stays.
-            const secure: { ids?: string[]; crypto: object } = { crypto: { randomUUID: () => 'from-the-browser' } };
+            const own = 'from-the-browser';
+            const secure: { ids?: string[]; hashed?: Promise<string[]>; [name: string]: unknown } = { inputs, crypto: { randomUUID: () => own, subtle: { digest: async () => own } } };
             runInNewContext(script.replaceAll('import.meta.url', '"https://page.test/app.js"'), secure);
-            expect(secure.ids).toEqual(['from-the-browser', 'from-the-browser']);
+            expect(secure.ids).toEqual([own, own]);
+            expect(await secure.hashed).toEqual(inputs.map(() => own));
         }
     });
 

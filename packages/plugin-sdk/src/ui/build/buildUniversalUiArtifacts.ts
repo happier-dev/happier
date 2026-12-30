@@ -1,5 +1,6 @@
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { BuildOptions, BuildResult } from 'esbuild';
 
 import { ARTIFACT_HTML_WORKER_MODULE_URL_BANNER_V1, ARTIFACT_HTML_WORKER_MODULE_URL_NAME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlWorkerScriptV1';
@@ -58,16 +59,26 @@ type StagedArtifactFile = Readonly<{
 }>;
 
 /**
- * Browsers offer crypto.randomUUID only in a secure context. A page from an HTTP
- * Home is none, and neither is a worker of the opaque frame that shows a hosted page.
+ * Browsers offer crypto.randomUUID and crypto.subtle only in a secure context. A page
+ * from an HTTP Home is none, and neither is a worker of the opaque frame that shows a
+ * hosted page. This runs before the author's modules and supplies what is missing.
  */
-const RANDOM_UUID_BANNER = `globalThis.crypto && !crypto.randomUUID && Object.defineProperty(crypto, "randomUUID", {
+const SECURE_CONTEXT_FUNCTIONS_MODULE = 'happier-secure-context-functions';
+const SECURE_CONTEXT_FUNCTIONS_SOURCE = `import { sha256 } from '@noble/hashes/sha2.js';
+const { crypto } = globalThis;
+if (crypto && !crypto.randomUUID) Object.defineProperty(crypto, 'randomUUID', {
 configurable: true, writable: true, value() {
 const bytes = crypto.getRandomValues(new Uint8Array(16));
 bytes[6] = bytes[6] & 15 | 64; bytes[8] = bytes[8] & 63 | 128;
-const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
-return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
-} });`;
+const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20);
+} });
+if (crypto && !crypto.subtle) Object.defineProperty(crypto, 'subtle', {
+configurable: true, value: { async digest(algorithm, data) {
+const name = typeof algorithm === 'string' ? algorithm : algorithm.name;
+if (name.toUpperCase() !== 'SHA-256') throw new DOMException(name + ' needs a secure context', 'NotSupportedError');
+return sha256(ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data)).slice().buffer;
+} } });`;
 
 async function collectHostedStaticFiles(
     declaration: DiscoveredHostedStaticPluginUiArtifact,
@@ -185,6 +196,13 @@ async function collectHostedStaticFiles(
                         builder.onLoad({ filter: /.*/, namespace: svgTouchSoundNamespace }, () => ({
                             contents: 'export default undefined;',
                         }));
+                        builder.onResolve({ filter: new RegExp(`^${SECURE_CONTEXT_FUNCTIONS_MODULE}$`) }, ({ path }) => (
+                            { path, namespace: SECURE_CONTEXT_FUNCTIONS_MODULE, sideEffects: true }
+                        ));
+                        builder.onLoad({ filter: /.*/, namespace: SECURE_CONTEXT_FUNCTIONS_MODULE }, () => ({
+                            contents: SECURE_CONTEXT_FUNCTIONS_SOURCE,
+                            resolveDir: dirname(fileURLToPath(import.meta.url)),
+                        }));
                         if (resolveSourceImport) {
                             builder.onResolve({ filter: /^[^./#]/ }, ({ path }) => {
                                 const sourcePath = resolveSourceImport(path);
@@ -202,7 +220,7 @@ async function collectHostedStaticFiles(
                 target: 'es2020',
                 // React Native Web's animations read `global`; a browser page only has `globalThis`.
                 define: { global: 'globalThis' },
-                banner: { js: RANDOM_UUID_BANNER },
+                inject: [SECURE_CONTEXT_FUNCTIONS_MODULE],
                 write: false,
                 logLevel: 'silent',
                 ...hostedWebModuleOutputNames,
@@ -218,7 +236,7 @@ async function collectHostedStaticFiles(
                     // body as a classic worker, which can load an opaque blob.
                     format: 'iife',
                     define: { ...options.define, 'import.meta.url': ARTIFACT_HTML_WORKER_MODULE_URL_NAME_V1 },
-                    banner: { js: `${ARTIFACT_HTML_WORKER_MODULE_URL_BANNER_V1}\n${RANDOM_UUID_BANNER}` },
+                    banner: { js: ARTIFACT_HTML_WORKER_MODULE_URL_BANNER_V1 },
                 } satisfies BuildOptions : {}),
                 plugins: [
                     ...options.plugins ?? [],
