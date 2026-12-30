@@ -13982,8 +13982,8 @@ only changed snapshots. Released V1 readers omit the Machine setup reference.
 In unreleased 0.3, a saved setup-only Machine preset opens the shared Setup
 Review from **Set up Machines** on its detail page. The Review prepares the
 saved preset revision for the selected Machines. It identifies offline
-Machines and leaves them out of Apply. After a Machine reconnects, reopen the
-Review and select it to try it on its own.
+Machines and leaves them out of Apply. After closing the Apply details, use
+**Retry** on a reconnected Machine’s row to prepare that Machine for a new Apply.
 
 Confirming a saved Machine preset Review after its preset revision changes
 returns `plan_changed`. The existing attachment stays in place and a fresh

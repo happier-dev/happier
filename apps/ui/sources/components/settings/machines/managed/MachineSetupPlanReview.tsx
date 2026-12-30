@@ -58,6 +58,48 @@ export function MachineSetupPlanReviewHeld(props: Readonly<{ testID: string }>) 
   );
 }
 
+export function MachineSetupUnavailableTargetRows(props: Readonly<{
+  targets: readonly MachineSetupPlanUnavailableTargetV1[];
+  nameOf: (machineId: string) => string;
+  onRetryTarget?: (machineId: string) => void;
+  disabled?: boolean;
+  testID: string;
+}>) {
+  const { theme } = useUnistyles();
+  return (
+    <>
+      {props.targets.map((unavailable) => (
+        <Item
+          key={`unavailable:${unavailable.homeId}:${unavailable.machineId}`}
+          testID={`${props.testID}.unavailable.${unavailable.homeId}.${unavailable.machineId}`}
+          title={props.nameOf(unavailable.machineId)}
+          subtitle={describeMachineSetupUnavailableTarget(unavailable)}
+          subtitleLines={0}
+          icon={
+            <Icon
+              name="desktop"
+              size={ICON_SIZE.md}
+              color={theme.colors.text.secondary}
+            />
+          }
+          {...(props.onRetryTarget ? { rightElement: (
+            <RoundButton
+              testID={`${props.testID}.retry.${unavailable.machineId}`}
+              title={t('common.retry')}
+              size="small"
+              display="secondary"
+              disabled={props.disabled}
+              onPress={() => props.onRetryTarget?.(unavailable.machineId)}
+            />
+          ) } : { detail: t('machinePresets.setup.review.leftOut') })}
+          mode="info"
+          showChevron={false}
+        />
+      ))}
+    </>
+  );
+}
+
 /**
  * The one review of a prepared Machine setup (lab `setup/review`, Store `w:review`): which Machines it sets up,
  * which installed items to remove, what changes by kind, each app, whether it needs administrator access, its
@@ -247,34 +289,15 @@ export const MachineSetupPlanReview = React.memo(function MachineSetupPlanReview
             />
           );
         })}
-        {(prepared.unavailableTargets ?? []).map((unavailable) => (
-          <Item
-            key={`unavailable:${unavailable.homeId}:${unavailable.machineId}`}
-            testID={`${props.testID}.unavailable.${unavailable.homeId}.${unavailable.machineId}`}
-            title={nameOf(unavailable.machineId)}
-            subtitle={describeMachineSetupUnavailableTarget(unavailable)}
-            subtitleLines={0}
-            icon={
-              <Icon
-                name="desktop"
-                size={ICON_SIZE.md}
-                color={theme.colors.text.secondary}
-              />
-            }
-            {...(props.onRetryTarget ? { rightElement: (
-              <RoundButton
-                testID={`${props.testID}.retry.${unavailable.machineId}`}
-                title={t('common.retry')}
-                size="small"
-                display="secondary"
-                disabled={props.disabled}
-                onPress={() => props.onRetryTarget?.(unavailable.machineId)}
-              />
-            ) } : { detail: t('machinePresets.setup.review.leftOut') })}
-            mode="info"
-            showChevron={false}
+        {prepared.unavailableTargets?.length ? (
+          <MachineSetupUnavailableTargetRows
+            targets={prepared.unavailableTargets}
+            nameOf={nameOf}
+            onRetryTarget={props.onRetryTarget}
+            disabled={props.disabled}
+            testID={props.testID}
           />
-        ))}
+        ) : null}
       </ItemGroup>
       {removals.length ? (
         <ItemGroup

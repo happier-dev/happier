@@ -129,7 +129,8 @@ type MachineSetupPresetReviewRequest = MachineSetupApplyRequest & Readonly<{
 type MachineSetupPresetRetryContext = Pick<MachineSetupApplyRequest, 'context' | 'isCurrent'>;
 export type MachineSetupAdmittedPresetApply = MachineSetupAdmittedApply & Readonly<{
     requestedTargets?: readonly MachineSetupPresetReviewTarget[];
-    retryTarget?: (machineId: string, request: MachineSetupPresetRetryContext) => Promise<MachineSetupAdmittedPresetApply | ActionExecuteFailure>;
+    retryTarget?: (machineId: string, request: MachineSetupPresetRetryContext, phase: 'beforeApply' | 'afterApply') =>
+        Promise<MachineSetupAdmittedPresetApply | ActionExecuteFailure>;
 }>;
 
 /** Review the preset once, then replace its source copy in each exact target's plan. */
@@ -205,16 +206,21 @@ async function planReviewedMachineSetupPreset(
         homeId: params.homeId, machineId: params.machineId, selectedMachineId: params.selectedMachineId,
         combined, isCurrent: current, targets, unavailableTargets, ...(retry ? { retry } : {}) });
     if (!prepared.ok || !requestedTargets) return prepared;
-    if (!prepared.unavailableTargets?.length) return { ...prepared, requestedTargets };
-    return { ...prepared, requestedTargets, retryTarget: async (machineId, request) => {
+    const { unavailableTargets: leftOut } = prepared;
+    if (!leftOut?.length) return { ...prepared, requestedTargets };
+    return { ...prepared, requestedTargets, retryTarget: async (machineId, request, phase) => {
         const target = requestedTargets.find(target => target.machineId === machineId);
-        if (!target || !prepared.unavailableTargets?.some(target => target.machineId === machineId))
-            return fail('invalid_parameters');
-        // Keep the host and exact reviewed inputs. Only the unavailable row acquires a new baseline and effects Plan.
+        if (!target || !leftOut.some(target => target.machineId === machineId)) return fail('invalid_parameters');
+        // Keep the host and exact reviewed inputs. Already submitted operands belong to their accepted operation.
         return planReviewedMachineSetupPreset({
             ...params, ...request, machineId: prepared.input.machineId, selectedMachineId: prepared.input.machineId,
             targets: [target],
-        }, setup, requestedTargets, { previous: prepared, machineId, targetOrder: requestedTargets.map(target => target.machineId) });
+        }, setup, requestedTargets, {
+            ...(phase === 'beforeApply' ? { retained: prepared } : {}),
+            unavailableTargets: leftOut,
+            machineId,
+            targetOrder: requestedTargets.map(target => target.machineId),
+        });
     } };
 }
 

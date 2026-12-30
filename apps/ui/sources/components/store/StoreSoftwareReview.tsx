@@ -10,9 +10,10 @@ import { createActionApprovalContinuation } from '@/components/approvals/actionA
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
 import type { MachineSetupPreparedApply, MachineSetupPreparedRemove } from '@/components/settings/machines/managed/machineSetupReview';
-import { describeMachineSetupPlanFailure, MachineSetupPlanReview, MachineSetupReviewFooter } from '@/components/settings/machines/managed/MachineSetupPlanReview';
+import { describeMachineSetupPlanFailure, MachineSetupPlanReview, MachineSetupReviewFooter, MachineSetupUnavailableTargetRows } from '@/components/settings/machines/managed/MachineSetupPlanReview';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { openMachineSetupAddItems } from '@/components/settings/machines/managed/MachineSetupAddItems';
@@ -40,6 +41,10 @@ import { reviewMachineSetupRecipeInputs } from '@/components/settings/machines/m
 const execute = createFrontDoorActionExecute();
 
 type Prepared = MachineSetupAdmittedPresetApply | Extract<MachineSetupPreparedRemove, { ok: true }>;
+type RemainingPresetReview = Readonly<{
+  unavailableTargets: NonNullable<MachineSetupAdmittedPresetApply['unavailableTargets']>;
+  retryTarget: NonNullable<MachineSetupAdmittedPresetApply['retryTarget']>;
+}>;
 type InstallReviewProps = Readonly<{
   intent?: 'install';
   name: string;
@@ -99,7 +104,9 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
   const { serverId, accountId } = props.scope;
   const apply = 'apply' in props ? props.apply : undefined;
   const prepareOn = 'prepareOn' in props ? props.prepareOn : undefined;
-  const [prepared, setPrepared] = React.useState<Prepared | null>('prepared' in props ? props.prepared : null);
+  const [review, setReview] = React.useState<Prepared | RemainingPresetReview | null>('prepared' in props ? props.prepared : null);
+  const prepared = review && 'ok' in review ? review : null;
+  const remaining = review && !('ok' in review) ? review : null;
   const retargetOnHostChange = 'retargetOnHostChange' in props && props.retargetOnHostChange;
   const allMachines = useSoftwareMachines(props.scope);
   const machines = 'machines' in props ? props.machines : allMachines;
@@ -180,13 +187,20 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         setPending(false);
         return;
       }
-      onClose();
+      if (prepared && 'retryTarget' in prepared && prepared.retryTarget && prepared.unavailableTargets?.length) {
+        const { unavailableTargets, retryTarget } = prepared;
+        setReview({ unavailableTargets, retryTarget });
+        setSelectedIds(new Set(unavailableTargets.map(target => target.machineId)));
+        setPending(false);
+      } else {
+        onClose();
+      }
       actionOperationPresentationCoordinator.openDetailOnStart({
         serverId: props.scope.serverId,
         operationId: output.data.operationId,
       });
     },
-    [onClose, props.scope.serverId, props.intent],
+    [onClose, prepared, props.scope.serverId, props.intent],
   );
   const install = React.useCallback(async () => {
     if (pending || replanning || !prepared || setupUnavailableReason) return;
@@ -235,7 +249,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     if (outcome.kind === 'completed') opened(outcome.result);
   }, [accountId, apply, opened, pending, pickingSetupMachine, prepared, props.intent, replanning, requestApproval, serverId, setupUnavailableReason]);
   const failPlan = React.useCallback((plan: ActionExecuteFailure, retry: () => void) => {
-    setPrepared(null);
+    setReview(null);
     setError({ plan, retry });
   }, []);
   const changeHost = React.useCallback(async (machineId: string) => {
@@ -245,7 +259,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     const retry = () => { void changeHost(machineId); };
     try {
       const next = await prepareOn(machineId);
-      if (next.ok) setPrepared(next);
+      if (next.ok) setReview(next);
       else failPlan(next, retry);
     } catch {
       failPlan({ ok: false, errorCode: 'managed_request_failed', error: 'managed_request_failed' }, retry);
@@ -280,7 +294,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         draft = setup ?? undefined;
       }
       const previousTargets = prepared && 'requestedTargets' in prepared ? prepared.requestedTargets : undefined;
-      const next = retryTarget ? await retryTarget(machineId, request)
+      const next = retryTarget ? await retryTarget(machineId, request, remaining ? 'afterApply' : 'beforeApply')
         : effectivePreset ? await prepareMachineSetupPresetApplyInput({
           ...request,
           preset: effectivePreset,
@@ -308,7 +322,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         else if (!effectivePreset) setSelectedIds(new Set());
         return;
       }
-      if (next.ok) setPrepared(next);
+      if (next.ok) setReview(next);
       else if (retryTarget) setError(next);
       else failPlan(next, retry);
     } catch {
@@ -320,7 +334,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
       if (preparation.current === controller) { preparation.current = null; setReplanning(false); }
     }
   }, [binding, composedSetup, effectivePreset, failPlan, hasComposedApp, onClose, pickingSetupMachine, prepared,
-    props.scope.accountId, props.scope.serverId, recipe, recipeMachineId, row, selectedId, selectedIds, selectPresetPlanningMachine]);
+    props.scope.accountId, props.scope.serverId, recipe, recipeMachineId, remaining, row, selectedId, selectedIds, selectPresetPlanningMachine]);
   React.useEffect(() => {
     if ((row || recipe) && selectedId) void reviewSelection(selectedId);
   }, [row, recipe, selectedId, binding]);
@@ -343,17 +357,18 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         nameOf={nameOf}
         onCancel={onClose}
         cancelTestID="store.software.review.cancel"
+        note={remaining ? null : undefined}
         primary={waiting ? undefined : prepared ? {
           label, testID: props.intent === 'remove' ? 'store.software.review.remove' : 'store.software.review.install', loading: pending,
           disabled: pending || replanning || Boolean(setupUnavailableReason), disabledReason: setupUnavailableReason,
           onPress: () => { void install(); },
-        } : effectivePreset && selectedId && !planFailure?.retry ? {
+        } : !remaining && effectivePreset && selectedId && !planFailure?.retry ? {
           label: t('capabilities.store.appPage.review'), testID: 'store.software.review.prepare', loading: replanning, disabled: replanning,
           onPress: () => { void reviewSelection(selectedId); },
         } : undefined}
       />
     ),
-    [effectivePreset, install, label, nameOf, onClose, pending, planFailure?.retry, prepared, props.intent, replanning, reviewSelection, selectedId, setupUnavailableReason, waiting],
+    [effectivePreset, install, label, nameOf, onClose, pending, planFailure?.retry, prepared, props.intent, remaining, replanning, reviewSelection, selectedId, setupUnavailableReason, waiting],
   );
   const chrome = React.useMemo(
     () => ({
@@ -371,7 +386,10 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
   useModalCardChrome(props.setChrome, chrome);
   const actionFailure = typedFailure && ('plan' in typedFailure ? typedFailure.plan : typedFailure);
   const failurePresentation = actionFailure ? presentActionExecutionFailure(actionFailure, '') : null;
-  const retryTarget = prepared && 'retryTarget' in prepared ? prepared.retryTarget : undefined;
+  const retryTarget = remaining?.retryTarget ?? (prepared && 'retryTarget' in prepared ? prepared.retryTarget : undefined);
+  const onRetryTarget = retryTarget
+    ? (machineId: string) => { void reviewSelection(machineId, undefined, undefined, undefined, retryTarget); }
+    : undefined;
   return (
     <ItemList presentation="grouped" keyboardShouldPersistTaps="handled">
       {waiting ? (
@@ -391,7 +409,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
           }}
         />
       ) : null}
-      {!prepared && ((pickingSetupMachine && !recipeMachineId) || (row && !removalMachineId && row.installations.length > 1)) ? (
+      {!review && ((pickingSetupMachine && !recipeMachineId) || (row && !removalMachineId && row.installations.length > 1)) ? (
         <SectionContentRow>
           <SoftwareMachineSelect testID="store.software.review.machine" machines={pickingSetupMachine ? machines : installedMachines}
             {...(effectivePreset ? { selectedIds, disabled: replanning } : {
@@ -407,14 +425,14 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
                 });
               } else {
                 preparation.current?.abort();
-                setPrepared(null);
+                setReview(null);
                 setSelectedIds(new Set([machine.machineId]));
               }
             }} />
         </SectionContentRow>
       ) : null}
-      {!prepared && replanning ? <SurfaceStateCard testID="store.software.review.loading" kind="loading" size="line" title={t('common.loading')} /> : null}
-      {effectivePreset && 'kind' in effectivePreset ? (
+      {!review && replanning ? <SurfaceStateCard testID="store.software.review.loading" kind="loading" size="line" title={t('common.loading')} /> : null}
+      {!remaining && effectivePreset && 'kind' in effectivePreset ? (
         <SectionContentRow>
           <RoundButton
             testID="store.software.review.addItems"
@@ -430,7 +448,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
                 onChange: (nextSetup) => {
                   preparation.current?.abort();
                   setComposedSetup(nextSetup);
-                  setPrepared(null);
+                  setReview(null);
                   setError(null);
                 },
               });
@@ -443,7 +461,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         prepared={prepared}
         nameOf={nameOf}
         disabled={pending || waiting || replanning}
-        onRetryTarget={retryTarget ? machineId => { void reviewSelection(machineId, undefined, undefined, undefined, retryTarget); } : undefined}
+        onRetryTarget={onRetryTarget}
         onReplan={(removeItemKeys) => {
           if (prepareOn) void changeHost(prepared.input.machineId);
           else if (selectedId) void reviewSelection(selectedId, removeItemKeys, effectivePreset ? prepared.review?.machineId ?? undefined : undefined);
@@ -462,7 +480,17 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
             void reviewSelection(machineId, keys, effectivePreset ? prepared.review?.machineId ?? undefined : undefined);
           },
         } : {})}
-      /> : null}
+      /> : remaining ? (
+        <ItemGroup title={t('machinePresets.setup.review.machines')}>
+          <MachineSetupUnavailableTargetRows
+            testID="store.software.review"
+            targets={remaining.unavailableTargets}
+            nameOf={nameOf}
+            onRetryTarget={onRetryTarget}
+            disabled={replanning}
+          />
+        </ItemGroup>
+      ) : null}
       {error ? (
         <SurfaceStateCard
           testID="store.software.review.error"

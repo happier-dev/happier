@@ -784,6 +784,7 @@ it.each([
         machineRecipesById: { [journal.id]: journal },
     })));
     const applied: unknown[] = [];
+    let lastAcceptedOperationId: string | undefined;
     const effects: unknown[] = [];
     let confirmation: ActionExecutorContext['presentUserConfirmation'];
     let earlierTargetUnavailable = false;
@@ -858,6 +859,7 @@ it.each([
             if (!context.operationAcceptance) throw new Error('The receiving operation must own native effect acceptance');
             const result = { operationId: context.operationAcceptance.operationId };
             applied.push(input);
+            lastAcceptedOperationId = result.operationId;
             context.operationAcceptance.accept(result);
             return result;
         },
@@ -1152,30 +1154,31 @@ it.each([
     await review.pressByTestIdAsync(presetApply);
     await waitForHomeGovernance(() => expect(applied).toHaveLength(2));
     expect(applied[1]).toMatchObject({ machineId: 'machine-1', targets: [{ machineId: 'machine-1' }] });
-    await waitForHomeGovernance(() => expect(review.findByTestId(presetApply)).toBeNull());
+    // Deliver the first Apply's actual terminal snapshot through the UI's operation store.
+    if (!lastAcceptedOperationId) throw new Error('Expected the receiving operation for the partial Apply');
+    const firstApply = await operations.handlers.getV2({ operationId: lastAcceptedOperationId, waitForTerminal: true });
+    if (firstApply.kind !== 'found') throw new Error('Expected the partial Apply to settle');
+    expect(firstApply.operation.state).toBe('succeeded');
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    await act(async () => actionOperationStore.mergeSnapshots({
+        serverId: target.scope.serverId, snapshots: [firstApply.operation], snapshotComplete: true,
+    }));
+    await waitForHomeGovernance(() => expect(review.findByTestId('action-operation-done') !== null).toBe(true));
+    await review.pressByTestIdAsync('action-operation-done');
+    await waitForHomeGovernance(() => expect(review.findByTestId(retryTarget) !== null).toBe(true));
+    expect(review.findByTestId(presetApply)).toBeNull();
+    expect(review.findByTestId(unavailable)).not.toBeNull();
 
-    // A successful Apply opens operation detail. Reopen review to exercise recovery through the unavailable row.
+    // Restoring B keeps this review and the entered inputs. Retry never reopens A's accepted operands.
     earlierTargetUnavailable = false;
     await act(async () => { recordMachineRequestSucceeded({ ...target.scope, machineId: 'machine-0', observedAtMs: offlineObservedAt + 1 }); });
-    const beforeReopen = planRequests().length;
-    await openPresetAndChooseBoth();
-    earlierTargetUnavailable = true;
-    await act(async () => { recordMachineRequestFailed({ ...target.scope, machineId: 'machine-0', observedAtMs: offlineObservedAt + 2 }); });
-    await preparePresetDraft(beforeReopen);
-    await waitForHomeGovernance(() => {
-        expect(review.findByTestId(retained)).not.toBeNull();
-        expect(review.findByTestId(unavailable)).not.toBeNull();
-        expect(review.findByTestId(retryTarget)).not.toBeNull();
-    });
-    earlierTargetUnavailable = false;
-    await act(async () => { recordMachineRequestSucceeded({ ...target.scope, machineId: 'machine-0', observedAtMs: offlineObservedAt + 3 }); });
     earlierTargetRefusesEffects = true;
     const beforeRefusal = planRequests().length;
     await review.pressByTestIdAsync(retryTarget);
     await waitForHomeGovernance(() => expect(review.getTextContent()).toContain(t('errors.permissionDenied')));
-    expect(review.findByTestId(retained)).not.toBeNull();
+    expect(review.findByTestId(retained)).toBeNull();
     expect(review.findByTestId(unavailable)).not.toBeNull();
-    expect(review.findHostByTestId(presetApply)?.props.accessibilityState?.disabled).not.toBe(true);
+    expect(review.findByTestId(presetApply)).toBeNull();
     expect(planEnvelopesSince(beforeRefusal).map(envelope => envelope.input)).toMatchObject([
         { selectedMachineId: 'machine-1', targets: [{ machineId: 'machine-0' }] },
         { selectedMachineId: 'machine-1', targets: [{ machineId: 'machine-0', mode: 'effects' }] },
@@ -1187,7 +1190,7 @@ it.each([
     await review.pressByTestIdAsync(retryTarget);
     await waitForHomeGovernance(() => {
         expect(review.findByTestId('store.software.review.target.machine-0')).not.toBeNull();
-        expect(review.findByTestId(retained)).not.toBeNull();
+        expect(review.findByTestId(retained)).toBeNull();
         expect(review.findByTestId(unavailable)).toBeNull();
         expect(review.findHostByTestId(presetApply)?.props.accessibilityState?.disabled).not.toBe(true);
     });
@@ -1205,15 +1208,15 @@ it.each([
     expect(applied).toHaveLength(2);
     await review.pressByTestIdAsync('store.software.review.install');
     await waitForHomeGovernance(() => expect(applied).toHaveLength(3));
-    expect(applied[2]).toMatchObject({ machineId: 'machine-1', targets: ['machine-0', 'machine-1'].map(machineId => ({
-        machineId, desiredRevision: 4, sources: [
+    expect(applied[2]).toMatchObject({ machineId: 'machine-1', targets: [{
+        machineId: 'machine-0', desiredRevision: 4, sources: [
             { kind: preset.kind, ref: preset.ref, setup: { items: [
                 { kind: 'setupRecipe', selection: { ref: journalRef, inputs: { maximumUse: '2G' } } },
                 { kind: 'softwareRecipe', selection: { ref, inputs } },
             ] } },
             { kind: 'direct', setup: { scripts: [{ body: 'echo retained\r\n' }] } },
         ],
-    })) });
+    }] });
     expect(homes.requests.filter(request => request.path === '/v1/actions/machines.setup.apply')).toHaveLength(3);
     await waitForHomeGovernance(() => expect(review.findByTestId('store.software.review.install')).toBeNull());
 

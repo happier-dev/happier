@@ -151,17 +151,22 @@ export async function prepareMachineSetupSourcesApplyInput(params: Readonly<{
     executeAction: ReturnType<typeof createDefaultActionExecutor>['execute']; context: ActionExecutorContext; homeId: string; machineId: string;
     targets: readonly MachineSetupReviewTarget[]; selectedMachineId?: string; combined: boolean; isCurrent: () => boolean;
     unavailableTargets?: readonly MachineSetupPlanUnavailableTargetV1[];
-    retry?: Readonly<{ previous: MachineSetupAdmittedApply; machineId: string; targetOrder: readonly string[] }>;
+    retry?: Readonly<{
+        retained?: MachineSetupAdmittedApply;
+        unavailableTargets: readonly MachineSetupPlanUnavailableTargetV1[];
+        machineId: string;
+        targetOrder: readonly string[];
+    }>;
 }>): Promise<MachineSetupPreparedApply> {
     const fail = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
     const current = () => params.isCurrent() && !params.context.signal?.aborted;
     if (!current()) return fail('continuation_retired');
-    const previous = params.retry?.previous;
+    const previous = params.retry?.retained;
     const admitted = [...previous?.input.targets ?? []];
     const facts = [...previous?.facts ?? []];
     const sourcePresentations = [...previous?.sourcePresentations ?? []];
     const unavailableTargets = [
-        ...previous?.unavailableTargets?.filter(target =>
+        ...params.retry?.unavailableTargets.filter(target =>
             target.homeId !== params.homeId || target.machineId !== params.retry?.machineId) ?? [],
         ...params.unavailableTargets ?? [],
     ];

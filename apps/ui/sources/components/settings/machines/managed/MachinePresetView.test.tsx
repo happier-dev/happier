@@ -1488,8 +1488,7 @@ describe('reachable preset detail', () => {
       if (kind === 'Team Use') {
         await waitForHomeGovernance(() => expect(screen.findByTestId('store.software.review.install')).toBeNull());
         offline = null;
-        await openAndSelect([fallback]);
-        await screen.pressByTestIdAsync('store.software.review.prepare');
+        await screen.pressByTestIdAsync(`store.software.review.retry.${fallback}`);
         await waitForHomeGovernance(() => expect(screen.findByTestId(`store.software.review.target.${fallback}`)).not.toBeNull());
         expectSavedTargets(effects.slice(online.length), [fallback]);
         await screen.pressByTestIdAsync('store.software.review.install');
