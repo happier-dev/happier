@@ -1053,12 +1053,6 @@ export const ExecutionRunStartAdmissionRequestSchema = lazyZodSchema(() => z.ext
   backendTarget: z.optional(ExecutionRunStartRequestBaseSchema.shape.backendTarget),
 }).check(z.overwrite(joinProviderToModelSelection), z.superRefine(refineExecutionRunStartRequest)));
 
-/** Host-only launch data after the Action has chosen the exact starter. */
-export const ExecutionRunHostStartAdmissionRequestSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
-  backendTarget: z.optional(ExecutionRunStartRequestBaseSchema.shape.backendTarget),
-  launchOrigin: z.optional(ExecutionRunHostLaunchOriginSchema),
-}).check(z.overwrite(joinProviderToModelSelection), z.superRefine(refineExecutionRunStartRequest)));
-
 /**
  * Provider-visible prompt carriers are deliberately absent from durable
  * detached-start recipes. Their owner renders one bounded prompt separately

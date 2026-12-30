@@ -96,7 +96,7 @@ export type LocalSessionRpcActionContext = Readonly<Pick<RpcLocalActionContext,
   | 'agentStartContext' | 'startedCrewRunRow' | 'startedCrewRunRole' | 'agentStartWorkDepth' | 'agentStartWorkspaceWrites' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'sessionAgentSpawnPolicyV1'
   | 'executionRunWorkflowRunId' | 'executionRunWorkflowScope' | 'requesterWorkAttributionV1' | 'authenticatedLocalRootCustody' | 'bypassApprovals'
   | 'admittedWorkflowRunNativeRequester' | 'reviewedQuestionAnswerDigest'
-  | 'admittedSessionRunStarter'>> & Readonly<{
+  | 'admittedSessionRunStarter' | 'executionRunLaunchOrigin'>> & Readonly<{
     admittedReview?: Readonly<{
       authorization: Pick<ExternalActionExecutionAuthorizationV1, 'v' | 'token' | 'binding' | 'requesterAccountContext'>;
       serverId: string;

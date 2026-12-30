@@ -1806,6 +1806,8 @@ type ExecutionRunActionOptions = Readonly<{
   workCapacityShareV1?: StampedStartV1['workCapacityShareV1'];
   startedCrewRow?: StartedCrewRowV1;
   startedCrewRole?: ResolvedRoleV1;
+  /** The admitted starter of this Run, never part of the public Run request. */
+  executionRunLaunchOrigin?: ExecutionRunHostLaunchOrigin;
   agentStartContext?: AgentStartContextV1;
   workspaceWrites?: 'allow' | 'deny';
   sessionAgentSpawnPolicyV1?: unknown;

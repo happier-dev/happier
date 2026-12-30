@@ -98,6 +98,12 @@ import { captureProcessBirthWitness, type ProcessBirthWitness } from '@/daemon/p
 import type { RpcLocalActionContext } from '@/api/rpc/types';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ExecutionRunStartAdmissionRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
+import type { ExecutionRunHostBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
+import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
 import { requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createBuiltInQualifiedRefreshHarness } from '@/daemon/connectedServices/refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
@@ -344,6 +350,56 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       expect(relay.calls).toBe(4);
       expect(created.seen).toHaveLength(seen + 1);
     } finally { await retire(); }
+  });
+
+  it.each(['execution.run.start', 'execution.run.ensure_or_start'] as const)(
+    "starts an Agent's helper in its Session process and names the request that waits for it (%s)", async actionId => {
+    const manager = new RpcHandlerManager({ scopePrefix: SESSION, scopeKind: 'session', localMachineId: 'machine-1',
+      encryptionMode: 'plain', encryptionKey: key, encryptionVariant: 'legacy', logger: () => {} });
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+      runId: 'run-1', callId: 'call-1', sidechainId: 'call-1', status: 'running', startedAtMs: 1 }));
+    registerExecutionRunActionRpcHandlers(manager, { defaultSessionId: SESSION, machineId: 'machine-1', serverId: 'home',
+      executor: createExecutionRunRpcActionExecutor({
+        // Starting a native Agent is the boundary; admission and transport stay real.
+        manager: { start } as Partial<ExecutionRunHostBridgeContract> as ExecutionRunHostBridgeContract,
+        context: { sessionId: SESSION, cwd: '/repo' }, policy: resolveExecutionRunPolicy(), isExecutionRunsEnabled: () => true }) });
+    const packets: unknown[] = [];
+    const retire = await registerLocalSessionRpcTarget({ sessionId: SESSION, credentialToken: OWNER,
+      handleRequest: (request, localActionContext) => { packets.push(request.params);
+        return manager.handleRequest(request, undefined, 'local_session_channel', localActionContext); },
+      cancelRequest: requestId => manager.cancelTransportRequest(requestId), readTrustedCaller: async () => trusted.birth });
+    const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const { pathname } = new URL(String(url));
+      if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      if (pathname === `/v2/sessions/${SESSION}`) return { status: 200, data: { session: createSessionRecordFixture({
+        id: SESSION, active: true, encryptionMode: 'plain', machineId: 'machine-1' }) } };
+      throw new Error(`Unexpected Home read: ${pathname}`);
+    });
+    try {
+      const daemon = createCliActionDeps({ token: OWNER, credentials: { token: OWNER, encryption: null },
+        sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+        machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async () => { throw new Error('Unexpected Machine call'); } } });
+      const caller = { kind: 'session' as const, sessionId: SESSION, starterDepth: 0, turnDepth: 0 };
+      const request = { intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Check the sale page.',
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' };
+      const result = await createActionExecutor({ executionRunStart: daemon.executionRunStart, executionRunEnsureOrStart: daemon.executionRunEnsureOrStart,
+        executionRunCheckProtocolV2: daemon.executionRunCheckProtocolV2 }).execute(actionId,
+        actionId === 'execution.run.start' ? { sessionId: SESSION, ...request } : { sessionId: SESSION, start: request }, {
+          surface: 'agent', authority: 'account_automation', defaultSessionId: SESSION, serverId: 'home', runtimeAccountId: 'acct-owner',
+          actionCaller: caller, callerPermissionMode: 'yolo', agentStartWorkDepth: 1,
+          agentStartContext: { caller, baseline: { machineId: 'machine-1', directory: '/repo' }, roles: {}, ledSubtreeSessionIds: [],
+            workDepthLimit: 4, callerPermissionCeiling: 'yolo' },
+          sessionInputSource: { sourceSessionId: SESSION, sourceTurnId: 'turn-2', sourceInputId: 'helper-return',
+            requestLocalId: 'person-request', via: 'action' },
+        });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { runId: 'run-1' } });
+      expect(relay.calls).toBe(0);
+      expect(start.mock.calls[0]?.[0]).toMatchObject({
+        launchOrigin: { kind: 'session', sessionId: SESSION, startedBy: { requestLocalId: 'person-request' } } });
+      // A Session process that runs on after an update admits this same packet by its public shape.
+      expect(ExecutionRunStartAdmissionRequestSchema.safeParse(packets[0]).error).toBeUndefined();
+      expect(JSON.stringify(packets)).not.toContain('person-request');
+    } finally { await retire(); home.mockRestore(); }
   });
 
   it.each(['encrypted guest', 'plain owner'] as const)('waits after an admitted start for the %s', async who => {

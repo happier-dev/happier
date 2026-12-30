@@ -27,10 +27,10 @@ import { resolveExecutionRunScope } from '@happier-dev/protocol/actions/executor
 import { isHomeAdmittedPresentUserHostInvocation, isOwnWorkflowStepV1, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
-import { ExecutionRunHostEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema, ExecutionRunActionRequestSchema, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
+import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema, ExecutionRunActionRequestSchema, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { ExecutionRunCancelTurnRequestSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
 import { ExecutionRunGetRequestSchema, ExecutionRunListRequestSchema, isExecutionRunActive, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails, ExecutionRunTransportErrorCodeSchema, type ExecutionRunStartFailureDetailsV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { ExecutionRunAuthoredLaunchOriginSchema, ExecutionRunHostStartAdmissionRequestSchema, isExecutionRunDraftLaunchOriginV1, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ExecutionRunAuthoredLaunchOriginSchema, ExecutionRunStartAdmissionRequestSchema, isExecutionRunDraftLaunchOriginV1, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { canSaveOwnTokenReview, canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution, readAdmittedActionRequesterAccountId, withoutSessionOwnerReceipt } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readClaimedWorkflowWorkProof, readDetachedWorkProof, readRetainedVerifiedExternalActionRequester, readScopedWorkIngress } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
@@ -659,7 +659,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     }, error ?? failure);
     const beforeStart = (failure: ExecutionRunRpcFailure, error?: unknown) => classifyFailure(failure, 'noRunCreated', error);
 
-    const parsed = ExecutionRunHostStartAdmissionRequestSchema.safeParse(raw);
+    const parsed = ExecutionRunStartAdmissionRequestSchema.safeParse(raw);
     if (!parsed.success) return beforeStart(invalidParams());
     if (
       parsed.data.initialInput?.kind === 'deferred_session_pending'
@@ -1007,10 +1007,12 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         && isRecord(reviewRound) && reviewRound.roundOrdinal === 1 && typeof reviewRound.reviewId === 'string'
         && isSealedLimitedTokenReviewIdV1(reviewRound.reviewId) && actionOptions?.actionRequestId === reviewRound.reviewId;
       const restrictedAttachedReview = sessionId !== null && reviewAuthorization?.binding.restrictedTarget === true;
-      const carriedLaunchOrigin = caller?.executionRunLaunchOrigin;
-      const launchOrigin = carriedLaunchOrigin?.kind === 'session' && carriedLaunchOrigin.sessionId === sessionId && carriedLaunchOrigin.startedBy
-        ? carriedLaunchOrigin : parsed.data.intent === 'side_question' && sessionId
-          ? { kind: 'session' as const, sessionId } : undefined;
+      // The host that admitted the caller names the starter; this host's own reading comes second.
+      const starterOrigin = [caller?.executionRunLaunchOrigin, actionOptions?.executionRunLaunchOrigin].find(origin =>
+        origin !== undefined && origin.kind !== 'discussion' && origin.startedBy !== undefined
+        && (sessionId === null || origin.kind === 'session' && origin.sessionId === sessionId));
+      const launchOrigin = starterOrigin ?? (parsed.data.intent === 'side_question' && sessionId
+        ? { kind: 'session' as const, sessionId } : undefined);
       const started = await params.manager.start({
         ...runStartRequest,
         ...(requesterReviewPorts ? { requesterReviewPorts } : {}),
@@ -1427,7 +1429,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const disabled = ensureEnabled();
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
-      const admitted = ExecutionRunHostEnsureOrStartRequestSchema.safeParse(request);
+      const admitted = ExecutionRunEnsureOrStartRequestSchema.safeParse(request);
       if (!admitted.success) return { ...invalidParams(), error: admitted.error.message,
         details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
       const parsed = admitted.data;

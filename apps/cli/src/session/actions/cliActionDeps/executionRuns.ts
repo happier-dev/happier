@@ -238,6 +238,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       // What the caller inherited, so the receiver can still tell a different choice in the request.
       ...(opts?.approvalProfileId === undefined ? {} : { approvalProfileId: opts.approvalProfileId }),
       ...((opts?.runtimeAccountContext ?? opts)?.approvalProfileTeamOrGroupDerived ? { approvalProfileTeamOrGroupDerived: true } : {}),
+      ...(opts?.executionRunLaunchOrigin ? { executionRunLaunchOrigin: opts.executionRunLaunchOrigin } : {}),
       ...(opts?.startedCrewRow ? { startedCrewRunRow: opts.startedCrewRow, startedCrewRunRole: opts.startedCrewRole } : {}),
       ...(opts?.workflowRunId ? { executionRunWorkflowRunId: opts.workflowRunId } : {}),
       ...(opts?.workflowScope ? { executionRunWorkflowScope: opts.workflowScope } : {}),

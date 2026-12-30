@@ -1,7 +1,7 @@
 import { readExecutionRunMissingMethodRefusal } from '../../../execution/runs/protocolSupport.js';
 import { DEFAULT_EXECUTION_RUN_SEND_DELIVERY } from '../../../execution/runs/runPrimitives.js';
 import { resolveDetachedRunTargetMachineId, resolveExecutionRunScope, withoutExecutionRunScope, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
-import { resolveWaitingExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, readFanoutStartError, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, refuseExecutionRunStartOutsideCallerGrantV1 } from '../executionRuns.js';
+import { resolveWaitingExecutionRunLaunchOrigin, separateHostLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, readFanoutStartError, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, refuseExecutionRunStartOutsideCallerGrantV1 } from '../executionRuns.js';
 import { resolveRunStartModelAndConfig } from '../agentStartAdmission.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission, bindAgentExistingExecutionRunAuthority } from '../callerContext.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES } from '../../executionRunActionPermissionMode.js';
@@ -388,7 +388,10 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             });
             if (!capability.ok) return capability;
             dispatchOpts = capability.opts;
-            start = { ...start, launchOrigin: resolveWaitingExecutionRunLaunchOrigin(ctx, sessionId) };
+            const { request, ...starter } = separateHostLaunchOrigin({ ...start,
+              launchOrigin: resolveWaitingExecutionRunLaunchOrigin(ctx, sessionId) });
+            start = request;
+            dispatchOpts = { ...dispatchOpts, ...starter };
             const executionRunPermission = resolveAgentExecutionRunPermission(
               ctx,
               start.permissionMode,

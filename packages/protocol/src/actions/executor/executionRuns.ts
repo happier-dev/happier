@@ -355,7 +355,8 @@ export async function startExecutionRunWithSelectionV1(
   if (notReady) return notReady;
   const notGranted = refuseExecutionRunStartOutsideCallerGrantV1(admitted, context);
   if (notGranted) return notGranted;
-  return deps.executionRunStart(sessionId, admitted, { ...opts,
+  const { request: startRequest, ...starter } = separateHostLaunchOrigin(admitted);
+  return deps.executionRunStart(sessionId, startRequest, { ...opts, ...starter,
     ...(context.reviewVerification ? { reviewVerification: context.reviewVerification } : {}),
     ...(current ? { agentStartContext: current } : {}),
     ...(context.agentStartWorkCapacityShareV1 === undefined ? {} : { workCapacityShareV1: context.agentStartWorkCapacityShareV1 }),
@@ -460,6 +461,15 @@ export function resolveWaitingExecutionRunLaunchOrigin(
   return starter.sessionId
     ? { ...(launchOrigin.kind === 'session' && launchOrigin.sessionId === starter.sessionId ? launchOrigin : {}), kind: 'session', sessionId: starter.sessionId, startedBy }
     : { ...(launchOrigin.kind === 'external' ? launchOrigin : {}), kind: 'external', startedBy };
+}
+
+/** The Run request stays public. The host's record of who started the Run travels beside it. */
+export function separateHostLaunchOrigin<T extends Readonly<{ launchOrigin?: ExecutionRunHostLaunchOrigin }>>(request: T):
+  Readonly<{ request: T; executionRunLaunchOrigin?: ExecutionRunHostLaunchOrigin }> {
+  const origin = request.launchOrigin;
+  if (!origin || origin.kind === 'discussion' || !origin.startedBy) return { request };
+  const { startedBy: _startedBy, ...launchOrigin } = origin;
+  return { request: { ...request, launchOrigin }, executionRunLaunchOrigin: origin };
 }
 
 export type ExecutionRunCallOptions = NonNullable<
