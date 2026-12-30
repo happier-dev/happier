@@ -12737,6 +12737,7 @@ export const zhHans: TranslationStructure = {
       offlineRetry: '无法连接到此 Home。请重试以发送答案。',
       composerOfflineRetry: '你的答案没有发出去。请再发送一次。',
       sendAnswer: '发送答案',
+      anotherAnswerFirst: '另一个回答先到了',
       replyInOwnWords: '或用你自己的话回复…',
       trayAsks: ({ name }: { name: string }) => `${name} 在提问 · 正在等你回答`,
       trayWaits: '正在等你回答',

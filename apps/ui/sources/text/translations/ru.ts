@@ -12931,6 +12931,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       offlineRetry: 'Нет подключения к этому Home. Повторите попытку, чтобы отправить ответ.',
       composerOfflineRetry: 'Ваш ответ не отправлен. Отправьте его ещё раз.',
       sendAnswer: 'Отправить ответ',
+      anotherAnswerFirst: 'Другой ответ пришёл раньше',
       replyInOwnWords: 'Или ответьте своими словами…',
       trayAsks: ({ name }: { name: string }) => `${name} спрашивает · ждёт вашего ответа`,
       trayWaits: 'Ждёт вашего ответа',

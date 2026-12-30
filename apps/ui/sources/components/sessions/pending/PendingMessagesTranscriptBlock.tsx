@@ -126,6 +126,7 @@ import { shallow } from 'zustand/shallow';
 import { readPendingStartupDiagnosticLocalId } from './pendingMessageVisualState';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+import { readRefusedQuestionAnswer, type RefusedQuestionAnswer } from './refusedQuestionAnswer';
 import { readRuntimeIssueMessageMeta } from '@/components/sessions/transcript/events/runtimeIssueMessage';
 
 const EMPTY_STARTUP_DIAGNOSTICS: Readonly<Record<string, string>> = Object.freeze({});
@@ -679,7 +680,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         if (message) await handleRemove(message, primaryModifier);
     }, [discardedMessages, handleRemove]);
 
-    const renderNativeAnswer = React.useCallback((message: PendingMessage, label: string) => (
+    const renderNativeAnswer = React.useCallback((message: PendingMessage, label: string, refused: RefusedQuestionAnswer | null = null) => (
         <View key={message.id} style={styles.userMessageWrapper}>
             <SessionMessageAccountByline
                 messageId={message.id}
@@ -687,7 +688,13 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 viewerScope={accountActorViewerScope}
                 hasOtherNamedCollaborator={authorship.hasOtherNamedCollaborator}
             />
-            <Text style={{ color: theme.colors.text.secondary, ...Typography.variant('meta', 'semiBold') }}>
+            {refused?.lines.map(line => (
+                <View key={line.key} style={styles.refusedAnswerLine}>
+                    <Text style={styles.refusedAnswerQuestion}>{line.question}</Text>
+                    {line.answer ? <Text style={styles.refusedAnswerText}>{line.answer}</Text> : null}
+                </View>
+            ))}
+            <Text style={refused ? styles.refusedAnswerQuestion : { color: theme.colors.text.secondary, ...Typography.variant('meta', 'semiBold') }}>
                 {label}
             </Text>
         </View>
@@ -1331,9 +1338,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         if (isPendingNativeAnswer(message)) {
             // The Agent refused it while the request still waits: the sentence a direct answer gets for the same cause.
             const refusal = PendingNativeAnswerRefusalV1Schema.safeParse(message.discardedReason);
+            const refused = readRefusedQuestionAnswer(message, session?.agentState);
             return renderNativeAnswer(message, message.displayText ?? (refusal.success && refusal.data !== 'permission_request_not_found'
                 ? resolveActionExecutionErrorMessage({ code: refusal.data }, `${t('errors.operationFailed')} ${t('errors.tryAgain')}`)
-                : outcomeLabel));
+                : refused?.anotherAnswerFirst ? t('tools.askUserQuestion.anotherAnswerFirst') : outcomeLabel), refused);
         }
         const text = getPendingText(message, accountActorViewerScope).trim();
         const { isHostInput: isHostFollowInput, followInput, returnedAnswer, quotedAnswer, sentByAgent } = resolvePendingMessageContentPresentation(message);
@@ -2058,6 +2066,18 @@ const styles = StyleSheet.create((theme) => ({
         ...userMessageBubbleAlignerStyle,
         position: 'relative',
         paddingBottom: MESSAGE_ROW_PADDING_BOTTOM_PX,
+    },
+    refusedAnswerLine: {
+        paddingBottom: theme.space.s4,
+        gap: theme.space.s2,
+    },
+    refusedAnswerQuestion: {
+        color: theme.colors.text.secondary,
+        ...Typography.variant('meta'),
+    },
+    refusedAnswerText: {
+        color: theme.colors.text.primary,
+        ...Typography.variant('body', 'semiBold'),
     },
     userMessageWrapperHovered: {
         zIndex: 60,
