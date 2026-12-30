@@ -374,7 +374,7 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
           if (promoting && change === 'requester') throw Object.assign(new Error('requester_account_context_unavailable'), {
             code: 'requester_account_context_unavailable' });
           if (promoting && change === 'group-read') throw new Error('Home group read failed');
-          if (promoting && change === 'missing') return { status: 404, data: {} };
+          if (promoting && change === 'missing') return { status: 404, data: { error: 'connect_group_not_found' } };
           return { status: 200, data: { group: { v: 1, ref: { service, groupId: 'pool' }, incarnation: 'pool-incarnation',
             displayName: 'Pool', policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
             activeConnectedAccountId: promoting && change === 'member' ? 'replacement' : 'backup',
