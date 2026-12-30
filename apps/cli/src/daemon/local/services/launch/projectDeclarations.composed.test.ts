@@ -537,8 +537,8 @@ describe('accepted Project Service declaration starter', () => {
         const pidPath = join(h.root, 'pid');
         const server = join(h.root, 'server.cjs');
         const port = await reserveEphemeralPort();
-        await writeFile(server, `require('node:http').createServer((request, response) => response.end('ok')).listen(${port}, '127.0.0.1', () =>
-    require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)));`);
+        await writeFile(server, `require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));
+    setInterval(() => {}, 1000);`);
         await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest, services: { worker: { port,
             source: { kind: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(server)} > dev.log 2>&1 & ${waits}` } } } }));
         const review = await h.selectStart();

@@ -230,7 +230,7 @@ for (const name of ['index.js', 'index.d.ts']) {
     }
   }, 240_000);
 
-  it('projection check rejects an Account Collection missing from the bundled manifest', async () => {
+  it('projection check rejects a missing Account Collection before publishing it to the CLI manifest', async () => {
     const fixture = await createScopedPublicationFixture();
     try {
       // Exercise CLI declaration publication without a retained UI registry.
@@ -253,7 +253,9 @@ for (const name of ['index.js', 'index.d.ts']) {
       const collection = projectPluginAccountCollectionDeclaration(definition.id, definition);
       writeFileSync(sourcePath, source.replace('"contributes":{',
         `"contributes":{"accountCollections":[${JSON.stringify(collection)}],`));
-      await expect(check()).rejects.toThrow(`generated output differs: ${manifestPath}`);
+      const homeDeclarationsPath = join(fixture.repoRoot,
+        'apps/server/sources/app/plugins/availability/generatedHomeCollectionDeclarations.ts');
+      await expect(check()).rejects.toThrow(`generated output differs: ${homeDeclarationsPath}`);
 
       await withWorkspaceBundleLock(lease => publishBundledPluginEntries(
         parseGeneratorCliArgs([...selector, '--mode', 'write']), lease,
