@@ -1,12 +1,12 @@
 import * as React from 'react';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/plugin-sdk/actions';
 import { presentActionFailure, type PluginUiActionFailurePresentationV1 } from '@happier-dev/plugin-sdk/ui';
-import { ErrorState, Stack, Text, TechnicalDetailsDisclosure, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Banner, ErrorState, Stack, Text, TechnicalDetailsDisclosure, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 
 /** One presentation and technical-reference owner for Triage read and write failures. */
-export function ActionFailureDetails({ code, message, details, requestId, detail, phase, effectAttempted, showReason = true, title, inline }: Readonly<{
-  code?: string; message?: string; details?: ProtocolJsonValue; requestId?: string; detail?: string; phase?: string; effectAttempted?: boolean; showReason?: boolean; title?: string;
+export function ActionFailureDetails({ code, message, details, requestId, detail, phase, effectAttempted, showReason = true, title, reasonBannerFallback, inline }: Readonly<{
+  code?: string; message?: string; details?: ProtocolJsonValue; requestId?: string; detail?: string; phase?: string; effectAttempted?: boolean; showReason?: boolean; title?: string; reasonBannerFallback?: string;
   /** `withReason` keeps the caller's own sentence and adds the host's reason to it; without it the reason stands alone. */
   inline?: Readonly<{ fallback: string; withReason?: (reason: string) => string; diagnostics?: readonly string[]; action?: React.ReactNode }>;
 }>) {
@@ -53,7 +53,9 @@ export function ActionFailureDetails({ code, message, details, requestId, detail
       action={inline.action} />;
   }
   return <Stack gap="small">
-    {!showReason || (message === undefined && presentation === null) ? null : <Text>{presentation?.reason ?? message}</Text>}
+    {reasonBannerFallback !== undefined
+      ? <Banner tone="warning" title={presentation?.reason ?? message ?? reasonBannerFallback} />
+      : !showReason || (message === undefined && presentation === null) ? null : <Text>{presentation?.reason ?? message}</Text>}
     {presentation?.nextStep == null ? null : <Text>{presentation.nextStep}</Text>}
     <TechnicalDetailsDisclosure title={title ?? text('plugins.triage.surface.detail.tab.details', 'Details')} lines={lines} />
   </Stack>;

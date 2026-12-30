@@ -163,6 +163,40 @@ it('creates once from selected Review findings and repairs only the relationship
   expect(created).toEqual([{ source: source.configuredInstance.instance.source, ...source.getResult.localRef }]);
 });
 
+it('keeps the mounted create draft after the Home connection fails and applies it once after reconnecting', async () => {
+  const source = createTriageSourceV1Fixture();
+  const inputs: unknown[] = [];
+  const created: TriageEntryRefV1[] = [];
+  let online = false;
+  const fixture = await createPluginUiTestkit({ identity: { instanceId: 'offline-create-draft', mountNonce: 'one' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <TriageCreateTaskFields sources={[{ configured: source.configuredInstance,
+      sourceInstanceId: source.configuredInstance.instance.sourceInstanceId, displayLabel: 'Engineering' }]}
+      sourcesLoaded sourcesUnavailableReason={null} draft={{ title: 'Keep my draft' }}
+      onApplied={async () => undefined} onClose={() => undefined} onCreated={value => created.push(value.entryRef)} />),
+    surfaceContext: createSurfaceContextFixture({
+      targetedContributions: targetedTaskSource(source.configuredInstance.instance.source, 'issue', 'create'),
+    }), adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+      ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+    handlers: { executeAction: ({ action, input }) => {
+      expect(action).toBe('tasks/create-v1');
+      inputs.push(TriageCreateTaskActionInputV1Schema.parse(input));
+      if (!online) throw new PluginError({ code: 'server_unreachable' });
+      return { kind: 'applied', observation: source.getResult };
+    } },
+  });
+  mounted.push(fixture);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Issue' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
+  expect(created).toEqual([]);
+  expect(document.querySelector<HTMLInputElement>('[data-testid="triage-task-draft-title"]')?.value).toBe('Keep my draft');
+  online = true;
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
+  expect(inputs).toHaveLength(2);
+  expect(inputs[1]).toEqual(inputs[0]);
+  expect(created).toEqual([{ source: source.configuredInstance.instance.source, ...source.getResult.localRef }]);
+});
+
 it('keeps an uncertain creation at its named source and opens its observed locator without resubmitting', async () => {
   const source = createTriageSourceV1Fixture();
   const opened: string[] = [];

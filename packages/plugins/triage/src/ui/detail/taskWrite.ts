@@ -17,7 +17,7 @@ import { triageEntryRowKey } from '../../projection/listWindow.js';
 import { TriageSetTaskOriginReviewResultV1Schema } from '../../actions/taskReviewProtocol.js';
 import { TriageSetTaskOriginErrorResultV1Schema } from '../../actions/taskOriginProtocol.js';
 import type { TriageCreateTaskActionInputV1 } from '../../actions/tasksProtocol.js';
-import { triageTaskWriteInvocationFailureV1 } from '../../actions/taskWriteFailure.js';
+import { triageTaskLinkInvocationFailureV1, triageTaskWriteInvocationFailureV1 } from '../../actions/taskWriteFailure.js';
 import { isTaskVersionConflict } from '../taskWriteMessage.js';
 
 type TaskAction = typeof TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1 | typeof TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1
@@ -35,7 +35,7 @@ function hostTaskExecution(execution: PluginUiActionControlExecution): TaskExecu
 }
 type TaskAddress = Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId: string }>;
 type TaskWriteAddress = TaskAddress | Readonly<{ draftId: string }>;
-type TaskLinkFailure = ReturnType<typeof triageTaskWriteInvocationFailureV1>;
+type TaskLinkFailure = ReturnType<typeof triageTaskLinkInvocationFailureV1>;
 export type TaskEditRead = Readonly<{ fields: TriageTaskFieldsV1; version?: number }>;
 type TaskTransitionRead = Readonly<{
   sourceInstanceId: string;
@@ -188,7 +188,7 @@ function createTaskWriteOperation() {
         const answer = TriageSetTaskOriginReviewResultV1Schema.parse(execution.result);
         reviewLink = answer.status === 'linked' ? 'linked' : 'failed';
       } catch (error) {
-        reviewLinkFailure = triageTaskWriteInvocationFailureV1(error);
+        reviewLinkFailure = triageTaskLinkInvocationFailureV1(error);
         reviewLink = reviewLinkFailure.kind === 'refused' ? 'failed' : 'unknown';
       }
       if (retired) return false;
@@ -212,7 +212,7 @@ function createTaskWriteOperation() {
         const answer = TriageSetTaskOriginErrorResultV1Schema.parse(execution.result);
         originErrorLink = answer.status === 'linked' ? 'linked' : 'failed';
       } catch (error) {
-        originErrorLinkFailure = triageTaskWriteInvocationFailureV1(error);
+        originErrorLinkFailure = triageTaskLinkInvocationFailureV1(error);
         originErrorLink = originErrorLinkFailure.kind === 'refused' ? 'failed' : 'unknown';
       }
       if (retired) return false;

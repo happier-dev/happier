@@ -3,15 +3,16 @@ import { Banner, Button, Row, Stack, Status, usePluginHostApi, usePluginTranslat
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { isTaskVersionConflict, taskWriteMessage, taskSourceLinkLabel, type TaskWriteMessageContext, type TaskWritePresentationResult } from '../taskWriteMessage.js';
 
-export function TaskWriteFailureDetails({ result }: Readonly<{
+export function TaskWriteFailureDetails({ result, reasonBannerFallback }: Readonly<{
   result: Exclude<TaskWritePresentationResult, { kind: 'applied' }> | null;
+  reasonBannerFallback?: string;
 }>) {
   if (result === null) return null;
   const code = result.kind === 'refused' ? result.reason : result.failure?.code;
   const requestId = result.requestId ?? (result.kind === 'refused' ? undefined : result.failure?.requestId);
   return <ActionFailureDetails code={code} requestId={requestId} message={result.message} phase={result.phase} effectAttempted={result.effectAttempted}
     details={result.kind === 'refused' ? result.details : undefined}
-    detail={result.kind === 'refused' ? undefined : result.failure?.detail} />;
+    detail={result.kind === 'refused' ? undefined : result.failure?.detail} reasonBannerFallback={reasonBannerFallback} />;
 }
 
 export function TaskWriteNotice({ result, checking, onCheckAgain, sourceUrl, sessionLink, sessionLinkFailure, context }: Readonly<{
@@ -31,6 +32,8 @@ export function TaskWriteNotice({ result, checking, onCheckAgain, sourceUrl, ses
   // A write that landed is confirmed by the change itself (the value, the row, the draft becoming the task); it is
   // said in one quiet line, never a card. Only a write that needs the reader takes the warning banner.
   if (result.kind === 'applied') return <Status tone="muted" label={taskWriteMessage(text, result, context)} />;
+  if (result.kind === 'failed') return <TaskWriteFailureDetails result={result}
+    reasonBannerFallback={taskWriteMessage(text, { ...result, message: undefined }, context)} />;
   const conflict = isTaskVersionConflict(result);
   return <Stack gap="small">
     <Banner tone="warning" title={taskWriteMessage(text, { ...result, message: undefined }, context)} />

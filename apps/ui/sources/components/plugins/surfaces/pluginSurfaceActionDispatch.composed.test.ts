@@ -5270,6 +5270,67 @@ describe('Account Action placement through the executable dispatcher', () => {
         }
     });
 
+    it.each([
+        { action: 'tasks.internal.create', fields: { title: 'Keep my draft' } },
+        { action: 'tasks.internal.edit', fields: { title: 'Keep my edit' }, taskId: 'draft-target', expectedVersion: 1 },
+    ] as const)('reports an offline Home before $action can write', async ({ action, ...draft }) => {
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const { createPluginSurfaceActionFailureError, projectPluginActionFailure } = await import('./actionFailure');
+        const { triageTaskWriteInvocationFailureV1 } = await import('../../../../../../packages/plugins/triage/src/actions/taskWriteFailure');
+        const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+        const { t } = await import('@/text');
+        const home = rpcHomes.get('server-client-action')!;
+        const execute = createFrontDoorActionExecute();
+        const press = () => execute.confirmed(action, draft, {
+            serverId: home.id, expectedAccountId: home.accountId, surface: 'ui', authority: 'present_user',
+        });
+        const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+        network.setHttpResponder(async url => {
+            const address = new URL(String(url));
+            if (address.origin === home.serverUrl && address.pathname === '/v2/account/settings') {
+                throw new TypeError('Failed to fetch', { cause: refused });
+            }
+            return null;
+        });
+        const outcome = await press();
+        expect(outcome).toMatchObject({ ok: false, errorCode: 'server_unreachable' });
+        if (outcome.ok) throw new Error('Expected the Home connection to fail');
+        const failure = projectPluginActionFailure({ ...outcome, code: outcome.errorCode, message: outcome.error });
+        const result = triageTaskWriteInvocationFailureV1(createPluginSurfaceActionFailureError(failure));
+        expect(result).toMatchObject({ kind: 'failed', failure: { class: 'transient', code: 'server_unreachable' } });
+        if (result.kind !== 'failed') throw new Error('Expected a retryable failure before dispatch');
+        expect(presentActionExecutionFailure({ ok: false, errorCode: result.failure.code }).reason)
+            .toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
+        expect(network.httpRequests.filter(request => request.url.includes('/v1/tasks') || request.url.includes('/v1/kv'))).toEqual([]);
+
+        if (action !== 'tasks.internal.create') return;
+        const { decodeBase64StoredJsonContentEnvelope } = await import('@/sync/encryption/base64StoredJsonContent');
+        const rows = new Map<string, { key: string; version: number; value: string }>();
+        network.setHttpResponder(async (url, init) => {
+            const { pathname } = new URL(String(url));
+            if (pathname === '/v1/kv/bulk') {
+                const { keys } = JSON.parse(String(init?.body)) as { keys: string[] };
+                return Response.json({ values: keys.flatMap(key => rows.get(key) ?? []) });
+            }
+            if (pathname === '/v1/kv' && init?.method === 'POST') {
+                const { mutations } = JSON.parse(String(init.body)) as import('@/sync/api/account/apiKv').KvMutateRequest;
+                const results = mutations.map(({ key, value, version }) => {
+                    expect(version).toBe(rows.get(key)?.version ?? -1);
+                    if (value === null) throw new Error('Did not expect to delete a Task');
+                    const row = { key, value, version: version + 1 };
+                    rows.set(key, row);
+                    return { key, version: row.version };
+                });
+                return Response.json({ success: true, results });
+            }
+            return createEmptyAccountBootstrapHttpResponse(pathname, init);
+        });
+        expect(await press()).toMatchObject({ ok: true, result: { status: 'applied', todo: draft.fields } });
+        const tasks = [...rows.values()].filter(row => row.key.startsWith('todo.') && row.key !== 'todo.index');
+        expect(tasks.map(row => decodeBase64StoredJsonContentEnvelope(row.value)))
+            .toEqual([expect.objectContaining({ t: 'plain', v: expect.objectContaining(draft.fields) })]);
+    });
+
     it('retains the Account refusal proof through the HTTP carrier and client invocation', async () => {
         const { executeContributedActionAtRuntimeHost } = await import('./accountActionPlacement');
         const { createPluginSurfaceActionFailureError, projectClientActionInvocationFailure } = await import('./actionFailure');

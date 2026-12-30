@@ -25,7 +25,7 @@ import type {
 } from './tasksProtocol.js';
 import { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1, TriageLinkEntryToSessionActionResultV1Schema } from './sessionLinksProtocol.js';
 import { TRIAGE_TASKS_SET_ORIGIN_ERROR_ACTION_LOCAL_ID_V1, TriageSetTaskOriginErrorResultV1Schema } from './taskOriginProtocol.js';
-import { triageTaskWriteInvocationFailureV1 } from './taskWriteFailure.js';
+import { triageTaskLinkInvocationFailureV1, triageTaskWriteInvocationFailureV1 } from './taskWriteFailure.js';
 
 type TaskWriteRequest =
     | Readonly<{ role: 'create'; input: TriageCreateTaskActionInputV1 }>
@@ -169,13 +169,13 @@ export function createTriageCreateTaskActionHandler(): TriageDataActionHandler<T
         if (creation.kind !== 'applied' || input.linkSession === undefined && input.originError === undefined && input.originReview === undefined) return creation;
         const entryRef = { source: input.source, ...creation.observation.localRef };
         const attemptLink = async (link: () => Promise<'linked' | 'failed' | 'unknown'>): Promise<{
-            status: 'linked' | 'failed' | 'unknown'; failure?: ReturnType<typeof triageTaskWriteInvocationFailureV1>;
+            status: 'linked' | 'failed' | 'unknown'; failure?: ReturnType<typeof triageTaskLinkInvocationFailureV1>;
         }> => {
             if (context.signal.aborted) return { status: 'failed' as const };
             try {
                 return { status: await link() };
             } catch (error) {
-                const failure = triageTaskWriteInvocationFailureV1(error);
+                const failure = triageTaskLinkInvocationFailureV1(error);
                 return { status: failure.kind === 'refused' ? 'failed' as const : 'unknown' as const, failure };
             }
         };
