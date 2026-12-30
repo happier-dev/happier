@@ -413,7 +413,7 @@ describe('sync AccountChange catch-up projection · Plugin data and Availability
 
         try {
             await act(async () => {
-                await expect(syncHarness.resumeViaChanges({ accountId: ACCOUNT_ID })).resolves.toMatchObject({
+                await expect(syncHarness.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() })).resolves.toMatchObject({
                     status: 'ok',
                 });
             });

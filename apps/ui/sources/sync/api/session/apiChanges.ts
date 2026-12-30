@@ -36,6 +36,7 @@ export async function fetchChanges(params: {
     afterCursor: string | null;
     limit: number;
     request?: ServerFetch;
+    signal?: AbortSignal;
     /** Required for an injected transport to consume that Home's negotiated support. */
     serverId?: string;
     sessionId?: string;
@@ -64,6 +65,7 @@ export async function fetchChanges(params: {
         response = await (params.request ?? serverFetch)(
             read.path,
             {
+                signal: params.signal,
                 headers: {
                     Authorization: `Bearer ${params.credentials.token}`,
                     ...read.headers,
@@ -117,12 +119,14 @@ export async function fetchChanges(params: {
 export async function fetchCurrentChangesCursor(params: {
     credentials: AuthCredentials;
     request?: ServerFetch;
+    signal?: AbortSignal;
 }): Promise<{ status: 'ok'; cursor: string; changesFloor: number } | ChangesReadError> {
     let response: Response;
     try {
         response = await (params.request ?? serverFetch)(
             '/v2/cursor',
             {
+                signal: params.signal,
                 headers: {
                     Authorization: `Bearer ${params.credentials.token}`,
                 },

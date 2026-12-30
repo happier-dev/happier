@@ -484,7 +484,7 @@ describe('sync AccountChange catch-up projection · Session drafts', () => {
         paths.length = 0;
         changesResponse.mockClear();
         const previousCursor = syncHarness.changesCursor;
-        await syncHarness.resumeViaChanges({ accountId: ACCOUNT_ID });
+        await syncHarness.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
         expect(changesResponse).toHaveBeenCalledOnce();
         if (status === 'malformed') {
             expect(syncHarness.changesCursor).toBe(previousCursor);

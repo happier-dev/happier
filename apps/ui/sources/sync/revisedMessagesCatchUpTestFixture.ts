@@ -162,7 +162,7 @@ export async function openSession(options: { rowCount?: number; initialReaction?
         catchUpPruned: async (cursor: number) => {
             feedCursor = cursor;
             changesResponse.mockImplementation(async () => ({ changes: [], nextCursor: cursor }));
-            return await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            return await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
         },
         /** The Home keeps one coalesced change per Session: its latest write and the last revision's cursor. */
         catchUp: async (cursor: number, hint: Record<string, unknown>) => {
@@ -170,7 +170,7 @@ export async function openSession(options: { rowCount?: number; initialReaction?
                 const pending = Number(new URL(url).searchParams.get('after')) < cursor;
                 return { changes: pending ? [{ cursor, changedAt: cursor, kind: 'session', entityId: id, hint }] : [], nextCursor: cursor };
             });
-            return await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            return await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
         },
     };
 }

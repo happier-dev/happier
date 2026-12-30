@@ -35,13 +35,12 @@ export type SyncAccountChangeCatchUpHarness = {
     serverID: string | null;
     changesCursor: string | null;
     getChangesCursorScope(): ChangesCursorScope | null;
-    resumeViaChanges(options: { accountId: string; shouldContinue?: () => boolean }): Promise<unknown>;
+    resumeViaChanges(options: { accountId: string; waitController: AbortController; shouldContinue?: () => boolean }): Promise<unknown>;
     disconnectServer(): void;
 };
 
 export type SyncAccountChangeWakeSchedulingHarness = SyncAccountChangeCatchUpHarness & {
     resumeInFlight: Promise<void> | null;
-    resumeViaChanges(options: { accountId: string; shouldContinue?: () => boolean }): Promise<unknown>;
     resumeSync(reason: 'app-foreground' | 'socket-reconnect' | 'changes-catch-up' | 'manual' | 'server-reachable'): Promise<void>;
     handleUpdate(update: unknown): Promise<void>;
 };
@@ -234,7 +233,7 @@ export async function prepareAccountChangeWakeSchedulingHarness(): Promise<SyncA
     const { getActiveServerAccountScope } = await import('./domains/scope/activeServerAccountScope');
     await waitForHomeGovernance(() => expect(getActiveServerAccountScope()).not.toBeNull());
     const harness = sync as unknown as SyncAccountChangeWakeSchedulingHarness;
-    await harness.resumeViaChanges({ accountId: ACCOUNT_ID });
+    await harness.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
     expect(harness.changesCursor).toBe('0');
     changesResponse.mockClear();
     return harness;

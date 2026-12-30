@@ -44,7 +44,7 @@ describe('Session deletion during Account catch-up', () => {
         const sync = syncRuntime!;
         const runtime = sync as unknown as SyncAccountChangeWakeSchedulingHarness & { encryption: import('./encryption/encryption').Encryption };
         const { serverId } = account!;
-        await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+        await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
         expect(runtime.changesCursor).toBe('0');
         const { storage } = await import('./domains/state/storage');
         const { markSessionSurfaceHidden, markSessionSurfaceVisible } = await import('./domains/session/sessionSurfaceVisibility');
@@ -151,7 +151,7 @@ describe('Session deletion during Account catch-up', () => {
         const { getSessionDraftSnapshot, writeExistingSessionDraft } = await import('./ops/sessionDrafts/sessionDraftRepository');
         const scope = { serverId, accountId: ACCOUNT_ID };
         const target = { kind: 'session' as const, sessionId: id };
-        await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+        await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
         await sync.refreshSessions({ awaitSessionListHydration: true });
         await expect(sync.ensureSessionVisibleForMessageRoute(id, { serverId, hydrateMessages: false }))
             .resolves.toMatchObject({ kind: 'available' });

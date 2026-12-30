@@ -381,7 +381,7 @@ import { parseToken } from '@/utils/auth/parseToken';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { retireNativeRuntimeFetchConnections } from '@/utils/system/runtimeFetch';
 import { hydrateSessionMetadataForHome } from './engine/sessions/sessionRealtimeMetadataHydration';
-import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier, getActiveServerSnapshot } from './domains/server/serverRuntime';
+import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier, getActiveServerSnapshot, subscribeActiveServerRuntimeOrigin } from './domains/server/serverRuntime';
 import {
     areServerProfileIdentifiersEquivalent,
     captureServerProfileScopeResolver,
@@ -2078,7 +2078,6 @@ class Sync {
         });
         const onSuccess = () => {
             storage.getState().clearSyncError();
-            storage.getState().setLastSyncAt(Date.now());
         };
         const onError = this.reportSyncError;
         const readPendingServerSettingsKeys = () => Object
@@ -2087,7 +2086,6 @@ class Sync {
         const onSettingsSuccess = () => {
             const now = Date.now();
             storage.getState().clearSyncError();
-            storage.getState().setLastSyncAt(now);
             storage.getState().setAccountSettingsSyncStatus(createAccountSettingsSyncedStatus(now));
         };
         const onSettingsError = (e: any) => {
@@ -10064,7 +10062,7 @@ class Sync {
                   await this.bootstrapForegroundReady?.route;
                   if (!shouldContinue()) return;
                   if (this.embedSessionScope) {
-                      const outcome = await this.resumeViaChanges({ accountId: this.serverID, shouldContinue, signal });
+                      const outcome = await this.resumeViaChanges({ accountId: this.serverID, shouldContinue, waitController });
                       if (outcome.status === 'fallback' && shouldContinue()) {
                           throw new HappyError('Account changes could not be synchronized', true, { kind: 'network' });
                       }
@@ -10147,7 +10145,7 @@ class Sync {
                   const { status, refreshedByCatchUp } = await this.resumeViaChanges({
                       accountId,
                       shouldContinue,
-                      signal,
+                      waitController,
                       pushedPage,
                   });
                   if (!shouldContinue()) return;
@@ -10238,6 +10236,8 @@ class Sync {
                         this.syncTuning.resumeConcurrencyLimit
                     );
                   } catch (error) {
+                      if (signal.aborted && (error instanceof SupersededOperationError
+                          || error instanceof StaleServerGenerationError)) return;
                       if (shouldContinue()) this.reportSyncError(error);
                       if (shouldContinue() || !(error instanceof SupersededOperationError
                           || error instanceof StaleServerGenerationError)) throw error;
@@ -10367,6 +10367,7 @@ class Sync {
               && (!embedScope || this.embedSessionScope === embedScope && embedScope.isCurrent());
           // Publish bootstrap readiness while paused so foreground recovery can join it.
           // A failed capture leaves the existing missing-cursor repair intact.
+          let baselineReadWhileSubscribed: boolean | undefined;
           const initialBaseReady = (async () => {
               await this.pauseController.waitUntilResumed(waitController.signal);
               if (this.bootstrapPauseWaitController === waitController) this.bootstrapPauseWaitController = null;
@@ -10379,13 +10380,16 @@ class Sync {
               }
               const target = this.getAppliedTransportTarget() ?? this.captureAppliedServerTarget();
               const request = embedScope?.request ?? this.createAppliedTransportRequest(target);
+              const subscribed = this.socketStatus === 'connected';
               const cursor = await this.initialChangesCursor.capture({
                   serverId: target.serverId, serverUrl: target.serverUrl, accountId: this.serverID,
                   ...(embedScope ? { sessionId: embedScope.scope.sessionId } : {}),
                   credentials, currentCursor: this.changesCursor, request, isCurrent,
               });
-              // Bootstrap readiness has its own signal. A baseline only establishes the feed position.
-              if (cursor !== null && isCurrent() && this.changesCursor === null) this.changesCursor = cursor;
+              if (cursor !== null && isCurrent() && this.changesCursor === null) {
+                  this.changesCursor = cursor;
+                  baselineReadWhileSubscribed = subscribed;
+              }
               if (embedScope || !isCurrent() || getRouteAnchorSessionAddress()
                   || this.hasFetchedSessionsSnapshotForActiveServer
                   || this.sessionListPageOne.hasOrdinaryReader(this.readSessionListPageOneScope(target))) return;
@@ -10443,6 +10447,15 @@ class Sync {
           // recovery share one phase. Profile/core readiness stays independent.
           const foregroundReady = { route: routeReady, base: initialBaseReady };
           this.bootstrapForegroundReady = foregroundReady;
+          if (!embedScope && this.changesCursor !== null) {
+              // A saved cursor predates this subscription. Resume through the shared
+              // foreground barrier so catch-up can run without delaying the first screen.
+              if (this.socketStatus !== 'connected') {
+                  this.postSubscriptionChangesCatchUpPending = true;
+              } else {
+                  this.requestChangesCatchUp();
+              }
+          }
           void routeReady.then(() => {
               if (this.bootstrapForegroundReady === foregroundReady) this.bootstrapForegroundReady = null;
           });
@@ -10518,6 +10531,16 @@ class Sync {
           // remains independent; only background acquisition yields to demand.
           await routeReady;
           if (!isCurrent()) return;
+          if (baselineReadWhileSubscribed !== undefined && coreFirstAttempts.every(attempt => attempt.status === 'fulfilled')) {
+              if (this.socketStatus !== 'connected') {
+                  this.postSubscriptionChangesCatchUpPending = true;
+              } else if (!baselineReadWhileSubscribed) {
+                  // The subscription joined during bootstrap. Cover the gap after the HTTP baseline.
+                  this.requestChangesCatchUp();
+              } else if (!this.resumeInFlight) {
+                  this.markChangesSynced();
+              }
+          }
 
           // Peripheral views acquire their existing queues only while they consume them.
           const inventories: InvalidateSync[] = [];
@@ -16154,9 +16177,10 @@ class Sync {
       private async resumeViaChanges(opts: {
           accountId: string;
           shouldContinue?: () => boolean;
-          signal?: AbortSignal;
+          waitController: AbortController;
           pushedPage?: PushedAccountChangesPageV1;
       }): Promise<ResumeViaChangesOutcome> {
+          const signal = opts.waitController.signal;
           const CHANGES_PAGE_LIMIT = this.syncTuning.changesPageLimit;
           const embedScope = this.embedSessionScope;
           const scopeGeneration = this.serverScopeGeneration;
@@ -16165,11 +16189,11 @@ class Sync {
           const coveredOutageSinceMs = this.lastSocketDisconnectedAtMs === null ? this.liveRevisionsMissedSinceMs : null;
           const readRevisedSessionIds = (plan: Pick<PlannedChangeActions, 'sessionTranscriptRepairs'>) =>
               plan.sessionTranscriptRepairs.flatMap(repair => repair.revisedSinceCursor ? [repair.sessionId] : []);
-          const shouldContinue = () => (opts.shouldContinue?.() ?? true)
+          const shouldContinue = () => !signal.aborted && (opts.shouldContinue?.() ?? true)
               && (!embedScope || this.embedSessionScope === embedScope && embedScope.isCurrent());
           const invalidateForResume = async (syncUnit: InvalidateSync): Promise<void> => {
               if (!shouldContinue()) throw new SupersededOperationError();
-              await syncUnit.invalidateAndAwait({ signal: opts.signal });
+              await syncUnit.invalidateAndAwait({ signal: signal });
           };
           const appliedTransportTarget = this.getAppliedTransportTarget();
           // Before the first successful connection there is no applied target
@@ -16205,7 +16229,7 @@ class Sync {
           const request = embedScope?.request ?? this.createAppliedTransportRequest(transportTarget);
           const publishedAccountChangeCursors = this.publishedAccountChangeCursors;
           const teamChangeCursorKey = `account:${TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1}`;
-          const canReadChanges = () => shouldContinue() && isAppliedTransportCurrent() && !opts.signal?.aborted;
+          const canReadChanges = () => shouldContinue() && isAppliedTransportCurrent();
           const paceChangesRetry = (retryAfterMs = 0) => {
               if (!canReadChanges()) return;
               this.changesRetryNotBefore = Math.max(this.changesRetryNotBefore,
@@ -16221,7 +16245,7 @@ class Sync {
                   if (pending.page) wake.abort();
               } : undefined;
               if (offer) this.offerPushedChangesPage = offer;
-              const cancellation = mergeAbortSignals([wake?.signal, opts.signal]);
+              const cancellation = mergeAbortSignals([wake?.signal, signal]);
               try {
                   for (let delay = this.changesRetryNotBefore - Date.now(); delay > 0 && !pending.page;
                       delay = this.changesRetryNotBefore - Date.now()) {
@@ -16258,6 +16282,17 @@ class Sync {
               return false;
           };
 
+          // Keep the retired pass's demand in the same resume slot. A first
+          // subscription lacks the reconnect wake and still has a gap to close.
+          const unsubscribeRoute = embedScope ? undefined : subscribeActiveServerRuntimeOrigin(() => {
+              const route = this.getAppliedTransportTarget();
+              if (route?.carrier !== transportTarget.carrier || route?.runtimeOrigin !== transportTarget.runtimeOrigin
+                  || route?.homeCarrier !== transportTarget.homeCarrier || route?.certificateEndpoint !== transportTarget.certificateEndpoint) {
+                  if (this.socketStatus !== 'connected') this.postSubscriptionChangesCatchUpPending = true;
+                  this.requestChangesCatchUp();
+                  opts.waitController.abort();
+              }
+          });
           const catchUp = await runSocketReconnectCatchUpViaChanges({
               credentials,
               accountId: opts.accountId,
@@ -16276,13 +16311,13 @@ class Sync {
                         return { status: 'ok', changes: pushed.page.changes, nextCursor: String(pushed.page.nextCursor), full: pushed.full };
                     }
                     return readChanges(() => fetchChanges({
-                        ...params, request, serverId: transportTarget.serverId,
+                        ...params, request, signal, serverId: transportTarget.serverId,
                         ...(embedScope ? { sessionId: embedScope.scope.sessionId } : {}),
                     }));
                 },
                 fetchCurrentCursor: async (params) => {
                     await waitForChangesRetry();
-                    return readChanges(() => fetchCurrentChangesCursor({ ...params, request }));
+                    return readChanges(() => fetchCurrentChangesCursor({ ...params, request, signal }));
                 },
                 checkpointCursor: async (cursor, context) => {
                     if (!canWriteCursor()) {
@@ -16394,7 +16429,7 @@ class Sync {
 	                    if (afterCursor === null && !embedScope) await whenLaunchUsable();
 	                    const resetCollectionWatches = captureActivePluginCollectionUiQueryReset(sessionRecordChangeScope);
 	                    const resetSettingsWatches = captureActiveScopedPluginSettingsChangeReset();
-	                    const snapshot = await this.snapshotRefreshOnResume({ mode: 'long-offline', reason: 'snapshot-refresh', shouldContinue, signal: opts.signal });
+	                    const snapshot = await this.snapshotRefreshOnResume({ mode: 'long-offline', reason: 'snapshot-refresh', shouldContinue, signal: signal });
                         if (!shouldContinue()) throw new StaleServerGenerationError();
                         if (snapshot.status !== 'complete') return snapshot;
                         for (const sessionId of heldSessionIds) {
@@ -16747,7 +16782,7 @@ class Sync {
                                         if (isCovered(maxCursor)) return;
                                     }
                                 }
-                                await this.refreshAutomationsAndAwait(options, opts.signal);
+                                await this.refreshAutomationsAndAwait(options, signal);
                             },
                             pets: () => this.fetchAccountPets(),
                             savedSecretResources: () => {
@@ -16891,6 +16926,7 @@ class Sync {
                     });
                 },
             }).finally(() => {
+                unsubscribeRoute?.();
                 // A partial page can still be followed by usable pages in this pass.
                 if (pageBlocked) paceChangesRetry();
             });
@@ -16938,10 +16974,19 @@ class Sync {
 
           if (!embedScope && sessionRecordChangeScope && shouldContinue() && isAppliedTransportCurrent()) {
               this.takePendingSessionEnvelopeDueRead(sessionRecordChangeScope, scopeGeneration,
-                  () => shouldContinue() && isAppliedTransportCurrent(), opts.signal);
+                  () => shouldContinue() && isAppliedTransportCurrent(), signal);
           }
 
+          if (!embedScope && !pageBlocked && this.socketStatus === 'connected') this.markChangesSynced();
           return finish('ok');
+      }
+
+      private markChangesSynced(): void {
+          const queued = this.changesCatchUpQueuedAfterResume;
+          if (!this.postSubscriptionChangesCatchUpPending && !this.changesCatchUpOwedWhileAway
+              && (queued === null || (queued !== 'unknown' && queued <= Number(this.changesCursor)))) {
+              storage.getState().setLastSyncAt(Date.now());
+          }
       }
 
     onEmbedScopeCommitted(lifetime: ServerAccountScopeLifetime): void {

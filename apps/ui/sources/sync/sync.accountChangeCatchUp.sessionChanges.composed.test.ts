@@ -115,7 +115,7 @@ describe('sync AccountChange catch-up projection · Session change rows', () => 
             changes: [{ cursor: changeCursor, changedAt: 1, kind: 'session', entityId: id, hint: { metadataVersion: publishedRow.metadataVersion } }],
             nextCursor: changeCursor,
         });
-        await expect(runtime.resumeViaChanges({ accountId: ACCOUNT_ID })).resolves.toMatchObject({ status: 'ok' });
+        await expect(runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() })).resolves.toMatchObject({ status: 'ok' });
         expect(runtime.changesCursor).toBe(String(changeCursor));
         const current = storage.getState().sessionListRowsByServerId[account.serverId]?.[id];
         if (changeCursor === 1) {
@@ -185,7 +185,7 @@ describe('sync AccountChange catch-up projection · Session change rows', () => 
                 }),
                 nextCursor: ids.length,
             });
-            await expect(runtime.resumeViaChanges({ accountId: ACCOUNT_ID })).resolves.toMatchObject({ status: 'ok' });
+            await expect(runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() })).resolves.toMatchObject({ status: 'ok' });
             expect(storage.getState().sessionListRowsByServerId[serverId]?.[changed]?.seq).toBe(2);
 
             await vi.waitFor(() => {
@@ -295,7 +295,7 @@ describe('sync AccountChange catch-up projection · Session change rows', () => 
         requests.length = 0;
         batches.length = 0;
         const runtime = syncRuntime as unknown as SyncAccountChangeCatchUpHarness;
-        await expect(runtime.resumeViaChanges({ accountId: ACCOUNT_ID })).resolves.toMatchObject({ status: 'ok' });
+        await expect(runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() })).resolves.toMatchObject({ status: 'ok' });
 
         expect(requests.filter(path => path === '/v2/changes')).toHaveLength(1);
         const coarseReads = ['/v2/cursor', '/v2/sessions', '/v2/sessions/query', '/v1/account/profile',
@@ -431,7 +431,7 @@ describe('sync AccountChange catch-up projection · Session change rows', () => 
         const unsubscribe = subscribeSessionListQueryHomeInvalidation(() => new Map([[serverId, controller]]));
         const consume = async (changes: ApiChangeEntry[]) => {
             changesResponse.mockResolvedValueOnce({ changes, nextCursor: changes.at(-1)!.cursor });
-            await expect(runtime.resumeViaChanges({ accountId: ACCOUNT_ID })).resolves.toMatchObject({ status: 'ok' });
+            await expect(runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() })).resolves.toMatchObject({ status: 'ok' });
         };
         const id = ids[0]!;
         try {
@@ -539,7 +539,7 @@ describe('sync AccountChange catch-up projection · Session change rows', () => 
         });
         const runtime = syncRuntime as unknown as SyncAccountChangeCatchUpHarness;
         const before = currentnessReads;
-        await expect(runtime.resumeViaChanges({ accountId: ACCOUNT_ID })).resolves.toMatchObject({ status: 'ok' });
+        await expect(runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() })).resolves.toMatchObject({ status: 'ok' });
         expect(runtime.changesCursor).toBe(String(ids.length));
         expect(physicalBatches).toEqual([ids]);
         expect(currentnessReads - before).toBe(0);

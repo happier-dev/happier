@@ -210,7 +210,7 @@ describe('sync AccountChange catch-up projection · Project rows', () => {
         const runtime = sync as unknown as SyncAccountChangeWakeSchedulingHarness;
         const { storage } = await import('./domains/state/storage');
         const { loadChangesCursor } = await import('./domains/state/persistence');
-        await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+        await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
         expect(runtime.changesCursor).toBe('0');
         const cursorScope = runtime.getChangesCursorScope();
         if (!cursorScope) throw new Error('Expected the Account checkpoint scope');

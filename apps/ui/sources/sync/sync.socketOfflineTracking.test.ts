@@ -1169,8 +1169,8 @@ describe('sync socket offline tracking', () => {
     const fallback = apiSocketRequestMock.getMockImplementation()!;
     apiSocketRequestMock.mockImplementation(async (path, init) => new URL(path, 'http://localhost').pathname === `/v2/sessions/${sessionId}`
       ? Response.json({ error: 'Session not found' }, { status: 404 }) : fallback(path, init));
-    const resume = Reflect.get(sync, 'resumeViaChanges') as (opts: { accountId: string; allowOfflineSnapshotRefresh: boolean }) => Promise<unknown>;
-    await resume.call(sync, { accountId: 'test', allowOfflineSnapshotRefresh: false });
+    const resume = Reflect.get(sync, 'resumeViaChanges') as (opts: { accountId: string; waitController: AbortController; allowOfflineSnapshotRefresh: boolean }) => Promise<unknown>;
+    await resume.call(sync, { accountId: 'test', waitController: new AbortController(), allowOfflineSnapshotRefresh: false });
     expect(storage.getState().sessions[sessionId]).toBeUndefined();
     expect(storage.getState().sessionListRowsByServerId[serverId]?.[sessionId]).toBeUndefined();
     expect(Reflect.get(sync, 'changesCursor')).toBe('1');
@@ -1191,8 +1191,8 @@ describe('sync socket offline tracking', () => {
           metadataLayoutVersion: 0, metadata: JSON.stringify({ name: 'Current title' }), metadataVersion: 2,
           agentState: JSON.stringify({ controlledByUser: true }), agentStateVersion: 2, share: null,
           pendingPermissionRequestCount: 2, pendingUserActionRequestCount: 0 }) }) : fallback(path, init));
-    const resume = Reflect.get(sync, 'resumeViaChanges') as (opts: { accountId: string; allowOfflineSnapshotRefresh: boolean }) => Promise<unknown>;
-    await resume.call(sync, { accountId: 'test', allowOfflineSnapshotRefresh: false });
+    const resume = Reflect.get(sync, 'resumeViaChanges') as (opts: { accountId: string; waitController: AbortController; allowOfflineSnapshotRefresh: boolean }) => Promise<unknown>;
+    await resume.call(sync, { accountId: 'test', waitController: new AbortController(), allowOfflineSnapshotRefresh: false });
     expect(storage.getState().sessionListRowsByServerId[serverId]?.[sessionId]).toMatchObject({
       seq: 9, hasPendingPermissionRequests: true, metadata: { name: 'Current title' },
     });
@@ -1210,8 +1210,8 @@ describe('sync socket offline tracking', () => {
     const fallback = apiSocketRequestMock.getMockImplementation()!;
     apiSocketRequestMock.mockImplementation(async (path, init) => new URL(path, 'http://localhost').pathname === `/v2/sessions/${sessionId}`
       ? Response.json({ error: 'unavailable' }, { status: 503 }) : fallback(path, init));
-    const resume = Reflect.get(sync, 'resumeViaChanges') as (opts: { accountId: string; allowOfflineSnapshotRefresh: boolean }) => Promise<unknown>;
-    await resume.call(sync, { accountId: 'test', allowOfflineSnapshotRefresh: false });
+    const resume = Reflect.get(sync, 'resumeViaChanges') as (opts: { accountId: string; waitController: AbortController; allowOfflineSnapshotRefresh: boolean }) => Promise<unknown>;
+    await resume.call(sync, { accountId: 'test', waitController: new AbortController(), allowOfflineSnapshotRefresh: false });
     expect(Reflect.get(sync, 'changesCursor')).not.toBe('1');
     expect(storage.getState().sessionListRowsByServerId[serverId]?.[sessionId]).toBeDefined();
     expect(storage.getState().sessions[sessionId]).toBeUndefined();
@@ -2150,8 +2150,8 @@ describe('sync socket offline tracking', () => {
           { cursor: 1, kind: 'share', entityId: 'changed-row', changedAt: 1 },
         ] });
       });
-      const resume = Reflect.get(sync, 'resumeViaChanges') as (opts: { accountId: string }) => Promise<unknown>;
-      return resume.call(sync, { accountId: 'test' });
+      const resume = Reflect.get(sync, 'resumeViaChanges') as (opts: { accountId: string; waitController: AbortController }) => Promise<unknown>;
+      return resume.call(sync, { accountId: 'test', waitController: new AbortController() });
     };
     const olderRead = kind === 'append' ? sync.fetchMoreSessions() : startCatchUp();
     onTestFinished(async () => {

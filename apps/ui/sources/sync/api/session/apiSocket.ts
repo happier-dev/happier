@@ -1575,6 +1575,8 @@ class ApiSocket {
         const method = String(options?.method ?? 'GET').toUpperCase();
         const idempotentRead = isIdempotentServerRead(method, path);
         let credentialsToken: string;
+        let requestRouteKey: string;
+        let dedupeCarrier: HomeCarrier | null = null;
         type RequestResult = InFlightHttpRequestResult & Readonly<{ consumption?: Readonly<{ value: T }> }>;
         const dispatch = async (request: ServerResponseRequest): Promise<RequestResult> => consumeResponse
             ? await request(path, options, requestOptions, async response => ({ response, consumption: { value: await consumeResponse(response) } }))
@@ -1686,6 +1688,8 @@ class ApiSocket {
                     },
                 });
                 credentialsToken = config.credentials?.token ?? capturedToken;
+                requestRouteKey = JSON.stringify([capturedCarrier, capturedRuntimeOrigin ?? endpoint, capturedCertificate?.endpoint.leaseId]);
+                dedupeCarrier = capturedHomeCarrier;
                 issueRequest = async () => {
                     try {
                         const result = await dispatch(requestAtPreparedTarget);
@@ -1742,6 +1746,12 @@ class ApiSocket {
                     throw new StaleServerGenerationError();
                 }
                 credentialsToken = credentials.token;
+                requestRouteKey = JSON.stringify([
+                    afterCredentialRead.carrier,
+                    afterCredentialRead.runtimeOrigin ?? afterCredentialRead.serverUrl,
+                    getActiveServerCertificateEndpoint()?.endpoint.leaseId ?? config.certificateEndpoint?.endpoint.leaseId,
+                ]);
+                dedupeCarrier = getActiveServerHomeCarrier();
                 isCurrent = () => {
                     const current = getActiveServerSnapshot();
                     return current.generation === generation && current.serverId === serverId;
@@ -1770,16 +1780,15 @@ class ApiSocket {
             const requestKey = canDedupe
                 // Intentionally exclude `snapshot.generation` from the de-dupe key so concurrent callers still share
                 // a single in-flight fetch even if the active server generation changes while bootstrapping.
-                ? `${serverId ?? ''}:${method}:${url}:read:${requestOptions.recoveryRead ?? 'unbounded'}:tk:${getOrCreateTokenCacheKey(credentialsToken)}:ct:${config.certificateEndpoint?.endpoint.leaseId ?? ''}`
+                ? `${serverId ?? ''}:${method}:${url}:read:${requestOptions.recoveryRead ?? 'unbounded'}:tk:${getOrCreateTokenCacheKey(credentialsToken)}:route:${requestRouteKey}`
                 : null;
 
             let result: RequestResult;
             if (requestKey) {
-                const carrier = hasPreparedTarget ? config.homeCarrier : null;
                 let inFlightRequests = this.inFlightHttpRequestsByKey;
-                if (carrier) {
-                    inFlightRequests = this.inFlightHttpRequestsByCarrier.get(carrier) ?? new Map();
-                    this.inFlightHttpRequestsByCarrier.set(carrier, inFlightRequests);
+                if (dedupeCarrier) {
+                    inFlightRequests = this.inFlightHttpRequestsByCarrier.get(dedupeCarrier) ?? new Map();
+                    this.inFlightHttpRequestsByCarrier.set(dedupeCarrier, inFlightRequests);
                 }
                 const existing = inFlightRequests.get(requestKey);
                 if (existing) {

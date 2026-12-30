@@ -118,7 +118,7 @@ describe('sync AccountChange catch-up projection · Home lifetimes', () => {
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected the applied Account lifetime');
         const harness = syncRuntime as unknown as SyncAccountChangeWakeSchedulingHarness;
-        await expect(harness.resumeViaChanges({ accountId: ACCOUNT_ID })).resolves.toMatchObject({ status: 'ok' });
+        await expect(harness.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() })).resolves.toMatchObject({ status: 'ok' });
         await act(async () => {
             const renewed = await refreshStoredCredentialsForServer({ serverUrl, serverId, credentials, force: true });
             expect(renewed?.token === successor.token).toBe(true);
@@ -143,7 +143,7 @@ describe('sync AccountChange catch-up projection · Home lifetimes', () => {
                 return await observation.readWitness();
             };
             outcomes = await Promise.allSettled([
-                harness.resumeViaChanges({ accountId: ACCOUNT_ID }),
+                harness.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() }),
                 readSocketCurrentness(),
             ] as const);
             await invalidateAllServerReachabilitySupervisors();
@@ -215,7 +215,7 @@ describe('sync AccountChange catch-up projection · Home lifetimes', () => {
         });
         if (!syncRuntime) throw new Error('Expected the applied Home transport');
         const harness = syncRuntime as unknown as SyncAccountChangeWakeSchedulingHarness;
-        const [catchUp] = await Promise.allSettled([harness.resumeViaChanges({ accountId: ACCOUNT_ID })]);
+        const [catchUp] = await Promise.allSettled([harness.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() })]);
         expect(coldRenewal).toBe(true);
         expect(renewalCalls).toBe(1);
         expect(changeBearers.length).toBeGreaterThan(0);
@@ -382,7 +382,7 @@ describe('sync AccountChange catch-up projection · Home lifetimes', () => {
                 nextCursor: '2',
             });
             await act(async () => {
-                await expect(harness.resumeViaChanges({ accountId: ACCOUNT_ID })).resolves.toMatchObject({ status: 'ok' });
+                await expect(harness.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() })).resolves.toMatchObject({ status: 'ok' });
             });
             expect(disclosures.every(disclosure => disclosure.status === 'ready' && disclosure.mode === 'plain')).toBe(true);
             expect(getAccountEncryptionModeCacheRevision()).toBe(revision);
@@ -397,7 +397,7 @@ describe('sync AccountChange catch-up projection · Home lifetimes', () => {
                 nextCursor: '3',
             });
             await act(async () => {
-                await expect(harness.resumeViaChanges({ accountId: ACCOUNT_ID })).resolves.toMatchObject({ status: 'ok' });
+                await expect(harness.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() })).resolves.toMatchObject({ status: 'ok' });
             });
             expect(disclosures).toContainEqual({ status: 'loading' });
             expect(getAccountEncryptionModeCacheRevision()).toBeGreaterThan(revision);
@@ -443,7 +443,7 @@ describe('sync AccountChange catch-up projection · Home lifetimes', () => {
             sessionListQueryAffects?: boolean | 'structural';
         }> = [];
         const dispose = subscribeHomeAccountChange((event) => observedWakes.push(event));
-        const catchUp = harness.resumeViaChanges({ accountId: ACCOUNT_ID });
+        const catchUp = harness.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
         try {
             await changesStarted;
             const focusedServer = await upsertAndActivateServer({
@@ -498,7 +498,7 @@ describe('sync AccountChange catch-up projection · Home lifetimes', () => {
 
         const observedWakes: Array<{ serverId: string }> = [];
         const dispose = subscribeHomeAccountChange((event) => observedWakes.push(event));
-        await expect(harness.resumeViaChanges({ accountId: ACCOUNT_ID })).resolves.toMatchObject({
+        await expect(harness.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() })).resolves.toMatchObject({
             status: 'ok',
         });
 
