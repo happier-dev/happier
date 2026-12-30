@@ -1971,26 +1971,39 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           : prepareStart(start, ingressContext, combined, false, undefined, round));
       }
     }
-    if (replaySource && startInputs && workflowReadsPreviousRoundField([replaySource.accepted.definition,
-      ...Object.values(replaySource.accepted.frozenChildren)], 'replacement')) {
+    if (replaySource && startInputs) {
+      const definitions = [replaySource.accepted.definition, ...Object.values(replaySource.accepted.frozenChildren)];
+      const readsContinuation = workflowReadsPreviousRoundField(definitions, 'continuation');
+      const readsReplacement = workflowReadsPreviousRoundField(definitions, 'replacement');
       const field = WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1;
       const context = startInputs[field];
-      if (replacementTarget) {
-        const { run } = replaySource.snapshot;
-        const envelope = replaySource.snapshot.resultEnvelope;
-        const result = envelope ? readStoredFinalResult(run.id, replaySource.accountId, replaySource.enc, envelope).result : undefined;
-        // A replay can expose resolved child inputs during approval. Carry only the committed revision.
+      if ((readsContinuation || readsReplacement) && (replacementTarget || fullReplay?.intent === 'another_round')) {
+        const { run, resultEnvelope } = replaySource.snapshot;
+        const result = resultEnvelope ? readStoredFinalResult(run.id, replaySource.accountId, replaySource.enc, resultEnvelope).result : undefined;
+        // Resolved inputs can appear during approval; carry only the committed revision from the result.
         const publishedRevision = result?.kind === 'json' ? WorkflowCommittedRevisionV1Schema.safeParse(
           readRecord(result.value)[WORKFLOW_CONTINUATION_REVISION_RESULT_V1]).data : undefined;
-        const revision = publishedRevision ?? replaySource.accepted.workspaceTarget.originalCommittedRevision;
-        startInputs = { ...startInputs, [field]: StrictJsonValueSchema.parse({
-          ...(startsAnotherRound && isJsonObject(context) ? context : { runId: run.id, state: run.state, outcomes: [] }),
-          replacement: revision === undefined ? {} : { revision },
-        }) };
-      } else if (isJsonObject(context) && Object.hasOwn(context, 'replacement')) {
-        // Run again copies inputs, but a prior placement change belongs only to that admission.
-        const { replacement: _priorPlacement, ...rest } = context;
-        startInputs = { ...startInputs, [field]: rest };
+        const priorContext = readRecord(replaySource.accepted.inputs[field]);
+        const admittedRevision = WorkflowCommittedRevisionV1Schema.safeParse(readRecord(priorContext.continuation).revision).data;
+        const revision = publishedRevision ?? admittedRevision
+          ?? (replacementTarget ? replaySource.accepted.workspaceTarget.originalCommittedRevision : undefined);
+        if (replacementTarget || revision !== undefined) {
+          const basis = revision === undefined ? {} : { revision };
+          startInputs = { ...startInputs, [field]: StrictJsonValueSchema.parse({
+            ...(startsAnotherRound && isJsonObject(context) ? context : { runId: run.id, state: run.state, outcomes: [] }),
+            continuation: { ...basis, replacementComputer: replacementTarget !== undefined },
+            // Stored definitions can still reference the old field.
+            ...(readsReplacement ? { replacement: basis } : {}),
+          }) };
+        }
+      } else if (isJsonObject(context)) {
+        if (readsContinuation && !startsAnotherRound) {
+          // A fresh start never inherits the preceding admission's basis or outcomes.
+          startInputs = { ...startInputs, [field]: null };
+        } else if (readsReplacement && Object.hasOwn(context, 'replacement')) {
+          const { replacement: _priorPlacement, continuation: _priorBasis, ...rest } = context;
+          startInputs = { ...startInputs, [field]: rest };
+        }
       }
     }
     const testStepSource = testStep ? seededSource?.accepted : undefined;

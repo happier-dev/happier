@@ -350,11 +350,15 @@ it.each([
   { state: 'failed' },
   { state: 'running' },
   { state: 'failed', intent: 'another_round' },
+  { state: 'succeeded', intent: 'another_round', field: 'continuation' },
+  { state: 'succeeded', intent: 'another_round', field: 'replacement' },
 ] as const)('starts a full replay on the newly acquired computer only after the source Run ends (%j)', async (scenario) => {
   const { state } = scenario;
   const intent = 'intent' in scenario ? scenario.intent : undefined;
   const newRunId = '22222222-2222-4222-8222-222222222222';
-  const stored = new Map<string, ReturnType<typeof runSnapshot>>();
+  const field = 'field' in scenario ? scenario.field : undefined;
+  const kept = 'b'.repeat(40);
+  const stored = new Map<string, Omit<ReturnType<typeof runSnapshot>, 'resultEnvelope'> & { resultEnvelope: string | null }>();
   const owner = createWorkflowAccountRunActionOwner({
     ...ownerDeps({ execute: async operation => {
       if (operation.operation === 'get') {
@@ -395,13 +399,22 @@ it.each([
   const first = bindManagedRunStartV1({ ownComputer: true, directory: '/old/workspace',
     workflowRun: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: { version: 1,
       inputs: [{ name: 'previousRoundContext', valueType: 'json', required: false }],
-      blocks: [{ kind: 'code', id: 'script', input: [], code: 'throw new Error("SCRIPT-FAIL");' }],
+      blocks: [{ kind: 'code', id: 'script', input: field
+        ? [{ kind: 'input', name: 'previousRoundContext', path: [field, 'revision'] }] : [], code: 'throw new Error("SCRIPT-FAIL");' }],
     } } }),
   }, { homeId: 'home', managedId: 'deleted-computer', machineId: 'old-guest' });
   await expect(start(first)).resolves.toMatchObject({ admission: 'created', run: { id: runId, machineId: 'old-guest' } });
   const prior = stored.get(runId)!;
   // The storage boundary reports the finished Run after its guest is deleted. Replay opens the envelope from Start.
-  prior.run = { ...prior.run, state, ...(state === 'failed' ? { workflowCustodyState: 'settled', finishedAt: prior.run.updatedAt } : {}) };
+  prior.run = { ...prior.run, state, ...(state !== 'running' ? { workflowCustodyState: 'settled', finishedAt: prior.run.updatedAt } : {}) };
+  if (field) {
+    prior.resultEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'final_result', accountId: 'account-1', runId },
+      finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'json',
+        value: { continuationRevision: kept, privateOutput: 'Only the committed revision is a replay operand' } },
+        producerInvocation: { recordId: 'historical-step' } },
+    }));
+  }
   const oldEnvelope = prior.acceptedEnvelope;
   const opened = WorkflowRunGetResultV1Schema.parse(await owner.execute({
     actionId: 'workflow.run.get', input: { runId }, context: { surface: 'ui' },
@@ -409,9 +422,11 @@ it.each([
   const again = prepareWorkflowRunStartV1({
     definition: opened.definition, acceptedContext: opened.acceptedContext, replay: { runId: opened.run.id, ...(intent === undefined ? {} : { intent }) },
   });
-  const second = bindManagedRunStartV1({ ownComputer: true,
-    workflowRun: WorkflowRunStartRequestV1Schema.parse({ runId: newRunId, source: again.source, inputs: again.inputs }),
-  }, { homeId: 'home', managedId: 'replacement-computer', machineId: 'new-guest' });
+  const run = WorkflowRunStartRequestV1Schema.parse({ runId: newRunId, source: again.source, inputs: again.inputs });
+  const second = field ? bindManagedRunStartV1({ ownComputer: true, directory: '/old/workspace', workflowRun: run },
+    { homeId: 'home', managedId: 'deleted-computer', machineId: 'old-guest' })
+    : bindManagedRunStartV1({ ownComputer: true, workflowRun: run },
+      { homeId: 'home', managedId: 'replacement-computer', machineId: 'new-guest' });
   const mismatch = { code: 'target_unavailable', details: { reason: 'target_binding_mismatch' } };
   if (state === 'running') {
     await expect(start(second)).rejects.toMatchObject(mismatch);
@@ -419,6 +434,16 @@ it.each([
       context: { surface: 'ui', authority: 'present_user', externalActionTarget: { kind: 'machine', machineId: second.project.machineId } },
     })).rejects.toMatchObject(mismatch);
     expect(stored.has(newRunId)).toBe(false);
+  } else if (field) {
+    await expect(start(second)).resolves.toMatchObject({ admission: 'created', run: { id: newRunId, machineId: 'old-guest' } });
+    const reopened = WorkflowRunGetResultV1Schema.parse(await owner.execute({
+      actionId: 'workflow.run.get', input: { runId: newRunId }, context: { surface: 'ui' },
+    }));
+    expect(reopened.authoredDefinition).toEqual(opened.authoredDefinition);
+    expect(reopened.acceptedContext.inputs.previousRoundContext).toEqual({
+      runId, state, outcomes: [], continuation: { revision: kept, replacementComputer: false },
+      ...(field === 'replacement' ? { replacement: { revision: kept } } : {}),
+    });
   } else {
     await expect(start({ ...second, input: { ...second.input, managedCreation: undefined } })).rejects.toMatchObject(mismatch);
     await expect(start(second)).resolves.toMatchObject({ admission: 'created', run: { id: newRunId, machineId: 'new-guest' } });

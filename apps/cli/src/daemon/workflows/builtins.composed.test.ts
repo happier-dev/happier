@@ -142,7 +142,7 @@ import { SessionGoalGetResponseV1Schema, SessionGoalSetRequestV1Schema, type Ses
 import {
   readSessionWorkStateV1FromMetadata, SessionWorkStateV1Schema, type SessionWorkStateItemV1, type SessionWorkStateV1,
 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
-import { WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { workflowExperimentCheckBlocks } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import { createWorkflowTriggerActions, type WorkflowTriggerActionsDependencies } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
@@ -1944,16 +1944,30 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     { target: 'replacement', intent: 'another_round' },
     { target: 'replacement', intent: undefined },
     { target: 'same', intent: 'another_round' },
+    { target: 'same', intent: undefined },
+    { target: 'already kept', intent: 'another_round' },
+    { target: 'same without kept', intent: 'another_round' },
     { target: 'missing commit', intent: 'another_round' },
     { target: 'nothing kept', intent: 'another_round' },
-  ] as const)('reopens an experiment on $target with intent $intent', async ({ target, intent }) => {
+    { target: 'same after a second round keeps nothing', intent: 'another_round',
+      third: { stop: false, moved: false, fresh: false } },
+    { target: 'same after stopping the second round', intent: 'another_round',
+      third: { stop: true, moved: false, fresh: false } },
+    { target: 'same for Run again after a second round keeps nothing', intent: 'another_round',
+      third: { stop: false, moved: false, fresh: true } },
+    { target: 'a replacement after stopping the second round', intent: 'another_round',
+      third: { stop: true, moved: true, fresh: false } },
+  ] as const)('reopens an experiment on $target with intent $intent', async scenario => {
+    const { target, intent } = scenario;
+    const third = 'third' in scenario ? scenario.third : undefined;
     const today = 'a'.repeat(40);
     const kept = 'b'.repeat(40);
     const next = 'c'.repeat(40);
     const priorId = '00000000-0000-4000-8000-000000000ec0';
     const newId = '00000000-0000-4000-8000-000000000ec1';
-    const moved = target !== 'same';
-    const nothingKept = target === 'nothing kept';
+    const moved = target === 'replacement' || target === 'missing commit' || target === 'nothing kept';
+    const nothingKept = target === 'nothing kept' || target === 'same without kept';
+    const usesRetained = moved || (intent === 'another_round' && !nothingKept);
     const cannotMeasureRetained = target === 'missing commit';
     const retainedRevision = nothingKept ? today : kept;
     const newMachine = moved ? 'other-machine' : workspace.machineId;
@@ -1962,19 +1976,27 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       { revision: kept, value: nothingKept ? 18 : 3 }];
     const sampleQueue = [...priorSamples];
     const realized: string[] = [];
+    let projectHead = today;
+    const priorLesson = 'The cache key must include the currency.';
+    const secondLesson = 'Batching prices makes cold reads slower.';
+    const rejectedConfirmation = { revision: kept, value: 20 };
+    const confirming = Promise.withResolvers<void>();
+    const confirmReleased = Promise.withResolvers<void>();
+    let round = 1;
     const accountId = 'experiment-starter';
     const h = harness({
       accountId, noDefaultAgent: true, originalCommittedRevision: today, bypassCommandApprovals: true,
-      session: () => ({ idea: 'Candidate', change: 'Changed the page', lesson: 'Measure it' }),
+      session: () => ({ idea: 'Candidate', change: 'Changed the page',
+        lesson: round === 1 ? priorLesson : round === 2 ? secondLesson : 'Next lesson' }),
       prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
         pathIsDirectory: async () => true,
-        inspectLocation: async () => ({ inspection: { rootPath: workspace.directory, committedRevision: today } }),
+        inspectLocation: async () => ({ inspection: { rootPath: workspace.directory, committedRevision: projectHead } }),
       }),
       workspaceScm: {
         verifyRecordedWorkspace: async () => 'available',
         realizeWorktree: async ({ baseRef, displayName }) => {
           realized.push(baseRef);
-          if ((cannotMeasureRetained || nothingKept) && observed.some(row => row.machineId === newMachine) && baseRef === kept) {
+          if ((cannotMeasureRetained || (moved && nothingKept)) && observed.some(row => row.machineId === newMachine) && baseRef === kept) {
             throw Object.assign(new Error('missing fixture commit'), { code: 'ref_unavailable' });
           }
           return { directory: '/repo/worktrees/' + displayName, checkoutRootPath: '/repo/worktrees/' + displayName, branchName: displayName };
@@ -1985,6 +2007,10 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         const machine = context.externalActionTarget;
         if (!sample || machine?.kind !== 'machine') throw new Error('Unexpected measurement');
         observed.push({ machineId: machine.machineId, ...sample });
+        if (third?.stop && sample === rejectedConfirmation) {
+          confirming.resolve();
+          await confirmReleased.promise;
+        }
         return { exitCode: 0, stdout: '', stderr: '', report: { revision: sample.revision, environment: 'browser', runner: machine.machineId,
           reading: { kind: 'value', measure: 'p95', subject: 'price', unit: 's', period: { from: 0, to: 1 },
             value: sample.value, coverage: 'complete' } } };
@@ -2052,21 +2078,41 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const snapshot = h.openRetainedSnapshot(priorId);
     const replay = prepareWorkflowRunStartV1({ definition: snapshot.authoredDefinition, acceptedContext: snapshot,
       replay: { runId: priorId, ...(intent === undefined ? {} : { intent }) } });
+    if (target === 'already kept') projectHead = kept;
     await start({ runId: newId, source: replay.source, inputs: replay.inputs },
       moved ? birth(newMachine, 'replacement-computer') : firstBirth);
     const admitted = h.openRetainedSnapshot(newId).inputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1];
-    expect((admitted as { replacement?: unknown } | undefined)?.replacement)
-      .toEqual(moved ? { revision: retainedRevision } : undefined);
+    expect((admitted as { continuation?: unknown } | null)?.continuation)
+      .toEqual(usesRetained ? { revision: retainedRevision, replacementComputer: moved } : undefined);
 
     const todayOnTarget = { revision: today, value: 14 };
     const retainedOnTarget = { revision: retainedRevision, value: 8 };
-    const nextOnTarget = { revision: next, value: 5 };
+    // Between the Project start and the kept reading: replay must reject this apparent gain.
+    const nextOnTarget = { revision: next, value: usesRetained && !moved ? 10 : 5 };
     const expected = cannotMeasureRetained ? [todayOnTarget]
-      : moved ? [todayOnTarget, retainedOnTarget, nextOnTarget, nextOnTarget] : [todayOnTarget, nextOnTarget, nextOnTarget];
+      : usesRetained ? [todayOnTarget, retainedOnTarget, nextOnTarget, third ? rejectedConfirmation : !moved ? retainedOnTarget : nextOnTarget]
+        : [todayOnTarget, nextOnTarget, nextOnTarget];
     sampleQueue.push(...expected);
     realized.length = 0;
+    round = 2;
     await h.store.commitFrontier({ nextBlockOrdinal: 0 });
-    await h.runRetained(newId);
+    const second = h.runRetained(newId);
+    if (third?.stop) {
+      try {
+        await Promise.race([
+          confirming.promise,
+          second.then(result => { throw new Error(`Round two ended before confirmation: ${JSON.stringify(result)}`); }),
+        ]);
+        const { run } = await open(newId);
+        await expect(h.executeAction(WORKFLOW_RUN_CANCEL_ACTION_ID_V1, { runId: newId, expectedRevision: run.revision }, ui))
+          .resolves.toMatchObject({ ok: true, result: { intent: 'cancel_requested' } });
+      } finally {
+        confirmReleased.resolve();
+      }
+      await expect(second).resolves.toMatchObject({ state: 'cancelled' });
+    } else {
+      await second;
+    }
     expect(observed).toEqual([
       ...priorSamples.map(row => ({ machineId: workspace.machineId, ...row })),
       ...expected.map(row => ({ machineId: newMachine, ...row })),
@@ -2077,21 +2123,63 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const newView = await project(reopened.run);
     expect(newView).toMatchObject({ machineId: newMachine,
       baselineReadings: [{ reading: { value: 14 }, source: { invocation: { runId: newId } } }] });
-    if (moved && !cannotMeasureRetained) {
+    if (usesRetained && !cannotMeasureRetained) {
       expect(newView.retainedBaseline?.readings).toMatchObject([
         { reading: { value: 8 }, source: { revision: retainedRevision, invocation: { runId: newId } } },
       ]);
     }
-    if (!moved) expect(newView.retainedBaseline).toBeUndefined();
+    if (!usesRetained) expect(newView.retainedBaseline).toBeUndefined();
     if (cannotMeasureRetained) {
       expect(realized).toEqual([today, kept]);
       expect(newView.attempts).toEqual([]);
       expect(newView.retainedBaseline?.step.reason).toMatchObject({ code: 'committed_revision_unavailable' });
       expect(h.sessionInputs.filter(row => row.stepId === 'build')).toHaveLength(1);
     } else {
-      expect(realized.slice(0, moved ? 3 : 2)).toEqual(moved ? [today, retainedRevision, retainedRevision] : [today, today]);
-      expect(reopened).toMatchObject({ run: { machineId: newMachine },
-        result: { keptVersion: { status: 'kept', revision: next } } });
+      expect(realized.slice(0, usesRetained ? 3 : 2)).toEqual(usesRetained ? [today, retainedRevision, retainedRevision] : [today, today]);
+      const nextBuild = h.sessionInputs.filter(row => row.stepId === 'build')[1]?.text;
+      if (intent === 'another_round') expect(nextBuild).toContain(priorLesson);
+      else expect(nextBuild).not.toContain(priorLesson);
+      if (usesRetained && !moved) expect(newView.attempts).toHaveLength(1);
+      if (third?.stop) {
+        expect(reopened).toMatchObject({ run: { machineId: newMachine, state: 'cancelled' } });
+        expect(reopened.result).toBeUndefined();
+      } else {
+        expect(reopened).toMatchObject({ run: { machineId: newMachine, state: 'succeeded' },
+          result: { keptVersion: third ? { status: 'none' } : { status: 'kept', revision: usesRetained && !moved ? kept : next } } });
+        if (third) expect(reopened.result).not.toHaveProperty('continuationRevision');
+      }
+    }
+
+    if (third) {
+      const thirdId = '00000000-0000-4000-8000-000000000ec2';
+      const secondSnapshot = h.openRetainedSnapshot(newId);
+      const again = prepareWorkflowRunStartV1({ definition: secondSnapshot.authoredDefinition, acceptedContext: secondSnapshot,
+        replay: { runId: newId, ...(third.fresh ? {} : { intent: 'another_round' }) } });
+      const computer = third.moved ? birth('other-machine', 'replacement-computer') : firstBirth;
+      await start({ runId: thirdId, source: again.source, inputs: again.inputs }, computer);
+
+      const thirdSamples = [todayOnTarget, ...(third.fresh ? [] : [retainedOnTarget]),
+        { revision: next, value: 5 }, { revision: next, value: 5 }];
+      sampleQueue.push(...thirdSamples);
+      round = 3;
+      realized.length = 0;
+      const beforeThird = observed.length;
+      await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+      await expect(h.runRetained(thirdId)).resolves.toMatchObject({ state: 'succeeded' });
+      const thirdResult = await open(thirdId);
+      const thirdView = await project(thirdResult.run);
+      if (third.fresh) {
+        expect(thirdView.retainedBaseline).toBeUndefined();
+      } else {
+        expect(thirdView.retainedBaseline?.readings).toMatchObject([
+          { reading: { value: 8 }, source: { revision: kept, invocation: { runId: thirdId } } },
+        ]);
+      }
+      expect(observed.slice(beforeThird)).toEqual(thirdSamples.map(row => ({ machineId: computer.machineId, ...row })));
+      expect(realized.slice(0, third.fresh ? 2 : 3)).toEqual(third.fresh ? [today, today] : [today, kept, kept]);
+      const thirdBuild = h.sessionInputs.filter(row => row.stepId === 'build')[2]?.text;
+      if (third.fresh) expect(thirdBuild).not.toContain(secondLesson);
+      else expect(thirdBuild).toContain(secondLesson);
     }
 
     if (target === 'replacement' && intent === 'another_round') {
@@ -2100,7 +2188,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         replay: { runId: newId } });
       const againId = '00000000-0000-4000-8000-000000000ec2';
       await start({ runId: againId, source: again.source, inputs: again.inputs }, birth(newMachine, 'replacement-computer'));
-      expect(h.openRetainedSnapshot(againId).inputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]).not.toHaveProperty('replacement');
+      expect(h.openRetainedSnapshot(againId).inputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]).toBeNull();
     }
   });
 

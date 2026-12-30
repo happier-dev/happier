@@ -5,7 +5,7 @@ import type { WorkflowValueReference } from '../../workflows/workflowReferenceV1
 import { WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../../workflows/workflowStartPreparationV1.js';
 
 /** Read history only for consumers of outcomes, including an unprojected context. */
-export function workflowReadsPreviousRoundField(definitions: Iterable<WorkflowDefinitionV1>, field: 'outcomes' | 'replacement'): boolean {
+export function workflowReadsPreviousRoundField(definitions: Iterable<WorkflowDefinitionV1>, field: 'outcomes' | 'continuation' | 'replacement'): boolean {
   const keep = <T>(value: T): T => value;
   const readsField = (reference: WorkflowValueReference) => reference.kind === 'input'
     && reference.name === WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1

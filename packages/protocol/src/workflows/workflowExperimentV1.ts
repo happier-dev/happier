@@ -118,10 +118,11 @@ const workspaceVersion = lazyZodSchema(() => z.strictObject({
   readings: readingsSchema, round: z.optional(count), verdict: WorkflowGoalVerdictV1Schema,
 }));
 const build = z.strictObject({ idea: z.string(), change: z.string(), lesson });
+const lessonFields = { recentLessons: z.array(lesson), olderLessons: lesson };
+const lessonsSchema = z.object(lessonFields);
 const earlier = lazyZodSchema(() => z.optional(z.nullable(z.object({
   incumbent: z.optional(workspaceVersion),
-  recentLessons: z.array(lesson),
-  olderLessons: lesson,
+  ...lessonFields,
 }))));
 const admittedRuleSchema = lazyZodSchema(() => z.strictObject({
   ...recipe(),
@@ -176,7 +177,7 @@ export const WorkflowExperimentInputV1Schema = lazyZodSchema(() => z.discriminat
     build: z.optional(build),
   }),
   z.strictObject({ phase: z.literal('replacement_basis'), revision: z.optional(WorkflowCommittedRevisionV1Schema) }),
-  z.strictObject({ phase: z.literal('read_baseline'), baseline: rows, retained: z.optional(rows),
+  z.strictObject({ phase: z.literal('read_baseline'), baseline: rows, retained: z.optional(rows), priorOutcomes: z.optional(rows),
     conditions: z.optional(z.array(WorkflowGoalConditionWithoutSourceV1Schema)) }),
   z.strictObject({ phase: z.literal('select'), trials: z.optional(rows), baseline: z.optional(rows),
     compared: z.optional(StrictJsonValueSchema), compareRule: z.optional(StrictJsonValueSchema) }),
@@ -332,9 +333,15 @@ export async function executeWorkflowExperimentV1(
     if (failure) return failure;
     const conditions = input.conditions ?? [];
     const incumbent = retained && version(conditions, retained);
-    return { hasValue: true,
-      ...(incumbent && retained ? { starting: { incumbent: { readings: retained,
-        verdict: evaluateWorkflowGoalV1({ ...incumbent, conditions }) }, recentLessons: [], olderLessons: '' } } : {}) };
+    const previousEvaluation = input.priorOutcomes?.filter(row => isObject(row)
+      && row.blockId === 'evaluate' && row.lifecycle === 'completed').at(-1);
+    const lessons = lessonsSchema.safeParse(isObject(previousEvaluation) ? previousEvaluation.result : undefined).data;
+    const retainedIncumbent = incumbent && retained
+      ? { readings: retained, verdict: evaluateWorkflowGoalV1({ ...incumbent, conditions }) } : undefined;
+    return { hasValue: true, ...(retainedIncumbent || lessons ? { starting: {
+      ...(lessons ?? { recentLessons: [], olderLessons: '' }),
+      ...(retainedIncumbent ? { incumbent: retainedIncumbent } : {}),
+    } } : {}) };
   }
   if (input.phase === 'finish') {
     const { phase: _phase, keptVersion, ...result } = input;

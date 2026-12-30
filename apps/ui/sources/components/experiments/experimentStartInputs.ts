@@ -102,11 +102,12 @@ export function readExperimentStart(inputs: unknown, known?: Readonly<{ heading?
     };
 }
 
-const roundBeforeSchema = z.object({ [WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]: z.object({ runId: z.string() }) });
+const roundBeforeSchema = z.object({ [WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]: z.object({ runId: z.string(), continuation: z.optional(z.object({ replacementComputer: z.optional(z.boolean()) })), replacement: z.optional(z.unknown()) }) });
 
-/** The Run that this round goes on from. */
-export function readExperimentRunBefore(inputs: unknown): string | null {
-    return roundBeforeSchema.safeParse(inputs).data?.[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1].runId ?? null;
+/** The Run that this round goes on from on another computer; null on the same one, where its numbers still count. Older rounds only say that there was a replacement. */
+export function readExperimentRunMovedFrom(inputs: unknown): string | null {
+    const before = roundBeforeSchema.safeParse(inputs).data?.[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1];
+    return before && (before.continuation?.replacementComputer ?? before.replacement != null) ? before.runId : null;
 }
 
 /** What the experiment improves and the command that measures it, as the start said them. */

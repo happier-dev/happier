@@ -15,7 +15,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { ExperimentMessageField, type ExperimentMessageFieldHandle } from './ExperimentMessageField';
 import { describeExperimentTime, writeExperimentReadingLine } from './experimentCopy';
-import { readExperimentMeasurement, readExperimentRunBefore } from './experimentStartInputs';
+import { readExperimentMeasurement, readExperimentRunMovedFrom } from './experimentStartInputs';
 import { writeExperimentKeepInputs } from './experimentKeepInputs';
 import { ExperimentRunMovedNote } from './ExperimentMovedNote';
 import { ExperimentPage } from './ExperimentPage';
@@ -60,7 +60,10 @@ export function ExperimentRunPage(props: Readonly<{
     onStop?: () => void;
 }>) {
     const { run, accountLifetime, title, maxTries, spending, originalCommittedRevision, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, onOpenSession, onOpenCommit, onOpenReviewHref, onOpenExperiments, steps, stepsUnderTitle, ...page } = props;
-    const { view, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending, originalCommittedRevision });
+    const { view: read, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending, originalCommittedRevision });
+    const movedFrom = readExperimentRunMovedFrom(inputs);
+    // Another computer has a note of its own that says why the kept version couldn't be measured there.
+    const view = read !== null && movedFrom === null && read.moved?.reason !== undefined ? { ...read, endReason: read.endReason ?? read.moved.reason } : read;
     const question = useExperimentAnswer({ experiment, accountLifetime, canAnswer });
     const workspaceRefs = useWorkspaceRefs();
     // An experiment that an Agent started names only the folder; that folder's Project holds the list it belongs to.
@@ -85,7 +88,6 @@ export function ExperimentRunPage(props: Readonly<{
         if (item) send(t(`experiments.messages.${message}`, { title, version: t('experiments.messageVersion', { name: item.name, revision: item.revision ?? null }) }));
     };
     const measurement = readExperimentMeasurement(inputs);
-    const runBefore = readExperimentRunBefore(inputs);
     /** The Session the experiment came from repairs its measurement; one that a person started asks a new one, in the same place. */
     const repair = (problem: string, asked: NonNullable<typeof measurement>) => {
         const message = t('experiments.repairRequest', { title: view?.title ?? title, problem, command: asked.command, prints: writeExperimentReadingLine(asked.asked) });
@@ -116,7 +118,7 @@ export function ExperimentRunPage(props: Readonly<{
         <ExperimentPage key={JSON.stringify([run.id, page.initialOpenId])} {...page} steps={<NavigationTitleChromeProvider showsTitle>{stepsUnderTitle}</NavigationTitleChromeProvider>} view={view} tryEvidence={{ experiment, accountLifetime }} onOpenExperiments={project && workspaceRefId ? () => onOpenExperiments({ workspaceRefId, directory: project.directory }) : undefined}
             reviewByTry={reviewByTry} onOpenReviewHref={onOpenReviewHref} onReview={openKeptReview}
             onOpenSession={sessionId === undefined ? undefined : () => onOpenSession(sessionId)}
-            note={view.moved && runBefore !== null ? <ExperimentRunMovedNote view={view} runId={runBefore} accountLifetime={accountLifetime} /> : undefined}
+            note={view.moved && movedFrom !== null ? <ExperimentRunMovedNote view={view} runId={movedFrom} accountLifetime={accountLifetime} /> : undefined}
             question={question} more={onAnotherRound && maxTries !== null && typeof inputs.maxElapsedMs === 'number' ? { tries: maxTries, time: describeExperimentTime(inputs.maxElapsedMs / 3_600_000), onStart: onAnotherRound } : undefined}
             {...(onMeasure === undefined ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureAgain: () => keep(fellId), onMeasureToday: () => onMeasure(inputs) })}
             {...(problem === undefined || measurement === null ? {} : { onRepair: () => repair(problem, measurement) })}

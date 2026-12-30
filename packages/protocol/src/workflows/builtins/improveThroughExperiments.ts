@@ -95,11 +95,10 @@ const recipe = {
 const comparing = equals(input('mode'), 'compare');
 const improving = not(comparing);
 const hasBaseline = equals(result('read-baseline', ['hasValue']), true);
-const replacement = input(WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1, ['replacement']);
-const moved = exists(replacement);
-const prepareBaseline: WorkflowCondition = { kind: 'any', conditions: [improving, moved] };
+const hasRetainedBasis = exists(input(WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1, ['continuation']));
+const prepareBaseline: WorkflowCondition = { kind: 'any', conditions: [improving, hasRetainedBasis] };
 const canCompare: WorkflowCondition = { kind: 'all', conditions: [comparing,
-  { kind: 'any', conditions: [not(moved), hasBaseline] }] };
+  { kind: 'any', conditions: [not(hasRetainedBasis), hasBaseline] }] };
 const keepVersion = input('keepVersion');
 const comparedInputs = { conditions: result('compare-rule', ['conditions']), repeats: result('compare-rule', ['repeats']),
   versions: result('compare-rule', ['versions']), measured: optional(result('compare-trials')), keepVersion };
@@ -151,9 +150,9 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
     { name: WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1, valueType: 'json', required: false, default: null },
   ],
   blocks: [
-    { kind: 'action', id: 'replacement-basis', name: 'Read the prior version’s commit', actionId, onlyWhen: moved,
+    { kind: 'action', id: 'replacement-basis', name: 'Read the prior version’s commit', actionId, onlyWhen: hasRetainedBasis,
       input: { phase: literal('replacement_basis'),
-        revision: input(WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1, ['replacement', 'revision']) } },
+        revision: input(WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1, ['continuation', 'revision']) } },
     { kind: 'action', id: 'baseline-rule', name: 'Baseline rule', actionId, onlyWhen: prepareBaseline,
       input: { phase: literal('rule'), ...recipe, misses: literal(0) } },
     { ...repeatMeasure('baseline-repeats', 'Measure Today', result('baseline-rule', ['samples']),
@@ -162,10 +161,11 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
     { ...repeatMeasure('retained-repeats', 'Measure the retained version', result('baseline-rule', ['samples']),
       { ...measure('retained', 'Measure the retained version', input('measurement'),
         { ...original, baseRevision: result('replacement-basis', ['revision'], outer(1)) }), onFailure: { then: 'stop' } }),
-      onlyWhen: moved },
+      onlyWhen: hasRetainedBasis },
     { kind: 'action', id: 'read-baseline', name: 'Check the starting readings', actionId, onlyWhen: prepareBaseline,
       input: { phase: literal('read_baseline'), baseline: result('baseline-repeats'), conditions: recipe.conditions,
-        retained: optional(result('retained-repeats')) } },
+        retained: optional(result('retained-repeats')),
+        priorOutcomes: input(WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1, ['outcomes']) } },
     { kind: 'action', id: 'compare-rule', name: 'Read the existing versions', actionId, onlyWhen: canCompare,
       input: { phase: literal('prepare_compare'), objective: recipe.objective, conditions: recipe.conditions,
         measurement: recipe.measurement, confirmation: recipe.confirmation, confirmationReset: recipe.confirmationReset,
