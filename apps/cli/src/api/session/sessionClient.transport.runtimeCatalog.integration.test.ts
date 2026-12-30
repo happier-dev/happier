@@ -596,7 +596,9 @@ describe('ApiSessionClient injected transport', () => {
             expect(run.wakeResults).toEqual([]);
 
             await expect(run.enqueue()).resolves.toMatchObject({ didWrite: true });
-            await vi.waitFor(() => expect(run.deliver).toHaveBeenCalledWith(expect.objectContaining({ localId: run.localId })));
+            await vi.waitFor(() => expect(run.deliver).toHaveBeenCalledWith(
+                expect.objectContaining({ localId: run.localId }), expect.any(AbortSignal),
+            ));
             expect(run.deliveredPushes).toEqual([1]);
             expect(run.session.getPendingQueueState()).toMatchObject({ known: true, pendingCount: 0, pendingVersion: 1 });
             expect(run.requests).toEqual([{ socketId: 'session-1', localId: null }, { socketId: 'session-1', localId: run.localId }]);
@@ -621,7 +623,9 @@ describe('ApiSessionClient injected transport', () => {
             expect(run.deliver).not.toHaveBeenCalled();
             run.releaseReconnectContract.resolve();
             await vi.waitFor(() => expect(run.connected).toHaveBeenCalledTimes(2));
-            await vi.waitFor(() => expect(run.deliver).toHaveBeenCalledWith(expect.objectContaining({ localId: run.localId })));
+            await vi.waitFor(() => expect(run.deliver).toHaveBeenCalledWith(
+                expect.objectContaining({ localId: run.localId }), expect.any(AbortSignal),
+            ));
             await run.networkTurn();
             expect(run.requests).toEqual([{ socketId: 'session-1', localId: null }, { socketId: 'session-2', localId: run.localId }]);
             expect(run.deliver).toHaveBeenCalledTimes(1);
