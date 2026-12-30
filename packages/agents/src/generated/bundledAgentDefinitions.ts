@@ -612,6 +612,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "sessionRollback": {
         "conversation": "unsupported"
       },
+      "stopScope": {
+        "backgroundCommands": "ends",
+        "smallHelpers": "ends"
+      },
       "usageLimitRecovery": {
         "checkNow": "unsupported"
       },
@@ -2370,6 +2374,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "sessionRollback": {
         "conversation": "unsupported"
       },
+      "stopScope": {
+        "backgroundCommands": "ends",
+        "smallHelpers": "ends"
+      },
       "usageLimitRecovery": {
         "activeOnly": true,
         "checkNow": "supported"
@@ -3294,6 +3302,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "sessionRollback": {
         "conversation": "unsupported"
       },
+      "stopScope": {
+        "backgroundCommands": "ends",
+        "smallHelpers": "ends"
+      },
       "usageLimitRecovery": {
         "checkNow": "unsupported"
       }
@@ -3541,6 +3553,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "sessionListing": "unsupported",
       "sessionRollback": {
         "conversation": "supported"
+      },
+      "stopScope": {
+        "backgroundCommands": "ends",
+        "smallHelpers": "ends"
       }
     },
     "sessionStorage": {
