@@ -53,6 +53,40 @@ function HostedFrameAttempt(props: Readonly<{ onRetire: (reason: HostedFrameReti
 }
 
 describe('hosted frame lifetime in the real cockpit navigator', () => {
+    it('seats the same draft under the file through selection, Back and reopening', async () => {
+        const navigation = createNavigationContainerRef<{ chat: undefined; tabs: undefined }>();
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        function Frame(props: React.PropsWithChildren<{ raised: boolean; docked: boolean }>) {
+            return <div data-docked={props.docked}>{props.children}</div>;
+        }
+        try {
+            await React.act(async () => root.render(<BaseNavigationContainer ref={navigation}>
+                <Tabs.Navigator initialRouteName="chat"
+                    screenOptions={SESSION_COCKPIT_TAB_SCREEN_OPTIONS}
+                    tabBar={() => null}
+                    raisedScene={{ routeName: 'chat', raised: false, dockedUnder: 'tabs', Frame }}>
+                    <Tabs.Screen name="chat">{() => <input aria-label="Message" />}</Tabs.Screen>
+                    <Tabs.Screen name="tabs">{() => <button type="button">B6</button>}</Tabs.Screen>
+                </Tabs.Navigator>
+            </BaseNavigationContainer>));
+            const draft = container.querySelector('input')!;
+            draft.value = 'Update Porcelain';
+            await React.act(async () => { navigation.navigate('tabs'); });
+            expect(draft.closest('[data-docked="true"]')).not.toBeNull();
+            container.querySelector('button')!.focus();
+            expect(document.activeElement?.textContent).toBe('B6');
+            await React.act(async () => { navigation.goBack(); });
+            expect(navigation.getCurrentRoute()?.name).toBe('chat');
+            await React.act(async () => { navigation.navigate('tabs'); });
+            expect(container.querySelector('input')).toBe(draft);
+            expect(draft.value).toBe('Update Porcelain');
+        } finally {
+            await React.act(async () => root.unmount());
+            container.remove();
+        }
+    });
     it('keeps the visited frame live through Chat → Tabs → Chat under the Session scene policy', async () => {
         const navigation = createNavigationContainerRef<{ chat: undefined; tabs: undefined }>();
         const retirements: HostedFrameRetirementReason[] = [];

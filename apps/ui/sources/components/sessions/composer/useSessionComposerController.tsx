@@ -70,6 +70,7 @@ import { readSessionImageInputAvailability } from '@/sync/domains/session/media/
 import { readAttachmentDraftSourceId, type AttachmentDraft } from "@/components/sessions/attachments/attachmentDraftModel";
 import { openAttachmentFilePickerFiles, openAttachmentFilePickerImages, takeAttachmentPhoto } from "@/components/sessions/attachments/attachmentFilePickerActions";
 import { usePhoneAskSheet } from '@/components/sessions/composer/phoneAsk/phoneAskSheetState';
+import { usePhoneComposerDock } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
 import { useSessionReplayForkLauncher } from '@/components/sessions/model/useSessionReplayForkLauncher';
 import { useSessionAgentInputExtraActionChips } from "@/components/sessions/agentInput/sessionActions/useSessionAgentInputExtraActionChips";
 import { useSessionWorkflowRunChip } from "@/components/sessions/agents/launch/useSessionWorkflowRunChip";
@@ -727,6 +728,7 @@ export function useSessionComposerController({
         : null;
     const sessionAccountScope = sessionAccountLifetime?.scope ?? null;
     const phoneAskSheet = usePhoneAskSheet();
+    const phoneComposerDocked = usePhoneComposerDock();
     const sessionManagedCreation = useSessionManagedCreation({ serverId: sessionAccountScope?.serverId ?? routeServerId ?? null,
         accountId: sessionAccountScope?.accountId ?? null, sessionId }, session);
     const managedCreationStop = useActionOperationStopControl(sessionManagedCreation?.operation);
@@ -9310,8 +9312,8 @@ export function useSessionComposerController({
                             if (localId) submissionResult = { ok: true, result: { status: 'accepted', localId } };
                             if (didRecordOutboundAccepted) return;
                             didRecordOutboundAccepted = true;
-                            if (embedded === null && composerPresentationMountedRef.current && phoneAskSheet?.phase === 'open') {
-                                phoneAskSheet.sent();
+                            if (embedded === null && composerPresentationMountedRef.current && phoneAskSheet) {
+                                phoneAskSheet.sent(phoneComposerDocked);
                             }
                             if (includesBrowserContext) clearSubmittedBrowserContext();
                             redirectDelivered = Boolean(redirectTargets);

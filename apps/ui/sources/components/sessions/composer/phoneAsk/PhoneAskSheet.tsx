@@ -10,6 +10,7 @@ import {
 
 import { usePhoneAskSheetFrameReport } from './PhoneAskSheetFrame';
 import { usePhoneAskSheet } from './phoneAskSheetState';
+import { usePhoneComposerDock } from './phoneComposerDock';
 
 /**
  * The phone Ask sheet (P5 §3.9, lab ask Ap): the Session screen's one composer, in place. Open, the phone cockpit
@@ -22,10 +23,11 @@ export function PhoneAskSheet(
   props: Readonly<{ composer: SessionComposerModel }>,
 ): React.ReactElement {
   const sheet = usePhoneAskSheet();
+  const docked = usePhoneComposerDock();
   const report = usePhoneAskSheetFrameReport();
   const keyboard = useComposerKeyboardLayout();
   const { composer } = props;
-  const open = sheet?.phase === 'open';
+  const open = !docked && sheet?.phase === 'open';
   const close = open ? sheet.close : null;
   const drag = useSheetDrag(close);
 
@@ -51,7 +53,7 @@ export function PhoneAskSheet(
   return (
     <Animated.View
       testID={open ? 'phone-ask-sheet.slot' : undefined}
-      onLayout={open ? onLayout : undefined}
+      onLayout={open || docked ? onLayout : undefined}
       style={open ? { transform: [{ translateY: drag.offset }] } : null}
     >
       {close ? (

@@ -31,6 +31,10 @@ import { useDestinationParamsSelector, useDestinationPathname, useDestinationRou
 import { useDestinationFocusSignal, useDestinationInstance, type DestinationInstanceContextValue } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useSessionViewerPresentingReader } from '@/components/sessions/viewer/SessionViewerDestinationScope';
 import { useAppPaneContext } from '@/components/appShell/panes/AppPaneContext';
+import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { readDetailsWorkspaceActiveTabKey } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
+import { getOwnDetailsWorkspaceRecordEntry, readDetailsTabRehydrationFallbackState } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
+import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { useSessionPaneUrlState } from '@/components/sessions/panes/url/useSessionPaneUrlState';
 
 import {
@@ -242,11 +246,23 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
     // the one Session composer. It hosts the Chat scene itself, so Ask can raise that scene, composer and draft
     // intact, as a bottom sheet over the File scene (web and native alike).
     const phoneAsk = usePhoneAskSheetState(cockpit && deviceType === 'phone');
+    const { scopeState: officeTabActive } = useAppPaneScope(props.scopeId, (scope) => {
+        if (!scope || !cockpit || deviceType !== 'phone') return false;
+        const key = readDetailsWorkspaceActiveTabKey(scope.details);
+        if (!key) return false;
+        const tab = readDetailsTabRehydrationFallbackState(getOwnDetailsWorkspaceRecordEntry(scope.details.tabState, key))
+            ?? getOwnDetailsWorkspaceRecordEntry(scope.details.tabsByKey, key);
+        const resource = tab?.resource;
+        return tab?.kind === 'file' && resource !== null && typeof resource === 'object'
+            && 'path' in resource && typeof resource.path === 'string'
+            && resolveFileViewerKind({ path: resource.path }).labelKey === 'files.kind.office';
+    });
     const raisedChatScene = React.useMemo(() => ({
         routeName: 'chat',
         raised: phoneAsk?.phase === 'open',
+        ...(officeTabActive ? { dockedUnder: 'tabs' } : {}),
         Frame: PhoneAskSheetFrame,
-    }), [phoneAsk?.phase]);
+    }), [officeTabActive, phoneAsk?.phase]);
     const lastCommittedNavigationSurfaceRef = React.useRef<Readonly<{
         sessionId: string;
         serverId: string | null;

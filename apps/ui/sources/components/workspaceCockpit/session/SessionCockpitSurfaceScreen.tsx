@@ -112,6 +112,7 @@ import { useSessionCockpitSurfaceNavigation } from './SessionCockpitSurfaceNavig
 import { PhoneWorkingCapsule } from '@/components/sessions/composer/phoneAsk/PhoneWorkingCapsule';
 import { PageBottomBarSeatProvider } from '@/components/ui/layout/useFloatingChromeClearance';
 import { usePhoneAskSheet } from '@/components/sessions/composer/phoneAsk/phoneAskSheetState';
+import { usePhoneComposerDock } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
 import { resolveSessionCockpitComposerRenderer } from './sessionCockpitComposerRenderer';
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
@@ -225,6 +226,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
     const surfaceNavigation = useSessionCockpitSurfaceNavigation();
     // Phone Ask (P5 D-4): the Session screen keeps the one composer and seats it in the Ask sheet over the File page.
     const phoneAsk = usePhoneAskSheet();
+    const phoneComposerDocked = usePhoneComposerDock();
     const phoneAskComposerHost = phoneAsk !== null && props.surface === 'chat';
     const askSheetOpen = phoneAskComposerHost && phoneAsk?.phase === 'open';
     const renderPhoneAskComposer = resolveSessionCockpitComposerRenderer(props.surface);
@@ -749,7 +751,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
                 jumpToSeqAtOrBefore={props.jumpToSeqAtOrBefore}
                 jumpToMessageId={props.jumpToMessageId}
                 initialAttachmentDrafts={props.initialAttachmentDrafts}
-                surfaceSceneActive={cockpit ? sceneFocused || askSheetOpen : true}
+                surfaceSceneActive={cockpit ? sceneFocused || askSheetOpen || phoneComposerDocked : true}
                 routeAnchorOverride={cockpit ? Platform.OS === 'web' ? undefined : true : 'surface'}
                 contentOverride={contentOverride}
                 headerAccessory={pageStrip}
@@ -764,6 +766,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         </PluginSurfaceDestinationNavigationBindingProvider>
     ), [
         askSheetOpen,
+        phoneComposerDocked,
         navigationPublication,
         pageStrip,
         renderPhoneAskComposer,

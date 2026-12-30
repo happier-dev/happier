@@ -195,6 +195,7 @@ function createIssueAttachmentTransactionApplier() {
 function createHandlers(options: Readonly<{
     isCurrent?: () => boolean;
     scope?: ServerAccountScope;
+    mountedComposer?: typeof sessionRef;
 }> = {}) {
     return createComposerPresentationHostHandlers({
         owner: {
@@ -964,6 +965,27 @@ describe('composer presentation host handlers', () => {
         handlers.focusComposer!(request('focusComposer', { ref: sessionRef }));
         expect(present).toHaveBeenCalledTimes(1);
         handlers.dispose();
+    });
+
+    it('focuses the Session composer while it is presented under a mounted file', () => {
+        const scope = { serverId: 'home', accountId: 'account' };
+        const address = { serverId: scope.serverId, sessionId: sessionRef.sessionId };
+        const composer = Object.assign(createTarget(createSnapshot()), {
+            readScope: () => scope,
+            isPresented: () => true,
+        });
+        cleanups.push(registerSessionComposerPresentationTarget(address, composer));
+        const returnToChat = vi.fn(() => ({ status: 'applied' as const }));
+        cleanups.push(registerSessionPresentationOnlyTarget(address, {
+            applySessionPresentationIntent: returnToChat, isCurrent: () => true,
+        }));
+        const handlers = createHandlers({ scope, mountedComposer: sessionRef });
+        cleanups.push(handlers.dispose);
+
+        expect(handlers.focusComposer!(request('focusComposer', { ref: sessionRef })))
+            .toEqual({ status: 'focused' });
+        expect(composer.focus).toHaveBeenCalledOnce();
+        expect(returnToChat).not.toHaveBeenCalled();
     });
 
     it('returns no active composer when more than one current target reports focus', () => {

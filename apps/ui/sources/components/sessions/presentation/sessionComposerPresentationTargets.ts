@@ -3040,7 +3040,8 @@ export function createComposerPresentationHostHandlers(
                 const address = target && ref.kind === 'session' && capturedScope
                     ? { serverId: capturedScope.serverId, sessionId: ref.sessionId } : null;
                 const covering = address ? readSessionPresentationAdapterAtAddress(address) : null;
-                if (address && covering?.kind === 'presentedSurface') {
+                if (address && covering?.kind === 'presentedSurface'
+                    && (!input.mountedComposer || target?.isPresented?.() !== true)) {
                     const { status } = covering.apply({ kind: 'chat.return' });
                     if (status === 'applied' || status === 'unchanged') {
                         requestRegisteredSessionComposerFocus(address);
