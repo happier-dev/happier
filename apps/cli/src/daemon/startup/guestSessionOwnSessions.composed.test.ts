@@ -63,6 +63,8 @@ import { sessionRoutes } from '../../../../server/sources/app/api/routes/session
 import { registerAutomationActionIndexRoutes } from '../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { automationRoutes } from '../../../../server/sources/app/api/routes/automations/automationRoutes';
 import { kvRoutes } from '../../../../server/sources/app/api/routes/kv/kvRoutes';
+import { createRequesterActionsHostExecutor } from '@/plugins/runtime/invocation/services/requesterActions';
+import { taskRoutes } from '../../../../server/sources/app/api/routes/todos/taskRoutes';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { db } from '../../../../server/sources/storage/db';
 import { commitMachineRecipientKeyEnvelopesInTx, listMachineAccessGrantsInTx, readActiveMachineAdmissionInTx, readMachineRecipientCensusInTx } from '../../../../server/sources/app/machines/machineAccess';
@@ -202,6 +204,7 @@ async function openHome(startTransport?: { drop: 'before' | 'after' | null }, co
     if (encrypted || workflows) {
       automationRoutes(app);
       kvRoutes(app);
+      taskRoutes(app);
     } else registerAutomationActionIndexRoutes(app);
     if (configureReviewComments) {
       registerReviewCommentRoutes(app);
@@ -710,6 +713,67 @@ it.each(['plain', 'e2ee'] as const)("reads the %s guest's own Sessions and compu
   expect(machines).toMatchObject({ ok: true, result: { items: expect.arrayContaining([expect.objectContaining({ id: guest.machineId })]) } });
   expect(JSON.stringify(machines)).not.toContain(ownersOther.id);
   expect(fixture.signatures).toEqual([]);
+}, 180_000);
+
+it.each((['plain', 'e2ee'] as const).flatMap(mode => (['Session', 'Run', 'detached Run', 'detached Run without a sign-in'] as const).map(hop => ({ mode, hop }))))(
+  "reads and changes only the $mode guest's own Tasks from their $hop on the owner's computer", async ({ mode, hop }) => {
+  const fixture = await openHome(undefined, false, false, true);
+  const guest = await addGuest(fixture, mode);
+  const { home } = fixture;
+  const taskId = randomUUID();
+  const actions = ['tasks.internal.list', 'tasks.internal.read', 'tasks.internal.create', 'tasks.internal.edit', 'tasks.internal.transition'] as const;
+  if (mode === 'plain') await allowForAgent(guest.accountId, {}, Object.fromEntries(actions.map(id => [id, ['agent']])));
+  const seal = (value: unknown) => Buffer.from(JSON.stringify({ t: 'plain', v: value })).toString('base64');
+  // Each person has a Task under the same ID, so an answer from the wrong Account shows.
+  const people = [['owner', home.daemonToken, home.accountId], ...(mode === 'plain' ? [['guest', guest.credentials.token, guest.accountId]] : [])] as const;
+  for (const [who, token] of people) {
+    const saved = await axios.post(`${home.baseUrl}/v1/kv`, { mutations: [
+      { key: `todo.${taskId}`, version: -1, value: seal({ id: taskId, title: `Task of the ${who}`, done: false, createdAt: 1, updatedAt: 1 }) },
+      { key: 'todo.index', version: -1, value: seal({ undoneOrder: [taskId], completedOrder: [] }) },
+    ] }, { headers: { Authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() }, validateStatus: () => true });
+    expect(saved.status, JSON.stringify(saved.data)).toBe(200);
+  }
+  const rowsOf = async (accountId: string) => JSON.stringify(await db.userKVStore.findMany({ where: { accountId, key: { startsWith: 'todo.' } }, orderBy: { key: 'asc' } }));
+  const ownersBefore = await rowsOf(home.accountId);
+  const { run, bootstrap } = await openSessionActions(fixture, guest);
+  // As the daemon composes it for a Run without a Session: its tools start from the computer owner's executor.
+  const ownOptions = { credentials: fixture.ownerCredentials, serverId: fixture.serverId, serverIdentityId: home.serverId,
+    serverApiUrl: home.baseUrl, machineId: home.machineId };
+  const detached = createRequesterActionsHostExecutor(ownOptions, createCliActionExecutorFromCredentials(ownOptions));
+  const runDetached = (actionId: ActionId, input: unknown) => runWithServerHttpBaseUrl(home.baseUrl, () => detached.execute(actionId, input, {
+    surface: 'plugin', authority: 'account_automation', serverId: fixture.serverId, serverIdentityId: home.serverId,
+    signal: new AbortController().signal, bypassApprovals: true,
+    actionCaller: { kind: 'plugin', pluginId: 'happier.agent.claude', contributionLocalId: 'claude' },
+    machineAdmission: { actorAccountId: guest.accountId, custodianAccountId: home.accountId, machineId: home.machineId,
+      installationId: home.installationId, role: 'use', encryptionMode: home.encryptionMode },
+    ...(hop === 'detached Run' ? { requesterSessionBootstrap: bootstrap } : {}),
+  } as unknown as Parameters<typeof detached.execute>[2]));
+  const executionRun = hop === 'Run' ? { runId: randomUUID(), occurrenceId: randomUUID() } : undefined;
+  const call = async (actionId: ActionId, input: unknown) => {
+    const settled = await (hop.startsWith('detached') ? runDetached(actionId, input) : run(actionId, input, executionRun)).catch((error: unknown) => ({ ok: false, error: String(error) }));
+    expect(JSON.stringify(settled)).not.toContain('Task of the owner');
+    expect(JSON.stringify(settled)).not.toContain(home.accountId);
+    return settled;
+  };
+  const listed = await call('tasks.internal.list', {});
+  const edited = await call('tasks.internal.edit', { taskId, fields: { title: 'Changed by the guest' } });
+  const moved = await call('tasks.internal.transition', { taskId, state: 'started' });
+  const created = await call('tasks.internal.create', { fields: { title: 'New from the guest' } });
+  const foreign = await call('tasks.internal.edit', { taskId, ownerAccountId: home.accountId, fields: { title: 'Taken over' } }).catch(() => null);
+  expect(await rowsOf(home.accountId)).toBe(ownersBefore);
+  if (foreign) expect(foreign).not.toMatchObject({ ok: true, result: { status: 'applied' } });
+  if (hop === 'detached Run without a sign-in') {
+    for (const settled of [listed, edited, moved, created]) expect(settled).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
+  } else if (mode === 'plain') {
+    expect(listed).toMatchObject({ ok: true, result: { status: 'ok', todos: [expect.objectContaining({ title: 'Task of the guest' })] } });
+    expect(edited).toMatchObject({ ok: true, result: { status: 'applied', scope: { accountId: guest.accountId } } });
+    expect(moved).toMatchObject({ ok: true, result: { status: 'applied', scope: { accountId: guest.accountId } } });
+    expect(created).toMatchObject({ ok: true, result: { status: 'applied', scope: { accountId: guest.accountId } } });
+  } else {
+    // This computer never holds the guest's private key, so it can open neither their Tasks nor their Settings.
+    expect(listed).toMatchObject({ ok: true, result: { status: 'failed', reason: 'account_storage_currentness_unavailable' } });
+    for (const settled of [edited, moved, created]) expect(settled).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+  }
 }, 180_000);
 
 it("lists an encrypted guest's own Sessions to their Agent although the owner's computer can't open their Settings", async () => {
