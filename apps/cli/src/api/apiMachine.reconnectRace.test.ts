@@ -2,6 +2,7 @@ import { createDaemonMachineAdminAccessRoutes } from '@/machines/adminAccess/cre
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedConnectionState, ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { FeaturesResponseSchema, MACHINE_LIVE_STREAM_SOCKET_EVENT, MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, SESSION_SERVER_START_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol';
+import { MACHINE_HEARTBEAT_INTERVAL_MS } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
@@ -10,7 +11,9 @@ import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol
 
 import { bindApiSessionSocketSequenceMock, createApiSessionSocketStub, type ApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createDeferred } from '@/testkit/async/deferred';
+import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { logger } from '@/ui/logger';
+import * as installationStore from '@/daemon/identity/store';
 import { ApiMachineClient, type ApiMachineClientLifecycleDependencies } from './apiMachine';
 import type { RpcHandlerManager } from './rpc/RpcHandlerManager';
 import type { Machine, MachineMetadata } from './types';
@@ -121,6 +124,33 @@ async function reconnect(pair: Awaited<ReturnType<typeof connectPair>>) {
 }
 
 describe('ApiMachineClient reconnect race handling', () => {
+    it('replays a detached transcript hint without replacing either order of the requester lifecycle hint', async () => {
+        const installationId = '11111111-1111-4111-8111-111111111111';
+        // Only the stored installation is substituted; the real socket lifecycle owns replay.
+        const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+            version: 1, installationId, createdAt: 1, publicKey: 'fixture-public', privateKey: 'fixture-private',
+        });
+        try {
+            const pair = await connectPair();
+            pair.client.emitExecutionRunSourceUpdated('lifecycle-first', 'requester-first');
+            pair.client.emitDetachedRunTranscriptChanged('lifecycle-first');
+            pair.client.emitDetachedRunTranscriptChanged('transcript-first');
+            pair.client.emitExecutionRunSourceUpdated('transcript-first', 'requester-last');
+            const publications = (socket: ApiSessionSocketStub) => socket.emit.mock.calls
+                .filter(([event]) => event === 'execution-run-updated').map(([, payload]) => payload);
+            const frame = { machineId: 'machine-1', installationId };
+            const expected = [
+                { ...frame, runId: 'lifecycle-first', executionAuthorizationToken: 'requester-first' },
+                { ...frame, runId: 'lifecycle-first', transcriptChanged: true },
+                { ...frame, runId: 'transcript-first', transcriptChanged: true },
+                { ...frame, runId: 'transcript-first', executionAuthorizationToken: 'requester-last' },
+            ];
+            expect(publications(pair.first)).toEqual(expected);
+            await reconnect(pair);
+            expect(publications(pair.second)).toEqual(expected);
+        } finally { identity.mockRestore(); }
+    });
+
     it('publishes the current CLI version when registration retained no version, including reconnect', async () => {
         const pair = await connectPair();
         const manager = Reflect.get(pair.client, 'rpcHandlerManager') as RpcHandlerManager;
@@ -382,6 +412,44 @@ describe('ApiMachineClient reconnect race handling', () => {
             }
         } finally { recovery.dispose(); }
     });
+
+    it.each(['snapshot unavailable', 'authentication refused'] as const)(
+        'renews presence during reconnect snapshot refresh and respects %s', async (outcome) => {
+            vi.useFakeTimers();
+            const refresh = createDeferred<void>();
+            const pair = await connectPair({ loadMachine: async () => {
+                await refresh.promise;
+                if (outcome === 'authentication refused') throw createHttpStatusError(401, 'Home rejected the credentials');
+                return null;
+            } });
+            const beats = (socket: ApiSessionSocketStub) => socket.emit.mock.calls
+                .filter(([event]) => event === 'machine-alive').map(([, payload]) => payload);
+            try {
+                await vi.advanceTimersByTimeAsync(MACHINE_HEARTBEAT_INTERVAL_MS);
+                expect(beats(pair.first)).toEqual([expect.objectContaining({ machineId: 'machine-1' })]);
+
+                pair.first.disconnect();
+                await vi.waitFor(() => expect(pair.second.connected).toBe(true));
+                await vi.advanceTimersByTimeAsync(MACHINE_HEARTBEAT_INTERVAL_MS);
+                expect(readState(pair.client).phase).toBe('online');
+                expect(pair.onConnect).toHaveBeenCalledOnce();
+                expect(beats(pair.second)).toEqual([expect.objectContaining({ machineId: 'machine-1' })]);
+                expect(beats(pair.first)).toHaveLength(1);
+
+                refresh.resolve();
+                await vi.advanceTimersByTimeAsync(MACHINE_HEARTBEAT_INTERVAL_MS);
+                expect(pair.onConnect).toHaveBeenCalledOnce();
+                if (outcome === 'authentication refused') {
+                    expect(readState(pair.client).phase).toBe('auth_failed');
+                    expect(pair.second.connected).toBe(false);
+                    expect(beats(pair.second)).toHaveLength(1);
+                } else {
+                    expect(readState(pair.client).phase).toBe('online');
+                    expect(beats(pair.second)).toHaveLength(2);
+                }
+            } finally { refresh.resolve(); }
+        },
+    );
 
     it('signals terminal credential rejection after retiring the Machine transport', async () => {
         const socket = createSocket('revoked');

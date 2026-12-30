@@ -7913,13 +7913,15 @@ export class ApiMachineClient {
                 },
                 onConnected: async () => {
                     logger.debug('[API MACHINE] Connected to server');
+                    const socket = this.socket;
+                    // Home admits presence on the socket independently of Machine content readiness.
+                    if (socket?.connected) this.startKeepAlive();
                     const isReconnect = this.hasConnectedOnce;
                     this.hasConnectedOnce = true;
                     if (isReconnect) reconnectCliActionAutomationsV1({ token: this.token,
                         serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl });
                     takeoverOnNextConnect = false;
 
-                    const socket = this.socket;
                     const transportGeneration =
                         this.activeTransportGeneration;
                     if (!isReconnect && this.machine.operationProtocolCapabilities?.enrollmentRecovery === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED) {
@@ -8073,7 +8075,6 @@ export class ApiMachineClient {
                         void this.accountDeliveryPresence.refresh();
                     }
                     this.startChangesSyncWithRetry({ reason: isReconnect ? 'reconnect' : 'connect' });
-                    this.startKeepAlive();
                     void this.reportMachineReadyAfterRestart();
                     // A change while connecting had no connection to travel on.
                     const currentActivity = this.lifecycleDependencies.managedActivity?.activity.getCurrentDecision();
