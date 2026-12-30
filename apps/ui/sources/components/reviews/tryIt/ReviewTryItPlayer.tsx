@@ -8,7 +8,7 @@ import type { ReviewTryItRecordingV1, ReviewTryItTargetV1, ReviewTryItVerdictV1 
 import { useRecordingClockSeconds, type RecordingClock } from '@/components/screenCapture/recording/recordingClock';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { useFilePreviewSource, type FilePreviewSource, type UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -35,8 +35,8 @@ const FRAME_BAR_HEIGHT = 28;
 const COMPACT_STAGE_MAX_WIDTH = 500;
 const COMPACT_STAGE_PADDING = 10;
 const COMPACT_FRAME_BAR_HEIGHT = 24;
-/** A narrower window drops its size, which already stands in the switch and the facts, and keeps its address whole. */
-const FRAME_SIZE_MIN_WIDTH = 320;
+/** The address gives way to the window's size: first cut short, then gone. */
+const FRAME_ADDRESS_MIN_WIDTH = 240;
 const DEFAULT_VIEWPORT = { width: 1440, height: 900 } as const;
 const CONTROLS_HEIGHT = 46;
 const PLAY_SIZE = 30;
@@ -115,7 +115,7 @@ export const ReviewTryItPlayer = React.memo(function ReviewTryItPlayer(props: Re
   return <>
     <View style={[styles.stage, { height: stageHeight }]} onLayout={measure} testID="review-try-it:stage">
       {width > 0 ? <View style={[styles.frame, target?.kind === 'simulator' ? styles.phone : null, { width, height: height + barHeight }]}>
-        {barHeight > 0 ? <FrameBar height={barHeight} compact={compact} target={target} address={props.address} upright={viewport.width < viewport.height} showSize={width >= FRAME_SIZE_MIN_WIDTH} /> : null}
+        {barHeight > 0 ? <FrameBar height={barHeight} compact={compact} target={target} address={props.address} upright={viewport.width < viewport.height} showAddress={width >= FRAME_ADDRESS_MIN_WIDTH} /> : null}
         <View ref={props.screenRef} collapsable={false} style={styles.screen}>
           {failed ? <SurfaceStateCard kind="error" size="line" testID="review-try-it:recording-failed" title={t('reviewWalkthrough.detail.tryIt.recordingFailed')}
             action={{ label: t('common.retry'), onPress: () => { setUndecodable(null); media.retry(); } }} />
@@ -151,15 +151,15 @@ function TryItVideo(props: Readonly<{ uri: string; title: string; playback: TryI
 }
 
 /** The window the tester saw: a browser with the app's address, or a computer's window. */
-function FrameBar(props: Readonly<{ height: number; compact: boolean; target: ReviewTryItTargetV1 | undefined; address: string | null; upright: boolean; showSize: boolean }>) {
+function FrameBar(props: Readonly<{ height: number; compact: boolean; target: ReviewTryItTargetV1 | undefined; address: string | null; upright: boolean; showAddress: boolean }>) {
   const { target } = props;
   const browser = target?.kind === 'browser';
   return <View style={[styles.bar, { height: props.height }]}>
     <View style={[styles.dots, props.compact ? styles.barEndFit : null]}>{props.upright ? null : <><View style={styles.dot} /><View style={styles.dot} /><View style={styles.dot} /></>}</View>
     <View style={[styles.addressRoom, props.compact ? styles.addressRoomCompact : null]}>
-      {browser && props.address ? <Text variant="micro" numberOfLines={1} style={styles.address}>{props.address}</Text> : null}
+      {browser && props.address && props.showAddress ? <Text variant="micro" numberOfLines={1} style={styles.address}>{props.address}</Text> : null}
     </View>
-    <Text variant="micro" numberOfLines={1} style={[styles.size, props.compact ? styles.barEndFit : null]}>{target && props.showSize ? tryItTargetLabel(target) : ''}</Text>
+    <Text variant="micro" numberOfLines={1} style={[styles.size, props.compact ? styles.barEndFit : null]}>{target ? tryItTargetLabel(target) : ''}</Text>
   </View>;
 }
 
@@ -205,7 +205,7 @@ const Controls = React.memo(function Controls(props: Readonly<{ playback: TryItP
   const { playback } = props;
   const { theme } = useUnistyles();
   const { playing, skipsIdle, speed } = React.useSyncExternalStore(playback.subscribe, playback.read, playback.read);
-  return <View style={styles.controls}>
+  return <View style={[styles.controls, props.narrow && !props.turned ? styles.controlsNarrow : null]}>
     <IconButton fill="primary" size={PLAY_SIZE} testID="review-try-it:play" disabled={props.disabled} onPress={playback.toggle}
       icon={<Icon name={playing ? 'pause' : 'play'} weight="fill" size={12} color={theme.colors.button.primary.tint} />}
       accessibilityLabel={playing ? t('files.viewer.pause') : t('files.viewer.play')} />
@@ -215,7 +215,7 @@ const Controls = React.memo(function Controls(props: Readonly<{ playback: TryItP
       disabled={props.disabled} on onPress={playback.nextSpeed} />}
     {props.narrow || props.idle.length === 0 ? null : <ViewingControl testID="review-try-it:skip-idle" label={t('reviewWalkthrough.detail.tryIt.skipIdle')} scissors
       disabled={props.disabled} on={skipsIdle} checked={skipsIdle} onPress={playback.toggleSkipIdle} />}
-    {props.onExpand ? <IconButton variant="plain" size={PLAY_SIZE} testID="review-try-it:full-screen" disabled={props.disabled} onPress={props.onExpand} iconName="corners-out"
+    {props.onExpand ? <IconButton variant="plain" size={PLAY_SIZE} testID="review-try-it:full-screen" disabled={props.disabled} onPress={props.onExpand} iconName="corners-out" iconSize={ICON_SIZE.sm}
       accessibilityLabel={t('files.viewer.viewFullScreen')} /> : null}
   </View>;
 });
@@ -308,6 +308,7 @@ const styles = StyleSheet.create(theme => ({
   size: { color: theme.colors.text.secondary, flexGrow: 1, flexBasis: 0, textAlign: 'right' },
   screen: { flex: 1, minHeight: 0, alignItems: 'center', justifyContent: 'center' },
   controls: { height: CONTROLS_HEIGHT, flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, paddingLeft: theme.space.s14, paddingRight: theme.space.s12 },
+  controlsNarrow: { gap: theme.space.s10, paddingLeft: theme.space.s20, paddingRight: 13 },
   readout: { flexDirection: 'row', gap: theme.space.s4 },
   time: { color: theme.colors.text.tertiary, fontVariant: ['tabular-nums'] },
   timeNow: { color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
@@ -332,8 +333,8 @@ const styles = StyleSheet.create(theme => ({
   viewingOff: { opacity: 0.5 },
   ended: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingRight: theme.space.s16 },
   endedWords: { flex: 1, minWidth: 0 },
-  endedNarrow: { flexDirection: 'column', alignItems: 'flex-start', paddingVertical: theme.space.s10, paddingHorizontal: theme.space.s16 },
-  endedWordsNarrow: { alignSelf: 'stretch', marginHorizontal: -theme.space.s16 },
+  endedNarrow: { flexDirection: 'column', alignItems: 'flex-start', paddingVertical: theme.space.s10, paddingHorizontal: theme.space.s20 },
+  endedWordsNarrow: { alignSelf: 'stretch', marginHorizontal: -theme.space.s20 },
   tick: { position: 'absolute', width: 2, height: KNOB_SIZE, borderRadius: 1, backgroundColor: theme.colors.state.danger.foreground },
   knob: { position: 'absolute', left: 0, width: KNOB_SIZE, height: KNOB_SIZE, borderRadius: KNOB_SIZE / 2,
     borderWidth: 2, borderColor: theme.colors.text.primary, backgroundColor: theme.colors.surface.base },

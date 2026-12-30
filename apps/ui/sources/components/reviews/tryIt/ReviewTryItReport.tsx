@@ -243,7 +243,7 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
     const outline = <ReviewTryItOutline expectations={targetExpectations} reviewerId={tester.rowId} openKey={expectation.key} step={step}
       pictures={pictures} recordingId={recordingId} idle={idle} playback={playback} onSelectExpectation={goToExpectation} onSelectStep={goToStep} onSelectAttempt={goToAttempt}
       stacked={stacked} reveals={!stacked && recording !== null} />;
-    return <SurfaceCard padding="none" tone={stacked ? 'flat' : 'surface'} style={stacked ? null : inPage ? styles.frame : styles.frameBig}>
+    return <SurfaceCard padding="none" tone={stacked ? 'flat' : 'surface'} style={stacked ? styles.frameless : inPage ? styles.frame : styles.frameBig}>
       <View style={stacked ? null : styles.card}>
         <View ref={inPage ? player : undefined} style={[styles.main, stacked ? null : inPage ? styles.mainBeside : styles.mainBig]}>
           <TryItSwitches testers={testers} expectations={expectations} testerId={tester.rowId} targetId={step.targetId} onTester={goToTester} onTarget={goToTarget} />
@@ -358,6 +358,7 @@ const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
   onKeepTest?: KeepTest; onDecide: (findingId: string, decision: ReviewFindingDecision) => void; onOpenFinding: (findingId: string) => void;
 }>) {
   const { expectation, finding, onDecide, onKeepTest, step, tester } = props;
+  const { theme } = useUnistyles();
   const findingId = finding?.rowId;
   const decide = React.useCallback((decision: ReviewFindingDecision) => { if (findingId) onDecide(findingId, decision); }, [findingId, onDecide]);
   const words = step.observed ?? step.reason ?? null;
@@ -375,17 +376,17 @@ const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
   const openFinding = finding ? <TextLinkButton testID="review-try-it:open-finding" size="row" tone="strong" trailingIcon="caret-right"
     label={t('reviewWalkthrough.detail.tryIt.openFinding')} onPress={() => props.onOpenFinding(finding.rowId)} /> : null;
   const decidable = finding && finding.decision !== null;
-  // Lab `rv-pdec`: a phone holds the decision at its bottom, and the step's other actions behind its "…".
+  // Lab `rv-pdec`: a phone holds the decision at its bottom, and saving the step behind its "…".
   const pinned = React.useContext(PagePinnedBarSlotContext) !== null && decidable;
   // Lab `qsave/from`: under the picture. Where a decision leads, it stays a quiet link beside it.
   const keepLabel = t('reviewTests.open', { count: 1 });
   const keepName = `${keepLabel} ${tryItExpectationTitle(expectation)}`;
   const keep = () => onKeepTest?.(expectation.key, tester.rowId, step.attempt);
-  return <View style={[styles.panel, { minHeight: props.minHeight }]} testID="review-try-it:step-panel">
+  return <View style={[styles.panel, props.stacked ? styles.panelStacked : null, { minHeight: props.minHeight }]} testID="review-try-it:step-panel">
     <View style={styles.panelHead}>
       <View style={styles.panelGlyph}><TryItVerdictGlyph verdict={step.verdict} /></View>
       <Text variant="label" emphasis={passed ? 'medium' : 'semiBold'} style={[styles.primary, styles.fill]}>{step.title}</Text>
-      {pinned || decidable && !props.stacked ? null : openFinding}
+      {decidable && !pinned && !props.stacked ? null : openFinding}
     </View>
     <View style={styles.panelBody}>
       {passed ? <Text variant="body" selectable style={styles.secondary}>{words ?? t('reviewWalkthrough.detail.tryIt.asExpected')}</Text> : <>
@@ -399,13 +400,10 @@ const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
       {toldBy.length > 0 ? <Text variant="meta" testID="review-try-it:only-told" style={styles.told}>{t('reviewWalkthrough.detail.tryIt.seenUnchecked', { names: joinList(toldBy) })}</Text> : null}
       {pinned ? <PagePinned><View style={styles.pinned}>
         <View style={styles.fill}><ReviewFindingDecisionControl testIDPrefix="review-try-it:decision" fill decision={finding.decision ?? 'undecided'} disabled={!finding.decidable} onDecide={decide} /></View>
-        <ItemRowActions title={step.title} overflowOnly overflowPhoneSheet={PHONE_SHEET}
-          actions={[
-            { id: 'review-try-it:open-finding', group: STEP_ACTIONS, title: t('reviewWalkthrough.detail.tryIt.openFinding'), icon: 'arrow-right', onPress: () => props.onOpenFinding(finding.rowId) },
-            ...(onKeepTest ? [{ id: 'review-try-it:keep-test', group: STEP_ACTIONS, title: keepLabel, accessibilityLabel: keepName, icon: 'file-code' as const, onPress: keep }] : []),
-          ]}
-          renderOverflowTrigger={trigger => <IconButton size={PINNED_MORE_SIZE} iconName="dots-three" testID="review-try-it:more"
-            accessibilityLabel={trigger.accessibilityLabel} expanded={trigger.open} onPress={trigger.toggle} />} />
+        {onKeepTest ? <ItemRowActions title={step.title} overflowOnly overflowPhoneSheet={PHONE_SHEET}
+          actions={[{ id: 'review-try-it:keep-test', group: STEP_ACTIONS, title: keepLabel, accessibilityLabel: keepName, icon: 'file-code', onPress: keep }]}
+          renderOverflowTrigger={trigger => <IconButton size={PINNED_MORE_SIZE} surfaceRadius={theme.borderRadius.lg} iconName="dots-three" testID="review-try-it:more"
+            accessibilityLabel={trigger.accessibilityLabel} expanded={trigger.open} onPress={trigger.toggle} />} /> : null}
       </View></PagePinned> : decidable ? <View style={styles.decision}>
         <View style={styles.decisionControl}><ReviewFindingDecisionControl testIDPrefix="review-try-it:decision" decision={finding.decision ?? 'undecided'} disabled={!finding.decidable} onDecide={decide} /></View>
         <View style={styles.decisionLinks}>
@@ -443,7 +441,7 @@ const TryItFacts = React.memo(function TryItFacts(props: Readonly<{
     { key: 'by', label: t('reviewWalkthrough.detail.tryIt.triedBy'), value: joinList(testers.map(item => item.name)), name: true,
       ...(tester.finishedAt !== null ? { detail: triedLine(tester.model, tester.finishedAt) } : tester.model ? { detail: tester.model } : {}) },
   ], [address, code, machineName, target, tester.finishedAt, tester.model, testers]);
-  return <View style={[styles.lead, styles.facts]}><FactStrip facts={facts} layout="columns" narrow={props.narrow} testID="review-try-it:facts" /></View>;
+  return <View style={props.narrow ? styles.factsNarrow : [styles.lead, styles.facts]}><FactStrip facts={facts} layout="columns" narrow={props.narrow} testID="review-try-it:facts" /></View>;
 });
 
 /** The commit reads as an identifier, in its sentence. An element, not a component: the strip reads its words aloud. */
@@ -473,12 +471,16 @@ const styles = StyleSheet.create(theme => ({
   report: { gap: theme.space.s12 },
   lead: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() + PAGE_LIST_METRICS.headingOpticalInsetPx },
   facts: { paddingTop: theme.space.s8 },
+  // A phone rules the facts off from the list above them, inside the page's edges.
+  factsNarrow: { marginTop: theme.space.s8, marginHorizontal: theme.space.s16, paddingHorizontal: theme.space.s4, paddingTop: 18,
+    borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
   commit: { ...Typography.mono(), color: theme.colors.text.secondary },
   primary: { color: theme.colors.text.primary },
   secondary: { color: theme.colors.text.secondary },
   fill: { flex: 1, minWidth: 0 },
   // The card stands on the page's section edge; a phone draws the same parts edge to edge.
   frame: { width: 'auto', marginHorizontal: resolveItemGroupContentHorizontalInsetPx(), overflow: 'hidden' },
+  frameless: { borderBottomWidth: 0 },
   frameBig: { width: 'auto', overflow: 'hidden' },
   card: { flexDirection: 'row' },
   main: { minWidth: 0 },
@@ -494,6 +496,8 @@ const styles = StyleSheet.create(theme => ({
   noteAlone: { borderTopWidth: 0 },
   panel: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, paddingBottom: theme.space.s14, borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: theme.colors.border.default },
+  // One line down the page: the sentence, the panel, what was tried and the facts.
+  panelStacked: { paddingHorizontal: theme.space.s20 },
   panelHead: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s10 },
   panelGlyph: { width: 18, height: 22, alignItems: 'center', justifyContent: 'center' },
   panelBody: { paddingLeft: 28, paddingTop: theme.space.s2, gap: theme.space.s12 },

@@ -187,7 +187,7 @@ const StepRow = React.memo(function StepRow(props: Readonly<{ step: ReviewTryItS
   const revealed = current && props.reveals;
   React.useEffect(() => { if (revealed) row.current?.scrollIntoView?.({ block: 'nearest' }); }, [revealed]);
   return <HappierPressable testID={`review-try-it:step:${step.stepId}`} selected={current} current={current ? true : undefined}
-    controlRef={node => { row.current = node as typeof row.current; }} onPress={() => props.onPress(step)} style={state => [rowStyle(state, current), props.stacked ? styles.touchRow : null]}>
+    controlRef={node => { row.current = node as typeof row.current; }} onPress={() => props.onPress(step)} style={state => [rowStyle(state, current), props.stacked ? styles.touchStep : null]}>
     <View style={styles.glyph}>{ink ? <View style={[styles.dot, step.verdict === 'failed' ? styles.dotFailed : styles.dotBlocked]} /> : null}</View>
     <Text variant="body" emphasis={current ? ink ? 'semiBold' : 'medium' : undefined} style={[styles.words, current ? styles.title : styles.quiet, ink]}>{step.title}</Text>
     {props.atMs === undefined ? null : <Text variant="meta" style={styles.time}>{formatPlaybackTime(props.atMs / 1000)}</Text>}
@@ -211,6 +211,7 @@ const styles = StyleSheet.create(theme => ({
   // Its steps follow close under it.
   expectationOpen: { paddingBottom: theme.space.s4 },
   touchRow: { paddingVertical: theme.space.s10 },
+  touchStep: { paddingVertical: 9 },
   hovered: { backgroundColor: theme.colors.surface.hover },
   current: { backgroundColor: theme.colors.surface.selected },
   glyph: { width: GLYPH_COLUMN, height: 20, alignItems: 'center', justifyContent: 'center' },

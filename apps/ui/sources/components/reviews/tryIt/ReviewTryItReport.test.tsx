@@ -354,24 +354,37 @@ it('holds a phone’s decision in the page’s bottom bar, with the step’s oth
   const onOpenFinding = vi.fn();
   const slot = createPagePinnedBarSlot();
   const step = { reviewId: 'review', roundOrdinal: 1, reviewerId: 'qa', scenarioId: 'rename', stepId: 'rename-4', targetId: 'desktop', occurrence: 1, attempt: 1 };
+  const report = props([tester('qa', 'QA', buildReviewTryItReportFixture())], { onDecide, onOpenFinding, onKeepTest: vi.fn(),
+    findings: [{ rowId: 'finding', title: 'Renaming shows everything', decision: 'undecided', decidable: true, steps: [step] }] });
   const screen = await renderScreen(<PagePinnedBarSlotContext.Provider value={slot}>
-    <ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())], { onDecide, onOpenFinding, onKeepTest: vi.fn(),
-      findings: [{ rowId: 'finding', title: 'Renaming shows everything', decision: 'undecided', decidable: true, steps: [step] }] })} />
+    <ReviewTryItReport {...report} />
     <PagePinnedBarHost slot={slot} testID="bar" />
   </PagePinnedBarSlotContext.Provider>);
   const inPanel = (id: string) => screen.findByTestId('review-try-it:step-panel')!.findAll(node => node.props.testID === id);
-  for (const id of ['review-try-it:decision:accept', 'review-try-it:open-finding', 'review-try-it:keep-test']) expect(inPanel(id)).toHaveLength(0);
+  for (const id of ['review-try-it:decision:accept', 'review-try-it:keep-test']) expect(inPanel(id)).toHaveLength(0);
   expect(screen.findByTestId('bar')!.findAll(node => node.props.testID === 'review-try-it:decision:accept')).not.toHaveLength(0);
   await screen.pressByTestIdAsync('review-try-it:decision:accept');
   expect(onDecide).toHaveBeenCalledWith('finding', 'accept');
   await screen.pressByTestIdAsync('review-try-it:more');
   expect(screen.findHostByTestId('review-try-it:keep-test')).not.toBeNull();
+  // The way to the finding stands beside the step's name, and only there.
+  const toFinding = screen.findAll(node => node.props?.testID === 'review-try-it:open-finding');
+  expect(toFinding).not.toHaveLength(0);
+  expect(inPanel('review-try-it:open-finding')).toHaveLength(toFinding.length);
   await screen.pressByTestIdAsync('review-try-it:open-finding');
   await vi.waitFor(() => expect(onOpenFinding).toHaveBeenCalledWith('finding'));
   // A step with nothing to decide leaves the bottom to the page.
   await screen.pressByTestIdAsync('review-try-it:expectation:save');
   expect(screen.findHostByTestId('bar')).toBeNull();
   expect(inPanel('review-try-it:keep-test')).not.toHaveLength(0);
+  // Without a test to save there is nothing left for the menu.
+  await screen.pressByTestIdAsync('review-try-it:expectation:rename');
+  await screen.update(<PagePinnedBarSlotContext.Provider value={slot}>
+    <ReviewTryItReport {...report} onKeepTest={undefined} />
+    <PagePinnedBarHost slot={slot} testID="bar" />
+  </PagePinnedBarSlotContext.Provider>);
+  expect(screen.findHostByTestId('bar')).not.toBeNull();
+  expect(screen.findHostByTestId('review-try-it:more')).toBeNull();
 });
 
 it('moves through steps and time with the keys, opens the finding and closes', async () => {
