@@ -17,7 +17,7 @@ import {
   openQualifiedConnectedAccountContentEnvelope,
 } from '@happier-dev/protocol';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1, projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
-import { QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountRefreshLeaseV4Schema, QualifiedConnectedAccountRefreshLeaseResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountRefreshLeaseV4Schema, QualifiedConnectedAccountRefreshLeaseResponseV4Schema, isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type {
   ConnectedServiceCredentialRevisionV1,
   QualifiedConnectedAccountCredentialSnapshotV4,
@@ -59,7 +59,13 @@ import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKe
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { readConnectedServiceRuntimeAuthFailureSourceBinding } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
-import { handleConnectedServiceRuntimeAuthFailureForSession } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
+import {
+  authorizeConnectedServiceRuntimeAuthFailureSource,
+  handleConnectedServiceRuntimeAuthFailureForSession,
+} from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
+import { RuntimeAuthRecoveryScheduler } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { resolveRuntimeAuthFailureSourceProfile } from '../runtimeAuth/resolveRuntimeAuthFailureSourceProfile';
+import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { computeConnectedServiceAccessTokenFingerprint } from './credentialFreshness/tokenFingerprint';
 import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { applyConnectedServiceRefreshToSessions } from '@/daemon/startup/connectedServiceRefreshSessionNotifications';
@@ -4448,8 +4454,9 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
 
   async function createRefusedSessions(options: Readonly<{ vendorSignedOut?: boolean; renewedForSeconds?: number;
     expiresInSeconds?: number; handOut?: (sessionId: string) => Promise<void>;
-    sessionIds?: readonly string[]; apply?: (sessionId: string) => Promise<void> }> = {}) {
-    const now = 1_000_000;
+    sessionIds?: readonly string[]; apply?: (sessionId: string) => Promise<void>;
+    daemonReportIntake?: boolean; exactLiveSource?: boolean; switchOnReauth?: boolean }> = {}) {
+    let now = 1_000_000;
     const credentials: Credentials = { token: 'happy-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } };
     let revisionNumber = 1;
     const revision = () => `csr_${String(revisionNumber).padStart(22, '0')}` as ConnectedServiceCredentialRevisionV1;
@@ -4459,7 +4466,9 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
         scope: 'user:inference user:profile user:sessions:claude_code', tokenType: 'Bearer',
         providerAccountId: 'acct', providerEmail: null },
     });
-    const updateHealth = vi.fn(async () => {});
+    const updateHealth = vi.fn(async ({ health }: { health: QualifiedConnectedAccountCredentialSnapshotV4['health'] }) => {
+      qualifiedCredentialBoundaryHealth.set(api, health);
+    });
     const checkedAccounts: string[] = [];
     const api = {
       getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
@@ -4545,40 +4554,157 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
     }
 
     // Home owns the pool row; the switch owner above it stays real.
-    const commitSwitch = vi.fn(async () => { throw new Error('unexpected pool switch'); });
+    const loadState = async () => ({
+      serviceId: qualifiedServiceId, groupId: 'pool', activeProfileId: pool.active, generation: pool.generation,
+      runtimeStateRevision: 0, credentialRevision: revision(),
+      policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true, strategy: 'priority' as const },
+      members: ['member-a', 'member-b'].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
+      memberStatesByProfileId: new Map(),
+    });
+    const commitSwitch = vi.fn(async ({ toProfileId }: { toProfileId: string }) => {
+      if (!options.switchOnReauth) throw new Error('unexpected pool switch');
+      pool = { active: toProfileId, generation: pool.generation + 1 };
+      return await loadState();
+    });
     const recordObservedFailureState = vi.fn(async () => {});
     const switchCoordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
       leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => now,
-      loadState: async () => ({ serviceId: qualifiedServiceId, groupId: 'pool', activeProfileId: 'member-a', generation: 4, runtimeStateRevision: 0,
-        policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true, strategy: 'priority' },
-        members: ['member-a', 'member-b'].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
-        memberStatesByProfileId: new Map() }),
-      commitSwitch, recordObservedFailureState, applyGeneration: async () => ({ ok: true, mode: 'hot_apply' }),
+      loadState, commitSwitch, recordObservedFailureState, applyGeneration: async () => ({ ok: true, mode: 'hot_apply' }),
     });
     const registeredSource = async ({ sessionId }: Readonly<{ sessionId: string }>) =>
       readConnectedServiceRuntimeAuthFailureSourceBinding(registry.getBySessionId(sessionId)!, qualifiedServiceId);
+    const source = {
+      getChildren: () => sessions,
+      resolveRegisteredRuntimeAuthFailureSource: registeredSource,
+      resolveCurrentRuntimeAuthFailureSource: options.exactLiveSource === false ? async () => null : registeredSource,
+      resolveProviderQualifiedRuntimeAuthFailureSource: ({ classification }: Pick<Parameters<typeof resolveRuntimeAuthFailureSourceProfile>[0], 'classification'>) =>
+        resolveRuntimeAuthFailureSourceProfile({
+          classification,
+          getGroupMembers: async () => (await readGroup()).members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4)
+            .map(member => ({ profileId: member.connectedAccountId })),
+          resolveProviderAccountIdentity: async profileId => ({ providerAccountId: profileId, providerOrganizationId: `${profileId}-org` }),
+        }),
+    };
+    const scheduler = options.daemonReportIntake ? new RuntimeAuthRecoveryScheduler({
+      nowMs: () => now,
+      recover: async () => { throw new Error('Expected the report to settle in-band'); },
+    }) : undefined;
+    const continued: Array<{ sessionId: string; profileId: string | null; revision: string | null }> = [];
     const app = createDaemonControlApp({ getChildren: () => sessions, machineId: 'machine', controlToken: 'token',
       stopSession: async () => ({ status: 'not_found' }),
       spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
       requestShutdown: () => {}, onHappySessionWebhook: () => {},
-      handleConnectedServiceRuntimeAuthFailure: input => handleConnectedServiceRuntimeAuthFailureForSession({ ...input,
-        getChildren: () => sessions, switchCoordinator: options.vendorSignedOut ? null : switchCoordinator,
-        resolveRegisteredRuntimeAuthFailureSource: registeredSource, resolveCurrentRuntimeAuthFailureSource: registeredSource,
+      ...(scheduler ? {
+        runtimeAuthRecoveryScheduler: scheduler,
+        authorizeConnectedServiceRuntimeAuthFailure: input => authorizeConnectedServiceRuntimeAuthFailureSource({ ...source, ...input }),
+      } : {}),
+      handleConnectedServiceRuntimeAuthFailure: input => handleConnectedServiceRuntimeAuthFailureForSession({ ...source, ...input,
+        switchCoordinator: !options.vendorSignedOut || options.switchOnReauth ? switchCoordinator : null,
         refreshConnectedServiceCredentialForRuntimeAuthFailure: refresh =>
-          coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({ ...refresh, serviceId }) }) });
-    const reportRefusal = async (sessionId: string, known: Readonly<{
-      expectedCredentialRevision?: string; failingAccessTokenFingerprint?: string;
-    }>) => {
+          coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({ ...refresh, serviceId }),
+        continueAfterRuntimeAuthSwitch: async continuation => {
+          continued.push({ sessionId: continuation.sessionId, profileId: continuation.activeProfileId,
+            revision: heldRevision(continuation.sessionId) });
+        },
+      }),
+    });
+    if (scheduler) app.addHook('onClose', async () => { scheduler.dispose(); });
+    const reportRefusal = async (sessionId: string, known: Partial<NonNullable<Parameters<typeof handleConnectedServiceRuntimeAuthFailureForSession>[0]['classification']>>, reportId?: string) => {
       const response = await app.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
-        headers: { 'x-happier-daemon-token': 'token' }, payload: { sessionId, classification: { kind: 'auth_expired',
+        headers: { 'x-happier-daemon-token': 'token' }, payload: { sessionId, reportId, classification: { kind: 'auth_expired',
           serviceId: qualifiedServiceId, groupId: 'pool', profileId: 'member-a', groupGeneration: 4, resetsAtMs: null,
           planType: null, rateLimits: null, source: 'structured_provider_error', ...known } } });
       return response.json();
     };
     return { coordinator, registry, checkedAccounts, app, renewals, updatedSessions, commitSwitch, recordObservedFailureState, updateHealth, heldRevision,
-      reportRefusal, revision, movePool: (active: string) => { pool = { active, generation: pool.generation + 1 }; }, acknowledge: () => { acknowledges = true; }, renew: () =>
+      reportRefusal, revision, continued, scheduler, readGroup, now: () => now, advance: (ms: number) => { now += ms; },
+      movePool: (active: string) => { pool = { active, generation: pool.generation + 1 }; }, acknowledge: () => { acknowledges = true; }, renew: () =>
         coordinator.refreshConnectedServiceCredentialForSpawnPreflight({ ...memberA, force: true }) };
   }
+
+  function refusalFingerprint(occurredAt: number, agentTurnId: string): string {
+    return buildUsageLimitIssueFingerprint({
+      v: 1, scope: 'primary_session', status: 'failed', code: 'agent_session_error',
+      source: 'auth_error', agentId: 'claude', agentTurnId, occurredAt,
+    });
+  }
+
+  it.each([
+    { evidence: 'issued revision', delayMs: 0 },
+    { evidence: 'issued revision', delayMs: 3 * 60_000 },
+    { evidence: 'reported organization', delayMs: 3 * 60_000 },
+  ])('continues a late Claude refusal with $evidence after $delayMs ms on the stored sign-in', async ({ evidence, delayMs }) => {
+    const h = await createRefusedSessions({ daemonReportIntake: true, exactLiveSource: false });
+    try {
+      const old = h.revision();
+      const fingerprint = refusalFingerprint(h.now(), 'late-turn');
+      const late = evidence === 'issued revision'
+        ? { expectedCredentialRevision: old, runtimeIssueFingerprint: fingerprint }
+        : { profileId: null, groupGeneration: null, providerReportedOrganizationId: 'member-a-org', runtimeIssueFingerprint: fingerprint };
+      h.advance(1);
+      h.acknowledge();
+      const first = await h.reportRefusal('session-1', { expectedCredentialRevision: old }, 'first-refusal');
+      expect(first).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
+      const renewed = h.revision();
+      expect(renewed).not.toBe(old);
+      expect(h.heldRevision('session-2')).toBe(renewed);
+
+      h.advance(delayMs);
+      const response = await h.reportRefusal('session-2', late, 'late-refusal');
+      expect.soft(response).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
+      expect(await h.reportRefusal('session-2', late, 'late-refusal')).toEqual(response);
+      expect.soft(h.continued).toEqual(['session-1', 'session-2'].map(sessionId => ({ sessionId, profileId: 'member-a', revision: renewed })));
+      expect.soft(h.scheduler?.read('session-2')).toMatchObject({ status: 'resumed_awaiting_proof' });
+      expect(h.renewals).toHaveBeenCalledOnce();
+      expect(h.commitSwitch).not.toHaveBeenCalled();
+      expect(h.recordObservedFailureState).not.toHaveBeenCalled();
+    } finally { await h.app.close(); }
+  });
+
+  it('keeps an old report superseded when the provider supplies an exact current binding', async () => {
+    const h = await createRefusedSessions({ daemonReportIntake: true });
+    try {
+      const old = h.revision();
+      h.acknowledge();
+      const first = await h.reportRefusal('session-1', { expectedCredentialRevision: old }, 'first-refusal');
+      expect(first).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
+      expect(h.heldRevision('session-2')).toBe(h.revision());
+      const late = await h.reportRefusal('session-2', { expectedCredentialRevision: old }, 'late-refusal');
+      expect(late).toMatchObject({ ok: true, result: { status: 'recovery_superseded' } });
+      expect(h.continued.map(({ sessionId }) => sessionId)).toEqual(['session-1']);
+      expect(h.renewals).toHaveBeenCalledOnce();
+    } finally { await h.app.close(); }
+  });
+
+  it('renews again when an organization refusal is observed after the stored renewal', async () => {
+    const h = await createRefusedSessions({ daemonReportIntake: true, exactLiveSource: false });
+    try {
+      h.acknowledge();
+      const first = await h.reportRefusal('session-1', { expectedCredentialRevision: h.revision() }, 'first-refusal');
+      expect(first).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
+      const renewed = h.revision();
+      h.advance(1);
+      const response = await h.reportRefusal('session-2', {
+        profileId: null, groupGeneration: null, providerReportedOrganizationId: 'member-a-org',
+        runtimeIssueFingerprint: refusalFingerprint(h.now(), 'current-turn'),
+      }, 'current-refusal');
+      expect(response).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
+      expect(h.revision()).not.toBe(renewed);
+      expect(h.continued.at(-1)).toEqual({ sessionId: 'session-2', profileId: 'member-a', revision: h.revision() });
+      expect(h.renewals).toHaveBeenCalledTimes(2);
+      expect(h.commitSwitch).not.toHaveBeenCalled();
+    } finally { await h.app.close(); }
+  });
+
+  it('moves to the next pool account when renewal of the currently refused sign-in fails', async () => {
+    const h = await createRefusedSessions({ daemonReportIntake: true, exactLiveSource: false, vendorSignedOut: true, switchOnReauth: true });
+    try {
+      const response = await h.reportRefusal('session-1', { expectedCredentialRevision: h.revision() }, 'current-refusal');
+      expect(response).toMatchObject({ ok: true, result: { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'member-b' } } });
+      expect((await h.readGroup()).activeConnectedAccountId).toBe('member-b');
+      expect(h.renewals).toHaveBeenCalledOnce();
+    } finally { await h.app.close(); }
+  });
 
   it.each([
     { evidence: 'credential revision', known: (old: string) => ({ expectedCredentialRevision: old }) },

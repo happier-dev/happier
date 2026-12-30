@@ -216,6 +216,7 @@ type QualifiedConnectedAccountStatusProbeOutcome =
   | Readonly<{ status: 'settled'; reconnectRequired: boolean; settleDeferredHealth?: () => Promise<void> }>;
 
 type ConnectedServiceCredentialSourceBase = Readonly<{
+  lastRefreshSuccessAt?: number;
   storageMode: 'plain' | 'sealed';
   record: ConnectedServiceCredentialRecordV1;
   expiresAt: number | null;
@@ -394,6 +395,7 @@ function storedCredentialReplacedRefused(
   source: Readonly<{
     record: ConnectedServiceCredentialRecordV1 | null;
     credentialRevision?: ConnectedServiceCredentialRevisionV1;
+    lastRefreshSuccessAt?: number;
   }>,
   refused: RefusedRuntimeCredential,
 ): boolean {
@@ -401,8 +403,14 @@ function storedCredentialReplacedRefused(
   const fingerprint = normalizeConnectedServiceAccessTokenFingerprint(refused.accessTokenFingerprint);
   // The token itself is exact; a revision also changes when only account details are saved.
   if (fingerprint) return computeConnectedServiceAccessTokenFingerprint(source.record.oauth.accessToken) !== fingerprint;
-  return Boolean(refused.credentialRevision && source.credentialRevision)
-    && refused.credentialRevision !== source.credentialRevision;
+  if (refused.credentialRevision) {
+    return Boolean(source.credentialRevision) && refused.credentialRevision !== source.credentialRevision;
+  }
+  // The qualified projection has no credential update time. Use the successful
+  // renewal recorded by the owner for the stored credential.
+  return refused.refusedAtMs !== undefined
+    && source.lastRefreshSuccessAt !== undefined
+    && source.lastRefreshSuccessAt > refused.refusedAtMs;
 }
 
 
@@ -592,6 +600,7 @@ async function readCredentialForRefresh(params: Readonly<{
   const source = {
     storageMode: resolved.storageMode === 'e2ee' ? 'sealed' : 'plain',
     record: resolved.record,
+    ...(resolved.lastRefreshSuccessAt !== undefined ? { lastRefreshSuccessAt: resolved.lastRefreshSuccessAt } : {}),
     expiresAt:
       typeof resolved.record.expiresAt === 'number'
       && Number.isFinite(resolved.record.expiresAt)
@@ -2990,6 +2999,9 @@ export class ConnectedServiceRefreshCoordinator {
     result: ConnectedServiceCredentialRefreshResult, signal?: AbortSignal,
   ): Promise<ConnectedServiceCredentialRefreshResult> {
     signal?.throwIfAborted();
+    // Capture renewal before distribution so a refusal of the distributed
+    // credential cannot be mistaken for a refusal of its predecessor.
+    const settledAt = this.params.now();
     let finalizedResult = result;
     if (result.status === 'refreshed') {
       this.resetCredentialHealthReprobe(binding);
@@ -3022,7 +3034,7 @@ export class ConnectedServiceRefreshCoordinator {
     ) {
       this.armCredentialHealthReprobeBackoff(binding);
     }
-    if (await this.persistCredentialHealthForRefreshResult(finalizedResult, signal)) {
+    if (await this.persistCredentialHealthForRefreshResult(finalizedResult, settledAt, signal)) {
       await this.notifyCredentialHealthForRefreshResult(finalizedResult, signal);
     }
     return finalizedResult;
@@ -3079,7 +3091,7 @@ export class ConnectedServiceRefreshCoordinator {
 
   /** Whether the stored health now holds a refusal the person has not been told about. */
   private async persistCredentialHealthForRefreshResult(
-    result: ConnectedServiceCredentialRefreshResult, signal?: AbortSignal,
+    result: ConnectedServiceCredentialRefreshResult, settledAt: number, signal?: AbortSignal,
   ): Promise<boolean> {
     signal?.throwIfAborted();
     if (result.status !== 'refreshed' && result.status !== 'refresh_failed') return false;
@@ -3093,7 +3105,7 @@ export class ConnectedServiceRefreshCoordinator {
       return false;
     }
     const diagnostic = result.diagnostic;
-    const now = this.params.now();
+    const now = result.status === 'refreshed' ? settledAt : this.params.now();
     const health = result.status === 'refreshed'
       ? {
         v: 1,

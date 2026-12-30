@@ -5,6 +5,7 @@ import type { ConnectedServiceRuntimeTarget } from './runtimeRegistry/target';
 export type RefusedRuntimeCredential = Readonly<{
   credentialRevision?: string | null;
   accessTokenFingerprint?: string | null;
+  refusedAtMs?: number;
 }>;
 
 export type ConnectedServiceDaemonAuthBridgeRefreshRequest = Readonly<{

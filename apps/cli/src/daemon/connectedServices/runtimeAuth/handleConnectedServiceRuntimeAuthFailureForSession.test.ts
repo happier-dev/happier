@@ -330,7 +330,10 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
                 expect(effects).toEqual(['renew:B']);
             } else if (registrationReturns === 'old-revision') {
                 register(renewedRevision);
-                await expect(recover()).resolves.toMatchObject({ status: 'recovery_superseded', reason: 'source_tuple_mismatch' });
+                const expected = report === 'complete'
+                    ? { status: 'credential_refreshed', credentialRevision: renewedRevision, pendingProviderOutcome: true }
+                    : { status: 'recovery_superseded', reason: 'source_tuple_mismatch' };
+                await expect(recover()).resolves.toMatchObject(expected);
                 expect(effects).toEqual([]);
             }
             expect(current).toMatchObject({ activeProfileId: 'B', generation: 2 });

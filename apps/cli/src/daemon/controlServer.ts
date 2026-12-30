@@ -2705,7 +2705,8 @@ export function createDaemonControlApp({
       && 'adoptedTarget' in sourceAuthorization
       && Boolean(sourceAuthorization.adoptedTarget)
       && Boolean(runtimeAuthRecoveryScheduler?.beginClassifiedFailure);
-    if (sourceAuthorization && sourceAuthorization.status !== 'authorized' && !deferToScheduler) {
+    if (sourceAuthorization && sourceAuthorization.status !== 'authorized'
+      && sourceAuthorization.status !== 'current_credential_revision' && !deferToScheduler) {
       const result = await handleConnectedServiceRuntimeAuthFailure({
         sessionId,
         switchesThisTurn,

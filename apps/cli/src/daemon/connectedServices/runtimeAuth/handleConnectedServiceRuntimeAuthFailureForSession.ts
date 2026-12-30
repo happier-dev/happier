@@ -1,6 +1,7 @@
 import { resolveSessionRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import type { TrackedSession } from '@/daemon/types';
 import { logger } from '@/ui/logger';
+import { readUsageLimitIssueFailureAtMs } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFailureAtMs';
 import { isDeepStrictEqual } from 'node:util';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedAccountServiceKey, ConnectedServiceBindingsV2, QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol';
@@ -19,6 +20,7 @@ import type {
   ConnectedServiceRuntimeAuthCredentialRefreshResult,
 } from '../refresh/ConnectedServiceRefreshCoordinator';
 import { resolveConnectedServiceCredentialRefreshFailureCode } from '../refresh/failureHealth';
+import type { RefusedRuntimeCredential } from '../daemonAuthBridgeTypes';
 import {
   createConnectedServiceSessionAuthSwitchCore,
   type ConnectedServiceSessionAuthSwitchReason,
@@ -67,7 +69,7 @@ type RuntimeAuthCredentialRefresh = (input: Readonly<{
   profileId: string;
   sessionId: string;
   /** Lets the renewal owner tell a refused predecessor from a refused current credential. */
-  refusedCredential?: Readonly<{ credentialRevision?: string | null; accessTokenFingerprint?: string | null }>;
+  refusedCredential?: RefusedRuntimeCredential;
 }>) => Promise<ConnectedServiceRuntimeAuthCredentialRefreshResult>;
 type RuntimeAuthRecoveryInvocationSource = 'daemon_report' | 'scheduler_retry';
 type InactiveRuntimeAuthSession = Readonly<{
@@ -549,33 +551,49 @@ async function authorizeOrdinaryRuntimeAuthFailureSource(
       : { status: 'recovery_superseded', reason: 'source_tuple_mismatch', serviceId: classification.serviceId, groupId: classification.groupId, profileId: classification.profileId };
   }
 
-  const registeredBindingProvesNewerGroupTarget =
-    reportCarriesRevision
-    && registeredBinding.serviceId === classification.serviceId
+  const reportedGeneration = classification.groupGeneration;
+  const registeredGroupMatchesReport =
+    registeredBinding.serviceId === classification.serviceId
     && registeredBinding.groupId !== null
     && registeredBinding.groupId === classification.groupId
     && registeredBinding.generation !== null
-    && classification.groupGeneration !== null
-    && classification.groupGeneration !== undefined
-    && registeredBinding.generation > classification.groupGeneration
-    && (
-      registeredBinding.profileId !== classification.profileId
-      || registeredBinding.credentialRevision !== classification.expectedCredentialRevision
-    );
-  if (registeredBindingProvesNewerGroupTarget
-    && !(input.recoveryInvocationSource === 'scheduler_retry' && registeredBinding.profileId === classification.profileId)) {
-    // The report still belongs to the old credential, so it must not penalize or rotate the
-    // replacement. A newer registered target proves supersession, not interrupted-work
-    // custody. Only the scheduler's admitted recovery can continue on that target.
-    const supersededResult = {
+    && reportedGeneration != null;
+  const registeredCredentialReplacedReportedRevision =
+    reportCarriesRevision
+    && registeredGroupMatchesReport
+    && registeredBinding.profileId === classification.profileId
+    && registeredBinding.credentialRevision !== classification.expectedCredentialRevision
+    && registeredBinding.generation >= reportedGeneration;
+
+  const readCurrentBinding = async () => await input.resolveCurrentRuntimeAuthFailureSource?.({
+    sessionId: input.sessionId,
+    tracked,
+    classification,
+  }) ?? null;
+  const exactBindingForLateRefusal = registeredCredentialReplacedReportedRevision
+    && classification.kind === 'auth_expired'
+    && input.recoveryInvocationSource !== 'scheduler_retry'
+    ? await readCurrentBinding().catch(() => null)
+    : undefined;
+  if (registeredCredentialReplacedReportedRevision && (
+    input.recoveryInvocationSource === 'scheduler_retry'
+    || (exactBindingForLateRefusal !== undefined && !exactBindingForLateRefusal?.credentialRevision)
+  )) {
+    // The failure belongs to the previously issued credential. Continue on the
+    // registered replacement and wait for provider proof.
+    return { status: 'current_credential_revision', tracked, inactive: null, sourceBinding: registeredBinding };
+  }
+
+  if (reportCarriesRevision && registeredGroupMatchesReport
+    && registeredBinding.generation > reportedGeneration
+    && (registeredBinding.profileId !== classification.profileId
+      || registeredBinding.credentialRevision !== classification.expectedCredentialRevision)) {
+    return {
       status: 'recovery_superseded',
       reason: 'source_tuple_mismatch',
       serviceId: classification.serviceId,
       groupId: classification.groupId,
       profileId: classification.profileId,
-    } as const;
-    return {
-      ...supersededResult,
       adoptedTarget: {
         tracked,
         sourceBinding: {
@@ -584,29 +602,6 @@ async function authorizeOrdinaryRuntimeAuthFailureSource(
           generation: registeredBinding.generation,
         },
       },
-    };
-  }
-
-  const scheduledRecoveryTargetsCurrentCredential =
-    input.recoveryInvocationSource === 'scheduler_retry'
-    && registeredBinding.serviceId === classification.serviceId
-    && registeredBinding.groupId === classification.groupId
-    && registeredBinding.profileId === classification.profileId
-    && registeredBinding.credentialRevision !== classification.expectedCredentialRevision
-    && registeredBinding.generation !== null
-    && classification.groupGeneration !== null
-    && classification.groupGeneration !== undefined
-    && registeredBinding.generation >= classification.groupGeneration;
-  if (reportCarriesRevision && scheduledRecoveryTargetsCurrentCredential) {
-    // A persisted retry describes the failure that armed it, not a fresh failure from the
-    // credential now installed on the same runtime target. Continue on that exact current
-    // target and wait for provider proof; never re-attribute the old failure to the new
-    // revision or select another account. Fresh daemon reports remain exact and fail closed.
-    return {
-      status: 'current_credential_revision',
-      tracked,
-      inactive: null,
-      sourceBinding: registeredBinding,
     };
   }
 
@@ -627,13 +622,7 @@ async function authorizeOrdinaryRuntimeAuthFailureSource(
 
   // A provider-qualified exact current fact may repair stale bootstrap registry truth.
   // The provider reader returns a fact; this generic owner alone classifies report A/current B.
-  const currentBinding = input.resolveCurrentRuntimeAuthFailureSource
-    ? await input.resolveCurrentRuntimeAuthFailureSource({
-        sessionId: input.sessionId,
-        tracked,
-        classification,
-      })
-    : null;
+  const currentBinding = exactBindingForLateRefusal ?? await readCurrentBinding();
   if (!currentBinding || currentBinding.credentialRevision === null) {
     return { status: 'recovery_superseded', reason: 'source_tuple_mismatch', serviceId: classification.serviceId, groupId: classification.groupId, profileId: classification.profileId };
   }
@@ -1272,6 +1261,9 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
   const refreshCredential = groupSelection && input.resolveRegisteredRuntimeAuthFailureSource && !authorizedBinding
     ? null
     : input.refreshConnectedServiceCredentialForRuntimeAuthFailure;
+  const refusedAtMs = classification.expectedCredentialRevision == null && !classification.failingAccessTokenFingerprint
+    ? readUsageLimitIssueFailureAtMs(classification.runtimeIssueFingerprint)
+    : undefined;
   const credentialPreparation = await prepareConnectedServiceRuntimeCredentialRecovery({
     scope: { kind: 'session', sessionId: input.sessionId }, classification, activeProfileId,
     refresh: refreshCredential && classification.profileId && activeProfileId ? async () => await refreshCredential({
@@ -1281,6 +1273,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       refusedCredential: {
         credentialRevision: classification.expectedCredentialRevision ?? null,
         accessTokenFingerprint: classification.failingAccessTokenFingerprint ?? null,
+        ...(refusedAtMs !== undefined ? { refusedAtMs } : {}),
       },
     }) : null,
     onRefreshed: async (refresh, _scope, refreshedProfileId) => {
