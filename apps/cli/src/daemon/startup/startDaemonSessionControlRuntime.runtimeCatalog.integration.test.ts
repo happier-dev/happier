@@ -63,7 +63,8 @@ import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { deriveManagedStartApprovalRequestIdV1 } from '@happier-dev/protocol/approvals/creation';
 import type { ChangeEntry } from '@happier-dev/protocol/changes';
-import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { CONNECTED_SERVICE_ERROR_CODES } from '@happier-dev/protocol';
 import { CODEX_KEY_ENVIRONMENT_USES } from '../../../../../packages/plugins/codex/src/agent/runtime/connectedAccountKeys';
 import { resolveSelectedBuiltInContributions } from '@/plugins/projection/registry/selected';
 import { buildTrackedSessionFromMarker } from '@/daemon/sessions/trackedSessionFromMarker';
@@ -467,6 +468,8 @@ async function serveBundledAgentsWithAccounts(
     }));
     return fixture.registry;
 }
+
+const homePoolNotFound = { status: 404, data: { error: CONNECTED_SERVICE_ERROR_CODES.authGroupNotFound } };
 
 // Answers one Home read; every other read keeps the answer it had before.
 function answerHomeRead(path: string, data: unknown) {
@@ -8649,6 +8652,7 @@ describe('startDaemonSessionControlRuntime', () => {
         /** The owner asks for another account by the App, the CLI or an Action. */
         switchAccountNow: (request?: Readonly<{ accountId?: string | null; resumePromptMode?: 'standard' | 'off' }>) => Promise<unknown>;
         onPoolSwitch: (effect: () => void) => void;
+        setPoolPromptMode: (mode: 'off' | 'standard') => void;
         readLimitWait: () => import('@happier-dev/protocol').SessionUsageLimitRecoveryV1 | undefined;
         settlePiOpeningInput: () => Promise<readonly { accountId: string; message: string }[]>;
         enableLimitWait: () => Promise<unknown>;
@@ -8711,11 +8715,12 @@ describe('startDaemonSessionControlRuntime', () => {
         let generation = 1;
         let runtimeStateRevision = 1;
         let onPoolSwitch: (() => void) | undefined;
+        let resumePromptMode = DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2.resumePromptMode;
         const memberStates = new Map<string, unknown>();
         let applyClaudeGeneration: ((profileId: string, generation: number) => Promise<void>) | undefined;
         const readGroup = async () => QualifiedConnectedAccountGroupV4Schema.parse({
             v: 1, ref: { service, groupId: 'two-keys' }, incarnation: 'incarnation', displayName: 'Two keys',
-            policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch },
+            policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch, resumePromptMode },
             activeConnectedAccountId: lentActive && active === 'first' ? null : active,
             ...(lentActive && active === 'first' ? { activeTeamCredentialMemberKey: 'lent-key' } : {}),
             generation, runtimeStateRevision, state: {}, createdAt: 1, updatedAt: 1,
@@ -8768,7 +8773,11 @@ describe('startDaemonSessionControlRuntime', () => {
         fetchSessionTurnsProjectionMock.mockImplementation((async ({ sessionId }: { sessionId: string }) => createLatestTurnProjectionFixture(sessionId, 'stopped')) as never);
         const accountRead = vi.spyOn(axios, 'get').mockImplementation(async url => {
             const request = new URL(String(url));
-            if ((gatewayAgent || claudeIdentity || piSignIn) && request.pathname === '/v4/connect/qualified/group') {
+            if (request.pathname === '/v4/connect/qualified/group') {
+                const ref = QualifiedConnectedAccountGroupRefSchema.parse(JSON.parse(request.searchParams.get('group')!));
+                if (ref.groupId !== 'two-keys' || buildQualifiedPluginContributionKey(ref.service) !== serviceId) {
+                    return homePoolNotFound;
+                }
                 return { status: 200, data: { group: await readGroup() } };
             }
             if (piSignIn && request.pathname === '/v4/connect/qualified/accounts') {
@@ -9862,6 +9871,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     },
                     switchAccountNow: async request => await reportLimit({ requestedSwitch: true, resetsAtMs: null, ...request }),
                     onPoolSwitch: effect => { onPoolSwitch = effect; },
+                    setPoolPromptMode: mode => { resumePromptMode = mode; },
                     endRunner: () => {
                         trackedSessionsByKey.delete(tracked.trackingKey);
                         fetchSessionByIdCompatMock.mockImplementation((async () => ({ id: 'pool-session', active: false, metadataVersion: 1, encryptionMode: 'plain',
@@ -10323,39 +10333,25 @@ describe('startDaemonSessionControlRuntime', () => {
             { saved: 'off', explicit: 'standard', waiting: true, sendsPrompt: true },
             { saved: 'standard', changedTo: 'off', waiting: true, sendsPrompt: false },
         ] as const)('uses the named or current prompt mode when switching accounts ($saved, $explicit, $changedTo)', async scenario => {
-            let savedMode: 'standard' | 'off' = scenario.saved;
-            const readSettings = getActiveAccountSettingsSnapshotMock.getMockImplementation()!;
-            const defaultSettings = AccountSettingsSchema.parse({});
-            getActiveAccountSettingsSnapshotMock.mockImplementation(() => {
-                const snapshot = readSettings();
-                const settings = snapshot?.settings ?? defaultSettings;
-                return {
-                    settingsSecretsReadKeys: snapshot?.settingsSecretsReadKeys ?? [],
-                    settings: { ...settings, usageLimitRecoverySettingsV1: { ...settings.usageLimitRecoverySettingsV1, resumePromptMode: savedMode } },
-                };
-            });
-            try {
-                await withSessionsOnPool('direct', false, async ({ readActive, refuseCurrentAccount, reportLimitOfUnknownScope,
-                    switchAccountNow, onPoolSwitch, reachReset }) => {
-                    if (scenario.waiting) {
-                        expect(await reportLimitOfUnknownScope(Date.now() + 60 * 60_000)).toMatchObject({ status: 'temporary_retry_armed' });
-                    }
-                    const changedTo = 'changedTo' in scenario ? scenario.changedTo : undefined;
-                    if (changedTo !== undefined) {
-                        onPoolSwitch(() => { savedMode = changedTo; });
-                    }
-                    await refuseCurrentAccount();
-                    expect(await switchAccountNow('explicit' in scenario ? { resumePromptMode: scenario.explicit } : undefined))
-                        .toMatchObject({ status: 'switch_attempted', result: { status: 'switched' } });
-                    expect(readActive()).toBe('second');
-                    if (scenario.waiting) expect(await reachReset()).toEqual({ status: 'inactive' });
-                    expect(sendSessionMessageMock.mock.calls.map(([message]) => message.pendingAdmissionMode)).toEqual([
-                        scenario.sendsPrompt ? undefined : 'queued_user_input_only',
-                    ]);
-                }, false);
-            } finally {
-                getActiveAccountSettingsSnapshotMock.mockImplementation(readSettings);
-            }
+            await withSessionsOnPool('direct', false, async ({ readActive, refuseCurrentAccount, reportLimitOfUnknownScope,
+                switchAccountNow, onPoolSwitch, reachReset, setPoolPromptMode }) => {
+                setPoolPromptMode(scenario.saved);
+                if (scenario.waiting) {
+                    expect(await reportLimitOfUnknownScope(Date.now() + 60 * 60_000)).toMatchObject({ status: 'temporary_retry_armed' });
+                }
+                const changedTo = 'changedTo' in scenario ? scenario.changedTo : undefined;
+                if (changedTo !== undefined) {
+                    onPoolSwitch(() => setPoolPromptMode(changedTo));
+                }
+                await refuseCurrentAccount();
+                expect(await switchAccountNow('explicit' in scenario ? { resumePromptMode: scenario.explicit } : undefined))
+                    .toMatchObject({ status: 'switch_attempted', result: { status: 'switched' } });
+                expect(readActive()).toBe('second');
+                if (scenario.waiting) expect(await reachReset()).toEqual({ status: 'inactive' });
+                expect(sendSessionMessageMock.mock.calls.map(([message]) => message.pendingAdmissionMode)).toEqual([
+                    scenario.sendsPrompt ? undefined : 'queued_user_input_only',
+                ]);
+            }, false);
         });
 
         it('keeps a refusal of a Run apart from the Session that started it', async () => {
@@ -10753,18 +10749,13 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it('leaves the refused message to the person who turned continuing off', async () => {
-        getActiveAccountSettingsSnapshotMock.mockImplementation(() => ({
-            settings: { usageLimitRecoverySettingsV1: { resumePromptMode: 'off' } } }) as never);
-        try {
-            await withSessionOnPool(false, async ({ readActive, refuseCurrentAccount, reportFailedTurn }) => {
-                await refuseCurrentAccount();
-                await reportFailedTurn();
-                expect(readActive()).toBe('second');
-                expect(sendSessionMessageMock.mock.calls.every(([message]) => message.pendingAdmissionMode === 'queued_user_input_only')).toBe(true);
-            });
-        } finally {
-            getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
-        }
+        await withSessionOnPool(false, async ({ readActive, refuseCurrentAccount, reportFailedTurn, setPoolPromptMode }) => {
+            setPoolPromptMode('off');
+            await refuseCurrentAccount();
+            await reportFailedTurn();
+            expect(readActive()).toBe('second');
+            expect(sendSessionMessageMock.mock.calls.every(([message]) => message.pendingAdmissionMode === 'queued_user_input_only')).toBe(true);
+        });
     });
 
     it.each([
@@ -11009,7 +11000,10 @@ describe('startDaemonSessionControlRuntime', () => {
         );
         // The external Account API refuses the missing group; domain normalization,
         // catalog admission and auth-generation application remain real.
-        const groupRead = vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: null });
+        const groupRead = vi.spyOn(axios, 'get').mockImplementation(async (url) =>
+            new URL(String(url)).pathname === '/v4/connect/qualified/group'
+                ? homePoolNotFound
+                : { status: 404, data: null });
         const tracked: TrackedSession = {
             trackingKey: legacyPidSessionTrackingKey(7790), startedBy: 'daemon',
             happySessionId: 'sess-qualified-generation-apply',
@@ -21598,7 +21592,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 }
                 const { groupId: requestedGroupId } = JSON.parse(request.searchParams.get('group')!) as { groupId: string };
                 const current = requestedGroupId === groupId ? pool : requestedGroupId === otherGroupId ? otherPool : null;
-                if (!current) return { status: 404, data: null };
+                if (!current) return homePoolNotFound;
                 return { status: 200, data: { group: QualifiedConnectedAccountGroupV4Schema.parse({
                     v: 1, ref: { service, groupId: requestedGroupId }, incarnation: `fixture-${requestedGroupId}`, displayName: 'Anthropic',
                     policy: automaticSignInMove ? { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true, strategy: 'priority' }
@@ -24167,7 +24161,10 @@ describe('startDaemonSessionControlRuntime', () => {
                     expect(onAuthUpdated).toHaveBeenCalledWith(expect.objectContaining({
                         credentialPresence: { status: 'present', credentialRevision: currentCredentialRevision },
                         affectedTargets: expect.arrayContaining([expect.objectContaining({
-                            sessionId: 'sess-reattached-direct-b', materializedCredentialRevision: currentCredentialRevision,
+                            sessionId: 'sess-reattached-direct-b',
+                            activeBindings: expect.arrayContaining([expect.objectContaining({
+                                serviceId: CODEX_QUALIFIED_SERVICE_KEY, profileId, credentialRevision: oldCredentialRevision,
+                            })]),
                         })]),
                     }));
                 } else {
@@ -25114,6 +25111,8 @@ describe('startDaemonSessionControlRuntime', () => {
         }
         if (childActivity === 'credential retirement') {
             try {
+                // The notification omits the credential. The Home confirms the deletion.
+                answerHomeRead('/v4/connect/qualified/accounts', { accounts: [] });
                 // The Session holds the deleted credential and has an active child.
                 const serviceId = 'happier.agent.claude/anthropic';
                 const profileId = 'retirement-primary';
