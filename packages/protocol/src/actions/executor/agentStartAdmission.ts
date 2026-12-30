@@ -743,8 +743,11 @@ export function projectActionWorkflowSelectionInputV1(
     if (projected[profileField] === undefined && selected.profileId !== undefined
         && (actionId === 'session.spawn_new' || selected.profileId !== null))
         projected[profileField] = selected.profileId;
-    if (projected.agentModeId === undefined && projected.acpSessionModeId === undefined && selected.acpSessionModeId !== undefined)
+    // A Workflow can reset an inherited mode. A fresh Session expresses that reset by omitting the mode ID.
+    if (projected.agentModeId === undefined && projected.acpSessionModeId === undefined && selected.acpSessionModeId !== undefined
+        && (actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || selected.acpSessionModeId !== null)) {
         projected.agentModeId = selected.acpSessionModeId;
+    }
     // Review inherits model references per reviewer; a native reset applies to every target.
     if (projected.modelSelection === undefined && projected.modelId === undefined && projected.teamCredentialModel === undefined) {
         const model = normalizeWorkflowStartModelSelectionV1(readAuthoredSessionModelSelection(selected));

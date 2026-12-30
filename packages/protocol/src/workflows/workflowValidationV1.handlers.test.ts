@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } from './workflowDocumentV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/sessionSpawnNewActionIdV1.js';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '../actions/actionIdsBrowser.js';
 import type { WorkflowDefinitionV1, WorkflowStep } from './workflowV1.js';
 
@@ -8,6 +9,26 @@ const step = (id: string): WorkflowStep => ({ kind: 'step', id,
   document: { text: id, references: [], attachments: [] }, input: [], result: { kind: 'text' } });
 const result = (id: string) => ({ kind: 'result' as const,
   producer: { blockId: id, scope: { kind: 'current' as const } }, path: [] });
+
+describe('Workflow Create Session validation', () => {
+  it.each([null, 'build', undefined])('accepts a Workflow Agent mode of %s', acpSessionModeId => {
+    const checked = validateWorkflowDefinition({
+      version: 1,
+      defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        ...(acpSessionModeId === undefined ? {} : { acpSessionModeId }),
+      },
+      blocks: [{
+        kind: 'action', id: 'start', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: {
+          executionTarget: { kind: 'literal', value: { serverId: 'home', machineId: 'machine' } },
+          directory: { kind: 'literal', value: { kind: 'path', path: '/repo' } },
+        },
+      }],
+    });
+    expect(checked.issues).toEqual([]);
+    expect(checked.valid).toBe(true);
+  });
+});
 
 describe('Workflow handler exists validation', () => {
   it('round-trips an authored test and its setup Group through the repository document', async () => {
