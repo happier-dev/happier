@@ -397,7 +397,7 @@ it('puts a copy of a kept letter beside the message when only a colleague\'s com
         return container;
     };
     const kept = { ref, source, name: 'Letter.docx' };
-    await point({ ...kept, writable: true });
+    const wide = await point({ ...kept, writable: true });
     // The message names the same paragraph in the copy, and which letter the copy was made from.
     await settle(() => expect(applyComposer).toHaveBeenCalledWith({ kind: 'session', sessionId: 'chosen' }, expect.objectContaining({
         operations: [expect.objectContaining({ value: expect.objectContaining({ value: expect.objectContaining({ address: expect.objectContaining({
@@ -406,6 +406,9 @@ it('puts a copy of a kept letter beside the message when only a colleague\'s com
         }) }) }) })],
     })));
     expect(attach.mock.calls.map(([request]) => request.sessionId)).toEqual([undefined, 'chosen']);
+    // On a wide page the place stays named at the file after it is in the message.
+    await settle(() => expect(wide.querySelector('[data-testid="office-add-to-message"]')?.getAttribute('aria-busy')).not.toBe('true'));
+    expect(wide.querySelector('[data-testid="office-add-to-message"]')).not.toBeNull();
     attach.mockClear();
     // Somebody who can't save the letter sends no copy of it anywhere.
     await point(kept);

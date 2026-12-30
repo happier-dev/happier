@@ -156,7 +156,8 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
                 cells: [...pointed.cells ?? []], outline: [...parts?.labels ?? []],
             }, target ?? context.surface.target);
         })().catch(() => ({ status: 'failed' as const }));
-        if (result.status === 'applied') { setMessage(null); setDismissed(pointed); return; }
+        // On a phone the message field takes the bar's room; on a wide page the place stays named where it is.
+        if (result.status === 'applied') { setMessage(null); if (narrow) setDismissed(pointed); return; }
         if (result.status === 'cancelled') { setMessage(null); return; }
         setMessage({ of: pointed, adding: false, status: copy(result.status === 'composerUnavailable' ? 'officePage.noMessage' : 'officePage.notAdded') });
     };
