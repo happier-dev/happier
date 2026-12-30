@@ -2788,6 +2788,39 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         await screen.unmount();
     });
 
+    it('titles every approval as its own row does, from names it already holds, never by the stored sentence', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const serverId = appliedSnapshot().serverId;
+        const machine = createMachineFixture({ id: 'machine-named', metadata: createMachineMetadataFixture({ displayName: 'Build runner' }) });
+        const archived = createSessionFixture({ id: 'archived-session', serverId, metadata: { name: 'Payments coordinator', path: '/work/payments', host: 'machine' } });
+        const { getActionSpec } = await import('@happier-dev/protocol');
+        const share = (machineId: string) => ({ actionId: 'machines.access.grant.set', summary: 'Share a machine.\n\nThe owner of this machine can inspect keys.',
+            actionArgs: { serverId, machineId, principal: { kind: 'team', teamId: 'team' }, level: 'view' } });
+        const artifacts = Object.fromEntries(Object.entries({ named: share(machine.id), unnamed: share('287a7444-7a0b-4a53-9f3c-5b1c0e1f7a11'),
+            archive: { actionId: 'session.archive', summary: getActionSpec('session.archive').title, actionArgs: { sessionId: archived.id } } })
+            .map(([id, { actionId, actionArgs, summary }]) => {
+                const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli' },
+                    actionId, actionArgs, summary, executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+                        serverId, actionId, requestId: id } });
+                return [id, { id, isDecrypted: true, title: request.summary, header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request),
+                    headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } satisfies DecryptedArtifact];
+            }));
+        storage.setState({ sessions: { [archived.id]: archived } });
+        storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+        seedArtifacts(artifacts);
+        const screen = await renderModel();
+        const title = (id: string) => model!.items.find(item => item.source.kind === 'approval' && item.source.id === id)?.title;
+        // Listed by their headers only, both read as the plain Action title.
+        const shareTitle = title('unnamed');
+        expect(shareTitle).not.toMatch(/owner|287a7444|\n/);
+        expect(title('named')).toBe(shareTitle);
+        await act(async () => seedAdmittedArtifactRows(Object.values(artifacts), storage));
+        expect(title('unnamed')).toBe(shareTitle);
+        expect(title('named')).toBe(`${shareTitle} · Build runner`);
+        expect(title('archive')).toContain('Payments coordinator');
+        await screen.unmount();
+    });
+
     it('leaves approval requester Sessions to the rows that show them instead of demanding the whole backlog', async () => {
         listRuns.mockResolvedValue(page([]));
         const serverId = appliedSnapshot().serverId;
@@ -4719,11 +4752,14 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             let screen = await openUpdates();
 
             await vi.waitFor(() => expect(receipts()).toHaveLength(1));
-            expect(receipts()[0]).toMatchObject({ view: 'updates', read: false, title: 'Request or accept friendship.',
+            expect(receipts()[0]).toMatchObject({ view: 'updates', read: false,
                 focus: { kind: 'approval', id: artifactId } });
             expect(badge).toBe(1);
             const row = `inbox.approval.${artifactId}`;
             await vi.waitFor(() => expect(screen.getTextContent(screen.findByTestId(row)!)).toContain(t('friends.bothMustHaveGithub')));
+            // The model calls it what its row does.
+            expect(receipts()[0]!.title).not.toBe('');
+            expect(screen.getTextContent(screen.findByTestId(row)!)).toContain(receipts()[0]!.title);
 
             const push = vi.mocked((await import('expo-router')).router.push);
             push.mockClear();

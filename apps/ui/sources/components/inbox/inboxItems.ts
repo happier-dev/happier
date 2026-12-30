@@ -234,6 +234,8 @@ export type InboxItemsInput = Readonly<{
     viewerAccountId?: string | null;
     /** Approved steps that failed and no Run's own row tells. */
     failedReceipts?: readonly DecryptedArtifact[];
+    /** Each approval's own title (`useInboxApprovalTitles`), keyed by its Artifact. The stored sentence is not a title. */
+    approvalTitles?: ReadonlyMap<string, string>;
     /** Loaded exact-Home requester names, keyed by their owning approval Artifact. */
     approvalSourceDisplayNames?: ReadonlyMap<string, string | null>;
     discussions?: InboxDiscussionSource | null;
@@ -284,7 +286,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         const focus = { kind: 'approval', id: artifact.id,
             serverId: resolveApprovalHomeServerId(artifact.header, artifact.sourceServerId ?? input.accountServerId) } as const;
         rows.push({ key: `approval-receipt:${JSON.stringify([focus.serverId, artifact.id])}`, producer: 'live', type: 'update', view: 'updates',
-            title: artifact.title ?? '', failedReceipt: artifact, context: t('approvals.status.failed'), createdAt: artifact.updatedAt, read: false, focus,
+            title: input.approvalTitles?.get(artifact.id) ?? artifact.title ?? '', failedReceipt: artifact, context: t('approvals.status.failed'), createdAt: artifact.updatedAt, read: false, focus,
             // It opens where the request came from; a request no Session made opens itself.
             pageRoute: resolveInboxItemPageRoute(session ? { kind: 'session', id: session.sessionId, serverId: session.serverId } : focus),
             source: { kind: 'approval_receipt', id: artifact.id, serverId: focus.serverId,
@@ -408,7 +410,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             const focus = { kind: 'approval', id: item.artifact.id,
                 serverId: resolveApprovalHomeServerId(item.approval.source, item.artifact.sourceServerId ?? input.accountServerId) } as const;
             // One-shot decisions are the mounted row's (ApprovalInboxCard, with requester authority), never derived per build.
-            rows.push({ key: item.key, producer: 'live', type: 'approval', view: 'needs_you', title: item.artifact.title ?? '',
+            rows.push({ key: item.key, producer: 'live', type: 'approval', view: 'needs_you', title: input.approvalTitles?.get(item.artifact.id) ?? item.artifact.title ?? '',
                 context: null, createdAt: item.artifact.createdAt, read: false, focus, pageRoute: resolveInboxItemPageRoute(focus),
                 source: { kind: 'approval', id: item.artifact.id, serverId: focus.serverId,
                     displayName: input.approvalSourceDisplayNames?.get(item.artifact.id) ?? null,
