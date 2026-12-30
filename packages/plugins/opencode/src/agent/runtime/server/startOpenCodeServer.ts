@@ -1,41 +1,22 @@
-// Both OpenCode versions initialize opencode.db. Different data folders may
-// wait for the same first healthy server in this process.
-let firstStart: Promise<void> | true | undefined;
+import { isPluginError } from '@happier-dev/plugin-sdk';
 
-export async function startOpenCodeServer<T>(
-  signal: AbortSignal,
-  start: (ready: () => void) => Promise<T>,
-): Promise<T> {
-  signal.throwIfAborted();
-  while (firstStart && firstStart !== true) {
-    const starting = firstStart;
-    let onAbort: () => void = () => {};
-    try {
-      await new Promise<void>((resolve, reject) => {
-        onAbort = () => reject(signal.reason);
-        signal.addEventListener('abort', onAbort, { once: true });
-        void starting.then(resolve);
-      });
-    } finally {
-      signal.removeEventListener('abort', onAbort);
-    }
-    signal.throwIfAborted();
-  }
+import { asRecord } from './openCodeParsing.js';
 
-  if (firstStart === true) return start(() => {});
-
-  let finish: () => void = () => {};
-  const starting = new Promise<void>(resolve => { finish = resolve; });
-  firstStart = starting;
+/**
+ * OpenCode servers started at the same moment set up one shared database, and all
+ * but one can end before they are ready. By then it exists, so one more start is enough.
+ */
+export async function startOpenCodeServer<T>(signal: AbortSignal, start: () => Promise<T>): Promise<T> {
   try {
-    return await start(() => {
-      firstStart = true;
-      finish();
-    });
-  } finally {
-    if (firstStart === starting) {
-      firstStart = undefined;
-      finish();
-    }
+    return await start();
+  } catch (error) {
+    if (signal.aborted || !endedBeforeReady(error)) throw error;
+    return await start();
   }
+}
+
+function endedBeforeReady(error: unknown): boolean {
+  if (!isPluginError(error)) return false;
+  const failure = asRecord(asRecord(error.details)?.establishmentFailure);
+  return failure?.cause === 'process_exited' && failure.afterReady !== true;
 }

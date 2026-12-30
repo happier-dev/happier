@@ -87,8 +87,7 @@ export async function withOpenCodePreflightServer<T>(
     dialect: resolution.dialect, healthPath: resolution.healthPath,
     additionalEnv: { OPENCODE_DISABLE_PRUNE: '1' }, durableLog: false,
   });
-  return await startOpenCodeServer(context.signal, ready => context.withDeclaredManagedService(spec, async (service, signal) => {
-    ready();
+  return await startOpenCodeServer(context.signal, () => context.withDeclaredManagedService(spec, async (service, signal) => {
     const transport = createOpenCodeServerTransport({ managedService: service, signal });
     const client = createOpenCodeServerClient({ transport, directory: context.cwd, dialect: resolution.dialect, signal });
     return await inspect(client);

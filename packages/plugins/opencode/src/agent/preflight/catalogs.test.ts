@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { setImmediate } from 'node:timers/promises';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentPreflightSessionControlsContributionV1, AgentPreflightSessionControlsProbeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ManagedServiceRequest, ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
 import { OPENCODE_PREFLIGHT_SESSION_CONTROLS } from './models.js';
@@ -69,80 +69,27 @@ async function probe(context: AgentPreflightSessionControlsProbeContextV1) {
 }
 
 describe('OpenCode before-session native catalogs', () => {
-  it('lets concurrent model-picker probes proceed after the first server is healthy', async () => {
-    const starts: string[] = [];
-    const cancels = new AbortController();
-    const beforeReady = new AbortController();
-    const contribution: AgentPreflightSessionControlsContributionV1 = OPENCODE_PREFLIGHT_SESSION_CONTROLS;
-    const context = (label: string, version: string, signal = new AbortController().signal) => {
-      const fixtureContext = fixture({ version }).context;
-      const started = Promise.withResolvers<void>();
-      const readiness = Promise.withResolvers<void>();
-      const scope: AgentPreflightSessionControlsProbeContextV1 = {
-        ...fixtureContext, signal,
+  it.each(['exits once', 'exits twice', 'closed picker', 'other failure'] as const)(
+    'starts a probe server again only when OpenCode ended before it was ready (%s)', async outcome => {
+      const f = fixture({ version: '1.19.6' });
+      const closed = new AbortController();
+      const exited = new PluginError({ code: 'plugin_managed_service_establishment_failed', message: 'Managed service establishment failed',
+        ...(outcome === 'other failure' ? {} : { details: { establishmentFailure: { cause: 'process_exited', exitCode: 1 } } }) });
+      let starts = 0;
+      const context: AgentPreflightSessionControlsProbeContextV1 = { ...f.context, signal: closed.signal,
         withDeclaredManagedService: async (spec, inspect) => {
-          starts.push(label);
-          started.resolve();
-          await readiness.promise;
-          signal.throwIfAborted();
-          return await fixtureContext.withDeclaredManagedService(spec, client => inspect(client, signal));
-        },
-      };
-      return { scope, started, readiness };
-    };
-    const probes = [
-      context('first-models', '1.19.0'),
-      context('modes-before-ready', '2.6.7', beforeReady.signal),
-      context('cancelled-waiter', '1.19.0', cancels.signal),
-      context('next-models', '1.19.0'),
-      context('warm-models', '1.19.0'),
-      context('warm-modes', '2.6.7'),
-    ];
-    const [first, modes, cancelled, next, warmModels, warmModes] = probes;
-    const pending: Promise<unknown>[] = [];
-    function start(index: number, kind: 'probeModels' | 'probeModes') {
-      const task = contribution[kind]!(probes[index].scope);
-      pending.push(task.catch(() => undefined));
-      return task;
-    }
-    const exited = new Error('OpenCode exited before readiness');
-    const stopped = new Error('Picker closed while starting OpenCode');
-    const aborted = new Error('Picker closed while waiting for OpenCode');
-    try {
-      const firstModels = start(0, 'probeModels');
-      await first.started.promise;
-      const secondModes = start(1, 'probeModes');
-      const cancelledModels = start(2, 'probeModels');
-      await setImmediate();
-      expect(starts).toEqual(['first-models']);
-      cancels.abort(aborted);
-      await expect(cancelledModels).rejects.toBe(aborted);
-      first.readiness.reject(exited);
-      await expect(firstModels).rejects.toBe(exited);
-      await modes.started.promise;
-      const nextModels = start(3, 'probeModels');
-      await setImmediate();
-      expect(starts).toEqual(['first-models', 'modes-before-ready']);
-
-      beforeReady.abort(stopped);
-      modes.readiness.resolve();
-      await expect(secondModes).rejects.toBe(stopped);
-      await next.started.promise;
-      next.readiness.resolve();
-      await expect(nextModels).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ id: 'native/native-selected' })]));
-
-      const a = start(4, 'probeModels');
-      const b = start(5, 'probeModes');
-      await Promise.all([warmModels.started.promise, warmModes.started.promise]);
-      expect(starts.slice(-2).sort()).toEqual(['warm-models', 'warm-modes']);
-      warmModels.readiness.resolve();
-      warmModes.readiness.resolve();
-      await Promise.all([a, b]);
-    } finally {
-      for (const probe of probes) probe.readiness.resolve();
-      await Promise.all(pending);
-    }
-  });
+          starts += 1;
+          if (starts > 1 && outcome !== 'exits twice') return await f.context.withDeclaredManagedService(spec, inspect);
+          if (outcome === 'closed picker') closed.abort();
+          throw exited;
+        } };
+      const contribution: AgentPreflightSessionControlsContributionV1 = OPENCODE_PREFLIGHT_SESSION_CONTROLS;
+      const models = contribution.probeModels!(context);
+      if (outcome === 'exits once') {
+        await expect(models).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ id: 'native/native-selected' })]));
+      } else await expect(models).rejects.toBe(exited);
+      expect(starts).toBe(outcome === 'exits once' || outcome === 'exits twice' ? 2 : 1);
+    });
 
   it('uses the scoped Account mode and generation for probe identity and every inventory', async () => {
     const f = fixture();

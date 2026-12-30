@@ -184,7 +184,7 @@ async function resolveOpenCodeServer(params: Readonly<{
     policyConfigParts: params.policyConfigParts,
   });
   const signal = params.signal ?? params.ctx.abort.signal;
-  const startManagedProcess = () => startOpenCodeServer(signal, async ready => {
+  const startManagedProcess = () => startOpenCodeServer(signal, async () => {
     const managedService = await params.ctx.managedServices.supervise(
       spec,
       { signal, ...(params.ctx.nativeLaunch ? { nativeLaunch: params.ctx.nativeLaunch } : {}) },
@@ -196,7 +196,6 @@ async function resolveOpenCodeServer(params: Readonly<{
       failureLabel: 'managed server after startup failure',
       managedServerDialect: managedServerResolution.dialect,
     });
-    ready();
     return managedService;
   });
   return { managedService: await startManagedProcess(), startManagedProcess, managedServerDialect: managedServerResolution.dialect };
