@@ -143,19 +143,21 @@ it('does not send a Run input twice when its reoffered claim arrives after provi
         },
     });
     try {
+        const materialize = target.materializeNextPendingMessageSafely;
+        if (!materialize) throw new Error('Expected the Run to expose pending materialization');
         await vi.waitFor(() => expect(Reflect.get(client, 'sessionSyncPendingInputServerContractResult')).toMatchObject({
             pendingInputProtocolVersion: 3,
         }));
         await client.activateDurableMutationDelivery();
-        await expect(target.materializeNextPendingMessageSafely()).resolves.toMatchObject({ type: 'materialized', localId });
-        const lateClaim = target.materializeNextPendingMessageSafely();
+        await expect(materialize()).resolves.toMatchObject({ type: 'materialized', localId });
+        const lateClaim = materialize();
         await reoffered.promise;
         await target.observeProviderInputSettlement({ kind: 'accepted', localId, userMessageSeq: null });
         expect(client.getCommittedUserMessageSeq(localId)).toBe(1);
         releaseClaim.resolve();
         await lateClaim;
         expect(received).toEqual([localId]);
-        await expect(target.materializeNextPendingMessageSafely()).resolves.toMatchObject({
+        await expect(materialize()).resolves.toMatchObject({
             type: 'materialized', localId: 'next-replacement',
         });
         expect(received).toEqual([localId, 'next-replacement']);
