@@ -36,7 +36,8 @@ export {
     buildClaudePredecessorMessageMeta,
     readClaudeSettingSourcesV2,
 } from '@happier-dev/protocol/agents/claude/predecessor-message-meta';
-export { readClaudeAssistantModelId } from '@happier-dev/protocol/agents/claude';
+export { decodeClaudeShellOutput, formatClaudeShellOutputMarkdown, readClaudeAssistantModelId, readClaudeShellOutputText,
+  readClaudeShellRow } from '@happier-dev/protocol/agents/claude';
 export type { ClaudeUnifiedTerminalHost, ClaudeUnifiedTerminalResponseLocation, ClaudeUnifiedTerminalResumeChoice } from '@happier-dev/protocol/agents/claude/settings-policy';
 export type { AgentSessionRuntimeCapabilities } from './agentRuntime/session.js';
 

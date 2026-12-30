@@ -1,4 +1,4 @@
-import { decodeClaudeShellOutput, readClaudeShellOutputText, readClaudeShellRow } from '@happier-dev/protocol/agents/claude';
+import { decodeClaudeShellOutput, readClaudeShellOutputText, readClaudeShellRow } from '@happier-dev/plugin-sdk/agents';
 import { normalizeNativeAskUserQuestionAnswers } from '../permissions/askUserQuestion.js';
 import { readTranscriptPeerSenderV1 } from '@happier-dev/plugin-sdk/sessions';
 import { isAsyncSubagentLaunchToolResult } from '@happier-dev/plugin-sdk/sessions/subagents';

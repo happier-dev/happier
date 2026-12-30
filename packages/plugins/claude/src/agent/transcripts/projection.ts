@@ -1,4 +1,4 @@
-import { formatClaudeShellOutputMarkdown } from '@happier-dev/protocol/agents/claude';
+import { formatClaudeShellOutputMarkdown } from '@happier-dev/plugin-sdk/agents';
 
 import { isClaudeProgressUpdate } from './thinkingDisplay.js';
 import { projectClaudeTaskLifecycleToolResult } from './taskNotification.js';
