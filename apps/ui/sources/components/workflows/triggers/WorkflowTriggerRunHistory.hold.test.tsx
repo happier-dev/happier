@@ -26,6 +26,16 @@ import {
   serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { bindAutomationV3MissedIssueEvidencePath } from '@happier-dev/protocol/automations/automationApiV3';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
+import type { TriageGetInputV1 } from '@happier-dev/triage-protocol/v1';
+import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../../../../../packages/plugins/triage/src/corpus/collections/ids';
+import { toCorpusStoredValue } from '../../../../../../packages/plugins/triage/src/corpus/collections/rowCodec';
+import { createTestkitCorpusCollections } from '../../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support';
+import { registeredTriageActionHandler } from '../../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support';
+import { PluginSurfaceDestinationNavigationBindingProvider, type PluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 
 // Only Home HTTP/credentials and navigation leave the real path.
@@ -37,6 +47,16 @@ vi.mock('expo-router', async () => {
     params: () => ({}),
     router: { push: routerPush },
   }).module;
+});
+// The computer that runs PRs & Issues' Actions; Triage's own handlers answer below it. Every other Action stays real.
+const runTriageAction = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+  return { ...original, createFrontDoorActionExecute: (...args: Parameters<typeof original.createFrontDoorActionExecute>) => {
+    const execute = original.createFrontDoorActionExecute(...args);
+    return Object.assign((async (actionId, input, context) => actionId === ACTION_INVOKE_ACTION_ID_V1
+      ? await runTriageAction(input) : await execute(actionId, input, context)) as typeof execute, execute);
+  } };
 });
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -261,6 +281,62 @@ it('explains a recorded watcher failure after the source has recovered', async (
   expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.history.watcherError'));
   await screen.pressByTestIdAsync(`${row}-toggle`);
   expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.history.watcherErrorReason'));
+});
+
+it('opens the missed issue for a reader whose connection can read it, and keeps only the reason for one whose can’t', async () => {
+  const fixture = createTriageSourceV1Fixture();
+  const { entryRef } = fixture.detailInput.observation;
+  const { collections, control } = createTestkitCorpusCollections();
+  control.sourceInstances.seed(toCorpusStoredValue({
+    instanceTag: `a${'0'.repeat(42)}`, sourceQualifiedId: `${entryRef.source.pluginId}/${entryRef.source.localId}`,
+    lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1, configured: fixture.configuredInstance,
+  }));
+  let readable = true;
+  const context = { surface: 'ui', signal: new AbortController().signal, services: {
+    storage: { account: { collection: () => collections.sourceInstances } },
+    targetedContributions: { observeForSelf: () => ({
+      readCurrent: async () => ({ contributions: [{
+        contributor: { pluginId: entryRef.source.pluginId, contributionId: entryRef.source.localId },
+        descriptor: fixture.descriptor, operations: { get: {} },
+      }] }),
+      dispose() {},
+    }) },
+    actions: { executeAdmittedTargetedOperation: async (_handle: unknown, input: TriageGetInputV1) =>
+      readable ? fixture.getResult : { kind: 'absent', localRef: input.localRef } },
+  } } as unknown as PluginInvocationContext;
+  runTriageAction.mockImplementation(async ({ action, input }) => ({
+    ok: true, result: await registeredTriageActionHandler(action.localId)(input, context) }));
+  home.answer(serverId, bindAutomationV3MissedIssueEvidencePath('hourly', 'no-computer'), { body: {
+    envelope: { t: 'plain', v: { entryRef, sourceInstanceId: 'automation-webhook-binding' } } } });
+  answerDispositions([{ v: 1, id: 'no-computer', automationId: 'hourly', triggerId, disposition: 'source_unavailable',
+    reasonCode: 'noEnabledAssignment', observedAt: Date.now() - 60_000, contentLocked: false }]);
+  const openSurface = vi.fn(async (_request: unknown, _account: unknown) => ({ ok: true as const }));
+  const screen = await renderScreen(<PluginSurfaceDestinationNavigationBindingProvider
+    binding={{ targetKind: 'app', openSurface, registerOwner: () => () => {} } as unknown as PluginSurfaceDestinationNavigationBinding}>
+    <WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />
+  </PluginSurfaceDestinationNavigationBindingProvider>);
+  const row = 'session-work-trigger-history:hourly-disposition:no-computer';
+  await waitForHomeGovernance(() => expect(screen.findByTestId(`${row}-toggle`)).not.toBeNull());
+  await screen.pressByTestIdAsync(`${row}-toggle`);
+  await waitForHomeGovernance(() => expect(screen.findByTestId(`${row}-issue-open`)).not.toBeNull());
+  expect(screen.getTextContent()).toContain('Replace the duplicated normalizer');
+  expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.history.noComputerReason'));
+
+  await screen.pressByTestIdAsync(`${row}-issue-open`);
+  await waitForHomeGovernance(() => expect(openSurface).toHaveBeenCalled());
+  expect(openSurface.mock.calls[0]![0]).toMatchObject({ input: { entryRef,
+    sourceInstance: { sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId } } });
+  expect(openSurface.mock.calls[0]![1]).toEqual({ serverId, accountId: 'account-a' });
+
+  await screen.pressByTestIdAsync(`${row}-toggle`);
+  readable = false;
+  runTriageAction.mockClear();
+  await screen.pressByTestIdAsync(`${row}-toggle`);
+  await waitForHomeGovernance(() => expect(runTriageAction).toHaveBeenCalled());
+  await flushHookEffects();
+  expect(screen.findByTestId(`${row}-issue-open`)).toBeNull();
+  expect(screen.getTextContent()).not.toContain('Replace the duplicated normalizer');
+  expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.history.noComputerReason'));
 });
 
 it('says that no computer was set when the event arrived, at the step where it stopped', async () => {

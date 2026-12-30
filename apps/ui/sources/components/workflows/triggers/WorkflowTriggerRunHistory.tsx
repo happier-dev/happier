@@ -49,6 +49,7 @@ import { useOpenedWorkflowRunDetail } from '../run/useOpenedWorkflowRunDetail';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { formatWorkflowInputValue } from '@/sync/domains/workflows/workflowInputText';
 import { TriggerEventDiagnostic } from './TriggerEventDiagnostic';
+import { MissedIssueLine } from './MissedIssueLine';
 import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { useOptionalPluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
@@ -930,6 +931,10 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                                     <View style={[dispositionStyles.why, isWide ? dispositionStyles.whyWide : null]}>
                                         <DispositionChain entry={entry} quietOutcome={quietOutcome} retriesObservation={retriesObservation}
                                             testID={`${rowTestId}-chain`} />
+                                        {entry.disposition === 'source_unavailable' && entry.reasonCode === NO_COMPUTER_REASON && read.accountLifetime ? (
+                                            <MissedIssueLine automationId={entry.automationId} dispositionId={entry.id}
+                                                accountLifetime={read.accountLifetime} testID={`${rowTestId}-issue`} />
+                                        ) : null}
                                         {linkedRunId && eventRef && entry.contentLocked && !folderArrival ? (
                                             <DispositionEventContent automationId={entry.automationId} runId={linkedRunId}
                                                 accountLifetime={read.accountLifetime} folderArrival={false} />
