@@ -187,8 +187,8 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
     const initialSessionId = params.session.sessionId;
     const bindingsByMessageId = new Map<string, ActiveCheckpointBinding>();
     const attributionRegistry = params.attributionRegistry ?? defaultWorktreeAttributionRegistry;
-    // One foreground turn is admitted at a time. Terminal publication joins its
-    // capture and turn-start alias, including a reply that finishes before capture.
+    // The prompt-loop fallback and Session teardown join preparation, including
+    // when a tool-free reply finishes before its checkpoint capture.
     let checkpointPreparation: Promise<void> = Promise.resolve();
     // Repository discovery is one exec round trip through the Machine's exec service. Prepare it while the
     // Session is idle (at start and when each turn ends) so a send waits only for the baseline capture.
@@ -228,6 +228,12 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
     function endAttributionInterval(binding: ActiveCheckpointBinding): void {
         if (binding.attributionInterval) {
             attributionRegistry.end(binding.attributionInterval);
+        }
+    }
+
+    function findTurnBinding(turnId: string): [string, ActiveCheckpointBinding] | undefined {
+        for (const entry of bindingsByMessageId) {
+            if (entry[1].turnId === turnId) return entry;
         }
     }
 
@@ -288,9 +294,24 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
 
     const lifecycle: RepositoryCheckpointPromptLifecycle = {
         async publishTurnChangeSet(publication) {
+            if (publication.hasToolActivity === false) {
+                // A tool-free turn needs no final worktree capture. Keep its opening
+                // checkpoint for rewind and retire the binding before fallback cleanup.
+                checkpointPreparation = checkpointPreparation.then(() => {
+                    const match = findTurnBinding(publication.turnChangeSet.turnId);
+                    if (!match) return;
+                    const [messageId, binding] = match;
+                    bindingsByMessageId.delete(messageId);
+                    endAttributionInterval(binding);
+                    prepareContext();
+                });
+                await publishRuntimeTurnChangeSet({ ...publication, session: params.session, provider: params.provider, source: params.source });
+                return;
+            }
             await checkpointPreparation;
-            for (const [messageId, binding] of bindingsByMessageId) {
-                if (binding.turnId !== publication.turnChangeSet.turnId) continue;
+            const match = findTurnBinding(publication.turnChangeSet.turnId);
+            if (match) {
+                const [messageId, binding] = match;
                 bindingsByMessageId.set(messageId, { ...binding, publication });
                 // Keep the combined durable write inside the original native terminal
                 // projection: a refused transcript write must still fail that turn.
@@ -398,9 +419,10 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
             return started;
         },
         async onTurnFinal({ messageId, turnId, status, sequence }) {
+            await checkpointPreparation;
             const activeBinding = bindingsByMessageId.get(messageId);
             bindingsByMessageId.delete(messageId);
-            if (!activeBinding) { prepareContext(); return; }
+            if (!activeBinding) return;
             const binding: ActiveCheckpointBinding = { ...activeBinding, finalSequence: sequence };
             let capturedAttributionScope: RepositoryCheckpointAttributionScope | null = null;
             /**
@@ -431,13 +453,6 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
                         ? 'message_start'
                         : 'unavailable';
             try {
-                // With no tool activity the repository diff can only describe other
-                // writers. Keep the captured baseline for rewind, without a recap.
-                if (binding.publication?.hasToolActivity === false) {
-                    await publishRuntimeTurnChangeSet({ ...binding.publication,
-                        session: params.session, provider: params.provider, source: params.source });
-                    return;
-                }
                 if (binding.unavailableReason || !binding.context) {
                     await emitProjectedDiff({
                         binding,

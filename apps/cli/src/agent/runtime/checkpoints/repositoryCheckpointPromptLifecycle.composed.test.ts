@@ -37,6 +37,7 @@ import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
  * test can interleave a peer capture interval at the exact final-capture and diff boundaries.
  */
 const checkpointBoundaryHooks = vi.hoisted(() => ({
+    beforeMessageCapture: null as null | (() => Promise<void>),
     beforeFinalCapture: null as null | (() => void),
     beforeDiff: null as null | (() => Promise<void>),
     beforeAlias: null as null | (() => Promise<void>),
@@ -53,6 +54,9 @@ vi.mock('@/scm/checkpoints/gitCheckpointAdapter', async (importOriginal) => {
                 return await actual.gitCheckpointAdapter.alias(request);
             },
             async capture(request: Parameters<typeof actual.gitCheckpointAdapter.capture>[0]) {
+                if (request.checkpointRef.phase === 'message-start') {
+                    await checkpointBoundaryHooks.beforeMessageCapture?.();
+                }
                 if (request.checkpointRef.phase === 'turn-final') {
                     checkpointBoundaryHooks.beforeFinalCapture?.();
                 }
@@ -272,34 +276,58 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
         }
     });
 
-    it('joins a zero-tool terminal that arrives before baseline resolution', async () => {
+    it.each([
+        { kind: 'turn-complete', agentTurnId: 'native-turn' },
+        { kind: 'turn-failed', agentTurnId: 'native-turn', diagnostic: { code: 'provider_error', severity: 'error' } },
+        { kind: 'turn-cancelled', agentTurnId: 'native-turn', cause: 'user' },
+    ] as const)('projects $kind for a turn without tools while Git is still capturing its baseline', async event => {
         const repoRoot = await createGitRepo();
         const { session, messages } = createMessageCapturingSession('fast-zero-tool');
         const entered = createDeferred<void>();
         const release = createDeferred<void>();
-        session.fetchEarliestCommittedUserMessageLocalId = async () => {
-            entered.resolve(); await release.promise; return 'message';
+        checkpointBoundaryHooks.beforeMessageCapture = async () => {
+            entered.resolve();
+            await release.promise;
         };
+        const source = { protocol: 'native', agent: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
         const lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: repoRoot,
-            provider: 'claude', source: { protocol: 'native', agent: { pluginId: 'happier.agent.claude', localId: 'claude' } } });
+            provider: 'claude', source });
+        const bridge = createKeyedStreamedTranscriptBridge({ provider: 'claude', createSessionForStream: () => session });
+        const project = createRuntimeTranscriptProjector();
+        const tracker = new NormalizedToolTurnChangeTracker({ provider: 'claude' });
+        const facts: Array<{ turnId: string; changedFiles: boolean | null }> = [];
+        let sequence = 0;
+        const projectEvent = (input: Record<string, unknown>) => project({
+            session, provider: 'claude', runtimeMessageDeltaBridge: bridge, normalizedToolTurnChangeTracker: tracker,
+            toolNormalizationSource: source, publishTurnChangeSet: lifecycle.publishTurnChangeSet,
+            onTurnChangeFacts: result => facts.push(result),
+            event: AgentSessionRuntimeEventSchema.parse({ sessionId: session.sessionId, turnId: 'turn', emittedAtMs: ++sequence, sequence, ...input }),
+        });
         const capturing = Promise.resolve(lifecycle.onBeforePromptDispatch?.({ messageId: 'message' }));
         let starting: Promise<void> | undefined;
-        let terminal: Promise<void> | undefined;
+        let terminal: ReturnType<typeof projectEvent> | undefined;
         try {
             await entered.promise;
             starting = Promise.resolve(lifecycle.onTurnStarted?.({ messageId: 'message', turnId: 'turn', sequence: 1 }));
-            let settled = false;
-            terminal = lifecycle.publishTurnChangeSet({ eventKind: 'turn-complete', hasToolActivity: false,
-                turnChangeSet: { sessionId: session.sessionId, turnId: 'turn', seqRange: { startSeqInclusive: 1, endSeqInclusive: 2 },
-                    status: 'completed', provider: 'claude', derivedAt: 1, files: [] } }).then(() => { settled = true; });
-            await new Promise<void>(resolve => setImmediate(resolve));
-            expect(settled).toBe(false);
+            await projectEvent({ kind: 'turn-start', startedBy: 'host' });
+            let projected = false;
+            terminal = projectEvent(event).then(result => {
+                projected = result.projected;
+                return result;
+            });
+            await vi.waitFor(() => expect(projected).toBe(true));
+            expect(facts).toEqual([{ turnId: 'turn', changedFiles: false }]);
             release.resolve();
             await Promise.all([capturing, starting, terminal]);
+            await lifecycle.onTurnFinal?.({ messageId: 'message', turnId: 'turn', status: 'unknown', sequence });
             expect(messages.filter(message => message.type === 'tool-call' && message.name === 'Diff')).toHaveLength(0);
+            const refs = buildRepositoryCheckpointRefs({ scopeId: `${session.sessionId}:${repoRoot}`, messageId: 'message', turnId: 'turn' });
+            expect(await runGit(repoRoot, ['show', `${refs.turnStart!.ref}:tracked.txt`])).toBe('initial');
         } finally {
             release.resolve();
             await Promise.allSettled([capturing, starting, terminal]);
+            checkpointBoundaryHooks.beforeMessageCapture = null;
+            bridge.clear();
             await lifecycle.onSessionEnd?.();
             await rm(repoRoot, { recursive: true, force: true });
         }
