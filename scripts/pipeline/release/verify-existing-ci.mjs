@@ -7,13 +7,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
+import { isAlphaSourceBranch } from './lib/public-release-rings.mjs';
 import { projectSourceSuiteReuse, resolveSourceSuiteReuse } from './source-suite-evidence.mjs';
 
 const CANONICAL_CI_WORKFLOW = 'tests.yml';
 
 /** @param {{sourceBranch: string; sourceProfile?: string}} expected */
 function releaseCiEvent(expected) {
-  return expected.sourceBranch === 'v0.3' && expected.sourceProfile !== 'hotfix'
+  return isAlphaSourceBranch(expected.sourceBranch) && expected.sourceProfile !== 'hotfix'
     ? 'workflow_dispatch'
     : 'push';
 }
@@ -175,7 +176,9 @@ export async function main(argv = process.argv.slice(2)) {
   const sourceBranch = String(values['source-branch'] ?? '').trim();
   if (!/^[^/\s]+\/[^/\s]+$/u.test(repository)) throw new Error('--repository must be owner/repo');
   if (!/^[0-9a-f]{40}$/u.test(sourceSha)) throw new Error('--source-sha must be a full lowercase commit ID');
-  if (!['v0.3', 'dev', 'preview', 'main'].includes(sourceBranch)) throw new Error('--source-branch must be v0.3, dev, preview, or main');
+  if (!isAlphaSourceBranch(sourceBranch) && !['dev', 'preview', 'main'].includes(sourceBranch)) {
+    throw new Error('--source-branch must be v0.3, candidate/*, dev, preview, or main');
+  }
   if (workflow !== CANONICAL_CI_WORKFLOW) throw new Error('Release source evidence requires canonical tests.yml');
   const expected = { repository, sourceSha, sourceBranch, sourceProfile };
   const requestedRunId = String(values['run-id'] ?? '').trim();

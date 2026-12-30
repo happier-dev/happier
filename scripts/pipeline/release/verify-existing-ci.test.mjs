@@ -121,6 +121,15 @@ test('alpha attestation writes evidence only for successful canonical manual CI 
     assert.deepEqual(requests[0], ['gh', ['api', 'repos/happier-dev/happier/actions/runs/123']]);
     assert.equal(requests.length, label === 'trusted' ? 2 : 1);
   }
+  const candidate = args.with(args.indexOf('v0.3'), 'candidate/alpha-1');
+  response = { ...trustedRun, head_branch: 'candidate/alpha-1' };
+  assert.equal((await main(candidate)).sourceBranch, 'candidate/alpha-1');
+  await assert.rejects(main(args), /not a successful canonical workflow_dispatch CI/);
+  for (const overrides of [{ head_branch: 'candidate/other' }, { event: 'push' }, { head_sha: 'b'.repeat(40) }]) {
+    response = { ...trustedRun, head_branch: 'candidate/alpha-1', ...overrides };
+    await assert.rejects(main(candidate), /not a successful canonical workflow_dispatch CI/);
+  }
+  await assert.rejects(main(args.with(args.indexOf('v0.3'), 'feature/alpha-1')), /--source-branch must be/);
   response = trustedRun;
   for (const invalid of [
     { ...sourceProof, lanes: [sourceProof.lanes[0]] },

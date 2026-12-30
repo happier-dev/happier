@@ -112,4 +112,7 @@ test('manual v0.3 uses the last successful dispatch or the requested ancestor, o
   assert.equal(await resolveGateBaseSha({ ...input, baseSha: first }), first);
   assert.equal(await resolveGateBaseSha({ ...input, baseSha: 'HEAD' }), '');
   assert.equal(await resolveGateBaseSha({ ...input, ghApi: githubApi({ runs: [] }).ghApi }), '');
+  const candidate = githubApi({ runs: [] });
+  assert.equal(await resolveGateBaseSha({ ...input, branch: 'candidate/alpha-1', ghApi: candidate.ghApi }), '');
+  assert.match(candidate.requests[0], /event=workflow_dispatch&branch=candidate%2Falpha-1&status=success/);
 });
