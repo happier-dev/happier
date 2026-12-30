@@ -1,11 +1,12 @@
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen } from '@/dev/testkit';
 import React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { installPublicShareViewerCommonModuleMocks } from './publicShareViewerTestHelpers';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
-import { adoptHomeProfile, setActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import PublicShareViewerScreen from '@/app/(app)/share/[token]';
@@ -27,7 +28,28 @@ vi.mock('@/components/sessions/transcript/TranscriptList', async () => {
     } };
 });
 
-// Only the network is replaced: the App is open signed out, on another address than the saved Home.
+const native = vi.hoisted(() => ({ origin: '', binding: '', endpointNumber: 0, stop: vi.fn(async () => {}) }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        prepareBinding: async (origin: string) => origin === native.origin
+            ? { status: 'ready', bindingId: native.binding } : { status: 'unbound' },
+        startEndpoint: async (_origin: string, bindingId: string) => ({
+            handle: `endpoint-${++native.endpointNumber}`, capability: bindingId, port: 0, direct: true,
+        }),
+        stopEndpoint: native.stop,
+        isEndpointListening: async () => true,
+    },
+}));
+
+const keptAddress = 'https://share-second.test:8443/happier';
+const sharePath = '/v1/public-share/';
+const certificateHeader = 'x-happier-home-client-certificate-admission';
+const requests: Array<{ kept: boolean; certificate: boolean; authorization: boolean }> = [];
+let expectedIdentity = '';
+let identityRequests = 0;
+let requiresCertificate = false;
+
+// The response boundary models the Home's requirement for a client certificate.
 const share = vi.fn<(path: string) => Response | Promise<Response>>();
 let restoreStorage: () => void;
 let homeAddress = '';
@@ -36,9 +58,24 @@ beforeEach(async () => {
     const fixture = createDirectoryHttpFixture();
     setRuntimeFetch(async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
-        const path = `${url.pathname}${url.search}`;
-        if (!path.startsWith('/v1/public-share/')) return fixture.request(url.origin, path, init);
-        expect(new Headers(init?.headers).has('authorization')).toBe(false);
+        const headers = new Headers(init?.headers);
+        const exactAddress = url.href.startsWith(`${keptAddress}/`);
+        const path = `${exactAddress ? url.pathname.slice(new URL(keptAddress).pathname.length) : url.pathname}${url.search}`;
+        const certificate = native.binding !== '' && headers.get(certificateHeader) === native.binding;
+        if (exactAddress && path === '/v1/features') {
+            identityRequests++;
+            if (!certificate) return new Response(null, { status: 400 });
+            expect(headers.has('authorization')).toBe(false);
+            return Response.json(createRootLayoutFeaturesResponse({ capabilities: {
+                serverIdentity: { serverIdentityId: expectedIdentity },
+            } }));
+        }
+        if (!path.includes(sharePath)) return fixture.request(url.origin, path, init);
+        requests.push({ kept: exactAddress, certificate, authorization: headers.has('authorization') });
+        if (requiresCertificate && (!exactAddress || !certificate)) {
+            return new Response('No required SSL certificate was sent', { status: 400 });
+        }
+        expect(headers.has('authorization')).toBe(false);
         expect(url.origin).toBe(homeAddress);
         return share(path);
     });
@@ -47,12 +84,44 @@ beforeEach(async () => {
     homeAddress = new URL(home.serverUrl).origin;
     await setActiveServerId(home.id, { scope: 'device' });
 });
-afterEach(() => { restoreStorage(); share.mockReset(); transcript.props = null; });
+afterEach(() => {
+    restoreStorage();
+    share.mockReset();
+    transcript.props = null;
+    native.origin = '';
+    native.binding = '';
+    native.stop.mockClear();
+    requests.length = 0;
+    expectedIdentity = '';
+    identityRequests = 0;
+    requiresCertificate = false;
+});
+
+async function selectProtectedHome(knownHome: boolean) {
+    requiresCertificate = true;
+    native.origin = new URL(keptAddress).origin;
+    native.binding = 'first-choice';
+    homeAddress = native.origin;
+    const { home: { connectionDescriptor: descriptor } } = createDirectoryHttpFixture();
+    expectedIdentity = descriptor.homeServerIdentityId;
+    const profile = knownHome ? await adoptHomeProfile({
+        descriptor,
+        source: 'manual',
+        descriptorAuthority: 'current_connection_observation',
+        addressSelection: {
+            serverIdentityId: descriptor.homeServerIdentityId,
+            canonicalServerUrl: descriptor.canonicalServerUrl,
+            enteredUrl: keptAddress,
+            useCanonical: false,
+        },
+    }) : await upsertServerProfile({ serverUrl: keptAddress });
+    await setActiveServerId(profile.id, { scope: 'device' });
+}
 
 const open = () => renderScreen(<InjectedAuthProvider credentials={null}><PublicShareViewerScreen /></InjectedAuthProvider>);
 const owner = { username: 'ada', firstName: 'Ada', lastName: null, avatar: null };
 
-it('asks for consent, opens the transcript and its older page without an account', async () => {
+function installConsentAndMessages(loadOlder?: () => Response) {
     const row = (seq: number) => ({ id: `m${seq}`, seq, localId: null, createdAt: seq, updatedAt: seq,
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `hello ${seq}` } } } });
     share.mockImplementation(path => {
@@ -66,9 +135,13 @@ it('asks for consent, opens the transcript and its older page without an account
             owner, accessLevel: 'view', encryptedDataKey: null, isConsentRequired: true, messagesAccessToken: 'page-grant',
         });
         return url.searchParams.has('beforeSeq')
-            ? Response.json({ messages: [row(1)], hasMore: false, nextBeforeSeq: null })
+            ? (loadOlder?.() ?? Response.json({ messages: [row(1)], hasMore: false, nextBeforeSeq: null }))
             : Response.json({ messages: [row(2)], hasMore: true, nextBeforeSeq: 2 });
     });
+}
+
+it('asks for consent, opens the transcript and its older page without an account', async () => {
+    installConsentAndMessages();
     const screen = await open();
     try {
         await vi.waitFor(() => expect(screen.findByTestId('public-share-accept'), screen.getTextContent()).not.toBeNull());
@@ -79,6 +152,79 @@ it('asks for consent, opens the transcript and its older page without an account
         await vi.waitFor(() => expect(transcript.props?.messages).toHaveLength(2));
         // The list holds the reader's place by row id, so a row on screen keeps its id.
         expect(transcript.props!.messages[1]!.id).toBe(onScreen);
+    } finally { await screen.unmount(); }
+});
+
+it.each([true, false])('opens and pages a protected share at the exact saved address (known Home: %s)', async (knownHome) => {
+    await selectProtectedHome(knownHome);
+    const readingOlder = createDeferred<void>();
+    const finishOlder = createDeferred<void>();
+    installConsentAndMessages(() => {
+        const response = new Response(null, { headers: { 'content-type': 'application/json' } });
+        response.json = async () => {
+            readingOlder.resolve();
+            await finishOlder.promise;
+            return { messages: [], hasMore: false, nextBeforeSeq: null };
+        };
+        return response;
+    });
+
+    const screen = await open();
+    try {
+        await vi.waitFor(() => expect(requests).toHaveLength(1));
+        const protectedRead = { kept: true, certificate: true, authorization: false };
+        expect(requests[0]).toEqual(protectedRead);
+        await vi.waitFor(() => expect(screen.findByTestId('public-share-accept')).not.toBeNull());
+        await screen.pressByTestIdAsync('public-share-accept');
+        await vi.waitFor(() => expect(transcript.props?.messages).toHaveLength(1));
+        await vi.waitFor(() => expect(native.stop).toHaveBeenCalledTimes(2));
+
+        const page = screen.findByTestId('transcript')!.props.loadOlder();
+        try {
+            await readingOlder.promise;
+            expect(native.stop).toHaveBeenCalledTimes(2);
+            expect(requests).toEqual(Array.from({ length: 4 }, () => protectedRead));
+        } finally {
+            finishOlder.resolve();
+            await page;
+        }
+        expect(native.stop).toHaveBeenCalledTimes(3);
+    } finally { await screen.unmount(); }
+
+    native.binding = 'replacement-choice';
+    const reopened = await open();
+    try {
+        await vi.waitFor(() => expect(reopened.findByTestId('public-share-accept')).not.toBeNull());
+        expect(requests).toHaveLength(5);
+        expect(requests[4]?.certificate).toBe(true);
+        await vi.waitFor(() => expect(native.stop).toHaveBeenCalledTimes(4));
+        expect(identityRequests).toBe(knownHome ? 4 : 0);
+    } finally { await reopened.unmount(); }
+});
+
+it('does not send a share link to the wrong Home at the saved address', async () => {
+    await selectProtectedHome(true);
+    expectedIdentity = '00000000-0000-4000-8000-000000000001';
+    const screen = await open();
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('public-share-home-unavailable')).not.toBeNull());
+        expect(requests).toHaveLength(0);
+        expect(identityRequests).toBe(1);
+        expect(native.stop).toHaveBeenCalledTimes(1);
+    } finally { await screen.unmount(); }
+});
+
+it('uses the kept address when only the canonical address has a certificate', async () => {
+    await selectProtectedHome(true);
+    native.origin = new URL(createDirectoryHttpFixture().home.connectionDescriptor.canonicalServerUrl).origin;
+    requiresCertificate = false;
+    installConsentAndMessages();
+
+    const screen = await open();
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('public-share-accept')).not.toBeNull());
+        expect(requests).toEqual([{ kept: true, certificate: false, authorization: false }]);
+        expect(native.stop).not.toHaveBeenCalled();
     } finally { await screen.unmount(); }
 });
 

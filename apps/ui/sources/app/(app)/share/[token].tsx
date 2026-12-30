@@ -25,6 +25,7 @@ import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import { PaneHeaderScrollScope } from '@/components/appShell/panes/paneHeaderScroll';
 import type { Message } from "@happier-dev/session-core/messages";
 import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { createHomeIdentityMismatchFailure } from '@/auth/flows/authenticationFailure';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import {
     createServerFetchAtEndpoint,
@@ -33,7 +34,10 @@ import {
     ServerFetchAbortedForServerSwitchError,
     StaleServerGenerationError,
 } from '@/sync/http/client';
-import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
+import { verifyHomeEndpointIdentity } from '@/sync/api/capabilities/serverFeaturesClient';
+import { resolveIndependentHttpsServerOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
+import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
+import { isServerRuntimeTransportPublished, resolveActiveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { runtimeFetch } from '@/utils/system/runtimeFetch';
@@ -141,9 +145,8 @@ type PublicShareReader = Readonly<{
 }>;
 
 /**
- * Reads a public link from the Home in use. A saved Home publishes its transport only with a sign-in, so
- * without one this visit admits the Home itself, as sign-in and Team invitations do. A signed-in person's
- * bearer only ever travels over that published transport.
+ * A signed-out visit owns any certificate lease through the last response body it reads.
+ * A published address can already be in use before a signed-in connection prepares its certificate.
  */
 async function openPublicShareReader(home: PublicShareHome, signedIn: boolean): Promise<PublicShareReader> {
     const close = async () => {};
@@ -162,39 +165,72 @@ async function openPublicShareReader(home: PublicShareHome, signedIn: boolean): 
             close,
         };
     }
-    const target = signedIn || isServerRuntimeTransportPublished(snapshot) ? null
-        : resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: home.serverId });
-    if (!target) {
-        const read: PublicShareReader['read'] = async (path, headers) => {
-            const current = requireHome();
-            try {
-                return await createServerFetchForActiveServer(current)(path, { method: 'GET', headers }, { includeAuth: signedIn, retry: 'none' });
-            } catch (cause) {
-                // The same Home learned a new fact about itself, or its connection was set up: ask again.
-                const interrupted = cause instanceof ServerFetchAbortedForServerSwitchError
-                    || (cause instanceof StaleServerGenerationError && requireHome().generation !== current.generation);
-                if (!interrupted) throw cause;
-                return await read(path, headers);
-            }
-        };
-        return { read, close };
-    }
 
-    const admitted = await acquireHomeAuthenticationTransport({
-        serverIdentityId: target.serverIdentityId, canonicalServerUrl: target.canonicalServerUrl, certificateScope: 'home',
-    });
-    const request = createServerFetchAtEndpoint({
-        endpointUrl: target.endpointUrl,
-        ...admitted.transport,
-        runtimeOrigin: admitted.transport.runtimeOrigin ?? undefined,
-        serverId: target.serverId,
-        credentials: null,
-        isCurrent: () => isSameHome(getActiveServerSnapshot(), home),
-    });
-    return {
-        read: (path, headers) => request(path, { method: 'GET', headers }, { includeAuth: false, retry: 'none' }),
-        close: () => admitted.close().catch(() => {}),
+    const read: PublicShareReader['read'] = async (path, headers) => {
+        const current = requireHome();
+        try {
+            return await createServerFetchForActiveServer(current)(path, { method: 'GET', headers }, { includeAuth: signedIn, retry: 'none' });
+        } catch (cause) {
+            // The same Home learned a new fact about itself, or its connection was set up: ask again.
+            const interrupted = cause instanceof ServerFetchAbortedForServerSwitchError
+                || (cause instanceof StaleServerGenerationError && requireHome().generation !== current.generation);
+            if (!interrupted) throw cause;
+            return await read(path, headers);
+        }
     };
+    const activeReader = { read, close };
+    if (signedIn || snapshot.carrier === 'iroh') return activeReader;
+
+    const published = isServerRuntimeTransportPublished(snapshot);
+    const exactAddress = published ? resolveIndependentHttpsServerOrigin(resolveActiveServerRuntimeOrigin(snapshot)) : null;
+    const target = !published || exactAddress
+        ? resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: home.serverId }) : null;
+    const connection = exactAddress
+        ? { runtimeOrigin: exactAddress }
+        : target && { serverIdentityId: target.serverIdentityId, canonicalServerUrl: target.canonicalServerUrl };
+    if (!connection) return activeReader;
+
+    const admitted = await acquireHomeAuthenticationTransport({ ...connection, certificateScope: 'home' });
+    const release = () => admitted.close().catch(() => {});
+    try {
+        requireHome();
+        if (exactAddress) {
+            const { certificateEndpoint } = admitted.transport;
+            if (!certificateEndpoint) {
+                await release();
+                return activeReader;
+            }
+            if (target) {
+                const identity = await verifyHomeEndpointIdentity({
+                    canonicalServerUrl: target.canonicalServerUrl,
+                    runtimeOrigin: exactAddress,
+                    serverIdentityId: target.serverIdentityId,
+                    serverId: target.serverId,
+                    certificateEndpoint,
+                    redirect: 'error',
+                    reuseVerifiedHttps: true,
+                });
+                if (identity.kind === 'identity_mismatch') throw createHomeIdentityMismatchFailure();
+                if (identity.kind !== 'verified') throw new ServerScopedTransportUnavailableError();
+            }
+        }
+
+        const request = createServerFetchAtEndpoint({
+            endpointUrl: target?.endpointUrl ?? snapshot.serverUrl,
+            ...admitted.transport,
+            runtimeOrigin: admitted.transport.runtimeOrigin ?? undefined,
+            serverId: target?.serverId ?? snapshot.serverId,
+            credentials: null,
+            isCurrent: () => isSameHome(getActiveServerSnapshot(), home),
+        });
+        return {
+            read: (path, headers) => request(path, { method: 'GET', headers }, { includeAuth: false, retry: 'none' }),
+            close: release,
+        };
+    } catch (error) {
+        await release();
+        throw error;
+    }
 }
 
 export function resolvePublicShareTokenParam(
