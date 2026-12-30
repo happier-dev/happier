@@ -352,6 +352,7 @@ type PtySession = {
   byteMode: ByteMode;
   ended: boolean;
   exit: Readonly<{ exitCode: number | null; signal: number | null }> | null;
+  clientDetached?: true;
   lastActivityAtMs: number;
   guardWarning?: TerminalGuardWarning;
   urlDetector?: ReturnType<typeof createTerminalUrlDetector>;
@@ -369,6 +370,12 @@ type PtySession = {
   /** The size each viewer last asked for. */
   viewerSizes: Map<string, Readonly<{ cols: number; rows: number }>>;
 };
+
+function endsWithLine(ring: TerminalByteRing, line: string): boolean {
+  const maxBytes = Buffer.byteLength(line) + 2;
+  const { chunks } = ring.read({ byteOffset: ring.bounds().totalBytesWritten - maxBytes, maxBytes, maxChunks: maxBytes });
+  return Buffer.concat(chunks.map(chunk => chunk.bytes)).toString('utf8').trimEnd().endsWith(line);
+}
 
 function canReplayRecordedLaunch(session: PtySession): boolean {
   return !!session.recordedRestart && !session.hasPostLaunchInput;
@@ -1007,6 +1014,9 @@ export function createTerminalPtySessionManager(params: Readonly<{
         session.viewerSizes.clear();
         session.ended = true;
         session.exit = { exitCode: e.exitCode ?? null, signal: typeof e.signal === 'number' ? e.signal : null };
+        if (e.exitCode && input.launchProcess?.detachNotice && endsWithLine(session.byteRing, input.launchProcess.detachNotice)) {
+          session.clientDetached = true;
+        }
         wakeByteStreamReads(session);
         const leftGroupId = session.pty?.ownedProcessGroupId;
         if (session.finiteHold && leftGroupId && leftGroupId > 1 && !params.stopProcessTree) {
@@ -1272,6 +1282,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
           byteOffset: nextByteOffset,
           exitCode: session.exit.exitCode,
           signal: session.exit.signal,
+          ...(session.clientDetached ? { detached: true as const } : {}),
         });
         deliveredExit = true;
       }
@@ -1372,6 +1383,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
         byteOffset: streamNextByteOffset,
         exitCode: raw.exit.exitCode,
         signal: raw.exit.signal,
+        ...(getSession(raw.terminalId)?.clientDetached ? { detached: true as const } : {}),
       });
       deliveredExit = true;
     }

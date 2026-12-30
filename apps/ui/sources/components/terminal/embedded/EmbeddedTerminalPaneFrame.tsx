@@ -123,6 +123,11 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps, retry:
                 kind: 'line',
                 reason: describeActionOperationStatusLabel({ kind: 'host', value: controller.operationState }),
             };
+            if (controller.exitDetached) return {
+                kind: 'line', reason: t('terminalWorkspace.states.detached'),
+                ...(canOfferTerminalRestart(controller)
+                    ? { action: { label: t('terminalWorkspace.states.emptyAction'), onPress: () => controller.requestRestart() } } : {}),
+            };
             return {
                 kind: 'line',
                 // Native PTYs may pair a signal with a placeholder zero exit code. A signal

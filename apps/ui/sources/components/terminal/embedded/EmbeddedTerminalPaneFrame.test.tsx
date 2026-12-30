@@ -262,6 +262,24 @@ describe('EmbeddedTerminalPaneFrame states (terminal lab ST)', () => {
         expect(requestRestart).toHaveBeenCalledTimes(1);
     });
 
+    it('says that a shell the person left keeps running, and offers another terminal', async () => {
+        const requestRestart = vi.fn();
+        const screen = await renderScreen(React.createElement(EmbeddedTerminalPaneFrame, {
+            title: 'web',
+            chrome: 'none',
+            controller: makeController({ status: 'exited', exitCode: 1, exitDetached: true, requestRestart }),
+            surface: React.createElement('TerminalSurface'),
+            testIdPrefix: 'term',
+            platformOS: 'web',
+        }));
+        const line = screen.getTextContent();
+        expect(line).toContain('terminalWorkspace.states.detached');
+        expect(line).not.toContain('tools.structuredResult.exit');
+        expect(line).not.toContain('terminalWorkspace.states.restart');
+        screen.findByTestId('term-state-line-action')?.props.onPress();
+        expect(requestRestart).toHaveBeenCalledTimes(1);
+    });
+
     it('presents a borrowed read-only output as a light log: no title row, no Reset, Refresh, paste, selection copy or Restart', async () => {
         const screen = await renderScreen(React.createElement(EmbeddedTerminalPaneFrame, {
             title: 'test',

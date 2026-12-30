@@ -143,6 +143,7 @@ export function useMachineTerminalSession(params: Readonly<{
     }> | null>(null);
     const [exitCode, setExitCode] = React.useState<number | null>(retainedExit?.exitCode ?? null);
     const [exitSignal, setExitSignal] = React.useState<number | null>(retainedExit?.signal ?? null);
+    const [exitDetached, setExitDetached] = React.useState(retainedExit?.detached === true);
     const operationLifetime = admission.lifetime;
     React.useEffect(() => {
         if (status !== 'exited' || !params.readOnly || !operationLifetime?.isCurrent()) return;
@@ -287,7 +288,7 @@ export function useMachineTerminalSession(params: Readonly<{
         hydrateOnRender: false,
         onPreviewOutput: params.onAttachedOutput ? onAttachedOutput : undefined,
     });
-    const recordTerminalExit = React.useCallback((exit?: Readonly<{ exitCode: number | null; signal: number | null }>) => {
+    const recordTerminalExit = React.useCallback((exit?: Readonly<{ exitCode: number | null; signal: number | null; detached?: true }>) => {
         const state = updateSurfaceState(current => ({
             ...current,
             exit: { ...(exit ?? current.exit ?? { exitCode: null, signal: null }), scope: attachmentScopeRef.current },
@@ -295,6 +296,7 @@ export function useMachineTerminalSession(params: Readonly<{
         if (state.exit) observedExitRef.current = { terminalKey: params.terminalKey, exit: state.exit };
         setExitCode(state.exit?.exitCode ?? null);
         setExitSignal(state.exit?.signal ?? null);
+        setExitDetached(state.exit?.detached === true);
         setStatus('exited');
     }, [params.terminalKey, updateSurfaceState]);
     const handleMissingTerminal = React.useCallback((code: string | null | undefined) => {
@@ -605,6 +607,7 @@ export function useMachineTerminalSession(params: Readonly<{
                 resetAutoRetryState();
                 setExitCode(retainedExit.exitCode);
                 setExitSignal(retainedExit.signal);
+                setExitDetached(retainedExit.detached === true);
                 setStatus('exited');
                 hydrateTerminalRendererIfNeeded();
                 return true;
@@ -815,6 +818,7 @@ export function useMachineTerminalSession(params: Readonly<{
             setStatus(retainedExit ? 'exited' : 'connected');
             setExitCode(retainedExit?.exitCode ?? null);
             setExitSignal(retainedExit?.signal ?? null);
+            setExitDetached(retainedExit?.detached === true);
 
             const carrier = createMachineRpcTerminalStreamCarrier({
                 machineId: params.machineId,
@@ -891,7 +895,8 @@ export function useMachineTerminalSession(params: Readonly<{
                 onExit: (event) => {
                     writeDecodedStreamProjection(terminalPreviewDecoderRef.current.flush());
                     terminalStreamDoneRef.current = true;
-                    recordTerminalExit({ exitCode: event.exitCode, signal: event.signal });
+                    recordTerminalExit({ exitCode: event.exitCode, signal: event.signal,
+                        ...(event.detached ? { detached: true as const } : {}) });
                 },
             });
             terminalStreamRuntimeRef.current = runtime;
@@ -1335,6 +1340,7 @@ export function useMachineTerminalSession(params: Readonly<{
         errorReason: refusal !== null && refusal.code === error ? refusal.reason : undefined,
         exitCode,
         exitSignal,
+        exitDetached,
         outputRetention: outputBelongsToAccount
             && outputRetention?.terminalId === terminalIdRef.current ? outputRetention : null,
         connectionLost: status === 'error' && hasEstablishedTerminalRef.current && !accessWithdrawn,

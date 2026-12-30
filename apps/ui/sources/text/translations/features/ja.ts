@@ -22331,6 +22331,7 @@ const terminalWorkspaceTranslations = { ja: {
         },
         states: {
             exited: ({ title }: { title: string }) => `${title} が終了しました`,
+            detached: "このシェルから離れました。シェルは動き続けています。",
             offlineRunning: "そこで実行していたコマンドは、まだ動いている可能性があります。",
             asleepNothingRuns: "次に起動するまで、そこでは何も実行されません。",
             offlineEmpty: "マシンが戻ると、ターミナルを開けます。",

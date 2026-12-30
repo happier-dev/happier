@@ -22,6 +22,8 @@ export type TerminalLaunchProcess = Readonly<{
   initialInput?: string;
   /** Initial input is a user-supplied shell command, rather than a login prompt response. */
   recordedShellCommand?: true;
+  /** What this client prints last when the person leaves the shell and it keeps running. */
+  detachNotice?: string;
 }>;
 
 export type MemberTerminalLaunchContext = MemberAgentCliLaunchContext & Readonly<{ homeApplicationUrl?: string }>;

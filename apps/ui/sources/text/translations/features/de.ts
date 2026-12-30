@@ -22106,6 +22106,7 @@ const terminalWorkspaceTranslations = { de: {
         ...en.terminalWorkspace,
         states: {
             ...en.terminalWorkspace.states,
+            detached: "Du hast diese Shell verlassen. Sie läuft weiter.",
             offlineRunning: "Dort gestartete Befehle laufen möglicherweise noch.",
             asleepNothingRuns: "Bis zum nächsten Start läuft dort nichts.",
             offlineEmpty: 'Du kannst ein Terminal öffnen, sobald der Rechner wieder erreichbar ist.',

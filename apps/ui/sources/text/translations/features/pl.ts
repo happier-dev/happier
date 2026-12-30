@@ -22423,6 +22423,7 @@ const terminalWorkspaceTranslations = { pl: {
         },
         states: {
             exited: ({ title }: { title: string }) => `${title}: zakończono`,
+            detached: "Opuszczono tę powłokę. Nadal działa.",
             offlineRunning: "Uruchomione tam polecenia mogą nadal działać.",
             asleepNothingRuns: "Nic tam nie działa do ponownego uruchomienia.",
             offlineEmpty: "Otworzysz terminal, gdy maszyna wróci.",

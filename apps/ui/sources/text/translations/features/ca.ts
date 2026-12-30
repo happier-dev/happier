@@ -22408,6 +22408,7 @@ const terminalWorkspaceTranslations = { ca: {
         },
         states: {
             exited: ({ title }: { title: string }) => `${title} ha acabat`,
+            detached: "Has sortit d’aquest shell. Continua en marxa.",
             offlineRunning: "Les ordres que hi havia en marxa potser encara s’executen.",
             asleepNothingRuns: "No s’hi executa res fins que torni a arrencar.",
             offlineEmpty: "Podràs obrir un terminal quan la màquina torni.",

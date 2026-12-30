@@ -24,7 +24,7 @@ export type TerminalSurfaceState = Readonly<{
     detectedUrl: DaemonTerminalStreamEventUrl | null;
     outputRetention?: TerminalOutputRetention;
     /** Observed native termination, retained with this process's output across view remounts. */
-    exit?: Readonly<{ exitCode: number | null; signal: number | null; scope: ServerAccountScope | null }>;
+    exit?: Readonly<{ exitCode: number | null; signal: number | null; detached?: true; scope: ServerAccountScope | null }>;
     /** Ephemeral same-surface renderer handoff; matching/counts belong to the new renderer. */
     find?: Pick<TerminalFindSnapshot, 'open' | 'query' | 'options'>;
 }>;

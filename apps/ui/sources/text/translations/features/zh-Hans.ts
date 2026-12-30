@@ -22271,6 +22271,7 @@ const terminalWorkspaceTranslations = { 'zh-Hans': {
         },
         states: {
             exited: ({ title }: { title: string }) => `${title} 已退出`,
+            detached: "你已离开此 Shell，它仍在运行。",
             offlineRunning: "在那里启动的命令可能仍在运行。",
             asleepNothingRuns: "在它再次启动之前，那里不会运行任何内容。",
             offlineEmpty: "机器恢复后，你就可以打开终端。",

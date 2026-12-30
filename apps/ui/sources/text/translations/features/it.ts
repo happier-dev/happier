@@ -22395,6 +22395,7 @@ const terminalWorkspaceTranslations = { it: {
         },
         states: {
             exited: ({ title }: { title: string }) => `${title}: terminato`,
+            detached: "Hai lasciato questa shell. Continua a funzionare.",
             offlineRunning: "I comandi avviati lì potrebbero essere ancora in esecuzione.",
             asleepNothingRuns: "Lì non viene eseguito nulla finché non si riavvia.",
             offlineEmpty: "Potrai aprire un terminale quando la macchina tornerà.",

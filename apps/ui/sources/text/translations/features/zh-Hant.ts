@@ -22292,6 +22292,7 @@ const terminalWorkspaceTranslations = { 'zh-Hant': {
         },
         states: {
             exited: ({ title }: { title: string }) => `${title} 已結束`,
+            detached: "你已離開此 Shell，它仍在執行。",
             offlineRunning: "在那裡啟動的命令可能仍在執行。",
             asleepNothingRuns: "在它再次啟動之前，那裡不會執行任何內容。",
             offlineEmpty: "機器恢復後，你就可以開啟終端機。",

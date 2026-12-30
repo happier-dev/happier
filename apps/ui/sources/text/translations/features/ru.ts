@@ -22434,6 +22434,7 @@ const terminalWorkspaceTranslations = { ru: {
         },
         states: {
             exited: ({ title }: { title: string }) => `${title}: завершено`,
+            detached: "Вы вышли из этой оболочки. Она продолжает работать.",
             offlineRunning: "Запущенные там команды, возможно, ещё выполняются.",
             asleepNothingRuns: "До следующего запуска там ничего не выполняется.",
             offlineEmpty: "Терминал можно будет открыть, когда машина вернётся.",

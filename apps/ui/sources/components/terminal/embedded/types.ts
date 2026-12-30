@@ -29,6 +29,8 @@ export type EmbeddedTerminalPaneController = Readonly<{
     exitCode?: number | null;
     /** Native termination signal; zero means the process was not signalled. */
     exitSignal?: number | null;
+    /** The person left the shell; it keeps running where it was opened. */
+    exitDetached?: boolean;
     /** Canonical operation outcome, when this borrowed PTY belongs to an operation. */
     operationState?: ActionOperationSnapshotV1['state'] | null;
     /** The existing Stop control is pending or has an accepted request, not settlement. */

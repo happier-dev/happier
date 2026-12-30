@@ -1722,6 +1722,31 @@ describe('TerminalPtySessionManager', () => {
     }]);
   });
 
+  it.each([
+    { name: 'left the shell', output: ['/ # sleep 600 &\r\n', 'read escape ', 'sequence\r\n'], exitCode: 1, detachNotice: 'read escape sequence', detached: true },
+    { name: 'ended the shell with a failure', output: ['read escape sequence\r\n', '/ # exit 1\r\n'], exitCode: 1, detachNotice: 'read escape sequence' },
+    { name: 'left another program', output: ['read escape sequence\r\n'], exitCode: 1 },
+  ])('says in the exit frame whether the person $name', async ({ output, exitCode, detachNotice, detached }) => {
+    const provider = new FakePtyProvider();
+    const manager = createTerminalPtySessionManager({ ptyProvider: provider, env: { SHELL: '/bin/bash' }, platform: 'linux',
+      config: { bufferMaxBytes: 10_000, bufferMaxEvents: 100, urlParseBufferLimit: 1024, maxWriteChunkBytes: 1024, defaultCols: 80, defaultRows: 24 } });
+    const ensured = await manager.ensure({ terminalKey: 'k-detach', cwd: '/tmp', cols: 80, rows: 24,
+      launchProcess: { file: 'docker', args: ['exec'], ...(detachNotice ? { detachNotice } : {}) } });
+    if (!ensured.ok) throw new Error('expected ok');
+    const pty = provider.spawned[0]!.pty;
+    for (const text of output) pty.emitData(Buffer.from(text));
+    pty.emitExit({ exitCode });
+
+    const read = { terminalId: ensured.terminalId, maxBytes: 1024, maxFrames: 10 };
+    const first = manager.readByteStream({ ...read, byteOffset: 0 });
+    if (!first.ok) throw new Error('expected ok');
+    const exit = { t: 'exit', terminalId: ensured.terminalId, byteOffset: first.nextByteOffset, exitCode, signal: null,
+      ...(detached ? { detached } : {}) };
+    expect(first.frames.at(-1)).toEqual(exit);
+    // A window that opens later without room for more output reads the same end.
+    expect(manager.readByteStream({ ...read, byteOffset: first.nextByteOffset, creditBytes: 0 })).toMatchObject({ frames: [exit] });
+  });
+
   it('keeps byte-stream reads open when the exit frame is deferred by the frame budget', async () => {
     const provider = new FakePtyProvider();
     const manager = createTerminalPtySessionManager({
