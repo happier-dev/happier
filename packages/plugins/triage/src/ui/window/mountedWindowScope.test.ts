@@ -20,7 +20,6 @@ import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1S
 import type { TriageDataActionContext } from '../../actions/dataContext.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { getInternalTask, type TaskList } from '../../internalTasks/source.js';
-import { projectSessionWorkTasksV1 } from '../../sessions/work/sessionWorkTasksSection.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { normalizeTriageSourceSessionLinksCoverageV1, REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
 import { REVIEW_ACCOUNT_DATA_INSTANCE_V1 } from '../../reviews/source.js';
@@ -665,7 +664,7 @@ it('pushes one external Task transition into both mounted projections with one r
 });
 
 
-it('updates Session Work on exact Task link, unlink, claim and removal pushes', async () => {
+it('updates the Tasks of a Session on exact Task link, unlink, claim and removal pushes', async () => {
   const scope = createSharedScope();
   const taskScope = { accountId: 'account-a', serverId: 'home-a' };
   const selectedSession = { ...taskScope, sessionId: 'session-a' };
@@ -719,11 +718,10 @@ it('updates Session Work on exact Task link, unlink, claim and removal pushes', 
   } };
   const lease = acquireTriageListWindow(host, scope, undefined, data);
   const snapshot = () => readTriageListWindowSnapshot(host, scope);
-  const workIds = () => projectSessionWorkTasksV1({
-    sessionId: selectedSession.sessionId,
-    rows: snapshot().window?.rows ?? [],
-    taskProjection: snapshot().taskProjection,
-  }).map(row => row.entryRef.entryId).sort();
+  const workIds = () => (snapshot().taskProjection?.entries ?? []).filter(({ claim, result }) =>
+    claim?.attemptBinding.sessionId === selectedSession.sessionId
+      || (result.kind !== 'failed' && result.links.some(entry => entry.sessionId === selectedSession.sessionId)))
+    .map(entry => entry.entryRef.entryId).sort();
   const push = (value: typeof current) => {
     current = value;
     listener?.({ kind: 'internalTasks', accountId: taskScope.accountId,

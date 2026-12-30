@@ -85,8 +85,7 @@ import {
 import { loadMoreTriageListWindow, readTriageListWindowReadOwner, readTriageListWindowSnapshot, refreshTriageListWindow, subscribeToTriageListWindow } from './window/mountedWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralSharedScope.test-support.js';
 import { renderSurface as renderShellSurface } from './surface.js';
-import { TRIAGE_TASK_DETAIL_DESTINATION_V1, TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '../composer/openEntryDetails.js';
-import { renderSurface as renderSessionWorkTasks } from '../sessions/work/sessionWorkTasksSection.js';
+import { TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '../composer/openEntryDetails.js';
 import { TRIAGE_SHELL_FILL_TEST_ID_V1, TRIAGE_SHELL_LIST_REGION_TEST_ID_V1, TriageListShell } from './shell/root.js';
 import type { PluginUiDataClient, PluginUiCollectionQuerySnapshot } from '@happier-dev/plugin-ui/data';
 import { CORPUS_SOURCE_INSTANCES_COLLECTION, CORPUS_SESSION_LINKS_COLLECTION, CORPUS_USER_MARKS_COLLECTION } from '../corpus/collections/definitions.js';
@@ -1426,7 +1425,7 @@ describe('the mounted PRs & Issues surface', () => {
         expect(harness.state.sessionReads).toBe(initialRead === 'failed' ? 4 : 1);
     });
 
-    it('opens a claimed personal task from Session Work and dismisses it back to My tasks', async () => {
+    it('closes a claimed personal task opened from elsewhere back to My tasks', async () => {
         const sessionId = 'claimed-task-session';
         const scope = { serverId: 'home-a', accountId: 'account-a' };
         const task: TaskList['todos'][number] = {
@@ -1440,18 +1439,10 @@ describe('the mounted PRs & Issues surface', () => {
             status: 'ok', scope, todos: [task], undoneOrder: [task.id], completedOrder: [],
         }) });
         const context = sourceContextFixture(harness);
-        const work = await mountSurface(renderSessionWorkTasks, harness, 'linked-task-session-work',
-            { ...context, target: { kind: 'session', sessionId } }, { recordSurfaceOpens: true });
-        await settleWindow('view', work);
-        const row = (await work.getAllByRole('button')).find(target => target.name?.includes(task.title));
-        if (row === undefined) throw new Error('Missing claimed task in Session Work');
-        await act(async () => { await work.press(row); });
-        const [opened] = harness.surfaceOpens;
-        expect(opened?.view).toEqual(TRIAGE_TASK_DETAIL_DESTINATION_V1);
-        expect(parseTriageRouteSubPathV1(opened?.subPath)).toMatchObject({ selection: entryRef, filters: { tasks: 'mine' } });
-
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'mine' }, selection: entryRef });
         const shell = await mountSurface(renderShellSurface, harness, 'linked-task-return', context,
-            { subPath: opened?.subPath, tasksDestination: true });
+            { subPath, tasksDestination: true });
         await settleWindow('view', shell);
         const close = harness.publishedContexts.at(-1)?.commands?.find(command => command.command.kind === 'executeAction'
             && TriageMountedUiInputV1Schema.parse(command.command.input).operation.kind === 'closeDetail');
@@ -1462,7 +1453,8 @@ describe('the mounted PRs & Issues surface', () => {
                 .toEqual({ status: 'applied' });
         });
         expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))).toMatchObject({ selection: null, filters: { tasks: 'mine' } });
-        await expect(shell.getByText(task.title)).resolves.toBeDefined();
+        // The list of this destination stands there again, with what its source lists.
+        await visibleTexts(shell, ['Replace the duplicated normalizer']);
     });
 
     it('keeps a pinned Task out of Ready to take until its own record is free, then shows it once', async () => {
