@@ -20828,6 +20828,7 @@ const shareSheetTranslations = { pl: {
                 personalRuns: 'Uruchomienia i wyzwalacze zostają u osoby, która je uruchamia.',
                 privateWorkflowConnection: ({ step, connection }) => `Krok „${step}” korzysta z Twojego prywatnego połączenia ${connection}. Wybierz udostępniony model lub użyj opcji „Z wejścia”, aby inni mogli go uruchomić.`,
                 privateWorkflowConnections: ({ count }) => `Liczba kroków korzystających z Twoich prywatnych połączeń: ${count}. Wybierz udostępnione modele lub użyj opcji „Z wejścia”, aby inni mogli je uruchomić.`,
+                builtPictures: 'To, co zbudowano, należy do tego projektu. Zaproszone tu osoby widzą też te zdjęcia.',
                 teamRuns: 'Zespół widzi każde uruchomienie.',
                 roleLive: 'Twoje zmiany docierają do wszystkich, którym udostępniono.',
                 profileSecrets: 'Ustawienia wstępne odwołują się do zapisanych sekretów; ich wartości nie są przesyłane.',

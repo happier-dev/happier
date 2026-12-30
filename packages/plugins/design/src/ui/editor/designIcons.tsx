@@ -39,6 +39,11 @@ const PATHS = {
   chevD: '<path d="m6 9 6 6 6-6"/>',
   chevUD: '<path d="m8 9 4-4 4 4M8 15l4 4 4-4"/>',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>',
+  /** The app's own eye and note, for what stands beside words rather than on a tool. */
+  look: '<path d="M2 8s4.477-5 10-5 10 5 10 5"/><path d="M21.544 13.045c.304.426.456.64.456.955s-.152.529-.456.955C20.178 16.871 16.689 21 12 21s-8.178-4.129-9.544-6.045C2.152 14.529 2 14.315 2 14s.152-.529.456-.955C3.822 11.129 7.311 7 12 7s8.178 4.129 9.544 6.045Z"/><circle cx="12" cy="14" r="3"/>',
+  /** A comment said about a built picture, with its tail where the pin on the picture has it. */
+  said: '<path d="M12 4a8 8 0 0 1 0 16H5l1.3-2.6A8 8 0 0 1 12 4Z"/>',
+  note: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8.2h.01"/>',
   sidebar:
     '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9.5 5v14"/>',
   inspector:
@@ -150,6 +155,7 @@ const PATHS = {
   blend: '<circle cx="9.5" cy="12" r="6"/><circle cx="14.5" cy="12" r="6"/>',
   dash: '<path d="M4 12h3M10.5 12h3M17 12h3"/>',
   info: '<circle cx="12" cy="12" r="8.25"/><path d="M12 11v5M12 8h.01"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4l2 2"/>',
   focus: '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><circle cx="12" cy="12" r="2.2"/>',
   line: '<path d="M5 19 19 5"/>',
   arrowShape: '<path d="M5 19 19 5M10 5h9v9"/>',

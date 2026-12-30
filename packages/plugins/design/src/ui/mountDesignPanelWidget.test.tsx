@@ -671,7 +671,7 @@ describe('mounted Design panel result', () => {
     it('keeps an action failure through passive focus and clears it on a successful retry', async () => {
         const panel = await fixture(async () => get({ finished: true, output: { variants: [candidate(0, centered)] } }));
         panel.onImplement.mockRejectedValueOnce(new Error('Could not send this revision.'));
-        const implement = panel.button('Implement');
+        const implement = panel.button('Build this');
         await act(async () => implement.click());
         expect(panel.element.textContent).toContain('Could not send this revision.');
         await act(async () => implement.focus());
@@ -689,7 +689,7 @@ describe('mounted Design panel result', () => {
                 title: ref.revision.headerVersion === revised.headerVersion ? 'Revised pricing' : 'Original pricing', work: createPricingHeroResult() }),
             undefined, { readDisplayedRevision });
         panel.onImplement.mockRejectedValueOnce(new Error('The receiving Session is unavailable.'));
-        await act(async () => panel.button('Implement').click());
+        await act(async () => panel.button('Build this').click());
         const outside = document.createElement('button');
         document.body.append(outside);
         onTestFinished(() => outside.remove());
@@ -697,13 +697,13 @@ describe('mounted Design panel result', () => {
         saved = true;
         readDisplayedRevision.mockClear();
         await act(async () => {
-            panel.button('Implement').dispatchEvent(new MouseEvent('pointerover', { bubbles: true, relatedTarget: outside }));
-            panel.button('Implement').focus();
+            panel.button('Build this').dispatchEvent(new MouseEvent('pointerover', { bubbles: true, relatedTarget: outside }));
+            panel.button('Build this').focus();
         });
         expect.soft(readDisplayedRevision).toHaveBeenCalledTimes(0);
         expect(panel.element.textContent).toContain('The receiving Session is unavailable.');
         readDisplayedRevision.mockClear();
-        await act(async () => panel.button('Implement').click());
+        await act(async () => panel.button('Build this').click());
         expect(readDisplayedRevision).toHaveBeenCalledTimes(1);
         expect(panel.onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ ref: { ...centered, revision: revised } }));
         expect(panel.tab(1).getAttribute('aria-label')).toContain('Revised pricing');
@@ -806,7 +806,7 @@ describe('mounted Design panel result', () => {
         expect(panel.tab(2).getAttribute('aria-label')).toContain('Pricing comparison');
         await act(async () => panel.tab(2).click());
         expect(panel.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Pricing that grows with your team');
-        await act(async () => panel.button('Implement').click());
+        await act(async () => panel.button('Build this').click());
         expect(panel.onImplement.mock.calls.map(([selection]) => selection)).toEqual([
             expect.objectContaining({ ref: split, frameId: 'f1' }),
         ]);
@@ -956,7 +956,7 @@ describe('mounted Design panel result', () => {
         await act(async () => opened[0]!.resolve({ artifactId: centered.artifactId, revision: centered.revision,
             title: 'First finished preview', work: createPricingHeroResult() }));
         expect(titles()).toEqual([expect.stringContaining('First finished preview')]);
-        await act(async () => panel.button('Implement').click());
+        await act(async () => panel.button('Build this').click());
         expect(panel.onImplement).toHaveBeenCalledWith(expect.objectContaining({ ref: centered, frameId: 'f1' }));
         await act(async () => opened[1]!.resolve({ artifactId: split.artifactId, revision: split.revision,
             title: 'Second finished preview', work: createPricingHeroResult() }));
@@ -1252,7 +1252,7 @@ describe('mounted Design panel result', () => {
             expect(text()).not.toContain(raw);
             expect(text()).not.toContain('was saved but couldn’t be opened');
             expect([...panel.element.querySelectorAll('button')].some(button => /^Open .+ again$/u.test(button.textContent?.trim() ?? ''))).toBe(false);
-            expect(panel.button('Implement').disabled).toBe(true);
+            expect(panel.button('Build this').disabled).toBe(true);
             expect(panel.button('Refine').disabled).toBe(true);
         };
         checkExpired();
@@ -1265,7 +1265,7 @@ describe('mounted Design panel result', () => {
         expect(text()).toContain(raw);
         expect(text()).not.toContain(recovery);
         await act(async () => panel.button('Open Round 2 again').click());
-        expect(panel.button('Implement').disabled).toBe(false);
+        expect(panel.button('Build this').disabled).toBe(false);
     });
 
     it.each(['disabled', 'empty'])('refreshes a successful %s engine list from the card setup', async (first) => {
@@ -1363,7 +1363,7 @@ describe('mounted Design panel result', () => {
             launchInput, undefined, undefined, { explore });
         expect(partial.button('Change parts')).toBeUndefined();
         await act(async () => partial.tab(1).click());
-        await act(async () => partial.button('Implement').click());
+        await act(async () => partial.button('Build this').click());
         expect(partial.onImplement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ref: centered }));
     });
 
@@ -1407,7 +1407,7 @@ describe('mounted Design panel result', () => {
             ref: { serverId: session.serverId, artifactId: centered.artifactId }, expectedRevision: head, bodyVersion: centered.revision.bodyVersion,
         }, expect.anything());
         expect(deviceState).toHaveBeenCalledWith(expect.objectContaining({ operation: 'write', value: { revision: restored, showing: 'refined' } }), expect.anything());
-        await act(async () => button('Implement')!.click());
+        await act(async () => button('Build this')!.click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.mixHandoff, expect.objectContaining({
             displayedSelection: 'refined',
             destination: expect.objectContaining({ revision: restored }),
@@ -1514,7 +1514,7 @@ describe('mounted Design panel result', () => {
         await act(async () => panel.tab(3).click());
         expect(panel.element.querySelector('[role=alert]')?.textContent).toContain('Artifact revision is unavailable.');
         expect(panel.button('Open in Details').disabled).toBe(true);
-        expect(panel.button('Implement').disabled).toBe(true);
+        expect(panel.button('Build this').disabled).toBe(true);
         await act(async () => panel.tab(4).click());
         expect(panel.element.querySelector('[role=alert]')?.textContent).toContain('The model stopped.');
         await act(async () => panel.tab(2).click());
@@ -1648,7 +1648,7 @@ describe('mounted Design panel result', () => {
         }), expect.anything());
         expect(button('Select parts')).toBeDefined();
         expect(button('Refine')).toBeDefined();
-        await act(async () => button('Implement')!.click());
+        await act(async () => button('Build this')!.click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.mixHandoff, expect.objectContaining({
             sessionId: session.sessionId, variants: [], displayedSelection: 'drawn',
             destination: { ref: { serverId: session.serverId, artifactId: centered.artifactId },
@@ -2094,7 +2094,7 @@ describe('mounted Design panel result', () => {
             const started = executeAction.mock.calls.find(([id]) => id === DESIGN_ACTION_IDS.panelStart)?.[1];
             expect(started).toMatchObject({ previous: { runId, round: 1 }, improve: { revision: accepted, frameId } });
             expect(started).not.toHaveProperty('brief');
-            await act(async () => button('Implement')!.click());
+            await act(async () => button('Build this')!.click());
             expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.mixHandoff, expect.objectContaining({
                 displayedSelection: 'refined', destination: expect.objectContaining({ revision: accepted }),
             }), expect.anything());
@@ -2123,7 +2123,7 @@ describe('mounted Design panel result', () => {
             expect(shown()).toContain('As drawn');
             await act(async () => button('Your refinement')!.click());
         }
-        await act(async () => button('Implement')!.click());
+        await act(async () => button('Build this')!.click());
         const sent = await deliveredFrame(proposalHome);
         expect(sent).toMatchObject({
             destination: { ref: { serverId: session.serverId, artifactId: variant.artifactId },
@@ -2185,7 +2185,7 @@ describe('mounted Design panel result', () => {
         await act(async () => button('Refine latest')?.click());
         expect.soft(button('Close refinement')).toBeUndefined();
         await expect(displayed.read(centered, centered.revision, { signal: lifetime.signal })).resolves.toMatchObject({ revision: chosen });
-        await act(async () => button('Implement')!.click());
+        await act(async () => button('Build this')!.click());
         expect(executeAction).toHaveBeenLastCalledWith(DESIGN_ACTION_IDS.mixHandoff, expect.objectContaining({
             destination: expect.objectContaining({ revision: chosen }),
         }), expect.anything());
@@ -2262,7 +2262,7 @@ describe('mounted Design panel result', () => {
         const wanted = state === 'original retained' ? original : state === 'offline' ? selection : head;
         expect(element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain(
             state === 'original retained' ? 'As drawn' : state === 'offline' ? 'Previous refinement' : 'Latest drawing');
-        await act(async () => button('Implement')!.click());
+        await act(async () => button('Build this')!.click());
         expect(await deliveredFrame(home)).toMatchObject({ destination: { ref, revision: wanted } });
     });
 
@@ -2346,7 +2346,7 @@ describe('mounted Design panel result', () => {
         await act(async () => receipt.resolve());
 
         async function implement(surface: typeof card) {
-            const button = [...surface.element.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Implement');
+            const button = [...surface.element.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Build this');
             expect(button).toBeDefined();
             await act(async () => button!.click());
             expect(await deliveredFrame(home)).toMatchObject({
@@ -2367,7 +2367,7 @@ describe('mounted Design panel result', () => {
         expect(asDrawn).toBeDefined();
         await act(async () => asDrawn.click());
         expect(remounted.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('As drawn');
-        const restored = [...remounted.element.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Implement')!;
+        const restored = [...remounted.element.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Build this')!;
         await act(async () => restored.click());
         expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.mixHandoff).at(-1)?.[1]).toMatchObject({
             destination: { ref, revision: original },
@@ -2396,7 +2396,7 @@ describe('mounted Design panel result', () => {
         const rendered = details.element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent;
         expect.soft(rendered).toContain('As drawn');
         const implementInDetails = [...details.element.querySelectorAll('button')]
-            .find(item => /^Implement(?: #\d+)?$/.test(item.textContent?.trim() ?? ''));
+            .find(item => /^Build this(?: #\d+)?$/.test(item.textContent?.trim() ?? ''));
         expect(implementInDetails).toBeDefined();
         const handoffsBeforeDetails = executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.mixHandoff).length;
         await act(async () => implementInDetails!.click());
@@ -2420,7 +2420,7 @@ describe('mounted Design panel result', () => {
         expect(handoffCount()).toBe(beforeRefresh);
         expect(details.element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent).toContain('Their revision');
         const updatedImplement = [...details.element.querySelectorAll('button')]
-            .find(item => /^Implement(?: #\d+)?$/.test(item.textContent?.trim() ?? ''))!;
+            .find(item => /^Build this(?: #\d+)?$/.test(item.textContent?.trim() ?? ''))!;
         await act(async () => updatedImplement.click());
         expect(handoffCount()).toBe(beforeRefresh + 1);
         expect(await deliveredFrame(home)).toMatchObject({
@@ -2433,7 +2433,7 @@ describe('mounted Design panel result', () => {
         const embedded = await mount('widget', launchInput);
         await act(async () => button(embedded, 'Refine').click());
         const editableImplement = (surface: typeof card) => [...surface.element.querySelectorAll<HTMLButtonElement>('[data-dce-root] button, .dce-dfoot button')]
-            .find(item => /^Implement(?: #\d+)?$/.test(item.textContent?.trim() ?? ''));
+            .find(item => /^Build this(?: #\d+)?$/.test(item.textContent?.trim() ?? ''));
         const drawing = (surface: typeof card) => surface.element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent;
         const editText = async (author: string, text: string) => {
             await runEdit({ ref, expectedRevision: revision(), frameId: 'f1',
@@ -2529,7 +2529,7 @@ describe('mounted Design panel result', () => {
         expect(saved.bodyVersion).toBe(4);
         const savedFrame = home.rows.get(ref.artifactId)!.frames.f1!;
         const implement = [...element.querySelectorAll<HTMLButtonElement>('[data-dce-root] button, .dce-dfoot button')]
-            .find(item => /^Implement(?: #\d+)?$/.test(item.textContent?.trim() ?? ''));
+            .find(item => /^Build this(?: #\d+)?$/.test(item.textContent?.trim() ?? ''));
         expect(implement).toBeDefined();
         await act(async () => implement!.click());
         expect(home.sends).toHaveLength(1);
@@ -2847,7 +2847,7 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(preview?.style.width).toBe('511px');
         const drawing = preview?.querySelector('.dpc-host')?.shadowRoot;
         expect(drawing?.querySelector<HTMLElement>('[data-sc-frame]')?.style.getPropertyValue('--sc-mix')).toBe('#123');
-        await page.click('Implement');
+        await page.click('Build this');
         expect((await deliveredFrame(native)).bundle.destination.viewports).toEqual([
             { id: 'bp-511', width: 511, height: 844 },
         ]);
@@ -4030,7 +4030,7 @@ describe('Design Panel journeys from the mounted card', () => {
         await act(async () => findVariantTab(after.element, 2)?.click());
         await after.pick(['ArrowDown', ' ']);
         await after.click('Mix');
-        await after.click('Implement');
+        await after.click('Build this');
         expect(await deliveredFrame(native)).toMatchObject({
             destination: { ref: destination.ref, revision: revised },
             bundle: { destination: { frame: { layerTree: { nodes: { copy: { text: 'The revised headline' } } } } } },
@@ -5266,7 +5266,7 @@ describe('Design Panel journeys from the mounted card', () => {
         const drawing = card.element.querySelector('.dpc-live .dpc-host')?.shadowRoot;
         const expected = first === 1 ? ['Yearly title', 'Monthly title'] : ['Monthly title', 'Yearly title'];
         expect([...drawing?.querySelectorAll('header') ?? []].map(node => node.textContent)).toEqual(expected);
-        await card.click('Implement');
+        await card.click('Build this');
         const sent = DesignFrameV1Schema.parse((await deliveredFrame(native)).bundle.destination.frame);
         const destination = first === 1 ? 'destination' : 'first';
         const chosen = native.rows.get(destination)!.frames[frameId]!.layerTree.roots[0]!;
@@ -5368,17 +5368,17 @@ describe('Design Panel journeys from the mounted card', () => {
             expect(native.revisions.get('destination')?.bodyVersion).toBe(2);
             expect(native.sends).toEqual([]);
         }
-        await page.click('Implement');
+        await page.click('Build this');
         const statusText = [...page.element.querySelectorAll('[role="status"]')].map(status => status.textContent?.trim());
         expect(statusText).toContain('Waiting for approval before it is sent.');
         expect(page.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Replacement headline');
         expect(native.sends).toHaveLength(0);
-        await page.click('Implement');
+        await page.click('Build this');
         expect(page.element.textContent).toContain('Not sent.');
         expect(drawing.textContent).toContain('Replacement headline');
         expect(native.sends).toHaveLength(0);
         refuseSend = true;
-        await page.click('Implement');
+        await page.click('Build this');
         expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({
             errorCode: refusal.errorCode, requestId: refusal.requestId,
         }), expect.anything());
@@ -5386,7 +5386,7 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(drawing.textContent).toContain('Replacement headline');
         expect(native.sends).toHaveLength(0);
         refuseSend = false;
-        await page.click('Implement');
+        await page.click('Build this');
         expect(handoffAttempts).toBe(4);
         expect(native.sends).toHaveLength(1);
         const delivery = native.sends[0] as { session: unknown; input: ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input'] };
@@ -5421,7 +5421,7 @@ describe('Design Panel journeys from the mounted card', () => {
             expect(findVariantTab(page.element, 2)?.getAttribute('aria-label')).not.toContain('selected');
             expect(findVariantTab(page.element, 3)?.getAttribute('aria-label')).not.toContain('selected');
             await open(1);
-            await page.click('Implement');
+            await page.click('Build this');
             const fromCard = native.sends[1] as typeof delivery;
             expect(fromCard.input.text).toBe(delivery.input.text);
             expect((await deliveredFrame(native)).destination).toEqual(envelope.destination);
@@ -5553,7 +5553,7 @@ describe('Design Panel journeys from the mounted card', () => {
             expect(Object.values(saved.nodes).flatMap(node => node.kind === 'text' ? [node.text] : []).sort())
                 .toEqual(['Chosen monthly', 'Chosen yearly']);
             expect(displayed).toMatchObject({ revision: native.revisions.get('destination') });
-            await page.click('Implement');
+            await page.click('Build this');
             expect(native.sends).toHaveLength(1);
             const sent = native.sends[0] as { input: ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input'] };
             expect(sent.input.text).toBe(DESIGN_BUILD_MESSAGE);

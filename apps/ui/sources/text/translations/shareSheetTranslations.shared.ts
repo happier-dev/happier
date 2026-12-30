@@ -144,6 +144,7 @@ export type ShareSheetTranslations = Readonly<{
             personalRuns: string; teamRuns: string; roleLive: string; profileSecrets: string; dashboardAccess: string;
             privateWorkflowConnection: (args: { step: string; connection: string }) => string;
             privateWorkflowConnections: (args: { count: number }) => string;
+            builtPictures: string;
         }>;
         privateChoices: Readonly<{
             title: string;
@@ -308,6 +309,7 @@ export const shareSheetTranslationsEnglish = { en: {
                 personalRuns: 'Runs and triggers stay with whoever starts them.',
                 privateWorkflowConnection: ({ step, connection }) => `Step “${step}” uses your private connection ${connection}. Choose a shared model or use “From input” so others can run it.`,
                 privateWorkflowConnections: ({ count }) => `${count} steps use your private connections. Choose shared models or use “From input” so others can run them.`,
+                builtPictures: 'What was built belongs to this design. Whoever is invited here sees those pictures too.',
                 teamRuns: 'The team sees every run.',
                 roleLive: 'Changes you make reach everyone it’s shared with.',
                 profileSecrets: 'Presets refer to Saved Secrets; their values never travel.',

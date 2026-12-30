@@ -1025,14 +1025,14 @@ it('does not send a revision while background removal is still saving', async ()
     expect(button('Remove background')).toBeDefined();
     await act(async () => button('Remove background').click());
     expect(started).toHaveBeenCalledOnce();
-    expect(button('Implement')).toBeDefined();
-    await act(async () => button('Implement').click());
+    expect(button('Build this')).toBeDefined();
+    await act(async () => button('Build this').click());
     const whileSaving = [...handoffs];
     await act(async () => cutout.reject(new PluginError({ code: 'local_inference_failed' })));
-    await vi.waitFor(() => expect(button('Implement').disabled).toBe(false));
+    await vi.waitFor(() => expect(button('Build this').disabled).toBe(false));
     expect(whileSaving).toEqual([]);
     expect(handoffs).toEqual([]);
-    await act(async () => button('Implement').click());
+    await act(async () => button('Build this').click());
     expect(handoffs).toHaveLength(1);
 });
 
@@ -1072,13 +1072,13 @@ it.each(['new', 'existing'] as const)('hands the personal viewport shown in Desi
     const button = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === label);
     await vi.waitFor(() => expect(root.querySelector('[aria-label="Design canvas"]')?.textContent).toContain('Tablet640'));
     if (target === 'new') await act(async () => button('Export / Code')!.click());
-    expect(button('Implement')).toBeDefined();
-    await act(async () => button('Implement')!.click());
+    expect(button('Build this')).toBeDefined();
+    await act(async () => button('Build this')!.click());
     const authored = openNewSession.mock.calls[0]?.[0];
     const sent = home.sends[0];
     if (target === 'new') {
         expect(openNewSession).toHaveBeenCalledOnce();
-        expect(button('Implement')).toBeUndefined();
+        expect(button('Build this')).toBeUndefined();
     } else {
         expect(sent?.session).toEqual({ serverId: 'home', sessionId });
     }
@@ -1285,8 +1285,8 @@ it('reads preferences during a packaged Work transfer and reads its Project and 
     });
     expect(root.querySelector('[aria-label="Design canvas"]')).toBeTruthy();
     expect(transfers).toBe(1);
-    expect(calls).toHaveLength(4);
-    expect(calls).toEqual(expect.arrayContaining(['artifact.get', DESIGN_ACTION_IDS.settings, 'projects.sources.read', 'discussion.list']));
+    expect(calls).toHaveLength(5);
+    expect(calls).toEqual(expect.arrayContaining(['artifact.get', DESIGN_ACTION_IDS.settings, 'projects.sources.read', 'discussion.list', DESIGN_ACTION_IDS.builtList]));
     expect(beforeTransferSettled).toHaveLength(3);
     expect(beforeTransferSettled).toEqual(expect.arrayContaining(['artifact.get', DESIGN_ACTION_IDS.settings, 'discussion.list']));
 });
@@ -1561,7 +1561,7 @@ it.each(['saved', 'refused', 'needs approval', 'approved before retry', 'changed
         layer.textContent = 'Edited';
         layer.dispatchEvent(new FocusEvent('blur'));
     });
-    const implement = () => [...root.querySelectorAll('button')].find(button => button.textContent?.startsWith('Implement'))!;
+    const implement = () => [...root.querySelectorAll('button')].find(button => button.textContent?.startsWith('Build this'))!;
     const status = root.querySelector('#status')!;
     const reason = { saved: '', closed: '', refused: 'The Home could not be reached.', 'changed by someone else': 'The Design work changed.',
         'needs approval': 'Approve the request to finish adding the layer edit.',

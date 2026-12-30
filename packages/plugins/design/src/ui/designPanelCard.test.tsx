@@ -156,7 +156,7 @@ describe('Design panel card', () => {
     it('acts on the design in view and recovers each kind of failure its own way', async () => {
         const card = await mount();
         expect(drawnText(card.container)).toContain('Pricing that grows with your team');
-        await card.press('Implement');
+        await card.press('Build this');
         await card.press('Refine');
         await card.press('Open in Details');
         await card.press('Select parts');
@@ -170,7 +170,7 @@ describe('Design panel card', () => {
 
         await card.render({ focusVariantId: 'v3' });
         expect(card.container.querySelector('[role=alert]')?.textContent).toContain('The model stopped.');
-        expect(card.button('Implement').disabled).toBe(true);
+        expect(card.button('Build this').disabled).toBe(true);
         await card.press('Try Bold band again');
         expect(card.calls.retry).toHaveBeenCalledWith('v3');
         // A saved design that couldn't be read is opened again, never drawn again.
@@ -396,7 +396,7 @@ describe('Design panel card', () => {
         const mix = { work: WORK, frameId: 'f2', destination: 'Split', parts: [], onBack: vi.fn(), onApply: vi.fn(), onImplement: vi.fn() };
         const card = await mount({ mix });
         expect(tabs(card.container).filter((tab) => tab.getAttribute('aria-selected') === 'true').map((tab) => tab.textContent)).toEqual(['MixPreview']);
-        await card.press('Implement');
+        await card.press('Build this');
         expect(mix.onImplement).toHaveBeenCalledTimes(1);
         // The Mix isn't one of the designs, so its Implement never sends the design underneath.
         expect(card.calls.implement).not.toHaveBeenCalled();
@@ -513,7 +513,7 @@ describe('Design panel card', () => {
         const card = await mount({ variants: rounds, focusVariantId: 'r1', onKeepImproving,
             rounds: { name: 'Plan picker', running: { text: 'Round 2 of 3 · Improving with Codex…', onStop } } });
         expect(tabs(card.container).map(tab => tab.getAttribute('aria-label'))).toEqual(['As drawn', 'Round 1', 'Round 2']);
-        expect(card.button('Implement')).toBeUndefined();
+        expect(card.button('Build this')).toBeUndefined();
         expect(card.button('Refine')).toBeUndefined();
         await card.press('Stop');
         expect(onStop).toHaveBeenCalledTimes(1);
@@ -521,11 +521,11 @@ describe('Design panel card', () => {
         const failed = [rounds[0]!, rounds[1]!, round('r2', 'Round 2', 'failed', 3)];
         await card.render({ variants: failed, focusVariantId: 'r1', onKeepImproving,
             rounds: { name: 'Plan picker', ended: { tone: 'failed', text: 'Keep improving stopped' } } });
-        await card.press('Implement');
+        await card.press('Build this');
         expect(card.calls.implement).toHaveBeenLastCalledWith('r1');
         await card.render({ variants: failed, focusVariantId: 'r2', onKeepImproving,
             rounds: { name: 'Plan picker', ended: { tone: 'failed', text: 'Keep improving stopped' } } });
-        expect(card.button('Implement').disabled).toBe(true);
+        expect(card.button('Build this').disabled).toBe(true);
         expect(card.button('Refine').disabled).toBe(true);
         await card.press('Keep improving from round 1');
         expect(onKeepImproving).toHaveBeenLastCalledWith('r1');

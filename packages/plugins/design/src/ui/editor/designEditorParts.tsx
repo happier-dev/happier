@@ -254,6 +254,9 @@ export function DesignTouchTopBar(props: {
   onShare?: () => void;
   onHistory?: () => void;
   onMore?: () => void;
+  moreLabel?: string;
+  /** The page's one main action, in place of Share or More. */
+  primary?: Readonly<{ icon: DesignIconName; label: string; onPress: () => void }>;
 }) {
   return (
     <div className="dce-ttop">
@@ -274,8 +277,10 @@ export function DesignTouchTopBar(props: {
         </div>
       )}
       {props.onHistory ? <button type="button" className="dce-flt dce-btn ghost" onClick={props.onHistory}>{say('plugins.design.ui.history', 'History')}</button> : null}
-      {props.onMore || props.onShare ? (
-        <button type="button" className="dce-flt dce-tcirc" aria-label={props.onMore ? say('plugins.design.ui.more', 'More') : say('plugins.design.ui.share', 'Share')} onClick={props.onMore ?? props.onShare}>
+      {props.primary ? <button type="button" className="dce-flt dce-tcirc dce-btn primary" aria-label={props.primary.label} onClick={props.primary.onPress}>
+        <DesignIcon name={props.primary.icon} size={20} />
+      </button> : props.onMore || props.onShare ? (
+        <button type="button" className="dce-flt dce-tcirc" aria-label={props.onMore ? props.moreLabel ?? say('plugins.design.ui.more', 'More') : say('plugins.design.ui.share', 'Share')} onClick={props.onMore ?? props.onShare}>
           <DesignIcon name={props.onMore ? 'more' : 'share'} size={20} />
         </button>
       ) : null}

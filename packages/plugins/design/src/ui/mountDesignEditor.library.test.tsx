@@ -1522,7 +1522,8 @@ describe('Studio component library', () => {
       if (id === 'discussion.list') return emptyDiscussions;
       throw new Error(id);
     });
-    expect(calls).toEqual(['discussion.list']);
+    // One short list says whether something was built, for the switch in the header.
+    expect(calls.sort()).toEqual([DESIGN_ACTION_IDS.builtList, 'discussion.list'].sort());
     expect(
       host.querySelector('button[aria-label$="from your libraries"]'),
     ).toBeNull();

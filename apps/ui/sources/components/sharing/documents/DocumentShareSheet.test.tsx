@@ -2031,6 +2031,7 @@ describe('DocumentShareSheet', () => {
         </ModalProvider>);
         try {
             await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('shareSheet.documents.notes.builtPictures'));
             await screen.pressByTestIdAsync('document-share-publish-to-store');
             await waitForHomeGovernance(() => expect(
                 screen.findByTestId('store.publish.cancel') ?? modal.alert.mock.lastCall ?? host.previewAssociationWrites[0],

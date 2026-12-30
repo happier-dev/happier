@@ -931,7 +931,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           <span className="sp" />
           {mix.onPropose ? button(say('plugins.design.text.propose', 'Propose'), 'ghost', null, mix.onPropose, mix.busy) : null}
           {mix.onApply ? button(say('plugins.design.ui.applyTo', 'Apply to {destination}', { destination: mix.destination }), visitorTest ? 'primary' : 'secondary', null, mix.onApply, mix.busy) : null}
-          {visitorTest && mix.outcome !== 'proposed' ? null : button(mix.outcome === 'proposed' ? say('plugins.design.ui.review', 'Review') : say('plugins.design.text.implement', 'Implement'), 'primary', mix.outcome === 'proposed' ? null : 'implement', mix.onImplement, mix.busy)}
+          {visitorTest && mix.outcome !== 'proposed' ? null : button(mix.outcome === 'proposed' ? say('plugins.design.ui.review', 'Review') : say('plugins.design.built.buildThis', 'Build this'), 'primary', mix.outcome === 'proposed' ? null : 'implement', mix.onImplement, mix.busy)}
         </div>
       );
     } else if (selecting) {
@@ -999,7 +999,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           {rounds && ready ? <span className="dpc-sends dpc-wide">{say('plugins.design.ui.sends', 'Sends {title}', { title: inSentence(focus.title) })}</span> : null}
           {visitorTest
             ? button(props.variants.length > 1 && !rounds ? say('plugins.design.ui.buildThese', 'Build these') : say('plugins.design.built.buildThis', 'Build this'), 'primary', 'implement', () => props.onBuildThese?.(), !props.onBuildThese)
-            : button(say('plugins.design.text.implement', 'Implement'), 'primary', 'implement', () => props.onImplement(focus.id), !ready)}
+            : button(say('plugins.design.built.buildThis', 'Build this'), 'primary', 'implement', () => props.onImplement(focus.id), !ready)}
         </div>
       );
     }

@@ -20676,6 +20676,7 @@ const shareSheetTranslations = { 'zh-Hans': {
                 personalRuns: '运行和触发器归启动它们的人所有。',
                 privateWorkflowConnection: ({ step, connection }) => `步骤“${step}”使用你的私有连接 ${connection}。请选择共享模型或使用“来自输入”，以便其他人运行此步骤。`,
                 privateWorkflowConnections: ({ count }) => `有 ${count} 个步骤使用你的私有连接。请选择共享模型或使用“来自输入”，以便其他人运行这些步骤。`,
+                builtPictures: '制作出的结果属于这个设计。在这里受邀的人也能看到那些图片。',
                 teamRuns: '团队能看到每次运行。',
                 roleLive: '你的更改会同步给所有共享对象。',
                 profileSecrets: '预设引用已保存的机密；机密值不会传输。',

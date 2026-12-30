@@ -141,7 +141,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const signedInLinkAllowed = sharingPolicy.signedInLinkAllowed;
     const canManageLinks = controller.model.owner !== null && controller.model.editable
         && !controller.loading && !controller.issue && !controller.model.stale;
-    const note = canManageLinks ? props.ownerNote : undefined;
+    const note = canManageLinks ? props.ownerNote ?? (workPreview ? t('shareSheet.documents.notes.builtPictures') : undefined) : undefined;
     const canManagePublicLink = publicLinkAllowed && canManageLinks;
     const signedInRow = signedInLinkAllowed && canManageLinks;
     const { artifactId, scope } = props;
@@ -269,7 +269,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
             composition: 'people' as const,
             summary: [
                 { icon: props.description ? 'info' as const : 'live' as const, text: props.description ?? t('shareSheet.documents.summary.live') },
-                ...(note ? [{ icon: 'info' as const, text: note }] : []),
+                ...(note ? [{ icon: props.ownerNote ? 'info' as const : 'image' as const, text: note }] : []),
                 ...(props.sealed ? [{ icon: 'lock' as const, text: t('shareSheet.documents.summary.sealed') }] : []),
                 ...(settled && accessFact ? [{ icon: 'users' as const, text: accessFact }] : []),
             ],

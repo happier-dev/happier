@@ -3288,7 +3288,7 @@ describe('Studio visible controls', () => {
     try {
       const foot = details.container.querySelector<HTMLElement>('.dce-dfoot')!;
       const names = () => [...foot.querySelectorAll<HTMLButtonElement>('button')].map(b => b.getAttribute('aria-label') ?? b.textContent?.trim());
-      expect(names()).toEqual(['Refine', 'More', expect.stringMatching(/^Implement/)]);
+      expect(names()).toEqual(['Refine', 'More', expect.stringMatching(/^Build this/)]);
       // One Refine: the header leaves it to the foot.
       expect(details.container.querySelector('.dce-dhead')!.textContent).not.toContain('Refine');
       await act(async () => foot.querySelector<HTMLButtonElement>('[aria-label=More]')!.click());

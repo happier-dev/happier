@@ -20813,6 +20813,7 @@ const shareSheetTranslations = { ca: {
                 personalRuns: 'Les execucions i els activadors queden amb qui els inicia.',
                 privateWorkflowConnection: ({ step, connection }) => `El pas «${step}» utilitza la teva connexió privada ${connection}. Tria un model compartit o fes servir «Des de l’entrada» perquè altres persones el puguin executar.`,
                 privateWorkflowConnections: ({ count }) => `${count} passos utilitzen les teves connexions privades. Tria models compartits o fes servir «Des de l’entrada» perquè altres persones els puguin executar.`,
+                builtPictures: 'El que s’ha construït forma part d’aquest disseny. Qui hi estigui convidat també veu aquestes imatges.',
                 teamRuns: 'L’equip veu cada execució.',
                 roleLive: 'Els teus canvis arriben a tothom amb qui es comparteix.',
                 profileSecrets: 'Els preajustos fan referència a Secrets desats; els seus valors no es transmeten.',

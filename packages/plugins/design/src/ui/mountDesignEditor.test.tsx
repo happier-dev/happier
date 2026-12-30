@@ -54,12 +54,16 @@ import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
 import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { createDesignMixFixture, selection } from '../../testkit/designMixFixture.js';
-import { mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput } from './mountDesignEditor.js';
+import { mountDesignEditor as mountHostedDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput } from './mountDesignEditor.js';
 import { readDesignSocialDraft } from './designStudioRoutes.js';
 import { createDesignWaitingEdits } from './editor/designWaitingEdits.js';
 import type { OpenSideChatRequest } from '@happier-dev/plugin-sdk/ui';
 
 const emptyDiscussions = { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
+
+/** A Design nothing was built of yet; the tests of saved builds mount the editor itself. */
+const mountDesignEditor: typeof mountHostedDesignEditor = (input) => mountHostedDesignEditor({ ...input,
+    executeAction: (id, ...call) => id === DESIGN_ACTION_IDS.builtList ? Promise.resolve({ builds: [] }) : input.executeAction(id, ...call) });
 
 /** Say who the note is for: each opening starts on the agent. */
 async function chooseAudience(scope: ParentNode, audience: 'agent' | 'comment') {
@@ -2113,6 +2117,91 @@ describe('hosted Design editor mounted observation', () => {
         expect(button('Redo')?.disabled).toBe(false);
         await act(async () => button('Redo')!.click());
         expect(layer()).toMatchObject({ styles: { color: '#8b0000' } });
+    });
+
+    it.each([['its answer', true], ['another proposal on the same frame', false]] as const)('asks whoever built it to change the design and then accepts %s', async (_accepted, answers) => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const frame = work.frames['pricing-page']!;
+        const nodeId = layerIdByName(work, frame.frameId, 'Start a Team');
+        const revision = { headerVersion: 1, bodyVersion: 1 }, saved = { headerVersion: 1, bodyVersion: 2 };
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const operations = DesignLayerEditBatchV1Schema.parse([{ op: 'set_styles', nodeId, styles: { color: '#8b0000' } }]);
+        // The same Session proposed something else on this frame before it was asked.
+        const proposed = (discussionId: string, createdAt: number, sessionId = 'make') => ({ id: `${discussionId}-1`, seq: 1, discussionId, createdAt, localId: null, authorAccountId: 'me', accountActor: null,
+            producerV1: { v: 1, kind: 'agent', sessionId }, mentionedAccountIds: [],
+            messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: `${discussionId}-1` }, docEditProposalDispositionV1: { state: 'open' },
+            content: { kind: 'canvas_edit_proposal', proposal: { v: 1, operations, target: { v: 1, ref, baseRevision: revision,
+                frameId: frame.frameId, frameRevision: frame.frameRevision, nodeId } } } });
+        const earlier = proposed('earlier', 1), answer = proposed('answer', 2), other = proposed('other', 3, 'another');
+        const decided = new Set<string>();
+        let listed = [earlier];
+        let changed = () => {};
+        let persisted = { work, revision };
+        const decisions: Record<string, unknown> = {};
+        const executeAction = vi.fn(async (id: string, input: any): Promise<unknown> => {
+            if (id === 'discussion.list') return { ...emptyDiscussions, discussions: listed.filter(item => !decided.has(item.discussionId)).map(item => ({
+                firstMessage: item, id: item.discussionId, ownerAccountId: 'me', encryptionMode: 'plain', title: 'Proposal',
+                anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+                creationLocalId: null, messageSeq: 1, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+                recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: true, archive: true,
+                    restore: true, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+                latestMessage: { id: item.id, seq: 1, localId: null, authorAccountId: 'me', accountActor: null, producerV1: item.producerV1, createdAt: item.createdAt },
+            })) };
+            if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId: input.discussionId, messages: listed.filter(item => item.discussionId === input.discussionId), hasMoreOlder: false, messageSeq: 1, incomplete: false };
+            if (id === 'session.input.handoff') { listed = answers ? [answer, earlier] : [other, answer, earlier]; return { kind: 'sendResult', session: { serverId: 'home', sessionId: 'make' }, result: { status: 'accepted', localId: 'sent' } }; }
+            if (id === DESIGN_ACTION_IDS.proposalsDecide) {
+                persisted = { work: editDesignWorkLayers(work, frame.frameId, operations, 2).work, revision: saved };
+                decided.add(input.proposalRef.discussion.discussionId);
+                return { proposalRef: input.proposalRef, docEditProposalDispositionV1: { state: 'accepted', decidedBy: { accountId: 'me', atMs: 1 }, acceptedRevision: saved } };
+            }
+            if (id === DESIGN_ACTION_IDS.builtList) return { builds: [{ number: 1, createdAt: 1, bytes: 10 }] };
+            if (id === DESIGN_ACTION_IDS.builtAccept) { decisions[input.observationId] = { state: 'accepted', fromBuild: 1 }; return {}; }
+            if (id === DESIGN_ACTION_IDS.builtRead) return input.picture ? { picture: { data: 'AA==', mime: 'image/png' } } : { decisions: { ...decisions }, manifest: {
+                v: 1, design: ref, author: { kind: 'agent', accountId: 'me', sessionId: 'make' }, selection: { kind: 'revision', revision },
+                views: [{ id: 'desktop', frameId: frame.frameId, viewportId: 'desktop', modeId: 'light', label: 'Desktop',
+                    built: { blobId: crypto.randomUUID(), mime: 'image/png', sizeBytes: 3, sha256: 'a'.repeat(64), width: 1440, height: 900, capture: { kind: 'browser' } } }],
+                observations: [{ id: 'colour', number: 1, viewId: 'desktop', text: 'The shop has a fifth colour' }] } };
+            return new Promise(() => {});
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountHostedDesignEditor({ element: host, executeAction: executeAction as never, signal: lifetime.signal,
+            serverId: 'home', chrome: 'studio', selfAccountId: 'me', opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
+            hostApi: { readSession: async () => null, watchSession: async () => {}, publishCurrentUiContext() {} } as never, onImplement: async () => {},
+            reopen: async () => ({ artifactId: 'work', title: 'Pricing', ...persisted }), onStatus() {},
+            watchDiscussions: async (_artifactId, listener) => { changed = listener; return { dispose() {} }; },
+        }); });
+        const settle = () => act(async () => { for (let turn = 0; turn < 8; turn++) await new Promise(resolve => setTimeout(resolve, 0)); });
+        const button = (name: string) => [...host.querySelectorAll('button')].find(item => item.textContent?.trim() === name);
+        const press = async (name: string) => { expect(button(name), name).toBeDefined(); await act(async () => button(name)!.click()); await settle(); };
+        await settle();
+        await press('Built 1');
+        await press('Change the design');
+        const asked = executeAction.mock.calls.find(([id]) => id === 'session.input.handoff')![1];
+        expect(asked).toMatchObject({ sessionChoice: { session: { addresses: [{ serverId: 'home', sessionId: 'make' }] } }, delivery: 'send',
+            input: { text: 'Change the design so that it matches Built 1: The shop has a fifth colour' } });
+        // The change comes to the canvas, where it is accepted.
+        expect(host.querySelector('section[aria-label="Built 1"]')).toBeNull();
+        await act(async () => changed());
+        await settle();
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-propchip')!.click());
+        await press('Accept');
+        expect(decided.has(answers ? 'answer' : 'other')).toBe(true);
+        await press('Built 1');
+        const page = host.querySelector('section[aria-label="Built 1"]')!;
+        if (!answers) {
+            expect(decisions).toEqual({});
+            expect(page.textContent).not.toContain('As you wanted it');
+            expect(button('Build again')).toBeDefined();
+            return;
+        }
+        expect(page.querySelector('[role=heading]')?.textContent).toBe('As you wanted it');
+        expect(page.textContent).toContain('You changed the design');
+        expect(button('Build again')).toBeUndefined();
     });
 
     it.each(['capability', 'picture', 'owner view'])('shows the signed-in review with the projected %s', async aspect => {
@@ -4521,6 +4610,109 @@ describe('Studio tools on a brand-new Work', () => {
         expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply').at(-1)?.[1]).toEqual(firstReply);
     });
 
+    it('opens what was built beside the design, and reads each picture only when it is shown', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const frameId = Object.keys(work.frames)[0]!;
+        const stored = () => ({ blobId: crypto.randomUUID(), mime: 'image/png', sizeBytes: 3, sha256: 'a'.repeat(64), width: 1440, height: 900 });
+        const built: unknown[] = [];
+        const executeAction = vi.fn(async (id: string, input: Record<string, unknown>) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.builtList) return { builds: [{ number: 2, createdAt: Date.now(), bytes: 20 }, { number: 1, createdAt: 1, bytes: 10 }] };
+            if (id !== DESIGN_ACTION_IDS.builtRead) return {};
+            built.push(input.picture ?? input.number);
+            if (input.picture) return { picture: { data: 'AA==', mime: 'image/png' } };
+            return { manifest: { v: 1, design: { serverId: 'home', artifactId: 'work' }, author: { kind: 'person', accountId: 'me' },
+                selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } },
+                views: ['desktop', 'mobile'].map(viewportId => ({ id: viewportId, frameId, viewportId, modeId: 'light', label: viewportId,
+                    reference: stored(), built: { ...stored(), capture: { kind: 'browser' } } })),
+                observations: [{ id: 'colour', number: 1, viewId: 'desktop', text: 'The shop has a fifth colour' }] } };
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        const opened = { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Mug', work, canEdit: true };
+        await act(async () => { detach = mountHostedDesignEditor({ element: host, executeAction: executeAction as never, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            selfAccountId: 'me', opened, reopen: async () => opened, onStatus() {} }); });
+        const settle = () => act(async () => { for (let turn = 0; turn < 8; turn++) await new Promise(resolve => setTimeout(resolve, 0)); });
+        await settle();
+        expect(built).toEqual([]);
+        await act(async () => [...host.querySelectorAll('button')].find(item => item.textContent === 'Built 2')!.click());
+        await settle();
+        const page = host.querySelector('section[aria-label="Built 2"]')!;
+        expect(page.querySelector('[role=heading]')?.textContent).toBe('One thing is left');
+        expect(page.textContent).toContain('The shop has a fifth colour');
+        expect(built).toEqual([2, { viewId: 'desktop', kind: 'reference' }, { viewId: 'desktop', kind: 'built' }]);
+    });
+
+    it('repairs in the Session that built it, and offers a new one when that Session is gone', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const frameId = Object.keys(work.frames)[0]!;
+        let gone = true;
+        const repairs: unknown[] = [];
+        const executeAction = vi.fn(async (id: string, input: any): Promise<unknown> => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.builtList) return { builds: [{ number: 2, createdAt: 2, bytes: 10 }, { number: 1, createdAt: 1, bytes: 10 }] };
+            if (id === DESIGN_ACTION_IDS.mixHandoff) {
+                if (gone) throw new PluginError({ code: 'session_target_unavailable' });
+                repairs.push({ kind: 'repair', sessionId: 'make', at: input.repairAt, observationId: 'price' });
+                return { kind: 'sendResult', session: { serverId: 'home', sessionId: 'make' }, result: { status: 'accepted', localId: 'sent' } };
+            }
+            if (id !== DESIGN_ACTION_IDS.builtRead) return {};
+            return input.picture ? { picture: { data: 'AA==', mime: 'image/png' } } : { number: input.number, ...(input.number === 2 ? { repairs: [...repairs] } : {}), manifest: {
+                v: 1, design: { serverId: 'home', artifactId: 'work' }, author: { kind: 'agent', accountId: 'me', sessionId: input.number === 2 ? 'make' : 'first' },
+                selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } }, source: { workFolder: '/work/shop' },
+                views: [{ id: 'desktop', frameId, viewportId: 'desktop', modeId: 'light', label: 'Desktop',
+                    built: { blobId: crypto.randomUUID(), mime: 'image/png', sizeBytes: 3, sha256: 'a'.repeat(64), width: 1440, height: 900, capture: { kind: 'browser' } } }],
+                observations: [{ id: 'price', number: 1, viewId: 'desktop', text: 'The price falls onto a second line' }] } };
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        const opened = { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Mug', work, canEdit: true };
+        const openNewSession = vi.fn(async (_draft: unknown) => {});
+        const onStatus = vi.fn<DesignEditorMountInput['onStatus']>();
+        await act(async () => { detach = mountHostedDesignEditor({ element: host, executeAction: executeAction as never, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            selfAccountId: 'me', opened, reopen: async () => opened, onStatus,
+            hostApi: { readSession: async () => null, watchSession: async () => {}, publishCurrentUiContext() {}, openNewSession } as never }); });
+        const settle = () => act(async () => { for (let turn = 0; turn < 8; turn++) await new Promise(resolve => setTimeout(resolve, 0)); });
+        const press = async (name: string) => { await act(async () => [...host.querySelectorAll('button')].find(item => item.textContent?.trim() === name)!.click()); await settle(); };
+        await settle();
+        await press('Built 2');
+        await press('Repair');
+        const [message, action] = onStatus.mock.lastCall!;
+        expect(message).toBe('The Session that built it can’t be reached.');
+        expect(openNewSession).not.toHaveBeenCalled();
+        await act(async () => action!.run());
+        expect(openNewSession.mock.lastCall![0]).toMatchObject({ prompt: 'Repair this: the price falls onto a second line.', directoryIntent: { path: '/work/shop' } });
+
+        gone = false;
+        await press('Repair');
+        expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.mixHandoff).at(-1)![1]).toMatchObject({ sessionId: 'make', savedBuild: {
+            intent: 'repair', number: 2, viewId: 'desktop', designArtifactRef: { serverId: 'home', artifactId: 'work' }, feedback: { kind: 'observation', observationId: 'price' } } });
+        const page = host.querySelector('section[aria-label="Built 2"]')!;
+        expect(page.querySelector('[role=heading]')?.textContent).toBe('One thing is being repaired');
+        expect(page.textContent).toContain('Being repaired');
+        expect([...page.querySelectorAll('button')].some(item => item.textContent === 'Repair')).toBe(false);
+
+        // An older one has no Repair; what is drawn on it goes out with that older picture, to the Session that built it.
+        await press('Built 2');
+        await act(async () => [...host.querySelectorAll<HTMLElement>('[role=menuitemradio]')].find(item => item.textContent!.includes('Built 1'))!.click());
+        await settle();
+        await press('Draw on it');
+        await act(async () => host.querySelector('.dce-builtink.on')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+        const field = host.querySelector('textarea')!;
+        await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Say how many'); field.dispatchEvent(new Event('input', { bubbles: true })); });
+        await press('Repair');
+        expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.mixHandoff).at(-1)![1]).toMatchObject({ sessionId: 'first', savedBuild: {
+            intent: 'tell_agent', number: 1, viewId: 'desktop', designArtifactRef: { serverId: 'home', artifactId: 'work' }, feedback: { kind: 'drawing', side: 'built', text: 'Say how many' } } });
+    });
+
     it('the Work menu duplicates the Work once and opens the copy', async () => {
         const openWork = vi.fn(async () => undefined);
         const studio = await mountBlank({ openWork });
@@ -4683,6 +4875,7 @@ describe('Studio tools on a brand-new Work', () => {
 
     it('a phone opens the formats in a sheet from the Work menu, with the designs still mounted above it', async () => {
         const studio = await mountBlank({ ...openedAs(socialWork()), chrome: 'touch' });
+        await act(async () => studio.button('More').click());
         await act(async () => studio.button('Launch: rename or link to a Project').click());
         await act(async () => studio.button('Viewports…').click());
         const sheet = studio.host.querySelector('.dce-sheet[role=dialog][aria-label=Viewports]');
@@ -6778,7 +6971,7 @@ describe('Studio editing commands', () => {
         const f = await studio({ device: true, onImplement });
         const press = (label: string) => act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
             .find(button => button.textContent?.trim() === label || button.getAttribute('aria-label') === label)!.click());
-        const implement = async () => { await press('Export / Code'); await press('Implement'); };
+        const implement = async () => { await press('Export / Code'); await press('Build this'); };
         f.conflict(offline());
         await act(async () => { f.key('d', { ctrlKey: true }); });
         await implement();

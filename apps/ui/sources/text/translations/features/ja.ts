@@ -20736,6 +20736,7 @@ const shareSheetTranslations = { ja: {
                 personalRuns: '実行とトリガーは開始した人に残ります。',
                 privateWorkflowConnection: ({ step, connection }) => `ステップ「${step}」はあなたの非公開接続 ${connection} を使います。他の人も実行できるように、共有モデルを選ぶか「入力から」を使ってください。`,
                 privateWorkflowConnections: ({ count }) => `${count} 個のステップがあなたの非公開接続を使います。他の人も実行できるように、共有モデルを選ぶか「入力から」を使ってください。`,
+                builtPictures: '制作されたものはこのデザインに属します。ここに招待された人はその画像も見られます。',
                 teamRuns: 'チームはすべての実行を見られます。',
                 roleLive: 'あなたの変更は共有先の全員に届きます。',
                 profileSecrets: 'プリセットは保存済みシークレットを参照します。値は送信されません。',

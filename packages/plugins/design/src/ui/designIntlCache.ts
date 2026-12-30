@@ -11,6 +11,8 @@ let cachedDateTimeCtor: typeof Intl.DateTimeFormat | undefined;
 let cachedDateTimeLocale: string | undefined;
 let cachedShortTime: Intl.DateTimeFormat | undefined;
 let cachedMonthDay: Intl.DateTimeFormat | undefined;
+let cachedDay: Intl.DateTimeFormat | undefined;
+let cachedDayOfYear: Intl.DateTimeFormat | undefined;
 let cachedWeekday: Intl.DateTimeFormat | undefined;
 let cachedDate: Intl.DateTimeFormat | undefined;
 let cachedDayName: Intl.RelativeTimeFormat | undefined;
@@ -33,6 +35,8 @@ function resolveDateTimeCtor(): typeof Intl.DateTimeFormat | undefined {
     if (ctor !== cachedDateTimeCtor || locale !== cachedDateTimeLocale) {
         cachedShortTime = undefined;
         cachedMonthDay = undefined;
+        cachedDay = undefined;
+        cachedDayOfYear = undefined;
         cachedWeekday = undefined;
         cachedDate = undefined;
         cachedDayName = undefined;
@@ -85,4 +89,18 @@ export function formatDesignMonthDay(epochMs: number): string {
         cachedMonthDay = new ctor(cachedDateTimeLocale ?? 'en-US', MONTH_DAY_OPTIONS);
     }
     return cachedMonthDay.format(epochMs);
+}
+
+/** “31 March”, with its year when that isn't this one. */
+export function formatDesignDay(epochMs: number): string {
+    const ctor = resolveDateTimeCtor();
+    if (ctor === undefined) {
+        return new Date(epochMs).toISOString().slice(0, 10);
+    }
+    if (new Date(epochMs).getFullYear() === new Date().getFullYear()) {
+        cachedDay ??= new ctor(cachedDateTimeLocale ?? 'en-US', { month: 'long', day: 'numeric' });
+        return cachedDay.format(epochMs);
+    }
+    cachedDayOfYear ??= new ctor(cachedDateTimeLocale ?? 'en-US', { dateStyle: 'long' });
+    return cachedDayOfYear.format(epochMs);
 }

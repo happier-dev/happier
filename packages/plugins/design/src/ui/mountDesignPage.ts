@@ -22,7 +22,7 @@ import { duplicateDesignArtifact } from './designArtifactWrites.js';
 import { createDesignExpressionHost } from './designExpressionHost.js';
 import { designEditorChrome, mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput, type DesignRefinementNote } from './mountDesignEditor.js';
 import { DESIGN_PAGE_ID, DESIGN_DETAILS_ID, DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
-import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, openDesignStudio, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioOwner, readDesignStudioProject, readDesignStudioProposal, readDesignStudioRoute, readDesignStudioStarter, readDesignStudioSystemTab, readDesignStudioWorkspaceFile, readDesignStudioVisitorImprovement, type DesignStudioProposal, type PublishedDesignSystemScope } from './designStudioRoutes.js';
+import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, openDesignStudio, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioOwner, readDesignStudioProject, readDesignStudioProposal, readDesignStudioRoute, readDesignStudioStarter, readDesignStudioSystemTab, readDesignStudioWorkspaceFile, readDesignStudioVisitorImprovement, type DesignStudioProposal, type PublishedDesignSystemScope, readDesignStudioBuilt, type DesignStudioBuilt } from './designStudioRoutes.js';
 import { readRepoDesignEditor } from './repoDesignEditor.js';
 import { designMixApplyInput, designMixPartKey, type DesignMixPart } from './editor/designNavigation.js';
 import { designWorkWithEffectiveViewports } from './editor/designWorkProjection.js';
@@ -648,6 +648,7 @@ export async function mountDesignPage(context: RenderContext) {
         refinement?: Awaited<ReturnType<typeof readWork>>;
         refinementNote?: DesignRefinementNote;
         proposal?: DesignEditorMountInput['initialProposalRef'];
+        built?: DesignStudioBuilt;
         visitorImprovement?: DesignEditorMountInput['visitorImprovement'];
     }> = {}, panelChoice?: ArtifactRevisionV1): Promise<DesignArtifactEditorOpened | undefined> {
         const { followLocation = false, revision, frameId, panelRunId, diagnostics = [], originalRevision } = input;
@@ -881,6 +882,7 @@ export async function mountDesignPage(context: RenderContext) {
                     onCreatedWork: async (id: string) => { await open(id, { followLocation: true }); },
                     onStoreReplace: recover,
                     ...(['owner', 'admin'].includes(basis.artifact.access) ? {
+                        mayDeleteBuilt: true,
                         openWorkShare: anchor => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share', ...projectSource },
                             anchor ? { ...options, anchor } : options),
                     } : {}),
@@ -906,6 +908,7 @@ export async function mountDesignPage(context: RenderContext) {
                         ...focusFrame(opened(), input.refinementNote.frameId),
                         initialSelection: { frameId: input.refinementNote.frameId, layerId: input.refinementNote.nodeId },
                     } : frameId ? focusFrame(opened(), frameId) : {}),
+                    ...(input.built ? { initialBuilt: input.built.number, ...(input.built.viewId ? { initialBuiltView: input.built.viewId } : {}) } : {}),
                     ...(panelRunId && frameId && revision && !frozen && !input.refinement ? { panelMarkupFrameId: frameId } : {}),
                     ...(!frozen && (signedInLink || !opening.canEdit) ? {
                         onDuplicate: () => duplicateSavedDesign(opened(), signal),
@@ -1368,7 +1371,7 @@ export async function mountDesignPage(context: RenderContext) {
         const round = DesignImprovementRoundIdentitySchema.safeParse(launch?.round).data;
         const visitorImprovement = readDesignStudioVisitorImprovement(launchInput);
         await open(route.artifactId, {
-            proposal: readDesignStudioProposal(launchInput), round,
+            proposal: readDesignStudioProposal(launchInput), round, built: readDesignStudioBuilt(launchInput),
             ...(visitorImprovement ? { visitorImprovement, revision: visitorImprovement.revision, frameId: visitorImprovement.frameId } : {}),
         });
     } else if (route?.kind === 'repo-work') {

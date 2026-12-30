@@ -15,6 +15,9 @@ import type { CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
  * Play turns the Studio canvas into a read-only flow preview: a press on an element with `data-design-target="<frameId>"`
  * opens that frame, Back returns to the previous one, and Stop or Escape hands back Select.
  */
+import { DESIGN_BUILT_CSS, DesignBuiltPage } from '../built/DesignBuiltPage.js';
+import { DesignBuiltSwitch } from '../built/DesignBuiltSwitch.js';
+import type { DesignBuiltControls } from '../built/designBuiltView.js';
 import type { PluginUiOpenResourceAnchorV1 } from '@happier-dev/plugin-sdk/protocol';
 import { hostControlAnchor } from '../hostControlAnchor.js';
 import {
@@ -89,6 +92,7 @@ import { rasterizeMountedDesignFrame } from '../../render/mountedDesignRender.js
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import { projectDesignSceneTokenModes, resolveDesignFrameModeId, resolveDesignRenderScene, resolveDesignSceneTokens } from '../../render/resolveDesignRenderScene.js';
 import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
+import { DesignFramePreview } from '../designPanelCard.js';
 import { errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
 import { DesignAssetImportPicker, type DesignAssetImportExecuteAction, type DesignAssetImportSelection, type OpenDesignAssetPack } from '../DesignAssetImportPicker.js';
@@ -334,6 +338,8 @@ export type DesignCanvasEditorProps = Readonly<{
   onUndo?: () => void | Promise<void>;
   onRedo?: () => void | Promise<void>;
   onEditError?: (message: string) => void;
+  /** Says over the page what just happened. */
+  onNotice?: (message: string) => void;
   onInsertImage?: (
     file: File,
     target?: DesignLayerInsertTarget,
@@ -382,6 +388,12 @@ export type DesignCanvasEditorProps = Readonly<{
   renderExports?: DesignRenderExports;
   /** Fill a parameterised Work (Fill | Design): its media and Create through `template/apply`; absent where it cannot create. */
   fill?: DesignFillControls;
+  /** What was built of this design, beside it (Design | Built 3); absent where there is nothing and none can be made. */
+  built?: DesignBuiltControls;
+  /** The built version a link opens. */
+  initialBuilt?: number;
+  /** The size it opens at. */
+  initialBuiltView?: string;
   /** True while the host shell has a docked Side Chat column beside the Design page (folds Inspector to icon strip). */
   sideChatDocked?: boolean;
 }>;
@@ -654,14 +666,26 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [leftTab, setLeftTab] = useState<'layers' | 'comments'>('layers');
   // Fill | Design: only on a Work that declares parameters, where the page can create from it (Studio and phone).
   const fillable = Boolean(props.fill && work.parameters?.length) && (chrome === 'studio' || chrome === 'touch');
-  const [surface, setSurface] = useState<'fill' | 'design'>('design');
+  const built = chrome === 'studio' || chrome === 'touch' ? props.built : undefined;
+  const [surface, setSurface] = useState<'fill' | 'design' | 'built'>(props.initialBuilt === undefined ? 'design' : 'built');
+  const [builtNumber, setBuiltNumber] = useState(props.initialBuilt);
+  const [deletingBuilt, setDeletingBuilt] = useState(false);
+  const [builtList, setBuiltList] = useState(false);
   const filling = fillable && surface === 'fill';
-  const pickSurface = (next: 'fill' | 'design') => {
+  const builtOpen = built !== undefined && surface === 'built';
+  const openBuilt = builtNumber ?? built?.versions[0]?.number;
+  const showBuilt = (number: number) => { setDeletingBuilt(false); setBuiltNumber(number); setSurface('built'); };
+  const pickSurface = (next: 'fill' | 'design' | 'built') => {
     // Fill has no canvas selection: nothing selected can be moved or deleted from behind the form.
-    if (next === 'fill') store.setSelection([]);
+    if (next !== 'design') store.setSelection([]);
     setSurface(next);
   };
-  const surfaceSwitch = fillable ? <Segmented name={say('plugins.design.ui.fillOrDesign', 'Fill or Design')} value={surface} options={SURFACES} onPick={pickSurface} /> : null;
+  const surfaceSwitch = built ? <DesignBuiltSwitch surface={surface} surfaces={fillable ? SURFACES : SURFACES.slice(1)} onSurface={id => pickSurface(id as typeof surface)}
+    versions={built.versions} number={openBuilt} onNumber={showBuilt} touch={chrome === 'touch'} listOpen={builtList} onListOpen={setBuiltList}
+    {...(built.onAddPicture ? { onAddPicture: (file: File) => { void built.onAddPicture!(file, undefined).then(showBuilt)
+      .catch(error => props.onEditError?.(errorMessage(error, say('plugins.design.built.pictureNotAdded', 'The picture couldn’t be added.')))); } } : {})}
+    {...(built.onDelete && built.versions.some(({ number }) => number === openBuilt) ? { onDelete: () => setDeletingBuilt(true) } : {})} />
+    : fillable ? <Segmented name={say('plugins.design.ui.fillOrDesign', 'Fill or Design')} value={surface === 'fill' ? 'fill' : 'design'} options={SURFACES} onPick={pickSurface} /> : null;
   const [inspectorTab, setInspectorTab] = useState<'auto' | 'tokens' | 'style' | 'code' | 'export'>(
     'auto',
   );
@@ -1834,7 +1858,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       void props.onImplement!(frameId).then(onSent)
         .catch(error => props.onEditError?.(errorMessage(error, say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.'))))
         .finally(() => setImplementing(false));
-    }}><DesignIcon name="implement" />{say('plugins.design.text.implement', 'Implement')}{variantInView?.frameId === frameId ? ` #${variantInView.index}` : ''}</button>
+    }}><DesignIcon name="implement" />{say('plugins.design.built.buildThis', 'Build this')}{variantInView?.frameId === frameId ? ` #${variantInView.index}` : ''}</button>
   ) : null;
   const detailsFoot = chrome === 'details' && (props.onImplement || keepImproving) && navFrameId ? (
     <div className="dce-dfoot">
@@ -1856,15 +1880,17 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const shareNow: ((anchor?: PluginUiOpenResourceAnchorV1) => void) | undefined = share?.length === 1 ? share[0]!.onSelect
     : share ? () => setSheet('share') : undefined;
   const { checkoutRefresh } = props;
-  const studioMenuAvailable = Boolean(props.onImportFigma || (props.onCommitCheckout && !props.checkout) || checkoutRefresh);
+  // Copy to stands in the band itself, only Built has no room for it there.
+  const copyInMenu = builtOpen && Boolean(props.onDuplicate);
+  const studioMenuAvailable = Boolean(copyInMenu || props.onImportFigma || (props.onCommitCheckout && !props.checkout) || checkoutRefresh);
   const checkoutRefreshButton = (close?: () => void, className = 'dce-btn ghost') => checkoutRefresh ? (
     <button type="button" className={className} disabled={checkoutRefresh.pending} onClick={() => {
       close?.();
       checkoutRefresh.onRefresh();
     }}>{className === 'dce-mi2' ? <DesignIcon name="refresh" /> : null}{checkoutRefresh.pending ? say('plugins.design.ui.refreshingCheckout', 'Refreshing checkout…') : say('plugins.design.ui.refreshCheckout', 'Refresh checkout')}</button>
   ) : null;
-  const duplicateButton = (className: string, close?: () => void) => props.onDuplicate ? (
-    <button type="button" className={className} disabled={duplicating} aria-busy={duplicating} onClick={() => {
+  const duplicateButton = (className: string, close?: () => void, role?: 'menuitem') => props.onDuplicate ? (
+    <button type="button" role={role} className={className} disabled={duplicating} aria-busy={duplicating} onClick={() => {
       setDuplicating(true);
       void props.onDuplicate!()
         .catch(error => props.onEditError?.(errorMessage(error, say('plugins.design.ui.thisDesignCouldNotBeDuplicated', 'This design could not be duplicated.'))))
@@ -1941,6 +1967,29 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       </div>
     );
   }
+  // The change comes to the canvas, as a proposal.
+  const builtControls = built?.onChangeDesign && { ...built, onChangeDesign: async (number: number, observationId: string) => { await built.onChangeDesign!(number, observationId); pickSurface('design'); } };
+  const builtPage = built && builtOpen && !mainPageOpen ? <DesignBuiltPage controls={builtControls ?? built} number={openBuilt} viewId={props.initialBuiltView} onNumber={showBuilt} placement={chrome === 'touch' ? 'phone' : 'page'}
+    designVersion={typeof exportRevision === 'number' ? exportRevision : 0} deleting={deletingBuilt} onDeletingChange={setDeletingBuilt} onNotice={props.onNotice}
+    drawToday={pair => work.frames[pair.frameId] ? <DesignFramePreview work={work} frameId={pair.frameId} modeId={pair.modeId ?? null} height="100%" viewportId={pair.viewportId}
+      resolveAsset={props.resolveAsset} fonts={props.fonts} /> : null} /> : null;
+  const buildAgain = builtOpen && built.onBuild && built.versions[0] && !built.working && !built.designChanged?.takenOver && built.versions[0].designVersion !== undefined && built.versions[0].designVersion !== exportRevision
+    ? () => { void built.onBuild!().catch(error => props.onEditError?.(errorMessage(error, say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.')))); } : undefined;
+  if (chrome === 'touch' && builtPage) {
+    return (
+      <div ref={editorScope} className="dce dce-touch" data-main-page data-built data-appearance={props.appearance} style={headerEndInset}>
+        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_BUILT_CSS} />
+        <DesignTouchTopBar title={props.title} center={surfaceSwitch} onBack={props.onBack} backLabel={props.backLabel}
+          {...(built!.versions.length || built!.onAddPicture ? { onMore: () => setBuiltList(true), moreLabel: say('plugins.design.built.whatWasBuilt', 'What was built') } : { onShare: shareNow && (() => shareNow()) })}
+          {...(buildAgain ? { primary: { icon: 'implement' as const, label: say('plugins.design.built.buildAgain', 'Build again'), onPress: buildAgain } } : {})} />
+        {props.notice}
+        {builtPage}
+        {sheet === 'share' && share ? <DesignSheet label={say('plugins.design.ui.share', 'Share')} detent="fit" onClose={() => setSheet(null)}>
+          <DesignShareChoices choices={share} onChosen={() => setSheet(null)} />
+        </DesignSheet> : null}
+      </div>
+    );
+  }
   const nextProposal = props.proposals?.[0];
   const proposalNote = nextProposal && say('plugins.design.ui.proposedAChangeReview', '{proposer} proposed a change · Review', { proposer: nextProposal.proposer });
   const proposalChip = nextProposal && !reviewing ? (
@@ -1987,13 +2036,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     const lastStroke = !covered && drawing ? strokes.at(-1) : undefined;
     const canExport = Boolean(live && exportPlacement);
     const openMore = canExport || props.onDuplicate || props.history || share || props.onRegenerate || figmaInput || libraryBehind || checkoutRefresh
-      || showComments || props.checkout?.onOpenFile || undo || redo
+      || showComments || props.checkout?.onOpenFile || undo || redo || surfaceSwitch && props.place
       ? () => setSheet('more') : undefined;
     return renderEditor(
       <>
-        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS + DESIGN_WORK_CONTROLS_CSS} />
+        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS + DESIGN_WORK_CONTROLS_CSS + DESIGN_BUILT_CSS} />
         <DesignTouchTopBar title={props.title} onBack={props.onBack} backLabel={props.backLabel} onShare={shareNow && (() => shareNow())}
-          onMore={mainPageOpen || quickBar || sheet || threadOpen ? undefined : openMore}
+          onMore={mainPageOpen || quickBar ? undefined : sheet === 'more' ? () => setSheet(null) : openMore}
           onHistory={mainPageOpen && props.history ? () => setSheet('history') : undefined}
           {...(!mainPageOpen && props.place ? { titleControl: <DesignWorkTitle title={props.title} place={props.place} sheet={{ open: sheet === 'work', onOpen: () => setSheet('work') }} /> } : {})}
           {...(!mainPageOpen && surfaceSwitch ? { center: surfaceSwitch } : {})}
@@ -2080,6 +2129,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         </div>
         {sheet === 'more' ? <DesignSheet label={say('plugins.design.ui.more', 'More')} title={say('plugins.design.ui.more', 'More')} detent="fit" onClose={() => setSheet(null)}>
           <div className="dce-worksheet">
+          {/* The switch stands in the bar where the title's own menu is otherwise. */}
+          {surfaceSwitch && props.place ? <button type="button" className="dce-mi2" aria-label={say('plugins.design.ui.renameOrLinkToA', '{title}: rename or link to a Project', { title: props.title })} onClick={() => setSheet('work')}>{props.title}</button> : null}
           {pageMachine ? <button type="button" className="dce-mi2 dce-machine" onClick={() => { setSheet(null); pageMachine.open(); }}>
             <DesignIcon name="laptop" />{say('plugins.design.ui.runsOn', 'Runs on {label}', { label: pageMachine.label })}{pageMachine.note ? <span className="dce-machine-note">{pageMachine.note}</span> : null}
           </button> : null}
@@ -2155,11 +2206,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
 
   return renderEditor(
     <>
-      <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS} />
+      <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS + DESIGN_BUILT_CSS} />
       {mainPageOpen ? null : figmaInput}
-      {studio && (!focus || mainPageOpen) ? (
-        <header className="dce-band">
-          {mainPageOpen ? null : <button
+      {studio && (!focus || mainPageOpen || builtOpen) ? (
+        <header className={`dce-band${builtOpen && !mainPageOpen ? ' built' : ''}`}>
+          {mainPageOpen ? null : builtOpen ? <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.showPanels', 'Show panels')} title={say('plugins.design.ui.showPanels', 'Show panels')}
+            onClick={() => { setPrefs((current) => ({ ...current, focus: false })); pickSurface('design'); }}><DesignIcon name="sidebar" /></button> : <button
             type="button"
             className="dce-ib on"
             aria-label={say('plugins.design.ui.hidePanels', 'Hide panels  ⌘.')}
@@ -2186,7 +2238,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               <DesignIcon name="laptop" /><span className="dce-machine-label">{pageMachine.label}{pageMachine.note ? <span className="dce-machine-note">{pageMachine.note}</span> : null}</span>
             </button>
           ) : null}
-          {!mainPageOpen && !filling && (props.history || (editable && (props.onUndo || props.onRedo))) ? (
+          {!mainPageOpen && !filling && !builtOpen && (props.history || (editable && (props.onUndo || props.onRedo))) ? (
             <span className="dce-undo" role="group" aria-label={say('plugins.design.ui.undoAndRedo', 'Undo and redo')}>
               {editable && (props.onUndo || props.onRedo) ? <>
               <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.undo', 'Undo')} title={say('plugins.design.ui.undoZ', 'Undo  ⌘Z')} aria-keyshortcuts="Meta+Z Control+Z"
@@ -2213,7 +2265,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             <DesignPresenceStack viewers={props.presence ?? []} agentName={agent?.name ?? null} />
           ) : null}
           {props.library ? <DesignLibraryUpdates library={props.library} work={work} /> : null}
-          {props.onRefine ? <button type="button" className="dce-btn ghost" onClick={() => { void props.onRefine?.(); }}>{say('plugins.design.ui.refine', 'Refine')}</button> : null}
+          {props.onRefine && !builtOpen ? <button type="button" className="dce-btn ghost" onClick={() => { void props.onRefine?.(); }}>{say('plugins.design.ui.refine', 'Refine')}</button> : null}
           {editWithAgent ? <button type="button" className="dce-btn ghost" title={say('plugins.design.ui.editWithAnAgent', 'Edit with an agent')} onClick={editWithAgent}><DesignIcon name="sparkle" />{say('plugins.design.ui.editWithAnAgent', 'Edit with an agent')}</button> : null}
           </> : null}
           {props.history && mainPageOpen ? <button type="button" className="dce-btn ghost" onClick={() => setHistoryOpen(open => !open)}>{say('plugins.design.ui.history', 'History')}</button> : null}
@@ -2234,17 +2286,19 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             </button>
           ) : null}
           {!mainPageOpen ? <>
-          {duplicateButton('dce-btn secondary')}
+          {builtOpen ? null : duplicateButton('dce-btn secondary')}
           {studioMenuAvailable ? (
             <DesignMenu label={say('plugins.design.ui.more', 'More')} align="end" triggerClassName="dce-ib dce-band-more" trigger={<DesignIcon name="more" />}>
               {(close) => <>
+                {copyInMenu ? duplicateButton('dce-mi2', close, 'menuitem') : null}
                 {checkoutRefreshButton(close, 'dce-mi2')}
                 {props.onCommitCheckout && !props.checkout ? <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); props.onCommitCheckout?.(); }}><DesignIcon name="repo" />{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
                 {figmaInput ? <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); importInput.current?.click(); }}><DesignIcon name="upload" />{say('plugins.design.ui.importFigma', 'Import Figma')}</button> : null}
               </>}
             </DesignMenu>
           ) : null}
-          {(placements.length || playing) && !filling ? (
+          {buildAgain ? <button type="button" className="dce-btn primary" onClick={buildAgain}><DesignIcon name="implement" />{say('plugins.design.built.buildAgain', 'Build again')}</button> : null}
+          {(placements.length || playing) && !filling && !builtOpen ? (
             <button
               type="button"
               className={`dce-btn ${playing ? 'secondary' : 'ghost'}`}
@@ -2255,7 +2309,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               {playing ? say('plugins.design.ui.stop', 'Stop') : say('plugins.design.ui.play', 'Play')}
             </button>
           ) : null}
-          {live && !playing && !filling ? (
+          {live && !playing && !filling && !builtOpen ? (
             <DesignMenu label={say('plugins.design.ui.export', 'Export')} triggerLabel={say('plugins.design.ui.exportCode', 'Export / Code')} role="dialog" align="end"
               triggerClassName="dce-btn primary" menuClassName="dce-exportmenu" disabled={!exportPlacement}
               trigger={<><DesignIcon name="code" />{say('plugins.design.ui.exportCode', 'Export / Code')}</>}>
@@ -2334,7 +2388,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           }
         />
       ) : null}
-      {filling ? (
+      {builtPage ?? (filling ? (
         <DesignFill work={work} title={props.title} controls={props.fill!} chrome="studio" modeId={modeId} sourceFrameId={activeFrameId ?? undefined}
           {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})} {...(props.fonts ? { fonts: props.fonts } : {})}
           modeSwitch={surfaceSwitch} onBack={() => pickSurface('design')} />
@@ -2511,7 +2565,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           </Rail>
         ) : null}
       </div>
-      )}
+      ))}
       {detailsFoot}
       {improveSheet}
       </>}

@@ -269,7 +269,7 @@ it('hands the selected rejected round to Implement with its notes and without ad
 
     await act(async () => tabs()[1]!.click());
     expect(element.querySelector('[role=group][aria-label="Design review"]')?.textContent).toContain('The new headline wraps to three lines.');
-    await act(async () => button('Implement')!.click());
+    await act(async () => button('Build this')!.click());
     await vi.waitFor(() => expect(onImplement).toHaveBeenCalledTimes(1));
     expect(home.revisions.get(ref.artifactId)).toEqual(revision);
     expect(saves).toEqual([]);
@@ -564,7 +564,7 @@ it('reopens the committed Work for a retained round and uses its displayed revis
     }, 'refined', original);
     await act(async () => first.close());
     const reopened = await mountImprovement([], options);
-    await act(async () => reopened.button('Implement')!.click());
+    await act(async () => reopened.button('Build this')!.click());
     await vi.waitFor(() => expect(reopened.onImplement).toHaveBeenCalledOnce());
     expect(reopened.onImplement.mock.calls[0]![0].ref.revision).toEqual(refined);
     expect(reopened.onImplement.mock.calls[0]![0].opened.work.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Accepted edit' });
@@ -574,7 +574,7 @@ it('reopens the committed Work for a retained round and uses its displayed revis
     await vi.waitFor(() => expect(onRestoreTurn).toHaveBeenCalledOnce());
     expect(onRestoreTurn.mock.calls[0]![0]).toMatchObject({ original, ref: { revision: refined } });
     await act(async () => reopened.tabs()[0]!.click());
-    await act(async () => reopened.button('Implement')!.click());
+    await act(async () => reopened.button('Build this')!.click());
     await vi.waitFor(() => expect(reopened.onImplement).toHaveBeenCalledTimes(2));
     expect(reopened.onImplement.mock.calls[1]![0].ref.revision).toEqual(first.revision);
 });
@@ -721,7 +721,7 @@ it.each(['transcript', 'card'] as const)('keeps the saved drawing of a rejected 
     const reopened = await mount();
     const implementsRevision = async (revision: typeof basis, text: string) => {
         const count = home.sends.length;
-        await reopened.press('Implement');
+        await reopened.press('Build this');
         expect(home.sends).toHaveLength(count + 1);
         const [attachment] = (await home.resolveAttachment(home.sends.at(-1)!.input.attachments![0]!)).attachments;
         const { destination, bundle } = JSON.parse(attachment!.context!);

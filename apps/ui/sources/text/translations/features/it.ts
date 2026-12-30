@@ -20800,6 +20800,7 @@ const shareSheetTranslations = { it: {
                 personalRuns: 'Esecuzioni e trigger restano a chi li avvia.',
                 privateWorkflowConnection: ({ step, connection }) => `Il passaggio «${step}» usa la tua connessione privata ${connection}. Scegli un modello condiviso o usa «Dall’input» per consentire ad altre persone di eseguirlo.`,
                 privateWorkflowConnections: ({ count }) => `${count} passaggi usano le tue connessioni private. Scegli modelli condivisi o usa «Dall’input» per consentire ad altre persone di eseguirli.`,
+                builtPictures: 'Ciò che è stato costruito fa parte di questo design. Chi è invitato qui vede anche quelle immagini.',
                 teamRuns: 'Il Team vede ogni esecuzione.',
                 roleLive: 'Le tue modifiche raggiungono tutti quelli con cui è condiviso.',
                 profileSecrets: 'Le preimpostazioni fanno riferimento ai Secret salvati; i valori non vengono trasmessi.',

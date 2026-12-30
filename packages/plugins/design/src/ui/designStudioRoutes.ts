@@ -193,6 +193,8 @@ export type DesignStudioLaunch = Readonly<{
   starter?: DesignStudioStarter;
   systemTab?: 'components';
   proposal?: DesignStudioProposal;
+  /** One saved build of the opened design, at one size. */
+  built?: DesignStudioBuilt;
 }>;
 
 function launchField(launchInput: unknown, key: keyof DesignStudioLaunch): unknown {
@@ -223,6 +225,12 @@ export function readDesignStudioProposal(
   launchInput: unknown,
 ): DesignStudioProposal | undefined {
   return DiscussionMessageRefV1Schema.safeParse(launchField(launchInput, 'proposal')).data;
+}
+
+const DesignStudioBuiltSchema = z.object({ number: z.number().int().positive(), viewId: z.string().optional() });
+export type DesignStudioBuilt = z.infer<typeof DesignStudioBuiltSchema>;
+export function readDesignStudioBuilt(launchInput: unknown): DesignStudioBuilt | undefined {
+  return DesignStudioBuiltSchema.safeParse(launchField(launchInput, 'built')).data;
 }
 
 export function readDesignSocialDraft(

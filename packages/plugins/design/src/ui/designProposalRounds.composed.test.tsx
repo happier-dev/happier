@@ -157,7 +157,7 @@ it('accepts the second proposal that came while the design was closed, and hands
     await second.press('Accept');
     const accepted = home.revisions.get(ref.artifactId)!;
     expect(accepted.bodyVersion).toBe(revision.bodyVersion + 1);
-    await second.press('Implement');
+    await second.press('Build this');
     expect(await received()).toEqual({ revision: accepted, text: ['Second idea'] });
 
     // Two rounds of Keep improving start from the accepted version, through the Actions its Workflow runs.
@@ -178,12 +178,12 @@ it('accepts the second proposal that came while the design was closed, and hands
     const improved = home.revisions.get(ref.artifactId)!;
     expect(improved.bodyVersion).toBe(accepted.bodyVersion + 2);
     // The open design still shows the accepted version, so that is what goes out; the improved one goes out from its own round.
-    await second.press('Implement');
+    await second.press('Build this');
     expect(await received()).toEqual({ revision: accepted, text: ['Second idea'] });
     await second.close();
     const round = { runId: 'improve-run', round: 2 };
     const third = await openDetails(improved, round);
-    await third.press('Implement');
+    await third.press('Build this');
     expect(await received()).toEqual({ revision: improved, text: ['Round two'] });
     await third.press('Refine');
     const roundCommand = publish.mock.lastCall?.[0]?.commands?.find(entry =>
@@ -203,11 +203,11 @@ it('accepts the second proposal that came while the design was closed, and hands
     const refined = home.revisions.get(ref.artifactId)!;
     await fromChat.close();
     const sameRound = await openDetails(improved, round);
-    await sameRound.press('Implement');
+    await sameRound.press('Build this');
     expect(await received()).toEqual({ revision: refined, text: ['Refined round'] });
     await sameRound.close();
     const sibling = await openDetails(roundRevisions[0], { ...round, round: 1 });
-    await sibling.press('Implement');
+    await sibling.press('Build this');
     expect(await received()).toEqual({ revision: roundRevisions[0], text: ['Round one'] });
     expect(result.round).toEqual(round);
 });
@@ -295,7 +295,7 @@ it('keeps the known proposal head after Implement goes back to As drawn', async 
     await act(async () => view.chip()!.click());
     expect(view.button('Accept')).toBeUndefined();
     await act(async () => view.element.querySelector<HTMLButtonElement>('[aria-label="Close review"]')!.click());
-    await view.press('Implement');
+    await view.press('Build this');
     expect(implement).toHaveBeenCalledWith(expect.objectContaining({ revision: head }), frameId);
     await act(async () => view.chip()!.click());
     expect.soft(view.button('Accept')).toBeUndefined();

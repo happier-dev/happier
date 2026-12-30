@@ -20873,6 +20873,7 @@ const shareSheetTranslations = { fr: {
                 personalRuns: 'Les exécutions et déclencheurs restent à la personne qui les lance.',
                 privateWorkflowConnection: ({ step, connection }) => `L’étape « ${step} » utilise ta connexion privée ${connection}. Choisis un modèle partagé ou utilise « Depuis l’entrée » pour que d’autres personnes puissent la lancer.`,
                 privateWorkflowConnections: ({ count }) => `${count} étapes utilisent tes connexions privées. Choisis des modèles partagés ou utilise « Depuis l’entrée » pour que d’autres personnes puissent les lancer.`,
+                builtPictures: 'Ce qui a été construit fait partie de ce design. Les personnes invitées ici voient aussi ces images.',
                 teamRuns: 'L’équipe voit chaque exécution.',
                 roleLive: 'Tes changements atteignent toutes les personnes avec qui il est partagé.',
                 profileSecrets: 'Les préréglages font référence aux Secrets enregistrés ; leurs valeurs ne sont pas transmises.',

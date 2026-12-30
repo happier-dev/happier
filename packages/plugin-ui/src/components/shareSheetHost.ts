@@ -19,7 +19,7 @@ export type ShareSheetListRequest = Readonly<{
     /** A tabbed sheet's add field: bordered above the rows, with its Invite beside it. */
     inputPlacement?: 'field'; inputAside?: React.ReactNode;
 }>;
-export type ShareSheetIconName = 'link' | 'copy' | 'info' | 'users' | 'plus' | 'lock' | 'live' | 'eye';
+export type ShareSheetIconName = 'link' | 'copy' | 'info' | 'image' | 'users' | 'plus' | 'lock' | 'live' | 'eye';
 /** App SDK/native bindings; directory acquisition, grants and sharing policy stay with callers. */
 export type ShareSheetHost = Readonly<{
     /** `onFooterLayout`: the host hears where the sheet's action bar stands, so what floats at the window's foot stays off it. */
