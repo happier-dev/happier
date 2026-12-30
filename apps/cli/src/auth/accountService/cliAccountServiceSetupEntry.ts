@@ -15,7 +15,6 @@ import type { AccountDirectoryHomeEntryV1, HomeSignInServicePolicyV1 } from '@ha
 import {
   observeAccountServiceHomeApproval,
   openDirectoryHomeLoginToken,
-  resolveEffectiveSignInService,
   runAccountServiceDirectoryJourney,
   selectAccountServiceAuthenticationMethod,
   type AccountContinuationIntent,
@@ -78,6 +77,7 @@ import { configuration } from '@/configuration';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { assertOrganizationPolicyEndpointAllowed, getOrganizationPolicySignInMethodPreference } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { fetchCliHomeAuthEntry } from './cliAuthEntryClient';
+import { resolveCliAccountServiceSetupTarget } from './cliAccountServiceSetupTarget';
 
 type CliHomeEnrollmentTransport = Extract<
   Awaited<ReturnType<typeof acquireTerminalAuthEnrollmentRuntime>>,
@@ -480,19 +480,12 @@ export async function runCliAccountServiceSetupEntry(
 ): Promise<CliAccountServiceSetupEntryOutcome> {
   if (input.signal?.aborted) return { kind: 'cancelled' };
   const organizationPolicy = configuration.organizationPolicy;
-  const policyAccountService = organizationPolicy.status === 'loaded' ? organizationPolicy.policy.accountService : undefined;
   if (input.endpoint !== undefined || organizationPolicy.status === 'invalid') {
     assertOrganizationPolicyEndpointAllowed(organizationPolicy, 'accountService', input.endpoint ?? '');
   }
   const session = createCliAccountServiceSessionOwner({ happyHomeDir: resolveHappyHomeDirFromEnvironment(process.env) });
-  const persistedSelection = input.endpoint === undefined
-    ? await session.readSelection()
-    : null;
   const context = input.context ?? { kind: 'none' };
-  const defaultAccountService = policyAccountService ?? configuration.buildDefaultProfile.accountService;
-  const builtInNoTargetDefault = policyAccountService
-    ? { endpoint: policyAccountService.url }
-    : input.builtInNoTargetDefault ?? (defaultAccountService ? { endpoint: defaultAccountService.url } : undefined);
+  const persistedSelection = input.endpoint === undefined ? await session.readSelection() : null;
   let contextTarget: Awaited<ReturnType<typeof resolveCliHomeTarget>> | null = null;
   const namedPrivateHome = context.kind === 'explicit'
     && context.target.kind === 'https_url'
@@ -579,24 +572,18 @@ export async function runCliAccountServiceSetupEntry(
     if (selfTransport) await selfTransport.close().catch(() => undefined);
     return { kind: 'direct_home_selected' };
   }
-  const effectiveService = policyAccountService?.locked
-    ? { kind: 'no_target_default' as const, endpoint: policyAccountService.url }
-    : input.endpoint
-    ? { kind: 'no_target_default' as const, endpoint: input.endpoint, ...(input.expectedServerIdentityId ? { expectedServerIdentityId: input.expectedServerIdentityId } : {}) }
-    : resolveEffectiveSignInService({
-        targetContext: context.kind === 'none'
-          ? { kind: 'none' }
-          : {
-              kind: 'home',
-              target: context.target,
-              selfEndpoint: contextTarget?.canonicalAuthUrl,
-              ...(contextPolicy ? { policy: contextPolicy } : {}),
-            },
-        ...(persistedSelection
-          ? { deviceSelection: { endpoint: persistedSelection.endpoint, expectedServerIdentityId: persistedSelection.serverIdentityId } }
-          : input.deviceSelection ? { deviceSelection: input.deviceSelection } : {}),
-        ...(builtInNoTargetDefault ? { builtInNoTargetDefault } : {}),
-      });
+  const effectiveService = resolveCliAccountServiceSetupTarget({
+    ...input,
+    persistedSelection,
+    targetContext: context.kind === 'none'
+      ? { kind: 'none' }
+      : {
+          kind: 'home',
+          target: context.target,
+          selfEndpoint: contextTarget?.canonicalAuthUrl,
+          ...(contextPolicy ? { policy: contextPolicy } : {}),
+        },
+  });
   if (effectiveService.kind === 'not_offered') {
     if (selfTransport) await selfTransport.close().catch(() => undefined);
     if (namedPrivateHome || contextPolicy?.mode === 'self') return { kind: 'direct_home_selected' };

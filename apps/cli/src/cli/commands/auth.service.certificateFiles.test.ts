@@ -1,5 +1,6 @@
 import { once } from 'node:events';
 import { copyFile, readFile, unlink } from 'node:fs/promises';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -38,8 +39,8 @@ const directoryHomePath = buildAccountDirectoryHomeHttpPathV1(homeServerIdentity
 const access = `fixture.${Buffer.from(JSON.stringify({ sub: 'account-fixture', exp: 1 })).toString('base64url')}.fixture`;
 
 async function withCertificateGateway(
-  options: { action?: 'login' | 'provision'; failure?: 'missing' | 'expired' | 'unreadable' | 'untrusted'; removeAfter?: string; resetBootstrap?: boolean; refuse?: (path: string) => { status: number; body?: string } | undefined; admitHomeRequest?: (header: string | string[] | undefined) => boolean },
-  run: (input: { origin: string; homeDir: string; otherOrigin: string; otherRequests: boolean[]; homeLinks: unknown[]; calls: { path: string; body: unknown }[]; tlsFailures: () => number }) => Promise<void>,
+  options: { replacementService?: boolean; action?: 'login' | 'provision'; failure?: 'missing' | 'expired' | 'unreadable' | 'untrusted'; removeAfter?: string; resetBootstrap?: boolean; refuse?: (path: string) => { status: number; body?: string } | undefined; admitHomeRequest?: (header: string | string[] | undefined) => boolean },
+  run: (input: { origin: string; homeDir: string; otherOrigin: string; replacementOrigin: string; replacementCalls: string[]; otherRequests: boolean[]; homeLinks: unknown[]; calls: { path: string; body: unknown }[]; tlsFailures: () => number }) => Promise<void>,
 ) {
   const [server, client, unrelatedClient] = await Promise.all([
     createEphemeralTlsServerFixture(),
@@ -58,6 +59,8 @@ async function withCertificateGateway(
   let failures = 0;
   let origin = '';
   let otherOrigin = '';
+  let replacementOrigin = '';
+  const replacementCalls: string[] = [];
   let savedKeyPath = '';
   const otherRequests: boolean[] = [];
   const homeLinks: unknown[] = [];
@@ -83,12 +86,15 @@ async function withCertificateGateway(
     }
     return response.writeHead(204).end();
   });
-  const gateway = createServer({ cert, key, ca: clientCA, requestCert: true, rejectUnauthorized: true }, async (request, response) => {
+  const serveAccountService = async (request: IncomingMessage, response: ServerResponse, replacement: boolean) => {
     const path = request.url ?? '';
+    const serviceIdentity = replacement ? 'srv_directory_replacement' : serverIdentityId;
+    const serviceEndpoint = replacement ? replacementOrigin : origin;
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown : null;
-    calls.push({ path, body });
+    if (replacement) replacementCalls.push(path);
+    else calls.push({ path, body });
     if (path === options.removeAfter) await unlink(savedKeyPath);
     const json = (payload: unknown) => response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(payload));
     if (!(request.socket as TLSSocket).authorized) return response.writeHead(403).end();
@@ -104,8 +110,8 @@ async function withCertificateGateway(
       case '/v1/features':
         return json({ accountServicePresentation: { v: 1, displayName: 'Certificate Directory' }, features: {}, capabilities: {
           ...CURRENT_HOME_CAPABILITIES,
-          serverIdentity: { serverIdentityId },
-          server: { canonicalServerUrl: origin },
+          serverIdentity: { serverIdentityId: serviceIdentity },
+          server: { canonicalServerUrl: serviceEndpoint },
           accountDirectory: { version: 1, homeDirectory: true, homeEnrollment: true, deviceApproval: true,
             homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) } },
         } });
@@ -121,6 +127,7 @@ async function withCertificateGateway(
       case ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1: return json({ token: access, refreshCredential: 'fixture-refresh' });
       case '/v1/account-directory/me': return json({ v: 1, accountId: 'account-fixture', encryptionMode: 'plain',
         displayName: null, avatar: null, linkedAuthenticationMethods: [] });
+      case '/v1/account-directory/homes': return json({ v: 1, homes: [], preferredHomeServerIdentityId: null });
       case ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH:
         if (request.headers.authorization !== `Bearer ${access}`) return response.writeHead(403).end();
         return json({ contentEncryptionMode: 'plain', recipients: [] });
@@ -132,12 +139,20 @@ async function withCertificateGateway(
       }
       default: return response.writeHead(404).end();
     }
-  });
+  };
+  const mutualTls = { cert, key, ca: clientCA, requestCert: true, rejectUnauthorized: true };
+  const gateway = createServer(mutualTls, (request, response) => serveAccountService(request, response, false));
+  const replacementGateway = options.replacementService
+    ? createServer(mutualTls, (request, response) => serveAccountService(request, response, true))
+    : null;
+  const listeners = replacementGateway ? [gateway, other, replacementGateway] : [gateway, other];
   gateway.on('tlsClientError', () => { failures += 1; });
   try {
-    gateway.listen(0, '127.0.0.1');
-    other.listen(0, '127.0.0.1');
-    await Promise.all([once(gateway, 'listening'), once(other, 'listening')]);
+    await Promise.all(listeners.map(listener => {
+      listener.listen(0, '127.0.0.1');
+      return once(listener, 'listening');
+    }));
+    if (replacementGateway) replacementOrigin = `https://127.0.0.1:${(replacementGateway.address() as AddressInfo).port}`;
     otherOrigin = `https://127.0.0.1:${(other.address() as AddressInfo).port}`;
     origin = `https://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
     setDefaultCACertificates([...trust, serverCA]);
@@ -152,9 +167,13 @@ async function withCertificateGateway(
       await copyFile(client.privateKeyPath, savedKeyPath);
       await addServerProfile({ name: 'Certificate Home', serverUrl: origin, webappUrl: origin, use: true,
         clientCertificate: { origin, certificatePath, keyPath: savedKeyPath } });
+      if (replacementOrigin) {
+        await addServerProfile({ name: 'Replacement Service', serverUrl: replacementOrigin, webappUrl: replacementOrigin, use: false,
+          clientCertificate: { origin: replacementOrigin, certificatePath, keyPath: savedKeyPath } });
+      }
       reloadConfiguration();
       if (options.failure === 'expired') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 24 * 60 * 60 * 1_000);
-      await run({ origin, homeDir, otherOrigin, otherRequests, homeLinks, calls, tlsFailures: () => failures });
+      await run({ origin, homeDir, otherOrigin, replacementOrigin, replacementCalls, otherRequests, homeLinks, calls, tlsFailures: () => failures });
     });
   } finally {
     vi.restoreAllMocks();
@@ -162,11 +181,81 @@ async function withCertificateGateway(
     setDefaultCACertificates(trust);
     env.restore();
     reloadConfiguration();
-    await Promise.all([gateway, other].map(listener =>
+    await Promise.all(listeners.map(listener =>
       new Promise<void>(resolve => { listener.close(() => resolve()); listener.closeAllConnections(); })));
     await Promise.all([server, client, unrelatedClient].map(fixture => fixture.cleanup()));
   }
 }
+
+it('finds Homes through the retained sign-in service when the build has no default', async () => {
+  await withCertificateGateway({}, async ({ origin, calls }) => {
+    const build = createEnvKeyScope(['HAPPIER_BUILD_DEFAULT_PROFILE_JSON']);
+    try {
+      build.patch({ HAPPIER_BUILD_DEFAULT_PROFILE_JSON: undefined });
+      reloadConfiguration();
+      await expect(runCliAccountServiceSetupEntry({
+        endpoint: origin, stopAfter: 'sign_in', promptInputFn: async () => 'yes',
+      })).resolves.toEqual({ kind: 'signed_in', endpoint: origin });
+
+      reloadConfiguration();
+      const { handleSetupCommand } = await import('./setup');
+      const childCommands: string[][] = [];
+      await handleSetupCommand(['--skip-daemon', '--skip-providers'], {
+        readCredentialsFn: async () => null,
+        readMachineRegistrationFn: async () => ({}),
+        isInteractiveTerminalFn: () => true,
+        promptInputFn: async prompt => prompt.includes('How would you like to set up this computer?') ? '' : 'x',
+        runHappyCliStepFn: async args => { childCommands.push([...args]); return 0; },
+      });
+
+      expect(calls.filter(call => call.path === '/v1/account-directory/homes')).toHaveLength(1);
+      expect(calls.filter(call => call.path === '/v1/auth/mtls')).toHaveLength(1);
+      expect(childCommands).toEqual([]);
+    } finally {
+      build.restore();
+    }
+  });
+}, 60_000);
+
+it('uses the sign-in service chosen in another terminal while the setup menu is open', async () => {
+  await withCertificateGateway({ replacementService: true }, async ({ origin, homeDir, calls, replacementOrigin, replacementCalls }) => {
+    const build = createEnvKeyScope(['HAPPIER_BUILD_DEFAULT_PROFILE_JSON']);
+    try {
+      build.patch({ HAPPIER_BUILD_DEFAULT_PROFILE_JSON: undefined });
+      reloadConfiguration();
+      await expect(runCliAccountServiceSetupEntry({
+        endpoint: origin, stopAfter: 'sign_in', promptInputFn: async () => 'yes',
+      })).resolves.toEqual({ kind: 'signed_in', endpoint: origin });
+
+      const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+      const { handleSetupCommand } = await import('./setup');
+      await handleSetupCommand(['--skip-daemon', '--skip-providers'], {
+        readCredentialsFn: async () => null,
+        readMachineRegistrationFn: async () => ({}),
+        isInteractiveTerminalFn: () => true,
+        promptInputFn: async question => {
+          if (!question.includes('How would you like to set up this computer?')) return 'x';
+          await handleAuthServiceCommand(['use', replacementOrigin], undefined, {
+            isInteractiveTerminal: () => true, promptInput: async () => 'yes',
+          });
+          const newerSelection = await session.readSelection();
+          expect(newerSelection?.endpoint).toBe(replacementOrigin);
+          expect(Boolean(newerSelection && await session.readCredential(newerSelection))).toBe(true);
+          calls.length = 0;
+          return 'find';
+        },
+      });
+
+      const selection = await session.readSelection();
+      expect(calls.map(call => call.path)).toEqual([]);
+      expect(replacementCalls.filter(path => path === '/v1/account-directory/homes')).toHaveLength(1);
+      expect(selection?.endpoint).toBe(replacementOrigin);
+      expect(Boolean(selection && await session.readCredential(selection))).toBe(true);
+    } finally {
+      build.restore();
+    }
+  });
+}, 60_000);
 
 it.each(['login', 'provision'] as const)('uses the saved certificate files for a separate service %s', async action => {
   await withCertificateGateway({ action }, async ({ origin, homeDir, calls, tlsFailures }) => {

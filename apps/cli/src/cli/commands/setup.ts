@@ -727,7 +727,7 @@ export async function handleSetupCommand(
     // per relay profile: signing in first and pointing at a self-hosted relay
     // afterwards leaves two accounts rather than a moved one.
     const relayNamedOnCommandLine = parsedHomeTargetArgs.target !== null;
-    let useDefaultAccountService = false;
+    let findLinkedHomes = false;
     let createPersonalHome = false;
 
     // `--yes` authorizes deterministic work, but it cannot choose the relay: a
@@ -841,9 +841,8 @@ export async function handleSetupCommand(
 
     if (!planMode && !relayNamedOnCommandLine && !assumeYesFlag) {
         if (initialDecision?.kind === 'select-home') {
-            // Linked Homes are found through a sign-in service: without one there is nothing to look in.
-            const policy = configuration.organizationPolicy.status === 'loaded' ? configuration.organizationPolicy.policy : undefined;
-            const canFindHomes = Boolean(policy?.accountService ?? configuration.buildDefaultProfile.accountService);
+            const { canFindHomesThroughAccountService } = await import('@/auth/accountService/cliAccountServiceSetupTarget');
+            const canFindHomes = await canFindHomesThroughAccountService();
             const firstChoice = {
                 question: 'How would you like to set up this computer?',
                 description: 'A Home keeps your Happier account, sessions, and settings together.',
@@ -892,7 +891,7 @@ export async function handleSetupCommand(
                 return;
             }
             if (choice === 'find') {
-                useDefaultAccountService = true;
+                findLinkedHomes = true;
             } else if (choice === 'create') {
                 createPersonalHome = true;
             } else {
@@ -921,26 +920,22 @@ export async function handleSetupCommand(
     const onPrivateHomeKeySignup = (signup: PrivateHomeKeySignup) => { directHomeOptions.keySignup = signup; };
     let accountServiceContinuationCompleted = false;
     let accountServiceHomeAuthRecoveryRequired = false;
-    const targetedAccountServiceContext = !useDefaultAccountService
+    const targetedAccountServiceContext = !findLinkedHomes
         && (parsedHomeTargetArgs.target?.kind === 'descriptor'
             || parsedHomeTargetArgs.target?.kind === 'https_url')
         ? { kind: 'explicit' as const, target: parsedHomeTargetArgs.target }
-        : !useDefaultAccountService && parsedHomeTargetArgs.target?.kind === 'saved_profile'
+        : !findLinkedHomes && parsedHomeTargetArgs.target?.kind === 'saved_profile'
           ? { kind: 'selected' as const, target: parsedHomeTargetArgs.target }
           : null;
-    if (!planMode && !assumeYesFlag && (useDefaultAccountService || targetedAccountServiceContext)) {
-        const defaultAccountService = configuration.buildDefaultProfile.accountService;
+    if (!planMode && !assumeYesFlag && (findLinkedHomes || targetedAccountServiceContext)) {
         const accountServiceExecution = parseSetupExecutionOptions(
             parsedHomeTargetArgs.rest.filter((argument) => argument !== '--persist' && argument !== '--no-persist'),
         );
-        if (useDefaultAccountService) {
+        if (findLinkedHomes) {
             console.log(neutral('Signing in through your sign-in service. This may link or create its Account.'));
         }
         let result: AccountServiceEntryOutcome = await runAccountServiceHomeEntryFn({
             context: targetedAccountServiceContext ?? { kind: 'none' },
-            ...(defaultAccountService
-                ? { builtInNoTargetDefault: { endpoint: defaultAccountService.url } }
-                : {}),
             ...(targetedAccountServiceContext
                 ? {}
                 : { intent: { kind: 'enter' as const, target: { kind: 'automatic' as const } } }),
@@ -1094,7 +1089,6 @@ export async function handleSetupCommand(
             && !(result.kind === 'failure' && result.homeCredentialCommitted);
         if (result.kind === 'direct_home_selected' || targetedServiceFallback) {
             if ('refusal' in result) console.log(warn(result.refusal.message));
-            useDefaultAccountService = false;
         } else if (result.kind === 'account_connected_no_homes'
             || result.kind === 'account_service_unavailable'
             || result.kind === 'home_unavailable'
@@ -1154,7 +1148,6 @@ export async function handleSetupCommand(
                         ? { readDescriptorText: async (source) => await deps.readHomeDescriptorTextFn!(source) }
                         : undefined,
                 );
-                useDefaultAccountService = false;
             } else if (choice === 'create') {
                 const exitCode = await runHappyCliStepFn(['home', 'create'], signal ? { signal } : undefined);
                 if (exitCode !== 0) process.exitCode = exitCode;
@@ -1181,7 +1174,6 @@ export async function handleSetupCommand(
                     });
                     signal?.throwIfAborted();
                 }
-                useDefaultAccountService = false;
             } else {
                 // A step that already failed owns its exit code.
                 if (process.exitCode === undefined || process.exitCode === 0) process.exitCode = 1;
@@ -1193,7 +1185,6 @@ export async function handleSetupCommand(
                 source: '--home',
                 rest: parsedHomeTargetArgs.rest,
             };
-            useDefaultAccountService = false;
             accountServiceHomeAuthRecoveryRequired = true;
         } else if (result.kind === 'failure' && result.homeCredentialCommitted && result.profileId) {
             // The Home credential is committed; only machine registration (or
@@ -1208,7 +1199,6 @@ export async function handleSetupCommand(
                 source: '--home',
                 rest: parsedHomeTargetArgs.rest,
             };
-            useDefaultAccountService = false;
             if (result.stage === 'material') accountServiceHomeAuthRecoveryRequired = true;
         } else if (result.kind !== 'home_entered') {
             if (process.exitCode === undefined || process.exitCode === 0) {

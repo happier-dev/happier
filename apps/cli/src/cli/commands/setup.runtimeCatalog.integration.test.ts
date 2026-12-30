@@ -33,6 +33,10 @@ import { reconcileCreatedPersonalHome } from './home/createLocalPersonalHome';
 import { handleHomeCommand, type HomeCommandDeps } from './home';
 import type { CliAccountServiceSetupEntryInput } from '@/auth/accountService/cliAccountServiceSetupEntry';
 import { runCliAccountServiceHomeEntry } from '@/auth/accountService/cliAccountServiceHomeEntry';
+import {
+  createCliAccountServiceSessionOwner,
+  resolveCliAccountServiceSessionRecordPath,
+} from '@/auth/accountService/cliAccountServiceSession';
 
 const { validateStoredAuthTokenAgainstActiveServerMock } = vi.hoisted(() => ({
   validateStoredAuthTokenAgainstActiveServerMock: vi.fn<
@@ -1281,10 +1285,15 @@ function withoutAgentCliPathOverrides(): () => void {
     });
   });
 
-  it('starts with a Home on this computer when the build names no sign-in service', async () => {
+  it.each(['missing', 'unreadable'] as const)('starts with a Home on this computer with no build default and %s sign-in storage', async (storage) => {
     await withTempDir('happier-setup-own-home-first-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined,
         HAPPIER_BUILD_DEFAULT_PROFILE_JSON: undefined });
+      if (storage === 'unreadable') {
+        const path = resolveCliAccountServiceSessionRecordPath(homeDir);
+        await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+        await writeFile(path, '{', { mode: 0o600 });
+      }
       const { handleSetupCommand } = await importHandleSetupCommand();
       const calls: string[][] = [];
       const prompts: string[] = [];
@@ -2716,9 +2725,10 @@ function withoutAgentCliPathOverrides(): () => void {
         });
 
         expect(runAccountServiceHomeEntryFn).toHaveBeenCalledTimes(1);
-        expect(runAccountServiceHomeEntryFn).toHaveBeenCalledWith(expect.objectContaining({
-          builtInNoTargetDefault: { endpoint: 'https://api.happier.dev' },
-        }));
+        expect(runAccountServiceHomeEntryFn.mock.calls[0]?.[0]).toMatchObject({
+          context: { kind: 'none' },
+          intent: { kind: 'enter', target: { kind: 'automatic' } },
+        });
         expect(runAccountServiceHomeEntryFn.mock.calls[0]?.[0]).not.toHaveProperty('timeoutMs');
         expect(childCalls).not.toContainEqual(expect.arrayContaining(['auth', 'login']));
       });
@@ -3175,12 +3185,16 @@ function withoutAgentCliPathOverrides(): () => void {
 
         const selectionArgs: string[][] = [];
         const calls: string[][] = [];
-        const persistedAccountServiceEndpoint = 'https://accounts.company.example';
-        const contactedAccountServiceEndpoints: string[] = [];
-        const accountServiceEntry = vi.fn(async (input: CliAccountServiceSetupEntryInput) => {
-          contactedAccountServiceEndpoints.push(input.endpoint ?? persistedAccountServiceEndpoint);
-          return await completeAccountServiceHomeEntry(input);
+        const endpoint = 'https://accounts.company.example';
+        const serverIdentityId = 'srv_company_account_service';
+        const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+        await session.selectService({
+          endpoint,
+          canonicalServerUrl: endpoint,
+          serverIdentityId,
+          advertisedMethods: { keyLoginAvailable: true, oauthProviderIds: [], preferredProvisionProviderId: null },
         });
+        const accountServiceEntry = vi.fn(completeAccountServiceHomeEntry);
         await handleSetupCommand(
           ['--skip-providers'],
           {
@@ -3204,7 +3218,6 @@ function withoutAgentCliPathOverrides(): () => void {
 
         expect(selectionArgs).toEqual([]);
         expect(accountServiceEntry).toHaveBeenCalledWith(expect.not.objectContaining({ endpoint: expect.anything() }));
-        expect(contactedAccountServiceEndpoints).toEqual([persistedAccountServiceEndpoint]);
         expect(calls).toEqual([
           ['service', 'install'],
           ['service', 'start'],
