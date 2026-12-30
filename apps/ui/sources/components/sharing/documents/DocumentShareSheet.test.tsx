@@ -548,7 +548,9 @@ async function serveHome(): Promise<void> {
                 if (request.method === 'GET') return Response.json({ folder: audienceFolder, grants: [] });
             }
             if (request.path === '/v1/artifacts/wf-1/folder/preview') return Response.json({
-                currentFolderId: host.audienceFolder, accessLost: [], accessDowngraded: [],
+                // A folder the caller can't open is left out, not null.
+                ...(host.folderAdminRevoked && host.audienceFolder ? { losesAccess: true, accessLost: [{ accountId: 'folder-owner', displayName: 'Mira' }] }
+                    : { currentFolderId: host.audienceFolder, accessLost: [] }), accessDowngraded: [],
             });
             if (request.path === '/v1/artifacts/wf-1/folder') {
                 if (request.method === 'GET') {
@@ -2421,10 +2423,23 @@ describe('DocumentShareSheet', () => {
             await act(async () => chrome.back?.onPress());
             await settle();
             expect(screen.findByTestId('shared-folder-share:shared-folder-share-done')).toBeNull();
-            expect(screen.findByTestId('document-shared-folder.remove')).toBeNull();
+            // The folder isn't named any more, yet the owner sees that one still shares the document.
+            expect(screen.findByTestId('document-shared-folder.change-on-folder')).toBeNull();
+            const hiddenFolder = screen.findByTestId('document-shared-folder.current');
+            expect(hiddenFolder).not.toBeNull();
+            expect(screen.getTextContent(hiddenFolder!)).toContain(t('shareSheet.folders.viaHidden'));
+            expect(screen.getTextContent(hiddenFolder!)).not.toContain('Team drafts');
             const folderOwnerRoster = await requestAsFolderOwner('/v1/artifacts/wf-1/access/grants', 'GET');
             expect(await folderOwnerRoster.json()).toMatchObject({ ownerAccountId: 'owner', access: 'edit' });
             assertNoPrivateClaim();
+            // Taking it out names who loses access, and only then is the document the owner's alone.
+            await screen.pressByTestIdAsync('document-shared-folder.remove');
+            await settle();
+            expect(confirmAction).toHaveBeenLastCalledWith(t('shareSheet.folders.moveOut.titleHidden'), expect.any(String),
+                expect.objectContaining({ facts: [{ label: t('shareSheet.folders.moveOut.loses'), value: 'Mira' }] }));
+            expect(host.audienceFolder).toBeNull();
+            expect(screen.findByTestId('document-shared-folder.current')).toBeNull();
+            expect(screen.getTextContent()).toContain(onlyOwner);
         } finally { await screen.unmount(); }
     });
 

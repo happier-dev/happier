@@ -173,7 +173,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         ? (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => updateDesignPreviewLink(scope, existingPreviewId, isCurrent, photoDelivery,
             cloudSelected && cloud ? { destination: cloud.destination, shareId: existingPreviewShareId } : undefined) : undefined;
     const { sections: folderSections, confirmedOutsideSharedFolder } = useDocumentSharedFolderSections({ scope: props.scope, artifactId: props.artifactId, kind: props.kind,
-        editable: controller.model.editable, onRemovedFromSharedFolder: controller.onRemovedFromSharedFolder, reloadGrants: controller.reloadGrants,
+        editable: controller.model.editable, hasInheritedAudience: controller.hasInheritedAudience, onRemovedFromSharedFolder: controller.onRemovedFromSharedFolder, reloadGrants: controller.reloadGrants,
         ...(props.openFolderSharing ? { openFolderSharing: props.openFolderSharing } : {}),
         ...(props.projectKey ? { projectKey: props.projectKey } : {}) });
     const now = Date.now();

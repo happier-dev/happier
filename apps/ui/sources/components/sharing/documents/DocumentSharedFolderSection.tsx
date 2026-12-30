@@ -34,6 +34,8 @@ export type DocumentSharedFolderSectionProps = Readonly<{
   /** A kind never shared by name reaches nobody through a folder, so it is only taken out of one. */
   kind?: string | null;
   editable: boolean;
+  /** The Home told the document's owner that a folder gives other people access. With no folder named, it is one the owner can't open. */
+  hasInheritedAudience?: boolean;
   onRemovedFromSharedFolder?(): void;
   reloadGrants?(signal: AbortSignal): Promise<void>;
   /** Where a new folder starts; every folder the person can use stays a destination. */
@@ -49,6 +51,7 @@ export type DocumentSharedFolderSectionProps = Readonly<{
  * - Readers see `Via <folder>` without move controls.
  * - Owners preview placement before moving, confirm named access loss when any person loses
  *   inherited access, see who gains access in that preview or in the notice after the move, commit changed-pair E2EE keys, and get a one-step Undo back to the prior folder.
+ * - A document whose folder its owner can no longer open says so, without a name, and can still be taken out.
  * - Owners make the first shared folder here, and open the folder's own share sheet ("Change on folder").
  */
 export function useDocumentSharedFolderSections(props: DocumentSharedFolderSectionProps) {
@@ -64,6 +67,7 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
   > | null>(null);
   const currentPlacement = placement?.key === placementKey ? placement : null;
   const currentFolder = currentPlacement && currentPlacement.status !== 'unavailable' ? currentPlacement.folder : null;
+  const folderHidden = editable && props.hasInheritedAudience === true && currentPlacement?.status === 'ready' && currentFolder === null;
   const audience = currentPlacement?.status === 'ready' ? currentPlacement.inheritedAudience : undefined;
   // Opening a sealed group name can request the Account's keys. This sheet only needs its placement read.
   const plainGroupGrants = React.useMemo(() => audience?.flatMap(folder => folder.grants.filter(({ groupName }) =>
@@ -249,22 +253,22 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
       return [{ kind: 'static', id: 'shared-folder', options: [{ id: 'shared-folder-via', testID: 'document-shared-folder.via',
         label: t('shareSheet.folders.via', { name: currentFolder.name }), icon: folderMark, disabled: true }, ...inherited, ...placementErrors] }];
     }
-    if (folders === null || (!offersFolders && !currentFolder)) return NO_SECTIONS;
+    if (folders === null || (!offersFolders && !currentFolder && !folderHidden)) return NO_SECTIONS;
     const destinations = offersFolders ? folders.items.filter((folder) => folder.id !== currentFolder?.id) : [];
     const listFailure = !errorMessage && !placementIssue && folders.failure
       ? presentSharedFolderFailure(folders.failure.code) : null;
     const issue = errorMessage ?? (listFailure?.code === 'failed'
       ? t('files.repositoryFolderLoadFailed') : listFailure?.message);
     const options: SelectionListOption[] = [
-      ...(currentFolder ? [{ id: 'shared-folder-current', testID: 'document-shared-folder.current',
-        label: t('shareSheet.folders.via', { name: currentFolder.name }), icon: folderMark, rightAccessoryOutsidePressable: true,
+      ...(currentFolder || folderHidden ? [{ id: 'shared-folder-current', testID: 'document-shared-folder.current',
+        label: currentFolder ? t('shareSheet.folders.via', { name: currentFolder.name }) : t('shareSheet.folders.viaHidden'), icon: folderMark, rightAccessoryOutsidePressable: true,
         rightAccessory: () => <RoundButton display="inverted" size="small" title={t('common.remove')}
           testID="document-shared-folder.remove" disabled={busy} onPress={() => void moveTo(null)} /> }] : []),
       ...inherited,
       ...presentSharedFolderDestinations(destinations, folders.items).map(({ folder, label }): SelectionListOption => ({
         id: `shared-folder-option:${folder.id}`, testID: `document-shared-folder.option.${folder.id}`, label, icon: folderMark,
         disabled: busy, onSelect: () => void moveTo(folder.id) })),
-      ...(!currentFolder ? [{ id: 'shared-folder-create', testID: 'document-shared-folder.create', label: t('shareSheet.folders.newFolder'),
+      ...(!currentFolder && !folderHidden ? [{ id: 'shared-folder-create', testID: 'document-shared-folder.create', label: t('shareSheet.folders.newFolder'),
         icon: createFolderMark, disabled: busy, disclosure: true, onSelect: () => setNamingFolder((open) => !open),
         // The name is asked under the row: nothing opens a dialog over a panel (owner, 2026-11-01).
         ...(namingFolder ? { expandedContentVisibility: 'always' as const, expandedContentInset: 'text' as const,
@@ -283,7 +287,7 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
       // Its own sharing opens from the section's head, the way a section names its one destination.
       ...(currentFolder && canManageCurrent ? { action: { label: t('shareSheet.folders.changeOnFolder'),
         testID: 'document-shared-folder.change-on-folder', onPress: openCurrentFolderSharing } } : {}) }];
-  }, [accountId, audience, busy, canManageCurrent, createFolder, createFolderMark, currentFolder, currentPlacement, editable, errorMessage, folderMark, folders, groupNames, keyPreparationNotice, moveTo, namingFolder, offersFolders,
+  }, [accountId, audience, busy, canManageCurrent, createFolder, createFolderMark, currentFolder, currentPlacement, editable, errorMessage, folderHidden, folderMark, folders, groupNames, keyPreparationNotice, moveTo, namingFolder, offersFolders,
     openCurrentFolderSharing, readPlacement, retryDestinations, sharedFolderTitle]);
   return { sections, confirmedOutsideSharedFolder: currentPlacement?.status === 'unavailable'
     || currentPlacement?.status === 'ready' && currentFolder === null };

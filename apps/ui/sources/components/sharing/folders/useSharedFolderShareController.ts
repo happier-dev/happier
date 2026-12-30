@@ -152,7 +152,7 @@ export function confirmSharedFolderAccessChange(
   ];
   if (!preview.losesAccess && losses.length === 0) return Promise.resolve(true);
   return Modal.confirm(
-    previousName ? t('shareSheet.folders.moveOut.title', { name: previousName }) : t('common.confirm'),
+    previousName ? t('shareSheet.folders.moveOut.title', { name: previousName }) : t('shareSheet.folders.moveOut.titleHidden'),
     [t('shareSheet.folders.moveOut.message'), ...explainWaitingPeople(preview.accessWaiting)].join(' '),
     {
       destructive: true,

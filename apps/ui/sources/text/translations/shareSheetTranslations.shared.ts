@@ -85,6 +85,8 @@ export type ShareSheetTranslations = Readonly<{
         help: Readonly<{ view: string; edit: string; admin: string }>;
         notes: Readonly<{ higherWins: string; sealed: string }>;
         via: (params: Readonly<{ name: string }>) => string;
+        /** The Home doesn't name a folder the person can't open. */
+        viaHidden: string;
         changeOnFolder: string;
         section: string;
         newFolder: string;
@@ -96,7 +98,7 @@ export type ShareSheetTranslations = Readonly<{
         /** After a move: who can open it only since then. */
         gained: (params: Readonly<{ people: string }>) => string;
         movedOut: (params: Readonly<{ name: string }>) => string;
-        moveOut: Readonly<{ title: (params: Readonly<{ name: string }>) => string; message: string; loses: string; gains: string; retains: string; confirm: string }>;
+        moveOut: Readonly<{ title: (params: Readonly<{ name: string }>) => string; titleHidden: string; message: string; loses: string; gains: string; retains: string; confirm: string }>;
         inside: string;
         topLevel: string;
         preparingKeys: (progress: { completed: number; total: number }) => string;
@@ -258,6 +260,7 @@ export const shareSheetTranslationsEnglish = { en: {
             help: { view: "open everything in it and add comments", edit: "change everything in it", admin: "change everything in it and manage sharing" },
             notes: { higherWins: "Each item gives people the role named here. Shared more widely on an item, the higher role wins.", sealed: "Sealed to each person’s key by this device, in the background." },
             via: ({ name }) => `Via ${name}`,
+            viaHidden: "Via a folder you can’t open",
             changeOnFolder: "Change on folder",
             section: "Shared folder",
             newFolder: "New shared folder…",
@@ -268,7 +271,7 @@ export const shareSheetTranslationsEnglish = { en: {
             movedInto: ({ name }) => `Moved into ${name}`,
             gained: ({ people }) => `Now with access: ${people}`,
             movedOut: ({ name }) => `Moved out of ${name}`,
-            moveOut: { title: ({ name }) => `Move out of ${name}?`, message: "Moving it out removes the access the folder gave.", loses: "Loses what the folder gave", gains: "Gains access", retains: "Keeps access", confirm: "Move and remove access" },
+            moveOut: { title: ({ name }) => `Move out of ${name}?`, titleHidden: "Move out of this folder?", message: "Moving it out removes the access the folder gave.", loses: "Loses what the folder gave", gains: "Gains access", retains: "Keeps access", confirm: "Move and remove access" },
             inside: "Inside",
             topLevel: "Top level",
             preparingKeys: ({ completed, total }) => `Preparing keys · ${completed} of ${total}`,
