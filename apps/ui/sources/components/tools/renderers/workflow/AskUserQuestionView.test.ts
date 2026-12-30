@@ -239,7 +239,7 @@ describe('AskUserQuestionView', () => {
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith('s1', 'toolu_1', {
             protocol: 'legacy-permission',
             answers: { 'Pick one': 'A' },
-        });
+        }, { viaMessageAccess: false, occurrenceId: undefined });
         expect(sessionDeny).toHaveBeenCalledTimes(0);
         expect(sendMessage).toHaveBeenCalledTimes(0);
     });
@@ -415,7 +415,7 @@ describe('AskUserQuestionView', () => {
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith('s1', 'toolu_1', {
             protocol: 'legacy-permission',
             answers: { 'How should Claude continue?': 'trust_always' },
-        });
+        }, { viaMessageAccess: false, occurrenceId: undefined });
         expect(setWorkspaceTrust).toHaveBeenCalledWith('always_trust_happier_workspaces');
     });
 
@@ -455,7 +455,7 @@ describe('AskUserQuestionView', () => {
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith('s1', 'toolu_1', {
             protocol: 'legacy-permission',
             answers: { 'How should Claude resume this session?': 'always_resume_from_summary' },
-        });
+        }, { viaMessageAccess: false, occurrenceId: undefined });
         expect(setResumeChoice).toHaveBeenCalledWith('resume_from_summary');
     });
 
@@ -486,7 +486,7 @@ describe('AskUserQuestionView', () => {
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith('s1', 'toolu_1', {
             protocol: 'legacy-permission',
             answers: { 'How should Claude continue?': 'trust_always' },
-        });
+        }, { viaMessageAccess: false, occurrenceId: undefined });
         expect(setWorkspaceTrust).not.toHaveBeenCalled();
     });
 
@@ -514,7 +514,7 @@ describe('AskUserQuestionView', () => {
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith('s1', 'toolu_1', {
             protocol: 'legacy-permission',
             answers: { 'How should Claude continue?': 'trust_once' },
-        });
+        }, { viaMessageAccess: false, occurrenceId: undefined });
         expect(setWorkspaceTrust).not.toHaveBeenCalled();
     });
 
@@ -538,7 +538,7 @@ describe('AskUserQuestionView', () => {
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith('s1', 'toolu_reconnect', {
             protocol: 'legacy-permission',
             answers: { 'Pick one': 'A' },
-        });
+        }, { viaMessageAccess: false, occurrenceId: undefined });
         expect(sessionDeny).toHaveBeenCalledTimes(0);
         expect(sendMessage).toHaveBeenCalledTimes(0);
         expect(modalAlert).toHaveBeenCalledTimes(0);
@@ -607,7 +607,7 @@ describe('AskUserQuestionView', () => {
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith('s1', 'toolu_1', {
             protocol: 'legacy-permission',
             answers: { 'Pick one': 'A' },
-        });
+        }, { viaMessageAccess: false, occurrenceId: undefined });
         expect(sessionDeny).toHaveBeenCalledTimes(0);
         expect(sendMessage).toHaveBeenCalledTimes(0);
     });
@@ -666,7 +666,7 @@ describe('AskUserQuestionView', () => {
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith('s1', 'toolu_1', {
             protocol: 'legacy-permission',
             answers: { 'Which file should I inspect?': 'README.md' },
-        });
+        }, { viaMessageAccess: false, occurrenceId: undefined });
         expect(sessionDeny).toHaveBeenCalledTimes(0);
         expect(sendMessage).toHaveBeenCalledTimes(0);
     });
@@ -696,7 +696,7 @@ describe('AskUserQuestionView', () => {
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith('s1', 'toolu_1', {
             protocol: 'legacy-permission',
             answers: { 'Which file should I inspect?': 'src/index.ts' },
-        });
+        }, { viaMessageAccess: false, occurrenceId: undefined });
     });
 
     it('renders multiline freeform questions and permits an explicitly empty answer', async () => {
@@ -728,7 +728,7 @@ describe('AskUserQuestionView', () => {
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith('s1', 'toolu_1', {
             protocol: 'structured-question-v1',
             structuredAnswersV1: { 'Edit release notes': [''] },
-        });
+        }, { viaMessageAccess: false, occurrenceId: undefined });
     });
 
     it('submits an untouched allow-empty freeform as the exact empty answer', async () => {
@@ -754,7 +754,7 @@ describe('AskUserQuestionView', () => {
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith('s1', 'toolu_1', {
             protocol: 'structured-question-v1',
             structuredAnswersV1: { 'Optional detail': [''] },
-        });
+        }, { viaMessageAccess: false, occurrenceId: undefined });
     });
 
     it('supports suggestion questions that allow a typed freeform answer (options + freeform)', async () => {

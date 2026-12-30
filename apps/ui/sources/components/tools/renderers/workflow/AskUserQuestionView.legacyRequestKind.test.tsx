@@ -111,6 +111,6 @@ describe('AskUserQuestionView legacy request-kind fallback', () => {
         expect(sessionAllowWithAnswers).toHaveBeenCalledWith('s1', 'toolu_1', {
             protocol: 'structured-question-v1',
             structuredAnswersV1: { 'Pick one': ['A'] },
-        });
+        }, { viaMessageAccess: false, occurrenceId: undefined });
     });
 });
