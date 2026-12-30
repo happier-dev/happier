@@ -591,12 +591,11 @@ When a Home-run Session has answered and no message waits, the Home commits the
 The ordinary replay writer persists messages by vendor event ID, including
 replies people enter in Devin. Devin marks messages sent through its API with
 `origin: "api"`; the adapter omits those, because Happier already recorded what
-it sent, also after a restart. Status, pull request links and cumulative ACUs
-keep the Devin organization and Session as provenance.
-Devin waits for input after every reply. That ends the Happier turn, so the next
-message continues the same Devin Session. While Devin waits for approval, the
-Session tells the person to respond in Devin and keeps the turn open. While
-Devin works, its changing status and usage aren't stored as messages.
+it sent, also after a restart. Pull request links use a stable transcript
+message ID per URL. Devin waits for input after every reply. That ends the
+Happier turn, so the next message continues the same Devin Session. While Devin
+waits for approval, the Session tells the person to respond in Devin and keeps
+the turn open.
 
 External Sessions Browse pages the hosted inventory in the organization
 admitted for the selected Devin Cloud Connected Account. Link verifies the

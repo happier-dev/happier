@@ -394,10 +394,6 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
           if (!isRecord(prompt) || !identifier(prompt.requestId)) continue;
           append(`factory-input:${prompt.requestId}`, 'Factory is waiting for input. Open Factory to respond.');
         }
-        if (!held && status.status !== 'idle') {
-          append(`factory-status:${turn?.messageId ?? sessionId}:${status.status}`,
-            status.status === 'pending' ? 'Factory queued this turn.' : 'Factory is running this turn.');
-        }
         if (unfinishedTurn) {
           // After an answer given in Factory, its idle status can again be an old one.
           if (held) unfinishedTurn.ran = false;

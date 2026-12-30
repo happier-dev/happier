@@ -38,7 +38,7 @@ function requestedMessageCursors(request: ReturnType<typeof fixture>['request'])
 function fixture() {
   let pending = true;
   let awaitingInput = true;
-  let status: 'idle' | 'running' = 'idle';
+  let status: 'idle' | 'pending' | 'running' = 'idle';
   /** When Factory wrote its own row about the end of a turn without an answer (recorded 2026-12-26; it sends no completion time). */
   let endedAt: number | undefined;
   let pageEndNote = false;
@@ -58,7 +58,8 @@ function fixture() {
     const reply = (status: number, value: unknown) => ({ status, headers: {}, body: new TextEncoder().encode(JSON.stringify(value)), finalUrl: request.url });
     if (url.pathname === '/api/v0/droid/execute') {
       expect(body.target).toEqual(body.prompt === input.input.text ? { kind: 'environment', environmentId: 'env-one' } : { kind: 'session', sessionId: 'factory-session' });
-      return reply(202, { sessionId: 'factory-session', computerId: 'factory-computer', messageId: 'message-one' });
+      const messageId = body.prompt === input.input.text ? 'message-one' : 'message-two';
+      return reply(202, { sessionId: 'factory-session', computerId: 'factory-computer', messageId });
     }
     if (url.pathname === '/api/v0/sessions/factory-session/interrupt') {
       expect(request.method).toBe('POST');
@@ -120,7 +121,7 @@ function fixture() {
       return { started: started.promise, release: () => { heldPage = undefined; wait.resolve(); } };
     },
     holdVendorQuestion() { awaitingInput = true; }, finishVendorQuestion() { awaitingInput = false; },
-    setRunning() { status = 'running'; }, setIdle() { status = 'idle'; },
+    setPending() { status = 'pending'; }, setRunning() { status = 'running'; }, setIdle() { status = 'idle'; },
     answerInterrupt(status: number, body: unknown) { interrupt = { status, body }; },
     finishWithoutReply(at: number) { status = 'idle'; endedAt = at; },
     paginateEndNote() { pageEndNote = true; },
@@ -406,7 +407,9 @@ describe('Factory hosted Droid Session', () => {
       expect(stale).not.toHaveProperty('terminalTurn');
       factory.setRunning();
       const running = await session.readCloudTranscript?.({ after: null, signal });
-      expect(running).toMatchObject({ status: 'replay', events: expect.arrayContaining([expect.objectContaining({ messageId: 'factory-status:message-one:running' })]) });
+      expect(running).toMatchObject({
+        status: 'replay', events: [{ messageId: 'older', text: 'A previous response' }],
+      });
       expect(running).not.toHaveProperty('terminalTurn');
       factory.recordReply();
       const completion = expect.objectContaining({ kind: 'turn-complete', turnId: 'turn-one', sessionId: 'happier-session' });
@@ -424,11 +427,29 @@ describe('Factory hosted Droid Session', () => {
       cloudProviderConformance.stableReplay(finished.events, replay.events, 'reply-one');
       cloudProviderConformance.terminal(replay.terminalTurn ? [replay.terminalTurn] : [], 'turn-one', 'turn-complete');
       expect(events).not.toContainEqual(completion);
-      await expect(session.send({ ...input, inputIds: ['next'], input: { text: 'Continue the review' }, delivery: { kind: 'newTurn', turnId: 'turn-two' } })).resolves.toEqual({ status: 'admitted' });
+      await expect(session.send({ ...input, inputIds: ['next'], input: { text: 'Check the logs' }, delivery: { kind: 'newTurn', turnId: 'turn-two' } })).resolves.toEqual({ status: 'admitted' });
       expect(submittedExecuteBodies(factory.request)).toEqual([
         { target: { kind: 'environment', environmentId: 'env-one' }, prompt: input.input.text },
-        { target: { kind: 'session', sessionId: 'factory-session' }, prompt: 'Continue the review' },
+        { target: { kind: 'session', sessionId: 'factory-session' }, prompt: 'Check the logs' },
       ]);
+      factory.setMessagePages([[acceptedPrompt, ownReply, laterPrompt]]);
+      for (const markVendorBusy of [factory.setPending, factory.setRunning]) {
+        markVendorBusy();
+        const busy = await session.readCloudTranscript!({ after: null, signal });
+        expect(busy).toMatchObject({ status: 'replay', events: [
+          { messageId: ownReply.id, text: 'Review ready' },
+          { messageId: 'factory-review:review-one' },
+        ] });
+        expect(busy).not.toHaveProperty('terminalTurn');
+      }
+      factory.setMessagePages([[acceptedPrompt, ownReply, laterPrompt, laterReply]]);
+      factory.setIdle();
+      expect(await session.readCloudTranscript!({ after: null, signal })).toMatchObject({
+        status: 'replay', terminalTurn: { kind: 'turn-complete', turnId: 'turn-two' },
+        events: expect.arrayContaining([
+          expect.objectContaining({ messageId: laterReply.id, text: 'The logs are clear', turnId: 'turn-two' }),
+        ]),
+      });
     } finally {
       await session.dispose();
     }

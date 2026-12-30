@@ -62,6 +62,10 @@ export function createHomeCloudPublisherHost(
                 features: { isEnabled: featureId => isFeatureId(featureId) && isServerFeatureEnabledForRequest(featureId, env) },
                 signal: lifetime.signal,
                 openSignal: input.openSignal ?? lifetime.signal,
+                isStopping(authority) {
+                    const publisher = active.get(sessionId);
+                    return publisher?.authority === authority && stops.has(publisher);
+                },
                 onRuntimeEnded(recoverReply) {
                     void registration.then(async publisher => {
                         await publisher.opened.publication.drain().catch(params.reportCleanupFailure);
@@ -213,7 +217,7 @@ export function createHomeCloudPublisherHost(
                 const metadata = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: placement.accountId });
                 if (metadata.active) throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
                 const runtime = metadata.ownerEnvelope.v.runtime;
-                if (!metadata.runningTurnId || !runtime?.cloudBrokerStartOperationId || runtime.cloudStopAcceptedTurnId === metadata.runningTurnId) {
+                if (!metadata.runningTurnId || runtime?.cloudStopAcceptedTurnId === metadata.runningTurnId) {
                     return { sessionId, stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };
                 }
                 await takeUpRunningHomeCloudTurns({

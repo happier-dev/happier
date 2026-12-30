@@ -1421,10 +1421,10 @@ async function projectRuntimeTranscriptEventContent(
     return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result, onTurnRowCommitted, incumbent.hasText) };
   }
   if (committedLocalIds.has(event.messageId) && !holderReplay?.finishFromStream) {
-    const readSequence = params.replayCloudTranscript && params.session.readCommittedCloudReplySequence;
-    if (readSequence && event.role === 'assistant' && event.phase !== 'commentary' && !event.peer
+    if (params.replayCloudTranscript && params.session.readCommittedCloudReplySequence
+      && event.role === 'assistant' && event.phase !== 'commentary' && !event.peer
       && isForegroundTurnRuntimeTranscriptEvent(event) && event.text.trim()) {
-      const committedSequence = await readSequence(event.messageId);
+      const committedSequence = await params.session.readCommittedCloudReplySequence(event.messageId, params.admission?.signal);
       assertRequiredTranscriptAdmission(params.admission, event.kind);
       return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(
         event, { persisted: true, delivered: true, committedSequence }, onTurnRowCommitted,
@@ -1513,6 +1513,18 @@ async function projectRuntimeTranscriptEventContent(
     if (omitBlankAssistant || (holderReplay?.finishFromStream && (committedLocalIds.has(event.messageId) || !event.text))) {
       holderReplay?.onCommitted();
       return { persisted: false, delivered: omitBlankAssistant };
+    }
+    // Cloud can announce a Session-wide link again on a later Turn. After a
+    // reopen, its exact stored identity may be absent from the live baseline.
+    if (projection.sessionScopedToolIds && !params.replayCloudTranscript && !params.historicalSource && !holderReplay
+      && event.role === 'assistant' && event.turnId === undefined && event.sidechainId === undefined
+      && event.streamMessageId === undefined && event.phase !== 'commentary' && !event.peer) {
+      const committedSequence = await params.session.readCommittedCloudReplySequence?.(event.messageId, params.admission?.signal);
+      assertRequiredTranscriptAdmission(params.admission, event.kind);
+      if (committedSequence !== undefined) {
+        committedLocalIds.add(event.messageId);
+        return { persisted: true, delivered: true, committedSequence };
+      }
     }
     const result = await commitRequiredRuntimeTranscriptMessage({
       session: params.session,

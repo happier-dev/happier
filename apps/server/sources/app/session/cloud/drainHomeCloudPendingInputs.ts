@@ -27,6 +27,7 @@ type DispatchTurn = (params: Pick<Parameters<typeof dispatchAdmittedHomeCloudPen
 export async function drainHomeCloudPendingInputs(params: Readonly<{
     publisher: HomeSessionPublisherAuthority;
     dispatchTurn: DispatchTurn;
+    canClaimNext?(): boolean;
     readPermissionCeiling(): AgentPermissionIntentV1;
     readDispatchSelection: Awaited<ReturnType<typeof openAdmittedHomeCloudPublisher>>['readDispatchSelection'];
     signal: AbortSignal;
@@ -35,7 +36,7 @@ export async function drainHomeCloudPendingInputs(params: Readonly<{
     const { publisher, signal, reportPublicationFailure } = params;
     const { sessionId, accountId: actorUserId } = publisher;
     const target = { actorUserId, sessionId, publisherAuthority: publisher };
-    while (!signal.aborted) {
+    while (!signal.aborted && (params.canClaimNext?.() ?? true)) {
         const claim = await materializeNextPendingMessage({
             ...target, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready',
         });

@@ -1894,9 +1894,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 await vi.waitFor(async () => expect((await readTurns()).at(-1)).toBe('completed'), { timeout: 30_000 });
                 const stored = JSON.stringify(await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } }));
                 expect(stored).toContain('answer to the fourth prompt');
-                // What the work cost stands in the result, not in a message for every reading.
-                expect(stored).toMatch(/Devin reported waiting_for_user for [^.]+\.\\n\\n1\.25 ACUs consumed/);
-                expect(stored).not.toContain('Devin reported working');
+                expect(stored).not.toContain('Devin reported');
+                expect(stored).not.toContain('ACUs consumed');
                 await vi.waitFor(async () => expect(await readReady()).toHaveLength(readyBefore + 1), { timeout: 30_000 });
                 expect(await db.session.findUnique({ where: { id: sessionId }, select: { latestReadyEventSeq: true } }))
                     .toEqual({ latestReadyEventSeq: (await readReady()).at(-1)?.seq });
@@ -2300,6 +2299,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'omits a delayed Cursor turn Stop refusal after the answer completes', branch: 'turn_stop_completed' },
         { name: 'confirms Cursor turn Stop in the App and publishes the stopped marker', branch: 'turn_stop' },
         { name: 'delivers a fresh Cursor prompt after Archive without a separate Resume', branch: 'archive_send' },
+        { name: 'stops Cursor after Home restarts and the turn sender loses access', branch: 'stop_after_restart' },
+        { name: 'keeps a waiting Cursor message unsent when stopping its Session', branch: 'stop_queued_session' },
+        { name: 'sends a waiting Cursor message after stopping only its answer', branch: 'stop_queued_turn' },
         { name: 'leaves Cursor Turn uncancelled on 202', branch: 'cancel' },
         { name: 'closes the Home Session when Cursor refuses cancellation', branch: 'cancel_refused' },
         { name: 'closes the Home Session after the Cursor connection is removed', branch: 'cancel_removed' },
@@ -2467,6 +2469,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const firstReply = 'reply from run-1';
         const answerWriteFails = branch === 'answer_write' || branch === 'answer_write_encrypted' || answersQueued || reopenLostAnswer;
         const lostRun = answersQueued ? 'run-2' : 'run-1';
+        const pullRequestUrl = 'https://example.test/repo/pull/42';
         const publicationWriteFailure = streamsFirstAnswer ? {
             target: 'INSERT ON "SessionMessage"',
             match: streamedAnswerFails
@@ -2477,7 +2480,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
             sessionId: 'NEW."sessionId"',
         } : answerWriteFails || otherRowFails ? {
             target: 'INSERT ON "SessionMessage"',
-            match: `NEW."localId" = '${otherRowFails ? 'run-1:pull-requests' : lostRun}'`, sessionId: 'NEW."sessionId"',
+            match: otherRowFails
+                ? `instr(json_extract(NEW."content", '$.v.content.data.message'), '${pullRequestUrl}') > 0`
+                : `NEW."localId" = '${lostRun}'`,
+            sessionId: 'NEW."sessionId"',
         } : branch === 'turn_begin_write' ? {
             target: 'INSERT ON "SessionTurn"', match: `NEW."status" = 'in_progress'`, sessionId: 'NEW."sessionId"',
         } : branch === 'turn_write' ? {
@@ -2496,6 +2502,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const watchesCursorUsage = branch === 'usage_sender';
         const rotatesDuringStream = branch === 'encrypted_rotation';
         const refusesCursorTurnStop = branch === 'turn_stop_silent' || branch === 'turn_stop_completed';
+        const stopsSecondRun = branch === 'stop_after_restart' || branch === 'stop_queued_session' || branch === 'stop_queued_turn';
         const stopsCursor = branch === 'live_mode' || refusesCursorTurnStop || branch === 'turn_stop' || branch === 'archive_send' || branch === 'cancel' || branch === 'cancel_refused' || branch === 'cancel_removed' || branch === 'cancel_silent';
         const restartsDuringReply = branch === 'take_up_replay' || branch === 'take_up_no_replay';
         const cancelsRunningTool = branch === 'take_up_tool_cancelled';
@@ -2509,7 +2516,6 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const toolSequence = ['list_directory', opening, 'read_file', 'grep'];
         let streamsOpened = 0;
         const takesUp = restartsDuringReply || restartsAfterTools || pictures || branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails;
-        const pullRequestUrl = 'https://example.test/repo/pull/42';
         const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
         const rotated = turnsEncryptionOn?.rotated
             ?? (rotatesDuringStream || encryptedPictures || branch === 'encrypted' || branch === 'renewed' || branch === 'lost_first_encrypted' || branch === 'answer_write_encrypted' ? await createRotatedE2eeAccount() : null);
@@ -2621,6 +2627,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const run = { id: `run-${vendorSubmissions.length}`, agentId: vendorAgentId, status: 'CREATING' };
                 return Response.json({ agent: { id: vendorAgentId }, run });
             }
+            if (stopsSecondRun && init?.method === 'POST' && url.pathname === agentPath + '/runs/run-2/cancel') {
+                cancelledRunVisible = true;
+                cursorCancelAccepted.resolve();
+                return Response.json({ id: 'run-2' });
+            }
             if ((readsCursor || branch === 'cancel_before_receipt') && init?.method === 'POST' && url.pathname === agentPath + '/runs/run-2/cancel') {
                 return Response.json({ id: 'run-2' }, { status: 202 });
             }
@@ -2666,6 +2677,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     ...(otherRowFails ? { git: { branches: [{ prUrl: pullRequestUrl }] } } : {}) });
             }
             if (url.pathname === agentPath + '/runs/run-2') {
+                if (stopsSecondRun) return Response.json({ id: 'run-2', agentId: vendorAgentId,
+                    status: cancelledRunVisible ? 'CANCELLED' : 'RUNNING' });
                 if (watchesCursorUsage) {
                     if (lateReplyAvailable) terminalCredentialUses = await readCursorCredentialUses();
                     return Response.json({ id: 'run-2', agentId: vendorAgentId,
@@ -2673,6 +2686,23 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 }
                 if (readsCursor && !replyAfterReopening) return Response.json({ id: 'run-2', agentId: vendorAgentId, status: 'RUNNING' });
                 return Response.json({ id: 'run-2', agentId: vendorAgentId, status: 'FINISHED', result: 'reply from run-2' });
+            }
+            if (stopsSecondRun && stream?.[1] === 'run-2') {
+                const signal = init?.signal;
+                const body = new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        const close = () => controller.close();
+                        if (signal?.aborted) return close();
+                        signal?.addEventListener('abort', close, { once: true });
+                        void cursorCancelAccepted.promise.then(() => {
+                            if (signal?.aborted) return;
+                            controller.enqueue(new TextEncoder().encode('event: result\ndata: {"runId":"run-2","status":"CANCELLED"}\n\n'));
+                            signal?.removeEventListener('abort', close);
+                            close();
+                        });
+                    },
+                });
+                return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
             }
             if (stream?.[1] === 'run-1' && cancelledRunVisible) {
                 return new Response('event: result\ndata: {"runId":"run-1","status":"CANCELLED"}\n\n', {
@@ -3318,6 +3348,91 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
                 return;
             }
+            const createOwnerSocket = () => {
+                const ownerSocket = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+                    clientType: 'user-scoped', accountStoredContentCompatibility: evaluateAccountStoredContentSocketCompatibility(
+                        buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                    ).evaluation,
+                } }), { handshake: { auth: { token: startHeaders.authorization.slice('Bearer '.length) } } });
+                registerSocketRpcHandlers({
+                    userId: owner.id, socket: ownerSocket as unknown as Socket, io: new Server(),
+                    sessionPublisherPresence: presence, cancelHomeCloudTurn: homeCloud.cancelAdmittedTurn,
+                    observeHomeCloudTranscript: homeCloud.observeAdmittedTranscript,
+                });
+                return ownerSocket;
+            };
+            if (stopsSecondRun) {
+                const readTurns = () => db.sessionTurn.findMany({ where: { sessionId }, orderBy: { startedAt: 'asc' },
+                    select: { agentTurnId: true, status: true } });
+                const first = { agentTurnId: 'run-1', status: 'completed' };
+                const second = { agentTurnId: 'run-2', status: 'in_progress' };
+                const runPath = agentPath + '/runs/run-2';
+                await vi.waitFor(async () => expect(await readTurns()).toEqual([first]), { timeout: 5000 });
+                const followup = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'second prompt' }, reopenHeaders);
+                expect(followup.json(), followup.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                await vi.waitFor(async () => {
+                    expect(vendorRequests).toContain(runPath + '/stream');
+                    expect(await readTurns()).toEqual([first, second]);
+                }, { timeout: 5000 });
+                const stopSession = () => invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders);
+                const resume = async () => {
+                    const opened = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, startHeaders);
+                    expect(opened.json(), opened.body).toMatchObject({ execution: { ok: true, result: { status: 'opened' } } });
+                };
+                if (branch === 'stop_after_restart') {
+                    await restartHomeCloud(async () => {
+                        await db.sessionGrant.deleteMany({ where: { sessionId, accountId: requester.id } });
+                    });
+                    const beforeTakeUp = vendorRequests.length;
+                    await homeCloud.takeUpRunningTurns([sessionId]);
+                    expect(vendorRequests).toHaveLength(beforeTakeUp);
+                    expect(await readSession()).toMatchObject({ active: false });
+                    const guestStop = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, reopenHeaders);
+                    expect(guestStop.json()).toMatchObject({ execution: { ok: false, errorCode: 'session_access_session_not_found' } });
+                    const stopped = await stopSession();
+                    expect(stopped.json(), stopped.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    expect(vendorRequests.filter(path => path === runPath + '/cancel')).toHaveLength(1);
+                    expect(await readSession()).toMatchObject({ active: false });
+                    await resume();
+                    await vi.waitFor(async () => expect(await readTurns()).toEqual([first, { ...second, status: 'cancelled' }]),
+                        { timeout: 5000 });
+                    return;
+                }
+
+                const localId = randomUUID();
+                const queued = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                    sessionId, localId, message: 'waiting prompt', requestedAction: { v: 1, kind: 'enqueue' },
+                }, startHeaders);
+                expect(queued.json(), queued.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                const pending = () => db.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId, localId } },
+                    select: { status: true, deliveryState: true, deliveryFailure: true } });
+                const waiting = { status: 'queued', deliveryState: null, deliveryFailure: null };
+                expect(await pending()).toEqual(waiting);
+                if (branch === 'stop_queued_session') {
+                    const stopped = await stopSession();
+                    expect(stopped.json(), stopped.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    expect(await readSession()).toMatchObject({ active: false });
+                    expect(vendorSubmissions).toHaveLength(2);
+                    expect(await pending()).toEqual(waiting);
+                    await resume();
+                } else {
+                    const acknowledgement = vi.fn();
+                    await triggerSocketHandler(createOwnerSocket(), SOCKET_RPC_EVENTS.CALL, {
+                        method: `${sessionId}:abort`, params: {},
+                    }, acknowledgement);
+                    expect(acknowledgement).toHaveBeenCalledExactlyOnceWith({ ok: true, result: { requested: true } });
+                    expect(await readSession()).toMatchObject({ active: true });
+                }
+                expect(vendorRequests.filter(path => path === runPath + '/cancel')).toHaveLength(1);
+                await vi.waitFor(async () => {
+                    expect(vendorSubmissions).toMatchObject([{}, {}, { input: { prompt: { text: 'waiting prompt' } } }]);
+                    expect(await readTurns()).toEqual([
+                        first, { ...second, status: 'cancelled' }, { agentTurnId: 'run-3', status: 'completed' },
+                    ]);
+                    expect(await pending()).toBeNull();
+                }, { timeout: 5000 });
+                return;
+            }
             if (stopsCursor || readsCursor || watchesCursorUsage) {
                 if (watchesCursorUsage) {
                     await vi.waitFor(() => expect(vendorUsageRuns).toEqual(['run-1']), { timeout: 30_000 });
@@ -3338,16 +3453,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(response.statusCode, response.body).toBe(200);
                     return response.json().turns;
                 };
-                const ownerSocket = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
-                    clientType: 'user-scoped', accountStoredContentCompatibility: evaluateAccountStoredContentSocketCompatibility(
-                        buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
-                    ).evaluation,
-                } }), { handshake: { auth: { token: startHeaders.authorization.slice('Bearer '.length) } } });
-                registerSocketRpcHandlers({
-                    userId: owner.id, socket: ownerSocket as unknown as Socket, io: new Server(),
-                    sessionPublisherPresence: presence, cancelHomeCloudTurn: homeCloud.cancelAdmittedTurn,
-                    observeHomeCloudTranscript: homeCloud.observeAdmittedTranscript,
-                });
+                const ownerSocket = createOwnerSocket();
                 if (branch === 'archive_send') {
                     const archive = () => app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/archive`,
                         headers: startHeaders, payload: {} });

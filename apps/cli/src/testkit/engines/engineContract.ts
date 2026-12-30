@@ -349,7 +349,7 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
     });
 
     check('readRefusal', 'handles a definitive observation failure and accepts the next message', async ({
-      vendor, start, observe, working, stop, settled, end, reply, next, visibleOnce, readTurn, readProgress,
+      vendor, start, observe, working, stop, settled, end, reply, next, readTurn, readProgress,
     }) => {
       if (engine.agentId === 'droid') vendor.refuseReading!(404);
       await start();
@@ -360,7 +360,7 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
         vendor.refuseReading!(null);
       }
       await observe(); // Establish that the admitted turn and its vendor account can be read.
-      if (engine.agentId === 'droid') await visibleOnce('Factory is running this turn.');
+      if (engine.agentId === 'droid') await working();
 
       if (engine.agentId !== 'codex') {
         vendor.refuseReading!(401);
@@ -437,16 +437,23 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
       await next();
     });
 
-    check('quick', 'keeps a second message open until its own answer', async ({ vendor, start, end, reply, observe, readTurn }) => {
+    check('quick', 'keeps a second message open until its own answer', async ({ vendor, start, end, reply, observe, readTurn, agentMessages }) => {
       await start();
+      if (engine.agentId === 'droid') {
+        await observe();
+        expect(await readTurn()).toMatchObject({ status: 'in_progress' });
+        expect(await agentMessages()).toHaveLength(0);
+      }
       end({ text: CLOUD_REPLY });
       await reply(CLOUD_REPLY);
       vendor.repeatPriorEnd?.();
       await start();
       await observe();
       expect(await readTurn()).toMatchObject({ status: 'in_progress' });
+      if (engine.agentId === 'droid') expect(await agentMessages()).toHaveLength(1);
       end({ text: CLOUD_NEXT });
       await reply(CLOUD_NEXT);
+      if (engine.agentId === 'droid') expect(await agentMessages()).toHaveLength(2);
     });
 
     for (const orderly of [false, true]) check('restartRunning',

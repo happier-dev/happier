@@ -33,12 +33,13 @@ export type OpenHomeCloudPublisher = (params: Pick<RegisteredOpenInput, 'prepare
 /** Adopt the registered generation before the admitted Open reaches the vendor. */
 export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters<typeof openAdmittedHomeCloudPublisher>[0], 'authority'> & Readonly<{
     presence: Presence;
+    isStopping(authority: HomeSessionPublisherAuthority): boolean;
     beforeOpen?: Parameters<OpenHomeCloudPublisher>[0]['beforeOpen'];
     placement: HomeSessionRuntimePlacement;
     expectedPublisherGeneration: bigint;
     runningTurn?: Parameters<OpenHomeCloudPublisher>[0]['runningTurn'];
 }>) {
-    const { presence, placement, expectedPublisherGeneration, runningTurn, beforeOpen, ...open } = params;
+    const { presence, placement, expectedPublisherGeneration, runningTurn, beforeOpen, isStopping, ...open } = params;
     const { sessionId, accountId: publisherAccountId } = placement;
     const { signal: hostSignal, openSignal, requester, reportCleanupFailure } = open;
     const lifetime = new AbortController();
@@ -88,9 +89,8 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
             });
             return closing;
         }
-        // A recovered Broker turn reaches this publisher through the observation stream.
-        // Stop shares that observation before asking the native runtime to cancel its turn.
-        const retainedTurnReady = runningTurn && open.prepared.brokerStartOperationId
+        // Wait for the recovered turn to reach the native runtime before asking it to cancel.
+        const retainedTurnReady = runningTurn && (runningTurn.onlyToStop || open.prepared.brokerStartOperationId)
             ? Promise.withResolvers<void>() : undefined;
         if (retainedTurnReady) {
             const unsubscribe = opened.runtime.subscribeRuntimeEvents(event => {
@@ -109,6 +109,7 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
         let turnToTakeUp = runningTurn && { turnId: runningTurn.turnId, agentTurnId: runningTurn.agentTurnId };
         let pendingWake = false;
         let drainingPending = false;
+        const canDrainPending = () => !runningTurn?.onlyToStop && !closing && !signal.aborted && !isStopping(publisher);
         function wakePending() {
             if (closing || signal.aborted) return;
             pendingWake = true;
@@ -122,10 +123,10 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
                     if (takesUp) await opened.takeUpTurn(takesUp).catch(error => {
                         if (!signal.aborted) reportCleanupFailure(error);
                     }).finally(() => retainedTurnReady?.resolve());
-                    while (pendingWake && !runningTurn?.onlyToStop && !closing && !signal.aborted) {
+                    while (pendingWake && canDrainPending()) {
                         pendingWake = false;
                         await drainHomeCloudPendingInputs({
-                            publisher, signal,
+                            publisher, signal, canClaimNext: canDrainPending,
                             dispatchTurn: turn => dispatchAdmittedHomeCloudPendingTurn({
                                 ...turn, publisher, opened, signal, wakePendingMaterialization: wakePending,
                                 reportPublicationFailure: reportCleanupFailure,
@@ -134,7 +135,7 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
                             readDispatchSelection: opened.readDispatchSelection,
                             reportPublicationFailure: reportCleanupFailure,
                         }).then(async () => {
-                            if (!pendingWake && !signal.aborted) await opened.publication.announceReady();
+                            if (!pendingWake && canDrainPending()) await opened.publication.announceReady();
                         }).catch(error => {
                             if (!signal.aborted) reportCleanupFailure(error);
                         });

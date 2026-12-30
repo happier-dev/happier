@@ -4318,6 +4318,13 @@ export class ApiSessionClient extends EventEmitter {
             ...(options?.signal ? { signal: options.signal } : {}) });
     }
 
+    async readCommittedCloudReplySequence(localId: string, signal = this.socketAckAbortController.signal): Promise<number | undefined> {
+        const lookup = await this.readCommittedTranscriptMessageByLocalId(localId, { signal });
+        if (lookup.type !== 'found') return undefined;
+        const { message } = lookup;
+        return message.messageRole === 'agent' && message.sidechainId === null ? message.seq : undefined;
+    }
+
     /** The last person who typed in this Session, from its stored messages. */
     async readLastTypedSender(signal?: AbortSignal) {
         return await this.runSessionRequest(async () => await readLastStoredTypedSender(this.storedSenderQuery(signal)));

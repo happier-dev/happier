@@ -122,18 +122,6 @@ const providerFailure = (error: unknown) => isPluginError(error)
     ? issue(error.code, error.message)
     : issue('devin_cloud_observation_unavailable', 'Devin Cloud could not be reached.');
 
-function renderVendorResult(session: RestSession, organizationId: string, state: ReturnType<typeof readSessionState> | Readonly<{ kind: 'terminal' } & TurnEnd>): string {
-    const status = (session.statusDetail ?? session.status).replace(/[^a-z_]/gi, '');
-    const pullRequests = [...new Set(session.pullRequests.map(({ url }) => url))].sort();
-    const provenance = `${encodeURIComponent(organizationId)} / ${encodeURIComponent(session.sessionId)}`;
-    return [
-        ...('message' in state ? [state.message] : []),
-        `Devin reported ${status || 'an unknown status'} for ${provenance}.`,
-        `${session.acusConsumed} ACUs consumed, as reported by Devin.`,
-        ...pullRequests.map(url => `Pull request <${url}>`),
-    ].join('\n\n');
-}
-
 const describePause = (reason: string | null) => `Devin paused this Session${reason ? `: ${reason.replaceAll('_', ' ')}` : ''}.`;
 
 function readSessionState(session: RestSession) {
@@ -396,7 +384,15 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             : idle && replies?.phase === 'later-prompt' ? { kind: 'pending' } as const
                             : observed;
                         const end = observedTurn && observedTurn === activeTurn ? observedTurn.end ?? (state.kind === 'terminal' ? state : null) : null;
-                        const text = renderVendorResult(session, environment.organizationId, state);
+                        const resultMessages: string[] = [];
+                        if (state.kind === 'waiting' || state.kind === 'action-needed'
+                            || (state.kind === 'terminal' && state.outcome === 'paused' && end)) {
+                            resultMessages.push(state.message);
+                        }
+                        if (state.kind !== 'pending') {
+                            const pullRequestUrls = [...new Set(session.pullRequests.map(({ url }) => url))].sort();
+                            resultMessages.push(...pullRequestUrls.map(url => `<${url}>`));
+                        }
                         const emittedAtMs = session.updatedAt === null ? Date.now() : Math.trunc(session.updatedAt * 1000);
                         // Happier sends through the API and already holds what it sent, also from before this runtime opened.
                         const events = [...history.messages.filter(message => message.source === 'devin' || !message.throughApi).map(message => ({
@@ -408,17 +404,14 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             }),
                             emittedAtMs: Math.trunc(message.createdAt * 1000),
                         })),
-                        // While Devin works its state and usage change with every reading; only a result is worth a message.
-                        // A pause is one only for the turn it ends without an answer.
-                        ...(state.kind === 'pending' || (state.kind === 'terminal' && state.outcome === 'used-up')
-                            || (state.kind === 'terminal' && state.outcome === 'stopped') || (paused && (answered || !end)) ? [] : [{
+                        ...resultMessages.map(text => ({
                             ...turn.stamp({
                                 kind: 'transcript-message-committed',
                                 messageId: `devin-result:${createHash('sha256').update(text).digest('hex')}`,
                                 role: 'assistant', text,
                             }),
                             emittedAtMs,
-                        }])];
+                        }))];
                         if (end && observedTurn && !observedTurn.end) {
                             observedTurn.end = end;
                             await leaveUsedUpKey(observedTurn, end, account, signal);

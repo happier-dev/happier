@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { isPluginError, isRecord, PluginError, redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
   AgentInputImageUnavailableError,
@@ -247,9 +249,11 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       : final.startsWith(reply) ? final : [reply, final].join('\n\n');
     if (result) emit({ kind: 'transcript-message-committed', role: 'assistant', text: result,
       messageId: run.id, streamMessageId: run.id, turnId });
-    const pullRequests = readPullRequests(end.git);
-    if (pullRequests.length) emit({ kind: 'transcript-message-committed', role: 'assistant',
-      messageId: run.id + ':pull-requests', text: ['Agent pull requests', ...pullRequests].join('\n') });
+    for (const url of readPullRequests(end.git)) {
+      emit({ kind: 'transcript-message-committed', role: 'assistant',
+        messageId: `cursor-pull-request:${createHash('sha256').update(url).digest('hex')}`,
+        text: `Agent pull requests\n${url}` });
+    }
     if (end.status === 'FINISHED') emit({ kind: 'turn-complete', ...scope });
     else if (end.status === 'CANCELLED') emit({ kind: 'turn-cancelled', cause: 'providerCancelled', ...scope });
     else {
