@@ -53,7 +53,7 @@ function TaskPageYes({ job, onApplied }: { job: TriageJobRead; onApplied: () => 
 
 const waitsForAnother: Task['readiness'] = { ready: false, reason: 'blocker_not_terminal' };
 
-async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner', address?: ReturnType<typeof internalTaskRef>, failFirstList = false, narrow = false) {
+async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner', address?: ReturnType<typeof internalTaskRef>, firstList?: 'fails' | 'never answers', narrow = false) {
   const scope = { serverId: 'home', accountId: viewer };
   let todos = [...inventory];
   let listener: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
@@ -176,7 +176,8 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     handlers: { presentActionFailure: ({ failure }) => presentActionFailure(failure), notify: async ({ message }) => { notifications.push(message); }, openSurface: ({ view }: { view: unknown }) => { opens.push(view); }, async executeAction({ action, input }) {
       if (action === 'tasks.internal.list') {
         lists += 1;
-        if (failFirstList && lists === 1) return { status: 'failed', reason: 'server_unreachable' };
+        if (firstList === 'fails' && lists === 1) return { status: 'failed', reason: 'server_unreachable' };
+        if (firstList === 'never answers' && lists === 1) return await new Promise<never>(() => {});
         return list();
       }
       if (action === 'tasks.internal.reorder') {
@@ -273,6 +274,8 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   return { listReads: () => lists, opens, edits, accepts, creates, expected, notifications, reorders, sends, refuseDelete: (reason: NonNullable<typeof refuseDelete> = 'task_graph_changed', of?: string) => { refuseDelete = reason; refuseDeleteOf = of; },
     holdAnswer: () => { let answer!: () => void; answering = new Promise<void>(resolve => { answer = resolve; }); return () => act(async () => { answer(); }); }, settleDeletion,
     leave: () => act(async () => { await fixture.dispose(); sendOnDeparture?.(); }), getMenu: () => jobMenu,
+    // The connection is back: the watch reports it without naming a change.
+    reconnectHome: () => act(async () => { listener?.(); }),
     recoverHome: () => act(async () => { listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]); }), declineDelete: () => { cancelDelete = true; }, refuseEdits: () => { refuseEdit = true; }, refuseAccept: (refuse: boolean) => { refuseAccept = refuse; }, goOffline: () => { offline = true; },
     failNextLater: () => { let fail!: () => void; failingLater = new Promise<void>(resolve => { fail = resolve; }); return () => act(async () => { fail(); }); }, comeBack: () => { offline = false; },
     dispose: () => act(async () => { await fixture.dispose(); }) };
@@ -363,7 +366,7 @@ it('says each Task of a short job once, without a filter or a search', async () 
 });
 
 it('keeps the counts and the choice of List, Board and Flow with the Tasks on a phone', async () => {
-  const ui = await openStory(build, [job, build, review], 'owner', undefined, false, true);
+  const ui = await openStory(build, [job, build, review], 'owner', undefined, undefined, true);
   try {
     expect(section('triage-job-top').textContent).not.toMatch(/done\s*·/);
     await pressLabel('Board');
@@ -500,7 +503,7 @@ it('puts finished Tasks aside in Flow until they are asked for', async () => {
 it('says on a phone what of a phase can go on now and what comes after that', async () => {
   const paint = task('paint', 'Paint the wall', { parentId: build.id });
   const hang = task('hang', 'Hang the lamps', { parentId: build.id, blockedBy: [internalTaskRef(paint.id, 'owner', 'owner')] });
-  const ui = await openStory(build, [job, build, paint, hang], 'owner', undefined, false, true);
+  const ui = await openStory(build, [job, build, paint, hang], 'owner', undefined, undefined, true);
   try {
     await pressLabel('Flow');
     expect(section('triage-job-sub-tasks').textContent).toMatch(/Now.*Paint the wall.*After that.*Hang the lamps/s);
@@ -1080,14 +1083,37 @@ it('offers the job’s real phase and Task actions on their own opened pages', a
 });
 
 it('recovers the open job when its Home reconnects without a Task change', async () => {
-  const ui = await openStory(job, [job, build, review, empty], 'owner', undefined, true);
+  const ui = await openStory(job, [job, build, review, empty], 'owner', undefined, 'fails');
   try {
-    expect(document.body.textContent).toContain('Task relations');
+    // A plain list of what is inside would look like the whole job.
+    expect(document.body.textContent).not.toContain('Task relations');
+    expect(document.body.textContent).toContain('The tasks inside couldn’t be loaded');
     expect(document.querySelector('[data-testid="triage-job-picture"]')).toBeNull();
     expect(ui.listReads()).toBe(1);
-    await ui.recoverHome();
+    await ui.reconnectHome();
     expect(section('triage-job-sub-tasks').textContent).toContain(build.title);
+    expect(document.body.textContent).not.toContain('couldn’t be loaded');
     expect(ui.listReads()).toBe(2);
+  } finally { await ui.dispose(); }
+});
+
+it('reads an opened phase again when its Home reconnects while the first read never got an answer', async () => {
+  const ui = await openStory(build, [job, build, review, empty], 'owner', undefined, 'never answers');
+  try {
+    expect(document.body.textContent).not.toContain('Task relations');
+    await ui.reconnectHome();
+    expect(ui.listReads()).toBe(2);
+    expect(section('triage-job-top')).toBeDefined();
+    expect(section('job-path').textContent).toBe(job.title);
+    expect(section('triage-job-sub-tasks').textContent).toContain(review.title);
+  } finally { await ui.dispose(); }
+});
+
+it('reads a job again on Retry after its Tasks couldn’t be loaded', async () => {
+  const ui = await openStory(job, [job, build, review, empty], 'owner', undefined, 'fails');
+  try {
+    await pressLabel('Retry');
+    expect(section('triage-job-sub-tasks').textContent).toContain(build.title);
   } finally { await ui.dispose(); }
 });
 

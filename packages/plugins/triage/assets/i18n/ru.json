@@ -1182,6 +1182,8 @@
   "plugins.triage.tasks.job.tryAgain": "Повторить",
   "plugins.triage.tasks.job.deleteJob": "Удалить работу",
   "plugins.triage.tasks.job.undo": "Отменить действие",
+  "plugins.triage.tasks.job.insideFailed": "Не удалось загрузить задачи внутри",
+  "plugins.triage.tasks.job.insideReading": "Чтение задач внутри…",
   "plugins.triage.tasks.job.close": "Закрыть",
   "plugins.triage.tasks.job.deleted": "«{name}»: удалено",
   "plugins.triage.tasks.job.deletedTasks.one": "Задача этапа теперь прямо в работе.",

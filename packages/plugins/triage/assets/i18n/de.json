@@ -1180,6 +1180,8 @@
   "plugins.triage.tasks.job.tryAgain": "Erneut versuchen",
   "plugins.triage.tasks.job.deleteJob": "Auftrag löschen",
   "plugins.triage.tasks.job.undo": "Rückgängig",
+  "plugins.triage.tasks.job.insideFailed": "Die Aufgaben darin konnten nicht geladen werden",
+  "plugins.triage.tasks.job.insideReading": "Aufgaben darin werden gelesen…",
   "plugins.triage.tasks.job.close": "Schließen",
   "plugins.triage.tasks.job.deleted": "„{name}“ ist gelöscht",
   "plugins.triage.tasks.job.deletedTasks.one": "Ihre Aufgabe steht jetzt direkt im Auftrag.",

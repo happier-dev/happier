@@ -1180,6 +1180,8 @@
   "plugins.triage.tasks.job.tryAgain": "Reintentar",
   "plugins.triage.tasks.job.deleteJob": "Eliminar el trabajo",
   "plugins.triage.tasks.job.undo": "Deshacer",
+  "plugins.triage.tasks.job.insideFailed": "No se pudieron cargar las tareas de dentro",
+  "plugins.triage.tasks.job.insideReading": "Leyendo las tareas de dentro…",
   "plugins.triage.tasks.job.close": "Cerrar",
   "plugins.triage.tasks.job.deleted": "«{name}» se eliminó",
   "plugins.triage.tasks.job.deletedTasks.one": "Su tarea está directamente en el trabajo.",

@@ -1180,6 +1180,8 @@
   "plugins.triage.tasks.job.tryAgain": "Réessayer",
   "plugins.triage.tasks.job.deleteJob": "Supprimer le projet de travail",
   "plugins.triage.tasks.job.undo": "Annuler l’action",
+  "plugins.triage.tasks.job.insideFailed": "Impossible de charger les tâches qu’elle contient",
+  "plugins.triage.tasks.job.insideReading": "Lecture des tâches qu’elle contient…",
   "plugins.triage.tasks.job.close": "Fermer",
   "plugins.triage.tasks.job.deleted": "« {name} » est supprimée",
   "plugins.triage.tasks.job.deletedTasks.one": "Sa tâche est directement dans le projet.",

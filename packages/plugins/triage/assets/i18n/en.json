@@ -1181,6 +1181,8 @@
   "plugins.triage.tasks.job.tryAgain": "Try again",
   "plugins.triage.tasks.job.deleteJob": "Delete the job",
   "plugins.triage.tasks.job.undo": "Undo",
+  "plugins.triage.tasks.job.insideFailed": "The tasks inside couldn’t be loaded",
+  "plugins.triage.tasks.job.insideReading": "Reading the tasks inside…",
   "plugins.triage.tasks.job.close": "Close",
   "plugins.triage.tasks.job.deleted": "“{name}” is deleted",
   "plugins.triage.tasks.job.deletedTasks.one": "Its Task stands directly in the job.",

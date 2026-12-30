@@ -1180,6 +1180,8 @@
   "plugins.triage.tasks.job.tryAgain": "重试",
   "plugins.triage.tasks.job.deleteJob": "删除工作",
   "plugins.triage.tasks.job.undo": "撤销",
+  "plugins.triage.tasks.job.insideFailed": "无法加载其中的任务",
+  "plugins.triage.tasks.job.insideReading": "正在读取其中的任务…",
   "plugins.triage.tasks.job.close": "关闭",
   "plugins.triage.tasks.job.deleted": "已删除“{name}”",
   "plugins.triage.tasks.job.deletedTasks.one": "其中的任务现在直接在工作中。",

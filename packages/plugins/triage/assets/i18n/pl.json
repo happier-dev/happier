@@ -1182,6 +1182,8 @@
   "plugins.triage.tasks.job.tryAgain": "Spróbuj ponownie",
   "plugins.triage.tasks.job.deleteJob": "Usuń pracę",
   "plugins.triage.tasks.job.undo": "Cofnij",
+  "plugins.triage.tasks.job.insideFailed": "Nie udało się załadować zadań w środku",
+  "plugins.triage.tasks.job.insideReading": "Odczytywanie zadań w środku…",
   "plugins.triage.tasks.job.close": "Zamknij",
   "plugins.triage.tasks.job.deleted": "Usunięto „{name}”",
   "plugins.triage.tasks.job.deletedTasks.one": "Zadanie z tego etapu jest teraz bezpośrednio w pracy.",

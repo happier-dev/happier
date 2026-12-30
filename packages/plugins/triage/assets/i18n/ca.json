@@ -1180,6 +1180,8 @@
   "plugins.triage.tasks.job.tryAgain": "Torna-ho a provar",
   "plugins.triage.tasks.job.deleteJob": "Suprimeix la feina",
   "plugins.triage.tasks.job.undo": "Desfés",
+  "plugins.triage.tasks.job.insideFailed": "No s’han pogut carregar les tasques de dins",
+  "plugins.triage.tasks.job.insideReading": "Llegint les tasques de dins…",
   "plugins.triage.tasks.job.close": "Tanca",
   "plugins.triage.tasks.job.deleted": "«{name}» s’ha suprimit",
   "plugins.triage.tasks.job.deletedTasks.one": "La seva tasca és directament a la feina.",

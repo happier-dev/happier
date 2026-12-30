@@ -1180,6 +1180,8 @@
   "plugins.triage.tasks.job.tryAgain": "再試行",
   "plugins.triage.tasks.job.deleteJob": "作業を削除",
   "plugins.triage.tasks.job.undo": "元に戻す",
+  "plugins.triage.tasks.job.insideFailed": "中のタスクを読み込めませんでした",
+  "plugins.triage.tasks.job.insideReading": "中のタスクを読み込み中…",
   "plugins.triage.tasks.job.close": "閉じる",
   "plugins.triage.tasks.job.deleted": "「{name}」を削除しました",
   "plugins.triage.tasks.job.deletedTasks.one": "そのタスクは作業の直下に移りました。",

@@ -4,6 +4,7 @@ import {
   AnchoredDiscussionThread,
   Banner,
   Divider,
+  ErrorState,
   HAPPIER_PAGE_METRICS,
   Icon,
   IconButton,
@@ -102,6 +103,11 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
   } else if (job?.subTasks != null) {
     relations.push(['subTasks', { title: text('plugins.triage.tasks.relations.subTasks', 'Sub-tasks'), list: () => <>{job.subTasks}</> }]);
   }
+  // Before the job's Tasks are read, the Task's own list of them would look like the whole job.
+  const unread = job === null && props.jobRead?.lastRead === undefined ? props.jobRead : undefined;
+  const subTasks = job?.subTasks ?? (unread?.failed === true
+    ? <ErrorState layout="line" kind="unavailable" onRetry={unread.retry} title={text('plugins.triage.tasks.job.insideFailed', 'The tasks inside couldn’t be loaded')} />
+    : unread?.pending === true ? <Text tone="secondary" value={text('plugins.triage.tasks.job.insideReading', 'Reading the tasks inside…')} /> : null);
   const { blockedBy } = task.relations;
   const order = job?.order ?? null;
   if (blockedBy !== null && order === null) relations.push(['blockedBy', blockedBy]);
@@ -137,7 +143,7 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
         })}
         {...(id === 'subTasks' && job?.subTasksView != null ? { trailing: job.subTasksView } : {})}
       >
-        {id === 'subTasks' && job?.subTasks != null ? job.subTasks : chapter.list('chapter')}
+        {id === 'subTasks' && subTasks !== null ? subTasks : chapter.list('chapter')}
       </Step>
     )] as const),
     ...(order === null ? [] : [['order', (
