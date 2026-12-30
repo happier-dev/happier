@@ -39,7 +39,7 @@ import { createDaemonControlApp } from '../controlServer';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt, type BootstrapMachineSyncRuntimeParams } from '../machine/bootstrapMachineSyncRuntime';
 import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '../serverWork';
 import { keepScopedSessionRespawnChoices, keepScopedSessionStoppedByPerson, removeSessionMarker, writeSessionMarker } from '../sessionRegistry';
-import { keepOpenedModel } from '../agentRuntime/runningModelBinding';
+import { keepOpenedModel, recordRunningModelBinding } from '../agentRuntime/runningModelBinding';
 import { createBuiltInQualifiedRefreshHarness } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 import { createSessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '../connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
@@ -1225,13 +1225,23 @@ describe('commitDaemonLaunchSession', () => {
                 const sharedStart = { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const, teamId: brokeredFirst.teamId,
                   resourceId: brokeredFirst.resourceId, expectedResourceRevision: brokeredFirst.expectedResourceRevision,
                   deliveryMode: brokeredFirst.deliveryMode, ...brokeredFirst.providerModelSelection } };
-                await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1, happySessionId: sessionId,
-                  respawn: { version: 1, directory: '/repo', backendTarget: { kind: 'backend', backendId: 'codex' }, modelSelection: sharedStart },
-                  scopedSessionRequester: { ...requester, picks: { ...requester.picks, teamCredentialBindings: [brokeredFirst] } } });
-                await keepOpenedModel({ trackingKey, pid: 12_351, startedBy: 'daemon', happySessionId: sessionId, spawnOptions: { directory: '/repo',
-                  backendTarget: { kind: 'backend', backendId: 'codex' }, modelSelection: sharedStart, teamCredentialBindings: [brokeredFirst] } },
-                { own: { providerConnectionId: null, modelId: 'own-model' } });
-                await removeSessionMarker(trackingKey);
+                const leaveSharedModel = async (open: (tracked: Parameters<typeof keepOpenedModel>[0]) => Promise<void>) => {
+                  await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1, happySessionId: sessionId,
+                    respawn: { version: 1, directory: '/repo', backendTarget: { kind: 'backend', backendId: 'codex' }, modelSelection: sharedStart },
+                    scopedSessionRequester: { ...requester, picks: { ...requester.picks, teamCredentialBindings: [brokeredFirst] } } });
+                  await open({ trackingKey, pid: 12_351, startedBy: 'daemon', happySessionId: sessionId, spawnOptions: { directory: '/repo',
+                    backendTarget: { kind: 'backend', backendId: 'codex' }, modelSelection: sharedStart, teamCredentialBindings: [brokeredFirst] } });
+                  await removeSessionMarker(trackingKey);
+                };
+                const accountModel = { source: 'connected_account' as const, agentTargetKey, endpointTemplateId: 'api', modelId: 'account-model',
+                  purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'upstream' } };
+                await leaveSharedModel(async tracked => {
+                  await recordRunningModelBinding(tracked, accountModel);
+                  await keepOpenedModel(tracked, { connectedAccount: { purpose: accountModel.purpose, modelId: accountModel.modelId } });
+                });
+                expect(await reopen(seal(ownKey, SESSION_OPEN_REQUEST_V1))).toMatchObject({
+                  ok: true, session: { sessionId, created: false, options: { modelSelection: { ref: accountModel } } } });
+                await leaveSharedModel(tracked => keepOpenedModel(tracked, { own: { providerConnectionId: null, modelId: 'own-model' } }));
                 const onOwnModel = await reopen(seal(ownKey, SESSION_OPEN_REQUEST_V1));
                 expect(onOwnModel).toMatchObject({ ok: true, session: { sessionId, created: false, options: { modelSelection: { ref: {
                   agentTargetKey, providerConnectionId: null, modelId: 'own-model' } } } } });

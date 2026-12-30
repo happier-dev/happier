@@ -76,7 +76,7 @@ import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { RunnerDaemonProviderTransitionPreparationV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { readScopedSessionLaunchProject } from '../spawn/readScopedSessionStartProject';
 import { listSecretReferenceOverlayV1BindingNames } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
-import { recordRunningModelBinding } from './runningModelBinding';
+import { recordRunningModelBinding, startedOnManagedModel } from './runningModelBinding';
 
 type RunnerProviderTransitionInput = NonNullable<Parameters<
   Parameters<typeof createRunnerDaemonPluginServicesHost>[0]['createInvocation']
@@ -1841,10 +1841,13 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               },
             };
           } : undefined;
+          const handoff = providerTransitionPreparation?.handoff;
           const releaseRunningModelBinding = providerTransition && 'providerConnectionId' in providerTransition.selection
-            && providerTransitionPreparation?.handoff.sessionBindingMetadata
-            ? await recordRunningModelBinding(tracked, providerTransition.selection,
-                providerTransitionPreparation.handoff.sessionBindingMetadata) : undefined;
+            && handoff?.sessionBindingMetadata
+            ? await recordRunningModelBinding(tracked, providerTransition.selection, handoff.sessionBindingMetadata)
+            // Another person's stopped Session starts again from what is kept here.
+            : tracked.scopedSessionRequester && handoff?.selection && !startedOnManagedModel(tracked)
+              ? await recordRunningModelBinding(tracked, handoff.selection) : undefined;
           if (!invocationRetainsRegistryLease) {
             await lease.release();
           }

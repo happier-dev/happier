@@ -672,7 +672,7 @@ import { allowsNativeAccountCredentials, canPickScopedSessionConnectedAccount, i
   readScopedConnectedAccountChoices, readScopedSessionRequester } from '../spawn/scopedSessionLaunch';
 import { keepScopedSessionRole } from '../sessions/scopedSessionRole';
 import { resolveOrdinaryNativeHome } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
-import { keepOpenedModel, type SharedSessionModelRef } from '../agentRuntime/runningModelBinding';
+import { keepOpenedModel, startedOnManagedModel, type SharedSessionModelRef } from '../agentRuntime/runningModelBinding';
 import { prepareRunnerProviderTransition } from '../spawn/prepareRunnerProviderTransition';
 import { admitDaemonConnectedServices } from '../spawn/prepareDaemonConnectedServices';
 import { prepareDaemonProviderLaunch } from '../spawn/prepareDaemonProviderLaunch';
@@ -13697,9 +13697,7 @@ export async function startDaemonSessionControlRuntime(
             sessionId, tracked, requester, agentId, lease, selection, launchResourceScope: resources,
             signal: shutdownCancellationDomains.daemonWorkSignal,
           }, async launch => {
-            const opened = tracked.spawnOptions?.modelSelection;
-            const fromManaged = (opened?.v === 2 && opened.ref.source === 'connected_account')
-              || tracked.spawnOptions?.providerBindingMetadataV1?.runtimeBindingBasis?.deployment.kind === 'managedLocal';
+            const fromManaged = startedOnManagedModel(tracked);
             const connectionId = readSessionModelSelectionProviderConnectionId(selection);
             const catalog = connectionId ? launch.readAccountSettingsSnapshot?.()?.providerConnectionsCatalog : undefined;
             const target = catalog?.status === 'ready' ? catalog.catalog.connections.find(row => row.id === connectionId) : undefined;
@@ -16673,7 +16671,11 @@ export async function startDaemonSessionControlRuntime(
               if (!openedSource) {
                 await keepOpenedModel(tracked, { own: { providerConnectionId: openedConnectionId ?? null,
                   modelId: openedBinding?.model.id ?? openedConfiguration?.model.value ?? null } });
-              } else if (openedSource.kind === 'team_resource' && shared?.resourceId === openedSource.resourceId) await keepOpenedModel(tracked, { shared });
+              } else if (openedSource.kind === 'team_resource') {
+                if (shared?.resourceId === openedSource.resourceId) await keepOpenedModel(tracked, { shared });
+              } else if (openedBinding) {
+                await keepOpenedModel(tracked, { connectedAccount: { purpose: openedSource.purpose, modelId: openedBinding.model.id } });
+              }
             }
             const sealed = attestation && (admittedBinding || operation.awaitProviderSessionIdPersistence)
               ? await openPublication : undefined;

@@ -6,6 +6,7 @@ import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { expect, it, vi } from 'vitest';
 
+import { ProviderRuntimeBindingBasisV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { ConnectedAccountProviderSessionAdmissionV1Schema } from '@/providers/lifecycle/connectedAccountProviderSessionAdmission';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TrackedSession } from '../types';
@@ -95,7 +96,7 @@ it('starts again on the model the Agent opened on, not on the one it was launche
   vi.stubEnv('HAPPIER_HOME_DIR', home);
   vi.resetModules();
   try {
-    const { keepOpenedModel, recordRunningModelBinding } = await import('./runningModelBinding');
+    const { keepOpenedModel, recordRunningModelBinding, startedOnManagedModel } = await import('./runningModelBinding');
     const { readSessionMarker, writeSessionMarker } = await import('../sessionRegistry');
     const { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions, buildSpawnSessionOptionsFromRespawnDescriptorV1 } =
       await import('../processSupervision/sessionRunnerRespawnDescriptor');
@@ -123,6 +124,28 @@ it('starts again on the model the Agent opened on, not on the one it was launche
     const toShared = await start(onProvider);
     await keepOpenedModel(toShared.tracked, { shared });
     expect(await toShared.next()).toEqual([shared, undefined]);
+
+    // A connected account's model takes the shared one's place as well.
+    const purpose = { consumer: { pluginId: 'acme.provider', localId: 'gateway' }, purpose: 'upstream' };
+    const account = { source: 'connected_account' as const, purpose, endpointTemplateId: 'api', agentTargetKey, modelId: 'account-model' };
+    const toAccount = await start({ modelSelection: { v: 2, updatedAt: 1, ref: shared } });
+    const closeAccount = await recordRunningModelBinding(toAccount.tracked, account);
+    await keepOpenedModel(toAccount.tracked, { connectedAccount: { purpose, modelId: 'account-model' } });
+    await closeAccount();
+    expect(await toAccount.next()).toEqual([account, undefined]);
+    // Only a start on this computer's gateway needs a full start to leave its model.
+    expect(startedOnManagedModel(toAccount.tracked)).toBe(false);
+    expect(startedOnManagedModel((await start(onProvider)).tracked)).toBe(false);
+    expect(startedOnManagedModel((await start({ modelSelection: { v: 2, updatedAt: 1, ref: account } })).tracked)).toBe(true);
+    const runtimeBindingBasis = ProviderRuntimeBindingBasisV1Schema.parse({ v: 1, agentTargetKey, connectionId, contributionKey: 'acme.provider/gateway',
+      deployment: { kind: 'managedLocal', implementationIdentity: purpose.consumer, purposeBindings: { v: 1, bindings: [] },
+        managedRuntime: { kind: 'managed', dependencies: [], endpointTemplateIds: ['api'], connectedAccounts: [], requestAuthUses: [] } },
+      endpoint: { endpointTemplateId: 'api', protocol: 'openai-chat', publicHeaders: {} }, runtimeCredentialTransport: null,
+      prepared: { v: 1, materialization: 'spawnEnv' }, adapterVersion: 1,
+      credentialAuthorization: { connectionSecurityFingerprint: 'connection', grantFingerprint: 'grant' },
+      agentSupport: { acceptsProtocols: ['openai-chat'], required: { streaming: true }, credentialSupport: { supportsNoAuth: true, apiKeyTransports: [] },
+        authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] }, materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: true } });
+    expect(startedOnManagedModel((await start({ ...onProvider, providerBindingMetadataV1: { ...binding('first'), runtimeBindingBasis } })).tracked)).toBe(true);
 
     // From a shared model to the person's own Provider: closing the runner doesn't bring the shared one back.
     const fromShared = await start({ modelSelection: { v: 2, updatedAt: 1, ref: shared },

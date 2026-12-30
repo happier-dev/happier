@@ -37,7 +37,9 @@ import { prepareDaemonSpawnLifecycle } from '@/daemon/spawn/prepareDaemonSpawnLi
 import { MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { resolveExecutionRunChildSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
-import { hashProcessCommand } from '@/daemon/sessionRegistry';
+import { hashProcessCommand, readSessionMarker, removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '@/daemon/processSupervision/sessionRunnerRespawnDescriptor';
+import { ConnectedAccountProviderSessionAdmissionV1Schema } from '@/providers/lifecycle/connectedAccountProviderSessionAdmission';
 import { adoptTrackedSessionRunnerIdentity } from '@/daemon/sessions/sessionReportCorrelation';
 import { createAttachedManagedRunFixture, createAttachedManagedRunControlTransport } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
 
@@ -658,6 +660,80 @@ it('keeps a reopened guest\'s private home for Provider switches and lent select
       parent: applied.status === 'applied' ? { ...applied, backendTarget, modelId: null } : applied,
     })).toMatchObject({ selectionSource: 'inherited', connectedServices: lentSelection });
   } finally {
+    await transport.cleanup();
+    await fixture.cleanup();
+  }
+});
+
+it.each(['a shared model', 'a connected account', 'an admitted connected account'] as const)(
+  'keeps the connected account’s model a guest Session changed to for its next start (started on %s)', { timeout: 60_000 }, async startedOn => {
+  const modelId = 'account-model';
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'session-requester',
+    connectedAccountModels: [{ id: modelId, name: 'Account model' }],
+    browserStartup: { getApiMachineForSessions: () => null, resolveServerFeaturesSnapshot: () => ({ status: 'ready',
+      features: FeaturesResponseSchema.parse({ features: { providers: { enabled: true } } }) }) } });
+  const { tracked, requester, dispatch } = fixture;
+  const { agentTargetKey, gateway } = fixture.fixture;
+  if (!requester || !gateway || !tracked.spawnOptions || !tracked.happySessionId) throw new Error('Expected the guest Session');
+  const sessionId = tracked.happySessionId;
+  const transport = await createAttachedManagedRunControlTransport(fixture);
+  const send = (operation: Parameters<typeof dispatchCurrentRunnerDaemonPluginService>[0]['operation']) =>
+    dispatchCurrentRunnerDaemonPluginService({ authority: transport.authority, operation });
+  try {
+    const purpose = { consumer: { pluginId: gateway.pluginId, localId: 'gateway' }, purpose: 'upstream' };
+    const accountModel = { source: 'connected_account' as const, purpose, endpointTemplateId: 'api', agentTargetKey, modelId };
+    const account = { service: { pluginId: gateway.pluginId, localId: 'accounts' }, accountId: 'upstream-account' };
+    const startedModel = { ...accountModel, modelId: 'started-model' };
+    // The shared model's owner has withdrawn it since.
+    const shared = { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'withdrawn', teamId: 'team',
+      deliveryMode: 'direct' as const, expectedResourceRevision: 3, providerModelSelection: { agentTargetKey, modelId: 'shared-model' } };
+    const { service } = account;
+    tracked.scopedSessionRequester = { attribution: requester.bootstrap.attribution, homeServerIdentityId: 'home',
+      picks: { teamCredentialBindings: [shared] } };
+    tracked.spawnOptions = { ...tracked.spawnOptions, teamCredentialBindings: [shared],
+      connectedServices: { v: 2, bindingsByServiceId: {
+        [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'profile', profileId: 'upstream-account' } } },
+      modelSelection: { v: 2, updatedAt: 1, ref: startedOn !== 'a shared model' ? startedModel : { source: 'team_resource', resourceId: 'withdrawn', teamId: 'team',
+        deliveryMode: 'direct', expectedResourceRevision: 3, agentTargetKey, modelId: 'shared-model' } },
+      ...(startedOn === 'an admitted connected account' ? { connectedAccountProviderAdmissionV1: ConnectedAccountProviderSessionAdmissionV1Schema.parse({
+        v: 1, binding: { purpose, target: { kind: 'account', account } }, selection: startedModel, accountAtAdmission: account,
+        model: { id: startedModel.modelId, name: 'Started model' }, protocol: 'openai-responses', compatibilityFingerprint: 'fixture',
+        credentialTransport: { id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
+          destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } }) } : {}) };
+    const started = tracked.spawnOptions;
+    tracked.agentRuntimeDaemonServiceAuthorityFilePath = transport.authority.path;
+    await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId, startedBy: 'daemon',
+      cwd: fixture.fixture.happyHomeDir, agentRuntimeDaemonServiceAuthorityFilePath: transport.authority.path,
+      respawn: buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(tracked.spawnOptions)!,
+      scopedSessionRequester: tracked.scopedSessionRequester });
+
+    const { handoff: { providerBinding }, cleanup } = await prepareRunnerProviderBindingReplacement({
+      selection: { connectedAccountSelection: accountModel,
+        connectedAccountBinding: { purpose, target: { kind: 'account', account } } },
+      signal: new AbortController().signal, dispatch: send });
+    for (const phase of ['prepare', 'commit'] as const) {
+      await expect(dispatch({ kind: 'session.open.attest', requestId: `open-${phase}`, phase, providerSessionId: null,
+        request: { kind: 'create', sessionId, cwd: fixture.fixture.happyHomeDir, providerBinding } })).resolves.toMatchObject({ ok: true });
+    }
+    const leave = await dispatch({ kind: 'model_transition.refresh',
+      selection: { agentTargetKey, providerConnectionId: null, modelId: 'own-model' } });
+    if (startedOn !== 'a shared model') {
+      // That start left out the Agent's own sign-in, so the running Agent can't change to its own model.
+      expect(leave).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+      expect(tracked.spawnOptions).toEqual(started);
+      await cleanup();
+      return;
+    }
+    // It can leave that model again while it runs, as before.
+    expect(leave).toMatchObject({ ok: true, result: { status: 'unchanged' } });
+    // Stop closes what the runner held.
+    await cleanup();
+
+    const kept = await readSessionMarker(tracked.trackingKey);
+    expect(kept?.respawn?.modelSelection?.ref).toEqual(accountModel);
+    expect(kept?.scopedSessionRequester?.picks?.teamCredentialBindings).toEqual([]);
+  } finally {
+    await removeSessionMarker(tracked.trackingKey);
     await transport.cleanup();
     await fixture.cleanup();
   }

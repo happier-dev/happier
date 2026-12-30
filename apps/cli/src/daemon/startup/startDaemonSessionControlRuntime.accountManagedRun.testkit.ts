@@ -150,6 +150,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   retainRetiringRunner?: boolean;
   materializationFiles?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['materializationFiles'];
   materializeInNativeHome?: true;
+  connectedAccountModels?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['connectedAccountModels'];
   resolveRunAuthority?(request: SessionExecutionRunBrokerAuthorityRequestV1, signal?: AbortSignal): SessionExecutionRunBrokerAuthorityResponseV1 | Promise<SessionExecutionRunBrokerAuthorityResponseV1>;
   requesterAccountId?: string;
   onEnsureRequesterSettingsCurrent?(): void;
@@ -183,6 +184,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
     ...(input.materializationFiles ? { materializationFiles: input.materializationFiles } : {}),
     ...(input.materializeInNativeHome ? { materializeInNativeHome: true } : {}),
     ...(input.includeBundledDeclarations ? { includeBundledDeclarations: true } : {}),
+    ...(input.connectedAccountModels ? { connectedAccountModels: input.connectedAccountModels } : {}),
     ...(input.sessionSkills ? { sessionSkills: input.sessionSkills } : {}) });
   preparationPhase = 'initial Provider authorization';
   const credentials: StoredCredentials = { token: INSTALLED_ACCOUNT_TOKEN, encryption: null };
@@ -262,6 +264,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       projectProviderModels: models.projectModels,
       projectProviderModelsForAccount: models.projectModelsForAccount,
       resolveManagedPurposeBindingIntent: fixture.gateway.purposeBindingOwner.resolveBindingIntent,
+      ...(input.connectedAccountModels ? { managedProviderOperationAuthority: fixture.gateway.operationAuthority } : {}),
       ...(input.issuedRequester ? { resolveRequesterSessionRuntimeContext: async (sessionId: string) =>
         requester?.bootstrap.getBoundSessionId() === sessionId ? requester : null,
         // This fixture lends its shared requester; cleanup above owns its disposal.
