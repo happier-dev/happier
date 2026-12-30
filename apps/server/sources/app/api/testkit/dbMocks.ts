@@ -27,6 +27,9 @@ export function matchesDbMockWhere(actual: unknown, expected: unknown): boolean 
             if (key === "AND" ? !clauses.every(clause => matchesDbMockWhere(actual, clause)) : !clauses.some(clause => matchesDbMockWhere(actual, clause))) return false;
         } else if (key === "equals" || key === "is") {
             if (!matchesDbMockWhere(actual, value)) return false;
+        } else if (key === "NOT") {
+            const clauses = Array.isArray(value) ? value : [value];
+            if (clauses.some(clause => matchesDbMockWhere(actual, clause))) return false;
         } else if (key === "not") {
             if (matchesDbMockWhere(actual, value)) return false;
         } else if (key === "in" || key === "notIn") {
