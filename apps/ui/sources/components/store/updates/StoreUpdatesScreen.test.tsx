@@ -175,6 +175,7 @@ it('waits for the Home copy inventory and recovers it before checking a copied i
         await vi.waitFor(() => expect(copyReads).toBeGreaterThan(0));
         expect.soft(screen.findByTestId('store.updates.loading')).not.toBeNull();
         expect.soft(screen.findByTestId('store.updates.noSources')).toBeNull();
+        expect.soft(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(true);
         await act(async () => { stalled.resolve(); });
         await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkFailed.retry')).not.toBeNull());
         expect(screen.findByTestId('store.updates.noSources')).toBeNull();

@@ -141,7 +141,8 @@ export function StoreUpdatesScreen(): React.ReactNode {
                 }
                 icon="arrow-clockwise"
                 loading={checking}
-                disabled={projectPending || checking || !execution.ready}
+                // A check before the copies are read would leave them out and still say when it checked.
+                disabled={projectPending || checking || copies.inventoryLoading || !execution.ready}
                 onPress={checkAll}
               />
             ) : null}</>
