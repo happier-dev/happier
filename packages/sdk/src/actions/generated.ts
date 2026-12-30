@@ -252,6 +252,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "daemon.filesystem.writeFile",
   "dataViews.hosted.remove",
   "deployment.version.keep",
+  "deployment.version.pause",
   "deployment.version.save",
   "deployment.version.setAudience",
   "deployment.version.start",
@@ -1969,6 +1970,7 @@ export type GeneratedActions = Readonly<{
     readonly version: Readonly<{
       readonly keep: (input: PublicActionInputById["deployment.version.keep"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.keep">>;
       readonly list: (input: PublicActionInputById["deployment.version.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.list">>;
+      readonly pause: (input: PublicActionInputById["deployment.version.pause"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.pause">>;
       readonly save: (input: PublicActionInputById["deployment.version.save"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.save">>;
       readonly setAudience: (input: PublicActionInputById["deployment.version.setAudience"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.setAudience">>;
       readonly start: (input: PublicActionInputById["deployment.version.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.start">>;
@@ -5710,6 +5712,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         version: {
           keep: (input: PublicActionInputById["deployment.version.keep"], options?: ActionExecutionOptions) => execute("deployment.version.keep", input, options),
           list: (input: PublicActionInputById["deployment.version.list"], options?: ActionExecutionOptions) => execute("deployment.version.list", input, options),
+          pause: (input: PublicActionInputById["deployment.version.pause"], options?: ActionExecutionOptions) => execute("deployment.version.pause", input, options),
           save: (input: PublicActionInputById["deployment.version.save"], options?: ActionExecutionOptions) => execute("deployment.version.save", input, options),
           setAudience: (input: PublicActionInputById["deployment.version.setAudience"], options?: ActionExecutionOptions) => execute("deployment.version.setAudience", input, options),
           start: (input: PublicActionInputById["deployment.version.start"], options?: ActionExecutionOptions) => execute("deployment.version.start", input, options),

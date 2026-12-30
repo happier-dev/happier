@@ -734,6 +734,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"registries.items.read","path":["agents","show"],"visibility":"alias","pattern":["agents","show"]},
   {"actionId":"deployment.version.save","path":["deployments","versions","save"],"visibility":"canonical","pattern":["deployments","versions","save"]},
   {"actionId":"deployment.version.start","path":["deployments","versions","start"],"visibility":"canonical","pattern":["deployments","versions","start"]},
+  {"actionId":"deployment.version.pause","path":["deployments","versions","pause"],"visibility":"canonical","pattern":["deployments","versions","pause"]},
   {"actionId":"deployment.version.stop","path":["deployments","versions","stop"],"visibility":"canonical","pattern":["deployments","versions","stop"]},
   {"actionId":"deployment.version.keep","path":["deployments","versions","keep"],"visibility":"canonical","pattern":["deployments","versions","keep"]},
   {"actionId":"deployment.version.turnOff","path":["deployments","versions","turn-off"],"visibility":"canonical","pattern":["deployments","versions","turn-off"]},
