@@ -151,6 +151,7 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
     /** Initial link Actions establish owner access themselves, independently of roster/review completion. */
     canLoadPublicLink: boolean;
     retryContent(): void;
+    reloadGrants(signal?: AbortSignal): Promise<void>;
     grants: readonly ArtifactAccessGrantRowV1[];
     hasInheritedAudience: boolean;
     onRemovedFromSharedFolder(): void;
@@ -304,13 +305,13 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
         setReview(previous => next.phase === 'error' ? { ...next, choices: previous.choices } : next);
     }, [dashboard, identity, readDashboard]);
 
-    const load = React.useCallback(async () => {
+    const load = React.useCallback(async (signal?: AbortSignal) => {
         if (!scope || !artifactId || identity === null) return;
         const result = await execute('artifact.access.grants.list', { artifactId,
             ...(requestedAudience === undefined ? {} : { requestedAudience: [...requestedAudience] }) }, {
             surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId,
         }).catch(() => null);
-        if (current.current !== identity) return;
+        if (current.current !== identity || signal?.aborted) return;
         const parsed = result?.ok ? ArtifactAccessGrantsListResponseV1Schema.safeParse(result.result) : null;
         const available = parsed?.success && (requestedAudience === undefined || parsed.data.missingAudience !== undefined);
         setState((previous) => available && parsed?.success
@@ -524,6 +525,7 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
         canLoadPublicLink: input !== null && (state.phase === 'initial'
             || state.phase === 'ready' && state.reviewedIdentity === identity && isOwner && !state.issue),
         retryContent: () => { void load(); void loadReview(); },
+        reloadGrants: load,
         grants,
         hasInheritedAudience: state.reviewedIdentity === identity && response?.inheritedAudienceAccess !== undefined,
         onRemovedFromSharedFolder,

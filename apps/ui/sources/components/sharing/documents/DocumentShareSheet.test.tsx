@@ -17,8 +17,8 @@ import {
     PluginAccountStorageMutationRequestV1Schema,
     type PluginAccountStorageMutationRequestV1,
 } from '@happier-dev/protocol/plugins/data/accountKvV1';
-import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { createServedHomeAccountToken, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { runtimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
@@ -145,6 +145,8 @@ const host = vi.hoisted(() => ({
     publicAddressRevision: undefined as string | undefined,
     siblingPreviewShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
     audienceFolder: null as string | null,
+    folderOwner: null as string | null,
+    folderAdminRevoked: false,
     hiddenFolderGrantsEdit: false,
     placementReadGate: null as Promise<void> | null,
     placementReadFailed: false,
@@ -524,8 +526,18 @@ async function serveHome(): Promise<void> {
                 if (request.path.endsWith('/folder')) return Response.json(request.method === 'GET' ? { folder: null } : { folder, prepare: [] });
             }
             const audienceFolder = { id: 'audience-folder', name: 'Team drafts', parentId: null,
-                projectKey: null, ownerAccountId: 'owner', access: 'owner' };
-            if (request.path === '/v1/artifact-folders' && request.method === 'GET') return Response.json({ folders: [audienceFolder] });
+                projectKey: null, ownerAccountId: host.folderOwner ?? 'owner', access: host.folderOwner ? 'admin' : 'owner' };
+            if (request.path === '/v1/artifact-folders' && request.method === 'GET') {
+                return Response.json({ folders: host.folderAdminRevoked ? [] : [audienceFolder] });
+            }
+            if (host.folderOwner && request.path === '/v1/artifact-folders/audience-folder/access/grants') {
+                if (request.method === 'DELETE' && request.accountId === host.folderOwner) {
+                    expect(request.body).toEqual({ principal: { kind: 'account', accountId: 'owner' } });
+                    host.folderAdminRevoked = true;
+                    return Response.json({ folder: { ...audienceFolder, access: 'owner' }, grants: [], prepare: [] });
+                }
+                if (request.method === 'GET') return Response.json({ folder: audienceFolder, grants: [] });
+            }
             if (request.path === '/v1/artifacts/wf-1/folder/preview') return Response.json({
                 currentFolderId: host.audienceFolder, accessLost: [], accessDowngraded: [],
             });
@@ -537,7 +549,7 @@ async function serveHome(): Promise<void> {
                 } else if (request.method === 'PUT') {
                     host.audienceFolder = (request.body as { folderId: string | null }).folderId;
                 }
-                return Response.json({ folder: host.audienceFolder ? audienceFolder : null,
+                return Response.json({ folder: host.audienceFolder && !host.folderAdminRevoked ? audienceFolder : null,
                     ...(request.method === 'PUT' ? { prepare: [] } : {}) });
             }
             if (request.method === 'GET' && request.path.endsWith('/folder')) return Response.json({ folder: null });
@@ -610,6 +622,9 @@ async function serveHome(): Promise<void> {
                 return Response.json(storedArtifact(artifactId));
             }
             if (request.method === 'GET' && host.grantReadGate) await host.grantReadGate;
+            if (request.method === 'GET' && host.folderOwner && request.accountId === host.folderOwner && host.audienceFolder) {
+                return Response.json({ artifactId, ownerAccountId: 'owner', access: 'edit', grants: [] });
+            }
             const input = request.body as any;
             host.requests.push({ method: request.method, ...(input ? { body: input } : {}) });
             if (host.grantStatus !== 200 && (host.grantFailureMethod === null || request.method === host.grantFailureMethod)) {
@@ -635,7 +650,8 @@ async function serveHome(): Promise<void> {
             return Response.json({ artifactId, ...(host.teamOwned ?? { ownerAccountId: host.ownerAccountId }), access: host.access, grants: host.access === null ? []
                 : request.method === 'PUT' && host.receiptPredatesKeys
                     ? host.grants.map(row => same(row) ? { ...row, readiness: keyReadiness({ pendingCount: 1 }) } : row) : host.grants,
-                ...(request.method === 'GET' && host.hiddenFolderGrantsEdit ? { inheritedAudienceAccess: 'edit' } : {}),
+                ...(request.method === 'GET' && (host.hiddenFolderGrantsEdit || host.folderOwner && host.audienceFolder)
+                    ? { inheritedAudienceAccess: 'edit' } : {}),
                 ...(request.method === 'GET' && request.url.searchParams.has('requestedAudience') && host.reviewedMissingAudience !== undefined
                     ? { missingAudience: host.reviewedMissingAudience } : {}),
                 ...(request.method === 'GET' ? {} : { changed: true }) });
@@ -1160,6 +1176,8 @@ describe('DocumentShareSheet', () => {
         host.publicAddressRevision = undefined;
         host.siblingPreviewShare = null;
         host.audienceFolder = null;
+        host.folderOwner = null;
+        host.folderAdminRevoked = false;
         host.hiddenFolderGrantsEdit = false;
         host.placementReadGate = null;
         host.placementReadFailed = false;
@@ -2355,6 +2373,48 @@ describe('DocumentShareSheet', () => {
                 expect(host.placementReads).toBe(reads + 1);
                 expect(focus).toHaveBeenCalledOnce();
             }
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps the document audience accurate when Back returns from a folder the owner can no longer see', async () => {
+        host.grants = [];
+        host.folderOwner = 'folder-owner';
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const screen = await renderScreen(<ModalProvider />);
+        const onlyOwner = t('shareSheet.documents.audience', { people: 1, teams: 0 });
+        const assertNoPrivateClaim = () => {
+            const row = screen.findByTestId('document-share-signed-in-link-row');
+            expect(row).not.toBeNull();
+            expect.soft(screen.getTextContent()).not.toContain(onlyOwner);
+            expect.soft(screen.getTextContent(row!)).not.toContain(t('shareSheet.documents.signedInLink.off'));
+        };
+        const requestAsFolderOwner = (path: string, method: string, body?: unknown) => runtimeFetch(`${HOME_ENDPOINT}${path}`, {
+            method,
+            headers: { Authorization: `Bearer ${createServedHomeAccountToken('folder-owner')}`, 'Content-Type': 'application/json' },
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+        try {
+            await act(async () => showDocumentShareSheet({ artifactId: 'wf-1', kind: 'workflow-definition.v1', name: 'Release review', scope }));
+            await settle();
+            expect(screen.getTextContent()).toContain(onlyOwner);
+            await screen.pressByTestIdAsync('document-shared-folder.option.audience-folder');
+            await settle();
+            assertNoPrivateClaim();
+            await screen.pressByTestIdAsync('document-shared-folder.change-on-folder');
+            await settle();
+            expect(screen.findByTestId('shared-folder-share:shared-folder-share-done')).not.toBeNull();
+            const revoked = await requestAsFolderOwner('/v1/artifact-folders/audience-folder/access/grants', 'DELETE', {
+                principal: { kind: 'account', accountId: 'owner' },
+            });
+            expect(revoked.ok).toBe(true);
+            const chrome = screen.root.findByType('ModalChromeFacts' as never).props.chrome as CustomModalChromeCardConfig;
+            await act(async () => chrome.back?.onPress());
+            await settle();
+            expect(screen.findByTestId('shared-folder-share:shared-folder-share-done')).toBeNull();
+            expect(screen.findByTestId('document-shared-folder.remove')).toBeNull();
+            const folderOwnerRoster = await requestAsFolderOwner('/v1/artifacts/wf-1/access/grants', 'GET');
+            expect(await folderOwnerRoster.json()).toMatchObject({ ownerAccountId: 'owner', access: 'edit' });
+            assertNoPrivateClaim();
         } finally { await screen.unmount(); }
     });
 

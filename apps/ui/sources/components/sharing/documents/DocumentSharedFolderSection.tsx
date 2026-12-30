@@ -35,6 +35,7 @@ export type DocumentSharedFolderSectionProps = Readonly<{
   kind?: string | null;
   editable: boolean;
   onRemovedFromSharedFolder?(): void;
+  reloadGrants?(signal: AbortSignal): Promise<void>;
   /** Where a new folder starts; every folder the person can use stays a destination. */
   projectKey?: string;
   /** The sheet this section stands in shows the folder in its own place: nothing opens a dialog over a panel. A section
@@ -51,7 +52,7 @@ export type DocumentSharedFolderSectionProps = Readonly<{
  * - Owners make the first shared folder here, and open the folder's own share sheet ("Change on folder").
  */
 export function useDocumentSharedFolderSections(props: DocumentSharedFolderSectionProps) {
-  const { scope, artifactId, editable, onRemovedFromSharedFolder, projectKey, openFolderSharing = showSharedFolderShareSheet } = props;
+  const { scope, artifactId, editable, onRemovedFromSharedFolder, reloadGrants, projectKey, openFolderSharing = showSharedFolderShareSheet } = props;
   const offersFolders = getArtifactKindPolicyV1(props.kind).peopleSharingAllowed;
   const { theme } = useUnistyles();
   const { serverId, accountId } = scope;
@@ -82,13 +83,15 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
   const showMoveNotice = useSharedFolderMoveNotice(noticeKey);
 
   const placementRead = React.useRef<{ key: string; controller: AbortController | null } | null>(null);
-  const readPlacement = React.useCallback(() => {
+  const readPlacement = React.useCallback((refreshGrants?: (signal: AbortSignal) => Promise<void>) => {
     const request = placementRead.current;
     if (request?.key !== placementKey) return;
     request.controller?.abort();
     const controller = new AbortController();
     request.controller = controller;
-    void readArtifactSharedFolderPlacement({ serverId, accountId }, artifactId, controller.signal).then((placement) => {
+    void readArtifactSharedFolderPlacement({ serverId, accountId }, artifactId, controller.signal).then(async (placement) => {
+      if (controller.signal.aborted) return;
+      if (refreshGrants) await refreshGrants(controller.signal);
       if (controller.signal.aborted) return;
       if (!placement.ok) {
         if (placement.code === 'unavailable' || placement.code === 'artifact_folder_not_found') {
@@ -204,14 +207,15 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
   const openCurrentFolderSharing = React.useCallback((event?: unknown) => {
     if (!currentFolder) return;
     const anchor = resolvePressTriggerAnchor(event);
+    const refreshDocumentSharing = () => readPlacement(reloadGrants);
     openFolderSharing({
       scope,
       folder: currentFolder,
       ...(anchor ? { anchor } : {}),
-      onFolderChanged: readPlacement,
-      onClosed: readPlacement,
+      onFolderChanged: refreshDocumentSharing,
+      onClosed: refreshDocumentSharing,
     });
-  }, [currentFolder, openFolderSharing, readPlacement, scope]);
+  }, [currentFolder, openFolderSharing, readPlacement, reloadGrants, scope]);
 
   const sharedFolderTitle = t('shareSheet.folders.section');
   const folderMark = React.useCallback(() => <Icon name="folder" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />,
@@ -236,7 +240,7 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
     const placementErrors: SelectionListOption[] = placementIssue ? [{
       id: 'shared-folder-placement-error', label: placementIssue.message, disabled: true,
       content: <SurfaceStateCard kind="error" size="line" testID="document-shared-folder.error" title={placementIssue.message}
-        action={placementIssue.retryable ? { label: t('common.retry'), onPress: readPlacement } : undefined} />,
+        action={placementIssue.retryable ? { label: t('common.retry'), onPress: () => readPlacement() } : undefined} />,
     }] : [];
     if (!editable) {
       if (!currentFolder) {

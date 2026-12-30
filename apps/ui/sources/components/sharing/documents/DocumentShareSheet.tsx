@@ -173,7 +173,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         ? (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => updateDesignPreviewLink(scope, existingPreviewId, isCurrent, photoDelivery,
             cloudSelected && cloud ? { destination: cloud.destination, shareId: existingPreviewShareId } : undefined) : undefined;
     const { sections: folderSections, confirmedOutsideSharedFolder } = useDocumentSharedFolderSections({ scope: props.scope, artifactId: props.artifactId, kind: props.kind,
-        editable: controller.model.editable, onRemovedFromSharedFolder: controller.onRemovedFromSharedFolder,
+        editable: controller.model.editable, onRemovedFromSharedFolder: controller.onRemovedFromSharedFolder, reloadGrants: controller.reloadGrants,
         ...(props.openFolderSharing ? { openFolderSharing: props.openFolderSharing } : {}),
         ...(props.projectKey ? { projectKey: props.projectKey } : {}) });
     const now = Date.now();
@@ -215,7 +215,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const publicLinkUnknown = canManagePublicLink && destinations.some(link => !link.loaded || link.error);
     // A shared folder may give access even when the caller cannot see the folder.
     const signedInLinkUnknown = signedInRow && (!signedInLink.loaded || signedInLink.error);
-    const directAudienceOnly = confirmedOutsideSharedFolder && !controller.hasInheritedAudience
+    const directAudienceOnly = settled && confirmedOutsideSharedFolder && !controller.hasInheritedAudience
         && !publicLinkOn && !publicLinkUnknown && !signedInLinkOn && !signedInLinkUnknown;
     const accessFact = publicLinkOn ? t(workPreview ? 'shareSheet.documents.guestPreview.emptyBody' : 'shareSheet.documents.anyoneWithPublicLink')
         : directAudienceOnly ? audienceFact : null;
