@@ -2038,7 +2038,7 @@ export function describeApprovalActionFields(input: Readonly<{
     ?? describeApprovalWidgetNetwork(input.actionId, presentationInput, input.context);
   if (network) {
     // The one consequence a visual approval exists for, next to the visual it belongs to.
-    const at = rows.findIndex((row) => row.path === (network.path.startsWith('instance') ? 'instance' : 'item'));
+    const at = rows.findIndex((row) => row.path === network.path.split('.')[0]);
     const owner = rows[at];
     if (network.path === 'instance.networkOverride' && owner?.kind === 'value' && owner.entries) {
       // The Network row says it in words; the override's raw members stay in Details only.
@@ -2150,18 +2150,20 @@ function describeApprovalVisualNetwork(actionId: string, input: unknown, context
   return { kind: 'value', path: 'item.source.requestedCapabilities', title: 'Network', value: describeApprovalNetworkValue(capabilities, context) };
 }
 
-/** Every HTML page a request places or keeps, by the argument that holds it. A page placed by reference was reviewed when it was made. */
+/** Every HTML page a request places or keeps, by the argument that holds it. A page placed by reference stands in `expectedPages`, as it was captured for this request. */
 function readApprovalPages(actionId: string, input: unknown): Readonly<{ argument: string; pages: readonly unknown[] }> | null {
   const inlinePage = (instance: unknown) => readInputPath(instance, 'definition.definition.body');
   const groupPages = (path: string) => {
     const children = readInputPath(input, path);
     return Array.isArray(children) ? children.map(child => inlinePage(readInputPath(child, 'instance'))) : [];
   };
+  const expected = readInputPath(input, 'expectedPages');
+  const referencedPages = Array.isArray(expected) ? expected : [];
   switch (actionId) {
     case 'session.board.item.upsert':
       return { argument: 'item', pages: [readInputPath(input, 'item.source'), inlinePage(readInputPath(input, 'item.source.instance'))] };
-    case 'widgets.item.add': return { argument: 'instance', pages: [inlinePage(readInputPath(input, 'instance'))] };
-    case 'widgets.group.add': return { argument: 'group', pages: groupPages('group.children') };
+    case 'widgets.item.add': return { argument: 'instance', pages: [inlinePage(readInputPath(input, 'instance')), ...referencedPages] };
+    case 'widgets.group.add': return { argument: 'group', pages: [...groupPages('group.children'), ...referencedPages] };
     case 'widgets.definition.create': return { argument: 'definition', pages: [readInputPath(input, 'definition.body')] };
     case 'widgets.definition.update': return { argument: 'patch', pages: [readInputPath(input, 'patch.body')] };
     case 'widgets.fragment.create': return { argument: 'fragment', pages: groupPages('fragment.group.children') };
@@ -2193,16 +2195,25 @@ export function canRequestApprovalPage(actionId: string): boolean {
 
 /** Whether a row says what an HTML page gets once approved: its Network or its Actions. */
 export function isApprovalPageAccessRow(row: ApprovalActionFieldRow): row is Extract<ApprovalActionFieldRow, { kind: 'value' }> {
-  return row.kind === 'value' && (row.path === 'item.source.requestedCapabilities' || row.path === 'instance.networkOverride'
+  return row.kind === 'value' && (row.path === 'item.source.requestedCapabilities' || row.path === 'instance.networkOverride' || row.path === 'group.networkOverride'
     || row.path.endsWith('.requestedActions'));
 }
 
-/** The network a placed widget gets from its own override, in the same words as a Session visual. */
+/** The network placed widgets get from their own overrides, in the same words as a Session visual: a group's row says what its pages reach together, when one of them asks for it. */
 function describeApprovalWidgetNetwork(actionId: string, input: unknown, context?: ApprovalPresentationContext): ApprovalActionFieldRow | null {
-  if (actionId !== 'widgets.item.add' || !isRecord(input) || !isRecord(input.instance) || input.instance.networkOverride === undefined) return null;
-  const policy = normalizeUiSurfaceCapabilityRequestV1(input.instance.networkOverride);
-  if (!policy) return null;
-  return { kind: 'value', path: 'instance.networkOverride', title: 'Network', value: describeApprovalNetworkValue(policy, context) };
+  if (actionId !== 'widgets.item.add' && actionId !== 'widgets.group.add') return null;
+  const children = readInputPath(input, 'group.children');
+  const instances = actionId === 'widgets.item.add' ? [readInputPath(input, 'instance')]
+    : Array.isArray(children) ? children.map(child => readInputPath(child, 'instance')) : [];
+  const policies = instances.flatMap(instance => {
+    const network = readInputPath(instance, 'networkOverride');
+    return network === undefined ? [] : normalizeUiSurfaceCapabilityRequestV1(network) ?? [];
+  });
+  const networkOrigins = [...new Set(policies.flatMap(policy => policy.network === 'origins' ? policy.networkOrigins : []))];
+  const network = policies.some(policy => policy.network === 'open') ? 'open' : networkOrigins.length > 0 ? 'origins' : 'none';
+  if (policies.length === 0 || network === 'none' && actionId === 'widgets.group.add') return null;
+  return { kind: 'value', path: actionId === 'widgets.item.add' ? 'instance.networkOverride' : 'group.networkOverride', title: 'Network',
+    value: describeApprovalNetworkValue({ network, networkOrigins }, context) };
 }
 
 function describeApprovalNetworkValue(

@@ -99,6 +99,8 @@ const areaField = lazyActionSpecRecord(() => ({ path: 'area', title: 'Project ar
   description: 'For Project layouts, choose the main area or aside in the same document.' } as const satisfies InputFieldHint));
 const indexField = { path: 'toIndex', title: 'Insertion index', widget: 'integer',
   description: 'Zero-based widget position in the current view.' } as const satisfies InputFieldHint;
+const expectedPagesField = { path: 'expectedPages', title: 'Reviewed pages', widget: 'json',
+  description: 'Leave out: filled in with what each referenced saved widget asks for, so that a change after the review is refused.' } as const satisfies InputFieldHint;
 const groupIdField = { path: 'groupId', title: 'Group id', widget: 'text',
   description: 'A group id in the selected surface, as returned by widgets.item.list.' } as const satisfies InputFieldHint;
 
@@ -232,7 +234,7 @@ const WIDGET_INSTANCE_ACTION_FIELDS = {
   'widgets.item.list': [surfaceField],
   'widgets.item.add': [surfaceField, { path: 'instance', title: 'Configured widget', widget: 'json', required: true,
     description: 'Complete v1 instance with a unique id, definition reference and bindings. A value binding must satisfy the widget’s inputSchema from widgets.catalog.list; use a picked Session, Machine or checkout exactly as action_options_resolve returns it (consumer widget, fieldPath = the input path).' }, areaField, sizeField, indexField,
-    { path: 'placement', title: 'Session Board placement', widget: 'json', description: 'Owner-native Session Board tab, view and placement options.' }, groupIdField],
+    { path: 'placement', title: 'Session Board placement', widget: 'json', description: 'Owner-native Session Board tab, view and placement options.' }, groupIdField, expectedPagesField],
   'widgets.item.remove': [refField],
   'widgets.item.move': [refField, { ...indexField, requiredWhen: { op: 'not', predicate: { op: 'truthy', path: 'to' } },
     description: 'Zero-based widget position for a move within the current surface. Omit when providing a qualified destination.' },
@@ -258,7 +260,7 @@ const WIDGET_INSTANCE_ACTION_FIELDS = {
     { path: 'title', title: 'Group title', widget: 'text', description: 'Omit for an untitled group.' },
     { path: 'context', title: 'Group input bindings', widget: 'json', description: 'Declared bindings inherited by following children. Pinned inputs keep their own values.' }],
   'widgets.group.add': [surfaceField, { path: 'group', title: 'Configured group copy', widget: 'json', required: true,
-    description: 'Complete group with fresh group and child ids, child widgets, width, frame and divider options.' }, indexField],
+    description: 'Complete group with fresh group and child ids, child widgets, width, frame and divider options.' }, indexField, expectedPagesField],
   'widgets.group.ungroup': [refField],
   'widgets.group.set': [refField, widthField, { path: 'dividers', title: 'Child dividers', widget: 'select',
     options: [{ value: 'hairline', label: 'Lines' }, { value: 'none', label: 'No lines' }] }],
@@ -314,7 +316,7 @@ function widgetWriteChangesAccount(input: unknown): boolean {
 const NAMED_WIDGET_SURFACE_PATHS = ['surface', 'surface.owner', 'surface.artifactId'] as const;
 const NAMED_WIDGET_REFERENCE_PATHS = ['ref.surface', 'ref.instanceId'] as const;
 const WIDGET_APPROVAL_TECHNICAL_PATHS: Partial<Record<WidgetInstanceActionIdV1, readonly string[]>> = {
-  'widgets.item.add': [...NAMED_WIDGET_SURFACE_PATHS, 'instance.id'],
+  'widgets.item.add': [...NAMED_WIDGET_SURFACE_PATHS, 'instance.id', 'expectedPages'],
   'widgets.item.remove': NAMED_WIDGET_REFERENCE_PATHS,
   // The consequence names the destination. The source and destination's placement remain readable.
   'widgets.item.move': ['ref.instanceId', 'to.surface'],
@@ -326,7 +328,7 @@ const WIDGET_APPROVAL_TECHNICAL_PATHS: Partial<Record<WidgetInstanceActionIdV1, 
   'widgets.item.inputs.reset': NAMED_WIDGET_REFERENCE_PATHS,
   'widgets.item.refresh': NAMED_WIDGET_REFERENCE_PATHS,
   'widgets.group.create': NAMED_WIDGET_SURFACE_PATHS,
-  'widgets.group.add': [...NAMED_WIDGET_SURFACE_PATHS, 'group.id', 'group.children.[].instance.id'],
+  'widgets.group.add': [...NAMED_WIDGET_SURFACE_PATHS, 'group.id', 'group.children.[].instance.id', 'expectedPages'],
   'widgets.group.ungroup': NAMED_WIDGET_REFERENCE_PATHS,
   'widgets.group.set': NAMED_WIDGET_REFERENCE_PATHS,
   'widgets.group.inputs.set': NAMED_WIDGET_REFERENCE_PATHS,

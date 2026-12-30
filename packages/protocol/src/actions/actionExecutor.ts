@@ -418,7 +418,7 @@ import { WidgetLayoutFragmentActionIdV1Schema } from '../widgets/fragmentActionI
 import { readWidgetLayoutFragmentActionAccountV1 } from '../widgets/fragmentActionsV1.js';
 import { executeWidgetLayoutFragmentActionV1 } from '../widgets/executeWidgetLayoutFragmentActionV1.js';
 import { executeWidgetSnapshotPostV1 } from '../widgets/executeWidgetSnapshotPostV1.js';
-import { prepareWidgetDefinitionPublicationV1 } from '../widgets/widgetDefinitionPublicationV1.js';
+import { prepareWidgetDefinitionPublicationV1, prepareWidgetGroupPublicationV1 } from '../widgets/widgetDefinitionPublicationV1.js';
 import type { HomeHubLayoutActionId } from './specs/homeHub.js';
 import { executeWorkBoardActionV1 } from '../boards/executeWorkBoardActionV1.js';
 import { LaunchProfilePublishInputV1Schema } from '../launchProfiles/publishLaunchProfile.js';
@@ -4944,8 +4944,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         { sessionId: widgetDestination.owner.sessionId }, ctx, { sessionId: 'current_session' }, deps);
       if (destinationScopeFailure) return destinationScopeFailure;
     }
-    if (actionId === 'widgets.item.add') {
-      const publication = await prepareWidgetDefinitionPublicationV1(deps, admittedInput, ctx);
+    if (actionId === 'widgets.item.add' || actionId === 'widgets.group.add') {
+      const publication = await (actionId === 'widgets.item.add' ? prepareWidgetDefinitionPublicationV1
+        : prepareWidgetGroupPublicationV1)(deps, admittedInput, ctx);
       if (!publication.ok) return publication;
       admittedInput = publication.input;
     }

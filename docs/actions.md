@@ -7400,6 +7400,12 @@ because every unavailable field reports `not_authenticated`, validation is
 deferred to approved execution with the person's Account reads. Approval does
 not bypass input admission, and a deferred add can still be refused then.
 
+A saved widget placed by reference stays live, so `widgets.item.add` and
+`widgets.group.add` capture what its page asks for in `expectedPages`. The review
+names its Actions from there (its network is captured into the placement itself), and the approved placement compares again: a page
+that asks for something else by then is refused with `approval_stale`. A Session
+Board copy needs none, because its request carries the page itself.
+
 Saved groups use the `widgets.fragment.*` lifecycle and `widgets.group.add` to
 insert independent copies through one atomic layout intent. They preserve group
 options and child definitions, bindings and sizes, while allocating fresh group

@@ -10,7 +10,11 @@ import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessio
 import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1 } from './actionSettings.js';
 import { ActionRequestAttributionV1Schema } from './actionRequestAttributionV1.js';
 
+import { createWorkBoardArtifactBoundary } from '../boards/workBoardArtifactV1.testkit.js';
+import { createHomeHubArtifactPortV1 } from '../home/homeHubArtifactV1.js';
 import { createWidgetActionInputResolverV1 } from '../widgets/widgetActionInputResolverV1.js';
+import { createWidgetDefinitionArtifactPortV1 } from '../widgets/widgetDefinitionArtifactV1.js';
+import { WidgetDefinitionBodyV1Schema, WidgetDefinitionV1Schema } from '../widgets/widgetDefinitionV1.js';
 import { describeApprovalRequestFields } from './actionApprovalPresentation.js';
 
 const revision = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
@@ -142,6 +146,49 @@ describe('agent visuals through canonical Action admission', () => {
       context: { runtimeAccountId: 'account', serverId: 'home', authority: 'account_automation' } });
     expect(JSON.parse(delivered.message)).toMatchObject({ artifactId: 'approval', actionId: 'session.board.item.upsert',
       status: 'executed', execution: { ok: true, result: { result: { outcome: 'created' } } } });
+  });
+
+  it.each(['widgets.item.add', 'widgets.group.add'] as const)('names what a saved page may do and places only that page through %s', async actionId => {
+    const account = { serverId: 'home', accountId: 'account' };
+    const surface = { ...account, owner: { kind: 'home' as const } };
+    const body = (actions: readonly string[]) => ({ kind: 'html', source: html({}).source.source,
+      requestedCapabilities: { networkOrigins: ['https://api.example.com'], hostMethods: ['executeAction'], actions } });
+    const place = async (change?: Parameters<ReturnType<typeof createWidgetDefinitionArtifactPortV1>['update']>[1], savedBody: unknown = body(['session.archive'])) => {
+      const transport = createWorkBoardArtifactBoundary().forAccount(account.accountId);
+      const definitions = createWidgetDefinitionArtifactPortV1(transport, { accountId: account.accountId });
+      const homeHubArtifacts = createHomeHubArtifactPortV1(transport, { accountId: account.accountId });
+      const saved = await definitions.create(WidgetDefinitionV1Schema.parse({ v: 1, id: 'saved-page', name: 'Look up', inputs: { fields: [] },
+        inputSchema: { type: 'object', additionalProperties: false }, sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+        body: savedBody, provenance: { source: { kind: 'authored' } } }));
+      const host = harness('allowed', { widgetAccountScope: () => account, widgetDefinitionArtifacts: definitions, homeHubArtifacts,
+        readActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }),
+        widgetInputs: createWidgetActionInputResolverV1({ readDescriptor: async () => saved, readContext: async () => ({}),
+          readViewerValues: async () => ({ values: {} }), validateValue: async () => ({ status: 'valid' }), resolveOptions: async () => [] }) });
+      const instance = { v: 1, id: 'placed', definition: { kind: 'artifact', artifactId: saved.id }, bindings: {} };
+      expect(await host.executor.execute(actionId, actionId === 'widgets.item.add' ? { surface, instance }
+        : { surface, group: { kind: 'group', id: 'group', width: 'full', frameStyle: 'card', dividers: 'hairline', children: [{ kind: 'widget', instance }] } }, context))
+        .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      const shown = describeApprovalRequestFields(host.approval!).rows;
+      if (change) await definitions.update(saved.id, change);
+      const answered = await host.decide('approve');
+      return { shown, answered, approval: host.approval, placed: JSON.stringify((await homeHubArtifacts.read()).items).includes(saved.id) };
+    };
+    const same = await place({ name: 'Look up messages' });
+    expect(same.shown).toContainEqual(expect.objectContaining({ title: 'Network', value: 'Only https://api.example.com' }));
+    expect(same.shown).toContainEqual(expect.objectContaining({ title: 'Actions', value: 'Archive Session' }));
+    expect(same.answered).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(same.placed).toBe(true);
+    // The page asked for more after the question; the yes was for less.
+    const changed = await place({ body: WidgetDefinitionBodyV1Schema.parse(body(['session.archive', 'session.list'])) });
+    expect(changed.shown).toContainEqual(expect.objectContaining({ title: 'Actions', value: 'Archive Session' }));
+    expect(changed.approval).toMatchObject({ status: 'failed', execution: { errorCode: 'approval_stale' } });
+    expect(changed.placed).toBe(false);
+    // Nor can a widget that had no page at the question bring one with network.
+    const opened = await place({ body: WidgetDefinitionBodyV1Schema.parse({ kind: 'html', source: html({}).source.source }), networkOverride: { network: 'open' } },
+      note.source);
+    expect(opened.shown.some(row => row.kind === 'value' && row.title === 'Network')).toBe(false);
+    expect(opened.approval).toMatchObject({ status: 'failed', execution: { errorCode: 'approval_stale' } });
+    expect(opened.placed).toBe(false);
   });
 
   it('creates a shared turn’s HTML visual with a declared Action', async () => {
