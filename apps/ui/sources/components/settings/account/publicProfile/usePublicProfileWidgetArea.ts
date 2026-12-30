@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useShallow } from 'zustand/react/shallow';
 import { compileWidgetAreaPublicProfileLayoutV1, flattenWidgetLayoutWidgetsV1,
   WidgetDefinitionActionOutputSchemasV1, type BuiltinUsagePublicPresentationV1, type PublicProfileLayoutV1,
@@ -12,6 +13,8 @@ import { useWidgetAreaLayout, type WidgetAreaLayout, type WidgetAreaPort } from 
 import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { readWidgetDescriptor } from '@/components/widgets/widgetCatalog';
 import { useStorage } from '@/sync/domains/state/storage';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
 
 const EMPTY_CONTEXT: WidgetSurfaceContext = Object.freeze({});
 const EMPTY_ARTIFACT_ROWS: readonly (import('@/sync/domains/artifacts/artifactTypes').DecryptedArtifact | null)[] = Object.freeze([]);
@@ -19,10 +22,13 @@ const EMPTY_ARTIFACTS_SCOPE = Object.freeze({ artifacts: Object.freeze([]) });
 const UNAVAILABLE_PORT: WidgetAreaPort = { execute: async () => ({ ok: false,
   errorCode: 'widget_area_scope_retired', error: 'widget_area_scope_retired' }) };
 
+type PublicProfileLayoutCandidate = Readonly<{ layout: PublicProfileLayoutV1; selection: WidgetAreaLayoutV1 }>;
+
 export type PublicProfileWidgetArea = Readonly<{
   binding: ReturnType<typeof useCorePageWidgetAreaBinding>;
   area: WidgetAreaLayout<WidgetSurfaceContext>;
-  candidate: Readonly<{ layout: PublicProfileLayoutV1; selection: WidgetAreaLayoutV1 }> | null;
+  candidate: PublicProfileLayoutCandidate | null;
+  prepareLayout(): Promise<Readonly<{ candidate: PublicProfileLayoutCandidate } | { notice: string }>>;
   status: 'ready' | 'unavailable' | 'loading';
   compilationFailed: boolean;
 }>;
@@ -59,12 +65,24 @@ export function usePublicProfileWidgetArea(serverId: string,
     [selection, binding.surface, context, declarations, artifacts]);
   const execute = React.useRef(execution);
   execute.current = execution;
+  const compile = React.useCallback(async (selection: WidgetAreaLayoutV1, signal: AbortSignal): Promise<PublicProfileLayoutCandidate> => {
+    const layout = await compileWidgetAreaPublicProfileLayoutV1(selection, {
+      resolveDefinition: async reference => {
+        const result = await execute.current.executeValue('widgets.definition.get', {
+          account: { serverId: selection.surface.serverId, accountId: selection.surface.accountId }, artifactId: reference.artifactId,
+        }, { signal });
+        return WidgetDefinitionActionOutputSchemasV1['widgets.definition.get'].parse(result).definition;
+      },
+      resolveInstalledView: surface => readWidgetDescriptor(declarations.projection, surface),
+    });
+    return { layout, selection };
+  }, [declarations]);
   const [compiled, setCompiled] = React.useState<Readonly<{ source: typeof source;
     candidate: NonNullable<PublicProfileWidgetArea['candidate']> }> | null>(null);
   const [failure, setFailure] = React.useState<typeof source | null>(null);
 
   React.useEffect(() => {
-    const { selection, surface, declarations } = source;
+    const { selection, surface } = source;
     if (!selection || !surface) return;
     let active = true;
     const controller = new AbortController();
@@ -73,22 +91,42 @@ export function usePublicProfileWidgetArea(serverId: string,
     if (accountSignal.aborted) return;
     accountSignal.addEventListener('abort', abort, { once: true });
     // This copy serves the local Preview. Publication sends the captured selection to Action preparation.
-    void compileWidgetAreaPublicProfileLayoutV1(selection, {
-      resolveDefinition: async reference => {
-        const result = await execute.current.executeValue('widgets.definition.get', {
-          account: { serverId: selection.surface.serverId, accountId: selection.surface.accountId }, artifactId: reference.artifactId,
-        }, { signal: controller.signal });
-        return WidgetDefinitionActionOutputSchemasV1['widgets.definition.get'].parse(result).definition;
-      },
-      resolveInstalledView: surface => readWidgetDescriptor(declarations.projection, surface),
-    }).then(layout => {
-      if (active && !controller.signal.aborted) setCompiled({ source, candidate: { layout, selection } });
+    void compile(selection, controller.signal).then(candidate => {
+      if (active && !controller.signal.aborted) setCompiled({ source, candidate });
     }).catch(() => { if (active && !controller.signal.aborted) setFailure(source); });
     return () => { active = false; accountSignal.removeEventListener('abort', abort); controller.abort(); };
-  }, [source]);
+  }, [compile, source]);
 
   const candidate = compiled?.source === source ? compiled.candidate : null;
   const compilationFailed = failure === source && !candidate;
   const unavailable = state.status === 'unavailable' || state.status === 'ready' && Boolean(state.readFailure) || compilationFailed;
-  return { binding, area, candidate, compilationFailed, status: unavailable ? 'unavailable' as const : candidate ? 'ready' as const : 'loading' as const };
+  const { pendingLayoutWrites } = binding;
+  const { reload } = area;
+  const prepareLayout = React.useCallback<PublicProfileWidgetArea['prepareLayout']>(async () => {
+    const unavailable = () => ({ notice: t('publicIdentity.profile.reasons.preparation_unavailable') });
+    const signal = execute.current.getSignal();
+    if (signal.aborted) return unavailable();
+    const pending = pendingLayoutWrites();
+    if (!pending && candidate && state.status === 'ready' && state.isCurrent()) return { candidate };
+    if (pending) {
+      try {
+        for (const result of await pending) {
+          if (!result.ok) return { notice: resolveActionExecutionErrorMessage(result, t('widgetAdd.areaWriteFailed')) };
+          if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return { notice: t('widgetAdd.areaApprovalPending') };
+        }
+      } catch (error) {
+        return { notice: resolveActionExecutionErrorMessage(error, t('widgetAdd.areaWriteFailed')) };
+      }
+    }
+    if (signal.aborted) return unavailable();
+    const observed = await reload();
+    if (observed?.status !== 'ready' || !observed.isCurrent()) return unavailable();
+    try {
+      const prepared = await compile({ v: 1, surface: observed.surface, items: observed.items }, signal);
+      return signal.aborted ? unavailable() : { candidate: prepared };
+    } catch {
+      return unavailable();
+    }
+  }, [candidate, compile, pendingLayoutWrites, reload, state]);
+  return { binding, area, candidate, prepareLayout, compilationFailed, status: unavailable ? 'unavailable' as const : candidate ? 'ready' as const : 'loading' as const };
 }

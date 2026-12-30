@@ -388,43 +388,15 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   }, [context, previewSnapshot, draft, labels, mode, appliedAppearance, usage, awaitingReason, previewMetadata, owner, ownerProjection,
     visitorProjection, storePublished]);
 
+  const { prepareLayout } = widgetArea;
   const submit = React.useCallback(async () => {
-    const candidate = widgetArea.candidate;
     if (!draft || !context?.service) return;
-    if (!candidate) {
-      setNotice(t('publicIdentity.profile.reasons.preparation_unavailable'));
-      return;
-    }
     const publishing = !record || record.state === 'draft';
     if (publishing && draft.appearance.kind === 'applied' && !appliedAppearance) {
       setNotice(t('publicIdentity.profile.reasons.asset_unavailable'));
       return;
     }
-    const changesNow = resolvePublicProfileDraftChanges(record, draft);
     let appearance: PublicProfilePreparedAppearanceV1 | undefined;
-    // A new theme on the applied planet or None look reuses that look's own prepared form.
-    if (draft.appearance.kind === 'applied' && changesNow.appearance && appliedAppearance)
-      appearance = { ...appliedAppearance, theme: draftVisitorTheme(draft) };
-    if (draft.appearance.kind === 'candidate') {
-      const prepared = await prepareLook({
-        serverId,
-        value: draft.appearance.atmosphere,
-      });
-      if (prepared.status !== 'ready') {
-        setNotice(
-          t(
-            prepared.reason === 'account_retired'
-              ? 'publicIdentity.profile.reasons.preparation_unavailable'
-              : 'publicIdentity.profile.reasons.asset_unavailable',
-          ),
-        );
-        return;
-      }
-      appearance = {
-        atmosphere: prepared.prepared,
-        theme: draft.appearance.theme,
-      };
-    }
     const recover = async () => {
       const refreshed = await reload();
       const observed = refreshed?.kind === 'ready' ? refreshed.record.appearance : null;
@@ -477,7 +449,38 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
     setSubmitting(true);
     setNotice(null);
     try {
-      const changed = resolvePublicProfileDraftChanges(record, draft);
+      const preparedLayout = await prepareLayout();
+      if ('notice' in preparedLayout) {
+        setNotice(preparedLayout.notice);
+        return;
+      }
+      const { candidate } = preparedLayout;
+      const submitted = { ...draft, layout: candidate.layout };
+      const changed = resolvePublicProfileDraftChanges(record, submitted);
+      if (!publishing && !changed.layout && !changed.appearance && !changed.metadata && !changed.period) return;
+      // A new theme on the applied planet or None look reuses that look's own prepared form.
+      if (draft.appearance.kind === 'applied' && changed.appearance && appliedAppearance)
+        appearance = { ...appliedAppearance, theme: draftVisitorTheme(draft) };
+      if (draft.appearance.kind === 'candidate') {
+        const prepared = await prepareLook({
+          serverId,
+          value: draft.appearance.atmosphere,
+        });
+        if (prepared.status !== 'ready') {
+          setNotice(
+            t(
+              prepared.reason === 'account_retired'
+                ? 'publicIdentity.profile.reasons.preparation_unavailable'
+                : 'publicIdentity.profile.reasons.asset_unavailable',
+            ),
+          );
+          return;
+        }
+        appearance = {
+          atmosphere: prepared.prepared,
+          theme: draft.appearance.theme,
+        };
+      }
       const preparedAppearance = appearance ?? previewAppearance(draft, appliedAppearance);
       const outcome = publishing
         ? await execution.execute('account.public_profile.publish', {
@@ -508,7 +511,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
       }
       setUndoable(null);
       const outcomeNotice = settlePublicProfileMutation(outcome.result, (acknowledged, omittedCount) => {
-        acknowledgeDraft(acknowledged, draft);
+        acknowledgeDraft(acknowledged, submitted);
         setOmittedPrivateProjectCount(omittedCount);
         const inverse = !publishing && record ? publicProfileUndo(record, changed, appliedAppearance) : null;
         if (inverse && acknowledged) setUndoable({ inverse, acknowledged });
@@ -527,7 +530,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
       setSubmitting(false);
     }
   }, [
-    widgetArea.candidate,
+    prepareLayout,
     draft,
     context,
     record,

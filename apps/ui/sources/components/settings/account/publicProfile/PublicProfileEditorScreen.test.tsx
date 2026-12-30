@@ -762,3 +762,77 @@ it('retains hydrated blocks with one degraded area notice after a read 503, then
     expect(area().area.state.items).toBe(admitted.items);
   } finally { await screen.unmount(); }
 });
+
+it.each(['remove', 'add', 'apply', 'reset', 'refused'] as const)('settles an immediate profile submission during widget save (%s)', async scenario => {
+  const { screen, writes, serverId, readRecord } = await openEditor(scenario === 'apply', undefined, true);
+  const area = () => screen.findAll(node => node.type === PublicProfileWidgetArea)[0]!.props.widgetArea;
+  const editor = () => screen.findAll(node => node.type === PublicProfileEditor)[0]!;
+  const card = 'public-profile-area.widget.daily';
+  const review = () => screen.findAll(node => node.type === PublicProfileReview)[0];
+  const store = harness.artifacts(serverId);
+  const entered = createDeferred<void>();
+  const release = createDeferred<void>();
+  const holdSave = () => { entered.resolve(); return release.promise; };
+  const add = () => area().area.write({ actionId: 'widgets.item.add', size: 'medium',
+    instance: { v: 1, id: 'daily', definition: { kind: 'builtin', id: 'usage_daily' }, bindings: {} } });
+  try {
+    await harness.setActionPolicy(serverId, 'widgets.item.add', 'ui', 'allowed');
+    if (scenario !== 'add') {
+      await act(async () => { expect(await add()).toEqual({ kind: 'applied' }); });
+      await vi.waitFor(() => expect(screen.findByTestId(card)).not.toBeNull());
+      await vi.waitFor(() => expect(area().candidate?.layout.items.some((item: { id: string }) => item.id === 'daily')).toBe(true));
+      if (scenario === 'refused') {
+        const path = '/v1/artifacts/' + buildWidgetSurfaceArtifactIdV1(area().candidate!.selection.surface);
+        harness.answer(serverId, 'POST ' + path, { select: async () => {
+          await holdSave();
+          return { status: 403, body: { error: 'artifact_access_forbidden' } };
+        } });
+      } else {
+        store.beforeNextUpdate(holdSave);
+      }
+      if (scenario === 'reset') {
+        await harness.setActionPolicy(serverId, 'widgets.area.layout.reset', 'ui', 'allowed');
+        await screen.pressByTestIdAsync('public-profile-area.preset.reset');
+        await entered.promise;
+      } else {
+        const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
+        const menu = screen.findByTestId(`${card}.menu`)!.findByType(ItemRowActions).props;
+        const remove = (menu.openActions?.() ?? menu.actions).find((action: { id: string }) => action.id === 'remove');
+        await act(async () => { remove.onPress(); await entered.promise; });
+      }
+    } else {
+      store.afterNextCreate(holdSave);
+      await act(async () => { void add(); await entered.promise; });
+    }
+
+    expect(screen.findByTestId('public-profile-editor-submit')?.props.disabled).toBe(false);
+    await screen.pressByTestIdAsync('public-profile-editor-submit');
+    expect(writes).toEqual([]);
+    expect(screen.findByTestId('public-profile-review-confirm')).toBeNull();
+    await act(async () => { release.resolve(); });
+
+    if (scenario === 'refused') {
+      await vi.waitFor(() => expect(editor().props.noticeTone).toBe('warning'));
+      expect(screen.findByTestId(card)).not.toBeNull();
+      expect(screen.findByTestId('public-profile-review-confirm')).toBeNull();
+      expect(readRecord()).toBeNull();
+      expect(writes).toEqual([]);
+      return;
+    }
+
+    const includeDaily = scenario === 'add';
+    await vi.waitFor(() => expect(Boolean(screen.findByTestId(card))).toBe(includeDaily));
+    if (scenario !== 'apply') {
+      await vi.waitFor(() => expect(screen.findByTestId('public-profile-review-confirm')).not.toBeNull());
+      expect(review()?.props.disclosure.layout.items.some((item: { id: string }) => item.id === 'daily')).toBe(includeDaily);
+      await screen.pressByTestIdAsync('public-profile-review-confirm');
+    }
+    await vi.waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).toMatchObject({ layout: area().candidate!.layout });
+    expect(readRecord()?.layout?.items.some(item => item.id === 'daily')).toBe(includeDaily);
+    await vi.waitFor(() => expect(editor().props.noticeTone).toBe('success'));
+  } finally {
+    release.resolve();
+    await screen.unmount();
+  }
+});
