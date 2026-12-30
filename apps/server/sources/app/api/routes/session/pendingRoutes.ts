@@ -93,6 +93,7 @@ function toPendingJson(row: PendingMessageRow) {
     return {
         localId: row.localId,
         ...(row.hostFollowInput ? { hostFollowInput: row.hostFollowInput } : {}),
+        ...(row.startedWorkReturnAdmitted ? { startedWorkReturnAdmitted: true } : {}),
         ...(row.reactionWakeAdmitted ? { reactionWakeAdmitted: row.reactionWakeAdmitted } : {}),
         ...(row.startAskedByOwner ? { startAskedByOwner: true } : {}),
         ...(row.personMessageAt !== undefined ? { personMessageAt: row.personMessageAt } : {}),

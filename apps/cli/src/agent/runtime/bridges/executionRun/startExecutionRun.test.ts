@@ -1372,7 +1372,9 @@ describe('startExecutionRun', () => {
     ['delegate', 'long_lived', undefined, false],
     ['review', 'bounded', false, false],
     ['agent', 'long_lived', true, true],
-  ] as const)('resolves report defaults for %s/%s with override %s', async (intent, runClass, notifyParentOnCompletion, expected) => {
+    ['agent', 'long_lived', undefined, true, 'starter-run'],
+    ['agent', 'long_lived', false, false, 'starter-run'],
+  ] as const)('resolves report defaults for %s/%s with override %s to %s (starter %s)', async (intent, runClass, notifyParentOnCompletion, expected, workerUpdateParentRunId) => {
     const runs = new Map<string, ExecutionRunState>();
     const voiceAgentManager = new VoiceAgentManager({
       createRuntime: () => { throw new Error('voice runtime is unused'); },
@@ -1380,7 +1382,7 @@ describe('startExecutionRun', () => {
     try {
       const result = await startExecutionRun({
         params: {
-          sessionId: 'parent_session_1', intent, runClass, notifyParentOnCompletion,
+          sessionId: 'parent_session_1', intent, runClass, notifyParentOnCompletion, workerUpdateParentRunId,
           backendTarget: { kind: 'builtInAgent', agentId: intent === 'review' ? 'claude' : TEST_BACKEND_ID },
           ...(intent === 'review' ? { resolvedRole: admittedReviewerRole(), modelId: readOfferedSummaryModelId(), modelSelection: null } : {}),
           instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable', ioMode: 'request_response',

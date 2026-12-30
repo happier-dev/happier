@@ -25,6 +25,7 @@ import { SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sess
 
 import { buildHostCallerSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { ApiSessionClient } from '@/api/session/sessionClient';
+import { enqueueSessionPendingByMachineOnSocket } from '@/api/machine/enqueueSessionPendingByMachine';
 import { logger } from '@/ui/logger';
 import { materializeNextPendingQueueV2Message } from '@/api/session/pendingQueueV2Transport';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -69,6 +70,7 @@ import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '../../../../se
 import { createExternalActionDaemonDispatcher, type ExternalActionForwardRpcCall } from '../../../../server/sources/app/api/socket/externalActionDispatcher';
 import { registerExternalActionRoutes } from '../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
 import type { ExecuteExternalActionResult } from '@/daemon/externalActions/executeExternalAction';
+import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { buildPendingChangedUpdate } from '../../../../server/sources/app/events/eventPayloadBuilders';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
 import { sessionPendingRoutes } from '../../../../server/sources/app/api/routes/session/pendingRoutes';
@@ -118,6 +120,8 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
             enqueueImmediately?: boolean;
             enqueueViaAccountHttp?: boolean;
             pairedTerminal?: boolean;
+            executionRunPending?: boolean;
+            hostReturnedAnswers?: boolean;
             deliverSocketReply?: (packet: SessionSocketReply) => unknown | Promise<unknown>;
             sealedStart?: true | 'terminal';
             encrypted?: boolean;
@@ -157,7 +161,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     installationPublicKey: randomBytes(32), dataEncryptionKey: encryption ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
                     driveReach: { kind: 'own_machine' } } : {}),
                 ...(options.start || options.pairedTerminal ? { active: true, lastActiveAt: new Date() } : {}),
-                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] },
+                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: options.executionRunPending ? [1, 2, 3] : [1] },
                     ...(options.start ? { externalActionExecutionAuthorization: { protocolVersions: [1] } } : {}) },
                 operationProtocolCapabilitiesRevision: 1 } });
             const otherMachineId = options.sealedStart ? randomUUID() : undefined;
@@ -365,6 +369,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                 apiToken?: string;
                 messageMeta?: Record<string, unknown>;
                 requestedAction?: PendingRequestedActionV1;
+                runId?: string;
             }) => {
                 const actorUserId = options?.actorAccountId ?? account.id;
                 const requestedAction = options?.requestedAction ?? { v: 1, kind: 'enqueue' };
@@ -377,18 +382,24 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     ? sealSessionMessageContent({ mode: 'e2ee', ctx: { encryptionKey: birthSession.encryptionKey,
                         encryptionVariant: birthSession.encryptionVariant }, payload })
                     : { t: 'plain' as const, v: payload };
-                if (enqueueViaAccountHttp) {
+                if (enqueueViaAccountHttp || options?.runId) {
                     // A paired terminal has Machine reach to enqueue its automation input.
                     const enqueueToken = options?.apiToken ?? (options?.automation && terminalBinding && actorUserId === account.id
                         ? token
                         : await auth.createToken(actorUserId, undefined,
                             { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' }));
                     await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
-                        const response = await injectJson(app, { method: 'POST', url: `/v2/sessions/${sessionId}/pending`,
+                        const url = options?.runId
+                            ? `/v2/sessions/${sessionId}/execution-runs/${options.runId}/pending`
+                            : `/v2/sessions/${sessionId}/pending`;
+                        const response = await injectJson(app, { method: 'POST', url,
                             headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: `Bearer ${enqueueToken}`,
                                 ...(options?.automation ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) },
                             payload: { localId: inputId, ...(!options?.apiToken ? { targetMachineId: machineId } : {}),
-                                messageRole: 'user', requestedAction, content },
+                                messageRole: 'user', requestedAction, content,
+                                ...(options?.runId ? { v: 1, usageTimingV1: projectUsageSessionMessageTimingV1({
+                                    sessionId, message: { id: inputId, localId: inputId, content: payload },
+                                }) } : {}) },
                         });
                         expect(response.statusCode, response.body).toBe(200);
                         expect(response.json()).toMatchObject({ didWrite: true, pending: { localId: inputId } });
@@ -447,6 +458,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
             registerSessionPatchRoute(pendingApp);
             if (encryption) registerSessionListingRoutes(pendingApp);
             await pendingApp.ready();
+            const isRunPendingPath = (path: string) => path.startsWith(`/v2/sessions/${sessionId}/execution-runs/`) && path.endsWith('/pending');
             const priorPatch = axios.patch;
             const patch = vi.spyOn(axios, 'patch').mockImplementation(async (url, payload, ...args) => {
                 const pathname = new URL(String(url)).pathname;
@@ -464,7 +476,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
             const priorPost = vi.mocked(axios.post).getMockImplementation();
             const post = vi.spyOn(axios, 'post').mockImplementation(async (url, payload, ...args) => {
                 const pathname = new URL(String(url)).pathname;
-                if (pathname === `/v2/sessions/${sessionId}/pending` || pathname.startsWith(`/v2/sessions/${sessionId}/pending/`)) {
+                if (pathname === `/v2/sessions/${sessionId}/pending` || pathname.startsWith(`/v2/sessions/${sessionId}/pending/`) || isRunPendingPath(pathname)) {
                     const response = await injectJson(pendingApp, { method: 'POST', url: pathname,
                         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authHeaders }, payload });
                     if (response.statusCode !== 200) throw new Error(`Pending HTTP ${pathname} failed: ${response.statusCode} ${response.body}`);
@@ -496,8 +508,14 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
             });
             const priorGet = vi.mocked(axios.get).getMockImplementation();
             const get = vi.spyOn(axios, 'get').mockImplementation(async (url, ...args) => {
-                const { origin, pathname } = new URL(String(url));
+                const { origin, pathname, search } = new URL(String(url));
                 if (origin === options.loopbackHomeUrl) return await loopbackGet(url, ...args);
+                if (isRunPendingPath(pathname)) {
+                    const response = await injectJson(pendingApp, { method: 'GET', url: pathname + search,
+                        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authHeaders } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return { status: response.statusCode, data: response.json() };
+                }
                 if (encryption && pathname === `/v2/sessions/${sessionId}`) {
                     const response = await pendingApp.inject({ method: 'GET', url: pathname,
                         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authHeaders } });
@@ -542,12 +560,35 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     session: { pendingInput: { protocolVersion: 5 }, runtimeActivity: { protocolVersion: 2 }, publisherAuthority: { protocolVersion: 1 } },
                 },
             })));
+            const machineAdmissionTransport = options.hostReturnedAnswers && terminalBinding ? (() => {
+                // The socket stands in for authenticated transport only. Home verifies and commits the real admission.
+                const receiver = createAuthenticatedFakeSocket({ data: { clientType: 'machine-scoped', machineId,
+                    userId: account.id, authAuthority: 'account_automation',
+                    [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: terminalBinding.installationId },
+                    nsp: { server: createSocketRoomDiscoveryHarness(async () => []), sockets: new Map<string, never>() } });
+                machineUpdateHandler(account.id, receiver as unknown as Parameters<typeof machineUpdateHandler>[1], {
+                    operationSocketBatchLimits: { ok: false, errorCode: 'socket_capacity_insufficient' },
+                });
+                const boundary = createApiSessionSocketStub({ connected: true, async emitWithAck(event, request) {
+                    let reply: unknown;
+                    await getSocketHandler(receiver, event)(request, (value: unknown) => { reply = value; });
+                    return reply;
+                } });
+                const machineSocket = Object.defineProperties(io({ autoConnect: false }), {
+                    ...Object.getOwnPropertyDescriptors(boundary), connected: { get: () => boundary.connected },
+                });
+                return (request: Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0]['request'],
+                    options: Parameters<typeof enqueueSessionPendingByMachineOnSocket>[0]['options']) =>
+                    enqueueSessionPendingByMachineOnSocket({ socket: machineSocket, machineId,
+                        readInstallation: () => null, request, ...(options ? { options } : {}) });
+            })() : undefined;
             async function connectClient(transportSocket: typeof socket) {
                 const row = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
                 const client = new ApiSessionClient(token, { ...(birthSession ?? createPlainSessionFixture({ id: sessionId, metadata })),
                     pendingCount: row.pendingCount, pendingBlockedCount: row.pendingBlockedCount, pendingVersion: row.pendingVersion }, {
                     localMachineId: machineId, durableMutationDeliveryInitiallyActive: false,
                     metadataAuthority: { kind: 'owner', credentials: machineCredentials },
+                    ...(machineAdmissionTransport ? { machineAdmissionTransport } : {}),
                     initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({ sessionId, agentRuntimeApplicability: 'supported' })],
                     transport: { serverId: 'protected-first-input-home', serverUrl: 'https://first-input.example.test',
                         createAccountUpdatesSocket: () => createApiSessionSocketStub({ connected: true }),
@@ -660,12 +701,12 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     await publishPendingChanged();
                     return inputId;
                 },
-                async enqueueSharedInput(inputText: string) {
-                    const inputId = randomUUID();
+                async enqueueSharedInput(inputText: string, run?: { runId: string; localId: string }) {
+                    const inputId = run?.localId ?? randomUUID();
                     const editor = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
                     await db.sessionGrant.create({ data: { sessionId, principalKind: 'account', accountId: editor.id,
                         accessLevel: 'edit', createdByAccountId: account.id } });
-                    await enqueue(inputId, inputText, { actorAccountId: editor.id });
+                    await enqueue(inputId, inputText, { actorAccountId: editor.id, ...(run ? { runId: run.runId } : {}) });
                     await publishPendingChanged();
                     return inputId;
                 },

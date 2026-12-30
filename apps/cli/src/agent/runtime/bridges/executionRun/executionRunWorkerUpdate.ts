@@ -11,9 +11,12 @@ import { SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from '@/agent/runtime/session
 import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 
 /** The transcript identity shared by parent reports, Follow outcomes and retained Run settlement. */
+const terminalWorkerUpdatePrefix = 'execution-run-worker-update:';
 export function deriveExecutionRunWorkerUpdateLocalId(terminalEventId: string): string {
-  return `execution-run-worker-update:${terminalEventId}`;
+  return terminalWorkerUpdatePrefix + terminalEventId;
 }
+
+export const isExecutionRunTerminalWorkerUpdateId = (localId: string): boolean => localId.startsWith(terminalWorkerUpdatePrefix);
 
 /** Recovery facts and the diagnostics already shown in the Run's record. */
 function projectWorkerRuntimeIssue(issue: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {
@@ -72,7 +75,7 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
   const launchedByParentSession = origin?.kind === 'session' && origin.sessionId === run.sessionId && !run.parentRunId;
   // A side question asked beside the conversation is answered in its own panel.
   if (launchedByParentSession && run.intent === 'side_question') return null;
-  if (!launchedByParentSession && run.notifyParentOnCompletion !== true) return null;
+  if (!launchedByParentSession && !run.parentRunId && run.notifyParentOnCompletion !== true) return null;
   const failed = run.status === 'failed' || run.status === 'timeout';
   const failure = run.error;
   const failureCode = readSessionRuntimeIssueCode(failure?.code);
@@ -128,16 +131,15 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
   });
   const localId = deriveExecutionRunWorkerUpdateLocalId(terminalEventId);
   const returnAuthority = startedBy(run);
-  // Start has no addressed input reply obligation. Its own terminal occurrence
-  // wakes the launching Session through the existing WorkerUpdate turn intake.
-  if (launchedByParentSession) return { sessionId: run.sessionId, localId, update, ...returnAuthority, wakeParent: true };
+  // Follow controls observation. An admitted starter owns the completion.
+  if (launchedByParentSession || run.parentRunId) return { sessionId: run.sessionId, localId, update,
+    ...returnAuthority, ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}), wakeParent: true };
   // Only retained predecessor runs lack a captured policy. New starts bind it
   // before any native effect; failure to read fresh defaults cannot reach here.
   const runReportPolicy = run.runReportPolicy ?? { preset: 'important' as const };
   const delivery = resolveWorkerUpdateFollowDeliveryV1({ update, policies: [runReportPolicy], ownWorker: run.runClass === 'bounded' });
   if (!delivery?.selected) return null;
-  return { sessionId: run.sessionId, localId, update, ...returnAuthority,
-    ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}), wakeParent: delivery.session.wake };
+  return { sessionId: run.sessionId, localId, update, ...returnAuthority, wakeParent: delivery.session.wake };
 }
 
 export function shouldWakeParentForExecutionRunUpdate(input: RetainedExecutionRunWorkerUpdate): boolean {

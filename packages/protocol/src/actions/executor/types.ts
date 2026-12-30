@@ -135,7 +135,7 @@ import type { ArtifactHostActionInvocationV1, LockedArtifactDocumentV1 } from '.
 import type { SessionRoleConfigurationV1, SessionRolesV1, StartedCrewRowV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
 import type { ExecutionRunSendRequest, ExecutionRunCancelTurnRequest } from '../../execution/runs/index.js';
 import type { ExecutionRunGetResponse } from '../../execution/runs/responseSchemas.js';
-import type { ExecutionRunLaunchOrigin, ExecutionRunStartRequest } from '../../execution/runs/startRequest.js';
+import type { ExecutionRunHostLaunchOrigin, ExecutionRunStartRequest } from '../../execution/runs/startRequest.js';
 import type { ActionsSettingsV1 } from '../actionSettings.js';
 import type { ScopeActionId } from '../scopeActionFamily.js';
 import type { DiagnosticsActionId } from '../diagnosticsActionFamily.js';
@@ -1353,7 +1353,7 @@ export type ActionExecutorContext = Readonly<{
   /** Mounted host notification after the Run identity is admitted, before any composed wait. */
   onExecutionRunStarted?: (runId: string) => void;
   /** Mounted host launch provenance/correlation; never caller-supplied Action input. */
-  executionRunLaunchOrigin?: ExecutionRunLaunchOrigin;
+  executionRunLaunchOrigin?: ExecutionRunHostLaunchOrigin;
 
   /** Host-resolved caller, baseline and roles; never accepted from Action input. */
   agentStartContext?: AgentStartContextV1;

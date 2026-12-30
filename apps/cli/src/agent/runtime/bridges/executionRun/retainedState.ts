@@ -8,7 +8,7 @@ import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions
 import { BackendTargetRefSchema } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { ExecutionRunClassSchema, ExecutionRunIntentSchema, ExecutionRunIoModeSchema, ExecutionRunRetentionPolicySchema } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { ExecutionRunDisplaySchema, ExecutionRunLaunchOriginSchema, ExecutionRunResumeHandleSchema, ExecutionRunVoiceAgentIntentInputV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ExecutionRunDisplaySchema, ExecutionRunHostLaunchOriginSchema, ExecutionRunResumeHandleSchema, ExecutionRunVoiceAgentIntentInputV1Schema, readExecutionRunStartedByV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ExecutionRunStatusSchema, ExecutionRunInputTurnV1Schema, ExecutionRunErrorSchema, ExecutionRunPermissionAttentionSchema, ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { PortableRuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
@@ -33,6 +33,14 @@ import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/execu
 import { ProjectSourcesReadInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceRefV1';
 import { QualifiedProjectKeyV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ExecutionRunNativeRequesterIdentitySchema } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
+
+export function readRetainedExecutionRunStarter(run: ExecutionRunState | undefined) {
+    return run && readExecutionRunStartedByV1({
+        sessionId: run.sessionId,
+        parentRunId: run.parentRunId,
+        launchOrigin: run.launch?.launchOrigin,
+    });
+}
 
 /** Private lifecycle custody, independent of the daemon's disposable visibility marker. */
 const RetainedRunStateSchema = z.strictObject({
@@ -74,7 +82,7 @@ const RetainedRunStateSchema = z.strictObject({
     selectionSource: z.optional(z.enum(['explicit', 'inherited', 'independent', 'retained'])),
     modelSelectionSource: z.optional(AgentSessionModelSelectionSourceV1Schema),
     cwd: z.optional(z.string()), capabilitySelection: z.optional(SessionCapabilitySelectionV1Schema), acpSessionModeId: z.optional(z.string()),
-    runtimeDescriptorV1: z.optional(PortableRuntimeDescriptorV1Schema), launchOrigin: z.optional(ExecutionRunLaunchOriginSchema),
+    runtimeDescriptorV1: z.optional(PortableRuntimeDescriptorV1Schema), launchOrigin: z.optional(ExecutionRunHostLaunchOriginSchema),
     tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.int(), z.positive()))),
     actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
     workPermissionAuthority: z.optional(asHostProtocolZod(SessionInputCausalPermissionAuthorityV1Schema)),

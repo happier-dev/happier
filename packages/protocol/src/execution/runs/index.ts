@@ -62,6 +62,7 @@ import {
   ExecutionRunScmDiffSummaryResultV1Schema,
   type ExecutionRunScmDiffSummaryResultV1,
   ExecutionRunStartAdmissionRequestSchema,
+  ExecutionRunHostStartAdmissionRequestSchema,
   ExecutionRunStartRequestSchema,
   type ExecutionRunStartRequest,
   ExecutionRunDetachedStartRequestV1Schema,
@@ -272,20 +273,26 @@ export {
   type ExecutionRunActionResponse,
 } from './runPrimitives.js';
 
-export const ExecutionRunEnsureOrStartRequestSchema = lazyZodSchema(() => z.looseObject({
-  runId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
-  start: z.optional(ExecutionRunStartAdmissionRequestSchema),
-  resume: z.optional(z.boolean()),
-}).check(z.superRefine((value, ctx) => {
-  const runId = typeof value.runId === 'string' ? value.runId.trim() : '';
-  if (!runId) {
-    if (!value.start) {
+function buildExecutionRunEnsureOrStartRequestSchema<
+  StartSchema extends typeof ExecutionRunStartAdmissionRequestSchema | typeof ExecutionRunHostStartAdmissionRequestSchema,
+>(start: StartSchema) {
+  return z.looseObject({
+    runId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+    start: z.optional(start),
+    resume: z.optional(z.boolean()),
+  }).check(z.superRefine((value, ctx) => {
+    if (!value.runId?.trim() && !value.start) {
       ctx.addIssue({ code: "custom", message: 'start is required when runId is missing' });
     }
-  }
-})));
+  }));
+}
+
+export const ExecutionRunEnsureOrStartRequestSchema = lazyZodSchema(() =>
+  buildExecutionRunEnsureOrStartRequestSchema(ExecutionRunStartAdmissionRequestSchema));
 export type ExecutionRunEnsureOrStartRequest = z.infer<typeof ExecutionRunEnsureOrStartRequestSchema>;
 
+export const ExecutionRunHostEnsureOrStartRequestSchema = lazyZodSchema(() =>
+  buildExecutionRunEnsureOrStartRequestSchema(ExecutionRunHostStartAdmissionRequestSchema));
 
 
 export const ExecutionRunActionRequestSchema = lazyZodSchema(() => z.looseObject({

@@ -1,6 +1,6 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { readHostAdmittedReviewedChildV1 } from './deploymentRoleChild.js';
-import { ExecutionRunLaunchOriginSchema, type ExecutionRunLaunchOrigin } from '../../execution/runs/startRequest.js';
+import { ExecutionRunHostLaunchOriginSchema, type ExecutionRunHostLaunchOrigin } from '../../execution/runs/startRequest.js';
 import type { ExecutionRunIntent } from '../../execution/runs/runPrimitives.js';
 import { DiscussionSelectionSourceV1Schema } from '../../discussions/content.js';
 import { SessionInputSourceSessionV1Schema } from '../../sessions/messages/sessionInputAdmission.js';
@@ -38,6 +38,7 @@ import { refuseAgentStartWhenNotReadyV1 } from './agents/agentBackendReadiness.j
 import { prepareSessionStartV1, projectSessionStartPresetV1 } from '../../sessions/creation/resolveSessionStartV1.js';
 import { defaultExecutionRunPermissionMode, executionRunPermissionModeFromSessionModeV1, executionRunPermissionIntentV1 } from '../executionRunActionPermissionMode.js';
 import { actionInputValidationFailure } from './actionInputValidation.js';
+import { readAdmittedAgentStarterV1 } from './admittedAgentStarter.js';
 import { readCrewRunRowSelectorV1 } from '../agentStartActions.js';
 import { buildSessionConfigOptionOverridesFromServerStart } from '../../sessions/metadata/metadataOverridesV1.js';
 
@@ -426,8 +427,8 @@ export function refuseExecutionRunStartOutsideCallerGrantV1(
   return null;
 }
 
-export function resolveExecutionRunLaunchOrigin(ctx: ActionExecutorContext): ExecutionRunLaunchOrigin {
-  const mountedOrigin = ExecutionRunLaunchOriginSchema.safeParse(ctx.executionRunLaunchOrigin);
+export function resolveExecutionRunLaunchOrigin(ctx: ActionExecutorContext): ExecutionRunHostLaunchOrigin {
+  const mountedOrigin = ExecutionRunHostLaunchOriginSchema.safeParse(ctx.executionRunLaunchOrigin);
   if (mountedOrigin.success) return mountedOrigin.data;
   const discussionSource = DiscussionSelectionSourceV1Schema.safeParse(ctx.sessionInputSource);
   if (discussionSource.success) return discussionSource.data;
@@ -443,6 +444,22 @@ export function resolveExecutionRunLaunchOrigin(ctx: ActionExecutorContext): Exe
     return { kind: 'external', source: ctx.surface };
   }
   return ctx.surface ? { kind: 'external', source: 'action' } : { kind: 'external' };
+}
+
+export function resolveWaitingExecutionRunLaunchOrigin(
+  ctx: ActionExecutorContext,
+  targetSessionId: string | null | undefined,
+): ExecutionRunHostLaunchOrigin {
+  const origin = resolveExecutionRunLaunchOrigin(ctx);
+  const starter = readAdmittedAgentStarterV1(ctx);
+  if (origin.kind === 'discussion') return origin;
+  const { startedBy: _previousStarter, ...launchOrigin } = origin;
+  if (!starter || (targetSessionId && targetSessionId !== starter.sessionId)
+    || (starter.kind === 'session' && targetSessionId === null)) return launchOrigin;
+  const startedBy = starter.requestLocalId === undefined ? {} : { requestLocalId: starter.requestLocalId };
+  return starter.sessionId
+    ? { ...(launchOrigin.kind === 'session' && launchOrigin.sessionId === starter.sessionId ? launchOrigin : {}), kind: 'session', sessionId: starter.sessionId, startedBy }
+    : { ...(launchOrigin.kind === 'external' ? launchOrigin : {}), kind: 'external', startedBy };
 }
 
 export type ExecutionRunCallOptions = NonNullable<

@@ -1391,6 +1391,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         effectiveCallerPermissionMode?: string;
         actionRequestAttributionV1?: ActionRequestAttributionV1;
         turnId?: string | null;
+        requestLocalId?: string;
     }>) | undefined;
     const turnInteraction = createNativeAgentTurnInteraction(runId);
     let autonomousTurnId: string | undefined;
@@ -1493,6 +1494,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 ? { causalPermissionAuthority: admittedInputMeta.causalPermissionAuthority } : {}),
             ...(admittedInputMeta?.actionRequestAttributionV1
                 ? { actionRequestAttributionV1: admittedInputMeta.actionRequestAttributionV1 } : {}),
+            ...(admittedInputMeta?.requestLocalId ? { requestLocalId: admittedInputMeta.requestLocalId } : {}),
         };
     }
 
@@ -1940,6 +1942,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         const result = await opened.conversation!.send(input, {
             localId: options?.localInputId ?? admittedInputMeta?.localInputId ?? params.options.start?.localInputId ?? `${runId}-initial-input`,
             ...(!steer && admittedInputMeta?.turnId ? { turnId: admittedInputMeta.turnId } : {}),
+            ...(!steer && admittedInputMeta?.requestLocalId ? { requestLocalId: admittedInputMeta.requestLocalId } : {}),
             ...(steer ?? (admittedInputMeta?.actionRequestAttributionV1
                 ? { actionRequestAttributionV1: admittedInputMeta.actionRequestAttributionV1 } : {})),
             causalPermissionAuthority: authority.causalPermissionAuthority,
@@ -2154,6 +2157,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     ...(initialActionAttribution
                         ? { actionRequestAttributionV1: materializeActionRequestAttributionV1(initialActionAttribution) } : {}),
                     ...(admittedInputMeta?.turnId ? { turnId: admittedInputMeta.turnId } : {}),
+                    ...(admittedInputMeta?.requestLocalId ? { requestLocalId: admittedInputMeta.requestLocalId } : {}),
                     ...(admittedInputMeta?.effectiveCallerPermissionMode !== undefined
                         ? { effectiveCallerPermissionMode: admittedInputMeta.effectiveCallerPermissionMode } : {}),
                     ...(initialTurn ? { localInputId: initialTurn.inputId }

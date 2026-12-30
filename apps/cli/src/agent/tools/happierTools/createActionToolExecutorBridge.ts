@@ -187,6 +187,7 @@ async function buildActionExecutorContext(params: Readonly<{
   let activeDiscussionAddressing: unknown;
   let activeTurnId: string | null = null;
   let activeInputId: string | null = null;
+  let requestLocalId: string | undefined;
   let nativeRealtimeInput = false;
   let admissionSignal: AbortSignal | undefined;
   const [resolvedCallerPermissionMode, witnessOutcome, reviewActor] = await Promise.all([
@@ -203,6 +204,7 @@ async function buildActionExecutorContext(params: Readonly<{
   if (witnessOutcome) {
     if (witnessOutcome.ok) {
       const witness = isInputRecord(witnessOutcome.value) ? witnessOutcome.value : null;
+      requestLocalId = typeof witness?.requestLocalId === 'string' ? witness.requestLocalId : undefined;
       nativeRealtimeInput = isInputRecord(witness?.nativeRealtimeAdmission);
       admissionSignal = witness?.signal instanceof AbortSignal ? witness.signal : undefined;
       if (nativeRealtimeInput) callerPermissionMode = typeof witness?.callerPermissionMode === 'string'
@@ -269,6 +271,7 @@ async function buildActionExecutorContext(params: Readonly<{
             sourceSessionId: params.defaultSessionId,
             sourceTurnId: activeTurnId,
             ...(activeInputId ? { sourceInputId: activeInputId } : {}),
+            ...(requestLocalId ? { requestLocalId } : {}),
             ...(activeDiscussionAddressing !== undefined ? { discussionAddressing: activeDiscussionAddressing } : {}),
             via: params.sessionInputVia ?? 'action',
           },

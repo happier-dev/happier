@@ -1178,6 +1178,8 @@ export type PendingQueueV2DeliveryStatusEntry = Readonly<{
     personMessageAt?: number;
     /** Exact persisted intent; only a declared recovery action can resume a Run. */
     requestedAction?: PendingRequestedActionV1;
+    /** Home admitted this exact Run return for scheduling. Claim carries the actual proof. */
+    startedWorkReturnAdmitted?: true;
     /** When Home accepted the message, on Home's clock. */
     createdAt?: number;
     /** Home permits a copy of this uncertain message under a new identity. */
@@ -1266,6 +1268,7 @@ export async function listPendingQueueV2DeliveryStatusesFromServer(params: {
             ...(personMessageAt !== undefined ? { personMessageAt } : {}),
             ...(activationHoldReason ? { activationHoldReason } : {}),
             ...(requestedAction.success ? { requestedAction: requestedAction.data } : {}),
+            ...(record.startedWorkReturnAdmitted === true ? { startedWorkReturnAdmitted: true as const } : {}),
             ...(typeof record.createdAt === 'number' ? { createdAt: record.createdAt } : {}),
             ...(PendingDeliveryRecoveryV1Schema.safeParse(record.recovery).data?.canSendAsNew ? { canSendAsNew: true as const } : {}) });
     }

@@ -10,7 +10,6 @@ import type {
   ExecutionRunDisplay,
   ExecutionRunIntent,
   ExecutionRunInitialInputV1,
-  ExecutionRunLaunchOrigin,
   ExecutionRunRequestedConfiguration,
   ExecutionRunResumeHandle,
   ExecutionRunConnectedServicesLaunchV1,
@@ -25,6 +24,7 @@ import type {
   ExecutionRunPublicState,
   ReviewCommentPrincipalHeaderV1,
 } from '@happier-dev/protocol';
+import type { ExecutionRunHostLaunchOrigin } from '@happier-dev/protocol/execution/runs/startRequest';
 import type { PermissionIntent } from '@happier-dev/agents';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import type { DurableProviderInputAcceptanceV1 } from '@happier-dev/agent-session-host/providerInputOutcome';
@@ -151,7 +151,7 @@ export type ExecutionRunManagerStartParams = Readonly<{
   acpSessionModeId?: string;
   runtimeDescriptorV1?: PortableRuntimeDescriptorV1;
   display?: ExecutionRunDisplay;
-  launchOrigin?: ExecutionRunLaunchOrigin;
+  launchOrigin?: ExecutionRunHostLaunchOrigin;
   /**
    * Optional connected-services selection for the run backend. Omitted (undefined) means
    * "apply the session-spawn account-settings defaulting"; null means "explicitly native".
@@ -360,7 +360,7 @@ export type ExecutionRunState = Readonly<{
     unlistedTools?: ExecutionRunManagerStartParams['unlistedTools'];
     acpSessionModeId?: string;
     runtimeDescriptorV1?: PortableRuntimeDescriptorV1;
-    launchOrigin?: ExecutionRunLaunchOrigin;
+    launchOrigin?: ExecutionRunHostLaunchOrigin;
     tellLeadWhenQuietAfterMs?: number | null;
     /** What whoever last gave this Run work may do at most. The host's own next turns and the finished update keep to it. */
     workPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;

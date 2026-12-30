@@ -23,16 +23,19 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/index';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { waitForSessionMessageReplySettled } from '@/session/services/sessionMessageReply';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import fastify from 'fastify';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
+import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
 import { type StoredCredentials } from '@/persistence';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
 import type { ExecutionRunManagerStartParams, ExecutionRunState } from './executionRunTypes';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
+import { composeExecutionRunWorkerUpdate, deriveExecutionRunWorkerUpdateLocalId } from './executionRunWorkerUpdate';
 import { projectExecutionRunSessionUpdateState } from './publicState';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createEmptyBackendExecutionSurfaces, type EngineAdapterResolution, type ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
@@ -93,7 +96,7 @@ import { encryptSessionPayload } from '@/session/transport/encryption/sessionEnc
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewWalkthroughResponseSchema } from '@happier-dev/protocol/reviews/reviewNarration';
-import { listExecutionRunMarkersForRehydration, readRetainedExecutionRunRecords, reconcileRetainedExecutionRunRecords, retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { listExecutionRunMarkersForRehydration, readRetainedExecutionRunRecords, reconcileRetainedExecutionRunRecords, retainExecutionRunState, retainExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
 import { resolveDaemonExecutionRunBrokerAuthority } from '@/daemon/executionRunBrokerAuthority';
 import { restartSessionRunnerOnCurrentRuntime } from '@/daemon/plannedRunnerRestart/restartSessionRunnerOnCurrentRuntime';
 import { requestPlannedRunnerRestart } from '@/daemon/plannedRunnerRestart/requestPlannedRunnerRestart';
@@ -299,7 +302,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
   const acceptedInputs = new Set<string>();
   const inputOutcomes: SessionProviderInputOutcome[] = [];
   const pendingInputs: ExecutionRunAdmittedPendingInputV1[] = [];
-  const enqueueSessionUserMessageWithDisposition = vi.fn<(input: { text: string; localId: string }) => Promise<SessionInputAdmissionResultV1>>(
+  const enqueueSessionUserMessageWithDisposition = vi.fn<ApiSessionClient['enqueueSessionUserMessageWithDisposition']>(
     async (input) => ({ status: 'accepted', localId: input.localId }));
   let observeFirstEnqueuedInput: () => void = () => undefined;
   const firstEnqueuedInput = new Promise<void>(resolve => { observeFirstEnqueuedInput = resolve; });
@@ -606,6 +609,350 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     } finally {
       retireProcess.resolve();
     }
+  });
+
+  it('leaves a resting bounded Run closed when its queued return was removed before claim, including after reconnect', async () => {
+    const harness = createHarness();
+    const runId = 'run-1';
+    const starter = runState({ runClass: 'bounded', status: 'succeeded', finishedAtMs: 2,
+      latestToolResult: 'Earlier answer', launch: { cwd: directory } });
+    const terminalOccurrenceId = 'child-result';
+    const localId = deriveExecutionRunWorkerUpdateLocalId(terminalOccurrenceId);
+    harness.runs.set(runId, starter);
+    harness.runs.set('child-run', runState({ runId: 'child-run', parentRunId: runId,
+      status: 'succeeded', finishedAtMs: 2, terminalOccurrenceId, latestToolResult: 'Child answer' }));
+    // The host received the Pending admission result. Home has not handed the row back for provider dispatch.
+    const requestedAction = { v: 2, kind: 'recover_execution_run' } as const;
+    expect(await harness.manager.stop(runId, starter)).toMatchObject({ ok: true, status: 'succeeded', outcome: 'already_finished' });
+    harness.listExecutionRunPendingDeliveryStatuses.mockResolvedValueOnce([
+      { localId, status: 'queued', deliveryStatus: { status: 'queued' }, requestedAction },
+    ]).mockResolvedValue([]);
+    // Home successfully removed the row after the list snapshot but before materialization.
+    // The list alone did not pass the row to the provider.
+    await harness.notifyPendingTarget(runId);
+    await harness.manager.dispose();
+    await retainExecutionRunState(starter);
+    const reconnected = createHarness();
+    await reconnected.notifyPendingTarget(runId);
+    expect(nativeOpen).not.toHaveBeenCalled();
+    expect(reconnected.manager.getPublic(runId)).toMatchObject({ status: 'succeeded' });
+    expect(reconnected.manager.getLatestToolResult(runId)).toBe('Earlier answer');
+  });
+
+  it.each(['finished', 'stopped', 'finished before Stop', 'faces a second person using its result ID'] as const)('settles an ordinary report queued at Home before its bounded starter %s', async (ending) => {
+    const home = await createProtectedFirstInputHomeHarness();
+    try {
+      const releaseMaterialization = Promise.withResolvers<void>();
+      let recovery: Promise<void> | undefined;
+      let disposeBridge: (() => Promise<void>) | undefined;
+      const session = await home.createSession('', { enqueueImmediately: false, pairedTerminal: true, executionRunPending: true,
+        hostReturnedAnswers: true, deliverSocketReply: async ({ event, response }) => {
+          if (ending === 'finished before Stop' && event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2
+            && typeof response === 'object' && response !== null && 'didMaterialize' in response && response.didMaterialize === true) {
+            await releaseMaterialization.promise;
+          }
+          return response;
+        },
+      });
+      try {
+        const { sessionId } = session;
+        const secondPerson = ending === 'faces a second person using its result ID';
+        const starter = runState({ sessionId, runClass: 'bounded', launch: { cwd: directory } });
+        const { runId } = starter;
+        const terminalOccurrenceId = 'result-before-starter-finishes';
+        const localId = deriveExecutionRunWorkerUpdateLocalId(terminalOccurrenceId);
+        const requestedAction = { v: 1, kind: 'enqueue' } as const;
+        await retainExecutionRunState(starter);
+        const child = runState({ sessionId, runId: 'reporting-child', parentRunId: runId,
+          status: 'succeeded', finishedAtMs: 2, terminalOccurrenceId, latestToolResult: 'Child answer' });
+        await retainExecutionRunState(child);
+        const harness = createHarness(false, false, undefined, sessionId, session.client);
+        disposeBridge = () => harness.manager.dispose();
+        harness.runs.set(runId, starter);
+        if (secondPerson) {
+          await session.enqueueSharedInput('Second person’s ordinary input', { runId, localId });
+        } else {
+          const report = composeExecutionRunWorkerUpdate(child, terminalOccurrenceId);
+          if (!report) throw new Error('Expected the child host to retain an addressed terminal result');
+          await retainExecutionRunWorkerUpdate(report);
+          await harness.manager.prepareWorkerUpdates(sessionId, { signal: new AbortController().signal });
+        }
+        const startedWork = { kind: 'execution_run', sessionId, runId: child.runId, localId } as const;
+        expect(await session.readPending()).toEqual([expect.objectContaining({ localId, requestedAction, targetExecutionRunId: runId,
+          ...(secondPerson ? {} : { inputAdmissionReceipt: expect.objectContaining({ issuer: 'authenticatedMachine', startedWorkReturn: startedWork }) }),
+        })]);
+
+        if (ending === 'stopped') {
+          expect(await harness.manager.stop(runId, harness.runs.get(runId))).toMatchObject({ ok: true, status: 'cancelled' });
+          await harness.notifyPendingTarget(runId);
+          expect(await session.readPending()).toEqual([expect.objectContaining({ localId, requestedAction,
+            deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable' })]);
+          expect(nativeOpen).not.toHaveBeenCalled();
+          return;
+        }
+
+        const rested = { ...starter, status: 'succeeded', finishedAtMs: 3, latestToolResult: 'Earlier answer' } as const;
+        await retainExecutionRunState(rested);
+        const ordinaryId = 'unrelated-person-input';
+        expect(await session.client.enqueueSessionUserMessageWithDisposition({ localId: ordinaryId, text: 'Unrelated input',
+          recipient: { kind: 'execution_run', runId }, requestedAction })).toMatchObject({ status: 'accepted' });
+        const providerInputs: string[][] = [];
+        nativeOpen.mockImplementation(async request => {
+          let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+          let sequence = 0;
+          const event = () => ({ sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
+          return {
+            watch(listener) {
+              emit = listener;
+              emit({ ...event(), kind: 'provider-session-id', providerSessionId: 'provider-session-1' });
+              return { dispose() { emit = undefined; } };
+            },
+            async send(input) {
+              providerInputs.push([...input.inputIds]);
+              const { turnId } = input.delivery;
+              emit?.({ ...event(), kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+              emit?.({ ...event(), kind: 'turn-start', turnId, startedBy: 'host' });
+              emit?.({ ...event(), kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify({
+                runRef: { runId, callId: starter.callId, backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' } },
+                summary: 'Continuation', deliverables: [], generatedAtMs: 1,
+              }) });
+              emit?.({ ...event(), kind: 'turn-complete', turnId });
+              return { status: 'admitted' };
+            },
+            async dispose() { emit = undefined; },
+          };
+        });
+        recovery = harness.notifyPendingTarget(runId);
+        if (secondPerson) {
+          await recovery;
+          await vi.waitFor(async () => expect(await session.readPending()).toEqual(expect.arrayContaining([
+            expect.objectContaining({ localId, deliveryState: 'blocked' }),
+          ])));
+          expect(providerInputs).toEqual([]);
+          expect(nativeOpen).not.toHaveBeenCalled();
+          return;
+        }
+        await vi.waitFor(() => expect(session.packets).toEqual(expect.arrayContaining([expect.objectContaining({
+          event: SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2,
+          response: expect.objectContaining({ ok: true, didMaterialize: true, message: expect.objectContaining({ localId,
+            inputAdmissionReceipt: expect.objectContaining({ issuer: 'authenticatedMachine', startedWorkReturn: startedWork }),
+          }) }),
+        })])), { timeout: 5000 });
+        if (ending === 'finished before Stop') {
+          expect(await harness.manager.stop(runId, harness.runs.get(runId))).toMatchObject({
+            ok: true, status: 'succeeded', outcome: 'already_finished',
+          });
+          releaseMaterialization.resolve();
+        }
+        await recovery;
+        await vi.waitFor(async () => {
+          const pending = await session.readPending();
+          expect({ providerInputs, blocked: pending.find(row => row.localId === localId)?.deliveryBlockedReason }).toEqual({ providerInputs: [[localId]], blocked: undefined });
+        }, { timeout: 5000 });
+        await vi.waitFor(async () => expect(await session.readPending()).toEqual([expect.objectContaining({
+          localId: ordinaryId, requestedAction, deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable',
+        })]));
+        await harness.manager.waitForTerminal(runId);
+        expect(harness.manager.getPublic(runId)).toMatchObject({ status: 'succeeded' });
+        expect(nativeOpen.mock.calls.map(([request]) => request)).toMatchObject([
+          { kind: 'resume', providerSessionId: 'provider-session-1' },
+        ]);
+      } finally {
+        releaseMaterialization.resolve();
+        try {
+          await recovery;
+          await disposeBridge?.();
+        } finally {
+          await session.close();
+        }
+      }
+    } finally { await home.close(); }
+  // The composed fixture can initialize the SQLite migration template on cold workers.
+  }, 120_000);
+
+  it.each([
+    { exitVerified: true, matchesReturn: true },
+    { exitVerified: false, matchesReturn: true },
+    { exitVerified: true, matchesReturn: false },
+  ])('delivers a queued return only after verified exit ($exitVerified) and a matching materialized ID ($matchesReturn)', async ({ exitVerified, matchesReturn }) => {
+    const harness = createHarness();
+    const { manager } = harness;
+    const retireProcess = Promise.withResolvers<void>();
+    const releaseStarted = Promise.withResolvers<void>();
+    const providerDisposed = Promise.withResolvers<void>();
+    const startTurn = Promise.withResolvers<void>();
+    const terminalOccurrenceId = 'returned-during-release';
+    const returnLocalId = deriveExecutionRunWorkerUpdateLocalId(terminalOccurrenceId);
+    const localId = matchesReturn ? returnLocalId : 'ordinary-queued-during-release';
+    const requestedAction = { v: 1, kind: 'enqueue' } as const;
+    const observedInputs: string[][] = [];
+    const backendTarget = { kind: 'builtInAgent', agentId: 'claude' } as const;
+    let starter: Awaited<ReturnType<typeof manager.start>>;
+    let finishInitialTurn: (() => void) | undefined;
+    let requestedStop = false;
+    nativeModule.stopOwnedProcess = async () => {
+      if (requestedStop) return;
+      requestedStop = true;
+      // The response to a previous Home enqueue arrives during the old Run's release.
+      harness.pendingInputs.push({ role: 'user', content: { type: 'text', text: 'Child answer' }, localId,
+        authorAccountId: 'account-1', inputAdmissionReceipt: SessionInputAdmissionReceiptV1Schema.parse({
+          v: 1, issuer: 'authenticatedMachine', startedWorkReturn: { kind: 'execution_run', sessionId: 'session-1',
+            runId: 'returning-child', localId: returnLocalId },
+        }), pendingProviderAction: 'send', pendingRequestedAction: requestedAction });
+      releaseStarted.resolve();
+      await retireProcess.promise;
+      if (!exitVerified) throw new Error('Could not verify process exit');
+    };
+    harness.listExecutionRunPendingDeliveryStatuses.mockImplementation(async () => harness.pendingInputs.map(input => ({
+      localId: input.localId!, status: 'queued', deliveryStatus: { status: 'queued' }, requestedAction, startedWorkReturnAdmitted: true,
+    })));
+    nativeOpen.mockImplementation(async request => {
+      let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+      let sequence = 0;
+      const event = () => ({ sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
+      return {
+        watch(listener) {
+          emit = listener;
+          emit({ ...event(), kind: 'provider-session-id', providerSessionId: 'provider-session-1' });
+          return { dispose() { emit = undefined; } };
+        },
+        async send(input) {
+          observedInputs.push([...input.inputIds]);
+          const { turnId } = input.delivery;
+          emit?.({ ...event(), kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+          emit?.({ ...event(), kind: 'turn-start', turnId, startedBy: 'host' });
+          const finishTurn = () => {
+            emit?.({ ...event(), kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify({
+              runRef: { runId: starter.runId, callId: starter.callId, backendId: 'claude', backendTarget },
+              summary: 'Completed', deliverables: [], generatedAtMs: 1,
+            }) });
+            emit?.({ ...event(), kind: 'turn-complete', turnId });
+          };
+          if (input.inputIds.includes('initial-input')) {
+            finishInitialTurn = finishTurn;
+            startTurn.resolve();
+          } else {
+            finishTurn();
+          }
+          return { status: 'admitted' };
+        },
+        async dispose() { if (request.kind === 'create') providerDisposed.resolve(); },
+      };
+    });
+    try {
+      starter = await manager.start({ sessionId: 'session-1', cwd: directory, intent: 'delegate', backendTarget,
+        instructions: 'Initial input', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'bounded', ioMode: 'request_response', localInputId: 'initial-input' });
+      await startTurn.promise;
+      await retainExecutionRunState(runState({ runId: 'returning-child', parentRunId: starter.runId,
+        status: 'succeeded', finishedAtMs: 2, terminalOccurrenceId, latestToolResult: 'Child answer' }));
+      const terminal = manager.waitForTerminal(starter.runId);
+      finishInitialTurn!();
+      await releaseStarted.promise;
+      await providerDisposed.promise;
+      expect(observedInputs).toEqual([['initial-input']]);
+      expect(manager.getPublic(starter.runId)).toMatchObject({ status: 'succeeded', lifecycle: { state: 'recovering' } });
+      retireProcess.resolve();
+      await terminal;
+      if (!matchesReturn) {
+        await vi.waitFor(() => expect(harness.inputOutcomes).toContainEqual(expect.objectContaining({
+          localId, kind: 'rejected_before_effect', diagnostic: expect.objectContaining({ code: 'execution_run_not_allowed' }),
+        })));
+        expect(observedInputs).toEqual([['initial-input']]);
+      } else if (exitVerified) {
+        await vi.waitFor(() => expect(observedInputs).toEqual([['initial-input'], [localId]]));
+      } else {
+        expect(observedInputs).toEqual([['initial-input']]);
+        expect(harness.pendingInputs).toEqual([expect.objectContaining({ localId })]);
+        expect(harness.blockExecutionRunPendingDelivery).not.toHaveBeenCalled();
+        expect(manager.getPublic(starter.runId)).toMatchObject({ lifecycle: { state: 'recovering' } });
+      }
+    } finally {
+      retireProcess.resolve();
+    }
+  });
+
+  it('resumes the exact bounded starter once after losing Home admission, with the original request in the native turn', async () => {
+    const runId = 'run-1';
+    const childRunId = 'returning-child';
+    const requestLocalId = 'person-input';
+    const terminalOccurrenceId = 'returning-child-terminal';
+    const localId = deriveExecutionRunWorkerUpdateLocalId(terminalOccurrenceId);
+    const starter = runState({ runClass: 'bounded', status: 'succeeded', finishedAtMs: 2,
+      latestToolResult: 'Earlier answer', launch: { cwd: directory } });
+    const requester = { serverId: 'home', accountId: 'other-person' };
+    const actionRequestAttributionV1 = { requestRef: 'child-action-invocation', requester,
+      persona: { serverId: 'home', sessionId: 'session-1' }, origin: null };
+    await retainExecutionRunState(starter);
+    await retainExecutionRunState(runState({ runId: childRunId, parentRunId: runId, status: 'succeeded', finishedAtMs: 3,
+      terminalOccurrenceId, latestToolResult: 'Child answer', launch: { cwd: directory, actionRequestAttributionV1,
+        launchOrigin: { kind: 'session', sessionId: 'session-1', startedBy: { requestLocalId } } } }));
+    const home = new Map<string, ExecutionRunAdmittedPendingInputV1>();
+    const open = () => {
+      const harness = createHarness();
+      harness.enqueueSessionUserMessageWithDisposition.mockImplementation(async (input) => {
+        if (home.has(input.localId)) return { status: 'alreadyAccepted', localId: input.localId };
+        const request = input.inputAdmission?.request;
+        const startedWork = request?.v === 1 ? request.returnedAnswer?.startedWork : undefined;
+        home.set(input.localId, { role: 'user', content: { type: 'text', text: input.text }, localId: input.localId,
+          authorAccountId: 'account-1', inputAdmissionReceipt: startedWork
+            ? SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedMachine', startedWorkReturn: startedWork })
+            : null, pendingProviderAction: 'send',
+          actionRequestAttributionV1: request?.v === 1 ? request.actionRequestAttributionV1 : undefined,
+          pendingRequestedAction: input.requestedAction });
+        return { status: 'outcomeUnknown', localId: input.localId, code: 'settlement_unavailable' };
+      });
+      harness.listExecutionRunPendingDeliveryStatuses.mockImplementation(async () => [...home.keys()].map(localId => ({
+        localId, status: 'queued', deliveryStatus: { status: 'queued' }, requestedAction: { v: 2, kind: 'recover_execution_run' },
+        startedWorkReturnAdmitted: true,
+      })));
+      return harness;
+    };
+    const report = { sessionId: 'session-1', runId, localId, text: 'Child answer', actionRequestAttributionV1,
+      returnedAnswer: { delivery: 'wake', outcome: 'answer', requestSessionId: 'session-1', requestLocalId,
+        startedWork: { kind: 'execution_run', sessionId: 'session-1', runId: childRunId, localId } } } as const;
+    const original = open();
+    expect(await original.manager.enqueueExecutionRunReturn(report)).toBe('unavailable');
+    await original.manager.dispose();
+    const reconnected = open();
+    const observed: unknown[] = [];
+    const controller = () => reconnected.controllers.get(runId) as ExecutionRunBackendController | undefined;
+    let sequence = 0;
+    nativeOpen.mockImplementation(async request => {
+      let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+      const event = () => ({ sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
+      return {
+        watch(listener) {
+          emit = listener;
+          emit({ ...event(), kind: 'provider-session-id', providerSessionId: 'provider-session-1' });
+          return { dispose() { emit = undefined; } };
+        },
+        async send(input) {
+          emit?.({ ...event(), kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+          const turnId = input.delivery.turnId;
+          emit?.({ ...event(), kind: 'turn-start', turnId, startedBy: 'host' });
+          observed.push(controller()?.backend.readActiveTurnAdmissionWitness?.());
+          emit?.({ ...event(), kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify({
+            runRef: { runId, callId: 'call-1', backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' } },
+            summary: 'Recovered result',
+            deliverables: [],
+            generatedAtMs: 1,
+          }) });
+          emit?.({ ...event(), kind: 'turn-complete', turnId });
+          return { status: 'admitted' };
+        },
+        async dispose() { emit = undefined; },
+      };
+    });
+    expect(await reconnected.manager.enqueueExecutionRunReturn(report)).toBe('accepted');
+    expect([...home.keys()]).toEqual([localId]);
+    reconnected.pendingInputs.push(home.get(localId)!);
+    await reconnected.notifyPendingTarget(runId);
+    home.delete(localId);
+    await vi.waitFor(() => expect(reconnected.inputOutcomes).toContainEqual(expect.objectContaining({ localId, kind: 'accepted' })));
+    await reconnected.notifyPendingTarget(runId);
+    expect(nativeOpen.mock.calls.map(([request]) => request)).toMatchObject([{ kind: 'resume', providerSessionId: 'provider-session-1' }]);
+    expect(observed).toEqual([expect.objectContaining({ inputId: localId, requestLocalId, actionRequestAttributionV1 })]);
   });
 
   it('accepts a new bounded recovery message after refusing restricted input', async () => {
@@ -2959,23 +3306,55 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     expect(nativeOpen).toHaveBeenCalledOnce();
     expect(harness.runs.size).toBe(2);
   }));
-  it('opens a kept Run whose host ended while it waited for the next ordinary message', async () => {
+  it.each(['ordinary', 'matching return', 'mismatched materialized ID'] as const)('opens a kept Run and delivers %s input with its own request context', async (inputKind) => {
     nativeOpen.mockReset();
-    const deliveredInputs: string[] = [];
-    nativeOpen.mockImplementation(async () => ({
-      watch(next) { next({ kind: 'provider-session-id', providerSessionId: 'provider-session-1', sequence: 1, sessionId: 'session-parent', emittedAtMs: 1 }); return { dispose() {} }; },
-      async send(input) { deliveredInputs.push(...input.inputIds); return { status: 'admitted' as const }; }, async dispose() {},
-    }));
     const harness = createHarness();
+    const childRunId = 'answering-child';
+    const childTerminalOccurrenceId = 'kept-run-child-ended';
+    const returnLocalId = deriveExecutionRunWorkerUpdateLocalId(childTerminalOccurrenceId);
+    const requestLocalId = 'original-child-request';
+    const inputLocalId = inputKind === 'matching return' ? returnLocalId : 'ordinary-input';
+    const deliveredInputs: { inputIds: readonly string[]; requestLocalId?: string }[] = [];
+    nativeOpen.mockImplementation(async request => {
+      let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+      let sequence = 0;
+      const event = () => ({ sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
+      return {
+        watch(next) {
+          emit = next;
+          next({ ...event(), kind: 'provider-session-id', providerSessionId: 'provider-session-1' });
+          return { dispose() { emit = undefined; } };
+        },
+        async send(input) {
+          emit?.({ ...event(), kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+          emit?.({ ...event(), kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+          const controller = harness.controllers.get('run-1') as ExecutionRunBackendController | undefined;
+          deliveredInputs.push({ inputIds: input.inputIds, requestLocalId: controller?.backend.readActiveTurnAdmissionWitness?.()?.requestLocalId });
+          emit?.({ ...event(), kind: 'turn-complete', turnId: input.delivery.turnId });
+          return { status: 'admitted' };
+        },
+        async dispose() { emit = undefined; },
+      };
+    });
     harness.runs.set('run-1', runState({ status: 'succeeded', finishedAtMs: 2 }));
+    harness.runs.set(childRunId, runState({ runId: childRunId, parentRunId: 'run-1', status: 'succeeded',
+      terminalOccurrenceId: childTerminalOccurrenceId,
+      launch: { launchOrigin: { kind: 'session', sessionId: 'session-1', startedBy: { requestLocalId } } },
+    }));
     try {
       await harness.manager.reconcilePendingExecutionRunTarget('run-1');
       expect(harness.blockExecutionRunPendingDelivery).not.toHaveBeenCalled();
       expect(nativeOpen.mock.calls.map(([request]) => request)).toMatchObject([{ kind: 'resume', providerSessionId: 'provider-session-1' }]);
       expect(harness.manager.getPublic('run-1')).toMatchObject({ status: 'running', lifecycle: { state: 'current' } });
-      expect(harness.consume({ role: 'user', content: { type: 'text', text: 'One more thing' }, localId: 'queued-1',
-        authorAccountId: 'account-1', inputAdmissionReceipt: null, pendingProviderAction: 'send' })).toBe(true);
-      await vi.waitFor(() => expect(deliveredInputs).toEqual(['queued-1']));
+      const inputAdmissionReceipt = inputKind === 'ordinary' ? null : SessionInputAdmissionReceiptV1Schema.parse({
+        v: 1, issuer: 'authenticatedMachine',
+        startedWorkReturn: { kind: 'execution_run', sessionId: 'session-1', runId: childRunId, localId: returnLocalId },
+      });
+      expect(harness.consume({ role: 'user', content: { type: 'text', text: 'One more thing' }, localId: inputLocalId,
+        authorAccountId: 'account-1', inputAdmissionReceipt, pendingProviderAction: 'send' })).toBe(true);
+      await vi.waitFor(() => expect(deliveredInputs).toEqual([{
+        inputIds: [inputLocalId], requestLocalId: inputKind === 'matching return' ? requestLocalId : undefined,
+      }]));
     } finally { await harness.manager.dispose(); }
   });
 

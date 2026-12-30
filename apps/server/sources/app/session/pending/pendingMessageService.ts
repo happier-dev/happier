@@ -89,7 +89,7 @@ import { readRunningRestrictedMachineSessionInTx } from '@/app/api/utils/apiToke
 import type { VerifiedExternalActionExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
 import { projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
-import { rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1, SessionInputAdmissionReceiptV1Schema, SessionInputRequestEqualityEvidenceV1Schema, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readSessionInputAuthority, readSessionInputRequest, requiresAuthenticatedMachineAdmissionForSessionInput, projectSettledSessionInputMeta, settleSessionInputRequest, deriveWorkflowSessionInputLocalIdV2, type SessionInputAdmissionReceiptV1, type SessionInputAdmissionResultV1, type SessionInputEnqueueResultV1, type SessionInputRequestEqualityEvidenceV1, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { assertSessionInputStartedWorkReturnV1, rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1, SessionInputAdmissionReceiptV1Schema, SessionInputRequestEqualityEvidenceV1Schema, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readSessionInputAuthority, readSessionInputRequest, requiresAuthenticatedMachineAdmissionForSessionInput, projectSettledSessionInputMeta, settleSessionInputRequest, deriveWorkflowSessionInputLocalIdV2, type SessionInputAdmissionReceiptV1, type SessionInputAdmissionResultV1, type SessionInputEnqueueResultV1, type SessionInputRequestEqualityEvidenceV1, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { isPreDispatchInputRejectionCodeV1, SessionInputAdmissionRejectionCodeV1Schema, type SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
@@ -2525,8 +2525,13 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
     followSources?: SessionPendingEnqueueByMachineRequestV1['followSources'];
     followRelations?: SessionPendingEnqueueByMachineRequestV1['followRelations'];
     followDeliveryV1?: SessionPendingEnqueueByMachineRequestV1['followDeliveryV1'];
+    startedWorkReturn?: SessionPendingEnqueueByMachineRequestV1['startedWorkReturn'];
     driveReach?: PendingMessageDriveReach | null;
 }>): Promise<SessionInputAdmissionResultV1> {
+    const startedWork = params.startedWorkReturn;
+    if (startedWork && (!params.targetExecutionRunId || startedWork.localId !== params.localId || startedWork.sessionId !== params.sessionId)) {
+        return { status: 'rejected', code: 'session_input_invalid' };
+    }
     let executionRunFrontier: ExecutionRunFollowFrontierWitness | undefined;
     const original = params.followDeliveryV1?.original;
     if (original && isRunFollowOriginalV1(original) && original.source.kind === 'execution_run') {
@@ -2545,6 +2550,7 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
         ...(params.followSources ? { followSources: params.followSources } : {}),
         ...(params.followRelations ? { followRelations: params.followRelations } : {}),
         ...(params.followDeliveryV1 ? { followDeliveryV1: params.followDeliveryV1 } : {}),
+        ...(startedWork ? { startedWorkReturn: startedWork } : {}),
     });
     if (inputAdmissionReceipt.issuer !== "authenticatedMachine") {
         throw new Error("Machine admission receipt parsed to the wrong issuer arm");
@@ -2945,7 +2951,12 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
         }
     }
     const returnedAnswer = runDelivery ? undefined : params.validation?.returnedAnswer;
-    if (returnedAnswer && !sourceSession) {
+    try {
+        assertSessionInputStartedWorkReturnV1(returnedAnswer, originalReceipt);
+    } catch {
+        return { ok: false, rejectionCode: 'session_input_untrusted_assertion' };
+    }
+    if (returnedAnswer?.requestSessionId && returnedAnswer.requestLocalId && !sourceSession && !returnedAnswer.startedWork) {
         // The original reply owner already holds the protected request and
         // destination. A caller's return annotation alone cannot create a root.
         const originalPending = await params.tx.sessionPendingMessage.findUnique({

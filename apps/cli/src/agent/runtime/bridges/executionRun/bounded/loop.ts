@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH } from '@happier-dev/protocol/execution/runs/completionInputV1';
+import { readExecutionRunStartedByV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 import { withRunShellGuidance } from '../profileStart';
@@ -91,9 +92,13 @@ export async function executeBoundedBackendRun(args: Readonly<{
     resolve: () => void;
     reject: (error: Error) => void;
     checkpointInputWork: () => Promise<void>;
+    requestLocalId?: string;
   }>;
 }>): Promise<void> {
   const { runId, callId, sidechainId, startedAtMs, params } = args;
+  const requestLocalId = args.initialInputAdmission
+    ? args.initialInputAdmission.requestLocalId
+    : readExecutionRunStartedByV1(params)?.requestLocalId;
   const profile = args.profileCatalog
     ? resolveExecutionRunIntentProfileFromCatalog(
         args.profileCatalog,
@@ -405,9 +410,10 @@ export async function executeBoundedBackendRun(args: Readonly<{
       const causalPermissionAuthority = latestWork?.workPermissionAuthority ?? params.causalPermissionAuthority;
       const senderLimits = continuing ? undefined : args.initialSenderLimits;
       const sendPromptPromise = sendTurnPrompt(input,
-        causalPermissionAuthority || localInputId || managedChildJobWake || actionRequestAttributionV1 || senderLimits
+        causalPermissionAuthority || localInputId || requestLocalId || managedChildJobWake || actionRequestAttributionV1 || senderLimits
           ? { ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
               ...(localInputId ? { localId: localInputId } : {}),
+              ...(requestLocalId ? { requestLocalId } : {}),
               ...(localInputId && !continuing && exactTurnId ? { turnId: exactTurnId } : {}),
               ...(localInputId && params.resultContract ? { resultContract: params.resultContract } : {}),
               ...(managedChildJobWake ? { managedChildJobWake } : {}),

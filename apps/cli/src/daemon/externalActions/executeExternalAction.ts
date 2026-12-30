@@ -27,7 +27,7 @@ import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountMode
 import { openOwnLimitedTokenRequest, type ProvenOwnLimitedToken } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { admitOwnAccountAction, assertRequesterActionPolicy, keepsOpenedTokenDeploymentRoot, prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { ExecutionRunLaunchOriginSchema, isExecutionRunDraftLaunchOriginV1 } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ExecutionRunAuthoredLaunchOriginSchema, isExecutionRunDraftLaunchOriginV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { isAppApprovedAgentSessionInputInvocationV1, isHomeAdmittedPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { REVIEW_START_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, isComputerVoiceShareActionId, isExecutionRunStartActionIdV1, isHomeMcpRequesterMachineSessionActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncConflictResolveActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -1981,7 +1981,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   if (actionId.data === EXECUTION_RUN_START_ACTION_ID_V1 && target.kind === 'session'
     && context.surface === 'ui' && !context.actionRequestAttributionV1
     && isHomeAdmittedPresentUserHostInvocation(context, actionId.data)) {
-    const origin = ExecutionRunLaunchOriginSchema.safeParse(readRecord(decodedInput).launchOrigin);
+    const origin = ExecutionRunAuthoredLaunchOriginSchema.safeParse(readRecord(decodedInput).launchOrigin);
     if (origin.success && isExecutionRunDraftLaunchOriginV1(origin.data, target.sessionId)) {
       context = { ...context, executionRunLaunchOrigin: origin.data };
     }

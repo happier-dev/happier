@@ -13,6 +13,7 @@ import {
   SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
   SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
   SessionInputMachineTargetV1Schema,
+  SessionInputStartedWorkReturnV1Schema,
 } from './sessionInputAdmission.js';
 import { SessionStoredMessageContentSchema } from './sessionStoredMessageContent.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
@@ -35,6 +36,7 @@ export const SessionPendingEnqueueByMachineFieldsV1 = {
   requestedAction: PendingMessageRequestedActionV1Schema,
   requestEqualityEvidenceV1: z.optional(SessionInputRequestEqualityEvidenceV1Schema),
   reply: z.optional(SessionMessageReplyAdmissionV1Schema),
+  startedWorkReturn: z.optional(SessionInputStartedWorkReturnV1Schema),
   ...SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
   ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
   /** Existing invocation authorization plus exact Machine-signed payload; never raw caller constraints. */

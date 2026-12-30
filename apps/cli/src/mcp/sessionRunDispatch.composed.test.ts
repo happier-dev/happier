@@ -278,6 +278,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   });
   const causalAuthority = () => ({ kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: permission });
   const protectedGuest = scenario === 'protected_guest_run_observation';
+  const starterRequestLocalId = protectedGuest ? 'guest-original-request' : 'owner-original-request';
   const guest = h.f.bootstrap.attribution;
   const homeIdentity = 'srv_run-home';
   let turnHome = homeIdentity;
@@ -316,6 +317,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     getWorkDepth: () => 0, getHostTurnWorkDepth: id => id === nativeTurnId ? turnDepth : undefined,
     getActiveTurnPermissionWitness: () => ({ turnId: nativeTurnId, causalPermissionAuthority: causalAuthority() }),
     getActiveTurnAdmissionWitness: () => ({ turnId: nativeTurnId, inputId: 'source-input', userMessageSeq: 1, userMessageSeqs: [1],
+      ...(scenario === 'ordinary_run_authority' || protectedGuest ? { requestLocalId: starterRequestLocalId } : {}),
       agentStartCaller: { kind: 'session', sessionId: h.sessionId, starterDepth: 0, turnDepth },
       callerPermissionMode: permission, causalPermissionAuthority: causalAuthority(),
       ...(wake !== undefined ? { actionRequestAttributionV1: wake?.actionRequestAttributionV1 }
@@ -573,6 +575,14 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     const accepted = z.object({ result: z.object({ runId: z.string() }) }).parse(result);
     expect(manager?.get(accepted.result.runId)).toMatchObject({ sessionId: h.sessionId, depth: 1,
       backendId: h.retainedAgent.agentId, permissionMode: 'read_only' });
+    if (scenario === 'ordinary_run_authority' || protectedGuest) {
+      expect(manager?.get(accepted.result.runId)?.launch?.launchOrigin).toMatchObject({
+        kind: 'session', sessionId: h.sessionId, startedBy: { requestLocalId: starterRequestLocalId },
+      });
+      expect(await start({ ...request, launchOrigin: { kind: 'session', sessionId: h.sessionId,
+        startedBy: { requestLocalId: 'agent-authored-request' },
+      } })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    }
     expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs).toHaveLength(1);
     if (scenario === 'work_capacity') {
       expect(readWorkingManagedSessionCount).not.toHaveBeenCalled();

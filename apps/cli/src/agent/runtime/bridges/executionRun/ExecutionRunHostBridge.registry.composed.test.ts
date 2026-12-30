@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { realpathSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { z } from 'zod';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 // The fixture's real publication policy imports fs; load it before replacing that boundary.
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
@@ -25,7 +27,7 @@ import { AGENT_TURN_OUTPUT_LIMIT } from '@happier-dev/protocol/sessions/control/
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import { createExecutionRunLiveWorkProducer, listExecutionRunMarkers, retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { createExecutionRunLiveWorkProducer, listExecutionRunMarkers, readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { createManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
 import { createClaudeNativeRuntime } from '../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
 import {
@@ -46,7 +48,7 @@ import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { acquireExecutionRunRuntimeSnapshot } from '@/rpc/handlers/executionRuns/acquireExecutionRunRuntimeSnapshot';
 import type { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
-import { projectExecutionRunGetResponse } from './publicState';
+import { projectExecutionRunGetResponse, projectExecutionRunSessionUpdateState } from './publicState';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
@@ -1075,6 +1077,61 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         }) }));
       }
     } });
+  });
+
+  it('keeps the original strict Session launch origin in every public Run publication', async () => {
+    // The immediately previous release rejected any other field in this nested wire object.
+    const previousSessionOrigin = z.strictObject({
+      kind: z.literal('session'),
+      sessionId: z.string(),
+      draftCorrelationId: z.string().optional(),
+      crewRowId: z.string().optional(),
+    });
+    const transcriptCalls = new Map<string, unknown>();
+    const sessionUpdates = new Map<string, unknown>();
+    await withAdmittedSessionRun({ directOwner: true, resume: true,
+      observeTranscriptObservation: input => {
+        const { content } = SessionTranscriptObservationInputSchema.parse(input);
+        if (typeof content === 'string' || content.t !== 'plain') return;
+        const data = readRecord(readRecord(readRecord(content.v).content).data);
+        if (data.type === 'tool-call' && typeof data.callId === 'string') {
+          transcriptCalls.set(data.callId, readRecord(data.input).launchOrigin);
+        }
+      },
+      observePublicRunState: run => {
+        sessionUpdates.set(run.runId, projectExecutionRunSessionUpdateState(run).launchOrigin);
+      },
+      run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const origin = { kind: 'session' as const, sessionId: fixture.session.sessionId,
+          draftCorrelationId: 'owner-draft', crewRowId: 'owner-crew-row' };
+        const startedBy = { requestLocalId: 'private-original-request' };
+        const { runId, callId } = await fixture.start({ launchOrigin: { ...origin, startedBy },
+          retentionPolicy: 'resumable' });
+        await native.waitForInputs(1);
+        await vi.waitFor(() => {
+          expect(transcriptCalls.has(callId)).toBe(true);
+          expect(sessionUpdates.has(runId)).toBe(true);
+        });
+        const assertPreviousOrigin = (published: unknown, surface: string) => {
+          expect.soft(previousSessionOrigin.safeParse(published), surface)
+            .toMatchObject({ success: true, data: origin });
+        };
+        assertPreviousOrigin((await readRun(fixture, runId)).launchOrigin, 'Run Get/List state');
+        assertPreviousOrigin(sessionUpdates.get(runId), 'Session Run update frame');
+        assertPreviousOrigin(transcriptCalls.get(callId), 'Session transcript Run tool call');
+        const readMarker = async () => (await listExecutionRunMarkers()).find(marker => marker.runId === runId);
+        await vi.waitFor(async () => expect((await readMarker())?.status).toBe('running'));
+        assertPreviousOrigin((await readMarker())?.launchOrigin, 'running daemon marker');
+        native.complete();
+        await wait(fixture, runId);
+        await vi.waitFor(async () => expect((await readMarker())?.status).toBe('succeeded'));
+        assertPreviousOrigin((await readMarker())?.launchOrigin, 'terminal daemon marker');
+        expect((await readRetainedExecutionRunRecord(runId))?.state.launch?.launchOrigin)
+          .toEqual({ ...origin, startedBy });
+      },
+    });
   });
 
   it('writes a running marker on start and a terminal marker on completion', async () => {

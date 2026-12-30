@@ -25,6 +25,7 @@ export type HostContextOnlyInput = (
   | Readonly<{ kind: 'session_follow'; prepared: SessionFollowReconciledContext }>
   | Readonly<{
       kind: 'worker_update'; update: WorkerUpdateV1;
+      requestLocalId?: string;
       recheckAdmission: (signal: AbortSignal) => Promise<boolean>;
       acknowledgeAccepted: () => void;
     }>

@@ -2995,6 +2995,7 @@ async function runHostedSessionRuntime(
         return {
           message: { text: '', localId, ...startedBy, ...authority, hostContextOnly: {
             kind: source.kind, update: source.update, recheckAdmission: source.recheckAdmission,
+            ...(source.requestLocalId ? { requestLocalId: source.requestLocalId } : {}),
             acknowledgeAccepted: source.acknowledgeAccepted,
             commitHostEvent: (events) => commitContextOnlyWorkerEvents(localId, events ?? [{ localId, update: source.update }], { type: 'worker-update', update: source.update }),
           } },

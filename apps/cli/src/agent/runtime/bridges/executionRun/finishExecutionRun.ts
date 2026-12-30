@@ -358,7 +358,7 @@ export async function finishExecutionRun(args: Readonly<{
   const cleanupReceipt = buildExecutionRunConnectedServicesCleanupReceipt(
     updated.launch?.connectedServicesRegistration,
   );
-  const { requestedConfiguration, resolvedSelection } = projectExecutionRunPublicState(updated);
+  const { requestedConfiguration, resolvedSelection, launchOrigin } = projectExecutionRunPublicState(updated);
   const parentWorkerUpdate = composeExecutionRunWorkerUpdate(updated, terminalEventId);
   const markerPayload = {
     pid: process.pid,
@@ -369,7 +369,7 @@ export async function finishExecutionRun(args: Readonly<{
     sidechainId: updated.sidechainId,
     intent: updated.intent,
     backendTarget: readBackendTargetRefV2(updated.backendTarget),
-    ...(updated.launch?.launchOrigin ? { launchOrigin: updated.launch.launchOrigin } : {}),
+    ...(launchOrigin ? { launchOrigin } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
     ...(resolvedSelection ? { resolvedSelection } : {}),
     permissionMode: updated.permissionMode,

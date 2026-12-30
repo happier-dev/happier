@@ -47,6 +47,8 @@ export type PendingMessageRow = {
     localId: string;
     /** Public original only; private rule/permission witnesses stay in admission custody. */
     hostFollowInput?: SessionFollowInputV1;
+    /** Scheduling hint; the authenticated occurrence is delivered by the claim. */
+    startedWorkReturnAdmitted?: true;
     reactionWakeAdmitted?: true;
     autonomousExchangeRoot?: import('@happier-dev/protocol/sessions/messages/autonomousExchangeV1').AutonomousExchangeRootV1;
     activationHoldReason?: import('@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1').PendingActivationHoldReasonV1;
@@ -146,6 +148,8 @@ export function mapPendingMessageRow(
         ...(failure ? { failure } : {}),
         ...(isSessionReactionWakeAdmissionV1(receipt) ? { reactionWakeAdmitted: true as const } : {}),
         ...(receipt?.admittedTarget && receipt.followDeliveryV1 ? { hostFollowInput: receipt.followDeliveryV1 } : {}),
+        ...(row.targetExecutionRunId && receipt?.issuer === 'authenticatedMachine'
+            && receipt.startedWorkReturn?.kind === 'execution_run' ? { startedWorkReturnAdmitted: true as const } : {}),
         ...(receipt?.issuer === 'authenticatedAccount' && receipt.startAskedByOwner ? { startAskedByOwner: true as const } : {}),
         ...(receipt?.verifiedPresentUser && receipt.sessionRelationship === 'owner'
             && !receipt.sentByEmbedVisitor && !receipt.callerInputConstraints ? { personMessageAt: row.createdAt.getTime() } : {}),

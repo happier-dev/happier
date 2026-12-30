@@ -2,6 +2,7 @@ import { startMcpToolProgress } from '@/mcp/server/mcpToolProgress';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
+import { ExecutionRunHostLaunchOriginSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { HappierMcpStructuredContentSchema } from '@/mcp/server/toolSchemas';
 import { McpServer, ProtocolError, ProtocolErrorCode } from "@/mcp/sdk/server";
 import type { CallToolResult } from "@/mcp/sdk/server";
@@ -520,18 +521,24 @@ function createHappierMcpToolRuntime(
       && Object.prototype.hasOwnProperty.call(actionOptions, 'causalPermissionAuthority'),
     );
     const actionRequestAttributionV1 = actionOptions?.runtimeAccountContext?.actionRequestAttributionV1;
+    // The local RPC admits authored input again. Carry the first Action's host stamp privately.
+    const { launchOrigin, ...authoredRequest } = readRecord(request);
+    const origin = ExecutionRunHostLaunchOriginSchema.safeParse(launchOrigin).data;
+    const admittedLaunchOrigin = origin?.kind === 'session' && origin.sessionId === sessionId && origin.startedBy
+      ? origin : undefined;
     return await runForBoundSession(
       sessionId,
       async () => await executionRuns.start(
-        request,
+        admittedLaunchOrigin ? authoredRequest : request,
         hasCausalPermissionAuthority || actionOptions?.workDepth !== undefined
           || actionOptions?.workspaceWrites !== undefined || actionOptions?.startedCrewRow !== undefined
-          || actionRequestAttributionV1 !== undefined
+          || actionRequestAttributionV1 !== undefined || admittedLaunchOrigin !== undefined
           ? {
               surface: toolSurface,
               callerPermissionMode: resolveAgentCallerPermissionMode(),
               causalPermissionAuthority: actionOptions?.causalPermissionAuthority ?? null,
               ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+              ...(admittedLaunchOrigin ? { executionRunLaunchOrigin: admittedLaunchOrigin } : {}),
               ...(actionOptions?.agentStartContext ? { agentStartContext: actionOptions.agentStartContext } : {}),
               ...(actionOptions?.workDepth !== undefined ? { agentStartWorkDepth: actionOptions.workDepth } : {}),
               ...(actionOptions?.workspaceWrites !== undefined ? { agentStartWorkspaceWrites: actionOptions.workspaceWrites } : {}),

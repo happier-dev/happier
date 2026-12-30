@@ -78,6 +78,7 @@ import {
   readSessionInputCausalPermissionAuthorityV1,
   type SessionInputAdmissionReceiptV1,
   type SessionInputRequest,
+  type SessionInputReturnedAnswerV1,
 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
@@ -169,7 +170,7 @@ import { applyReviewWalkthroughAction, applyReviewExplainFindingsAction, type Re
 import { readEffectiveReviewFindings } from '@/agent/reviews/normalize/readEffectiveReviewFindings';
 import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
 import { finishExecutionRun, type ExecutionRunReportArtifacts } from './finishExecutionRun';
-import { shouldWakeParentForExecutionRunUpdate } from './executionRunWorkerUpdate';
+import { isExecutionRunTerminalWorkerUpdateId, shouldWakeParentForExecutionRunUpdate } from './executionRunWorkerUpdate';
 import { abortExecutionRunReportPublication, cancelExecutionRunController, isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import { createNativeProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
 import {
@@ -184,7 +185,7 @@ import type { AgentStartCallerLimitsV1 } from '@happier-dev/protocol/account/set
 import type { ExecutionRunAdmittedPendingInputV1 } from '@/api/session/client/transport/sessionClientInteractionApi';
 import { refuseExecutionRunInputOutsideTokenLimits } from './callerLimits';
 import { createExecutionRunPendingInputConsumer, type ExecutionRunPendingInputConsumer } from './pending/executionRunPendingInputConsumer';
-import { createRetainedExecutionRunInputDelivery, observeRetainedExecutionRunTurns, readRetainedExecutionRunInputTextReservation } from './pending/retainedExecutionRunInputDelivery';
+import { createRetainedExecutionRunInputDelivery, findExecutionRunReturnSource, observeRetainedExecutionRunTurns, readRetainedExecutionRunInputTextReservation } from './pending/retainedExecutionRunInputDelivery';
 import { publishExecutionRunTurn } from './publishExecutionRunTurn';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
@@ -200,6 +201,7 @@ import {
   openFiniteReviewWork,
   prepareMemberFiniteReviewWork,
   readPendingExecutionRunWorkerUpdates,
+  readRetainedExecutionRunRecord,
   retainExecutionRunWorkerUpdate,
   reconcileRetainedExecutionRunRecord,
   reconcileRetainedExecutionRunRecords,
@@ -220,9 +222,9 @@ import { buildExecutionRunTranscriptCall, buildRetainedExecutionRunTranscriptRes
 import { readNativeRuntimeActivity } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
 import type { ExecutionRunHostBridgeContract, ExecutionRunHostDisposeReason, ExecutionRunIngressStartParams, ExecutionRunRequestedStartParams, ExecutionRunStartCaller } from './executionRunBridgeContract';
-import { resolveExecutionRunRequester, readExecutionRunWorkAuthority, narrowWorkAuthority } from './takeExecutionRunInput';
+import { resolveExecutionRunRequester, readExecutionRunWorkAuthority, narrowWorkAuthority, withWorkSource } from './takeExecutionRunInput';
 import type { ExecutionRunRequestedBy } from './executionRunTypes';
-import { EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX, isExecutionRunResultSettled, isRestingExecutionRunAfterHostLoss, projectIdleEndedExecutionRun, projectInterruptedExecutionRun, type RetainedExecutionRunRecord } from './retainedState';
+import { EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX, isExecutionRunResultSettled, isRestingExecutionRunAfterHostLoss, projectIdleEndedExecutionRun, projectInterruptedExecutionRun, readRetainedExecutionRunStarter, type RetainedExecutionRunRecord } from './retainedState';
 import { areExecutionRunBackendTargetsEqual, resolveExecutionRunCanonicalBackendTargetKey, resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
 import {
   bindExecutionRunInputPermissionStore,
@@ -257,7 +259,7 @@ import { createExecutionRunTranscriptCustodyError, awaitHomeUntilExecutionRunEnd
 import { logger } from '@/ui/logger';
 import { redactTranscriptSecrets, registerSessionTranscriptSecret, runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
+import { resolveExecutionRunLifecycle, resolveExecutionRunReturnAction } from './resolveExecutionRunLifecycle';
 import { hasRestingExecutionRunInputTurn, projectExecutionRunPublicState, readBackendExecutionRunTurnInFlight, readExecutionRunTurnInFlight, readExecutionRunUsageLimitWait, type ExecutionRunPublicStateUpdateOptions } from './publicState';
 import { ExecutionRunPermissionOfferSchema, ExecutionRunQuestionOfferSchema, isExecutionRunActive,
   type ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -579,6 +581,7 @@ type ExecutionRunTurnInput = Readonly<{
   resume?: boolean;
   delivery?: unknown;
   localInputId?: string;
+  requestLocalId?: string;
   resultContract?: ExecutionRunResultContractV1;
   structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1;
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
@@ -712,7 +715,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private readonly reportPublications = new Map<string, AbortController>();
   private readonly reportPublicationShutdown = new AbortController();
   private readonly reopeningPendingInput = new Map<string, { localId: string; attached: boolean }>();
-  private readonly boundedRecoveryInputs = new Map<string, { localId: string; consumer?: ExecutionRunPendingInputConsumer }>();
+  private readonly boundedRecoveryInputs = new Map<string, {
+    localId: string;
+    startedWorkReturnAdmitted?: true;
+    consumer?: ExecutionRunPendingInputConsumer;
+  }>();
   private readonly markerWriteChains = new Map<string, Promise<void>>();
   private readonly terminalMarkerWritePromises = new Map<string, Promise<void>>();
   /** What an Agent streams and its own record both reach a Run through one target, which knows what is already written. */
@@ -4132,25 +4139,46 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   private async publishWorkerUpdate(input: RetainedExecutionRunWorkerUpdate): Promise<void> {
-    if (input.parentRunId && shouldWakeParentForExecutionRunUpdate(input)) {
-      const session = this.sessionInteractionHost?.session;
-      if (session?.sessionId !== input.sessionId || !session.enqueueSessionUserMessageWithDisposition) return;
-      try {
-        const result = await session.enqueueSessionUserMessageWithDisposition({
-          localId: input.localId,
-          text: renderWorkerUpdatePromptBlockV1(input.update),
-          recipient: { kind: 'execution_run', runId: input.parentRunId },
-          requestedAction: { v: 1, kind: 'enqueue' },
-          inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, input.actionRequestAttributionV1,
-            input.causalPermissionAuthority?.admittedPermissionCeiling),
-        });
-        if (result.status === 'accepted' || result.status === 'alreadyAccepted') {
-          this.projectWorkerUpdate(input).acknowledgeAccepted();
-        } else {
-          logger.warn('[EXECUTION RUN] Exact parent completion admission unavailable', { runId: input.parentRunId, code: result.code });
+    if (input.parentRunId) {
+      // Only the owning Session can admit a new input for a Run.
+      if (this.sessionInteractionHost?.session.hasOwnerMetadataAuthority?.() === false) return;
+      const publishLiveObservation = input.update.ownerState === 'running';
+      let returnedAnswer: SessionInputReturnedAnswerV1 | undefined;
+      if (!publishLiveObservation) {
+        const { workerId } = input.update;
+        let source = this.runs.get(workerId);
+        if (!source) {
+          try {
+            // A replacement host may replay the sealed report before hydrating the Run.
+            source = (await readRetainedExecutionRunRecord(workerId))?.state;
+          } catch {
+            logger.warn('[EXECUTION RUN] Retained return source could not be read', { runId: workerId });
+            return;
+          }
         }
-      } catch {
-        logger.warn('[EXECUTION RUN] Exact parent completion admission failed', { runId: input.parentRunId });
+        const originalRequest = readRetainedExecutionRunStarter(source)?.requestLocalId;
+        const outcome = input.update.ownerState === 'succeeded' ? 'answer'
+          : input.update.ownerState === 'cancelled' ? 'cancelled' : 'failed';
+        returnedAnswer = {
+          startedWork: { kind: 'execution_run', sessionId: input.sessionId, runId: workerId, localId: input.localId },
+          ...(originalRequest ? { requestSessionId: input.sessionId, requestLocalId: originalRequest } : {}),
+          outcome,
+          delivery: 'wake',
+        };
+      }
+      const disposition = await this.enqueueExecutionRunReturn({
+        sessionId: input.sessionId, runId: input.parentRunId, localId: input.localId,
+        text: renderWorkerUpdatePromptBlockV1(input.update),
+        ...(publishLiveObservation ? { liveObservation: true } : {}),
+        ...(returnedAnswer ? { returnedAnswer } : {}),
+        actionRequestAttributionV1: input.actionRequestAttributionV1,
+        causalPermissionAuthority: input.causalPermissionAuthority,
+      }, async () => {
+        if (this.workerUpdates.has(input.localId)) await this.publishWorkerUpdate(input);
+      });
+      // Closed settles this occurrence only. A quiet update has a different identity from the final report.
+      if (disposition !== 'unavailable') {
+        this.projectWorkerUpdate(input).acknowledgeAccepted();
       }
       return;
     }
@@ -4162,6 +4190,55 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       // Keep sealed custody. Ordinary intake retries the same transcript identity.
       logger.warn('[EXECUTION RUN] Parent completion card publication unavailable', { sessionId: input.sessionId });
     }
+  }
+
+  private async enqueueExecutionRunReturn(input: Readonly<{
+    sessionId: string;
+    runId: string;
+    localId: string;
+    text: string;
+    liveObservation?: true;
+    returnedAnswer?: SessionInputReturnedAnswerV1;
+    actionRequestAttributionV1?: ExecutionRunManagerStartParams['actionRequestAttributionV1'];
+    causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+  }>, retryAfterRetirement?: () => Promise<void>): Promise<'accepted' | 'closed' | 'unavailable'> {
+    const { runId, localId } = input;
+    const session = this.sessionInteractionHost?.session;
+    if (session?.sessionId !== input.sessionId || !session.enqueueSessionUserMessageWithDisposition) return 'unavailable';
+    try {
+      if (!this.controllers.has(runId)) await this.recoverRetainedRun(runId);
+      const starter = this.runs.get(runId);
+      if (!starter || starter.sessionId !== input.sessionId) return 'unavailable';
+      if (input.liveObservation && starter.status !== 'running') return 'closed';
+      const retiring = this.controllers.get(runId);
+      const requestedAction = resolveExecutionRunReturnAction(starter, retiring ?? null);
+      if (requestedAction.kind === 'recovering') {
+        if (retiring && retryAfterRetirement) {
+          // Releasing the Run's Pending consumer must finish before this promise settles.
+          void retiring.terminalPromise.then(async () => {
+            if (!this.disposePromise && this.controllers.get(runId) !== retiring) await retryAfterRetirement();
+          }).catch(() => logger.warn('[EXECUTION RUN] Exact return admission retry failed', { runId }));
+        }
+        return 'unavailable';
+      }
+      if (requestedAction.kind === 'closed') return 'closed';
+      const admission = buildTrustedHostSessionInputAdmissionV1(null, input.actionRequestAttributionV1,
+        input.causalPermissionAuthority?.admittedPermissionCeiling);
+      const result = await session.enqueueSessionUserMessageWithDisposition({
+        localId,
+        text: input.text,
+        recipient: { kind: 'execution_run', runId },
+        requestedAction,
+        inputAdmission: input.returnedAnswer ? {
+          ...admission, request: { ...admission.request, returnedAnswer: input.returnedAnswer },
+        } : admission,
+      });
+      if (result.status === 'accepted' || result.status === 'alreadyAccepted') return 'accepted';
+      logger.warn('[EXECUTION RUN] Exact return admission unavailable', { runId, code: result.code });
+    } catch {
+      logger.warn('[EXECUTION RUN] Exact return admission failed', { runId });
+    }
+    return 'unavailable';
   }
 
   /**
@@ -4221,8 +4298,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   private projectWorkerUpdate(input: RetainedExecutionRunWorkerUpdate): Extract<HostContextOnlySourceInput, { kind: 'worker_update' }> {
+    const requestLocalId = readRetainedExecutionRunStarter(this.runs.get(input.update.workerId))?.requestLocalId;
     return {
       kind: 'worker_update', localId: input.localId, update: input.update,
+      ...(requestLocalId ? { requestLocalId } : {}),
       ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}),
       ...(input.causalPermissionAuthority ? { causalPermissionAuthority: input.causalPermissionAuthority } : {}),
       recheckAdmission: async (signal) => !signal.aborted && this.workerUpdates.get(input.localId) === input,
@@ -4245,6 +4324,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const pending = this.findWorkerUpdateWake(sessionId);
     if (!pending) return null;
     this.takenWorkerUpdateWakes.add(pending.localId);
+    if (!this.runs.has(pending.update.workerId)) await this.recoverRetainedRun(pending.update.workerId);
+    if (signal.aborted) {
+      this.takenWorkerUpdateWakes.delete(pending.localId);
+      return null;
+    }
     return this.projectWorkerUpdate(pending);
   }
 
@@ -4253,7 +4337,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (input.signal.aborted) return [];
     const prepared: PreparedWorkerContextItem[] = [];
     for (const pending of this.workerUpdates.values()) {
-      if (pending.sessionId !== sessionId || (pending.parentRunId && shouldWakeParentForExecutionRunUpdate(pending))) continue;
+      if (pending.sessionId !== sessionId || pending.parentRunId) continue;
       const source = this.projectWorkerUpdate(pending);
       prepared.push({ localId: pending.localId, update: pending.update, recheckAdmission: source.recheckAdmission, acknowledgeAccepted: source.acknowledgeAccepted });
     }
@@ -5053,6 +5137,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       resolve: () => void;
       reject: (error: Error) => void;
       checkpointInputWork: () => Promise<void>;
+      requestLocalId?: string;
     }>;
   }, profileCatalog = this.executionRunProfileCatalog): Promise<void> {
     const { runId, sidechainId } = args;
@@ -5345,6 +5430,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           },
           initialSenderLimits: params.pendingInput?.senderLimits,
           initialInputAdmission: {
+            requestLocalId: params.requestLocalId,
             resolve: resolveAdmission,
             reject: rejectAdmission,
             checkpointInputWork: () => this.writeActivityMarker(runId, this.getNowMs(), { force: true, checkpointOnly: true }),
@@ -5714,25 +5800,31 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         || (inputController.runtimeId !== null && inputController.backend.interaction == null);
     };
 
+    // A report admitted while the starter worked keeps its original Pending action.
+    const isLateReturn = (entry: typeof queued[number]) => entry.status === 'queued'
+      && entry.requestedAction?.kind === 'enqueue' && entry.startedWorkReturnAdmitted === true;
+    const isExplicitRecovery = (entry: typeof queued[number]) => entry.status === 'queued'
+      && entry.requestedAction?.kind === 'recover_execution_run';
     const pendingRun = this.runs.get(runId);
     let waitingForNativeExit = false;
     if (pendingRun?.sessionId === host.sessionId && pendingRun.runClass === 'bounded') {
-      const recovery = queued.find(entry => entry.status === 'queued'
-        && entry.requestedAction?.kind === 'recover_execution_run');
-      const lifecycle = resolveExecutionRunLifecycle(pendingRun, this.controllers.get(runId) ?? null).projection.state;
-      // Explicit recovery can deliver to a retained checkpoint through the Pending claim owner.
-      if (recovery && lifecycle === 'recoverable_with_input') {
-        for (const entry of statuses) {
-          if (entry.status === 'queued' && entry.requestedAction?.kind !== 'recover_execution_run') {
-            await block(entry.localId);
+      const controller = this.controllers.get(runId) ?? null;
+      const returnAction = resolveExecutionRunReturnAction(pendingRun, controller);
+      if (resolveExecutionRunLifecycle(pendingRun, controller).projection.state === 'recoverable_with_input') {
+        const recovery = queued.find(isExplicitRecovery)
+          ?? (returnAction.kind === 'recover_execution_run' ? queued.find(isLateReturn) : undefined);
+        if (recovery) {
+          for (const entry of queued) {
+            if (entry.status === 'queued' && !isExplicitRecovery(entry)
+                && !(returnAction.kind === 'recover_execution_run' && isLateReturn(entry))) await block(entry.localId);
           }
+          this.attachBoundedRunRecoveryInput(runId, recovery, pendingRun.sidechainId);
+          return;
         }
-        this.attachBoundedRunRecoveryInput(runId, recovery.localId, pendingRun.sidechainId);
-        return;
       }
       if (this.boundedRecoveryInputs.has(runId)) return;
-      // On an unconfirmed exit the retired controller remains registered; keep explicit recovery queued.
-      waitingForNativeExit = pendingRun.status === 'succeeded' && lifecycle === 'recovering';
+      // An unconfirmed exit keeps the previous controller registered and only its recoveries waiting.
+      waitingForNativeExit = returnAction.kind === 'recovering';
     }
     let shouldBlock = isPositivelyUnavailable();
     const run = this.runs.get(runId);
@@ -5765,7 +5857,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
     if (!shouldBlock) return;
     for (const entry of queued) {
-      if (waitingForNativeExit && entry.status === 'queued' && entry.requestedAction?.kind === 'recover_execution_run') continue;
+      if (waitingForNativeExit && (isExplicitRecovery(entry) || isLateReturn(entry))) continue;
       await block(entry.localId);
     }
   }
@@ -5794,12 +5886,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   /** One exact claimed recovery input; controller creation and dispatch remain in send. */
-  private attachBoundedRunRecoveryInput(runId: string, localId: string, sidechainId: string): void {
+  private attachBoundedRunRecoveryInput(
+    runId: string, status: Readonly<{ localId: string; startedWorkReturnAdmitted?: true }>, sidechainId: string,
+  ): void {
+    const { localId, startedWorkReturnAdmitted } = status;
     const session = this.sessionInteractionHost?.session;
     if (!session?.bindExecutionRunPendingInput) return;
     const existing = this.boundedRecoveryInputs.get(runId);
     if (existing) { existing.consumer?.wake(); return; }
-    const entry: { localId: string; consumer?: ExecutionRunPendingInputConsumer } = { localId };
+    const entry: { localId: string; startedWorkReturnAdmitted?: true; consumer?: ExecutionRunPendingInputConsumer } = {
+      localId, ...(startedWorkReturnAdmitted ? { startedWorkReturnAdmitted } : {}),
+    };
     this.boundedRecoveryInputs.set(runId, entry);
     let observe: (outcome: SessionProviderInputOutcome) => void = () => {};
     const isCurrent = () => !this.disposePromise && this.boundedRecoveryInputs.get(runId) === entry;
@@ -5831,7 +5928,21 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       delivery: {
         subscribeProviderInputOutcomes: handler => { observe = handler; return () => { observe = () => {}; }; },
         deliver: async (input, signal) => {
-          if (input.localId !== localId || input.pendingRequestedAction?.kind !== 'recover_execution_run') {
+          const action = input.pendingRequestedAction?.kind;
+          if (input.localId !== localId || action !== 'recover_execution_run' && action !== 'enqueue') {
+            return { status: 'rejected_before_effect', reason: 'provider_unavailable_before_acceptance',
+              diagnostic: { code: 'execution_run_not_allowed', severity: 'error' }, retryable: false };
+          }
+          const receipt = input.inputAdmissionReceipt;
+          let reporting = findExecutionRunReturnSource(this.runs, runId, input.localId, receipt);
+          // Home may claim an admitted return before this replacement host has restored its producer.
+          if (!reporting && receipt?.issuer === 'authenticatedMachine' && receipt.startedWorkReturn?.kind === 'execution_run') {
+            await this.recoverRetainedRun(receipt.startedWorkReturn.runId);
+            reporting = findExecutionRunReturnSource(this.runs, runId, input.localId, receipt);
+          }
+          const run = this.runs.get(runId);
+          if (!reporting && (action === 'enqueue' || startedWorkReturnAdmitted || isExecutionRunTerminalWorkerUpdateId(localId))
+            || reporting && (!run || resolveExecutionRunReturnAction(run, this.controllers.get(runId) ?? null).kind !== 'recover_execution_run')) {
             return { status: 'rejected_before_effect', reason: 'provider_unavailable_before_acceptance',
               diagnostic: { code: 'execution_run_not_allowed', severity: 'error' }, retryable: false };
           }
@@ -5845,8 +5956,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           // Begin observation only after this input is claimed. A queued row
           // correctly reads not_accepted and must not retire its binding early.
           void acceptance.then(retireRecoveryInput);
-          const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
+          const admittedAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
+          const causalPermissionAuthority = admittedAuthority && withWorkSource(admittedAuthority, reporting?.launch?.workPermissionAuthority?.sourceAuthority);
           const result = await this.takeTurn(runId, { message: input.content.text, localInputId: localId, resume: true, signal,
+            requestLocalId: readRetainedExecutionRunStarter(reporting)?.requestLocalId,
+            ...(reporting ? { admittedRun: run } : {}),
             ...(structuredInput ? { structuredInput } : {}),
             ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
             requestedBy: input.actionRequestAttributionV1 ?? 'not_named',
@@ -6061,8 +6175,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
     try {
       const recoveryInput = this.boundedRecoveryInputs.get(runId);
-      this.boundedRecoveryInputs.delete(runId);
-      await recoveryInput?.consumer?.dispose();
+      const alreadyFinishedReturn = intent === 'explicit_stop' && this.runs.get(runId)?.status === 'succeeded'
+        && recoveryInput?.startedWorkReturnAdmitted === true;
+      if (!alreadyFinishedReturn) {
+        this.boundedRecoveryInputs.delete(runId);
+        await recoveryInput?.consumer?.dispose();
+      }
       const controller = this.controllers.get(runId);
       if (controller?.kind === 'backend' && controller.delegatedTurn && !this.terminalMarkerWritePromises.has(runId)) {
         const custody = controller.delegatedTurn;

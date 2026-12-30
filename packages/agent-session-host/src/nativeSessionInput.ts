@@ -14,6 +14,7 @@ import type { RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
 export type NativeInputCorrelation = Readonly<{
     discussionAddressing?: DiscussionAddressingV1;
     actionRequestAttributionV1?: ActionRequestAttributionV1;
+    requestLocalId?: string;
     sealedGitIdentityV1?: string;
     inputId: string;
     turnId: string;
@@ -115,6 +116,7 @@ export function createNativeAgentTurnAdmissionWitness(
     }
     return Object.freeze({
         inputId: correlation.inputId,
+        ...(correlation.requestLocalId ? { requestLocalId: correlation.requestLocalId } : {}),
         ...(correlation.discussionAddressing ? { discussionAddressing: Object.freeze({ ...correlation.discussionAddressing }) } : {}),
         ...(correlation.actionRequestAttributionV1 ? {
             actionRequestAttributionV1: materializeActionRequestAttributionV1(correlation.actionRequestAttributionV1),
@@ -168,6 +170,7 @@ export function resolveNativeInputCorrelation(
     }
     return Object.freeze({
         inputId,
+        ...(meta?.requestLocalId ? { requestLocalId: meta.requestLocalId } : {}),
         ...(discussionAddressing ? { discussionAddressing: Object.freeze({ ...discussionAddressing }) } : {}),
         ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
         ...(meta?.sealedGitIdentityV1 ? { sealedGitIdentityV1: meta.sealedGitIdentityV1 } : {}),

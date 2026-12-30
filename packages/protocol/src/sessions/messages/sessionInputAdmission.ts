@@ -350,6 +350,7 @@ export const SessionInputSourceSessionV1Schema = lazyZodSchema(() => z.strictObj
   sourceSessionId: asProtocolZod(SessionIdSchema),
   sourceTurnId: TurnIdSchema,
   sourceInputId: z.optional(PendingLocalIdSchema),
+  requestLocalId: z.optional(PendingLocalIdSchema),
   via: z.enum(['action', 'mcp']),
   /** Host-private question context retained by Action approval/replay, never an authored query authority. */
   discussionAddressing: z.optional(DiscussionAddressingV1Schema),
@@ -386,17 +387,30 @@ export const SessionInputReplyIntentV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 export type SessionInputReplyIntentV1 = z.infer<typeof SessionInputReplyIntentV1Schema>;
 
-/** Original correlation and host-stamped sender; neither grants answer authority. */
+/** Exact occurrence of work started by the awaiting Session or Run. */
+export const SessionInputStartedWorkReturnV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('execution_run'),
+  sessionId: asProtocolZod(SessionIdSchema),
+  runId: z.string().check(z.minLength(1)),
+  localId: PendingLocalIdSchema,
+}));
+export type SessionInputStartedWorkReturnV1 = z.infer<typeof SessionInputStartedWorkReturnV1Schema>;
+
+/** A reply to an original input, or exact host-admitted work with no input to look up. */
 export const SessionInputReturnedAnswerV1Schema = lazyZodSchema(() => z.strictObject({
-  requestSessionId: asProtocolZod(SessionIdSchema),
-  requestLocalId: PendingLocalIdSchema,
+  requestSessionId: z.optional(asProtocolZod(SessionIdSchema)),
+  requestLocalId: z.optional(PendingLocalIdSchema),
+  startedWork: z.optional(SessionInputStartedWorkReturnV1Schema),
   outcome: z.enum(['answer', 'pass', 'failed', 'cancelled', 'terminal_no_result']),
   delivery: z.enum(['wake', 'next_turn']),
   /** Actual return publisher, supplied by the question/input owner even after its turn ends. */
   senderSessionId: z.optional(asProtocolZod(SessionIdSchema)),
   answeredBy: z.optional(SessionMessageProvenanceSchema),
   sourceMessageRef: z.optional(SessionMessageRefV1Schema),
-}));
+}).check(z.refine(answer =>
+  Boolean(answer.requestSessionId) === Boolean(answer.requestLocalId)
+  && (Boolean(answer.requestSessionId) || answer.startedWork !== undefined),
+'Returned work requires an exact original request or a host-stamped occurrence')));
 export type SessionInputReturnedAnswerV1 = z.infer<typeof SessionInputReturnedAnswerV1Schema>;
 
 /** Protected origin only: display attribution must never select receiver policy. */
@@ -426,6 +440,10 @@ function refineProtectedInputCommon(
   value: z.infer<typeof SessionInputProtectedCommonV1Schema>,
   context: z.core.$RefinementCtx,
 ): void {
+  if (value.returnedAnswer?.startedWork && (value.producer !== 'sessionAction'
+    || value.caller?.kind !== 'host' || value.sourceSession || value.returnedAnswer.senderSessionId)) {
+    context.addIssue({ code: 'custom', path: ['returnedAnswer', 'startedWork'], message: 'A started work return requires host admission' });
+  }
   if (value.followDeliveryV1) {
     if (value.returnedAnswer || value.replyIntent && !value.discussionAddressing || value.sourceAuthority || value.automation
       || value.producer !== 'sessionAction'
@@ -782,6 +800,7 @@ export function assertSessionInputAdmissionReceiptForRequestV1(params: Readonly<
     throw new TypeError('Account admission receipts cannot attest plugin, source, or Automation input');
   }
   assertFollowInputReceipt(params.request, receipt);
+  assertSessionInputStartedWorkReturnV1(params.request.returnedAnswer, receipt);
   assertDiscussionInputReceipt(params.request, receipt);
   return receipt;
 }
@@ -796,8 +815,22 @@ export function assertSessionInputAdmissionReceiptForRequest(params: Readonly<{
     throw new TypeError('Account admission receipts cannot attest protected Workflow input');
   }
   if (request.v === 1) assertFollowInputReceipt(request, receipt);
+  assertSessionInputStartedWorkReturnV1(request.v === 1 ? request.returnedAnswer : undefined, receipt);
   assertDiscussionInputReceipt(request, receipt);
   return receipt;
+}
+
+export function assertSessionInputStartedWorkReturnV1(
+  answer: SessionInputReturnedAnswerV1 | undefined,
+  receipt: SessionInputAdmissionReceiptV1 | undefined,
+): void {
+  const claimed = answer?.startedWork;
+  const admitted = receipt?.issuer === 'authenticatedMachine' ? receipt.startedWorkReturn : undefined;
+  if (!claimed && !admitted) return;
+  if (!claimed || !admitted || serializeCanonicalJsonForSessionMutationEqualityV1(claimed)
+    !== serializeCanonicalJsonForSessionMutationEqualityV1(admitted)) {
+    throw new TypeError('Returned work does not match the authenticated occurrence');
+  }
 }
 
 function assertFollowInputReceipt(request: SessionInputRequestV1, receipt: SessionInputAdmissionReceiptV1): void {
@@ -1038,6 +1071,7 @@ export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discri
     ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
     ...SESSION_FOLLOW_INPUT_RECEIPT_FIELDS_V1,
     discussionAddressing: z.optional(DiscussionAddressingV1Schema),
+    startedWorkReturn: z.optional(SessionInputStartedWorkReturnV1Schema),
     callerInputConstraints: zMini.optional(CallerInputConstraintsV1Schema),
     /** Home authenticated a present person for the original signed input. */
     verifiedPresentUser: z.optional(z.literal(true)),

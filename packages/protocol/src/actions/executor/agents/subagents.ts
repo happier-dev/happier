@@ -1,6 +1,6 @@
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
-import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
+import { resolveExecutionRunLaunchOrigin, resolveWaitingExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission } from '../callerContext.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES, defaultExecutionRunPermissionMode } from '../../executionRunActionPermissionMode.js';
 import { resolveRunStartModelAndConfig } from '../agentStartAdmission.js';
@@ -198,7 +198,9 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                   ...(data.notifyParentOnCompletion !== undefined
                     ? { notifyParentOnCompletion: data.notifyParentOnCompletion }
                     : {}),
-                  launchOrigin: resolveExecutionRunLaunchOrigin(ctx),
+                  launchOrigin: actionId === 'subagents.delegate.start'
+                    ? resolveWaitingExecutionRunLaunchOrigin(ctx, sessionId)
+                    : resolveExecutionRunLaunchOrigin(ctx),
                   ...(typeof data.profileId === 'string' && data.profileSourceCustody
                     ? {
                         profileId: data.profileId,

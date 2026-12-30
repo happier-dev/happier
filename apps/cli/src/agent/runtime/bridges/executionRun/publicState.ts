@@ -1,7 +1,7 @@
 import { EXECUTION_RUN_TOOL_REFUSED, ExecutionRunPublicStateSchema, ExecutionRunSessionUpdateStateSchema, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectExecutionRunRequestedConfiguration, projectExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import type { ExecutionRunInputTurnV1, ExecutionRunPublicState } from '@happier-dev/protocol';
+import type { ExecutionRunInputTurnV1, ExecutionRunLaunchOrigin, ExecutionRunPublicState } from '@happier-dev/protocol';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import type { ExecutionRunState } from './executionRunTypes';
@@ -50,6 +50,13 @@ export function readExecutionRunUsageLimitWait(
   return run.usageLimitRecovery;
 }
 
+export function projectExecutionRunPublicLaunchOrigin(run: ExecutionRunState): ExecutionRunLaunchOrigin | undefined {
+  const origin = run.launch?.launchOrigin;
+  if (!origin || !('startedBy' in origin)) return origin;
+  const { startedBy: _privateStarter, ...publicOrigin } = origin;
+  return publicOrigin;
+}
+
 /** The same owner projection serves retained readers and live controller reads. */
 export function projectExecutionRunPublicState(
   run: ExecutionRunState,
@@ -78,13 +85,14 @@ export function projectExecutionRunPublicState(
     run.intent === 'side_question' ? run.effectiveEngine?.modelId ?? sideQuestionMeta?.modelId : undefined,
   );
   const startedByAccountId = run.sessionId ? run.personStarterAccountId : undefined;
+  const launchOrigin = projectExecutionRunPublicLaunchOrigin(run);
   return ExecutionRunPublicStateSchema.parse({
     runId: run.runId, callId: run.callId, sidechainId: run.sidechainId, intent: run.intent,
     ...(run.originWorkflowRunId ? { originWorkflowRunId: run.originWorkflowRunId } : {}),
     ...(run.workflowOwnsRunFailure ? { workflowOwnsRunFailure: run.workflowOwnsRunFailure } : {}),
     ...(startedByAccountId ? { startedByAccountId } : {}),
     backendTarget: run.backendTarget, ...(run.display ? { display: run.display } : {}),
-    ...(run.launch?.launchOrigin ? { launchOrigin: run.launch.launchOrigin } : {}),
+    ...(launchOrigin ? { launchOrigin } : {}),
     ...(run.profileId ? { profileId: run.profileId } : {}),
     ...(run.profileSourceCustody ? { profileSourceCustody: run.profileSourceCustody } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),

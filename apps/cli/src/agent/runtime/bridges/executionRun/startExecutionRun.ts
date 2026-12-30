@@ -239,11 +239,13 @@ function receivesAttachedHelperQuietReport(params: ExecutionRunManagerStartParam
 
 /** The start's own choice, or the default for a start that does not say. */
 export function resolveExecutionRunNotifyParent(params: ExecutionRunManagerStartParams): boolean {
+  if (params.notifyParentOnCompletion !== undefined) return params.notifyParentOnCompletion;
+  if (params.workerUpdateParentRunId) return true;
   const origin = resolveRetainedLaunchOrigin(params);
-  return params.notifyParentOnCompletion ?? resolveExecutionRunNotifyParentDefaultV1({
+  return resolveExecutionRunNotifyParentDefaultV1({
     runClass: params.runClass,
     accountDefault: params.accountSettings?.executionRunsNotifyParentOnCompletionDefault === true,
-    launchedBySession: origin?.kind === 'session' && origin.sessionId === params.sessionId && !params.workerUpdateParentRunId,
+    launchedBySession: origin?.kind === 'session' && origin.sessionId === params.sessionId,
   });
 }
 

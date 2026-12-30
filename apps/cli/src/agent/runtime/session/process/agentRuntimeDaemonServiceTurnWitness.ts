@@ -30,6 +30,7 @@ export const AgentRuntimeDaemonServiceTurnWitnessV1Schema =
     turnId: OpaqueIdSchema,
     inputId: OpaqueIdSchema,
     sourceInputId: z.optional(z.nullable(OpaqueIdSchema)),
+    requestLocalId: z.optional(OpaqueIdSchema),
     nativeRealtimeAdmission: z.optional(NativeRealtimeInputAdmissionV1Schema),
     discussionAddressing: z.optional(asHostProtocolZod(DiscussionAddressingV1Schema)),
     userMessageSeq:
@@ -80,6 +81,7 @@ export function projectAgentRuntimeDaemonServiceTurnWitnessV1(
     turnId: witness.turnId,
     inputId: witness.inputId,
     ...(witness.sourceInputId === undefined ? {} : { sourceInputId: witness.sourceInputId }),
+    ...(witness.requestLocalId ? { requestLocalId: witness.requestLocalId } : {}),
     ...(witness.nativeRealtimeAdmission ? { nativeRealtimeAdmission: witness.nativeRealtimeAdmission } : {}),
     ...(witness.discussionAddressing ? { discussionAddressing: witness.discussionAddressing } : {}),
     userMessageSeq: witness.userMessageSeq,

@@ -2018,6 +2018,8 @@ export async function runPermissionModePromptLoop(opts: {
         const promptDeliveryMeta = {
           ...(message.message.discussionAddressing ? { discussionAddressing: message.message.discussionAddressing } : {}),
           ...(requestedBy ? { actionRequestAttributionV1: requestedBy } : {}),
+          ...(hostContextOnly?.kind === 'worker_update' && hostContextOnly.requestLocalId
+            ? { requestLocalId: hostContextOnly.requestLocalId } : {}),
           ...(message.message.sealedGitIdentityV1 ? { sealedGitIdentityV1: message.message.sealedGitIdentityV1 } : {}),
           ...(localId === null ? {} : { localId }),
           ...(localIds.length === 0 ? {} : { localIds }),

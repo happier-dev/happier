@@ -196,6 +196,26 @@ describe('session input admission metadata', () => {
     expect(protocol.SessionInputRequestV1Schema.safeParse({ ...returned, returnedAnswer: { ...returnedAnswer, resetCheckIn: true } }).success).toBe(false);
     expect(protocol.requiresAuthenticatedMachineAdmissionForSessionInputV1(protocol.SessionInputRequestV1Schema.parse(returned))).toBe(true);
   });
+  it('admits a child Run result without an original request only for its authenticated publisher', () => {
+    const readRequest = (returnedAnswer: unknown) => protocol.SessionInputRequestV1Schema.parse({
+      v: 1, producer: 'sessionAction', caller: { kind: 'host' }, permission: {}, returnedAnswer,
+    });
+    const answer = { outcome: 'answer', delivery: 'wake',
+      startedWork: { kind: 'execution_run', sessionId: 'session', runId: 'child-run', localId: 'child-result' } };
+    const request = readRequest(answer);
+    const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedMachine', startedWorkReturn: answer.startedWork };
+    const authority = protocol.settleSessionInputRequestV1({ request,
+      currentSessionPermissionCeiling: 'default', inputAdmissionReceipt });
+    expect(authority.returnedAnswer).toEqual(answer);
+    expect(() => protocol.assertSessionInputAdmissionReceiptForRequestV1({ request, inputAdmissionReceipt: {
+      v: 1, issuer: 'authenticatedAccount', actorAccountId: 'second-person', sessionRelationship: 'sharedEditor',
+    } })).toThrow();
+    expect(() => protocol.assertSessionInputAdmissionReceiptForRequestV1({ request,
+      inputAdmissionReceipt: { ...inputAdmissionReceipt, startedWorkReturn: { ...answer.startedWork, runId: 'another-run' } },
+    })).toThrow();
+    expect(() => readRequest({ ...answer, requestLocalId: 'unbound-request' })).toThrow();
+    expect(() => readRequest({ ...answer, startedWork: undefined })).toThrow();
+  });
   it('preserves a strict server-admitted exact Machine target without admitting content or credentials', () => {
     const target = { homeId: 'home', accountId: 'requester', sessionId: 'session', machineId: 'machine', installationId: 'installation' };
     const receipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'requester', sessionRelationship: 'owner', admittedTarget: target };

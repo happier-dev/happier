@@ -2434,6 +2434,8 @@ export async function sendSessionMessage(
         requestedAction,
         ...(nextTurnNote ? { nextTurnNote } : {}),
         ...(replyAdmission ? { reply: replyAdmission } : {}),
+        ...(protectedAdmission?.request.v === 1 && protectedAdmission.request.returnedAnswer?.startedWork
+          ? { startedWorkReturn: protectedAdmission.request.returnedAnswer.startedWork } : {}),
         ...(protectedAdmission?.request.v === 1 && protectedAdmission.request.followDeliveryV1
           ? { followDeliveryV1: protectedAdmission.request.followDeliveryV1,
             ...(params.followSources ? { followSources: [...params.followSources] } : {}) } : {}),

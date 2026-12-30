@@ -3,7 +3,9 @@ import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messag
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { isConditionalPendingSteerClaim, TEAM_ACCESS_REMOVED } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
-import { readSessionInputCausalPermissionAuthorityV1, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import {
+    readSessionInputCausalPermissionAuthorityV1, readSessionInputAuthority, type SessionInputAdmissionReceiptV1,
+} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readSessionInputForgeEvidenceV1, resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { ExecutionRunError, ExecutionRunResultContractV1, SessionRunPromptContextV1 } from '@happier-dev/protocol';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -31,6 +33,7 @@ import type { createDirectCredentialWithdrawalError } from '@/session/services/s
 import { createAssistantTurnOutput } from '../messages/assistantTurnOutput';
 import { dispatchExecutionRunInput, withWorkSource } from '../takeExecutionRunInput';
 import { deriveExecutionRunWorkerUpdateLocalId } from '../executionRunWorkerUpdate';
+import { readRetainedExecutionRunStarter } from '../retainedState';
 import {
     appendExecutionRunControllerHostBarrier, raceExecutionRunControllerFailure, throwIfExecutionRunControllerFailed,
 } from '@/agent/executionRuns/controllers/failureSignal';
@@ -121,15 +124,29 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     }>;
 }>;
 
-/**
- * The outside source of work the host itself goes on with: this Run's, or that of the child Run whose report it hands
- * over. The host knows its own input by id; an input only names its producer. Anybody else's input is new work.
- */
-function readContinuedWorkSource({ controller, runId, runs }: RetainedExecutionRunInputDeliveryOptions, localId: string) {
-    const reporting = [...runs.values()].find(run => run.parentRunId === runId && run.terminalOccurrenceId
-        && deriveExecutionRunWorkerUpdateLocalId(run.terminalOccurrenceId) === localId);
-    if (!reporting && localId !== controller.pendingHostInput && localId !== controller.initialHostInput) return undefined;
-    return reporting?.launch?.workPermissionAuthority?.sourceAuthority ?? runs.get(runId)?.launch?.workPermissionAuthority?.sourceAuthority;
+/** Locate the retained child named by Home's existing returned-answer admission. */
+export function findExecutionRunReturnSource(
+    runs: ReadonlyMap<string, ExecutionRunState>,
+    runId: string,
+    localId: string,
+    receipt: SessionInputAdmissionReceiptV1 | null | undefined,
+) {
+    const source = receipt?.issuer === 'authenticatedMachine' ? receipt.startedWorkReturn : undefined;
+    if (source?.kind !== 'execution_run' || source.localId !== localId || runs.get(runId)?.sessionId !== source.sessionId) return undefined;
+    const run = runs.get(source.runId);
+    return run?.parentRunId === runId && run.sessionId === source.sessionId && run.terminalOccurrenceId
+        && deriveExecutionRunWorkerUpdateLocalId(run.terminalOccurrenceId) === source.localId ? run : undefined;
+}
+
+function readContinuedWork(
+    { controller, runId, runs }: RetainedExecutionRunInputDeliveryOptions,
+    localId: string,
+    receipt: SessionInputAdmissionReceiptV1 | null | undefined,
+) {
+    const reporting = findExecutionRunReturnSource(runs, runId, localId, receipt);
+    if (reporting) return reporting;
+    if (localId === controller.pendingHostInput || localId === controller.initialHostInput) return runs.get(runId);
+    return undefined;
 }
 
 /** Observe the turn lifecycle independently of the transport that delivers input. */
@@ -550,7 +567,9 @@ export function createRetainedExecutionRunInputDelivery(
         const provenance = resolveSessionInputPromptProvenanceV1(input.meta);
         const authority = readSessionInputAuthority(input.meta, 'stored');
         const admittedAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
-        const causalPermissionAuthority = admittedAuthority && withWorkSource(admittedAuthority, readContinuedWorkSource(options, localId));
+        const continuedWork = readContinuedWork(options, localId, input.inputAdmissionReceipt);
+        const causalPermissionAuthority = admittedAuthority && withWorkSource(admittedAuthority, continuedWork?.launch?.workPermissionAuthority?.sourceAuthority);
+        const requestLocalId = readRetainedExecutionRunStarter(continuedWork)?.requestLocalId;
         const senderLimits = input.inputAdmissionReceipt?.callerInputConstraints;
         const returnedAnswer = authority?.v === 1 ? authority.returnedAnswer : undefined;
         const sessionRunContext = !contextInitialized ? options.sessionRunContext : undefined;
@@ -616,6 +635,7 @@ export function createRetainedExecutionRunInputDelivery(
 
         const meta = {
             localId,
+            ...(requestLocalId ? { requestLocalId } : {}),
             ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
             ...(senderLimits ? { senderLimits } : {}),
             ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}),

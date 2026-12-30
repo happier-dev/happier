@@ -609,8 +609,8 @@ export async function isExecutionRunTerminalDeliveredToParent(input: Readonly<{
   if (record === null || record.state.sessionId !== input.sessionId
     || record.state.terminalOccurrenceId !== input.terminalEventId || record.terminalEventId !== undefined) return false;
   const report = composeExecutionRunWorkerUpdate(record.state, input.terminalEventId);
-  // Exact Run wake reports transfer custody to Pending before provider acceptance.
-  return report !== null && !(report.parentRunId && report.wakeParent);
+  // Exact Run returns transfer custody to Pending before provider acceptance.
+  return report !== null && !report.parentRunId;
 }
 
 export async function retainExecutionRunState(state: ExecutionRunState, terminalWorkerUpdate?: RetainedExecutionRunWorkerUpdate,
@@ -1172,7 +1172,7 @@ export async function readPendingExecutionRunWorkerUpdates(
 
 /** A finished Run's result this Session is to go on with, which no runner of it has handed over yet. */
 export async function isExecutionRunResultWaitingForSession(sessionId: string): Promise<boolean> {
-  return (await readPendingExecutionRunWorkerUpdates()).some(update => update.sessionId === sessionId
+  return (await readPendingExecutionRunWorkerUpdates()).some(update => update.sessionId === sessionId && !update.parentRunId
     && shouldWakeParentForExecutionRunUpdate(update));
 }
 

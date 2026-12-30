@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createRetainedExecutionRunTranscriptAppender } from '@/daemon/executionRunRegistry';
 import { logger } from '@/ui/logger';
 import { readExecutionRunErrorCode } from './errors';
+import { projectExecutionRunPublicLaunchOrigin } from './publicState';
 import { prepareAcpTranscriptDispatch, type TranscriptDispatchToolMaps } from '@/api/session/outbound/prepareAcpTranscriptDispatch';
 import { resolveAcpSessionMessageRole } from '@/api/session/messageRole';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
@@ -147,6 +148,7 @@ export function buildExecutionRunTranscriptCall(
   run: ExecutionRunState & Pick<ExecutionRunStartResult, 'requestedConfiguration' | 'resolvedSelection'>,
 ): ACPMessageData {
   const intentInput = projectExecutionRunTranscriptIntentInput(run.intentInput);
+  const launchOrigin = projectExecutionRunPublicLaunchOrigin(run);
   return {
     type: 'tool-call',
     callId: run.callId,
@@ -158,7 +160,7 @@ export function buildExecutionRunTranscriptCall(
       instructions: run.instructions,
       ...(intentInput !== undefined ? { intentInput } : {}),
       ...(run.display ? { display: run.display } : {}),
-      ...(run.launch?.launchOrigin ? { launchOrigin: run.launch.launchOrigin } : {}),
+      ...(launchOrigin ? { launchOrigin } : {}),
       ...(run.requestedConfiguration ? { requestedConfiguration: run.requestedConfiguration } : {}),
       ...(run.resolvedSelection ? { resolvedSelection: run.resolvedSelection } : {}),
       permissionMode: run.permissionMode,

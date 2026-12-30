@@ -218,8 +218,10 @@ export function renderSessionInputContextBlockV1(params: Readonly<{
   }
   if (returnedAnswer) {
     lines.push('input_kind="returned_answer"');
-    lines.push(`request_session_id=${encodeContextIdentifier(returnedAnswer.requestSessionId)}`);
-    lines.push(renderRequestLocalIdField(returnedAnswer.requestLocalId));
+    if (returnedAnswer.requestSessionId !== undefined && returnedAnswer.requestLocalId !== undefined) {
+      lines.push(`request_session_id=${encodeContextIdentifier(returnedAnswer.requestSessionId)}`);
+      lines.push(renderRequestLocalIdField(returnedAnswer.requestLocalId));
+    }
     lines.push(`reply_outcome=${encodeContextValue(returnedAnswer.outcome)}`);
   }
   if (provenance.kind === 'happierSession') {

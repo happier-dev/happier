@@ -18,7 +18,7 @@ import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { buildAcpConfigOptionOverridesV1 } from '../sessions/metadata/metadataOverridesV1.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import type { AgentSessionConfigurationSnapshotV1 } from '../runtime/agentSessionConfigurationV1.js';
-import { ExecutionRunStartRequestSchema } from '../execution/runs/startRequest.js';
+import { ExecutionRunHostStartAdmissionRequestSchema, ExecutionRunStartRequestSchema } from '../execution/runs/startRequest.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
 import { projectActionWorkflowSelectionInputV1 } from './executor/agentStartAdmission.js';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
@@ -241,10 +241,10 @@ it.each(['ui', 'cli'] as const)('starts a Run with its Preset’s workspace limi
     permissionMode: 'yolo', presetId }, { ...UI_CALLER, surface });
   expect(await start()).toMatchObject({ ok: true });
   const requests = vi.mocked(deps.executionRunStart!).mock.calls;
-  expect(ExecutionRunStartRequestSchema.parse(requests[0]![1])).not.toHaveProperty('workspaceWrites', 'deny');
+  expect(ExecutionRunHostStartAdmissionRequestSchema.parse(requests[0]![1])).not.toHaveProperty('workspaceWrites', 'deny');
   workspaceWrites = 'deny';
   expect(await start()).toMatchObject({ ok: true });
-  expect(ExecutionRunStartRequestSchema.parse(requests[1]![1])).toMatchObject({ workspaceWrites: 'deny' });
+  expect(ExecutionRunHostStartAdmissionRequestSchema.parse(requests[1]![1])).toMatchObject({ workspaceWrites: 'deny' });
 });
 
 it('explains why a Run cannot start when its Preset is no longer visible', async () => {
@@ -336,7 +336,7 @@ it.each([
   expect(sessionId).toBe('s1');
   // The API-token route signs this request as strict JSON, which has no undefined values.
   if (testCase.name === 'Preset only') expect(() => createCanonicalJsonSigningInput(request)).not.toThrow();
-  const admitted = ExecutionRunStartRequestSchema.parse(request);
+  const admitted = ExecutionRunHostStartAdmissionRequestSchema.parse(request);
   expect(admitted.childSelection).toBe('model' in testCase ? 'agentDefault' : undefined);
   expect(admitted).toMatchObject({
     launchProfileId: presetId,
@@ -435,6 +435,26 @@ const START_CONTEXT = {
 const START_TARGET_KEY = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } });
 
 it.each([
+  { sourceInputId: 'original-request' },
+  { sourceInputId: 'worker-update-occurrence', requestLocalId: 'original-request' },
+])('retains the original request on an Agent delegation to the Run host ($sourceInputId)', async (source) => {
+  const deps = createDeps();
+  const response = await createActionExecutor(deps).execute('subagents.delegate.start', {
+    sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], instructions: 'Check the outcome',
+  }, {
+    ...RUN_DISPATCHER_CALLER, authority: 'account_automation', actionCaller: START_CONTEXT.caller,
+    sessionInputSource: { sourceSessionId: 's1', sourceTurnId: 'starting-turn', ...source, via: 'action' },
+  });
+
+  expect(response, JSON.stringify(response)).toMatchObject({ ok: true });
+  const request = ExecutionRunHostStartAdmissionRequestSchema.parse(vi.mocked(deps.executionRunStart!).mock.calls[0]?.[1]);
+  expect(request.launchOrigin).toMatchObject({
+    kind: 'session', sessionId: 's1', startedBy: { requestLocalId: 'original-request' },
+  });
+  expect(ExecutionRunStartRequestSchema.safeParse(request).success).toBe(false);
+});
+
+it.each([
   { actionId: 'execution.run.start', input: RUN_START_BASE },
   { actionId: 'subagents.delegate.start', input: { backendTargetKeys: [START_TARGET_KEY] } },
   { actionId: 'subagents.plan.start', input: { backendTargetKeys: [START_TARGET_KEY] } },
@@ -518,11 +538,11 @@ it.each([
   { actionId: 'subagents.plan.start', permissionMode: undefined, expected: 'read_only' },
   { actionId: 'subagents.delegate.start', permissionMode: undefined, expected: 'workspace_write' },
 ] as const)('dispatches $actionId with $permissionMode as $expected', async ({ actionId, permissionMode, expected }) => {
-  const requests: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
+  const requests: ReturnType<typeof ExecutionRunHostStartAdmissionRequestSchema.parse>[] = [];
   const executor = createActionExecutor(createDeps({
     // Replace the machine transport; keep Action parsing, admission and Run validation real.
     executionRunStart: async (_sessionId, request) => {
-      requests.push(ExecutionRunStartRequestSchema.parse(request));
+      requests.push(ExecutionRunHostStartAdmissionRequestSchema.parse(request));
       return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
     },
   }));
@@ -582,7 +602,7 @@ it('carries the same Preset prompt behavior in a person and an Agent delegation'
   }, UI_CALLER);
   expect(person, JSON.stringify(person)).toMatchObject({ ok: true });
   expect(vi.mocked(deps.executionRunStart!).mock.calls.map(call =>
-    ExecutionRunStartRequestSchema.parse(call[1]).codingPromptBehaviorOverrides))
+    ExecutionRunHostStartAdmissionRequestSchema.parse(call[1]).codingPromptBehaviorOverrides))
     .toEqual([codingPromptBehaviorOverrides, codingPromptBehaviorOverrides]);
 });
 
@@ -607,7 +627,7 @@ it.each(['preset', 'review', 'reviewer'] as const)('starts a Review Run with too
   }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
     executionRunTargetMachineId: 'm1', expectedSessionMachineId: 'm1' });
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-  const request = ExecutionRunStartRequestSchema.parse(vi.mocked(deps.executionRunStart!).mock.calls[0]?.[1]);
+  const request = ExecutionRunHostStartAdmissionRequestSchema.parse(vi.mocked(deps.executionRunStart!).mock.calls[0]?.[1]);
   expect(request).toMatchObject(choices[source]);
   expect(request.intentInput).toMatchObject({ reviewers: [choices[source]] });
 });
@@ -701,7 +721,7 @@ it.each([
     }, options.token ? { ...tokenContext(actionId, {}, options.token), executionRunTargetMachineId: 'm1',
       ...(actionId === 'review.start' ? { expectedSessionMachineId: 'm1' } : {}) } : { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, executionRunTargetMachineId: 'm1',
       ...(actionId === 'review.start' ? { expectedSessionMachineId: 'm1' } : {}) });
-    return { result, requests: vi.mocked(deps.executionRunStart!).mock.calls.map(call => ExecutionRunStartRequestSchema.parse(call[1])) };
+    return { result, requests: vi.mocked(deps.executionRunStart!).mock.calls.map(call => ExecutionRunHostStartAdmissionRequestSchema.parse(call[1])) };
   };
   const personal = [{ purpose: PRESET_ACCOUNT_PURPOSE, choice: { account: 'personal', target: { kind: 'account', account } } }];
 
@@ -820,7 +840,7 @@ it('sets up the Agent that runs a review engine, and leaves an engine without on
       reviewEnginesList: async () => ({ items: [START_TARGET_KEY, otherKey, 'backend:review-bot'].map(targetKey => ({ targetKey, label: targetKey, enabled: true })) }) });
     const result = await createActionExecutor(deps).execute('review.start', { sessionId: 's1', scope: 'repository', instructions: 'Review', ...review,
       reviewers: [{ kind: 'engine', ...reviewer }] }, UI_CALLER);
-    return { result, request: vi.mocked(deps.executionRunStart!).mock.calls.map(call => ExecutionRunStartRequestSchema.parse(call[1]))[0] };
+    return { result, request: vi.mocked(deps.executionRunStart!).mock.calls.map(call => ExecutionRunHostStartAdmissionRequestSchema.parse(call[1]))[0] };
   };
   const onRunner = await start({ engineId: otherKey, runnerAgentTarget: parseBackendTargetKeyV2(START_TARGET_KEY), launchProfileId: 'runner' });
   expect(onRunner.request, JSON.stringify(onRunner.result)).toMatchObject({ modelSelection: { agentTargetKey: START_TARGET_KEY, modelId: 'preset-model' } });
@@ -857,7 +877,7 @@ it.each(['review.start', 'subagents.plan.start', 'subagents.delegate.start'] as 
       agentsBackendsList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex', enabled: true }] }),
       reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex', enabled: true }] }),
       executionRunStart: async (_sessionId, request) => {
-      requests.push(ExecutionRunStartRequestSchema.parse(request));
+      requests.push(ExecutionRunHostStartAdmissionRequestSchema.parse(request));
       return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
     } }));
     expect(await executor.execute(actionId, { sessionId: 's1', instructions: 'Inspect the change',
@@ -875,7 +895,7 @@ it.each([
 ])('binds the Run approval profile reference at admission ($selection)', async ({ selection, expected }) => {
   const requests: unknown[] = [];
   const executor = createActionExecutor(createDeps({ executionRunStart: async (_sessionId, request) => {
-    requests.push(ExecutionRunStartRequestSchema.parse(request));
+    requests.push(ExecutionRunHostStartAdmissionRequestSchema.parse(request));
     return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
   } }));
   expect(await executor.execute('execution.run.start', {
@@ -889,10 +909,10 @@ it.each([
   { inherited: undefined, selection: null, expected: null },
   { inherited: null, selection: undefined, expected: null },
 ])('preserves the attached Run profile choice for the Session owner ($inherited, $selection)', async ({ inherited, selection, expected }) => {
-  const requests: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
+  const requests: ReturnType<typeof ExecutionRunHostStartAdmissionRequestSchema.parse>[] = [];
   const executor = createActionExecutor(createDeps({ executionRunStart: async (_sessionId, request) => {
     const signedInput = createCanonicalJsonSigningInput(request);
-    requests.push(ExecutionRunStartRequestSchema.parse(JSON.parse(signedInput)));
+    requests.push(ExecutionRunHostStartAdmissionRequestSchema.parse(JSON.parse(signedInput)));
     return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
   } }));
   expect(await executor.execute('execution.run.start', {
@@ -917,11 +937,11 @@ it.each([
     const context = { ...START_CONTEXT, baseline: { ...START_CONTEXT.baseline, configuration: {
       agentTarget: target, profileId: 'session-launch', connectedServices,
     } } };
-    const received: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
+    const received: ReturnType<typeof ExecutionRunHostStartAdmissionRequestSchema.parse>[] = [];
     const deps = createDeps({ resolveAgentStartContext: async () => context,
       reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex' }] }),
       executionRunStart: async (_sessionId, input) => {
-        received.push(ExecutionRunStartRequestSchema.parse(input));
+        received.push(ExecutionRunHostStartAdmissionRequestSchema.parse(input));
         return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
       } });
     const input = actionId === 'execution.run.start' ? { ...RUN_START_BASE, modelSelection: {
@@ -943,11 +963,11 @@ it('does not turn an omitted attached Review selection into an explicit Account-
   const context = { ...START_CONTEXT, baseline: { ...START_CONTEXT.baseline, configuration: {
     agentTarget: parseBackendTargetKeyV2(START_TARGET_KEY), connectedServices,
   } } };
-  const received: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
+  const received: ReturnType<typeof ExecutionRunHostStartAdmissionRequestSchema.parse>[] = [];
   const deps = createDeps({ resolveAgentStartContext: async () => context,
     reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex' }] }),
     executionRunStart: async (_id, input) => {
-      received.push(ExecutionRunStartRequestSchema.parse(input));
+      received.push(ExecutionRunHostStartAdmissionRequestSchema.parse(input));
       return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
     } });
   expect(await createActionExecutor(deps).execute('review.start', {
@@ -991,11 +1011,11 @@ it.each(['execution.run.start', 'review.start', 'subagents.delegate.start'] as c
     const context = { ...START_CONTEXT, baseline: { ...START_CONTEXT.baseline, configuration: {
       agentTarget: parseBackendTargetKeyV2(START_TARGET_KEY), connectedServices, modelSelection: { v: 1 as const, updatedAt: 1, ref: provider },
     } } };
-    const received: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
+    const received: ReturnType<typeof ExecutionRunHostStartAdmissionRequestSchema.parse>[] = [];
     const deps = createDeps({ resolveAgentStartContext: async () => context,
       reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex' }] }),
       executionRunStart: async (_id, input) => {
-        received.push(ExecutionRunStartRequestSchema.parse(input));
+        received.push(ExecutionRunHostStartAdmissionRequestSchema.parse(input));
         return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
       } });
     const start = async (selection: Readonly<Record<string, unknown>>, caller: Readonly<Record<string, unknown>> = {}) => await createActionExecutor(deps).execute(actionId,
@@ -1022,11 +1042,11 @@ it.each(['execution.run.start', 'review.start', 'subagents.delegate.start', 'sub
     const context = { ...START_CONTEXT, baseline: { ...START_CONTEXT.baseline, configuration: {
       agentTarget: parseBackendTargetKeyV2(START_TARGET_KEY), connectedServices, modelSelection: provider,
     } } };
-    const received: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
+    const received: ReturnType<typeof ExecutionRunHostStartAdmissionRequestSchema.parse>[] = [];
     const deps = createDeps({ resolveAgentStartContext: async () => context,
       reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex' }] }),
       executionRunStart: async (_id, input) => {
-        received.push(ExecutionRunStartRequestSchema.parse(input));
+        received.push(ExecutionRunHostStartAdmissionRequestSchema.parse(input));
         return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
       } });
     const start = async (selection: Readonly<Record<string, unknown>>) => await createActionExecutor(deps).execute(actionId,
@@ -1060,11 +1080,11 @@ it.each(['execution.run.start', 'review.start', 'subagents.delegate.start', 'sub
 );
 
 it.each([undefined, 'agentDefault'] as const)('preserves authored choice for a detached engine-only Review (%s)', async childSelection => {
-  const received: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
+  const received: ReturnType<typeof ExecutionRunHostStartAdmissionRequestSchema.parse>[] = [];
   const deps = createDeps({
     reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex' }] }),
     executionRunStart: async (_id, input) => {
-      received.push(ExecutionRunStartRequestSchema.parse(input));
+      received.push(ExecutionRunHostStartAdmissionRequestSchema.parse(input));
       return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
     },
   });
@@ -1087,9 +1107,9 @@ it.each([false, true])('keeps mixed-Agent fan-out inheritance local to each chil
   const context = { ...START_CONTEXT, baseline: { ...START_CONTEXT.baseline, configuration: {
     agentTarget: target, connectedServices, profileId: 'session-launch',
   } } };
-  const received: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
+  const received: ReturnType<typeof ExecutionRunHostStartAdmissionRequestSchema.parse>[] = [];
   const deps = createDeps({ resolveAgentStartContext: async () => context, executionRunStart: async (_id, input) => {
-    received.push(ExecutionRunStartRequestSchema.parse(input));
+    received.push(ExecutionRunHostStartAdmissionRequestSchema.parse(input));
     return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
   } });
   const result = await createActionExecutor(deps).execute('subagents.delegate.start', {
@@ -1181,7 +1201,7 @@ it.each(['execution.run.start', 'review.start', 'subagents.plan.start', 'subagen
     const received: unknown[] = [];
     const deps = createDeps({ reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
       executionRunStart: async (_sessionId, input) => {
-      received.push(ExecutionRunStartRequestSchema.parse(input));
+      received.push(ExecutionRunHostStartAdmissionRequestSchema.parse(input));
       return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
     } });
     const input = projectActionWorkflowSelectionInputV1(actionId, actionId === 'execution.run.start'
@@ -1204,13 +1224,13 @@ it.each((['subagents.plan.start', 'subagents.delegate.start', 'voice_agent.start
 ]))(
   'round-trips $agentTarget through $actionId options, admission and strict Run dispatch', async ({ actionId, agentTarget }) => {
     const key = buildBackendTargetKeyV2(agentTarget);
-    const received: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
+    const received: ReturnType<typeof ExecutionRunHostStartAdmissionRequestSchema.parse>[] = [];
     const deps = createDeps({
       // The machine transport is the only replaced boundary. Real Action options,
       // admission and fan-out must produce the strict current Agent target.
       executionRunStart: async (_sessionId, input) => {
         AgentExecutionTargetV1Schema.parse(input.backendTarget);
-        received.push(ExecutionRunStartRequestSchema.parse(input));
+        received.push(ExecutionRunHostStartAdmissionRequestSchema.parse(input));
         return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
       },
       reviewEnginesList: async () => ({ items: [{ targetKey: key, label: 'Plugin reviewer' }] }),
@@ -1313,7 +1333,7 @@ it.each(['subagents.plan.start', 'subagents.delegate.start'] as const)(
   'preserves Agent-default choice through %s to the strict Run start consumer', async (actionId) => {
     const received: unknown[] = [];
     const deps = createDeps({ executionRunStart: async (_sessionId, input) => {
-      const request = ExecutionRunStartRequestSchema.parse(input);
+      const request = ExecutionRunHostStartAdmissionRequestSchema.parse(input);
       received.push(request.childSelection);
       return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
     } });

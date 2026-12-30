@@ -528,10 +528,11 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (!record) return null;
         const { admitted, source } = record;
         if (!source) return admitted;
-        const { discussionAddressing: _discussionAddressing, ...turn } = admitted;
+        const { discussionAddressing: _discussionAddressing, requestLocalId: _requestLocalId, ...turn } = admitted;
         return Object.freeze({
             ...turn,
             sourceInputId: source.inputId,
+            ...(source.requestLocalId ? { requestLocalId: source.requestLocalId } : {}),
             ...(source.discussionAddressing ? { discussionAddressing: source.discussionAddressing } : {}),
             ...(source.actionRequestAttributionV1 ? { actionRequestAttributionV1: source.actionRequestAttributionV1 } : {}),
             ...(source.causalPermissionAuthority ? { causalPermissionAuthority: source.causalPermissionAuthority } : {}),

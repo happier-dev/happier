@@ -1273,6 +1273,34 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(start.mock.calls[0]?.[0].admittedAccountId ?? null).toBe(childOf);
   });
 
+  it('carries the admitted Session request through ensure-or-start', async () => {
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+      runId: 'run_started_1', callId: 'call_started_1', sidechainId: 'sidechain_started_1',
+    }));
+    const executor = createAgentExecutionRunStartExecutor(start);
+    const context = {
+      surface: 'agent' as const,
+      defaultSessionId: 'sess_1',
+      actionCaller: CURRENT_SESSION_AGENT_START_CONTEXT.caller,
+      callerPermissionMode: 'yolo' as const,
+      agentStartContext: CURRENT_SESSION_AGENT_START_CONTEXT,
+      sessionInputSource: { sourceSessionId: 'sess_1', sourceTurnId: 'origin-turn',
+        sourceInputId: 'helper-return', requestLocalId: 'person-request', via: 'action' as const },
+    };
+
+    const result = await executor.execute('execution.run.ensure_or_start', { start: AGENT_EXECUTION_RUN_START_REQUEST }, context);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { runId: 'run_started_1', created: true } });
+    expect(start.mock.calls[0]?.[0]).toMatchObject({
+      launchOrigin: { kind: 'session', sessionId: 'sess_1', startedBy: { requestLocalId: 'person-request' } },
+    });
+    const forged = await executor.execute('execution.run.ensure_or_start', {
+      start: { ...AGENT_EXECUTION_RUN_START_REQUEST,
+        launchOrigin: { kind: 'session', sessionId: 'sess_1', startedBy: { requestLocalId: 'other-request' } } },
+    }, context);
+    expect(forged).toMatchObject({ ok: false });
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['execution.run.start', 'execution.run.ensure_or_start'] as const)('carries the trusted Workflow identity through %s instead of caller input', async actionId => {
     const start = vi.fn(async () => ({
       runId: 'run_workflow_1',

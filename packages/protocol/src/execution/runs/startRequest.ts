@@ -1,6 +1,7 @@
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { WorkspacePathSpellingV1Schema } from '../../workspaces/workspacePathSpellingV1.js';
+import { StartedByRequestV1Schema, type StartedByV1 } from '../../sessions/relations/startedByV1.js';
 import { actionInputRefinementMessage } from '../../actions/executor/actionInputValidation.js';
 import {
   NonBlankOpaqueIdentifierSchema,
@@ -283,17 +284,46 @@ const ExecutionRunExternalLaunchOriginSchema = lazyZodSchema(() => z.strictObjec
   kind: z.literal('external'),
   source: z.optional(z.enum(['cli', 'mcp', 'action'])),
 }));
-const ExecutionRunAuthoredLaunchOriginSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const ExecutionRunAuthoredLaunchOriginSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   ExecutionRunSessionLaunchOriginSchema,
   DiscussionSelectionSourceV1Schema,
   ExecutionRunExternalLaunchOriginSchema,
 ]));
+const ExecutionRunSessionLaunchOriginWithCrewSchema = lazyZodSchema(() => z.extend(ExecutionRunSessionLaunchOriginSchema, {
+  crewRowId: z.optional(z.string().check(z.minLength(1))),
+}));
 export const ExecutionRunLaunchOriginSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.extend(ExecutionRunSessionLaunchOriginSchema, { crewRowId: z.optional(z.string().check(z.minLength(1))) }),
+  ExecutionRunSessionLaunchOriginWithCrewSchema,
   DiscussionSelectionSourceV1Schema,
   ExecutionRunExternalLaunchOriginSchema,
 ]));
 export type ExecutionRunLaunchOrigin = z.infer<typeof ExecutionRunLaunchOriginSchema>;
+
+/** The admitted launch and its retained host record carry the exact input privately. */
+export const ExecutionRunHostLaunchOriginSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.extend(ExecutionRunSessionLaunchOriginWithCrewSchema, { startedBy: z.optional(StartedByRequestV1Schema) }),
+  DiscussionSelectionSourceV1Schema,
+  z.extend(ExecutionRunExternalLaunchOriginSchema, { startedBy: z.optional(StartedByRequestV1Schema) }),
+]));
+export type ExecutionRunHostLaunchOrigin = z.infer<typeof ExecutionRunHostLaunchOriginSchema>;
+
+export function readExecutionRunStartedByV1(run: Readonly<{
+  sessionId?: string | null;
+  launchOrigin?: ExecutionRunHostLaunchOrigin;
+  parentRunId?: string | null;
+}>): StartedByV1 | undefined {
+  const { launchOrigin, parentRunId } = run;
+  const sessionId = launchOrigin?.kind === 'session' ? launchOrigin.sessionId : undefined;
+  const requestLocalId = launchOrigin?.kind !== 'discussion' ? launchOrigin?.startedBy?.requestLocalId : undefined;
+  const request = requestLocalId === undefined ? {} : { requestLocalId };
+  if (parentRunId) {
+    return { kind: 'execution_run', runId: parentRunId, ...(sessionId ? { sessionId } : {}), ...request };
+  }
+  if (sessionId && launchOrigin?.kind === 'session' && launchOrigin.startedBy) {
+    return { kind: 'session', sessionId, ...request };
+  }
+  return undefined;
+}
 
 /** Whether this is a conversation draft for the Session, from it or a Discussion. Its Run starts before its first message. */
 export function isExecutionRunDraftLaunchOriginV1(origin: ExecutionRunLaunchOrigin | undefined, sessionId?: unknown): boolean {
@@ -1021,6 +1051,12 @@ export type ExecutionRunStartRequest = z.infer<typeof ExecutionRunStartRequestSc
 /** Live ingress may leave selection to the task owner. Stored Run recipes retain their concrete target. */
 export const ExecutionRunStartAdmissionRequestSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
   backendTarget: z.optional(ExecutionRunStartRequestBaseSchema.shape.backendTarget),
+}).check(z.overwrite(joinProviderToModelSelection), z.superRefine(refineExecutionRunStartRequest)));
+
+/** Host-only launch data after the Action has chosen the exact starter. */
+export const ExecutionRunHostStartAdmissionRequestSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
+  backendTarget: z.optional(ExecutionRunStartRequestBaseSchema.shape.backendTarget),
+  launchOrigin: z.optional(ExecutionRunHostLaunchOriginSchema),
 }).check(z.overwrite(joinProviderToModelSelection), z.superRefine(refineExecutionRunStartRequest)));
 
 /**

@@ -274,7 +274,12 @@ export function registerSessionPendingEnqueueHandler(
                 : { callerMachineId: sourceMachineId };
             const embedVisitor = !restrictedQuotaContinuation && verifiedInvocation && 'embedConfig' in verifiedInvocation.principal
                 ? readEmbedVisitorSender(verifiedInvocation.principal) : undefined;
+            if (parsed.data.startedWorkReturn && verifiedInvocation) {
+                callback?.({ v: version, result: { status: 'rejected', code: 'session_input_untrusted_assertion' } });
+                return;
+            }
             const result = await enqueuePendingMessageByAuthenticatedMachine({
+                ...(parsed.data.startedWorkReturn ? { startedWorkReturn: parsed.data.startedWorkReturn } : {}),
                 ...(restrictedQuotaContinuation ? { restrictedQuotaContinuation } : {}),
                 ...(scopedSessionFollowInput ? { scopedSessionFollowInput } : {}),
                 // The first message of a start by API key comes from the person, but nobody was present for it.
