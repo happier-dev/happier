@@ -43,6 +43,7 @@ function commitDiff(count = 1): string {
 await prepareSessionFilesViewTestkit();
 beforeEach(async () => {
     browser = await installBrowserRuntimeForTests({ url: 'http://localhost/' });
+    vi.stubGlobal('Worker', class Worker {});
     diffResponse.mockReset().mockResolvedValue({ success: true, diff: commitDiff() });
     logResponse.mockReset().mockReturnValue({ success: true, queryApplied: true, entries: [commitEntry] });
     fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {
@@ -52,7 +53,7 @@ beforeEach(async () => {
     } });
     fixture.setSnapshot(fileViewSnapshot({ rootPath: '/repo' }));
     fixture.storage.getState().applySettingsLocal({
-        wrapLinesInDiffs: true, showLineNumbers: true,
+        wrapLinesInDiffs: true, showLineNumbers: true, filesDiffRendererMode: 'pierre',
     });
     fixture.storage.setState({ isDataReady: true });
 });
