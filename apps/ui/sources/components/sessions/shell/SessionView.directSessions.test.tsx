@@ -3952,7 +3952,7 @@ describe('SessionView (direct sessions)', () => {
 
   it.each([
     ['ready', 'session.usageLimitRecovery.status.resumeReady'],
-    ['resumed', 'session.usageLimitRecovery.status.waiting'],
+    ['resumed', null],
     ['cancelled', 'session.usageLimitRecovery.status.ready'],
     ['not_found', 'session.usageLimitRecovery.status.ready'],
   ] as const)('keeps the usage-limit warning actionable after an active check-now returns %s', async (status, statusLabel) => {
@@ -3999,6 +3999,12 @@ describe('SessionView (direct sessions)', () => {
     if (status === 'ready') expect(screen.findByTestId('session-usageLimit-recovery-resumeNow')).toBeTruthy();
     if (status === 'cancelled' || status === 'not_found') expect(modalAlertSpy).toHaveBeenCalled();
     expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
+    if (status === 'resumed') {
+      // The card stays while the wait does.
+      expect(screen.findByTestId('session-usageLimit-recovery-hide')).toBeNull();
+      expect(findUsageLimitStatusBadge(screen)).toBeUndefined();
+      return;
+    }
     // The status badge stands in for the banner once it is hidden.
     await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-hide'));
     expect(findUsageLimitStatusBadge(screen)).toEqual(expect.objectContaining({ label: statusLabel }));
@@ -4114,8 +4120,9 @@ describe('SessionView (direct sessions)', () => {
     }));
     expect(sessionUsageLimitCheckNowSpy).not.toHaveBeenCalled();
     expect(screen.findByTestId('session-usageLimit-recovery')).toBeTruthy();
-    await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-hide'));
-    expect(findUsageLimitStatusBadge(screen)).toEqual(expect.objectContaining({ label: 'session.usageLimitRecovery.status.waiting' }));
+    // The card stays while the wait does.
+    expect(screen.findByTestId('session-usageLimit-recovery-hide')).toBeNull();
+    expect(findUsageLimitStatusBadge(screen)).toBeUndefined();
   });
 
   it('surfaces switch-account recovery progress while the control request is in flight', async () => {
@@ -4166,11 +4173,9 @@ describe('SessionView (direct sessions)', () => {
       serverId: 'server-route-1',
     }));
     expect(sessionUsageLimitCheckNowSpy).not.toHaveBeenCalled();
-    // Hidden, the banner leaves its status badge carrying the in-flight progress.
-    await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-hide'));
-    expect(findUsageLimitStatusBadge(screen)).toEqual(expect.objectContaining({
-      label: 'session.usageLimitRecovery.status.checking',
-    }));
+    // The card stays and can't be pressed twice while the request runs.
+    expect(screen.findByTestId('session-usageLimit-recovery-hide')).toBeNull();
+    expect(screen.findByTestId('session-usageLimit-recovery-switchAccountNow')?.props.disabled).toBe(true);
 
     await act(async () => {
       resolveSwitchAccountNow?.({ ok: true, status: 'waiting' });
