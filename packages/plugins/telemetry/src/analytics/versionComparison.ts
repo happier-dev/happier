@@ -215,7 +215,7 @@ export function compareVersions(input: VersionComparisonQuery, rows: readonly Ve
         : input.readAt < input.evidenceEndsAt ? 'last-visitors'
         : gaps.length || missing ? 'missing-evidence'
         : arrival.some(({ pValue, threshold }) => pValue < threshold) ? 'uneven'
-        : input.versions.some(({ version, needed }) => needed !== null && byVersion.get(version)!.counts.assigned < needed) ? 'too-few'
+        : input.versions.some(({ version, needed }) => byVersion.get(version)!.counts.assigned < (needed ?? 1)) ? 'too-few'
         : display.some(({ range }) => range && range.upper < 0)
             || versions.some(({ displayed }) => displayed === 0) ? 'display-gap'
         : qualified.length ? qualified.length === 1 ? 'one-winner' : 'several-winners'

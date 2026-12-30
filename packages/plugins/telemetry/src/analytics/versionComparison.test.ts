@@ -44,6 +44,15 @@ describe('visitor version comparison', () => {
             .toMatchObject({ case: 'missing-evidence', keepVersion: null });
     });
 
+    it('says too few, not a display fault, when a test without an estimate got nobody', () => {
+        const versions = input.versions.slice(0, 2).map(version => ({ ...version, share: 5000, needed: null }));
+        const nobody = { ...input, versions };
+        expect(compareVersions(nobody, [])).toMatchObject({ case: 'too-few', keepVersion: null });
+        expect(compareVersions(nobody, [row('A', 1, 0)]).case).toBe('too-few');
+        expect(compareVersions(nobody, [row('A', 3, 0), { ...row('B', 3, 0), displayed: 0, couldntShow: 3 }]).case)
+            .toBe('display-gap');
+    });
+
     it('uses an exact, two-sided arrival check and a Wilson difference at the rate boundary', () => {
         const two = { ...input, versions: input.versions.slice(0, 2).map(version => ({ ...version, share: 5000 })) };
         const small = compareVersions(two, [row('A', 60, 0), row('B', 40, 4)]);
