@@ -312,8 +312,8 @@ describe('BundledConversationSettingsSection', () => {
       null, { accountScope: account.scope, conversationScope: null });
   }
 
-  it('stages the Browser share at summon with one row per tab and asks how Voice may use it before sharing', async ({ skip }) => {
-    const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
+  it('stages the Browser share at summon with one row per tab and asks before Voice may use it', async ({ skip }) => {
+    const { VoiceSharingTrigger } = await import('@/components/voice/presence/VoiceBrowserControls');
     const { registerBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
     const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control/reducer');
     const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
@@ -344,32 +344,35 @@ describe('BundledConversationSettingsSection', () => {
     await connectVoiceForSharing(false);
     const feature = await getRegisteredVoiceVisualFeature();
     if (!feature?.available) return skip();
-    const screen = await render(account.settings.voice, <VoiceVisualControls processor="Voice" canUseBrowserTools onStop={() => {}} />);
+    const screen = await render(account.settings.voice, <VoiceSharingTrigger processor="Voice" canUseBrowserTools />);
     await flushHookEffects();
-    const chooser = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'voice-browser-picker');
-    // React Test Renderer has no native popover measurement. Read the mounted
-    // chooser presentation at its layout boundary.
-    expect(chooser?.props).toMatchObject({
-      open: true,
-      matchTriggerWidth: false,
-      items: [{ title: 'example.test/voice' }],
-    });
     const attemptId = getVoiceSessionAttemptId();
     if (!attemptId) throw new Error('Expected the mounted Voice attempt');
-    expect(feature.readVoiceVisualSelection(attemptId)).toBeNull();
-    // The same question as sharing a window: Voice only looks unless the person turns this on.
+    const card = (name: string) => screen.findByTestId(`voice-show-happier-${name}`);
+    // The card is already open: the preference asks for a tab.
+    await vi.waitFor(() => expect(card('browser-tab')).toBeTruthy());
+    expect(screen.getTextContent()).toContain('example.test/voice');
     for (const access of ['see', 'use'] as const) {
-      await act(async () => { chooser!.props.onOpenChange(true); });
-      const list = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'voice-browser-picker')!.props;
-      await act(async () => { list().onSelect(list().items[0].id); });
-      await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).toBeTruthy());
-      expect(screen.getTextContent()).toContain(t('computerUse.picker.voiceShareTitle', { source: 'example.test/voice' }));
+      if (access === 'use') {
+        await screen.pressByTestIdAsync('voice-sharing-trigger');
+        await vi.waitFor(() => expect(card('browser-tab')).toBeTruthy());
+        await screen.pressByTestIdAsync('voice-show-happier-access:use');
+      }
+      await vi.waitFor(() => expect(card('share')!.props.disabled).toBeFalsy());
       // A Voice agent of local Voice gets no picture of the tab, so nothing promises one.
       expect(screen.getTextContent()).toContain(t('computerUse.picker.voiceShareTextOnly', { agent: 'Voice' }));
-      expect(screen.getTextContent()).not.toContain(t('voicePresence.browser.shareDetails', { processor: 'Voice' }));
-      if (access === 'use') await screen.pressByTestIdAsync('web-modal-confirm-toggle');
-      await screen.pressByTestIdAsync('web-modal-confirm');
+      expect(screen.getTextContent()).not.toContain(t('computerUse.picker.goesTo', { destination: 'Voice' }));
+      const before = feature.readVoiceVisualSelection(attemptId);
+      await screen.pressByTestIdAsync('voice-show-happier-share');
+      if (access === 'use') {
+        // Voice only looks unless the person says yes to more.
+        await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).toBeTruthy());
+        expect(screen.getTextContent()).toContain(t('voicePresence.allowControlTitle', { name: 'example.test/voice' }));
+        expect(feature.readVoiceVisualSelection(attemptId)).toBe(before);
+        await screen.pressByTestIdAsync('web-modal-confirm');
+      }
       await vi.waitFor(() => expect(feature.readVoiceVisualSelection(attemptId)).toMatchObject({ access }));
+      await vi.waitFor(() => expect(card('browser-tab')).toBeNull());
     }
     await screen.unmount();
   });

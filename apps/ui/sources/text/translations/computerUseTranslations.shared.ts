@@ -122,6 +122,23 @@ export type ComputerUseTranslations = Readonly<{
         voiceShareTextOnly: (params: Readonly<{ agent: string }>) => string;
         voiceShareUse: string;
         wholeDisplayBody: (params: Readonly<{ display: string }>) => string;
+        /** Show Happier: its three source tabs with one line each, then where the share goes. */
+        tabBrowser: string;
+        tabBrowserLine: string;
+        tabWindow: string;
+        tabWindowLine: string;
+        tabDisplayLine: string;
+        displayExposure: string;
+        goesTo: (params: Readonly<{ destination: string }>) => string;
+        shareTab: string;
+        shareWholeDisplay: string;
+        accessSeeOnly: (params: Readonly<{ agent: string }>) => string;
+        accessSeeShort: string;
+        /** The question before a whole display is shared. */
+        wholeDisplayTitle: string;
+        allowViewing: string;
+        allowInput: string;
+        shareDisplay: string;
         policyBoth: (params: Readonly<{ agent: string }>) => string;
         policyBothMachine: string;
         policyInput: (params: Readonly<{ agent: string }>) => string;
@@ -352,6 +369,21 @@ export const computerUseTranslationsEnglish = { en: {
             voiceShareTextOnly: ({ agent }) => `${agent} gets text from it, but no pictures.`,
             voiceShareUse: 'It can also click and type in what you share.',
             wholeDisplayBody: ({ display }) => `Everything visible on ${display} can be seen, including other apps and notifications.`,
+            tabBrowser: 'Browser',
+            tabBrowserLine: 'Tabs Happier runs. Fastest, because it reads the page itself.',
+            tabWindow: 'Window',
+            tabWindowLine: 'One app window. Happier works from pictures of it.',
+            tabDisplayLine: 'Everything on that screen.',
+            displayExposure: 'Happier sees everything on it, including other apps and notifications.',
+            goesTo: ({ destination }) => `Goes to ${destination}`,
+            shareTab: 'Share this tab',
+            shareWholeDisplay: 'Share whole display…',
+            accessSeeOnly: ({ agent }) => `${agent} can’t click or type.`,
+            accessSeeShort: 'See',
+            wholeDisplayTitle: 'Share the whole display?',
+            allowViewing: 'Allow viewing',
+            allowInput: 'Allow mouse and keyboard',
+            shareDisplay: 'Share display',
             policyBoth: ({ agent }) => `${agent} asks before each screenshot, click and keystroke.`,
             policyBothMachine: "Agents ask before each screenshot, click and keystroke.",
             policyInput: ({ agent }) => `${agent} asks before each click and keystroke.`,

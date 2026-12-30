@@ -163,6 +163,19 @@ describe('ComputerTargetPicker', () => {
         expect(props.onChangePolicy).toHaveBeenCalledTimes(1);
     });
 
+    it('gives a host with its own share button only the asked kind of row, and says when there is none', async () => {
+        const { props, screen: pending } = renderPicker({ density: 'source', targetKind: 'window', selectedKey: computerTargetKey(lumen.target) });
+        const screen = await pending;
+        expect(screen.findByTestId('p-target:window')).not.toBeNull();
+        expect(screen.findByTestId('p-target:display')).toBeNull();
+        for (const own of ['p-share', 'p-access:see', 'p-policy-change']) expect(screen.findByTestId(own)).toBeNull();
+        await screen.pressByTestIdAsync('p-target:window');
+        expect(props.onSelect).toHaveBeenCalledWith(computerTargetKey(lumen.target));
+        const none = await renderPicker({ density: 'source', targetKind: 'window', state: { ...ready, targets: [screenTarget] } }).screen;
+        expect(none.findByTestId('p-empty')).not.toBeNull();
+        expect(none.findByTestId('p-target:display')).toBeNull();
+    });
+
     it('shows the missing OS permission instead of an empty list, and opens it on that machine', async () => {
         const { props, screen: pending } = renderPicker({ state: { kind: 'ready', targets: [], grants: { capture: 'denied', input: 'granted' } } });
         const screen = await pending;

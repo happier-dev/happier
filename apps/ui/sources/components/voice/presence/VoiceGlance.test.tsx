@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, type RenderScreenResult } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Modal } from '@/modal';
+import type { ComputerActionResultV1 } from '@happier-dev/protocol/computer/v1';
 import { t } from '@/text';
 import { resolveVoiceAttemptControl } from '@/components/voice/attempt/resolveVoiceAttemptControl';
 import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
@@ -155,9 +156,11 @@ describe('VoiceGlance', () => {
                 ...attempt(), canUseBrowserTools, serviceTitle: 'Voice service',
             }, { providerLabel: canUseBrowserTools ? null : 'Voice service', ...state })} />;
             screen = await renderScreen(card({ mode: 'listening', canBargeIn: false }));
-            const browserPickerIsVisible = () => screen!.getTextContent().includes(t('voicePresence.browser.chooseTab'));
-            if (canUseBrowserTools) await vi.waitFor(() => expect(browserPickerIsVisible()).toBe(true));
-            else expect(browserPickerIsVisible()).toBe(false);
+            const sharingSays = () => {
+                const trigger = screen!.findHostByTestId('voice-sharing-trigger');
+                return trigger && screen!.getTextContent(trigger);
+            };
+            await vi.waitFor(() => expect(sharingSays()).toContain(t('settingsVoice.visual.none')));
             const review = feature.reviewComputerShare({
                 source: { machineId: 'machine', provider: 'cua', target: { kind: 'display', displayId: 'display' } },
                 access: 'use', processingDestination: 'Voice', title: 'Stock Ledger',
@@ -168,7 +171,7 @@ describe('VoiceGlance', () => {
             await act(async () => { await review.share(); });
             expect(screen.findByTestId('voice-glance-computer-shared')).not.toBeNull();
             expect(screen.getTextContent()).toContain('Stock Ledger');
-            expect(screen.getTextContent()).toContain(t('computerUse.picker.accessValue'));
+            expect(screen.getTextContent()).toContain(t('settingsVoice.visual.use'));
             // Nothing runs, so there is nothing to stop but the sharing.
             expect(screen.findByTestId('voice-glance-computer-stop-work')).toBeNull();
             // While Voice works there is one Stop: the reply's own, or the card's where a service can't cancel a reply.
@@ -176,7 +179,7 @@ describe('VoiceGlance', () => {
             expect(screen.findByTestId('voice-glance-transport-cancel-reply')).not.toBeNull();
             expect(screen.findByTestId('voice-glance-computer-stop-work')).toBeNull();
             await screen.update(card({ mode: 'thinking', canBargeIn: false }));
-            expect(browserPickerIsVisible()).toBe(false);
+            expect(sharingSays()).toContain(t('voicePresence.browser.changeShare'));
             // The web View reports any bare string inside it, an empty one included, as an unexpected text node.
             expect(screen.findAll(node => String(node.type) === 'View' && [node.props.children].flat().some(child => typeof child === 'string'))).toEqual([]);
             // A Machine may report an interruption without naming what it was working in.
@@ -185,12 +188,25 @@ describe('VoiceGlance', () => {
             await act(async () => feature.publishComputerControlResult(share, { ok: true, value: {
                 status: 'interrupted', completion: 'known', sourceId: share.sourceId, target: share.source.target,
             } }));
+            // A step that ended early is no takeover.
+            expect(screen.getTextContent()).toContain(t('voicePresence.viewing'));
+            expect(screen.findByTestId('voice-glance-computer-hand-back')).toBeNull();
             const paused = t('computerUse.strip.pausedDetail', { target: t('computerUse.presentation.tabFallback') });
             const announcement = screen.findByTestId('voice-computer-share-announcement')!;
             expect(announcement.findAll(node => node.props.children === paused)).toHaveLength(0);
             expect(announcement.findAll(node => node.props.children === t('computerUse.request.shared', { target: 'Stock Ledger' })).length)
                 .toBeGreaterThan(0);
             expect(screen.findAll(node => node.props.variant === 'meta' && node.props.children === paused)).toHaveLength(0);
+            const answers = (value: ComputerActionResultV1) => act(async () => feature.publishComputerControlResult(share, { ok: true, value }));
+            const identity = { sourceId: share.sourceId, target: share.source.target };
+            await answers({ ...identity, status: 'dispatched' });
+            expect(screen.getTextContent()).toContain(t('voicePresence.controlling'));
+            // Controlling ends with the answer, and an earlier turn's step doesn't bring it back.
+            await screen.update(card({ mode: 'listening', canBargeIn: false }));
+            expect(screen.getTextContent()).not.toContain(t('voicePresence.controlling'));
+            await act(async () => feature.browserWork.startTurn());
+            await screen.update(card({ mode: 'thinking', canBargeIn: false }));
+            expect(screen.getTextContent()).not.toContain(t('voicePresence.controlling'));
             await act(async () => feature.publishComputerControlResult(share, { ok: false, code: 'permission_denied' }));
             expect(screen.findAll(node => node.props.variant === 'meta' && node.props.children === t('errors.permissionDenied')).length).toBeGreaterThan(0);
             await act(async () => feature.publishComputerControlResult(share, { ok: true, value: {
@@ -207,7 +223,7 @@ describe('VoiceGlance', () => {
             await screen.pressByTestIdAsync('voice-glance-computer-stop');
             expect(feature.readComputerShare()).toBeNull();
             expect(screen.findByTestId('voice-glance-computer-stop')).toBeNull();
-            expect(browserPickerIsVisible()).toBe(canUseBrowserTools);
+            expect(sharingSays()).toContain(t('settingsVoice.visual.none'));
         } finally {
             await screen?.unmount();
             screen = null;
@@ -749,69 +765,51 @@ describe('VoiceNeedsYouHint subscription', () => {
 
 describe('Global Voice Computer summon', () => {
     it.each([
-        ['active_browser_tab', ['voice-browser-picker', 'voice-computer-summon-picker'], 'voice-browser-picker'],
-        ['none', ['voice-browser-picker', 'voice-computer-summon-picker'], null],
-        ['front_window', ['voice-computer-summon-picker', 'voice-browser-picker'], 'voice-computer-summon-picker'],
-    ] as const)('offers both a tab and a window when %s is preferred, with the preferred one first', async (summonShare, order, opened) => {
+        ['active_browser_tab', 'browser'], ['front_window', 'window'], ['whole_display', 'display'], ['none', null],
+    ] as const)('opens Show Happier once for %s, on this device’s own preference', async (summonShare, opened) => {
         const previous = storage.getState();
         const scope = { serverId: 'visual-home', accountId: `visual-person-${summonShare}` };
         const { writeVoiceVisualDeviceChoice } = await import('@/sync/domains/settings/voiceSettings');
+        const cards: unknown[] = [];
+        const unregister = Modal.registerProvider({
+            isRoot: true,
+            showModal(config) {
+                if (config.type === 'custom') cards.push(config.props);
+                return `card-${cards.length}`;
+            },
+            hideModal() {}, hideAllModals() {}, updateCustomModalProps() {},
+        });
         try {
             expect(writeVoiceVisualDeviceChoice(scope, 'summonShare', summonShare)).toBe(true);
             storage.setState(state => ({ profileScope: scope, settingsScope: scope,
                 settings: { ...state.settings, voice: { ...state.settings.voice,
-                    visual: { ...state.settings.voice.visual, summonShare: 'whole_display' },
+                    visual: { ...state.settings.voice.visual, summonShare: summonShare === 'whole_display' ? 'none' : 'whole_display' },
                 } },
             }));
             setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true },
                 null, { accountScope: scope, conversationScope: null });
             const feature = await getRegisteredVoiceVisualFeature();
             if (!feature?.available) return;
-            screen = await renderScreen(<VoiceGlance presentation="companion" model={surface({
+            const card = <VoiceGlance presentation="companion" model={surface({
                 ...attempt(), canUseBrowserTools: true, serviceTitle: 'Voice service',
-            })} />);
-            const pickers = () => screen!.findAllByType(DropdownMenu)
-                .filter(node => order.some(testID => testID === node.props.testID));
-            await vi.waitFor(() => expect(pickers().map(node => node.props.testID)).toEqual(order));
-            // Only the preferred chooser may open by itself; the other one waits for a press.
-            expect(pickers().filter(node => node.props.open).map(node => node.props.testID)
-                .filter(testID => testID !== opened)).toEqual([]);
-            expect(screen!.getTextContent()).toContain(t('computerUse.picker.share'));
-            expect(screen!.getTextContent()).toContain(t('voicePresence.browser.chooseTab'));
+            })} />;
+            const summoned = opened ? [expect.objectContaining({ initialTab: opened, processor: 'Voice service' })] : [];
+            screen = await renderScreen(card);
+            await vi.waitFor(() => expect(screen!.findByTestId('voice-sharing-trigger')).not.toBeNull());
+            expect(cards).toEqual(summoned);
+            // The same call shown in another place doesn't ask again.
+            await screen.unmount();
+            screen = await renderScreen(card);
+            await vi.waitFor(() => expect(screen!.findByTestId('voice-sharing-trigger')).not.toBeNull());
+            expect(cards).toEqual(summoned);
+            await screen.pressByTestIdAsync('voice-sharing-trigger');
+            expect(cards).toHaveLength(summoned.length + 1);
         } finally {
             await screen?.unmount();
             screen = null;
+            unregister();
             resetVoiceSessionStoreForTests();
             storage.setState({ settings: previous.settings, profileScope: previous.profileScope, settingsScope: previous.settingsScope });
-        }
-    });
-
-    it.each(['front_window', 'whole_display'] as const)('offers the Computer source flow for %s without a Machine', async summonShare => {
-        const previousSettings = storage.getState().settings;
-        const previousScope = storage.getState().profileScope;
-        const previousSettingsScope = storage.getState().settingsScope;
-        const scope = { serverId: 'visual-home', accountId: 'visual-person' };
-        try {
-            storage.setState(state => ({ profileScope: scope, settingsScope: scope,
-                settings: { ...state.settings, voice: { ...state.settings.voice,
-                    visual: { ...state.settings.voice.visual, summonShare },
-                } },
-            }));
-            setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true },
-                null, { accountScope: scope, conversationScope: null });
-            const feature = await getRegisteredVoiceVisualFeature();
-            if (!feature?.available) return;
-            screen = await renderScreen(<VoiceGlance presentation="companion" model={surface({
-                ...attempt(), canUseBrowserTools: false, serviceTitle: 'Voice service',
-            })} />);
-            await vi.waitFor(() => expect(screen!.findByTestId('voice-computer-summon-picker')).not.toBeNull());
-            expect(screen!.getTextContent()).toContain(t('accountPopover.noMachines'));
-            expect(screen!.findByTestId('voice-browser-picker')).toBeNull();
-        } finally {
-            await screen?.unmount();
-            screen = null;
-            resetVoiceSessionStoreForTests();
-            storage.setState({ settings: previousSettings, profileScope: previousScope, settingsScope: previousSettingsScope });
         }
     });
 });

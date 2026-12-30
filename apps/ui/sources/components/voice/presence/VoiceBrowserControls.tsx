@@ -1,323 +1,260 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
-import type { ComputerTargetV1 } from '@happier-dev/protocol/computer/v1';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { BrowserRecordingCapsule } from '@/components/browser/recording/BrowserRecordingCapsule';
 import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { StatusDot } from '@/components/ui/status/StatusDot';
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
-import { listRegisteredManagedBrowserViews, subscribeRegisteredBrowserViews } from '@/sync/domains/browser/actions/runtimeControlRegistry';
 import { formatBrowserDisplayUrl, selectBrowserViewDisplayHost } from '@/sync/domains/browser/shell';
 import { isRunningComputerRecording } from '@/sync/domains/computer/computerRecording';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
-import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useMachineListForServerSelection } from '@/sync/store/hooks';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import {
-    readVoiceSharePictureDelivery, getGlobalVoiceVisualAttemptId, getLocalVoiceVisualSessionAddress, getRegisteredVoiceVisualFeature, subscribeToVoiceSessionSnapshot,
-} from '@/voice/session/voiceSessionStore';
+import { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { readVoiceVisualPreferences } from '@/voice/visual/readVoiceVisualPreferences';
-import type { VoiceVisualAccess, VoiceVisualFeatureRegistration, VoiceVisualSelection } from '@/voice/visual/registerVoiceVisualFeature';
+import type { VoiceVisualAccess, VoiceVisualComputerBinding, VoiceVisualFeatureRegistration, VoiceVisualSelection } from '@/voice/visual/registerVoiceVisualFeature';
 import { useSharedBrowserView } from '@/voice/visual/sharedBrowserView';
 import { resolveVoiceRunWatchMessage } from '@/voice/visual/resolveVoiceRunWatchMessage';
 import { resolveComputerRegionWatchMessage } from '@/voice/visual/resolveComputerRegionWatchMessage';
 import { resolveVoiceBrowserWatchMessage } from '@/voice/visual/resolveVoiceBrowserWatchMessage';
-import { readLocalVoicePictureDestination } from '@/voice/local/localVoiceSessionPicture';
+
+import { showVoiceShowHappier, type VoiceShowHappierTab } from './VoiceShowHappier';
 
 type Feature = Extract<VoiceVisualFeatureRegistration, { available: true }>;
-type Choice = Readonly<{ item: DropdownMenuItem; share(): Promise<void> }>;
-const readNoComputerShare = () => null;
-const noSubscription = () => () => {};
-const EMPTY_CHOICES: ReadonlyMap<string, Choice> = new Map();
 const execute = createFrontDoorActionExecute();
+/** The call whose sharing preference already opened the card: it opens by itself once, wherever Voice is shown. */
+let summonedAttemptId: string | null = null;
 const styles = StyleSheet.create(theme => ({
     column: { gap: theme.space.s8 },
     row: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
-    shared: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s8 },
-    page: { flexDirection: 'row', flexShrink: 1, gap: theme.space.s4 },
-    pageName: { flexShrink: 1 },
+    band: { gap: theme.space.s8 },
+    head: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    names: { flex: 1, minWidth: 0 },
+    name: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+    shrinks: { flexShrink: 1 },
+    word: { color: theme.colors.text.primary },
+    controlling: { color: theme.colors.accent.blue },
+    quiet: { color: theme.colors.text.secondary },
+    action: { flex: 1 },
+    trigger: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+    triggerPlace: { alignSelf: 'flex-start', marginTop: theme.space.s2 },
 }));
 
-type VisualControlsProps = Readonly<{ canUseBrowserTools: boolean; processor: string;
+type Scope = Parameters<typeof readVoiceVisualPreferences>[0];
+type SharingProps = Readonly<{ canUseBrowserTools: boolean; processor: string }>;
+type VisualControlsProps = SharingProps & Readonly<{
+    /** Voice is answering now. */
+    working?: boolean;
     /** Given while Voice works and nothing beside this stops that. */
     onStop?(): void }>;
-const selectMachines = (machines: readonly Machine[]) => machines;
 
-export function VoiceVisualControls({ canUseBrowserTools, processor, onStop }: VisualControlsProps) {
-    const scope = useStorage(state => state.profileScope);
-    const readAttempt = () => getGlobalVoiceVisualAttemptId(scope ?? null);
+/** What this call can be shown, once this build has said that it can. */
+function useVoiceVisualFeature(): Readonly<{ attemptId: string; scope: Scope | null; feature: Feature }> | null {
+    const scope = useStorage(state => state.profileScope) ?? null;
+    const readAttempt = () => getGlobalVoiceVisualAttemptId(scope);
     const attemptId = React.useSyncExternalStore(subscribeToVoiceSessionSnapshot, readAttempt, readAttempt);
-    return attemptId ? <AttemptVisualControls key={attemptId} attemptId={attemptId} scope={scope ?? null}
-        canUseBrowserTools={canUseBrowserTools} processor={processor} onStop={onStop} /> : null;
-}
-
-function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor, onStop }: VisualControlsProps & Readonly<{ attemptId: string; scope: Parameters<typeof readVoiceVisualPreferences>[0] | null }>) {
-    const [mounted, setMounted] = React.useState<{ feature: Feature; signal: AbortSignal } | null>(null);
+    const [registered, setRegistered] = React.useState<Readonly<{ attemptId: string; feature: Feature }> | null>(null);
     React.useEffect(() => {
-        const registration = getRegisteredVoiceVisualFeature(attemptId);
-        if (!registration) return;
-        const mount = new AbortController();
+        const registration = attemptId ? getRegisteredVoiceVisualFeature(attemptId) : null;
+        if (!attemptId || !registration) return;
+        let current = true;
         fireAndForget(registration.then(feature => {
-            if (feature?.available && !mount.signal.aborted) setMounted({ feature, signal: mount.signal });
+            if (feature?.available && current) setRegistered({ attemptId, feature });
         }), { tag: 'VoiceBrowser.register' });
-        return () => mount.abort();
+        return () => { current = false; };
     }, [attemptId]);
-    const readShare = mounted?.feature.readComputerShare ?? readNoComputerShare;
-    const computerShare = React.useSyncExternalStore(
-        mounted?.feature.subscribeShare ?? noSubscription, readShare, readShare,
-    );
-    const readComputerResult = () => computerShare ? mounted?.feature.readComputerControlResult(computerShare) ?? null : null;
-    const controlResult = React.useSyncExternalStore(
-        mounted?.feature.subscribeComputerControlResult ?? noSubscription, readComputerResult, readComputerResult,
-    );
-    const readRecording = () => mounted?.feature.readComputerRecording(computerShare) ?? null;
-    const recording = React.useSyncExternalStore(
-        mounted?.feature.subscribeComputerControlResult ?? noSubscription, readRecording, readRecording,
-    );
-    const regionWatch = mounted?.feature.regionWatch;
-    const readRegion = () => computerShare ? regionWatch?.read(computerShare) ?? null : null;
-    const region = React.useSyncExternalStore(regionWatch?.subscribe ?? noSubscription, readRegion, readRegion);
-    if (computerShare) {
-        const name = computerShare.title ?? t('computerUse.presentation.tabFallback');
-        const status = t('computerUse.request.shared', { target: name });
-        const controlStatus = !controlResult ? null
-            : !controlResult.ok ? resolveActionExecutionFailureMessage(
-                controlResult.actionFailure ?? { ok: false, errorCode: controlResult.code }, t('common.requestFailed'),
-            )
-            : controlResult.value.status === 'interrupted'
-                ? (controlResult.value.completion === 'unknown' ? t('computerUse.presentation.inputUnknown')
-                    : null)
-                : controlResult.value.status === 'failed'
-                    ? resolveActionExecutionFailureMessage({ ok: false, errorCode: controlResult.value.code }, t('common.requestFailed'))
-                    : controlResult.value.status === 'target_selection_required' ? t('computerUse.request.choose') : null;
-        const watchStatus = resolveComputerRegionWatchMessage(region)
-            || (region?.status === 'watching' ? t('voicePresence.heldPicture.watching') : '');
-        return <View style={styles.column}>
-            <View style={styles.shared}>
-                <SharedName name={name} access={computerShare.access} testID="voice-glance-computer-shared" />
-                {recording && isRunningComputerRecording(recording)
-                    ? <BrowserRecordingCapsule recording={recording} testID="voice-glance-computer-recording"
-                        onStop={() => fireAndForget(mounted!.feature.stopComputerRecording(computerShare, recording), { tag: 'VoiceComputer.recording.stop' })} />
-                    : null}
-            </View>
-            {computerShare.imageDestination && <Text variant="meta">
-                {t('computerUse.picker.voiceShareScreenshots', { agent: computerShare.imageDestination })}
-            </Text>}
-            {controlStatus && <Text variant="meta">{controlStatus}</Text>}
-            {watchStatus ? <Text variant="meta">{watchStatus}</Text> : null}
-            <PoliteAccessibilityStatus statusTestID="voice-computer-share-announcement"
-                transitionKey={controlStatus ?? 'computer-shared'} announcement={controlStatus ?? status} />
-            {onStop && mounted?.feature.canStopSharedWork() && <RoundButton size="small" display="secondary"
-                testID="voice-glance-computer-stop-work" title={t('common.stop')} onPress={onStop} />}
-            <View style={styles.row}>
-                <RoundButton size="small" display="secondary" testID="voice-glance-computer-stop"
-                    title={t('computerUse.picker.stopSharing')} onPress={() => mounted?.feature.stopSharing(computerShare)} />
-                {region?.status === 'watching' && <RoundButton size="small" display="secondary" testID="voice-glance-computer-stop-watch"
-                    title={t('voicePresence.heldPicture.stopWatch')} onPress={() => mounted?.feature.stopWatching(computerShare)} />}
-            </View>
-        </View>;
-    }
-    if (!mounted) return null;
-    const summonShare = scope ? readVoiceVisualPreferences(scope).summonShare : 'none';
-    // The preference decides which chooser comes first and opens by itself; the person can always pick the other.
-    const computerFirst = summonShare === 'front_window' || summonShare === 'whole_display';
-    const computer = <ComputerSummon serverId={scope?.serverId ?? null} initiallyOpen={computerFirst && !mounted.feature.readVoiceVisualSelection(attemptId)}
-        targetKind={summonShare === 'whole_display' ? 'display' : 'window'} />;
-    return canUseBrowserTools || getLocalVoiceVisualSessionAddress()
-        ? <BrowserSharing {...mounted} attemptId={attemptId} processor={processor} canUseBrowserTools={canUseBrowserTools}
-            computer={computer} computerFirst={computerFirst} />
-        : computer;
+    return attemptId && registered?.attemptId === attemptId ? { attemptId, scope, feature: registered.feature } : null;
 }
 
-/** Global Voice hands Computer selection to the Machine page's existing picker and share disclosure. */
-function ComputerSummon({ serverId, targetKind, initiallyOpen }: Readonly<{
-    serverId: string | null; targetKind: ComputerTargetV1['kind']; initiallyOpen: boolean;
-}>) {
-    const router = useRouter();
-    const machines = useMachineListForServerSelection(serverId, selectMachines);
-    const [open, setOpen] = React.useState(initiallyOpen);
-    const rows = machines.map(machine => ({
-        id: machine.id,
-        title: machine.metadata?.host?.trim() || machine.id,
-    }));
-    return <DropdownMenu
-        testID="voice-computer-summon-picker"
-        open={open}
-        onOpenChange={setOpen}
-        matchTriggerWidth={false}
-        items={rows}
-        emptyLabel={t('accountPopover.noMachines')}
-        onSelect={machineId => {
-            if (!serverId || !machines.some(machine => machine.id === machineId)) return;
-            setOpen(false);
-            const href = machinePageHref({ door: 'rail', target: { machineId, serverId }, page: 'computer', voiceSummon: targetKind });
-            router.push(href as never);
-        }}
-        trigger={({ toggle }) => <RoundButton size="small" display="secondary"
-            title={t(targetKind === 'display' ? 'computerUse.picker.shareScreen' : 'computerUse.picker.share')} onPress={toggle} />}
-    />;
+/** What Voice sees now: a computer's window or display, a Browser tab, or nothing. */
+function useSharedSource(feature: Feature, attemptId: string) {
+    const readBrowser = () => feature.readVoiceVisualSelection(attemptId);
+    const computer = React.useSyncExternalStore(feature.subscribeShare, feature.readComputerShare, feature.readComputerShare);
+    const browser = React.useSyncExternalStore(feature.subscribeShare, readBrowser, readBrowser);
+    return { computer, browser: computer ? null : browser };
 }
 
-function BrowserSharing({ feature, signal, attemptId, processor, canUseBrowserTools, computer, computerFirst }: Readonly<{
-    feature: Feature; signal: AbortSignal; attemptId: string; processor: string; canUseBrowserTools: boolean;
-    computer: React.ReactElement; computerFirst: boolean;
-}>) {
-    const readSelection = () => feature.readVoiceVisualSelection(attemptId);
-    const selection = React.useSyncExternalStore(feature.subscribeShare, readSelection, readSelection);
-    const [choices, setChoices] = React.useState<ReadonlyMap<string, Choice>>(EMPTY_CHOICES);
-    const [open, setOpen] = React.useState(false);
-    const [sharing, setSharing] = React.useState(false);
-    const [shareUnavailable, setShareUnavailable] = React.useState(false);
+/** Beside the call's own words: nothing is shared, or change what is (lab `summon:empty`). It opens Show Happier. */
+export function VoiceSharingTrigger(props: SharingProps) {
+    const visual = useVoiceVisualFeature();
+    return visual ? <SharingTrigger key={visual.attemptId} {...props} {...visual} /> : null;
+}
 
-    const listChoices = React.useCallback(() => {
-        const accountLifetime = captureActiveServerAccountScopeLifetime();
-        if (!accountLifetime) {
-            setChoices(EMPTY_CHOICES);
-            return;
-        }
-        const sessionAddress = getLocalVoiceVisualSessionAddress();
-        const session = sessionAddress && readLocalVoicePictureDestination(sessionAddress);
-        const preferred = session ? 'see' : readVoiceVisualPreferences(accountLifetime.scope).defaultAccess;
-        const nextChoices = new Map<string, Choice>();
-        for (const { row, read, machineId } of listRegisteredManagedBrowserViews(accountLifetime.scope)) {
-            const address = row.url ? formatBrowserDisplayUrl(row.url) : '';
-            const title = row.title || address || t('computerUse.presentation.sourceBrowser');
-            nextChoices.set(row.key, {
-                item: { id: row.key, title, ...(row.title && address ? { subtitle: address } : {}) },
-                async share() {
-                    setSharing(true);
-                    const pictureDelivery = await readVoiceSharePictureDelivery();
-                    if (signal.aborted) return;
-                    setSharing(false);
-                    if (!pictureDelivery) return;
-                    const picker = feature.mountVoiceBrowserPicker({
-                        accountLifetime, machineId, processingDestination: session?.title ?? pictureDelivery.destination ?? processor,
-                        allowUse: canUseBrowserTools && !session,
-                        ...(!session && pictureDelivery.destination ? { imageDestination: pictureDelivery.destination } : {}),
-                        listViews: () => [row], readView: read,
-                    }, signal);
-                    if (!picker) return;
-                    const review = picker.disclose({ key: row.key, access: preferred });
-                    if (!review) {
-                        setShareUnavailable(true);
-                        return;
-                    }
-                    setSharing(true);
-                    try {
-                        // The same question as sharing a window: it starts with looking, and the person can also let Voice use the tab.
-                        const question = t('computerUse.picker.voiceShareTitle', { source: title });
-                        const destination = review.disclosure.processingDestination;
-                        const details = session
-                            ? t(session.acceptsPictures ? 'computerUse.picker.voiceShareScreenshots' : 'common.imageInputUnsupported', { agent: destination })
-                            : pictureDelivery.seesPictures ? t('voicePresence.browser.shareDetails', { processor: destination })
-                            : t('computerUse.picker.voiceShareTextOnly', { agent: destination });
-                        const use = t('computerUse.picker.voiceShareUse');
-                        const dialog = { signal, confirmText: t('voicePresence.browser.chooseTab') };
-                        const { confirmed, checked } = session
-                            ? { confirmed: await Modal.confirm(question, details, dialog), checked: false }
-                            : preferred === 'see'
-                            ? await Modal.confirm(question, details, { ...dialog, toggle: { label: sharedAccessLabel('use'), description: use } })
-                            : { confirmed: await Modal.confirm(question, `${details}\n\n${use}`, dialog), checked: false };
-                        if (signal.aborted || !confirmed) return;
-                        if (!(checked ? picker.disclose({ key: row.key, access: 'use' }) : review)?.share()) setShareUnavailable(true);
-                    } finally {
-                        picker.cancelDisclosure();
-                        if (!signal.aborted) setSharing(false);
-                    }
-                },
-            });
-        }
-        setChoices(nextChoices);
-    }, [attemptId, canUseBrowserTools, feature, processor, signal]);
-    const openPicker = React.useCallback((next: boolean) => {
-        setOpen(next);
-        if (!next) return;
-        setShareUnavailable(false);
-        listChoices();
-    }, [listChoices]);
-    // A tab that opens or moves on while the person looks at the list shows up in it.
-    React.useEffect(() => open ? subscribeRegisteredBrowserViews(listChoices) : undefined, [open, listChoices]);
+const SUMMON_TABS: Readonly<Record<string, VoiceShowHappierTab | undefined>> = {
+    active_browser_tab: 'browser', front_window: 'window', whole_display: 'display',
+};
 
-    const stagedSummon = React.useRef(false);
+function SharingTrigger({ attemptId, scope, feature, canUseBrowserTools, processor }: SharingProps & NonNullable<ReturnType<typeof useVoiceVisualFeature>>) {
+    const { theme } = useUnistyles();
+    const { computer, browser } = useSharedSource(feature, attemptId);
+    const anchor = React.useRef<View | null>(null);
+    const shared = computer ?? browser;
+    const open = (initialTab?: VoiceShowHappierTab) => showVoiceShowHappier({
+        feature, attemptId, canUseBrowserTools, processor, anchor: { kind: 'view', ref: anchor }, ...(initialTab ? { initialTab } : {}),
+    });
+    const summon = React.useRef(open);
+    summon.current = open;
     React.useEffect(() => {
-        if (stagedSummon.current) return;
-        stagedSummon.current = true;
-        const home = captureActiveServerAccountScopeLifetime();
-        if (!feature.readVoiceVisualSelection(attemptId) && home
-            && readVoiceVisualPreferences(home.scope).summonShare === 'active_browser_tab') {
-            openPicker(true);
-        }
-    }, [attemptId, feature, openPicker]);
-
-    const runWatchState = React.useSyncExternalStore(feature.runWatch.subscribe, feature.runWatch.read, feature.runWatch.read);
-    const runWatchMessage = resolveVoiceRunWatchMessage(runWatchState);
-    return <View style={styles.column}>
-        {runWatchMessage ? <Text variant="meta" testID="voice-run-watch-result">{runWatchMessage}</Text> : null}
-        {selection && <SharedPage selection={selection} />}
-        <View style={styles.row}>
-            {computerFirst && computer}
-            <DropdownMenu
-                testID="voice-browser-picker"
-                open={open}
-                onOpenChange={openPicker}
-                // The chooser hangs from a small button: it takes its rows' width, not the button's.
-                matchTriggerWidth={false}
-                items={Array.from(choices.values(), choice => choice.item)}
-                emptyLabel={t('voicePresence.browser.noTabs')}
-                onSelect={id => {
-                    const choice = choices.get(id);
-                    setChoices(EMPTY_CHOICES);
-                    if (choice) fireAndForget(choice.share(), { tag: 'VoiceBrowser.share' });
-                }}
-                trigger={({ toggle }) => <RoundButton size="small" display="secondary" disabled={sharing}
-                    // Beside a shared tab it chooses another one, or lets Voice use this one too.
-                    title={t(selection ? 'voicePresence.browser.changeShare' : 'voicePresence.browser.chooseTab')} onPress={toggle} />}
-            />
-            {selection && <RoundButton size="small" display="secondary"
-                title={t('computerUse.picker.stopSharing')} onPress={() => feature.stopSharing(selection)} />}
-            {!computerFirst && computer}
-        </View>
-        {shareUnavailable && <Text variant="meta">{t('voicePresence.browser.shareUnavailable')}</Text>}
-        {selection && canUseBrowserTools && <BrowserConditionWatch key={JSON.stringify([selection.target, selection.access])}
-            feature={feature} selection={selection} />}
+        if (summonedAttemptId === attemptId) return;
+        summonedAttemptId = attemptId;
+        const tab = scope ? SUMMON_TABS[readVoiceVisualPreferences(scope).summonShare] : undefined;
+        if (tab && !feature.readComputerShare() && !feature.readVoiceVisualSelection(attemptId)) summon.current(tab);
+    }, [attemptId, feature, scope]);
+    const label = t(shared ? 'voicePresence.browser.changeShare' : 'settingsVoice.visual.none');
+    return <View ref={anchor} collapsable={false} style={styles.triggerPlace}>
+        <HappierPressable testID="voice-sharing-trigger" accessibilityRole="button"
+            accessibilityLabel={shared ? label : `${t('voicePresence.showHappier')}: ${label}`}
+            onPress={() => open(computer ? computer.source.target.kind : browser ? 'browser' : undefined)} style={styles.trigger}>
+            <Icon name={shared ? 'eye' : 'eye-slash'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+            <Text variant="meta" style={styles.quiet}>{label}</Text>
+            <Icon name="caret-down" size={ICON_SIZE.xxs} color={theme.colors.text.secondary} />
+        </HappierPressable>
     </View>;
 }
 
-/** The page the shared tab shows now. */
-function SharedPage({ selection }: Readonly<{ selection: VoiceVisualSelection }>) {
+/** What Voice sees and may do now, with the person's own way to give, take back or end it (lab `see:ask`, `use:control`). */
+export function VoiceVisualControls(props: VisualControlsProps) {
+    const visual = useVoiceVisualFeature();
+    return visual ? <SharedVisual key={visual.attemptId} {...props} {...visual} /> : null;
+}
+
+function SharedVisual({ attemptId, feature, canUseBrowserTools, processor, working, onStop }: VisualControlsProps & NonNullable<ReturnType<typeof useVoiceVisualFeature>>) {
+    const { computer, browser } = useSharedSource(feature, attemptId);
+    const runWatchState = React.useSyncExternalStore(feature.runWatch.subscribe, feature.runWatch.read, feature.runWatch.read);
+    const runWatchMessage = resolveVoiceRunWatchMessage(runWatchState);
+    if (!computer && !browser && !runWatchMessage) return null;
+    return <View style={styles.column}>
+        {runWatchMessage ? <Text variant="meta" testID="voice-run-watch-result">{runWatchMessage}</Text> : null}
+        {computer ? <SharedComputer feature={feature} share={computer} processor={processor} working={working === true} onStop={onStop} /> : null}
+        {browser ? <SharedPage feature={feature} selection={browser} processor={processor} /> : null}
+        {browser && canUseBrowserTools ? <BrowserConditionWatch key={JSON.stringify([browser.target, browser.access])}
+            feature={feature} selection={browser} /> : null}
+    </View>;
+}
+
+function SharedComputer({ feature, share, processor, working, onStop }: Readonly<{
+    feature: Feature; share: VoiceVisualComputerBinding; processor: string; working: boolean; onStop?(): void;
+}>) {
+    const { theme } = useUnistyles();
+    const machineName = useServerScopedMachineLabel(share.accountScope.serverId, share.source.machineId);
+    const readResult = () => feature.readComputerControlResult(share);
+    const result = React.useSyncExternalStore(feature.subscribeComputerControlResult, readResult, readResult);
+    const readActor = () => feature.readComputerActor(share);
+    const actor = React.useSyncExternalStore(feature.subscribeComputerControlResult, readActor, readActor);
+    const readRecording = () => feature.readComputerRecording(share);
+    const recording = React.useSyncExternalStore(feature.subscribeComputerControlResult, readRecording, readRecording);
+    const readRegion = () => feature.regionWatch.read(share);
+    const region = React.useSyncExternalStore(feature.regionWatch.subscribe, readRegion, readRegion);
+    const name = share.title ?? t('computerUse.presentation.tabFallback');
+    const controlStatus = !result ? null
+        : !result.ok ? resolveActionExecutionFailureMessage(
+            result.actionFailure ?? { ok: false, errorCode: result.code }, t('common.requestFailed'),
+        )
+        : result.value.status === 'interrupted'
+            ? (result.value.completion === 'unknown' ? t('computerUse.presentation.inputUnknown') : null)
+            : result.value.status === 'failed'
+                ? resolveActionExecutionFailureMessage({ ok: false, errorCode: result.value.code }, t('common.requestFailed'))
+                : result.value.status === 'target_selection_required' ? t('computerUse.request.choose') : null;
+    const watchStatus = resolveComputerRegionWatchMessage(region)
+        || (region?.status === 'watching' ? t('voicePresence.heldPicture.watching') : '');
+    const uses = share.access === 'use';
+    const held = uses && actor === 'person';
+    // Its last step was its own and it still answers; between turns it only looks.
+    const acts = uses && working && actor === 'voice';
+    const control = (next: 'take_over' | 'continue') => fireAndForget(feature.controlSharedWork(next), { tag: `VoiceComputer.${next}` });
+    return <View style={styles.band}>
+        <SharedName name={name} access={share.access} testID="voice-glance-computer-shared"
+            state={held ? 'held' : acts ? 'acts' : 'sees'} place={machineName ?? undefined} destination={share.imageDestination ?? processor} />
+        {recording && isRunningComputerRecording(recording)
+            ? <BrowserRecordingCapsule recording={recording} testID="voice-glance-computer-recording"
+                onStop={() => fireAndForget(feature.stopComputerRecording(share, recording), { tag: 'VoiceComputer.recording.stop' })} />
+            : null}
+        {controlStatus && <Text variant="meta">{controlStatus}</Text>}
+        {watchStatus ? <Text variant="meta">{watchStatus}</Text> : null}
+        <PoliteAccessibilityStatus statusTestID="voice-computer-share-announcement"
+            transitionKey={controlStatus ?? 'computer-shared'} announcement={controlStatus ?? t('computerUse.request.shared', { target: name })} />
+        <View style={styles.row}>
+            {!uses ? <AllowControl feature={feature} selection={share} name={name} />
+                : <RoundButton size="small" display="secondary" style={styles.action} testID={held ? 'voice-glance-computer-hand-back' : 'voice-glance-computer-take'}
+                    title={t(held ? 'browserPresence.handBack' : 'browserPresence.takeControl')} onPress={() => control(held ? 'continue' : 'take_over')}
+                    leading={held ? undefined : <Icon name="hand" size={ICON_SIZE.xs} color={theme.colors.text.primary} />} />}
+            <RoundButton size="small" display="secondary" style={styles.action} testID="voice-glance-computer-stop"
+                title={t('computerUse.picker.stopSharing')} onPress={() => feature.stopSharing(share)} />
+        </View>
+        {region?.status === 'watching' || (onStop && feature.canStopSharedWork()) ? <View style={styles.row}>
+            {onStop && feature.canStopSharedWork() ? <RoundButton size="small" display="secondary"
+                testID="voice-glance-computer-stop-work" title={t('common.stop')} onPress={onStop} /> : null}
+            {region?.status === 'watching' ? <RoundButton size="small" display="secondary" testID="voice-glance-computer-stop-watch"
+                title={t('voicePresence.heldPicture.stopWatch')} onPress={() => feature.stopWatching(share)} /> : null}
+        </View> : null}
+    </View>;
+}
+
+/** The page the shared tab shows now. Voice's work there has its own card, with Take control in it. */
+function SharedPage({ feature, selection, processor }: Readonly<{ feature: Feature; selection: VoiceVisualSelection; processor: string }>) {
     const view = useSharedBrowserView(selection);
     const name = view?.title?.trim()
         || view && formatBrowserDisplayUrl(view.currentUrl, { displayHost: selectBrowserViewDisplayHost(view) })
         || t('computerUse.presentation.sourceBrowser');
-    return <>
-        <SharedName name={name} access={selection.access} testID="voice-browser-shared-page" />
-        {selection.imageDestination && <Text variant="meta">
-            {t('computerUse.picker.voiceShareScreenshots', { agent: selection.imageDestination })}
-        </Text>}
-    </>;
-}
-
-/** What is shared and what Voice may do there. A long name gives way, so the second stays readable. */
-function SharedName({ name, access, testID }: Readonly<{ name: string; access: VoiceVisualAccess; testID: string }>) {
-    return <View style={styles.page}>
-        <Text variant="meta" numberOfLines={1} style={styles.pageName} testID={testID}>{name}</Text>
-        <Text variant="meta">{`· ${sharedAccessLabel(access)}`}</Text>
+    return <View style={styles.band}>
+        <SharedName name={name} access={selection.access} testID="voice-browser-shared-page" state="sees"
+            place={t('computerUse.presentation.sourceBrowser')} destination={selection.imageDestination ?? processor} />
+        <View style={styles.row}>
+            {selection.access === 'see' ? <AllowControl feature={feature} selection={selection} name={name} /> : null}
+            <RoundButton size="small" display="secondary" style={styles.action} testID="voice-browser-stop-sharing"
+                title={t('computerUse.picker.stopSharing')} onPress={() => feature.stopSharing(selection)} />
+        </View>
     </View>;
 }
 
-function sharedAccessLabel(access: VoiceVisualAccess): string {
-    return t(access === 'see' ? 'computerUse.picker.accessSee' : 'computerUse.picker.accessValue');
+/** The share's owner says whether this running share may be widened; where it may not, there is nothing to press. */
+function AllowControl({ feature, selection, name }: Readonly<{
+    feature: Feature; selection: VoiceVisualSelection | VoiceVisualComputerBinding; name: string;
+}>) {
+    if (!feature.reviewUseOfShare(selection)) return null;
+    return <RoundButton size="small" display="secondary" style={styles.action} testID="voice-allow-control" title={t('voicePresence.allowControl')}
+        onPress={() => fireAndForget((async () => {
+            const review = feature.reviewUseOfShare(selection);
+            if (!review) return;
+            const allowed = await Modal.confirm(t('voicePresence.allowControlTitle', { name }),
+                [t('settingsVoice.visual.useNote'), t('computerUse.picker.goesTo', { destination: review.destination })].join('\n\n'),
+                { signal: selection.signal, confirmText: t('voicePresence.allowControl'), cancelText: t('voicePresence.keepSeeOnly') });
+            if (allowed) await review.share();
+        })(), { tag: 'VoiceShare.allowControl' })} />;
+}
+
+/** One line for what Voice does and where, one for whose picture goes to whom. A long name gives way, so the words stay readable. */
+function SharedName({ name, access, state, place, destination, testID }: Readonly<{
+    name: string; access: VoiceVisualAccess; state: 'sees' | 'acts' | 'held'; place?: string; destination: string; testID: string;
+}>) {
+    const { theme } = useUnistyles();
+    const color = state === 'acts' ? theme.colors.accent.blue : state === 'held' ? theme.colors.text.primary : theme.colors.state.success.foreground;
+    return <View style={styles.head}>
+        <StatusDot color={color} />
+        <View style={styles.names}>
+            <View style={styles.name}>
+                <Text variant="label" emphasis="semiBold" style={state === 'acts' ? styles.controlling : styles.word}>
+                    {t(state === 'acts' ? 'voicePresence.controlling' : state === 'held' ? 'browserPresence.youHaveControl' : 'voicePresence.viewing')}
+                </Text>
+                <Text variant="label" style={styles.word}>·</Text>
+                <Text variant="label" numberOfLines={1} style={[styles.word, styles.shrinks]} testID={testID}>{name}</Text>
+            </View>
+            <Text variant="meta" numberOfLines={1} style={styles.quiet}>{[place, destination].filter(Boolean).join(' · ')}</Text>
+        </View>
+        {state === 'sees' ? <StatusPill variant="neutral" hideDot labelVariant="phrase"
+            label={t(access === 'see' ? 'settingsVoice.visual.see' : 'settingsVoice.visual.use')} /> : null}
+    </View>;
 }
 
 function BrowserConditionWatch({ feature, selection }: Readonly<{

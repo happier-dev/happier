@@ -47,7 +47,7 @@ const { readVoicePrivacySettings } = await import('@/sync/domains/settings/readV
 const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('../session/voiceAdapterRegistry');
 const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('../agent/voiceAgentGlobalSessionId');
 const { VoiceBrowserWorkCard, resolveVoiceBrowserWorkAnnouncement } = await import('@/components/voice/presence/VoiceBrowserWorkCard');
-const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
+const { VoiceSharingTrigger, VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
 const { storage } = await import('@/sync/domains/state/storage');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
@@ -1550,6 +1550,8 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
     });
 
     it('offers a tab of a stopped Session that opens while the person looks at the empty list', async () => {
+        const { Modal } = await import('@/modal');
+        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
         const { BrowserSurfaceHost } = await import('@/components/browser/surfaces/BrowserSurfaceHost');
         const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control');
         const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
@@ -1561,14 +1563,17 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         storage.getState().applySessions([createSessionFixture({ id: sessionId, active: false, serverId: draft.scope.serverId })]);
         draft.stopSharing();
         draft.closeTab();
-        const card = await renderScreen(<VoiceVisualControls canUseBrowserTools processor="Voice" onStop={() => {}} />);
+        // The dialog frame is the platform's; the card inside it is the real one.
+        const frame = createModalModuleMock({ renderCustomModals: true });
+        const show = vi.spyOn(Modal, 'show').mockImplementation(frame.spies.show);
+        const card = await renderScreen(<frame.module.ModalProvider>
+            <VoiceSharingTrigger canUseBrowserTools processor="Voice" />
+        </frame.module.ModalProvider>);
         let browser: Awaited<ReturnType<typeof renderScreen>> | null = null;
         try {
-            // What the open list holds; the shared menu draws it, or its empty text.
-            const list = () => card.findAll(node => node.props.testID === 'voice-browser-picker' && Array.isArray(node.props.items))[0]?.props;
-            await vi.waitFor(() => expect(list()).toBeTruthy());
-            await act(async () => { list()!.onOpenChange(true); });
-            expect(list()).toMatchObject({ open: true, items: [], emptyLabel: t('voicePresence.browser.noTabs') });
+            await vi.waitFor(() => expect(card.findByTestId('voice-sharing-trigger')).not.toBeNull());
+            await card.pressByTestIdAsync('voice-sharing-trigger');
+            await vi.waitFor(() => expect(card.findByTestId('voice-show-happier-no-tabs')).not.toBeNull());
 
             const view = { browserSessionId: 'browser-of-stopped', viewId: 'visit', occurredAt: 1 };
             const shown = ([
@@ -1582,13 +1587,15 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             browser = await renderScreen(<BrowserSurfaceHost browserSessionId={view.browserSessionId} platform="web" initialBrowserState={shown}
                 pluginBrowserActionContext={{ machineId: draft.machineId, serverId: draft.serverId, sessionId }}
                 policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false, contextEnabled: false, automationEnabled: true, recordingEnabled: false }} />);
-            await vi.waitFor(() => expect(list()!.items).toEqual([expect.objectContaining({ title: 'visits.example.test' })]));
-            expect(list()!.open).toBe(true);
+            await vi.waitFor(() => expect(card.findByTestId('voice-show-happier-browser-tab')).not.toBeNull());
+            expect(card.getTextContent()).toContain('visits.example.test');
+            expect(card.findByTestId('voice-show-happier-no-tabs')).toBeNull();
             // Asleep all the while: looking at the list or sharing doesn't start the Session.
             expect(storage.getState().sessions[sessionId]?.active).toBe(false);
         } finally {
             await browser?.unmount();
             await card.unmount();
+            show.mockRestore();
             publishAppliedActiveServerRuntimeAvailability(false);
         }
     });

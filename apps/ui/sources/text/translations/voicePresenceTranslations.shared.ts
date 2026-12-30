@@ -56,9 +56,15 @@ export type VoicePresenceTranslation = Readonly<{
     sessionWatch: Readonly<{ unnamed: string } & Record<'finished' | 'failed' | 'cancelled' | 'unavailable', (params: Readonly<{ name: string }>) => string>>;
     /** The held computer picture's mode capsule (Interact · Point · Draw), Watch region and its result; `watch` is the phone's short word. */
     heldPicture: Readonly<{ screen: string; marked: string; modes: string; interact: string; point: string; draw: string; watchRegion: string; watch: string; stopWatch: string; watching: string; changed: string; unavailable: string }>;
+    /** The card that shows Voice a tab, a window or a display, and the band that says what it sees now. */
+    showHappier: string;
+    viewing: string;
+    controlling: string;
+    allowControl: string;
+    allowControlTitle: (params: Readonly<{ name: string }>) => string;
+    keepSeeOnly: string;
     browser: Readonly<{
-        chooseTab: string; changeShare: string; noTabs: string; shareUnavailable: string;
-        shareDetails: (params: Readonly<{ processor: string }>) => string;
+        changeShare: string; noTabs: string; shareUnavailable: string;
         selector: string; waitSeconds: string; watch: string; stopWatch: string; watchUnavailable: string; matched: string;
         textChanged: (params: Readonly<{ text: string }>) => string;
     }>;
@@ -119,9 +125,14 @@ export const voicePresenceTranslationsEnglish = { en: {
         runWatch: { start: 'Watch Run with Voice', stop: 'Stop watching Run', finished: 'The Run finished.', failed: "The Run failed.", cancelled: "The Run was cancelled.", unavailable: 'Could not watch this Run.' },
         sessionWatch: { unnamed: "The Session", finished: ({ name }) => `${name} is done.`, failed: ({ name }) => `${name} failed.`, cancelled: ({ name }) => `${name} was stopped.`, unavailable: ({ name }) => `Could not watch ${name}.` },
         heldPicture: { screen: "Picture of the screen", marked: "Picture with your marks", modes: "Pointer", interact: "Interact", point: "Point", draw: "Draw", watchRegion: "Watch region", watch: "Watch", stopWatch: "Stop watching region", watching: "Watching a region", changed: "The region changed.", unavailable: "Could not watch this region." },
+        showHappier: 'Show Happier',
+        viewing: 'Viewing',
+        controlling: 'Controlling',
+        allowControl: 'Allow control',
+        allowControlTitle: ({ name }) => `Let Happier use ${name}?`,
+        keepSeeOnly: 'Keep See only',
         browser: {
-            chooseTab: 'Share Browser tab', changeShare: 'Change sharing', noTabs: 'First open a tab in the Browser of a Session or Project. It then shows up here.', shareUnavailable: 'This tab changed. Choose it again to share it.',
-            shareDetails: ({ processor }) => `Voice can send page text, page structure and screenshots from this tab to ${processor}. Submitting a form requires your confirmation.`,
+            changeShare: 'Change sharing', noTabs: 'First open a tab in the Browser of a Session or Project. It then shows up here.', shareUnavailable: 'This tab changed. Choose it again to share it.',
             selector: 'What to look for (CSS selector)', waitSeconds: 'Wait time in seconds', watch: 'Tell me when something appears',
             stopWatch: 'Stop watching', watchUnavailable: 'Could not watch this tab.', matched: 'It appeared on the page.',
             textChanged: ({ text }) => `It says ${text} now.`,

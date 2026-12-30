@@ -59,7 +59,7 @@ import {
   useHappierVoiceMinutes,
 } from '@/voice/minutes/happierVoiceMinutes';
 import { VoiceQuotaActions, VoiceQuotaActionsView } from './VoiceQuotaActions';
-import { VoiceVisualControls } from './VoiceBrowserControls';
+import { VoiceSharingTrigger, VoiceVisualControls } from './VoiceBrowserControls';
 import { VoiceBrowserWorkCard } from './VoiceBrowserWorkCard';
 import { VoiceWaitingApprovals } from './VoiceWaitingApproval';
 
@@ -275,6 +275,11 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
               {caption}
             </Text>
           ) : null}
+          {/* On its own line: beside the status word it would squeeze it (lab bar, narrow). */}
+          {voice.live ? <VoiceSharingTrigger
+            canUseBrowserTools={voice.canUseBrowserTools === true}
+            processor={voice.serviceTitle ?? t('voicePresence.title')}
+          /> : null}
         </View>
       </View>
       {model.hostedLeaseWarningMinutes === undefined ? null : (
@@ -316,6 +321,7 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
         <VoiceWaitingApprovals />
         <VoiceBrowserWorkCard onStop={model.onCancelTurn} stopBeside={transportStops} />
         <VoiceVisualControls
+          working={model.mode === 'thinking' || model.mode === 'speaking'}
           canUseBrowserTools={voice.canUseBrowserTools === true}
           // The transport's own Stop does the same; without it, work under way still needs one.
           onStop={(model.mode === 'thinking' || model.mode === 'speaking') && !transportStops ? model.onCancelTurn : undefined}

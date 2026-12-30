@@ -170,12 +170,13 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         // The native program: a status read asks it for the grants of the desktop.
         createDriver: async () => ({
             checkPermissions: async () => ({ capture: 'granted', input: 'granted' }),
-            async capture() {
-                return { captureId: `still-${++nativeCaptureId}`, png: Buffer.from([1, 2, 3]),
+            async prepareCapture() {
+                return { binding: {}, capture: { captureId: `still-${++nativeCaptureId}`, png: Buffer.from([1, 2, 3]),
                     geometry: { captureWidth: 40, captureHeight: 30, nativeWidth: 40, nativeHeight: 30,
                         originX: 0, originY: 0, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 40, height: 30 } },
-                    accessibility: { complete: true, nodes: [] } };
+                    accessibility: { complete: true, nodes: [] } } };
             },
+            bindCapture() {},
             close: async () => {},
         }) as unknown as
             Awaited<ReturnType<NonNullable<Parameters<typeof createComputerCaptureSource>[0]['createDriver']>>> });
@@ -1250,6 +1251,29 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         expect(held.controller()).toBe('human');
         expect(await held.spokenContinue()).toBe(true);
         expect(held.controller()).toBe('idle');
+    });
+
+    it('says the person has the window after they take it, not after Stop', async () => {
+        await begin({ useComputer: true });
+        const { renderScreen } = await import('@/dev/testkit');
+        const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
+        const card = await renderScreen(createElement(VoiceVisualControls, { canUseBrowserTools: false, processor: 'Voice', working: true, onStop() {} }));
+        const has = (button: 'take' | 'hand-back') => card.findByTestId(`voice-glance-computer-${button}`) !== null;
+        try {
+            await vi.waitFor(() => expect(has('take')).toBe(true));
+            await act(async () => { await held.control('stop'); });
+            expect(has('hand-back')).toBe(false);
+            expect(card.getTextContent()).toContain(t('voicePresence.viewing'));
+            await card.pressByTestIdAsync('voice-glance-computer-take');
+            await vi.waitFor(() => expect(has('hand-back')).toBe(true));
+            expect(held.controller()).toBe('human');
+            await card.pressByTestIdAsync('voice-glance-computer-hand-back');
+            await vi.waitFor(() => expect(has('take')).toBe(true));
+            expect(held.controller()).toBe('idle');
+            expect(card.getTextContent()).toContain(t('voicePresence.viewing'));
+        } finally {
+            await card.unmount();
+        }
     });
 
     it('still stops the shared window after the person handed it back on another device', async () => {

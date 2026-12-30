@@ -718,8 +718,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
         const { registerBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
         const { useMachineComputerVoiceShare } = await import('@/components/computer/useMachineComputerVoiceShare');
-        const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
-        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { VoiceSharingTrigger, VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
+        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
         const { Modal } = await import('@/modal');
         const { t } = await import('@/text');
         const accountLifetime = captureActiveServerAccountScopeLifetime();
@@ -746,23 +746,26 @@ describe('realtime_openai source-composed WebRTC gate', () => {
           },
           hideModal() {}, hideAllModals() {}, updateCustomModalProps() {},
         });
+        // The dialog frame is the platform's; the card inside it is the real one.
+        const frame = createModalModuleMock({ renderCustomModals: true });
+        const show = vi.spyOn(Modal, 'show').mockImplementation(frame.spies.show);
         try {
           const recipient = 'Gateway Realtime · Loopback voice';
           const service = 'OpenAI Realtime Voice';
-          const activity = t('computerUse.picker.voiceShareScreenshots', { agent: recipient });
-          const glance = React.createElement(VoiceVisualControls, { canUseBrowserTools: true, processor: service });
+          const sharing = { canUseBrowserTools: true, processor: service };
+          const glance = React.createElement(React.Fragment, null,
+            React.createElement(frame.module.ModalProvider, null, React.createElement(VoiceSharingTrigger, sharing)),
+            React.createElement(VoiceVisualControls, sharing));
           const screen = await renderScreen(glance);
           try {
-            const picker = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'voice-browser-picker')!;
-            await vi.waitFor(() => expect(picker()).toBeDefined());
-            await act(async () => picker().props.onOpenChange(true));
-            const tab = picker().props.items[0];
-            expect(tab).toBeDefined();
-            await act(async () => picker().props.onSelect(tab.id));
-            expect(questions.at(-1)).toContain(t('voicePresence.browser.shareDetails', { processor: recipient }));
-            await act(async () => Modal.resolveConfirm('share-question', true));
-            expect(screen.findByTestId('voice-browser-shared-page')).not.toBeNull();
-            expect(screen.getTextContent()).toContain(activity);
+            await vi.waitFor(() => expect(screen.findByTestId('voice-sharing-trigger')).not.toBeNull());
+            await screen.pressByTestIdAsync('voice-sharing-trigger');
+            // The card names who gets the pictures, not the service the call runs on.
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('computerUse.picker.goesTo', { destination: recipient })));
+            expect(screen.findByTestId('voice-browser-shared-page')).toBeNull();
+            await screen.pressByTestIdAsync('voice-show-happier-share');
+            await vi.waitFor(() => expect(screen.findByTestId('voice-browser-shared-page')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(recipient);
             const selection = feature.readVoiceVisualSelection(getVoiceSessionAttemptId());
             if (!selection) throw new Error('Expected the shared browser tab');
             await act(async () => feature.stopSharing(selection));
@@ -782,13 +785,14 @@ describe('realtime_openai source-composed WebRTC gate', () => {
             expect(questions.at(-1)).toContain(recipient);
             await act(async () => Modal.resolveConfirm('share-question', true));
             expect(screen.findByTestId('voice-glance-computer-shared')).not.toBeNull();
-            expect(screen.getTextContent()).toContain(activity);
+            expect(screen.getTextContent()).toContain(recipient);
             await screen.pressByTestIdAsync('voice-glance-computer-stop');
           } finally {
             await screen.unmount();
           }
         } finally {
           unmountBrowser();
+          show.mockRestore();
           unmountDialog();
         }
       }

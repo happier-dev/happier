@@ -142,7 +142,7 @@ function MachineSubPageBody(props: Readonly<{
     machine: Machine;
     refreshKey: number;
 }>) {
-    const { voiceSummon, agentId } = useLocalSearchParams<{ voiceSummon?: string; agentId?: string }>();
+    const { agentId } = useLocalSearchParams<{ agentId?: string }>();
     const { machine } = props;
     const target = useMachinePagePresenceTarget(props.target);
     const serverId = target.serverId;
@@ -155,8 +155,7 @@ function MachineSubPageBody(props: Readonly<{
             return <MachineTerminalPageBody machine={machine} serverId={serverId} isServerSwitching={target.isServerSwitching} refreshKey={props.refreshKey} />;
         case 'computer':
             return <>
-                <MachineComputerScreen serverId={serverId} machineId={machine.id}
-                    voiceTargetKind={voiceSummon === 'window' || voiceSummon === 'display' ? voiceSummon : undefined} />
+                <MachineComputerScreen serverId={serverId} machineId={machine.id} />
                 <MachineComputerUseSection serverId={serverId} machineId={machine.id} machineName={target.machineSentenceName} online={target.online === true} />
             </>;
         case 'browser':

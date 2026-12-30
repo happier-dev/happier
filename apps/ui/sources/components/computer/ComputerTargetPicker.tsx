@@ -120,6 +120,13 @@ const stylesheet = StyleSheet.create((theme) => ({
 /** What the person chose to share, when the leaf decides it at the press (a switcher row). */
 export type ComputerTargetShareChoice = Readonly<{ key: string; access: ComputerAccessV1 }>;
 
+/** The share button's words: the app named as its row spells it (a window titled after its app keeps the title's case). */
+export function resolveComputerShareTitle(chosen: ComputerTargetEntry | null): string {
+    if (chosen?.target.kind === 'display') return t('computerUse.picker.shareScreen');
+    return chosen?.appName ? t('computerUse.picker.shareApp', { app: chosen.title && sameName(chosen.appName, chosen.title) ? chosen.title.trim() : chosen.appName })
+        : t('computerUse.picker.share');
+}
+
 /** A window's app line repeats nothing: an app whose window carries its own name ("xmessage" / "Xmessage") shows it once. */
 function sameName(appName: string | null | undefined, title: string): boolean {
     return typeof appName === 'string' && appName.trim().toLowerCase() === title.trim().toLowerCase();
@@ -137,8 +144,11 @@ function useTargetDraftCommands(
 }
 
 function TargetRows(props: Readonly<{
-    title: string;
-    entries: readonly Readonly<{ entry: ComputerTargetEntry; label: string }>[];
+    /** The rows' own heading; a list whose place already says what it holds has none. */
+    title?: string;
+    accessibilityLabel?: string;
+    /** `detail` replaces the row's own second line. */
+    entries: readonly Readonly<{ entry: ComputerTargetEntry; label: string; detail?: string | null }>[];
     iconName: 'browsers' | 'desktop';
     selectedKey: string | null;
     onSelect: (key: string) => void;
@@ -147,6 +157,8 @@ function TargetRows(props: Readonly<{
     suggestedLabel?: string;
     /** The switcher marks what is shared now with a check; the form marks the pending choice with a radio. */
     mark: 'radio' | 'check';
+    /** Pressing a row chooses it for a share still to come, so the rows can be said too. */
+    draft?: boolean;
     /** What is shared with the agent right now, said on its row. */
     currentKey?: string | null;
     /** The group's own action (Refresh). */
@@ -155,7 +167,7 @@ function TargetRows(props: Readonly<{
 }>): React.ReactElement | null {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
-    useTargetDraftCommands(props.entries, props.onSelect, props.mark === 'radio');
+    useTargetDraftCommands(props.entries, props.onSelect, props.draft ?? props.mark === 'radio');
     if (props.entries.length === 0) return null;
     return (
         <ItemGroup
@@ -167,9 +179,9 @@ function TargetRows(props: Readonly<{
                 </View>
             ) : props.title}
             accessibilityRole="radiogroup"
-            accessibilityLabel={props.title}
+            accessibilityLabel={props.accessibilityLabel ?? props.title}
         >
-            {props.entries.map(({ entry, label }) => {
+            {props.entries.map(({ entry, label, detail }) => {
                 const key = computerTargetKey(entry.target);
                 const selected = props.selectedKey === key;
                 const display = entry.target.kind === 'display';
@@ -178,7 +190,7 @@ function TargetRows(props: Readonly<{
                         key={key}
                         testID={`${props.testID}:${entry.target.kind}`}
                         title={label}
-                        subtitle={[sameName(entry.appName, label) ? null : entry.appName, display && entry.width && entry.height ? `${entry.width} × ${entry.height}` : null,
+                        subtitle={detail !== undefined ? detail ?? undefined : [sameName(entry.appName, label) ? null : entry.appName, display && entry.width && entry.height ? `${entry.width} × ${entry.height}` : null,
                             display ? t('computerUse.picker.displayShared') : null,
                             props.currentKey === key ? t('computerUse.picker.usingIt') : null,
                             props.suggestedKey === key ? props.suggestedLabel : null].filter(Boolean).join(' · ') || undefined}
@@ -267,10 +279,12 @@ function TargetTiles(props: Readonly<{
  * When the machine lacks the OS permission the picker
  * shows why and opens the settings pane there instead of an empty list.
  *
- * One leaf, two densities. `form` (the first consent and an approval, in a dialog or a sheet): choose,
+ * One leaf, three densities. `form` (the first consent and an approval, in a dialog or a sheet): choose,
  * set what the agent may do, then Share. `switcher` (anchored to the viewer's source switch, lab
  * `b-mac` A): the rows are the action, so pressing one watches it with the access already granted,
  * the shared one carries a check, and there is no footer. Choosing a whole display says what it shows.
+ * `source` (Voice's Show Happier, lab `see:window`): one Machine's rows of one kind in a card that owns the access and
+ * the share, so this leaf adds only the rows and the states of that Machine.
  */
 export function ComputerTargetPicker(props: Readonly<{
     machineName: string;
@@ -314,8 +328,11 @@ export function ComputerTargetPicker(props: Readonly<{
      * chosen and its row says "{agent} suggests"; the person may pick another before approving.
      */
     suggestedKey?: string | null;
-    preferredTargetKind?: ComputerTargetV1['kind'];
-    density?: 'form' | 'switcher';
+    density?: 'form' | 'switcher' | 'source';
+    /** `source`: the one kind of target its tab lists. */
+    targetKind?: ComputerTargetV1['kind'];
+    /** `source`: the Machine heads its rows, where the list holds several Machines. */
+    machineTitled?: boolean;
     /** What is shared with the agent right now (the switcher marks it). */
     currentKey?: string | null;
     /**
@@ -334,8 +351,9 @@ export function ComputerTargetPicker(props: Readonly<{
     const diagnosticDetail = presentation?.technicalDetails.filter(line => line.key !== 'code')
         .map(line => `${line.label}: ${line.value}`).join('\n');
     const switcher = props.density === 'switcher';
+    const source = props.density === 'source';
     // A switcher is anchored to the viewer's source switch and sizes to its row; the dialog form reserves its answer.
-    const reserve = switcher ? null : stylesheet.stateReserve;
+    const reserve = switcher || source ? null : stylesheet.stateReserve;
 
     if (state.kind === 'loading') {
         return (
@@ -423,7 +441,7 @@ export function ComputerTargetPicker(props: Readonly<{
     if (recovery?.cause === 'permission_denied' || recovery?.cause === 'permission_unknown') {
         return (
             <View style={stylesheet.state} testID={`${testID}-permission`}>
-                {state.grants.capture === 'granted' ? accessChoice : null}
+                {state.grants.capture === 'granted' && !source ? accessChoice : null}
                 {/* The phone sheet takes the phone step: the card sits in the sheet's flow with its actions stacked full width. */}
                 <SurfaceStateSizeProvider size={props.compact ? 'phone' : undefined}>
                     <ComputerPermissionCard
@@ -460,23 +478,8 @@ export function ComputerTargetPicker(props: Readonly<{
         .map((entry, index) => ({ entry, label: props.ownDesktop ? t('computerUse.picker.ownDesktop')
             : entry.label?.trim() || entry.title?.trim() || t('computerUse.picker.screenLabel', { index: String(index + 1) }) }));
     const chosen = state.targets.find((entry) => computerTargetKey(entry.target) === props.selectedKey) ?? null;
-    const noticeKey = props.noticeCode ? NOTICE_KEY[props.noticeCode] ?? 'computerUse.picker.selectFailed' : null;
     const chosenDisplay = chosen?.target.kind === 'display' ? screens.find(({ entry }) => entry === chosen) : undefined;
-    const noticeFailure = props.noticeFailure;
-    const noticePresentation = noticeFailure && noticeKey
-        ? presentActionExecutionFailure(noticeFailure, t(noticeKey), { closedCodesOnly: true }) : null;
-    const notice = noticeFailure && noticePresentation ? (
-        <SurfaceStateCard kind="error" size="line" title={noticePresentation.reason}
-            diagnosticCode={noticeFailure.errorCode}
-            diagnosticDetail={noticePresentation.technicalDetails.filter(line => line.key !== 'code')
-                .map(line => `${line.label}: ${line.value}`).join('\n')}
-            testID={`${testID}-notice`} />
-    ) : noticeKey ? (
-        <View style={stylesheet.notice} accessibilityLiveRegion="polite" testID={`${testID}-notice`}>
-            <Icon name="warning" size={ICON_SIZE.sm} color={theme.colors.state.warning.foreground} />
-            <Text style={stylesheet.noticeText}>{t(noticeKey)}</Text>
-        </View>
-    ) : null;
+    const notice = props.noticeCode ? <ComputerTargetNotice code={props.noticeCode} failure={props.noticeFailure} testID={`${testID}-notice`} /> : null;
 
     // In the switcher a row is the action: a window or display is watched at once.
     const onRowPress = switcher
@@ -502,6 +505,29 @@ export function ComputerTargetPicker(props: Readonly<{
         />
     );
 
+    if (source) {
+        // The tab already says window or display: a window reads by its app, then what it shows; a display by its size.
+        const display = props.targetKind === 'display';
+        const entries = display
+            ? screens.map(row => ({ ...row, detail: row.entry.width && row.entry.height ? `${row.entry.width} × ${row.entry.height}` : null }))
+            : windows.map(({ entry, label }) => {
+                const app = entry.appName?.trim();
+                return !app || sameName(app, label) ? { entry, label, detail: null } : { entry, label: app, detail: label };
+            });
+        const unavailable = display ? displayNotice : null;
+        return (
+            <View style={stylesheet.root} testID={`${testID}-ready`}>
+                {unavailable}
+                {entries.length === 0 && !unavailable ? <SurfaceStateCard kind="empty" size="line"
+                    title={display ? t('computerUse.picker.displayUnavailable') : t('computerUse.picker.emptyTitle', { machine: machineName })}
+                    testID={`${testID}-empty`} /> : null}
+                <TargetRows {...rows} title={props.machineTitled ? machineName : undefined} entries={entries} mark="check" draft
+                    accessibilityLabel={props.machineTitled ? machineName : t(display ? 'computerUse.picker.screens' : 'computerUse.picker.windows')}
+                    iconName={display ? 'desktop' : 'browsers'} />
+            </View>
+        );
+    }
+
     if (switcher) {
         return (
             <View style={stylesheet.root} testID={`${testID}-ready`}>
@@ -518,7 +544,7 @@ export function ComputerTargetPicker(props: Readonly<{
     const windowsGroup = { key: 'window', title: t('computerUse.picker.windows'), entries: windows, iconName: 'browsers', action: refresh } as const;
     const screensGroup = { key: 'display', title: t('computerUse.picker.screens'), entries: screens, iconName: 'desktop',
         action: windows.length === 0 ? refresh : undefined } as const;
-    const targetGroups = props.preferredTargetKind === 'display' ? [screensGroup, windowsGroup] : [windowsGroup, screensGroup];
+    const targetGroups = [windowsGroup, screensGroup];
     return (
         <View style={stylesheet.root} testID={`${testID}-ready`}>
             {targetGroups.map(({ key, ...group }) => (
@@ -574,10 +600,7 @@ export function ComputerTargetPicker(props: Readonly<{
                 )}
                 <RoundButton
                     size={props.compact ? 'normal' : 'small'}
-                    title={chosen?.target.kind === 'display' ? t('computerUse.picker.shareScreen')
-                        // The app named as its tile spells it: a window titled after its app keeps the title's case.
-                        : chosen?.appName ? t('computerUse.picker.shareApp', { app: chosen.title && sameName(chosen.appName, chosen.title) ? chosen.title.trim() : chosen.appName })
-                        : t('computerUse.picker.share')}
+                    title={resolveComputerShareTitle(chosen)}
                     disabled={!chosen || props.sharing}
                     loading={props.sharing}
                     onPress={() => props.onShare()}
@@ -585,6 +608,26 @@ export function ComputerTargetPicker(props: Readonly<{
                     testID={`${testID}-share`}
                 />
             </View>
+        </View>
+    );
+}
+
+/** Why a share did not land. */
+export function ComputerTargetNotice(props: Readonly<{ code: string; failure?: ActionExecuteFailure; testID: string }>): React.ReactElement {
+    const { theme } = useUnistyles();
+    const text = t(NOTICE_KEY[props.code] ?? 'computerUse.picker.selectFailed');
+    if (props.failure) {
+        const presentation = presentActionExecutionFailure(props.failure, text, { closedCodesOnly: true });
+        return <SurfaceStateCard kind="error" size="line" title={presentation.reason}
+            diagnosticCode={props.failure.errorCode}
+            diagnosticDetail={presentation.technicalDetails.filter(line => line.key !== 'code')
+                .map(line => `${line.label}: ${line.value}`).join('\n')}
+            testID={props.testID} />;
+    }
+    return (
+        <View style={stylesheet.notice} accessibilityLiveRegion="polite" testID={props.testID}>
+            <Icon name="warning" size={ICON_SIZE.sm} color={theme.colors.state.warning.foreground} />
+            <Text style={stylesheet.noticeText}>{text}</Text>
         </View>
     );
 }

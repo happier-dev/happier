@@ -41,10 +41,10 @@ const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/m
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
-const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
-const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+const { VoiceSharingTrigger } = await import('@/components/voice/presence/VoiceBrowserControls');
+const { Switch } = await import('@/components/ui/forms/Switch');
 const { Modal, ModalProvider } = await import('@/modal');
-const { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+const { getRegisteredVoiceVisualFeature, resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
 
 beforeEach(() => { installReactDomPortalBoundaryForTests(); });
 afterEach(() => {
@@ -159,10 +159,11 @@ it('connects the person’s browser from the Machine page without a Session, on 
 });
 
 it.each([
-    { summonShare: 'front_window', existing: true, hasWindow: true, initial: 'window', width: 1440 },
-    { summonShare: 'whole_display', existing: false, hasWindow: true, initial: 'display', width: 1440 },
-    { summonShare: 'front_window', existing: false, hasWindow: false, initial: null, width: 390 },
-] as const)('opens Voice’s $summonShare choice with existing share $existing and window available $hasWindow at $width px', async ({ summonShare, existing, hasWindow, initial, width }) => {
+    { summonShare: 'front_window', offers: 'window', width: 1440 },
+    { summonShare: 'whole_display', offers: 'window', width: 1440 },
+    { summonShare: 'front_window', offers: 'display', width: 390 },
+    { summonShare: 'front_window', offers: 'nothing', width: 1440 },
+] as const)('shows Voice a source from one card: $summonShare preferred, the Machine offers $offers, $width px', async ({ summonShare, offers, width }) => {
     probe.width = width;
     const serverId = 'srv_machine_navigation';
     await prepareSessionDraftPersistenceStorage();
@@ -175,61 +176,104 @@ it.each([
         await connection.dispose();
     });
     const machine = createMachineFixture({ id: 'navigation-machine', active: true, activeAt: Date.now(), storageMode: 'plain' });
-    storage.setState({ isDataReady: true, isSessionDraftsReady: true, machines: { [machine.id]: machine },
-        machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' },
-        settingsScope: scope, settings: { ...settings, voice: { ...settings.voice, visual: { ...settings.voice.visual, summonShare } } },
+    const other = { ...machine, id: 'other-machine', metadata: { ...machine.metadata!, displayName: 'Attic' } };
+    const machines = offers === 'nothing' ? [] : [machine, other];
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true, machines: Object.fromEntries(machines.map(row => [row.id, row])),
+        machineListByServerId: { [serverId]: machines }, machineListStatusByServerId: { [serverId]: 'idle' },
+        settingsScope: scope, settings: { ...settings, voice: { ...settings.voice, visual: { ...settings.voice.visual, summonShare, defaultAccess: 'see' } } },
     });
-    await publishMachineInventoryForTest(scope, [machine]);
+    await publishMachineInventoryForTest(scope, machines);
     const display = { kind: 'display', displayId: ':77' } as const;
     const window = { kind: 'window', displayId: ':77', pid: 123, windowId: 456 } as const;
     const grants = { capture: 'granted', input: 'granted' };
-    const selected = { consentGranted: true, access: 'see', selectedTarget: display, sourceId: 'computer:1',
-        approvalDisplay: { machineDisplayName: 'Studio', requiresTargetSelection: false, target: { kind: 'display', title: 'Desk' } } };
     probe.rpc.mockImplementation(async ({ payload }) => {
         switch (payload?.actionId) {
-            case 'computer.target.get': return { protocolVersion: 1, result: existing ? selected
-                : { consentGranted: false, approvalDisplay: { machineDisplayName: 'Studio', requiresTargetSelection: true } } };
+            case 'computer.target.get': return { protocolVersion: 1, result: { consentGranted: false,
+                approvalDisplay: { machineDisplayName: 'Studio', requiresTargetSelection: true } } };
             case 'computer.targets.list': return { protocolVersion: 1, result: { grants, targets: [
-                { target: display, title: 'Desk' }, ...(hasWindow ? [{ target: window, title: 'Editor' }] : []),
+                { target: display, title: 'Desk' }, ...(offers === 'window' ? [{ target: window, title: 'Editor' }] : []),
             ] } };
-            case 'computer.control.status': return { protocolVersion: 1, result: { target: display, sourceId: selected.sourceId,
-                controller: 'idle', controlEpoch: 1, stopping: false, uncertain: false, grants } };
-            case 'computer.target.select': return { protocolVersion: 1, result: selected };
+            case 'computer.target.select': return { protocolVersion: 1, result: { consentGranted: true, access: payload.input.access,
+                selectedTarget: payload.input.target, provider: 'cua', sourceId: 'computer:1',
+                approvalDisplay: { machineDisplayName: 'Studio', requiresTargetSelection: false } } };
             default: return new Promise(() => {});
         }
     });
     setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true },
         null, { accountScope: scope, conversationScope: null });
-    const voice = await renderScreen(<AuthProvider initialCredentials={connection.credentials}>
-        <VoiceVisualControls canUseBrowserTools={false} processor="Local" />
-    </AuthProvider>);
-    try {
-        await vi.waitFor(() => expect(voice.root.findByType(DropdownMenu).props.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: machine.id })])));
-        await act(async () => voice.root.findByType(DropdownMenu).props.onSelect(machine.id));
-        expect(probe.push).toHaveBeenCalledOnce();
-        const href = new URL(probe.push.mock.calls[0]![0], 'https://app.example.test');
-        expect(href.pathname).toBe(`/machines/${machine.id}/computer`);
-        probe.query = Object.fromEntries(href.searchParams);
-    } finally { await voice.unmount(); }
-
-    // A fresh screen gets only the navigated URL and the Machine’s own answers.
+    const feature = await getRegisteredVoiceVisualFeature();
+    if (!feature?.available) return;
     const screen = await renderScreen(<AuthProvider initialCredentials={connection.credentials}>
-        <ModalProvider><MachineSubPageScreen /></ModalProvider>
+        <ModalProvider><VoiceSharingTrigger canUseBrowserTools={false} processor="Local" /></ModalProvider>
     </AuthProvider>);
-    try {
-        await vi.waitFor(() => expect(screen.findByTestId('computer-target-picker-ready')).not.toBeNull());
-        const share = () => screen.findByTestId('computer-target-picker-share')!;
-        expect(screen.findByTestId('computer-target-picker-display-exposure') !== null).toBe(initial === 'display');
-        expect(Boolean(share().props.disabled)).toBe(initial === null);
-        expect(probe.rpc.mock.calls.some(([request]) => request.payload?.actionId === 'computer.target.select')).toBe(false);
-        if (existing) expect(screen.findByTestId('computer-target-picker-stop-sharing')).not.toBeNull();
-        if (initial === null) {
-            await act(async () => screen.findByTestId('computer-target-picker-target:display')!.props.onPress());
-            expect(screen.findByTestId('computer-target-picker-display-exposure')).not.toBeNull();
-            await act(async () => share().props.onPress());
-            await vi.waitFor(() => expect(probe.rpc).toHaveBeenCalledWith(expect.objectContaining({ payload: expect.objectContaining({
-                actionId: 'computer.target.select', input: expect.objectContaining({ target: display, access: 'see' }),
-            }) })));
-        }
-    } finally { await screen.unmount(); }
+    onTestFinished(() => screen.unmount());
+    const card = (name: string) => screen.findByTestId(`voice-show-happier-${name}`);
+    const press = (name: string) => screen.pressByTestIdAsync(`voice-show-happier-${name}`);
+    const listed = () => probe.rpc.mock.calls.map(([request]) => request)
+        .filter(request => request.payload?.actionId === 'computer.targets.list').map(request => request.machineId);
+    const asked = () => probe.rpc.mock.calls.map(([request]) => request.payload).filter(payload => payload?.actionId === 'computer.target.select');
+    // The preference opens the card by itself, on its own kind of source.
+    await vi.waitFor(() => expect(screen.findByTestId('voice-show-happier')).not.toBeNull());
+    expect(card('display-exposure') !== null).toBe(summonShare === 'whole_display');
+    // This call has no Browser to work in, so the card offers none.
+    expect(card('tab:browser')).toBeNull();
+    if (offers === 'nothing') {
+        await vi.waitFor(() => expect(card('no-machines')).not.toBeNull());
+        expect(card('share')!.props.disabled).toBe(true);
+        return;
+    }
+    if (offers === 'display') {
+        await vi.waitFor(() => expect(card('computer-empty')).not.toBeNull());
+        expect(card('share')!.props.disabled).toBe(true);
+        await press('tab:display');
+    }
+    await vi.waitFor(() => expect(card('share')!.props.disabled).toBeFalsy());
+    // Listing starts a computer's driver, so only one is asked; another when the person opens it.
+    expect(listed()).toEqual([machine.id]);
+    const source = offers === 'display' ? other : machine;
+    if (source === other) {
+        await press(`machine:${other.id}`);
+        await vi.waitFor(() => expect(card('share')!.props.disabled).toBeFalsy());
+        expect(listed()).toEqual([machine.id, other.id]);
+    }
+    const sharesWindow = summonShare === 'front_window' && offers === 'window';
+    if (sharesWindow) {
+        // Letting Voice click is its own yes; keeping See only goes back to the card with nothing shared.
+        const confirm = vi.mocked(Modal.confirm);
+        confirm.mockClear();
+        confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        await press('access:use');
+        await press('share');
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(asked()).toEqual([]);
+        await press('access:use');
+        await press('share');
+        expect(confirm).toHaveBeenCalledTimes(2);
+    } else {
+        // A whole display is asked again on its own page, where using it is off until the person turns it on.
+        await press('share');
+        expect(card('display-question')).not.toBeNull();
+        expect(asked()).toEqual([]);
+        const [viewing, input] = screen.root.findAllByType(Switch);
+        expect([viewing!.props.value, input!.props.value]).toEqual([true, false]);
+        if (offers === 'window') await act(async () => { input!.props.onValueChange(true); });
+        await press('share-display');
+    }
+    const target = sharesWindow ? window : display;
+    await vi.waitFor(() => expect(feature.readComputerShare()).toMatchObject({
+        access: offers === 'window' ? 'use' : 'see', title: sharesWindow ? 'Editor' : 'Desk', source: { machineId: source.id, target },
+    }));
+    expect(asked()).toEqual([expect.objectContaining({ input: expect.objectContaining({ target, agentConsent: true }) })]);
+    // The Machine's page holds the live picture; the card is done.
+    expect(probe.push).toHaveBeenCalledOnce();
+    expect(new URL(probe.push.mock.calls[0]![0], 'https://app.example.test').pathname).toBe(`/machines/${source.id}/computer`);
+    expect(screen.findByTestId('voice-show-happier')).toBeNull();
+    // It opens by itself once: with the share stopped, the person asks for it.
+    await act(async () => { feature.stopSharing(feature.readComputerShare()!); });
+    expect(screen.findByTestId('voice-show-happier')).toBeNull();
+    const before = listed().length;
+    await screen.pressByTestIdAsync('voice-sharing-trigger');
+    expect(screen.findByTestId('voice-show-happier')).not.toBeNull();
+    // It starts at the computer that was shared last.
+    await vi.waitFor(() => expect(listed().slice(before)).toEqual([source.id]));
 });

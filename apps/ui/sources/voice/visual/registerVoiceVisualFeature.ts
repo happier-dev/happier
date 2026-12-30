@@ -128,7 +128,10 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     stopWatch(id: string): boolean;
     stopWatching(selection?: VoiceVisualComputerBinding | VoiceVisualSelection): void;
     stopSharing(selection?: VoiceVisualComputerBinding | VoiceVisualSelection): void;
+    /** What the Machine answered to Voice's own input. */
     publishComputerControlResult(selection: VoiceVisualComputerBinding, outcome: ComputerOutcome<ComputerActionResultV1>): void;
+    /** Who last worked the shared window: the person, once they took over; Voice, after its own step in this turn. A Stop is neither. */
+    readComputerActor(selection: VoiceVisualComputerBinding): 'voice' | 'person' | null;
     readComputerControlResult(selection: VoiceVisualComputerBinding): ComputerOutcome<ComputerActionResultV1> | null;
     subscribeComputerControlResult(listener: () => void): () => void;
     /** Follows the recording Voice started: the card and an open viewer show it, and it stops when this share or its requested length ends. */
@@ -842,10 +845,27 @@ export async function registerVoiceVisualFeature(
         selection: VoiceVisualComputerBinding; outcome: ComputerOutcome<ComputerActionResultV1>;
     }> | null = null;
     const computerControlListeners = new Set<() => void>();
-    const publishComputerControlResult: RegisteredVoiceVisualFeature['publishComputerControlResult'] = (selection, outcome) => {
+    let computerActor: Readonly<{ selection: VoiceVisualComputerBinding; actor: 'voice' | 'person' }> | null = null;
+    const readComputerActor = (selection: VoiceVisualComputerBinding) => computerActor?.selection === selection ? computerActor.actor : null;
+    /** The person's last control here was Stop, until Voice works again. */
+    let computerStopped = false;
+    const settleComputerControl = (selection: VoiceVisualComputerBinding, outcome: ComputerOutcome<ComputerActionResultV1>,
+        actor: 'voice' | 'person' | null) => {
         if (selection.signal.aborted || registered.readComputerShare() !== selection) return;
         computerControlResult = { selection, outcome };
+        computerActor = actor && { selection, actor };
         for (const listener of computerControlListeners) listener();
+    };
+    const publishComputerControlResult: RegisteredVoiceVisualFeature['publishComputerControlResult'] = (selection, outcome) => {
+        const value = outcome.ok ? outcome.value : null;
+        if (value?.status === 'dispatched' || value?.status === 'verified') {
+            computerStopped = false;
+            return settleComputerControl(selection, outcome, 'voice');
+        }
+        // The Machine cuts a step off with the same cause for Stop and for a takeover; a refused step always means the person has it.
+        const takenOver = value?.status === 'interrupted' ? value.interruptionCause === 'human_interrupted' && !computerStopped
+            : (value?.status === 'failed' ? value.code : outcome.ok ? null : outcome.code) === 'human_interrupted';
+        settleComputerControl(selection, outcome, takenOver || readComputerActor(selection) === 'person' ? 'person' : null);
     };
     let computerRecording: ComputerRecordingSessionV1 | null = null;
     let followedRecording: Readonly<{ recording: ComputerRecordingSessionV1; release: () => void }> | null = null;
@@ -905,6 +925,7 @@ export async function registerVoiceVisualFeature(
             const computer = registered.readComputerShare();
             if (computer && !computer.signal.aborted) {
                 if (computer.access !== 'use') return;
+                computerStopped = control === 'stop';
                 const { accountScope, source: { machineId, target, provider }, sourceId, signal } = computer;
                 const client = createComputerControlClient({
                     serverId: accountScope.serverId, machineId,
@@ -920,7 +941,10 @@ export async function registerVoiceVisualFeature(
                     if (!status.ok || status.value.controller !== 'human') return false;
                 }
                 const outcome = await (control === 'continue' ? client.handBack(identity) : client.interrupt(identity));
-                publishComputerControlResult(computer, outcome);
+                const held = readComputerActor(computer);
+                const settled = outcome.ok && outcome.value.status !== 'failed';
+                settleComputerControl(computer, outcome, !settled ? held : control === 'continue' ? null
+                    : control === 'stop' ? held === 'person' ? 'person' : null : 'person');
                 return control === 'continue' ? true : undefined;
             }
             switch (control) {
@@ -982,6 +1006,7 @@ export async function registerVoiceVisualFeature(
             }
         },
         publishComputerControlResult,
+        readComputerActor,
         readComputerControlResult: selection => computerControlResult?.selection === selection ? computerControlResult.outcome : null,
         subscribeComputerControlResult(listener) {
             computerControlListeners.add(listener);
@@ -1108,7 +1133,16 @@ export async function registerVoiceVisualFeature(
         },
         bindMountedBrowserTools,
         offerShareUse,
-        browserWork: browserWork.work,
+        browserWork: {
+            ...browserWork.work,
+            startTurn() {
+                browserWork.work.startTurn();
+                // What Voice did in an earlier turn is over.
+                if (computerActor?.actor !== 'voice') return;
+                computerActor = null;
+                for (const listener of computerControlListeners) listener();
+            },
+        },
         waitingRequests,
         readHeldComputerObservation(label, capture, requireMarks = false, addressed, delivery, once = false) {
             const sessionAttachment = delivery === 'session_attachment';
