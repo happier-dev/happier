@@ -13,6 +13,7 @@ import { reviewQaStartSeed } from '@/components/reviews/reviewQaStartSeed';
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveSessionGoalFailurePresentation } from '@/sync/ops/sessionGoalOperationFailure';
+import type { SessionGoalMutationRequest } from '@/sync/ops/sessionGoals';
 import { t } from '@/text';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
@@ -26,7 +27,7 @@ export type SessionGoalOperationResult =
 
 type SetSessionGoal = (
   sessionId: string,
-  request: Readonly<{ objective?: string; status?: 'active' | 'paused' | 'complete' }>,
+  request: Pick<SessionGoalMutationRequest, 'objective' | 'status' | 'resumeInactiveWithInitialGoal'>,
 ) => Promise<SessionGoalOperationResult>;
 
 type ClearSessionGoal = (sessionId: string) => Promise<SessionGoalOperationResult>;
