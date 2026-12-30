@@ -230,18 +230,26 @@ export function deriveRevenueCatFacts(
         const supporterRefunds = kind === "supporter" ? refunds.filter(refund => refund.productId === entitlement.product_identifier) : [];
         const listedPurchases = kind === "supporter" ? subscriber?.non_subscriptions[entitlement.product_identifier] ?? [] : [];
         const refundedIndexes = new Set<number>();
+        let refundWithoutPurchaseDate = false;
         for (const refund of supporterRefunds) {
             const index = findRevenueCatSupporterRefundPurchase(listedPurchases, refund);
-            refundedIndexes.add(index);
-            // The Store can drop a refunded purchase from its list; the notice still names it, and the list dates to the second.
-            if (index === -1 && !refund.sandbox && refund.purchasedAtMs !== undefined) {
-                refundedStandaloneSupporterPurchaseDates.push(refund.purchasedAtMs, Math.floor(refund.purchasedAtMs / 1000) * 1000);
+            if (index !== -1) {
+                refundedIndexes.add(index);
+                continue;
             }
+            const purchasedAt = refund.purchasedAtMs;
+            if (purchasedAt === undefined) {
+                refundWithoutPurchaseDate = true;
+                continue;
+            }
+            // The Store can drop a refunded purchase from its list; the notice still names it, and the list dates to the second.
+            refundedStandaloneSupporterPurchaseDates.push(purchasedAt, Math.floor(purchasedAt / 1000) * 1000);
         }
         for (const [index, purchase] of listedPurchases.entries()) {
-            if (purchase.is_sandbox || !(purchase.refunded_at || refundedIndexes.has(index))) continue;
+            if ((!sandboxEarns && purchase.is_sandbox) || !(purchase.refunded_at || refundedIndexes.has(index))) continue;
             const purchasedAt = Date.parse(purchase.purchase_date);
             if (Number.isFinite(purchasedAt)) refundedStandaloneSupporterPurchaseDates.push(purchasedAt);
+            else refundWithoutPurchaseDate = true;
         }
         const purchases = listedPurchases.filter((item, index) => !refundedIndexes.has(index) && (sandboxEarns || !item.is_sandbox));
         const activePurchases = purchases.filter(item => !item.refunded_at);
@@ -296,8 +304,7 @@ export function deriveRevenueCatFacts(
                 earned: Boolean(productionSubscription && !productionSubscription.refunded_at) || activePurchases.length > 0,
                 revoked: snapshotRevoked || supporterRefunds.length > 0,
                 ...(supporterRefunds.length > 0 && !snapshotRevoked ? { revokesExistingOnly: true as const } : {}),
-                ...(kind === "supporter" && (snapshotRevoked || supporterRefunds.length > 0)
-                    ? { refundWithoutPurchaseDate: true as const } : {}),
+                ...(refundWithoutPurchaseDate ? { refundWithoutPurchaseDate: true as const } : {}),
                 ...(productionSubscription?.refunded_at
                     ? { refundedPeriodStarts: [Date.parse(productionSubscription.purchase_date)] } : {}),
                 recurringActive: live && productionSubscription !== null,

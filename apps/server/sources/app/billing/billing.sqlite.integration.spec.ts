@@ -3397,6 +3397,77 @@ describe("RevenueCat billing on SQLite", () => {
         }
     });
 
+    it.each(["listed dated refund", "dated notice for omitted purchase", "undated notice for omitted purchase"] as const)(
+        "keeps the September Supporter grant after the October renewal refund and applies a November %s",
+        async (novemberRefund) => {
+            const { id: accountId } = await db.account.create({ data: { publicKey: randomUUID() } });
+            const planProduct = PLUS.prices[0].storeProductId;
+            const supporterProduct = "supporter-once";
+            const september = "2025-09-01T10:00:00Z";
+            const october = "2025-10-01T10:00:00Z";
+            const november = "2025-11-01T10:00:00Z";
+            const novemberRefundedAt = "2025-11-02T10:00:00Z";
+            const period = (purchaseDate: string, refunded: boolean) => ({
+                purchase_date: purchaseDate, original_purchase_date: september, expires_date: "2025-11-01T10:00:00Z",
+                store: "app_store", is_sandbox: false, refunded_at: refunded ? purchaseDate : null,
+            });
+            let subscription = period(september, false);
+            let listsNovemberRefund = false;
+            const env = { ...BASE_ENV, REVENUECAT_SECRET_KEY: "fixture", REVENUECAT_WEBHOOK_AUTH: "Bearer webhook-test" };
+            const app = createAuthenticatedTestApp();
+            billingRoutes(app, { env, fetchImpl: async (input) => {
+                expect(new URL(String(input)).pathname).toBe(`/v1/subscribers/${accountId}`);
+                const refundedPurchase = { purchase_date: november, store: "app_store", is_sandbox: false,
+                    refunded_at: novemberRefundedAt };
+                return Response.json({ subscriber: {
+                    entitlements: { plus: { product_identifier: planProduct },
+                        ...(listsNovemberRefund ? { supporter: { product_identifier: supporterProduct } } : {}) },
+                    subscriptions: { [planProduct]: subscription },
+                    non_subscriptions: listsNovemberRefund ? { [supporterProduct]: [refundedPurchase] } : {},
+                } });
+            } });
+            const webhook = async (event: Record<string, unknown>) => {
+                const response = await app.inject({ method: "POST", url: "/v1/billing/revenuecat",
+                    headers: { authorization: env.REVENUECAT_WEBHOOK_AUTH },
+                    payload: { event: { environment: "PRODUCTION", app_user_id: accountId, ...event } } });
+                expect(response.statusCode, response.body).toBe(200);
+            };
+            const record = () => db.supporterRecord.findUniqueOrThrow({ where: { accountId },
+                select: { number: true, kind: true, grantedAt: true, revokedAt: true } });
+            try {
+                await webhook({ type: "INITIAL_PURCHASE" });
+                const earned = await record();
+                expect(earned).toEqual({ number: expect.any(Number), kind: "plan", grantedAt: new Date(september), revokedAt: null });
+
+                subscription = period(october, true);
+                await webhook({ type: "CANCELLATION" });
+                expect(await record()).toEqual(earned);
+
+                listsNovemberRefund = novemberRefund === "listed dated refund";
+                if (listsNovemberRefund) {
+                    await webhook({ type: "CANCELLATION" });
+                } else {
+                    await webhook({ type: "CANCELLATION", cancel_reason: "CUSTOMER_SUPPORT",
+                        entitlement_ids: ["supporter"], expiration_at_ms: null, product_id: supporterProduct,
+                        store: "APP_STORE", transaction_id: randomUUID(),
+                        ...(novemberRefund === "dated notice for omitted purchase" ? { purchased_at_ms: Date.parse(november) } : {}),
+                    });
+                }
+                if (novemberRefund === "undated notice for omitted purchase") {
+                    expect(await record()).toEqual({ ...earned, revokedAt: expect.any(Date) });
+                    return;
+                }
+                expect(await record()).toEqual(earned);
+
+                subscription = period(september, true);
+                await webhook({ type: "CANCELLATION" });
+                expect(await record()).toEqual({ ...earned, revokedAt: expect.any(Date) });
+            } finally {
+                await app.close();
+            }
+        },
+    );
+
     it.each(["webhook first", "restore first", "independent Supporter", "refund first"])("settles the Store transfer and refund with %s", async orderOfDelivery => {
         const from = await db.account.create({ data: { publicKey: randomUUID() } });
         const to = await db.account.create({ data: { publicKey: randomUUID() } });
