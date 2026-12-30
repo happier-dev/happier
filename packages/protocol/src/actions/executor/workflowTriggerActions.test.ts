@@ -7582,6 +7582,14 @@ describe('Workflow trigger Action entry contracts', () => {
         ok: true, result: manualReceipt(set.automationId),
       });
       expect(placements).toEqual([project.machineId]);
+      if (surface === 'agent') {
+        const press = { automationId: set.automationId, checkTriggerId: target.triggerId };
+        const withoutWaiver = { ...context, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) };
+        expect(await boundary.execute('workflow.trigger.run_now', press, withoutWaiver))
+          .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+        expect(await boundary.execute('workflow.trigger.run_now', press, context))
+          .toMatchObject({ ok: true, result: manualReceipt(set.automationId) });
+      }
       const changed = await boundary.execute('workflow.trigger.update', {
         ...target, expectedRevision: enabledRevision, patch: { enabled: false },
       }, context);

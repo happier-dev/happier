@@ -1316,12 +1316,14 @@ function openHeldStep(
   return permissionSessionId === null ? { ...step, attempt: index.attempt } : { ...step, kind: 'child_session_permission', sessionId: permissionSessionId };
 }
 
+type WorkflowCheckHistoryReading = WorkflowCheckReadingV1 & Readonly<{ runId: string }>;
+
 export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActionDeps): WorkflowRunActionOwner & Readonly<{
   waitAutomaticCheck: ActionAutomationWaitV1;
   cancelAutomaticCheck: ActionAutomationCancelV1;
-  readCheckHistory: (triggerIds: string[], signal?: AbortSignal) => Promise<ReadonlyMap<string, readonly WorkflowCheckReadingV1[]>>;
+  readCheckHistory: (triggerIds: string[], signal?: AbortSignal) => Promise<ReadonlyMap<string, readonly WorkflowCheckHistoryReading[]>>;
   readCheckHistoryPage: (triggerId: string, cursor?: string, signal?: AbortSignal) =>
-    Promise<{ readings: readonly WorkflowCheckReadingV1[]; nextCursor?: string }>;
+    Promise<{ readings: readonly WorkflowCheckHistoryReading[]; nextCursor?: string }>;
   prepareStartApproval: (args: WorkflowActionExecuteArgs<'workflow.run.start'>, presentationDeps: Pick<ActionExecutorDeps, 'homeDomainAction'>,
     ingressContext?: WorkflowIngressContextV1) => Promise<HostReviewedChildrenPreparationV1 | ActionExecuteFailure>;
   startCombined: (request: WorkflowCombinedRunStartV1, ingressContext?: WorkflowIngressContextV1) => ReturnType<WorkflowRunActionOwner['execute']>;
@@ -6279,15 +6281,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const request = WorkflowRunReadingsRequestV1Schema.parse({ operation: 'readings', triggerIds, ...(page && { page }) });
     const result = WorkflowRunReadingsResultV1Schema.parse(await deps.storage.execute(request, signal ? { signal } : {}));
     let accountEncryption: Promise<Awaited<ReturnType<typeof readEncryption>> | undefined> | undefined;
-    const history = new Map<string, readonly WorkflowCheckReadingV1[]>();
+    const history = new Map<string, readonly WorkflowCheckHistoryReading[]>();
     for (const triggerId of triggerIds) {
       const entries = result.readingsByTriggerId[triggerId];
       if (!entries) continue;
-      const readings: WorkflowCheckReadingV1[] = [];
+      const readings: WorkflowCheckHistoryReading[] = [];
       for (const entry of entries) {
         signal?.throwIfAborted();
         if ('reading' in entry) {
-          readings.push(entry.reading);
+          readings.push({ ...entry.reading, runId: entry.runId });
           continue;
         }
         const { runId, keyCensus, rootProgress } = entry;
@@ -6297,7 +6299,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const resolved = await resolveRunContentKey(keyCensus, caller, signal);
         if (resolved.kind !== 'available') continue;
         const { checkReading } = openRootProgress({ id: runId }, rootProgress, resolved.encryption, keyCensus.ownerAccountId);
-        if (checkReading) readings.push(checkReading);
+        if (checkReading) readings.push({ ...checkReading, runId });
       }
       if (readings.length) history.set(triggerId, readings);
     }

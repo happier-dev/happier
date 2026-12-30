@@ -1047,6 +1047,7 @@ export function registerAutomationV3Routes(
                     workflowRun: { recipeKind: 'workflow-v2', workflowRunId: run.id } } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
             }
             const headers = request.headers;
+            const checkTriggerId = request.body?.checkTriggerId;
             const root = request.externalActionExecutionAuthorizationBinding;
             const key = root && 'credentialId' in root
                 ? computeCanonicalDomainSeparatedDigest('happier-api-token-automation-manual-v1', [
@@ -1057,6 +1058,7 @@ export function registerAutomationV3Routes(
                 accountId: request.userId,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
+                ...(checkTriggerId !== undefined ? { checkTriggerId } : {}),
                 ...(isVerifiedPresentPersonRequest(request) ? { invokedByOwner: true } : {}),
                 scheduledSocialPostId: request.body?.scheduledSocialPostId,
                 scheduledSocialDraftRevision: request.body?.scheduledSocialDraftRevision,

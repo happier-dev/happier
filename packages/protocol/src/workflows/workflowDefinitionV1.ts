@@ -34,6 +34,7 @@ import { WorkflowLeafExecutionTargetV1Schema as WorkflowRunExecutionTargetV1Sche
 import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionIdV1Schema, WorkflowRunIdV1Schema, WorkflowRunSeedAddressV1Schema, type WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
 export { WorkflowArtifactRevisionV1Schema, type WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
 import { WorkflowInvocationPathV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema } from './workflowProgressV1.js';
+import { WorkflowSeriesConditionV1Schema } from './workflowReferenceV1.js';
 import { WorkflowAcceptedTestSelectionV1Schema } from './workflowTestSelectionV1.js';
 import { DiscussionAddressV1Schema, DiscussionMessageRefV1Schema } from '../discussions/references.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
@@ -375,6 +376,7 @@ export const WorkflowAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.st
 }));
 
 const WorkflowAcceptedSnapshotAutomationV1Schema = lazyZodSchema(() => z.strictObject({
+  checkNow: z.optional(WorkflowSeriesConditionV1Schema),
   subject: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
   ...workflowMaterializationFields(),
   definition: WorkflowDefinitionV1Schema,

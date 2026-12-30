@@ -44,6 +44,7 @@ import {
 
   assertWorkflowAdmissionSignal,
   doesWorkflowImmediateEligibleStepTargetSession,
+  selectWorkflowMetricCheckNow,
   WORKFLOW_CANCEL_REQUESTED_ABORT_REASON,
   WorkflowControlBoundary,
   WorkflowRuntimeInterruption,
@@ -665,6 +666,79 @@ describe('workflow coordinator', () => {
     expect(sourceRequests).toHaveLength(3);
     expect(sourceRequests[0]).toMatchObject({ input: { viewRef, range: { from: 8 * day, to: 80 * day } },
       requester: 'requester-account' });
+  });
+  it('runs only the selected metric source for Check now and persists its reading', async () => {
+    const sourceActionId = 'happier.analytics-views/actions/read-series';
+    const source = { kind: 'action' as const, id: 'series', actionId: sourceActionId, input: {
+      viewRef: { kind: 'literal' as const, value: { artifactId: 'view-1', revision: { headerVersion: 1, bodyVersion: 1 } } },
+      range: { kind: 'metric_series_range' as const, granularity: 'day' as const, seasonality: 'none' as const, previewDays: 30 as const },
+      filters: { kind: 'object' as const, fields: { country: { kind: 'literal' as const, value: 'NL' } } },
+    } };
+    const condition = { kind: 'threshold' as const, series: { kind: 'result' as const,
+      producer: { blockId: source.id, scope: { kind: 'current' as const } }, path: [] },
+    cooldownMs: 0, direction: 'above' as const, threshold: 20, seasonality: 'none' as const };
+    const authored = definition([source,
+      { kind: 'action', id: 'notice', actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Metric changed' } }, onlyWhen: condition },
+      step('never-run'),
+    ]);
+    expect(selectWorkflowMetricCheckNow(authored)).toEqual({ source, condition });
+
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const runId = 'metric-check-now';
+    const rootKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
+    const rootRecordId = 'metric-check-now-root-record';
+    await store.ensureIntent({ key: rootKey, recordId: rootRecordId, runId, blockId: '$root', blockKind: 'root',
+      memberOrdinal: '0', path: { blockId: '$root', scope: [] }, attempt: 0, acceptedAtMs: 123, lifecycle: 'running' });
+    const sourceDefinition = ActionDefinitionV1Schema.parse({ kindVersion: 1, id: sourceActionId,
+      title: 'Read metric series', description: null, safety: 'safe', sideEffectClass: 'read',
+      placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true }, inputHints: null,
+      inputSchema: { type: 'object' }, outputSchema: { type: 'object' } });
+    const notify = vi.fn();
+    let sourceFailure = false;
+    const runSource = vi.fn(async () => sourceFailure
+      ? { ok: false as const, errorCode: 'source_unavailable', error: 'Source unavailable' }
+      : { ok: true as const, result: { periods: [
+        { period: { from: 0, to: 1 }, value: 10 },
+      ], provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete: true } } } });
+    const runStep = vi.fn(async () => ({ kind: 'completed' as const, result: 'unexpected' }));
+    const createCoordinator = (coordinatorStore: ReturnType<typeof createInMemoryWorkflowCoordinatorStore>,
+      rootInvocationRecordId: string, actionRunId: string) => createWorkflowCoordinator({
+      store: coordinatorStore, rootInvocationRecordId, resolveWorkspace, executeStep: runStep,
+      action: { executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        listContributedActionDefinitions: () => [sourceDefinition],
+        readContributedActionSchemas: createCommittedContributedActionSchemaReader(() => [sourceDefinition]),
+        invokeContributedAction: runSource,
+        notificationsNotifyMe: async () => { notify(); return { attemptedChannels: 1, deliveredChannels: 1 }; },
+      }), buildContext: async () => ({ surface: 'agent', authority: 'account_automation',
+        actionCaller: { kind: 'workflowRun', runId: actionRunId, authorization }, bypassApprovals: true }),
+      observeRun: async () => { throw new Error('No detached Run expected'); } },
+    });
+    const coordinator = createCoordinator(store, rootRecordId, runId);
+    const materializedLeaves: WorkflowMaterializedLeafV1[] = [{ sourceKey: '$root', blockId: source.id,
+      kind: 'action', selection: {}, authoredWorkspace: { kind: 'inherit' }, executionTarget,
+      actionId: sourceActionId, actionContract: { inputSchema: { type: 'object' }, outputSchema: { type: 'object' } } }];
+
+    await expect(coordinator.run({ runId, definition: definition([source]), inputs: {}, executionTarget,
+      authorization, checkNow: condition, materializedLeaves })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(runSource).toHaveBeenCalledTimes(1);
+    expect(runStep).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    expect(store.read(rootKey)).toMatchObject({ checkReading: { at: 123, outcome: 'good', value: 10, limits: [20] } });
+    expect(store.read(rootKey)?.alertConditionStates).toBeUndefined();
+
+    const failedStore = createInMemoryWorkflowCoordinatorStore();
+    const failedRunId = 'metric-check-now-source-failed';
+    const failedRootKey = workflowInvocationKey({ runId: failedRunId, blockId: '$root', scope: [], attempt: 0 });
+    const failedRootRecordId = 'metric-check-now-source-failed-root-record';
+    await failedStore.ensureIntent({ key: failedRootKey, recordId: failedRootRecordId, runId: failedRunId, blockId: '$root', blockKind: 'root',
+      memberOrdinal: '0', path: { blockId: '$root', scope: [] }, attempt: 0, acceptedAtMs: 456, lifecycle: 'running' });
+    sourceFailure = true;
+    const failedCoordinator = createCoordinator(failedStore, failedRootRecordId, failedRunId);
+    const failedResult = await failedCoordinator.run({ runId: failedRunId, definition: definition([source]), inputs: {}, executionTarget,
+      authorization, checkNow: condition, materializedLeaves });
+    expect(failedStore.read(failedRootKey)).toMatchObject({ checkReading: { at: 456, outcome: 'failed', reason: 'source_unavailable' } });
+    expect(failedResult).toMatchObject({ state: 'failed', reason: 'source_unavailable' });
+    expect(runSource).toHaveBeenCalledTimes(2);
   });
   it('keeps Notify me classification separate for physical results in successive loop iterations', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();

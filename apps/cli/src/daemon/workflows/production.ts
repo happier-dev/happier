@@ -132,6 +132,7 @@ import { createWorkflowDefinitionActions } from '@/session/actions/workflowDefin
 import { PushNotificationClient } from '@/api/pushNotifications';
 import { redactDoctorDiagnosticText } from '@/ui/doctorRedaction';
 import { logger } from '@/ui/logger';
+import { AUTOMATION_CHECK_NOW_SUBJECT_KIND } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import {
   canPublishPendingWorkflowPullRequestStatus, type WorkflowPullRequestPublication, type WorkflowPullRequestPublicationHandle,
@@ -143,6 +144,7 @@ import {
 import {
   classifyWorkflowAbort,
   createWorkflowCoordinator,
+  selectWorkflowMetricCheckNow,
   currentWorkflowRows,
   hasCurrentWorkflowFailure,
   WorkflowControlBoundary,
@@ -2742,7 +2744,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           undefined, thrown.details, code === SAVED_CONTENT_AUTHORSHIP_REQUIRED ? parseActionExecuteFailure(error) : undefined);
       };
       if (!claim.automationId || !claim.automationCause) return refuse('claim', 'content_unavailable');
-      const { definitionEnvelope } = claim;
+      const checkNowRequested = claim.subject?.subjectKind === AUTOMATION_CHECK_NOW_SUBJECT_KIND;
+      const definitionEnvelope = claim.definitionEnvelope;
       let storedInput: unknown;
       try { storedInput = JSON.parse(definitionEnvelope); } catch { storedInput = null; }
       const frozen = createStoredReadSchema(AutomationRunExecutionInputV1Schema).safeParse(storedInput);
@@ -2840,7 +2843,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         scopeSessionId }, definitionContent);
       if (target.kind !== 'available') return refuse('definition_payload', target.code);
       if (!storedDefinition.success) return refuse('definition_payload', 'source_unavailable');
-      const savedTestSelection = target.target.testSelection;
+      const checkNow = checkNowRequested && !restricted && claim.automationCause.kind === 'manual'
+        && target.target.kind === 'inline' && !storedDefinition.data.deploymentPreview
+        ? selectWorkflowMetricCheckNow(target.target.definition) : undefined;
+      if (checkNowRequested && !checkNow) return refuse('source', 'check_now_unsupported');
+      const savedTestSelection = checkNow ? undefined : target.target.testSelection;
       let testSelectionRequest: WorkflowTestSelectionRequestV1 | undefined = savedTestSelection?.kind === 'exact'
         ? savedTestSelection : savedTestSelection?.kind === 'changed_files' ? { kind: 'changed_files', complete: false } : undefined;
       const actionEvidence = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'action'
@@ -3477,7 +3484,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? { sessionId: sourceSessionId, turnId: lifecycleCause.evidence.sourceTurnId }
         : undefined;
       try {
-        const definition = reviewTurn ? bindReviewWorkflowTurnScopeV1(source.definition, reviewTurn) : source.definition;
+        const definition = checkNow ? { version: 1 as const, inputs: [], defaults: {}, blocks: [checkNow.source] }
+          : reviewTurn ? bindReviewWorkflowTurnScopeV1(source.definition, reviewTurn) : source.definition;
         const effects: typeof host.effects = restricted ? { ...host.effects,
           readWorkflowDefinition: async ref => {
             const sourceKey = formatWorkflowDefinitionRefV1(ref);
@@ -3547,7 +3555,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
                 ...(approvalSelection.from === 'none' ? {} : { approvalProfileSource: approvalSelection.from }),
               } }),
             },
-            ...(storedDefinition.data.onComplete?.kind === 'originating_session' && originSessionId ? {
+            ...(!checkNow && storedDefinition.data.onComplete?.kind === 'originating_session' && originSessionId ? {
               resultDelivery: { kind: 'originating_session', originSessionId, reportPolicy },
             } : {}),
           },
@@ -3876,6 +3884,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? readTriggerApprovedOperationForRun(storedDefinition.data, triggerCause.triggerId, params.accountId)
         : undefined;
       if (approvedOperation) created = { ...created, snapshot: { ...created.snapshot, approvedOperation } };
+      if (checkNow) created = { ...created, snapshot: { ...created.snapshot, checkNow: checkNow.condition } };
       const { acceptedEnvelope: candidate, displayEnvelope, hasCleanup, starterOrigin } = sealWorkflowRunAcceptedEnvelopesV1({
         ...sealMode({ witness: accountWitness, runCrypto: prepared.runCrypto }),
         accountId: params.accountId, runId: claim.runId, acceptedSnapshot: created.snapshot,
@@ -4927,6 +4936,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       try {
         const dispatch = () => withSharedUserScopedSocket(() => coordinator.run({ runId: claim.runId, definition: accepted.definition, inputs,
           testSelection: accepted.testSelection,
+          ...('checkNow' in accepted && accepted.checkNow ? { checkNow: accepted.checkNow } : {}),
           ...(accepted.triggerEventValues ? { triggerEventValues: accepted.triggerEventValues } : {}),
           ...('executionSeed' in accepted && accepted.executionSeed ? { executionSeed: accepted.executionSeed } : {}),
           authoredDefinition: accepted.authoredDefinition,

@@ -36,7 +36,7 @@ type Limit = Readonly<{ value: number; direction: 'above' | 'below' }>;
 export function checkSpecimen(id: string, name: string, values: readonly (number | null)[], limits: readonly Limit[],
   over: Partial<MetricCheckRow> = {}): Readonly<{ row: MetricCheckRow; readings: readonly MetricCheckReading[] }> {
   const past = (value: number, limit: Limit | undefined) => limit !== undefined && (limit.direction === 'above' ? value > limit.value : value < limit.value);
-  const readings = values.map((value, index): MetricCheckReading => ({ at: MORNING - (values.length - 1 - index) * DAY,
+  const readings = values.map((value, index): MetricCheckReading => ({ runId: `${id}-look-${index}`, at: MORNING - (values.length - 1 - index) * DAY,
     period: dayBefore(MORNING - (values.length - 1 - index) * DAY),
     ...(value === null ? { value: UNKNOWN, reason: 'connected_service_run_materialization_blocked' }
       : { value: known(value), limits: limits.map((limit) => limit.value) }),

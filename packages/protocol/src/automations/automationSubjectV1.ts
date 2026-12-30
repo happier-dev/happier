@@ -17,6 +17,7 @@ import { PluginContributionLocalIdSchema } from '../plugins/contributionIdentity
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
+import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
 
 const automationDatabaseFindingBindingTarget = lazyZodSchema(() => z.strictObject({
     kind: z.literal('binding'),
@@ -166,6 +167,15 @@ export function projectAutomationSubjectStructuralV1(
         subjectKind: subject.kind, subjectKey: automationSubjectKeyV1(subject),
     };
 }
+export const AUTOMATION_CHECK_NOW_SUBJECT_KIND = 'metricCheck';
+
+/** The saved trigger whose manual Run takes a reading. */
+export const WorkflowRunMetricCheckSubjectV1Schema = lazyZodSchema(() => z.strictObject({
+    subjectKind: z.literal(AUTOMATION_CHECK_NOW_SUBJECT_KIND),
+    subjectKey: AutomationTriggerIdSchema,
+}));
+export type WorkflowRunMetricCheckSubjectV1 = z.infer<typeof WorkflowRunMetricCheckSubjectV1Schema>;
+
 export const WorkflowRunTriageSubjectIndexV1Schema = lazyZodSchema(() => z.strictObject({
     subjectKind: z.literal('plugin'),
     subjectKey: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/)),

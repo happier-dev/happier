@@ -22,6 +22,7 @@ export type MetricCheckReadingState = 'fine' | 'crossed' | 'crossed_second_limit
 export type MetricCheckState = Readonly<{ kind: MetricCheckReadingState | 'stopped' | 'not_looked_yet' | 'unavailable' }>
     | Readonly<{ kind: 'paused'; until: number | null }>;
 export type MetricCheckReading = Readonly<{
+    runId: string;
     at: number;
     value: MetricCheckValue<number>;
     state: MetricCheckReadingState;
@@ -176,7 +177,7 @@ export function useMonitoringMetricChecks(lifetime: ServerAccountScopeLifetime |
     return { rows, status: status === 'failed' ? 'unavailable' : identifying ? 'loading' : status, retry };
 }
 
-function projectCheckReading(reading: WorkflowCheckReadingV1): MetricCheckReading {
+function projectCheckReading(reading: WorkflowCheckReadingV1 & Readonly<{ runId: string }>): MetricCheckReading {
     const { at, outcome, value, ...details } = reading;
     return {
         at,

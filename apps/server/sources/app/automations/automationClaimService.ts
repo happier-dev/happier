@@ -1,4 +1,9 @@
 import { readAutomationCalendarInputTime } from '@happier-dev/protocol/automations/automationSchedule';
+import {
+    AUTOMATION_CHECK_NOW_SUBJECT_KIND,
+    WorkflowRunMetricCheckSubjectV1Schema,
+    type WorkflowRunMetricCheckSubjectV1,
+} from '@happier-dev/protocol/automations/automationSubjectV1';
 import { decodeStoredText } from '@/storage/storedContent';
 import { persistentMachineWhere } from "@/app/machines/machineSelection";
 import { createHash } from "node:crypto";
@@ -127,12 +132,24 @@ type AutomationClaimRun = Prisma.AutomationRunGetPayload<{
     select: typeof automationRunWithAutomationSelect;
 }> & Readonly<{ triggerRetired?: boolean; triggerDefinitionEnvelope?: string | null; recipeKind?: "legacy" | "workflow-v2" | "action-v1"; causeWorkDepth?: number;
     lastSucceededRun?: Readonly<{ runId: string; checkpointEnvelope: string }>;
-    machineAdmission?: AutomationV3WorkerClaimedRun['machineAdmission'] }>;
+    machineAdmission?: AutomationV3WorkerClaimedRun['machineAdmission'];
+    subjectKind: string | null;
+    subjectKey: string | null }>;
 
 function recipeKindForClaimRun(run: Pick<AutomationClaimRun, "workflowCustodyState" | "executionInputEnvelope">): "legacy" | "workflow-v2" | "action-v1" {
     if (run.workflowCustodyState !== null) return "workflow-v2";
     const recipe = parseAutomationRunExecutionRecipeV1(run.executionInputEnvelope);
     return recipe.kind === "available" && recipe.recipe.target.kind === "contributedAction" ? "action-v1" : "legacy";
+}
+
+function projectMetricCheckSubject(run: Pick<AutomationClaimRun, "subjectKind" | "subjectKey">): WorkflowRunMetricCheckSubjectV1 | undefined {
+    if (run.subjectKind !== AUTOMATION_CHECK_NOW_SUBJECT_KIND) {
+        return undefined;
+    }
+    return WorkflowRunMetricCheckSubjectV1Schema.parse({
+        subjectKind: AUTOMATION_CHECK_NOW_SUBJECT_KIND,
+        subjectKey: run.subjectKey,
+    });
 }
 
 function assertAutomationClaimRun(
@@ -227,6 +244,7 @@ function projectAutomationV3ClaimReceiptResult(
     assertAutomationClaimRun(result.run);
     if (!result.run.leaseExpiresAt) throw new Error("Automation claim requires leaseExpiresAt");
     const cause = decodeAutomationRunCause(result.run);
+    const subject = projectMetricCheckSubject(result.run);
     const run: AutomationV3WorkerClaimedRun = {
         id: result.run.id,
         automationId: result.run.automationId,
@@ -251,6 +269,7 @@ function projectAutomationV3ClaimReceiptResult(
             ? { triggerDefinitionEnvelope: result.run.triggerDefinitionEnvelope }
             : {}),
         cause,
+        ...(subject ? { subject } : {}),
         ...(result.run.causeInvokedByOwner && result.run.workflowCustodyState !== null ? { invokedByOwner: true } : {}),
         causeWorkDepth: result.run.causeWorkDepth,
         ...(result.run.lastSucceededRun ? { lastSucceededRun: result.run.lastSucceededRun } : {}),
@@ -647,7 +666,8 @@ function mutateScheduledAutomationRun(params: (MoveQueuedAutomationRun & { kind:
             const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content");
             if (fence.status !== "ready") return { error: "ineligible_state" } as const;
             const content = validateAutomationStoredContentEnvelopeOuterForMode({
-                raw: candidate.executionInputEnvelope, mode: fence.account.currentness.encryptionMode,
+                raw: candidate.executionInputEnvelope,
+                mode: fence.account.currentness.encryptionMode,
             });
             if (content.kind !== "available") return { error: "ineligible_state" } as const;
             if (content.envelope.t === "plain") {
@@ -716,6 +736,8 @@ function mutateScheduledAutomationRun(params: (MoveQueuedAutomationRun & { kind:
  */
 const automationClaimCandidateSelect = {
     ...automationRunWithAutomationSelect,
+    subjectKind: true,
+    subjectKey: true,
     admittedPresetPlacement: true,
     managedCreationId: true,
     starterOrigin: true,

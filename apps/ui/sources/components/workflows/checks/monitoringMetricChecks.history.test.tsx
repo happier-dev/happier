@@ -60,17 +60,19 @@ describe('Monitoring check history', () => {
             const hook = await renderHook(() => useMonitoringMetricCheckHistory(account.accountLifetime, rows, true));
             await waitForHomeGovernance(() => expect(hook.getCurrent().size).toBe(count));
             expect(hook.getCurrent().get(rows[0]!.key)).toEqual([
-                { at: 10, value: { kind: 'available', value: 7 }, state: 'fine', limits: [9] },
+                { runId: `good-${rows[0]!.key}`, at: 10, value: { kind: 'available', value: 7 }, state: 'fine', limits: [9] },
             ]);
             expect(hook.getCurrent().get(rows[1]!.key)).toEqual([
-                { at: 10, value: { kind: 'unavailable' }, state: 'fine' },
-                { at: 20, value: { kind: 'unavailable' }, state: 'fine' },
-                { at: 30, value: { kind: 'unavailable' }, state: 'crossed' },
+                { runId: 'home-first', at: 10, value: { kind: 'unavailable' }, state: 'fine' },
+                { runId: 'home-second', at: 20, value: { kind: 'unavailable' }, state: 'fine' },
+                { runId: 'home-last', at: 30, value: { kind: 'unavailable' }, state: 'crossed' },
             ]);
             expect(home.requestsFor(path)).toHaveLength(1);
             afterWake = true;
-            await act(async () => publishHomeAccountChange(serverId, ['workflow-run:failed'], {
-                workflowRunChanges: new Map([['workflow-run:failed', {
+            const failedRunId = `failed-${rows[0]!.key}`;
+            const changeKey = `workflow-run:${failedRunId}`;
+            await act(async () => publishHomeAccountChange(serverId, [changeKey], {
+                workflowRunChanges: new Map([[changeKey, {
                     summary: { sourceArtifactId: null, automationId: rows[0]!.automationId },
                     attentionChanged: true,
                     previousCursor: null,
@@ -78,7 +80,7 @@ describe('Monitoring check history', () => {
             }));
             await waitForHomeGovernance(() => expect(hook.getCurrent().get(rows[0]!.key)).toHaveLength(2));
             expect(hook.getCurrent().get(rows[0]!.key)?.[1]).toEqual({
-                at: 20, value: { kind: 'unavailable' }, state: 'source_not_reachable', reason: 'source_unavailable',
+                runId: failedRunId, at: 20, value: { kind: 'unavailable' }, state: 'source_not_reachable', reason: 'source_unavailable',
             });
             expect(home.requestsFor(path)).toHaveLength(2);
             await hook.unmount();

@@ -7,6 +7,7 @@ import { WorkflowRunReadingsResultV1Schema } from "@happier-dev/protocol/workflo
 import { openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
     sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows/workflowStoredContentV1";
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
+import { AUTOMATION_CHECK_NOW_SUBJECT_KIND } from "@happier-dev/protocol/automations/automationSubjectV1";
 
 import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -163,7 +164,8 @@ it("projects plain readings and returns only bound private progress to the encry
         const startedAt = new Date(at);
         await db.automationRun.create({ data: { id, accountId, linkedAccountId: accountId,
             automationId: mode === "plain" ? plainCheck.id : encryptedCheck.id,
-            ...scheduledCause(id, triggerId, startedAt), state: "succeeded", workflowCustodyState: "settled", startedAt, dueAt: startedAt, scheduledAt: startedAt } });
+            ...(mode === "e2ee" ? { causeKind: "manual", causeOccurredAt: startedAt, subjectKind: AUTOMATION_CHECK_NOW_SUBJECT_KIND, subjectKey: triggerId } as const
+                : scheduledCause(id, triggerId, startedAt)), state: "succeeded", workflowCustodyState: "settled", startedAt, dueAt: startedAt, scheduledAt: startedAt } });
         const recordId = `${id}-root`;
         const binding = { v: 1, purpose: "invocation_progress", accountId, runId: id,
             recordId, sequence: "0", parentRecordId: null, memberOrdinal: "0", attempt: "0" } as const;

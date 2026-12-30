@@ -1508,6 +1508,27 @@ describe('UI Workflow Action front door', () => {
         }
     });
 
+    it.each([
+        'machine_offline',
+        'check_now_paused',
+        'check_now_unsupported',
+    ])('carries a Check now refusal through the Action boundary (%s)', async code => {
+        const h = await createHarness();
+        const automationId = 'saved-metric-check';
+        const request = runtimeFetch.getMockImplementation()!;
+        const bodies: unknown[] = [];
+        runtimeFetch.mockImplementation(async (url, init) => {
+            if (new URL(String(url)).pathname !== `/v3/automations/${automationId}/run-now`) return request(url, init);
+            bodies.push(JSON.parse(String(init?.body)));
+            return json({ error: code }, 409);
+        });
+        try {
+            expect(await h.execute('workflow.trigger.run_now', { automationId, checkTriggerId: 'schedule' }, h.context))
+                .toMatchObject({ ok: false, errorCode: code, effectAttempted: false });
+            expect(bodies).toEqual([{ checkTriggerId: 'schedule' }]);
+        } finally { h.account.dispose(); }
+    });
+
     it('runs one exact saved Automation occurrence on its captured Home and preserves the whole admission receipt', async () => {
         const h = await createHarness();
         const automationId = 'automation-upkeep';

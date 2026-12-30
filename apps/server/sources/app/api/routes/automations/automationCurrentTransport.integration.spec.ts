@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import tweetnacl from "tweetnacl";
 
 import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actions";
+import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from "@happier-dev/protocol/actions/workflowTriggerActionIds";
 import {
     AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER, AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema,
     AutomationV3RunDetailSchema, AutomationV3RunListResponseSchema, AutomationV3RunMutationResponseSchema, AutomationV3WorkerClaimResponseSchema,
@@ -44,8 +45,10 @@ import { AUTH_TOKEN_KIND_AUTHORITIES } from "@happier-dev/protocol/auth/authToke
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { auth } from "@/app/auth/auth";
 import { createSignedPluginInstallationPublisherHeader, createTrustedMachineInstallation } from "@/testkit/pluginInstallationPublisherTestkit";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
+import { AUTOMATION_CHECK_NOW_SUBJECT_KIND } from "@happier-dev/protocol/automations/automationSubjectV1";
 
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 
@@ -413,6 +416,200 @@ describe("Automation current transport and retained 0.2 data", () => {
             expect(invalid.statusCode, invalid.body).toBe(400);
             expect(invalid.json()).toEqual({ error: "invalid-params" });
             expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
+        }, { authentication: "real" });
+    });
+
+    it("admits one current computer check look, refusing an offline or paused check", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const installationId = randomUUID();
+        const installation = tweetnacl.sign.keyPair();
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: account.id, installationId, active: true,
+            installationPublicKey: new Uint8Array(installation.publicKey),
+            metadata: encodePlainMachineStoredContent({ host: "test-host", platform: "linux",
+                happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
+        } });
+        const definitionEnvelope = workflowRecipe("detached_run");
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: "Current check", enabled: true,
+            templateVersion: 1, templateCiphertext: definitionEnvelope,
+            assignments: { create: { machineId: machine.id, enabled: true } },
+            triggers: { create: { kind: "schedule", scheduleKind: "interval", enabled: true, everyMs: 60_000 } },
+        }, include: { triggers: true } });
+        const trigger = automation.triggers[0]!;
+        const token = await createAccountTokenForTests(account.id, {
+            kind: "account", authority: "present_user", signIn: "new",
+        });
+        const actionId = WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID;
+        const target = { kind: "machine" as const, machineId: machine.id };
+        const input = { automationId: automation.id, checkTriggerId: trigger.id, idempotencyKey: randomUUID() };
+        let connected = false;
+        await withAuthenticatedTestApp(app => {
+            Object.assign(app, { machineDaemonPresence: {
+                in: () => ({ fetchSockets: async () => connected ? [{ data: {
+                    clientType: "machine-scoped", userId: account.id, machineId: machine.id,
+                } }] : [] }),
+            } });
+            registerExternalActionRoutes(app);
+            automationRoutes(app);
+        }, async app => {
+            const minted = await app.inject({
+                method: "POST", url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, machineId: machine.id, envelope: {
+                    v: 1, requestId: randomUUID(), target, input, idempotencyKey: input.idempotencyKey,
+                } },
+            });
+            expect(minted.statusCode, minted.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            expect(authorization.binding).toMatchObject({ accountId: account.id, automationId: automation.id,
+                idempotencyKey: input.idempotencyKey });
+            const path = `/v3/automations/${automation.id}/run-now`;
+            const checkNowPayload = { checkTriggerId: trigger.id };
+            const press = () => app.inject({
+                method: "POST", url: path,
+                headers: {
+                    "idempotency-key": input.idempotencyKey,
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                        authorizationToken: authorization.token, effectActionId: actionId, target, installationId,
+                        requestId: authorization.binding.requestId, method: "POST", path,
+                        idempotencyKey: input.idempotencyKey, body: checkNowPayload, privateKey: installation.secretKey,
+                    }),
+                },
+                payload: checkNowPayload,
+            });
+
+            const offline = await press();
+            expect(offline.statusCode, offline.body).toBe(409);
+            expect(offline.json()).toEqual({ error: "machine_offline" });
+            expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(0);
+
+            connected = true;
+            const first = await press();
+            expect(first.statusCode, first.body).toBe(200);
+            const firstRun = AutomationV3RunMutationResponseSchema.parse(first.json()).run;
+            const repeated = await press();
+            expect(repeated.statusCode, repeated.body).toBe(200);
+            expect(AutomationV3RunMutationResponseSchema.parse(repeated.json()).run.id).toBe(firstRun.id);
+            expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
+            const stored = await db.automationRun.findUnique({ where: { id: firstRun.id }, select: {
+                causeKind: true, triggerId: true, causeTriggerKind: true, causeTriggerRevision: true,
+                causeScheduledFor: true, occurrenceKey: true, subjectKind: true, subjectKey: true,
+                causeInvokedByOwner: true,
+                executionInputEnvelope: true,
+            } });
+            expect(stored).toMatchObject({
+                causeKind: "manual", triggerId: null, causeTriggerKind: null, causeTriggerRevision: null,
+                causeScheduledFor: null, occurrenceKey: null,
+                causeInvokedByOwner: null,
+                subjectKind: AUTOMATION_CHECK_NOW_SUBJECT_KIND, subjectKey: trigger.id,
+            });
+            expect(JSON.parse(stored?.executionInputEnvelope ?? "")).toEqual({
+                t: "plain",
+                v: { executionTarget: { kind: "detached_run" }, workspace: { directory: "/repo" } },
+            });
+
+            const claimPath = "/v3/automations/runs/claim";
+            const claimPayload = { machineId: machine.id, scope: "workflow" as const, leaseDurationMs: 30_000 };
+            const claimProof = createSignedPluginInstallationPublisherHeader({
+                machineId: machine.id, installationId, keyPair: installation, path: claimPath,
+                body: claimPayload, nonce: randomUUID(),
+            });
+            const claim = () => app.inject({ method: "POST", url: claimPath, payload: claimPayload, headers: {
+                authorization: `Bearer ${token}`,
+                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: claimProof,
+            } });
+            const firstClaim = await claim();
+            expect(firstClaim.statusCode, firstClaim.body).toBe(200);
+            const firstClaimed = AutomationV3WorkerClaimResponseSchema.parse(firstClaim.json());
+            expect(firstClaimed.run).toMatchObject({
+                id: firstRun.id,
+                subject: { subjectKind: AUTOMATION_CHECK_NOW_SUBJECT_KIND, subjectKey: trigger.id },
+            });
+            await db.automationRun.update({ where: { id: firstRun.id }, data: { subjectKey: randomUUID() } });
+            const replayedClaim = await claim();
+            expect(replayedClaim.statusCode, replayedClaim.body).toBe(200);
+            expect(replayedClaim.json().run).toMatchObject({
+                id: firstRun.id,
+                subject: { subjectKind: AUTOMATION_CHECK_NOW_SUBJECT_KIND, subjectKey: trigger.id },
+            });
+
+            await db.automationRun.update({ where: { id: firstRun.id }, data: { state: "interrupted" } });
+            const afterInterruption = await press();
+            expect(afterInterruption.statusCode, afterInterruption.body).toBe(200);
+            expect(AutomationV3RunMutationResponseSchema.parse(afterInterruption.json()).run.id).not.toBe(firstRun.id);
+            expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(2);
+
+            await db.automationTrigger.update({ where: { id: trigger.id }, data: {
+                schedulePolicyEnvelope: JSON.stringify({ v: 1, overlapPolicy: null, pausedUntil: Date.now() + 60_000 }),
+            } });
+            const paused = await press();
+            expect(paused.statusCode, paused.body).toBe(409);
+            expect(paused.json()).toEqual({ error: "check_now_paused" });
+
+            await db.automationTrigger.update({ where: { id: trigger.id }, data: {
+                enabled: false, schedulePolicyEnvelope: null,
+            } });
+            const disabledTrigger = await press();
+            expect(disabledTrigger.statusCode, disabledTrigger.body).toBe(409);
+            expect(disabledTrigger.json()).toEqual({ error: "check_now_paused" });
+
+            await db.automation.update({ where: { id: automation.id }, data: { enabled: false } });
+            const stopped = await press();
+            expect(stopped.statusCode, stopped.body).toBe(409);
+            expect(stopped.json()).toEqual({ error: "check_now_paused" });
+        }, { authentication: "real" });
+    });
+
+    it.each([
+        { account: "e2ee", sourceKind: "analytics_view" },
+        { account: "plain", sourceKind: "analytics_view" },
+        { account: "plain", sourceKind: "broker_delivery" },
+    ] as const)("refuses unsupported $account hosted $sourceKind checks before queueing", async ({ account: encryptionMode, sourceKind }) => {
+        const account = await db.account.create({ data: {
+            encryptionMode,
+            ...(encryptionMode === "e2ee" ? createSignedAccountContentBinding() : {}),
+        } });
+        const view = await db.dataView.create({ data: {
+            accountId: account.id,
+            viewArtifactId: randomUUID(),
+            sourceKind,
+            sourceRef: sourceKind === "broker_delivery"
+                ? { kind: "broker_delivery" }
+                : { kind: "analytics_view", id: "checkout" },
+            revision: 1,
+            hostedSourceCiphertext: new Uint8Array(),
+            rowLimit: 1_000,
+            outputBytesLimit: 65_536,
+        } });
+        const automation = await db.automation.create({ data: {
+            accountId: account.id,
+            name: "Unsupported hosted check",
+            enabled: true,
+            templateVersion: 1,
+            templateCiphertext: "opaque-view-definition",
+            cloudJobKind: "data_view_run",
+            cloudDataViewId: view.id,
+            cloudDataViewRevision: view.revision,
+            triggers: { create: { kind: "schedule", enabled: true, scheduleKind: "interval", everyMs: 900_000 } },
+        }, include: { triggers: true } });
+        const token = await createAccountTokenForTests(account.id, {
+            kind: "account", authority: "present_user", signIn: "new",
+        });
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const response = await app.inject({
+                method: "POST",
+                url: `/v3/automations/${automation.id}/run-now`,
+                headers: { authorization: `Bearer ${token}` },
+                payload: { checkTriggerId: automation.triggers[0]!.id },
+            });
+            expect(response.statusCode, response.body).toBe(409);
+            expect(response.json()).toEqual({ error: "check_now_unsupported" });
+            expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(0);
         }, { authentication: "real" });
     });
 

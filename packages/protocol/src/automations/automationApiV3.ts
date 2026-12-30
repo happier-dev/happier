@@ -20,6 +20,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { AutomationTriggerReferenceV1Schema } from './automationTriggerIdentity.js';
+import { WorkflowRunMetricCheckSubjectV1Schema } from './automationSubjectV1.js';
 import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema, ManagedSep3415WebhookSaveResultV1Schema } from './automationEventSetupResultV1.js';
 import { AutomationTriggerActionIdV1Schema, AutomationActionPhaseV1Schema } from './automationActionIdentityV1.js';
 import { AutomationActionTriggerDefinitionEnvelopeV1Schema } from './automationActionTriggerV1.js';
@@ -288,12 +289,16 @@ export const AutomationRunNowSocialTargetSchema = lazyZodSchema(() => z.strictOb
 }));
 export type AutomationRunNowSocialTarget = z.infer<typeof AutomationRunNowSocialTargetSchema>;
 export const AutomationRunNowBodyV1Schema = lazyZodSchema(() => z.strictObject({
+  checkTriggerId: z.optional(AutomationTriggerIdSchema),
   scheduledSocialPostId: z.optional(AutomationRunNowSocialTargetSchema.shape.scheduledSocialPostId),
   scheduledSocialDraftRevision: AutomationRunNowSocialTargetSchema.shape.scheduledSocialDraftRevision,
   privateProvisionPress: z.optional(PrivateProvisionBrokerPressV1Schema),
   socialBrokerPress: z.optional(SignedBrokerPressV1Schema),
   brokerRental: z.optional(BrokerRentalWorkflowRunV1Schema),
-}).check(z.refine(body => body.brokerRental
+}).check(z.refine(body => body.checkTriggerId !== undefined
+    ? body.scheduledSocialPostId === undefined && body.scheduledSocialDraftRevision === undefined
+      && body.privateProvisionPress === undefined && body.socialBrokerPress === undefined && body.brokerRental === undefined
+    : body.brokerRental
     ? body.scheduledSocialPostId === undefined && body.scheduledSocialDraftRevision === undefined
       && body.privateProvisionPress === undefined && body.socialBrokerPress === undefined
     : body.scheduledSocialPostId !== undefined
@@ -1577,16 +1582,33 @@ const AutomationV3WorkerClaimedAutomationRunBaseSchema = lazyZodSchema(() => z.s
     runId: IDENTIFIER_SCHEMA,
     checkpointEnvelope: WorkflowRunStoredEnvelopeStringSchema,
   })),
+  /** Run-owned saved check identity, omitted for ordinary claims. */
+  subject: z.optional(WorkflowRunMetricCheckSubjectV1Schema),
   /** Omitted for ordinary claims. */
   resultDelivery: z.optional(AutomationV3WorkerResultDeliverySchema),
 }));
 
+function addWorkerClaimCorrespondenceIssues(
+  value: Pick<z.infer<typeof AutomationV3WorkerClaimedAutomationRunBaseSchema>,
+    'triggerId' | 'triggerRetired' | 'cause' | 'recipeKind' | 'subject'>,
+  context: z.core.$RefinementCtx,
+): void {
+  addRunTriggerCauseCorrespondenceIssue(value, context);
+  if (value.subject && (value.recipeKind !== 'workflow-v2' || value.cause.kind !== 'manual')) {
+    context.addIssue({
+      code: 'custom',
+      path: ['subject'],
+      message: 'A saved check subject requires a manual Workflow Run',
+    });
+  }
+}
+
 function validateAutomationV3WorkerClaimedAutomationRun(
   value: Pick<z.infer<typeof AutomationV3WorkerClaimedAutomationRunBaseSchema>,
-    'triggerId' | 'triggerRetired' | 'cause' | 'recipeKind' | 'executionInputEnvelope' | 'automationEvidenceEnvelope' | 'machineAdmission' | 'workflowAcceptedSnapshotEnvelope'>,
+    'triggerId' | 'triggerRetired' | 'cause' | 'recipeKind' | 'subject' | 'executionInputEnvelope' | 'automationEvidenceEnvelope' | 'machineAdmission' | 'workflowAcceptedSnapshotEnvelope'>,
   context: z.core.$RefinementCtx,
 ) {
-  addRunTriggerCauseCorrespondenceIssue(value, context);
+  addWorkerClaimCorrespondenceIssues(value, context);
   if (value.recipeKind === 'workflow-v2') {
     if (value.executionInputEnvelope === null && !(value.cause.kind === 'manual' && value.workflowAcceptedSnapshotEnvelope)) {
       context.addIssue({
@@ -1654,7 +1676,7 @@ export const AutomationV3WorkerClaimReceiptRunSchema = lazyZodSchema(() => z.uni
       runId: IDENTIFIER_SCHEMA,
       checkpointEnvelope: z.null(),
     })),
-  }).check(z.superRefine(addRunTriggerCauseCorrespondenceIssue)),
+  }).check(z.superRefine(addWorkerClaimCorrespondenceIssues)),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationV3WorkerClaimedDirectWorkflowRunSchema, {
     workflowAcceptedSnapshotEnvelope: z.nullable(WorkflowRunStoredEnvelopeStringSchema),
   })),

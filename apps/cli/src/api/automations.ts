@@ -164,6 +164,7 @@ export async function runAutomationNowReceipt(params: Readonly<{
   token: string;
   automationId: string;
   idempotencyKey?: string | null;
+  checkTriggerId?: AutomationRunNowBodyV1['checkTriggerId'];
   scheduledSocialPostId?: AutomationRunNowSocialTarget['scheduledSocialPostId'];
   scheduledSocialDraftRevision?: AutomationRunNowSocialTarget['scheduledSocialDraftRevision'];
   privateProvisionPress?: AutomationRunNowBodyV1['privateProvisionPress'];
@@ -175,9 +176,11 @@ export async function runAutomationNowReceipt(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<AutomationV3RunMutationResponse> {
   const path = `/v3/automations/${encodeURIComponent(params.automationId)}/run-now`;
-  const { scheduledSocialPostId, scheduledSocialDraftRevision, privateProvisionPress } = params;
-  const body = scheduledSocialPostId === undefined && scheduledSocialDraftRevision === undefined && privateProvisionPress === undefined
+  const { checkTriggerId, scheduledSocialPostId, scheduledSocialDraftRevision, privateProvisionPress } = params;
+  const body = checkTriggerId === undefined && scheduledSocialPostId === undefined
+    && scheduledSocialDraftRevision === undefined && privateProvisionPress === undefined
     ? undefined : {
+        ...(checkTriggerId === undefined ? {} : { checkTriggerId }),
         ...(scheduledSocialPostId === undefined ? {} : { scheduledSocialPostId }),
         ...(scheduledSocialDraftRevision === undefined ? {} : { scheduledSocialDraftRevision }),
         ...(privateProvisionPress === undefined ? {} : { privateProvisionPress }),

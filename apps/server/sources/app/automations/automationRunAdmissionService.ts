@@ -17,6 +17,7 @@ import type { WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/auto
 import { deriveAutomationManualOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
 import { AutomationEncryptedTriggerEvidenceEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
+import { AUTOMATION_CHECK_NOW_SUBJECT_KIND } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { automationRunExecutionTargetTypeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { automationReplyHandoffIdForRunV1 } from '@happier-dev/protocol/automations/automationReplyHandoffIdentityV1';
@@ -37,11 +38,17 @@ import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionFo
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { classifyMachinePresenceAtInstant } from "@/app/presence/machinePresenceAtInstant";
 import { resolveMachineAdmissionsInTx, type WorkflowMachineAdmission } from '@/app/machines/machineAccess';
+import {
+    classifyMachineDaemonPresence,
+    getMachineDaemonPresenceInventory,
+    type MachineDaemonPresenceSocketServer,
+} from '@/app/machines/machineDaemonPresence';
 import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
 import { readAccountScopedWritesRejectionInTx, type AccountScopedWrite, type AccountScopedWritePolicyChanged } from "@/app/encryption/accountScopedWritePolicy";
 import { publishWorkflowRunMachineWakeInTx } from '@/app/workflows/workflowRunMachineRouting';
 import { publishOwnedAutomationWorkflowRunSummaryChangeTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
+import { decodeScheduleTriggerPolicyEnvelopeV1 } from "@/app/workflows/workflowPreflightAndDedupe";
 import { isServerFeatureEnabledForHome, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import { projectActivatedScheduledSocialDraftInTx, readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
@@ -85,6 +92,7 @@ import {
     type CauseRow,
 } from "./automationRunCauseCodec";
 import {
+    AUTOMATION_RUN_RELEASED_STATES,
     type AutomationRunItem,
 } from "./automationTypes";
 import {
@@ -124,6 +132,8 @@ export type AutomationRunAdmissionIneligibleReason =
     | "featureDisabled"
     | "definitionInvalid"
     | "automation_rearm_required"
+    | "check_now_unsupported"
+    | "machine_offline"
     | "account_scoped_write_policy_changed"
     | "observationOnly"
     | "seo_crawl_definition_changed"
@@ -195,6 +205,8 @@ export type AutomationRunAdmissionRequest = Readonly<{
     predecessorOccurrenceEvidenceEqualityTag?: string;
     /** Current V3 manual retry identity, projected to the canonical occurrence key. */
     manualIdempotencyKey?: string;
+    /** A reading of this exact saved schedule, never a normal manual Run. */
+    checkTriggerId?: string;
     privateProvisionPress?: PrivateProvisionBrokerPressV1;
     /** Run now only: the route verified that this Account's person pressed it. */
     invokedByOwner?: true;
@@ -394,6 +406,7 @@ const automationAdmissionTriggerSelect = {
     eventPluginId: true,
     eventLocalId: true,
     definitionEnvelope: true,
+    schedulePolicyEnvelope: true,
 } satisfies Prisma.AutomationTriggerSelect;
 
 type AutomationAdmissionTrigger = Prisma.AutomationTriggerGetPayload<{
@@ -454,14 +467,15 @@ export type PreloadedAutomationAdmissionTrigger = AutomationAdmissionTrigger & R
 }>;
 
 export function toPreloadedAdmissionTrigger(
-    trigger: Omit<AutomationAdmissionTrigger, "definitionEnvelope" | "eventPluginId" | "eventLocalId">
-        & Partial<Pick<AutomationAdmissionTrigger, "definitionEnvelope" | "eventPluginId" | "eventLocalId">> & Readonly<{
+    trigger: Omit<AutomationAdmissionTrigger, "definitionEnvelope" | "eventPluginId" | "eventLocalId" | "schedulePolicyEnvelope">
+        & Partial<Pick<AutomationAdmissionTrigger, "definitionEnvelope" | "eventPluginId" | "eventLocalId" | "schedulePolicyEnvelope">> & Readonly<{
         automation: { scopeSessionId: string | null };
     }>,
 ): PreloadedAutomationAdmissionTrigger {
     // An Event's saved definition holds its approval choice, which its Run keeps.
-    const { id, automationId, enabled, revision, kind, scheduleKind, eventPluginId = null, eventLocalId = null, definitionEnvelope = null } = trigger;
-    return { id, automationId, enabled, revision, kind, scheduleKind, eventPluginId, eventLocalId, definitionEnvelope,
+    const { id, automationId, enabled, revision, kind, scheduleKind, eventPluginId = null, eventLocalId = null,
+        definitionEnvelope = null, schedulePolicyEnvelope = null } = trigger;
+    return { id, automationId, enabled, revision, kind, scheduleKind, eventPluginId, eventLocalId, definitionEnvelope, schedulePolicyEnvelope,
         scopeSessionId: trigger.automation.scopeSessionId };
 }
 
@@ -645,6 +659,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     oneTimeWakeBindings: ManagedWakeBindings;
     scopedConversationMatches: boolean;
     placement: Extract<ParsedAutomationTemplate, { kind: 'workflow' }>['recipe']['placement'];
+    checkNowReadyMachineIds: ReadonlySet<string>;
     runTargetAdmission: WorkflowMachineAdmission | undefined;
     assignmentAccessDenied: Readonly<{ some: boolean; all: boolean }>;
     pausedBotSessionIds: ReadonlySet<string>;
@@ -660,7 +675,26 @@ function prepareAutomationRunAdmission(params: Readonly<{
     const automation = params.automationsById.get(params.request.automationId);
     if (!automation) return { kind: "ineligible", reason: "automationNotFound" };
     if (!automation.enabled) return { kind: "ineligible", reason: "automationDisabled" };
+    const checkTriggerId = params.request.checkTriggerId;
+    const checkNow = checkTriggerId !== undefined;
+    if (checkNow) {
+        const trigger = params.triggersById.get(checkTriggerId);
+        if (!trigger || trigger.automationId !== params.request.automationId || cause.kind !== "manual" || trigger.kind !== "schedule") {
+            return { kind: "ineligible", reason: "check_now_unsupported" };
+        }
+        if (!trigger.enabled) return { kind: "ineligible", reason: "triggerDisabled" };
+        if ((decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope).pausedUntil ?? 0) > params.request.now.getTime()) {
+            return { kind: "ineligible", reason: "triggerDisabled" };
+        }
+    }
     const cloud = automation.cloudJobKind !== null;
+    if (checkNow && cloud) {
+        return { kind: "ineligible", reason: "check_now_unsupported" };
+    }
+    if (checkNow && (params.parsedTemplate?.kind !== "workflow"
+        || params.placement !== undefined || choosesComputerAtAdmission(params.parsedTemplate.recipe))) {
+        return { kind: "ineligible", reason: "check_now_unsupported" };
+    }
     const requestedSocialPost = params.request.scheduledSocialPostId;
     if (requestedSocialPost !== undefined && (cause.kind !== 'manual' || automation.cloudJobKind !== 'social_publish')) {
         return { kind: 'ineligible', reason: 'definitionInvalid' };
@@ -782,10 +816,16 @@ function prepareAutomationRunAdmission(params: Readonly<{
             || (availability === "replaced" && isSessionLifecycleCause(cause));
     };
     const availableAssignments = automation.assignments.filter(assignmentMayBeFrozen);
+    const checkNowAssignments = checkNow
+        ? availableAssignments.filter(assignment => params.checkNowReadyMachineIds.has(assignment.machineId))
+        : availableAssignments;
+    if (checkNow && checkNowAssignments.length === 0) {
+        return { kind: "ineligible", reason: "machine_offline" };
+    }
     const once = cause.kind === "trigger" && cause.triggerKind === "schedule"
         && params.triggersById.get(cause.triggerId)?.scheduleKind === "once";
     const presenceAtDue = once && cause.kind === "trigger" && cause.triggerKind === "schedule"
-        ? availableAssignments.map(assignment => ({
+        ? checkNowAssignments.map(assignment => ({
             assignment,
             presence: params.oneTimeWakeBindings.get(assignment.machineId)?.wakeOnAcceptedMessage
                 ? "present" as const
@@ -793,7 +833,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
         }))
         : null;
     const onTimeAssignments = presenceAtDue?.filter(item => item.presence === "present").map(item => item.assignment)
-        ?? availableAssignments;
+        ?? checkNowAssignments;
     const placement = params.presetPlacement;
     const scheduledPreset = placement?.kind === 'admitted' ? placement.scheduledPreset : undefined;
     const refusesScheduledPreset = scheduledPreset !== undefined && (cause.kind === 'manual' || !cause.triggerId);
@@ -828,7 +868,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     const admissionAutomation: PreparedAutomationRunAdmission['automation'] = {
         ...automation,
         assignments: usePresetTarget ? [] : params.request.runTargetMachineId === undefined
-            ? missedReason !== null ? availableAssignments : onTimeAssignments
+            ? missedReason !== null ? checkNowAssignments : onTimeAssignments
             : targetAssignments,
     };
     // The select loads only enabled assignments. Replayable causes freeze only
@@ -852,7 +892,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
                 && cause.triggerKind === "action" ? "machineRequired" : "noEnabledAssignment" };
         }
     }
-    const sourceTriggerId = cause.kind === "manual" ? undefined : cause.triggerId;
+    const sourceTriggerId = cause.kind === "manual" ? checkTriggerId : cause.triggerId;
     const sourceTrigger = sourceTriggerId ? params.triggersById.get(sourceTriggerId) : undefined;
     if (sourceTriggerId) {
         // Conversation preflight is not admission authority: CRUD may commit
@@ -880,6 +920,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     });
     if (frozen.kind === "ineligible") return frozen;
 
+    const workflowDefinitionEnvelope = frozen.workflowDefinitionEnvelope;
     return {
         kind: "prepared",
         admission: {
@@ -888,15 +929,15 @@ function prepareAutomationRunAdmission(params: Readonly<{
             cause,
             // The queued row must already carry its frozen bytes; the Workflow
             // attachment below changes custody under the same transaction.
-            executionInputEnvelope: frozen.executionInputEnvelope,
+            executionInputEnvelope: workflowDefinitionEnvelope ?? frozen.executionInputEnvelope,
             // A check this Home runs keeps the Home's own state there; no computer opens it.
             triggerDefinitionEnvelope: sourceTrigger && automationTriggerHasPrivateDefinition(sourceTrigger)
-                && ((cause.kind === "trigger" && frozen.workflowDefinitionEnvelope !== null
+                && ((cause.kind === "trigger" && workflowDefinitionEnvelope !== null
                     && (cause.triggerKind === "pluginEvent" || cause.triggerKind === "sessionLifecycle"))
                     || (cause.kind === "conversation" && params.scopedConversationMatches))
                 ? sourceTrigger.definitionEnvelope
                 : null,
-            workflowDefinitionEnvelope: frozen.workflowDefinitionEnvelope,
+            workflowDefinitionEnvelope,
             automation: { ...admissionAutomation, cloudScheduledPostId: socialPost,
                 cloudMediaHandoffs: cloudMedia, cloudGrowthTarget: socialTargets },
             ...(params.cloudLearning ? { cloudLearning: params.cloudLearning } : {}),
@@ -1101,7 +1142,9 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             ...(workflowDefinitionEnvelope !== null || automation.cloudJobKind === 'workflow_template' ? {
                 originKind: "automation",
                 sourceArtifactId,
-                ...request.workflowSubject,
+                ...(request.checkTriggerId !== undefined
+                    ? { subjectKind: AUTOMATION_CHECK_NOW_SUBJECT_KIND, subjectKey: request.checkTriggerId }
+                    : request.workflowSubject),
             } : {}),
             ...(workflowCustodyState !== null ? { workflowCustodyState } : {}),
             state: terminal?.state ?? "queued",
@@ -1288,6 +1331,8 @@ export async function admitAutomationRunsTx(params: Readonly<{
     alreadyLockedScopedTriggerIds?: ReadonlySet<string>;
     /** Already-acquired Account encryption transition fence for this transaction attempt. */
     accountFence?: ReadyAccountEncryptionTransitionFence;
+    /** Current daemon transport, used only for an authorized immediate computer check. */
+    checkNowMachineDaemonPresence?: MachineDaemonPresenceSocketServer;
     /** Cooperative stop check before each new Run insert; stopped positions are omitted from results. */
     shouldStop?: () => boolean;
 }>): Promise<readonly AutomationRunAdmissionResult[]> {
@@ -1441,7 +1486,8 @@ export async function admitAutomationRunsTx(params: Readonly<{
     if (newAdmissions.length === 0) return results;
 
     const triggerIds = [...new Set(newAdmissions.flatMap(({ request, cause }) => {
-        if (cause.kind === "manual" || !cause.triggerId) return [];
+        if (cause.kind === "manual") return request.checkTriggerId === undefined ? [] : [request.checkTriggerId];
+        if (!cause.triggerId) return [];
         const deadline = watchDeadlineId(request, cause);
         return deadline ? [cause.triggerId, deadline] : [cause.triggerId];
     }))];
@@ -1642,6 +1688,25 @@ export async function admitAutomationRunsTx(params: Readonly<{
             },
         }];
     }));
+    const checkNowMachineIds = [...new Set(placedAdmissions.flatMap(({ request }) => {
+        if (request.checkTriggerId === undefined) return [];
+        const recipe = workflowRecipes.get(request.automationId);
+        if (!recipe || recipe.placement !== undefined || choosesComputerAtAdmission(recipe)) return [];
+        return automationsById.get(request.automationId)?.assignments.map(assignment => assignment.machineId) ?? [];
+    }))];
+    const checkNowReadyMachineIds = new Set<string>();
+    if (params.checkNowMachineDaemonPresence && checkNowMachineIds.length > 0) {
+        const daemonPresence = await getMachineDaemonPresenceInventory({
+            accountId: params.accountId,
+            io: params.checkNowMachineDaemonPresence,
+            machineIds: checkNowMachineIds,
+        });
+        for (const machineId of checkNowMachineIds) {
+            if (classifyMachineDaemonPresence(daemonPresence, machineId) === 'connected') {
+                checkNowReadyMachineIds.add(machineId);
+            }
+        }
+    }
     const scopedConversationMatches = new Array<boolean>(placedAdmissions.length).fill(false);
     const pendingConversationChecks: Array<{
         position: number;
@@ -1780,6 +1845,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
             oneTimeWakeBindings,
             scopedConversationMatches: scopedConversationMatches[index] === true,
             placement,
+            checkNowReadyMachineIds,
             runTargetAdmission: request.runTargetMachineId === undefined ? undefined : machineAdmissions.get(request.runTargetMachineId),
             assignmentAccessDenied: cloudAutomation?.assignmentAccessDenied ?? { some: false, all: false },
             pausedBotSessionIds,
@@ -1808,6 +1874,26 @@ export async function admitAutomationRunsTx(params: Readonly<{
         const { position } = placedAdmissions[index]!;
         if (result.kind === "prepared") {
             const { request, cause, terminal, workflowDefinitionEnvelope, executionInputEnvelope } = result.admission;
+            if (request.checkTriggerId !== undefined) {
+                const existing = await params.tx.automationRun.findFirst({
+                    where: {
+                        accountId: params.accountId,
+                        automationId: request.automationId,
+                        originKind: 'automation',
+                        causeKind: 'manual',
+                        subjectKind: AUTOMATION_CHECK_NOW_SUBJECT_KIND,
+                        subjectKey: request.checkTriggerId,
+                        state: { notIn: [...AUTOMATION_RUN_RELEASED_STATES] },
+                    },
+                    select: automationRunItemSelect,
+                });
+                if (existing) {
+                    const run = projectAutomationOriginRun(existing);
+                    if (!run) throw new Error('Stored Automation Run has invalid origin correspondence');
+                    results[position] = { kind: 'rejoined', run };
+                    continue;
+                }
+            }
             // A freeze copies the admitted definition. The Account write rule covers newly supplied
             // Account ciphertext. Service findings carry the starter's recipient box in the typed input.
             const writes: AccountScopedWrite[] = [];
@@ -1870,6 +1956,7 @@ export async function admitAutomationRunTx(params: Readonly<{
     knownAbsentOccurrences?: boolean;
     presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
     accountFence?: ReadyAccountEncryptionTransitionFence;
+    checkNowMachineDaemonPresence?: MachineDaemonPresenceSocketServer;
 }> & AutomationRunAdmissionRequest): Promise<AutomationRunAdmissionResult> {
     const [result] = await admitAutomationRunsTx({
         tx: params.tx,
@@ -1878,6 +1965,7 @@ export async function admitAutomationRunTx(params: Readonly<{
         ...(params.knownAbsentOccurrences !== undefined ? { knownAbsentOccurrences: params.knownAbsentOccurrences } : {}),
         ...(params.presetPoolSelections ? { presetPoolSelections: params.presetPoolSelections } : {}),
         ...(params.accountFence ? { accountFence: params.accountFence } : {}),
+        ...(params.checkNowMachineDaemonPresence ? { checkNowMachineDaemonPresence: params.checkNowMachineDaemonPresence } : {}),
     });
     if (!result) throw new Error("Automation admission produced no result");
     return result;

@@ -6,7 +6,7 @@ import { readNumberCheckDays, readNumberCheckFacts } from './numberCheckFacts';
 const DAY = 86_400_000;
 const LIMIT = { value: 50, direction: 'below' } as const;
 const look = (day: number, value: number | null, state: MetricCheckReading['state'] = value === null ? 'source_not_reachable' : value < 50 ? 'crossed' : 'fine'): MetricCheckReading =>
-    ({ at: (day + 1) * DAY, period: { from: day * DAY, to: (day + 1) * DAY }, value: value === null ? { kind: 'unavailable' } : { kind: 'available', value }, state });
+    ({ runId: `check-test-run-${day}`, at: (day + 1) * DAY, period: { from: day * DAY, to: (day + 1) * DAY }, value: value === null ? { kind: 'unavailable' } : { kind: 'available', value }, state });
 
 it('counts one telling for each time the number passes its limit, not for each day it stays there', () => {
     const facts = readNumberCheckFacts([look(0, 60), look(1, 40), look(2, 30), look(3, null), look(4, 35), look(5, 60), look(6, 44)], LIMIT);

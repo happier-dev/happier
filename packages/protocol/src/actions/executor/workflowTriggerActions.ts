@@ -196,7 +196,7 @@ export type WorkflowTriggerAutomationOperations = Readonly<{
     current?: AutomationDefinitionDetail, beforeWrite?: () => Promise<void>, signal?: AbortSignal, caller?: Caller,
     preserveExistingCustody?: boolean) => Promise<WorkflowTriggerWrittenRow>;
   delete: (automationId: string, current?: AutomationDefinitionListResponse['automations'][number], signal?: AbortSignal) => Promise<AutomationDeleteResponse & Readonly<{ brokerPermissionWithdrawal?: BrokerPermissionWithdrawal }>>;
-  runNow?: (automationId: string, options?: Readonly<Pick<WorkflowTriggerRunNowRequestV1, 'idempotencyKey' | 'scheduledSocialPostId' | 'scheduledSocialDraftRevision'> & { privateProvisionPress?: PrivateProvisionBrokerPressV1;
+  runNow?: (automationId: string, options?: Readonly<Pick<WorkflowTriggerRunNowRequestV1, 'idempotencyKey' | 'checkTriggerId' | 'scheduledSocialPostId' | 'scheduledSocialDraftRevision'> & { privateProvisionPress?: PrivateProvisionBrokerPressV1;
     socialBrokerPress?: import('../../broker/brokerJobV1.js').SignedBrokerPressV1 }>, caller?: Caller) => Promise<AutomationV3RunMutationResponse>;
 }>;
 /** Associated trigger content borrows the admitted Workflow Artifact's existing mode and key. */
@@ -2159,7 +2159,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         }
         const cloudOnly = row.assignments.length === 0 ? savedProject(row, value.context) : undefined;
         if (cloudOnly) await assertWrite(value.target, value.context, cloudOnly, caller, sessionId, false, true, admittedSession);
-      } else if (row?.executionRecipe?.v === 2 && row.executionRecipe.workflow.t === 'encrypted') {
+      } else if (input.checkTriggerId === undefined && row?.executionRecipe?.v === 2 && row.executionRecipe.workflow.t === 'encrypted') {
         const value = await openedForBroker(row, caller).catch((error: unknown) => {
           const code = readActionErrorCodeV1(error);
           if (code === 'content_unavailable' || code === 'source_unavailable') return null;
@@ -2169,7 +2169,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         rentalWorkflow = value;
       }
       let admitted: AutomationV3RunMutationResponse;
-      if (privateProvisionArm && 'kind' in privateProvisionArm) {
+      if (input.checkTriggerId !== undefined) {
+        caller?.signal?.throwIfAborted();
+        admitted = await runNow(input.automationId, { checkTriggerId: input.checkTriggerId, idempotencyKey: input.idempotencyKey }, caller);
+      } else if (privateProvisionArm && 'kind' in privateProvisionArm) {
         if (!caller || caller.surface !== 'ui' || !isPresentUserHostInvocation(caller) || !deps.runBrokerRentalNow) {
           refuse('automation_rearm_required');
         }

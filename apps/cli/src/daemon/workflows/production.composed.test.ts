@@ -149,7 +149,8 @@ import { capturedRepositoryPullRequestEvent } from '../../../../../packages/plug
 import { createDeferred } from '@/testkit/async/deferred';
 import { executeClaimedRun } from '@/daemon/automation/automationRunExecutor';
 import { createAutomationClaimClient } from '@/daemon/automation/automationClaimClient';
-import { AutomationV3WorkerFailRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationV3WorkerClaimedRunSchema, AutomationV3WorkerFailRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_CHECK_NOW_SUBJECT_KIND } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createRoleSourceReader } from '@/session/roles/roleSources';
@@ -171,6 +172,7 @@ import { createHostApprovalOriginCurrentness } from '@/session/actions/approvals
 
 import { buildWorkflowActionContext, resolveWorkflowSessionConversation, createWorkflowAcceptedAuthorizationCurrentness } from './daemonRuntime';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { toWorkflowClaimForCoordination } from './worker';
 import { DiscussionAgentPostResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 
@@ -1506,7 +1508,7 @@ const productionMaterializationHost: NonNullable<Parameters<typeof createProduct
 
 it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'failed recovery', 'never alarmed',
   'partial delivery', 'partial delivery with removed recipient', 'partial delivery with added recipient', 'partial delivery after cooldown', 'recovery after quiet hours',
-  'threshold above', 'threshold below', 'skipped anomaly', 'skipped percentage change', 'skipped threshold',
+  'threshold above', 'threshold below', 'check now', 'skipped anomaly', 'skipped percentage change', 'skipped threshold',
   'partial recovery with selected destinations', 'partial recovery with default destinations', 'called alert', 'sibling called alerts', 'restart during reviewed recovery',
 ] as const)('carries alert observations through a later interruption (%s)', async scenario => {
   const finishesWithNoWork = scenario.startsWith('skipped');
@@ -1514,7 +1516,8 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
   const selectedRecovery = scenario === 'partial recovery with selected destinations';
   const restartDuringRecovery = scenario === 'restart during reviewed recovery';
   const calledAlerts = scenario === 'called alert' || scenario === 'sibling called alerts' || restartDuringRecovery;
-  const thresholdDirection = scenario === 'threshold above' || scenario === 'skipped threshold' || calledAlerts ? 'above'
+  const checkNow = scenario === 'check now';
+  const thresholdDirection = checkNow || scenario === 'threshold above' || scenario === 'skipped threshold' || calledAlerts ? 'above'
     : scenario === 'threshold below' ? 'below' : undefined;
   const seriesAction = thresholdDirection === undefined && !finishesWithNoWork && !defaultRecovery && !selectedRecovery
     ? undefined : await (async () => {
@@ -1734,12 +1737,25 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
           observeRun: async () => { throw new Error('No detached Run expected'); } },
         detachedRun: { ...execution.detachedRun, actionExecutor: { execute: readHistory } } },
     });
-    const claim = { runId, attempt: 0, expectedRevision: 0, automationId, automationCause,
-      accountCurrentness, causeWorkDepth: 0, definitionEnvelope: JSON.stringify({ t: 'plain', v: {
-        inlineDefinition: calledAlerts ? { version: 1, blocks: [...children.keys()].map((workflowRef, index) => ({
-          kind: 'workflow', id: `check-${index}`, workflowRef, input: {},
-        })) } : definition(), workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
-      } }) };
+    const definitionEnvelope = JSON.stringify({ t: 'plain', v: {
+      inlineDefinition: calledAlerts ? { version: 1, blocks: [...children.keys()].map((workflowRef, index) => ({
+        kind: 'workflow', id: `check-${index}`, workflowRef, input: {},
+      })) } : definition(), workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+    } });
+    const claim = checkNow && manual
+      ? toWorkflowClaimForCoordination({ protocol: 'v3', accountCurrentness,
+        automation: { id: automationId, name: 'Metric check', enabled: true },
+        run: AutomationV3WorkerClaimedRunSchema.parse({
+          id: runId, automationId, attempt: 1, revision: 0, leaseExpiresAt: scheduledFor + day,
+          recipeKind: 'workflow-v2', executionInputEnvelope: definitionEnvelope, automationEvidenceEnvelope: null,
+          triggerId: null, triggerRetired: false, cause: automationCause,
+          causeWorkDepth: 0,
+          subject: { subjectKind: AUTOMATION_CHECK_NOW_SUBJECT_KIND, subjectKey: triggerId },
+          resultDelivery: { kind: 'finalResult', accountId, handoffId: 'metric-check-result' },
+        }),
+      })
+      : { runId, attempt: 0, expectedRevision: 0, automationId, automationCause, accountCurrentness, causeWorkDepth: 0,
+        definitionEnvelope };
     if (restart) {
       // Home retains the terminal leaf before the daemon can advance the enclosing Workflow.
       const storageDuringRestart = { ...storage, async execute(...args: Parameters<typeof storage.execute>) {
@@ -1853,6 +1869,19 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
           sequence: index.sequence, parentRecordId: null, memberOrdinal: index.memberOrdinal, attempt: index.attempt } });
     };
     const epoch = Date.UTC(2026, 11, 1);
+    if (checkNow) {
+      await runAt(6, 10, false);
+      const { storage, observations } = await runAt(7, 60, false, 'view-a', 0, false, true);
+      expect(observations).toBe(0);
+      expect(send).not.toHaveBeenCalled();
+      expect(openRoot(storage)).toMatchObject({ kind: 'available', content: { checkReading: {
+        at: expect.any(Number), period: { from: epoch + 7 * day, to: epoch + 8 * day }, value: 60, limits: [50],
+      } } });
+      await runAt(7, 60, false);
+      await runAt(8, 60, false);
+      expect(send.mock.calls.map(([delivery]) => delivery.title)).toEqual(['Metric changed']);
+      return;
+    }
     for (const [index, value] of [10, 60, 60, 10, 10].entries()) {
       const period = 6 + index;
       const { storage } = await runAt(period, value, false);

@@ -263,6 +263,18 @@ describe('apiAutomations', () => {
         expect(headers.get('Content-Type')).toBeNull();
     });
 
+    it.each([
+        { status: 409, code: 'check_now_unsupported' },
+        { status: 400, code: 'invalid-params' },
+    ])('preserves the current $code response to a reading-only press', async ({ status, code }) => {
+        const request = vi.fn<typeof fetch>(async () => Response.json({ error: code }, { status }));
+        await expect(runAutomationDefinitionNow(credentials, 'auto-1', { request, serverId: 'test' }, { checkTriggerId: 'trigger-1' }))
+            .rejects.toMatchObject({ code, status });
+
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({ checkTriggerId: 'trigger-1' });
+    });
+
     it('preserves the exact workflow Run correspondence the admission receipt declared', async () => {
         vi.stubGlobal('fetch', vi.fn(async () => ({
             ok: true,

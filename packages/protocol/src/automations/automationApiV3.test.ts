@@ -23,6 +23,14 @@ it.each([1_000, 3_600_000])('accepts the requested positive worker lease without
     .toEqual({ machineId: 'machine-1', attempt: 1, leaseDurationMs });
 });
 
+it('admits a reading-only press without accepting a mixed Run now request', () => {
+  const schema = Api.AutomationRunNowBodyV1Schema;
+  const press = { checkTriggerId: 'schedule' };
+  expect(schema.parse(press)).toEqual(press);
+  expect(schema.safeParse({ ...press, scheduledSocialPostId: 'post' }).success).toBe(false);
+  expect(schema.safeParse({}).success).toBe(false);
+});
+
 it('accepts a revision-pinned Home delivery arm without a fixed expiry', () => {
   const arm = {
     v: 1, homeId: 'srv_home', automationId: 'automation', templateVersion: 1,
@@ -929,6 +937,33 @@ describe('Automation versioned API schemas', () => {
     expect(Api.AutomationV3WorkerClaimResponseSchema.safeParse({
       ...claim,
       run: { ...claim.run, origin: cause },
+    }).success).toBe(false);
+  });
+
+  it('keeps the saved check subject on manual Workflow claims and their receipts', () => {
+    const run = {
+      id: 'check-run', automationId: 'automation-1', attempt: 1, revision: 7, leaseExpiresAt: timestamp + 30_000,
+      recipeKind: 'workflow-v2',
+      executionInputEnvelope: '{"t":"plain","v":{}}',
+      automationEvidenceEnvelope: null,
+      triggerId: null,
+      triggerRetired: false,
+      cause: { kind: 'manual', invokedAt: timestamp },
+      subject: { subjectKind: 'metricCheck', subjectKey: 'saved-check' },
+    };
+    expect(Api.AutomationV3WorkerClaimedRunSchema.parse(run)).toEqual(run);
+
+    const receipt = { ...run, executionInputEnvelope: null };
+    expect(Api.AutomationV3WorkerClaimReceiptRunSchema.parse(receipt)).toEqual(receipt);
+
+    expect(Api.AutomationV3WorkerClaimedRunSchema.safeParse({
+      ...run, subject: { subjectKind: 'metricCheck' },
+    }).success).toBe(false);
+    expect(Api.AutomationV3WorkerClaimedRunSchema.safeParse({
+      ...run, cause: eventCause, triggerId: eventCause.triggerId,
+    }).success).toBe(false);
+    expect(Api.AutomationV3WorkerClaimReceiptRunSchema.safeParse({
+      ...receipt, recipeKind: 'action-v1',
     }).success).toBe(false);
   });
 

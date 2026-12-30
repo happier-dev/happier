@@ -10,7 +10,7 @@ import { resolveWorkflowRunStartInputsV1, WorkflowInputErrorV1 } from '../../wor
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from './types.js';
 import type { WorkflowActionIdV1, WorkflowIngressContextV1 } from '../../workflows/index.js';
 import type { WorkflowTriggerActions } from './workflowTriggerActions.js';
-import { AUTOMATION_ASSIGNMENT_REQUIRED, WORKFLOW_HOME_DISABLED_DETAILS_V1, readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, readActionStartTargetUnavailableDetailsV1, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
+import { AUTOMATION_ASSIGNMENT_REQUIRED, WORKFLOW_HOME_DISABLED_DETAILS_V1, readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, WorkflowHttpErrorDetailsV1Schema, isWorkflowCheckNowRefusalCodeV1, readActionStartTargetUnavailableDetailsV1, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
 import { AutomationSessionLifecycleRegistrationErrorCodeSchema } from '../../automations/automationTriggerDefinition.js';
@@ -74,6 +74,19 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
   const rawCode = preEffect && (thrownCode === 'ERR_CANCELED'
     || (error !== null && typeof error === 'object' && 'name' in error && error.name === 'AbortError'))
     ? 'cancelled' : thrownCode;
+  if (phase === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID) {
+    // The CLI HTTP transport keeps the Home's native code in content-free details.
+    const wire = rawCode === 'workflow_http_error' && thrown && 'details' in thrown
+      ? WorkflowHttpErrorDetailsV1Schema.safeParse(thrown.details) : undefined;
+    const refusalCode = wire?.success ? wire.data.code : rawCode;
+    if (isWorkflowCheckNowRefusalCodeV1(refusalCode)) {
+      const cause = projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: true });
+      if (cause.httpStatus === 409) {
+        return { ok: false, errorCode: refusalCode, error: refusalCode, effectAttempted: false,
+          failureCause: { ...cause, errorCode: refusalCode } };
+      }
+    }
+  }
   // Older Homes returned only this validation sentence in the error field.
   const assignmentRequired = rawCode === AUTOMATION_ASSIGNMENT_REQUIRED
     || (thrown && 'status' in thrown && thrown.status === 400
@@ -167,6 +180,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     ? httpStatus === null ? parsed.data : projectConfirmedHomeActionRefusal(parsed.data, httpStatus)
     : { ok: false, errorCode: 'storage_unavailable', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.storage_unavailable.text,
       failureCause: sourceCause ?? projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: true }) };
+  if (isWorkflowCheckNowRefusalCodeV1(result.errorCode)) return result;
   if (result.errorCode === 'server_unreachable' || result.errorCode === 'client_required' || result.errorCode === 'e2ee_machine_required'
     || result.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED
     || result.errorCode === 'saved_secret_unavailable' || result.errorCode === 'artifact_encryption_material_unavailable'

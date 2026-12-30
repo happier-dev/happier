@@ -3,6 +3,7 @@ import type {
   AutomationRunCause,
 } from '@happier-dev/protocol';
 import type { AutomationV3WorkerClaimRequest, AutomationV3WorkerWorkflowSnapshot } from '@happier-dev/protocol/automations/automationApiV3';
+import type { WorkflowRunMetricCheckSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
@@ -37,6 +38,7 @@ export function toWorkflowClaimForCoordination(claim: AutomationClaimedRunPayloa
     lastSucceededRun: claim.run.lastSucceededRun,
     automationEvidenceEnvelope: claim.run.automationEvidenceEnvelope,
     ...(claim.run.triggerDefinitionEnvelope === undefined ? {} : { triggerDefinitionEnvelope: claim.run.triggerDefinitionEnvelope }),
+    ...(claim.run.subject === undefined ? {} : { subject: claim.run.subject }),
     automationCause: claim.run.cause,
     ...(claim.admittedScheduleTimezone === undefined ? {} : { admittedScheduleTimezone: claim.admittedScheduleTimezone }),
     ...(claim.run.invokedByOwner ? { invokedByOwner: true } : {}),
@@ -120,6 +122,8 @@ export type WorkflowClaimForCoordination = Readonly<{
   triggerDefinitionEnvelope?: string | null;
   /** Automation origin only: immutable bounded cause captured at admission. */
   automationCause?: AutomationRunCause;
+  /** Automation origin only: server-owned metric Check now semantics. */
+  subject?: WorkflowRunMetricCheckSubjectV1;
   /** Omitted by older Homes. Present null means the admission had no recorded zone. */
   admittedScheduleTimezone?: string | null;
   /** Manual cause only: the Run's owner pressed Run now. The accepted snapshot keeps it. */

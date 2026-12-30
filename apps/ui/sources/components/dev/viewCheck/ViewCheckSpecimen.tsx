@@ -53,7 +53,7 @@ function pageRow(scene: string, name: string, nowMs: number): MetricCheckListRow
     const readings = values.map((value, index): MetricCheckReading => {
         const at = nowMs - (values.length - 1 - index) * DAY - 5 * 60_000;
         const unread = scene === 'page-unread' && index === values.length - 1;
-        return { at, period: { from: today - (values.length - index) * DAY, to: today - (values.length - 1 - index) * DAY },
+        return { runId: `check-specimen-run-${index}`, at, period: { from: today - (values.length - index) * DAY, to: today - (values.length - 1 - index) * DAY },
             value: unread || sealed ? { kind: 'unavailable' } : { kind: 'available', value }, state: unread ? 'source_not_reachable' : value < 50 ? 'crossed' : 'fine' };
     });
     const last = readings.at(-1);

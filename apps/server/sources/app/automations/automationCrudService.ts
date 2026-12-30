@@ -7736,6 +7736,8 @@ export async function runAutomationNow(params: {
     authentication?: DeploymentAuthentication;
     automationId: string;
     idempotencyKey?: string;
+    /** An authorized immediate look at one saved check trigger. */
+    checkTriggerId?: string;
     privateProvisionPress?: PrivateProvisionBrokerPressV1;
     socialBrokerPress?: import('@happier-dev/protocol/broker/brokerJobV1').SignedBrokerPressV1;
     /** This Account's person pressed Run now, as the route verified. */
@@ -7746,12 +7748,14 @@ export async function runAutomationNow(params: {
     io?: MachineDaemonPresenceSocketServer;
 
 }): Promise<AutomationRunItem | null> {
-    const explicitKey = params.idempotencyKey?.trim();
-    if (params.idempotencyKey !== undefined && !explicitKey) {
+    const checkNow = params.checkTriggerId !== undefined;
+    const explicitKey = checkNow ? undefined : params.idempotencyKey?.trim();
+    if (!checkNow && params.idempotencyKey !== undefined && !explicitKey) {
         throw new AutomationValidationError("Idempotency-Key must not be empty");
     }
-    const idempotencyKey = explicitKey ?? (params.invokedByOwner ? params.socialBrokerPress?.request.operationId : undefined);
-    const presetPoolSelections = params.io ? await resolveAutomationPresetPoolSelections({
+    const idempotencyKey = checkNow ? undefined
+        : explicitKey ?? (params.invokedByOwner ? params.socialBrokerPress?.request.operationId : undefined);
+    const presetPoolSelections = !checkNow && params.io ? await resolveAutomationPresetPoolSelections({
         accountId: params.accountId, io: params.io,
         requests: [{ automationId: params.automationId,
             requestKey: idempotencyKey ?? randomUUID() }],
@@ -7778,6 +7782,9 @@ export async function runAutomationNow(params: {
             accountId: params.accountId,
             now,
             cause: { kind: "manual", invokedAt: now.getTime() },
+            ...(params.checkTriggerId !== undefined ? {
+                checkTriggerId: params.checkTriggerId,
+            } : {}),
             ...(params.invokedByOwner ? { invokedByOwner: true } : {}),
             privateProvisionPress: params.privateProvisionPress,
             socialBrokerPress: params.socialBrokerPress,
@@ -7787,13 +7794,22 @@ export async function runAutomationNow(params: {
             scheduledSocialDraftRevision: params.scheduledSocialDraftRevision,
             ...(idempotencyKey ? { manualIdempotencyKey: idempotencyKey } : {}),
             ...(presetPoolSelections ? { presetPoolSelections } : {}),
+            ...(checkNow && params.io ? { checkNowMachineDaemonPresence: params.io } : {}),
         });
         if (admitted.kind === "ineligible") {
             if (admitted.writePolicyRefusal) throw new AccountScopedWritePolicyChangedError(admitted.writePolicyRefusal.currentness);
             if (admitted.reason === "automationNotFound") return null;
+            if (admitted.reason === "automationDisabled" && checkNow) {
+                throw new AutomationRunTargetUnavailableError("check_now_paused");
+            }
             if (admitted.reason === "automationDisabled") throw new AutomationDisabledError();
+            if (admitted.reason === "triggerDisabled" && checkNow) {
+                throw new AutomationRunTargetUnavailableError("check_now_paused");
+            }
+            if (admitted.reason === "triggerDisabled") throw new AutomationDisabledError();
             if (admitted.reason === "featureDisabled") throw new AutomationRunTargetUnavailableError("feature_disabled");
-            if (admitted.reason === "target_unavailable" || admitted.reason === "seo_crawl_definition_changed"
+            if (admitted.reason === "target_unavailable" || admitted.reason === "check_now_unsupported"
+                || admitted.reason === "machine_offline" || admitted.reason === "seo_crawl_definition_changed"
                 || admitted.reason === "currentness_conflict" || admitted.reason === PRESET_MANAGED_BY_OTHER_MEMBER
                 || isMachinePoolRefusalCode(admitted.reason) || ManagedRefusalCodeV1Schema.safeParse(admitted.reason).success) {
                 throw new AutomationRunTargetUnavailableError(admitted.reason);

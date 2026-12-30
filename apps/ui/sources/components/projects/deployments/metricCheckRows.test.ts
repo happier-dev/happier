@@ -14,9 +14,9 @@ it('shows the last available figure after a failed read on engines without Array
     trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: 10 } },
   };
   const readings: readonly MetricCheckReading[] = [
-    { at: 10, value: { kind: 'available', value: 30 }, state: 'fine' },
-    { at: 20, value: { kind: 'available', value: 25 }, state: 'fine' },
-    { at: 30, value: unavailable, state: 'source_not_reachable' },
+    { runId: 'earlier-look', at: 10, value: { kind: 'available', value: 30 }, state: 'fine' },
+    { runId: 'last-available-look', at: 20, value: { kind: 'available', value: 25 }, state: 'fine' },
+    { runId: 'failed-look', at: 30, value: unavailable, state: 'source_not_reachable' },
   ];
   const findLast = Object.getOwnPropertyDescriptor(Array.prototype, 'findLast');
   const rows = (() => {

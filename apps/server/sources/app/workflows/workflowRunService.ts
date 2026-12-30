@@ -1,3 +1,4 @@
+import { AUTOMATION_CHECK_NOW_SUBJECT_KIND } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { WorkflowCheckReadingV1Schema, type WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowRunReadingEntryV1, WorkflowRunReadingsRequestV1, WorkflowRunReadingsResultV1 } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { hostedAlertObservationEvent, hostedAlertReadingEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
@@ -1224,7 +1225,9 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             });
             if (validated.kind !== "available") throw new WorkflowRunServiceError("content_unavailable");
         } else if (predecessor === null) {
-            const definitionOuter = validateAutomationStoredContentEnvelopeOuterForMode({ raw: params.definitionEnvelope, mode });
+            const definitionOuter = validateAutomationStoredContentEnvelopeOuterForMode({
+                raw: params.definitionEnvelope, mode,
+            });
             if (definitionOuter.kind !== "available") throw new WorkflowRunServiceError(definitionOuter.kind === "modeMismatch" ? "content_unavailable" : "invalid_input");
         } else if (params.originSessionId !== undefined || params.resultDelivery !== undefined
             || params.sourceArtifactId != null || params.visibleTeamId != null) {
@@ -2598,12 +2601,23 @@ function queryCheckReadingCandidatesInTx(tx: Tx, input: Readonly<{
         ? sql.sql`AND (r.${id("startedAt")} < ${before}
             OR (r.${id("startedAt")} = ${before} AND r.${id("id")} < ${input.before.runId}))`
         : sql.empty;
+    const triggerSet = sqlTextSetSubquery(dialect, input.triggerIds, "utf8mb4_unicode_ci");
     return tx.$queryRaw<CheckReadingCandidate[]>(sql.sql`
-        WITH ranked AS (
-            SELECT r.${id("id")} AS ${id("runId")}, r.${id("triggerId")}, i.${id("id")} AS ${id("recordId")},
+        WITH check_runs AS (
+            SELECT ${id("id")}, ${id("triggerId")}
+            FROM ${id("AutomationRun")}
+            WHERE ${id("triggerId")} IN (${triggerSet})
+            UNION ALL
+            SELECT ${id("id")}, ${id("subjectKey")} AS ${id("triggerId")}
+            FROM ${id("AutomationRun")}
+            WHERE ${id("accountId")} = ${input.accountId} AND ${id("subjectKind")} = ${AUTOMATION_CHECK_NOW_SUBJECT_KIND}
+                AND ${id("triggerId")} IS NULL AND ${id("subjectKey")} IN (${triggerSet})
+        ), ranked AS (
+            SELECT r.${id("id")} AS ${id("runId")}, c.${id("triggerId")}, i.${id("id")} AS ${id("recordId")},
                 r.${id("startedAt")}, ${readingJson} AS ${id("readingJson")},
-                ROW_NUMBER() OVER (PARTITION BY r.${id("triggerId")} ORDER BY r.${id("startedAt")} DESC, r.${id("id")} DESC) AS ${id("ordinal")}
-            FROM ${id("AutomationRun")} r
+                ROW_NUMBER() OVER (PARTITION BY c.${id("triggerId")} ORDER BY r.${id("startedAt")} DESC, r.${id("id")} DESC) AS ${id("ordinal")}
+            FROM check_runs c
+            JOIN ${id("AutomationRun")} r ON r.${id("id")} = c.${id("id")}
             LEFT JOIN ${id("WorkflowRunInvocation")} i ON i.${id("runId")} = r.${id("id")}
                 AND i.${id("sequence")} = 0 AND i.${id("parentRecordId")} IS NULL
                 AND i.${id("memberOrdinal")} = 0 AND i.${id("attempt")} = 0
@@ -2617,7 +2631,6 @@ function queryCheckReadingCandidatesInTx(tx: Tx, input: Readonly<{
                     ORDER BY e.${id("ts")} DESC, e.${id("id")} DESC LIMIT 1
                 )
             WHERE r.${id("originKind")} = ${"automation"} AND r.${id("startedAt")} IS NOT NULL
-                AND r.${id("triggerId")} IN (${sqlTextSetSubquery(dialect, input.triggerIds, "utf8mb4_unicode_ci")})
                 AND ${input.visibility}
                 ${cursorFilter}
                 AND (e.${id("id")} IS NOT NULL OR (i.${id("id")} IS NOT NULL

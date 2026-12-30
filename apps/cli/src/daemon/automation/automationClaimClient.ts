@@ -133,6 +133,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
         ? { triggerDefinitionEnvelope: response.run.triggerDefinitionEnvelope }
         : {}),
       triggerId: response.run.triggerId,
+      ...(response.run.subject === undefined ? {} : { subject: response.run.subject }),
       cause: response.run.cause,
       ...(response.run.invokedByOwner ? { invokedByOwner: true } : {}),
       ...(response.run.causeWorkDepth !== undefined ? { causeWorkDepth: response.run.causeWorkDepth } : {}),

@@ -51,7 +51,7 @@ import { buildWorkflowMetricNoticeCurveV1, decideWorkflowMetricAlertObservation,
   type CompleteMetricPeriod, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { findWorkflowResultPathProducer, resolveWorkflowResultPathTarget } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import { isWorkflowSeriesCondition, selectWorkflowLoopTrailingScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { isWorkflowSeriesCondition, selectWorkflowLoopTrailingScope, type WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { readWorkflowJudgedGoalRevisionV1 } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
 import { listWorkflowMetricSeriesSeasonalities } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
@@ -78,7 +78,7 @@ import { SESSION_STATUS_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionPrepareResult, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1 } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createReviewEngineAdmissionReadsV1 } from '@happier-dev/protocol/actions/executor/review/engineAdmission';
-import { ActionIdSchema, isWorkflowReviewSessionScopeAction, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isWorkflowReviewSessionScopeAction, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { deriveWorkflowSessionInputAskRequestIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { workflowActionApprovalIdV1, type WorkflowActionApprovalFactsV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -1487,6 +1487,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
     heldOrigin?: HeldOriginSession;
     origin?: WorkflowAcceptedOriginV1;
     automationCause?: AutomationRunCause;
+    /** Strictly admitted metric condition; execution is limited to the source-only accepted definition. */
+    checkNow?: WorkflowSeriesCondition;
     approvedOperation?: WorkflowAcceptedSnapshotV1['approvedOperation'];
     hasApprovedOperation?: boolean;
     cancelCleanup?: true;
@@ -1518,7 +1520,10 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
   return {
     liveWorkProducer,
     refreshReviewHolds: async () => { await activeHolds?.refresh(); },
-    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, testSelection, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy, workDepth, authorization, originSessionId, heldOrigin, origin, automationCause, approvedOperation, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal }) => {
+    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, testSelection, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy, workDepth, authorization, originSessionId, heldOrigin, origin, automationCause, checkNow, approvedOperation, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal }) => {
+      if (checkNow !== undefined && selectWorkflowMetricCheckNowSource(definition, checkNow) === undefined) {
+        return { state: 'failed', reason: 'check_now_unsupported' };
+      }
       const rootOwnerKey = deps.rootInvocationRecordId ?? workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
       const holds = new WorkflowReviewHolds(runId, publishActivity);
       activeHolds = holds;
@@ -1743,6 +1748,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           }
           assertWorkflowAbortSignal(runContext);
         });
+        if (checkNow !== undefined) await persistWorkflowMetricCheckNowReading(checkNow, root, runContext);
         // A reclaimed pause drains already-owned input, then hands off paused
         // even when that input was the last leaf in the definition.
         assertWorkflowAbortSignal(runContext);
@@ -1782,6 +1788,10 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           ...(resolvedObservationFingerprint !== undefined ? { observationFingerprint: resolvedObservationFingerprint } : {}),
         };
       } catch (error) {
+        let checkNowSourceFailed = false;
+        if (checkNow !== undefined && error instanceof WorkflowLeafFailure) {
+          checkNowSourceFailed = await persistWorkflowMetricCheckNowFailure(trackedStore, rootOwnerKey, runId, checkNow.series.producer.blockId, error.code);
+        }
         if (settlePurposeFailure && isWorkflowCancellationBoundary(error)) {
           const browserFailure = await settlePreparedBrowsers(browserRun);
           const failure = await settlePurposeFailure({ browserFailure });
@@ -1811,7 +1821,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           return { state: error.state, ...(error.code ? { reason: error.code } : {}),
             ...(error.state === 'waiting_for_review' ? { parkRevision: holds.parkRevision } : {}) };
         }
-        if (error instanceof WorkflowLeafFailure) return { state: error.state, reason: error.code,
+        if (error instanceof WorkflowLeafFailure) return { state: checkNowSourceFailed ? 'failed' : error.state, reason: error.code,
           ...(error.code === SAVED_CONTENT_AUTHORSHIP_REQUIRED && error.failureCause !== undefined
             ? { reasonMessage: error.reasonMessage, failureCause: error.failureCause } : {}) };
         if (error instanceof WorkflowInvocationSettlementFailure && error.terminal) return { state: 'failed', reason: error.code };
@@ -3141,6 +3151,96 @@ function projectWorkflowCheckReading(
   }
   return { at, ...period, outcome: evaluation.kind === 'anomaly' ? 'crossed' : 'good',
     ...(measured && evaluation.comparedLimits !== undefined ? { value: measured.value, limits: evaluation.comparedLimits } : {}) };
+}
+
+export type WorkflowMetricCheckNowSelection = Readonly<{
+  source: WorkflowActionLeafV1;
+  condition: WorkflowSeriesCondition;
+}>;
+
+const workflowMetricSeriesActionId = formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1);
+
+function isWorkflowMetricCheckNowSource(source: WorkflowActionLeafV1): boolean {
+  return source.actionId === workflowMetricSeriesActionId
+    && source.onlyWhen === undefined
+    && source.runWhen === undefined
+    && source.reviewVerification === undefined
+    && source.onFailure === undefined
+    && source.retry === undefined
+    && source.pauseForReview === undefined
+    && source.canvasDiscussionPublication === undefined
+    && source.report === undefined
+    && Object.values(source.input).every(binding => listWorkflowActionFieldReferencesV1(binding)
+      .every(reference => reference.kind === 'literal' || reference.kind === 'metric_series_range'));
+}
+
+/** Selects the one source a metric Check now may execute before the accepted definition is narrowed to it. */
+export function selectWorkflowMetricCheckNow(
+  definition: WorkflowDefinitionV1,
+): WorkflowMetricCheckNowSelection | undefined {
+  let selected: WorkflowMetricCheckNowSelection | undefined;
+  for (const block of definition.blocks) {
+    if (block.kind !== 'action' || block.actionId !== NOTIFICATION_NOTIFY_ME_ACTION_ID
+      || !isWorkflowSeriesCondition(block.onlyWhen)) continue;
+    const condition = block.onlyWhen;
+    const producer = condition.series.producer;
+    const source = definition.blocks.find((candidate): candidate is WorkflowActionLeafV1 => candidate.kind === 'action'
+      && candidate.id === producer.blockId);
+    if (producer.scope.kind !== 'current' || condition.series.path.length !== 0
+      || !source || !isWorkflowMetricCheckNowSource(source) || selected !== undefined) return undefined;
+    selected = { source, condition };
+  }
+  return selected;
+}
+
+function selectWorkflowMetricCheckNowSource(
+  definition: WorkflowDefinitionV1,
+  condition: WorkflowSeriesCondition,
+): WorkflowActionLeafV1 | undefined {
+  const [source] = definition.blocks;
+  if (definition.blocks.length !== 1 || source?.kind !== 'action'
+    || condition.series.producer.scope.kind !== 'current'
+    || condition.series.producer.blockId !== source.id || condition.series.path.length !== 0
+    || !isWorkflowMetricCheckNowSource(source)) return undefined;
+  return source;
+}
+
+async function persistWorkflowMetricCheckNowReading(
+  condition: WorkflowSeriesCondition,
+  frame: Frame,
+  context: ExecutionContext,
+): Promise<void> {
+  const root = await context.deps.store.readByLogicalInvocation(context.rootOwnerKey);
+  if (!root || root.checkReading !== undefined) return;
+  const at = root.acceptedAtMs;
+  try {
+    const series = await readWorkflowAnomalySeries(condition,
+      captureWorkflowConditionRuntime(createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext)));
+    const evaluation = evaluateWorkflowMetricSeries(series, condition, true).evaluation;
+    await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
+      checkReading: projectWorkflowCheckReading(at, evaluation, series.periods.at(-1)) });
+  } catch (error) {
+    if (!(error instanceof WorkflowInputResolutionError)) throw error;
+    await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
+      checkReading: { at, outcome: 'failed', reason: error.code } });
+  }
+}
+
+async function persistWorkflowMetricCheckNowFailure(
+  store: WorkflowCoordinatorStore,
+  rootOwnerKey: string,
+  runId: string,
+  sourceBlockId: string,
+  reason: string,
+): Promise<boolean> {
+  const source = await store.read(workflowInvocationKey({ runId, blockId: sourceBlockId, scope: [], attempt: 0 }));
+  if (source?.lifecycle !== 'failed') return false;
+  const root = await store.readByLogicalInvocation(rootOwnerKey);
+  if (root && root.checkReading === undefined) {
+    await store.commitFact({ key: root.key, lifecycle: root.lifecycle,
+      checkReading: { at: root.acceptedAtMs, outcome: 'failed', reason } });
+  }
+  return true;
 }
 
 async function executeBlockBody(

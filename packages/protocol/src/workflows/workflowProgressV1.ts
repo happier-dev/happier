@@ -1597,7 +1597,7 @@ export function readWorkflowOperationProblemCopyV1(code: WorkflowOperationErrorC
 /** Content-free HTTP cause only. Free-text response errors and messages are never diagnostics. */
 export const WorkflowHttpErrorDetailsV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.number().check(z.int(), z.minimum(100), z.maximum(599)),
-  code: z.optional(z.union([WorkflowOperationErrorCodeV1Schema, z.enum([
+  code: z.optional(z.union([WorkflowOperationErrorCodeV1Schema, WorkflowCheckNowRefusalCodeV1Schema, z.enum([
     'FST_ERR_VALIDATION', 'credential_scope_denied',
     AUTOMATION_ASSIGNMENT_REQUIRED, 'automation_create_conflict', 'automation_disabled', 'automation_not_found',
     'automation_stored_content_unavailable', 'automation_template_version_conflict',
@@ -1662,11 +1662,24 @@ const WorkflowReviewFixRequiresWorkspaceWritesV1Schema = lazyZodSchema(() => z.s
 }));
 export type WorkflowReviewFixRequiresWorkspaceWritesV1 = z.infer<typeof WorkflowReviewFixRequiresWorkspaceWritesV1Schema>;
 
+export const WorkflowCheckNowRefusalCodeV1Schema = lazyZodSchema(() => z.enum([
+  'check_now_paused', 'machine_offline', 'check_now_unsupported',
+]));
+export type WorkflowCheckNowRefusalCodeV1 = z.infer<typeof WorkflowCheckNowRefusalCodeV1Schema>;
+
+export function isWorkflowCheckNowRefusalCodeV1(value: unknown): value is WorkflowCheckNowRefusalCodeV1 {
+  return WorkflowCheckNowRefusalCodeV1Schema.safeParse(value).success;
+}
+
 export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   // Public Action metadata survives every Workflow consumer; semantic details
   // remain closed by the owning variant below.
   const envelope = z.omit(ActionExecuteFailureSchema, { errorCode: true, details: true });
   return z.discriminatedUnion('errorCode', [
+  z.extend(envelope, {
+    errorCode: WorkflowCheckNowRefusalCodeV1Schema,
+    effectAttempted: z.literal(false),
+  }),
   z.extend(envelope, {
     errorCode: z.literal('feature_disabled'),
     details: WorkflowHomeDisabledDetailsV1Schema,

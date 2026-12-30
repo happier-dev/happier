@@ -352,6 +352,40 @@ describe('Automation HTTP transport', () => {
     } finally { await server.close(); }
   });
 
+  it('sends Check now unchanged and leaves Home refusals raw', async () => {
+    const server = Fastify();
+    const bodies: unknown[] = [];
+    const replies = [
+      { status: 400, error: 'invalid-params' },
+      { status: 409, error: 'machine_offline' },
+      { status: 409, error: 'automation_disabled' },
+    ];
+    server.post('/v3/automations/:id/run-now', async (request, response) => {
+      bodies.push(request.body);
+      const reply = replies.shift();
+      if (!reply) throw new Error('Unexpected Automation Run now request');
+      return response.code(reply.status).send({ error: reply.error });
+    });
+    const address = await server.listen({ host: '127.0.0.1', port: 0 });
+    try {
+      const press = { checkTriggerId: 'schedule' };
+      await expect(runWithServerHttpBaseUrl(address, () =>
+        runAutomationNowReceipt({ token: 'test-token', automationId: 'saved-check', ...press })))
+        .rejects.toMatchObject({ response: { status: 400 }, code: 'workflow_http_error', details: { status: 400 } });
+      const machineOffline = await runWithServerHttpBaseUrl(address, () =>
+        runAutomationNowReceipt({ token: 'test-token', automationId: 'saved-check', ...press })).catch(error => error);
+      expect(machineOffline).toMatchObject({ response: { status: 409 }, code: 'workflow_http_error',
+        details: { status: 409, code: 'machine_offline' } });
+      expect(normalizeWorkflowActionThrownError(machineOffline, undefined, false, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID))
+        .toMatchObject({ ok: false, errorCode: 'machine_offline',
+          failureCause: { phase: WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, httpStatus: 409 } });
+      await expect(runWithServerHttpBaseUrl(address, () =>
+        runAutomationNowReceipt({ token: 'test-token', automationId: 'saved-check' })))
+        .rejects.toMatchObject({ response: { status: 409 }, code: 'automation_disabled' });
+      expect(bodies).toEqual([press, press, undefined]);
+    } finally { await server.close(); }
+  });
+
   it('retains an unresolved receipt after a real HTTP handler admits an occurrence then fails its response', async () => {
     const server = Fastify();
     const admitted = new Set<string>();
