@@ -106,7 +106,7 @@ it.each(['Session', 'detached kept Run'] as const)('shows a rejected background 
             await vendor.say('I will report back.');
             await vendor.finishTurn();
             expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
-            expect(conversation.working).toBe(false);
+            await vi.waitFor(() => expect(conversation.working).toBe(false));
 
             const refusal = { api_error_status: 400, api_error_type: 'invalid_request_error' };
             await emit(

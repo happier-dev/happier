@@ -1966,8 +1966,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     runId: string,
     nowMs: number,
     opts?: ExecutionRunActivityMarkerOptions,
+    answerBarrier?: Promise<void>,
   ): Promise<void> {
-    const state = opts?.force === true ? this.captureCheckpoint(runId) : null;
+    let state = opts?.force === true ? this.captureCheckpoint(runId) : null;
+    const controller = answerBarrier ? this.controllers.get(runId) : undefined;
+    if (state && controller?.kind === 'backend' && controller.pendingHostBarrier === answerBarrier) {
+      // The checkpoint must describe readiness after this answer releases its own host barrier.
+      state = { ...state, turnInFlight: readBackendExecutionRunTurnInFlight({ ...controller, hostWorkPending: false }) };
+    }
     await writeExecutionRunActivityMarker({
       runId,
       nowMs,
@@ -5648,6 +5654,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       sendAcp: this.sendAcp,
       parentProvider: this.parentProvider,
       writeActivityMarker: this.writeActivityMarker.bind(this),
+      ...(run.sessionId === null && run.retentionPolicy === 'resumable' ? {
+        retainAnswer: (answerBarrier) => this.writeActivityMarker(runId, this.getNowMs(), { force: true }, answerBarrier)
+          .catch(() => {
+            logger.warn('[EXECUTION RUN] Run checkpoint unavailable', { runId, code: 'execution_run_state_unavailable' });
+          }),
+      } : {}),
       onPublicStateUpdated: this.emitPublicStateUpdated.bind(this),
       profileCatalog: this.executionRunProfileCatalog,
       authorizeProviderEffect: () => this.authorizeRunProviderEffect(runId),

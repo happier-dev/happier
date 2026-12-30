@@ -84,6 +84,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   permissionRequestStore?: ExecutionRunPermissionRequestStore;
   handlePermissionResponseTarget?: AgentStateResponseTargetHandler;
   writeActivityMarker: (runId: string, nowMs: number, opts?: Readonly<{ force?: boolean; resumed?: boolean }>) => Promise<void>;
+  retainAnswer?: (answerBarrier: Promise<void>) => Promise<void>;
   onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
   profileCatalog?: ExecutionRunProfileContributionCatalog;
   authorizeProviderEffect?: () => Promise<ExecutionRunSendAdmission>;
@@ -469,18 +470,21 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   };
 
   const runCompletionLoop = async (): Promise<void> => {
+    let answerBarrier: Promise<void> | undefined;
     /** The Run stays working until the ended turn's answer is stored. */
     const endTurnOnceAnswerIsStored = () => {
       ctrl2.turnInFlight = false;
       ctrl2.initialInputPending = false;
-      ctrl2.pendingHostBarrier = appendExecutionRunControllerHostBarrier(ctrl2, answerStored.promise, () => {
+      answerBarrier = appendExecutionRunControllerHostBarrier(ctrl2, answerStored.promise, () => {
         if (isExecutionRunControllerCurrent({ runId: args.runId, controller: ctrl2, controllers: args.controllers })) {
           args.onPublicStateUpdated?.(args.runId);
         }
       });
+      ctrl2.pendingHostBarrier = answerBarrier;
     };
     const admitNextInput = async ({ instructions, localId }: Readonly<{ instructions: string; localId: string }>) => {
       // The next turn starts behind this answer.
+      answerBarrier = undefined;
       answerStored.resolve();
       const { actionRequestAttributionV1, workPermissionAuthority } = args.runs.get(args.runId)?.launch ?? {};
       const causalPermissionAuthority = workPermissionAuthority ?? args.params.causalPermissionAuthority;
@@ -591,6 +595,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
           reviewComments: args.reviewComments,
           onPublicStateUpdated: args.onPublicStateUpdated, admitNextInput,
         }) || refusedTool || replacedTurnFailed) return;
+        answerBarrier = undefined;
         answerStored.resolve();
       }
       if (e instanceof ExecutionRunTurnCancelledError ? e.outcome !== 'failed' || replacing : isAbortLikeError(e)) {
@@ -659,14 +664,16 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         }
       }
     } finally {
+      const current = isExecutionRunControllerCurrent({ runId: args.runId, controller: ctrl2, controllers: args.controllers })
+        && ctrl2.turnEpoch === thisEpoch;
+      const barrier = current && args.retainAnswer ? answerBarrier : undefined;
+      if (barrier) await args.retainAnswer?.(barrier);
       answerStored.resolve();
       releaseInputObservation();
-      if (
-        isExecutionRunControllerCurrent({ runId: args.runId, controller: ctrl2, controllers: args.controllers })
-        && ctrl2.turnEpoch === thisEpoch
-        && !ctrl2.turnInFlight
-      ) args.onPublicStateUpdated?.(args.runId);
-      await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
+      if (!barrier) {
+        if (current && !ctrl2.turnInFlight) args.onPublicStateUpdated?.(args.runId);
+        await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
+      }
     }
   };
 

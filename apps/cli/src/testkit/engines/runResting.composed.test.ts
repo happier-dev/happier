@@ -117,7 +117,7 @@ it('keeps an idle Claude Run with a live program open', async () => {
       await prompt(engine.vendor, 1);
       await reply(engine.vendor, 'First answer.');
       expect(await run.outcome()).toMatchObject({ status: 'completed' });
-      expect(run.readRun()).toMatchObject({ status: 'running', turnInFlight: false });
+      await vi.waitFor(() => expect(run.readRun()).toMatchObject({ status: 'running', turnInFlight: false }));
       expect(await run.sendAppRun('Next message')).toMatchObject({ ok: true });
       await prompt(engine.vendor, 2);
       await reply(engine.vendor, 'Next answer.');
@@ -177,7 +177,7 @@ it('reopens a kept Codex Run when its program exits after a refused read-only to
       expect(await run.outcome()).toMatchObject({ status: 'failed', reason: expect.stringContaining('read-only') });
       const resting = { status: 'running', turnInFlight: false,
         inputTurns: { last: { state: 'failed', error: { code: 'execution_run_tool_refused' } } } };
-      expect(run.readRun()).toMatchObject(resting);
+      await vi.waitFor(() => expect(run.readRun()).toMatchObject(resting));
 
       engine.vendor.endConnection();
       await vi.waitFor(() => expect(run.readRun()).toMatchObject({ ...resting, lifecycle: { state: 'recoverable' } }));

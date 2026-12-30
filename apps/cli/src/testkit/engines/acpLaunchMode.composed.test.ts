@@ -99,7 +99,7 @@ it('retains the chosen mode when a resting Run reopens for another input', () =>
     await vendor.say('Here is my plan. SAYPLANTEXT');
     await vendor.finishTurn();
     expect(await run.outcome()).toMatchObject({ status: 'completed' });
-    expect(run.readRun()).toMatchObject({ status: 'running', turnInFlight: false });
+    await vi.waitFor(() => expect(run.readRun()).toMatchObject({ status: 'running', turnInFlight: false }));
 
     await run.stopRun();
     await run.waitForRunTerminal();
