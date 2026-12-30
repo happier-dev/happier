@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { runFirstTransitionLaunch, type TransitionConnectedServiceAdmission } from './failedFirstLaunch';
 import type { admitConnectedServiceAuthForSpawn } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -84,6 +85,7 @@ import {
   type SessionAgentTransitionActivationBriefV1,
 } from './buildSessionAgentTransitionActivationBrief';
 import {
+  projectAgentNativeReturnRuntimeDescriptor,
   captureDepartingAgentNativeResumeRecord,
   createLocalAgentNativeResumeRecordStore,
   readAgentNativeReturnAccountSettings,
@@ -304,6 +306,7 @@ function buildTargetCurrentViewProjection(params: Readonly<{
   selection: SessionAgentTransitionSelectionV1;
   modelSelectionRef: SessionModelRef | null;
   nativeResumeIdentity: AgentNativeResumeIdentityV1 | null;
+  nativeResumeRuntimeDescriptor: RuntimeDescriptorV1 | null;
   activationSeed: ReplaySeedV1 | null;
   /**
    * The TARGET Agent's connected-service binding, already resolved from the
@@ -320,13 +323,12 @@ function buildTargetCurrentViewProjection(params: Readonly<{
     let next = projectCurrentAgentSessionView(metadata, {
       // The target's OWN matched pair, recovered from this machine's record of
       // its previous departure (section 6.5), or `null` for a target that has
-      // never run here or cannot prove its native session. Nothing is ever
-      // carried across Agents: the projector clears every other Agent's key, and
-      // the returning Agent republishes its own runtime descriptor either way.
+      // never run here or cannot prove its native session. Clear the departing
+      // Agent's state before restoring the returning Agent's own descriptor.
       agentId: params.targetAgentId,
       configuredBackend: params.configuredBackend,
       nativeResumeIdentity: params.nativeResumeIdentity,
-      runtimeDescriptor: null,
+      runtimeDescriptor: params.nativeResumeRuntimeDescriptor,
       agentScopedCurrentState: 'clear',
     }) as Record<string, unknown>;
 
@@ -1486,6 +1488,7 @@ export async function runSessionAgentTransition(
     selection: request.selection,
     modelSelectionRef,
     nativeResumeIdentity: nativeReturn?.identity ?? null,
+    nativeResumeRuntimeDescriptor: projectAgentNativeReturnRuntimeDescriptor(nativeReturn ?? null),
     activationSeed: brief.seed,
     connectedServices: targetBinding,
     ...(materializationIdentity ? { materializationIdentity } : {}),

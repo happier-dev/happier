@@ -630,6 +630,9 @@ still delegated to `evaluateVendorResumeEligibility` against the same projected 
 cutover commits — that owner carries the launch-mode and account-enablement rules, which are not
 proof. It is consulted on the RETURN only: those rules are transient and reversible, so they may
 decide what this machine will launch now and must never decide what the departing Agent left behind.
+The local record can keep Codex's backend mode. Eligibility and the committed target view use the
+same selection so Codex can resume the conversation with the backend that created it. Older
+records remain readable without the mode.
 
 Separately and still live: the Agent's own **session-log path**. It is catalog-declared (Claude's
 `resume` config names `claudeTranscriptPath`) and published into Session metadata by the Agent's
@@ -712,10 +715,9 @@ Store: `apps/cli/src/session/handoff/metadata/localSessionHandoffMetadataStore.t
 - Never uploaded, never Account material, not portable to another device — a vendor session belongs
   to the machine that ran it, so an id recorded here cannot be resumed anywhere else. That is scope,
   not secrecy (`REQ-PRIVACY-01`, narrowed by `AM-25`).
-- Keys: exactly `v`, `happierSessionId`, `agentId`, `vendorResumeId`, `departureSeqInclusive`. The
-  schema is `.strict()` and the seq is REQUIRED, so no predecessor-shaped record parses; that
-  degrades one switch per (Session, Agent) to a fresh target plus the FULL replay and self-heals on
-  the next departure.
+- The record requires `v`, `happierSessionId`, `agentId`, `vendorResumeId` and
+  `departureSeqInclusive`. It can also carry `auth` and Codex's `codexBackendMode`.
+  A record without a departure sequence uses a fresh target and the full replay.
 - NOT discarded after the target starts (`AM-24`): a discard was not observable, and it was not GC
   either since nothing sweeps the directory. What makes that safe is that the id and the bound are
   written by the SAME departure, so a failed capture leaves both halves stale together and the replay

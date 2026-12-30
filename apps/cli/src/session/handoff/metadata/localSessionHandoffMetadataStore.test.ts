@@ -35,22 +35,23 @@ describe('localSessionHandoffMetadataStore — inactive Agent native record', ()
     });
   });
 
-  it('round-trips the id and the departure boundary for one Session and Agent', async () => {
-    const { store } = await createStore();
+  it('round-trips the conversation, departure boundary, and Codex backend mode across store instances', async () => {
+    const { activeServerDir, store } = await createStore();
+    const key = { happierSessionId: 'session-1', agentId: 'codex' } as const;
+    const identity = { v: 1, vendorResumeId: 'codex-1' } as const;
 
     await store.writeAgentNativeResumeRecord({
-      happierSessionId: 'session-1',
-      agentId: 'claude',
-      identity: CLAUDE_IDENTITY,
+      ...key,
+      identity,
       departureSeqInclusive: DEPARTURE_SEQ,
+      codexBackendMode: 'appServer',
     });
 
-    await expect(store.readAgentNativeResumeRecord({
-      happierSessionId: 'session-1',
-      agentId: 'claude',
-    })).resolves.toEqual({
-      identity: CLAUDE_IDENTITY,
+    const reopened = createLocalSessionHandoffMetadataStore({ activeServerDir });
+    await expect(reopened.readAgentNativeResumeRecord(key)).resolves.toEqual({
+      identity,
       departureSeqInclusive: DEPARTURE_SEQ,
+      codexBackendMode: 'appServer',
     });
   });
 

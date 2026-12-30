@@ -3,8 +3,8 @@ import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
-import { readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
+import { areSameAgentRoutingIdentity, normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
+import { readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata, readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
 import {
   evaluateVendorResumeEligibility,
   resolveAgentNativeResumeIdentityFromSessionMetadata,
@@ -12,7 +12,13 @@ import {
 } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { projectCurrentAgentSessionView } from '@happier-dev/agents/session/state/projectCurrentAgentSessionView';
 import type { AgentId } from '@happier-dev/agents/types';
+import {
+  codexRuntimeDescriptorDeclaresLegacyMcp,
+  readCanonicalCodexAgentRuntimeDescriptorV1,
+  type CodexBackendMode,
+} from '@happier-dev/plugins-codex/protocol/runtimeDescriptorV1';
 import { readConnectedServiceMaterializationIdentityV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
+import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { AgentNativeResumeIdentityV1 } from '@happier-dev/protocol/agents/nativeResumeIdentityV1';
 import {
   ConnectedServiceBindingsV2IngressSchema,
@@ -25,6 +31,7 @@ import {
   isReplaySeedV1PendingProviderAcceptance,
   readReplaySeedV1FromMetadata,
 } from '@/agent/runtime/replaySeed/replaySeedV1';
+import { readCanonicalSpawnRuntimeSelectionFromCompatIngress } from '@/rpc/handlers/spawnRuntimeSelection';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { resolveAgentNativeSessionLogPathForAgent } from '@/session/handoff/metadata/catalogHooks';
@@ -93,6 +100,7 @@ export type LocalAgentNativeResumeRecordStore = Readonly<{
       identity: AgentNativeResumeIdentityV1 | null;
       departureSeqInclusive: number;
       auth?: LocalAgentNativeResumeAuth;
+      codexBackendMode?: CodexBackendMode;
     }>,
   ) => Promise<void>;
 }>;
@@ -226,6 +234,16 @@ export async function resolveObservableAgentNativeTranscriptPath(params: Readonl
   }
 }
 
+export function projectAgentNativeReturnRuntimeDescriptor(
+  record: LocalAgentNativeResumeRecordV1 | null,
+): RuntimeDescriptorV1 | null {
+  if (!record?.codexBackendMode) return null;
+  return readCanonicalSpawnRuntimeSelectionFromCompatIngress({
+    agentId: 'codex',
+    codexBackendMode: record.codexBackendMode,
+  }).runtimeDescriptorV1 ?? null;
+}
+
 /**
  * The one usability decision, taken on the RETURN. It is deliberately not
  * shared with the departure capture any more: what this machine will launch
@@ -239,6 +257,7 @@ function isAgentNativeReturnUsable(params: Readonly<{
   sourceMetadata: Record<string, unknown>;
   targetAgentId: AgentId;
   identity: AgentNativeResumeIdentityV1 | null;
+  runtimeDescriptorV1: RuntimeDescriptorV1 | null;
   /**
    * Account settings for the launch-mode and enablement gates. Required rather
    * than optional: omitting them silently answered a different question than the
@@ -250,7 +269,7 @@ function isAgentNativeReturnUsable(params: Readonly<{
   const candidateTargetView = projectCurrentAgentSessionView(params.sourceMetadata, {
     agentId: params.targetAgentId,
     nativeResumeIdentity: params.identity,
-    runtimeDescriptor: null,
+    runtimeDescriptor: params.runtimeDescriptorV1,
     agentScopedCurrentState: 'clear',
   });
   return evaluateVendorResumeEligibility({
@@ -355,12 +374,14 @@ export async function captureDepartingAgentNativeResumeRecord(params: Readonly<{
   const write = async (
     identity: AgentNativeResumeIdentityV1 | null,
     auth?: LocalAgentNativeResumeAuth,
+    codexBackendMode?: CodexBackendMode,
   ): Promise<void> => {
     await params.store.writeAgentNativeResumeRecord({
       ...key,
       identity,
       departureSeqInclusive: params.departureSeqInclusive,
       ...(auth ? { auth } : {}),
+      ...(codexBackendMode ? { codexBackendMode } : {}),
     }).catch(() => {});
   };
 
@@ -377,7 +398,13 @@ export async function captureDepartingAgentNativeResumeRecord(params: Readonly<{
     readReplaySeedV1FromMetadata(params.sourceMetadata),
   )) {
     const auth = readDepartingNativeReturnAuth(params.sourceMetadata);
-    await write(auth ? identity : null, auth ?? undefined);
+    const descriptor = auth && areSameAgentRoutingIdentity(params.sourceAgentId, 'codex')
+      ? readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata(params.sourceAgentId, params.sourceMetadata)
+      : null;
+    const codexBackendMode = descriptor && !codexRuntimeDescriptorDeclaresLegacyMcp(descriptor)
+      ? readCanonicalCodexAgentRuntimeDescriptorV1(descriptor)?.backendMode ?? undefined
+      : undefined;
+    await write(auth ? identity : null, auth ?? undefined, codexBackendMode);
   }
 }
 
@@ -460,7 +487,8 @@ export async function resolveAgentNativeReturnPlan(params: Readonly<{
   const usable = !!record && matchesNativeReturnAuth(record, params.targetBindings, params.admittedCredentials) && isAgentNativeReturnUsable({
     sourceMetadata: params.sourceMetadata,
     targetAgentId: params.targetAgentId,
-    identity: record?.identity ?? null,
+    identity: record.identity,
+    runtimeDescriptorV1: projectAgentNativeReturnRuntimeDescriptor(record),
     accountSettings: params.accountSettings,
   });
   return { noNativeReturnRecord: record === null, record: usable ? record ?? null : null };
