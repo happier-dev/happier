@@ -2307,8 +2307,10 @@ export function registerExternalActionRoutes(
             // observer. Closing review must not cancel daemon decision/publication
             // admission. A pressed deploy, rollback or promote likewise keeps going when its
             // page closes or its network changes; its receipt's own Cancel stops it.
-            // Other Actions keep cooperative caller cancellation.
-            const outlivesObserver = actionId.data === 'approval.request.decide' || isDeploymentRolloutActionIdV1(actionId.data);
+            // An admitted Session Send belongs to the receiving Session even if the sender disconnects.
+            const outlivesObserver = actionId.data === 'approval.request.decide'
+                || isDeploymentRolloutActionIdV1(actionId.data)
+                || actionId.data === SESSION_MESSAGE_SEND_ACTION_ID_V1;
             const dispatchRequest = {
                 actionId: actionId.data,
                 envelope,
