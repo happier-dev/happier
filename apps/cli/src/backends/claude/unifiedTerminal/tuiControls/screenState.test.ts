@@ -576,17 +576,24 @@ describe('parseClaudeScreenState — dialogs and editors', () => {
     expect(state.userDraftPresent).toBe(content.length > 0);
   });
 
-  it('does not reoffer a quoted unindexed menu over a cropped foreground chooser without cursor data', () => {
+  it.each([
+    { shape: 'a heading and one option', current: ['Proceed with the next step?', '   ❯ Continue now'] },
+    { shape: 'one option and a footer', current: ['   ❯ Continue now', '', 'Enter to confirm · Esc to cancel'] },
+  ])('does not reoffer quoted unindexed choices over $shape without cursor data', ({ current }) => {
     const state = parseClaudeScreenState([
       '● An example menu:',
       '  Reset conversation cache?', '  ❯ Not now', '    Yes, reset it', '',
-      'Enter to confirm · Esc to cancel', '────────────────────',
-      'Proceed with the next step?', '   ❯ Continue now',
+      'Enter to confirm · Esc to cancel', '────────────────────', ...current,
     ].join('\n'));
     expect(state.visibleDialogSelection).toBeNull();
     expect(state.unrecognizedConfirmationDialog).toBeNull();
     expect(state.unrecognizedConfirmationDialogVisible).toBe(true);
     expect(isClaudeScreenReadyForInput(state)).toBe(false);
+  });
+
+  it('does not request attention for a titleless and incomplete unindexed chooser', () => {
+    const state = parseClaudeScreenState('  ❯ No, exit later\n\n  Enter to confirm · Esc to cancel');
+    expect(state.unrecognizedConfirmationDialogVisible).toBe(false);
   });
 
   it.each([

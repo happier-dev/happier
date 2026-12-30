@@ -928,8 +928,13 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   // Claude's first-run security page has a continuation footer rather than selectable rows.
   const securityNotesVisible = SECURITY_NOTES_HEADING.test(selectionTail)
     && SECURITY_NOTES_CONTINUATION.test(selectionTail);
+  // A lone unindexed row without a heading can prevent a stale answer, but cannot
+  // establish a new app attention request on its own.
+  const hasSelectionEvidence = choices.some((block) => (
+    block.presentation.kind === 'indexed' || block.hasValidOptions || block.heading.length > 0
+  ));
   const unrecognizedConfirmationDialogVisible =
-    (securityNotesVisible || choices.length > 0 || NUMBERED_SELECTION_OPTION.test(
+    (securityNotesVisible || hasSelectionEvidence || NUMBERED_SELECTION_OPTION.test(
       selectionStart === null ? selectionText : selectionLines.slice(Math.max(0, selectionStart)).join('\n'),
     ))
     && !rewindSelectionVisible
