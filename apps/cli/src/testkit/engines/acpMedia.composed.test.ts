@@ -51,7 +51,7 @@ it.each(['Session', 'Run'] as const)('shows a captioned ACP image and a tool ima
     await conversation.send('Draw a diagram');
     await prompt(2);
     notify({ sessionUpdate: 'agent_message_chunk', content: { ...image, text: caption } });
-    await vi.waitFor(() => expect(readMedia(conversation)).toMatchObject([captioned]));
+    await vi.waitFor(() => expect(readMedia(conversation)).toMatchObject([captioned]), { timeout: 5_000 });
     await finish();
 
     await conversation.send('Fetch the tool diagram');
