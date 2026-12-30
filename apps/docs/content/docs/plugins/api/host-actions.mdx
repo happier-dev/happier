@@ -9515,7 +9515,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `execution.run.start`
 
-**Start execution run** — Start a new execution run. Resolve dependent model, config, and connected-service options with draftInput.backendTargetKey set to the selected backend option.value; then supply the schema-defined backendTarget object to start. Set waitForCompletion=true to wait for a terminal run result. waitTimeoutSeconds only bounds this observation; it never stops, retries, or starts the run. A nonempty sessionId selects that exact authorized Session. Omitting sessionId inherits the current Action Session, or selects detached scope when none exists. sessionId:null selects detached scope even inside a current Session.
+**Start execution run** — Start a Run: a helper that does one bounded task and returns its result. For an ordinary task take the example, choose the Agent in backendTarget and put the task in instructions. To choose a model, configuration or account, resolve the options with draftInput.backendTargetKey set to the chosen Agent’s option.value, then pass the matching backendTarget object here. waitForCompletion:true waits for the result; waitTimeoutSeconds only ends the waiting, it never stops, retries or starts the Run. A nonempty sessionId selects that exact authorized Session. Omitting sessionId inherits the current Action Session, or selects detached scope when none exists. sessionId:null selects detached scope even inside a current Session.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -10236,6 +10236,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `accountId` (text, required): Account id
 - `target` (select): Target
+- `grantId` (text): Grant id
 - `subscriptionId` (text): Subscription id
 - `reason` (text): Reason
 - `timing` (select): Timing
@@ -12909,6 +12910,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `stdin` (json): JSON input
 - `env` (json): Environment
 - `successExitCodes` (json): Success exit codes
+- `report` (json): Report
 
 ## `machines.daemon.stop`
 
@@ -18298,6 +18300,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `memoryDemand` (json): Memory demand
 - `environmentBindings` (json): Environment bindings
 - `successExitCodes` (json): Success exit codes
+- `report` (json): Report
 
 ## `projects.service.placement.get`
 
@@ -25892,7 +25895,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.spawn_new`
 
-**Create Session** — Create a new Session on the requested Machine using the selected Agent. From an existing Session, omit executionTarget to start on this computer and put the first task in initialInput.text. In Voice, use this Action for a separate coding Session and session.message.send for work in the bound Session. For a named model or a choice among returned labels, use spokenModelName. For a named coding Agent, use spokenAgentName. Creation and initialInput admission are receipts. Read session.status.get for the coding Session’s turn outcome. Pass directory &#123;kind:"path",path&#125; for a folder or &#123;kind:"managed"&#125; for a private folder. If a folder is needed, use the computer name from the available computer options in conversation and ask “Which folder should it work in?”
+**Create Session** — Start another Session, for work that goes on by itself. Put its task in initialInput.text. From a Session you can leave out the rest: it then uses this computer, this folder and the same Agent. For another computer give executionTarget; for another folder give directory &#123;kind:"path",path&#125;, or &#123;kind:"managed"&#125; for a private one. The answer says that the Session was created and took the task, not that the work is done. In Voice, use this Action for a separate coding Session and session.message.send for work in the bound Session. For a named model or a choice among returned labels, use spokenModelName. For a named coding Agent, use spokenAgentName. In Voice, read session.status.get for the outcome. If a folder is needed there, use the computer name from the available computer options in conversation and ask “Which folder should it work in?”
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -27731,7 +27734,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `subagents.delegate.start`
 
-**Hand off a task** — Start a Happier-managed delegation from a Crew row or selected Agent backend targets.
+**Hand off a task** — Start one helper Run with a task of its own. Put the task in instructions and choose the Agent in backendTargetKeys, or a member of this Session’s Crew in crewRowId. For several helpers, start it once for each.
 
 - Safety: `safe`; side effect: `external`.
 - Approval: `optional` result; `deferred` flow.
@@ -27743,8 +27746,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `crewRowId` (text): Crew row in the attached Session
 - `launchProfileId` (select): Launch profile id
-- `backendTargetKeys` (multiselect): Agents — Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.
-- `instructions` (textarea, required): Instructions — What you want the delegate(s) to do.
+- `backendTargetKeys` (multiselect): Agents — The Agent that does the work, one for each start. For several at once, start several, or use your own subagents.
+- `instructions` (textarea, required): Instructions — The task, with everything the helper needs to know.
 - `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted. read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.
 - `modelId` (text): Model id — Optional explicit model applied to every started run. Omit to inherit the applied parent choice for an attached child; independent starts use defaults.
 - `teamCredentialModel` (json): Team credential model (json) — Optional exact Team credential resource/model selection from the recipient-safe Team catalog. Requires one Agent backend target.
@@ -27777,7 +27780,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `backendTargetKeys` (multiselect, required): Agents — Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.
+- `backendTargetKeys` (multiselect, required): Agents — The Agent that does the work, one for each start. For several at once, start several, or use your own subagents.
 - `instructions` (textarea, required): Instructions — What you want the planner(s) to do.
 - `permissionMode` (select): Permission mode — For reading and planning. Some agents can still make edits.
 - `modelId` (text): Model id — Optional explicit model applied to every started run. Omit to inherit the applied parent choice for an attached child; independent starts use defaults.
@@ -30987,6 +30990,23 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `y` (number, required): Vertical position
 - `clientId` (text): Client id
 
+## `ui.voice_global.questions.review`
+
+**Go through my questions** — Review questions in Inbox order. Use this tool for the entire review. Start on request. Read a question result and wait. Propose the answer the person gives using the exact question and offered labels, then read the proposed answer back and ask for confirmation. Confirm only on their next yes. Skip on request. For later, use the requested time in Unix milliseconds or ask when after ask_when. Check opens the remaining drafts at the first Home on screen. If otherHomes is positive, say how many questions remain at other Homes. When replaced is true, tell them the previous question is gone and read the new one. Never read private questions. At finished, report sent, waiting for a computer and left open in one sentence.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
+- Also surfaced on: `voice`, `agent`, `mcp`, `api`.
+
+### Input guidance
+
+- `operation` (json, required): Operation
+- `clientId` (json): Client id
+- `answers` (json): Answers
+- `remindAt` (json): Remind at
+
 ## `ui.voice_global.recover`
 
 **Recover Voice conversation** — Use the answering client’s existing Voice lifecycle, input, recovery and Inbox Brief owners. Mutations require the captured attempt identity; navigation cannot retarget them. Local Voice and host-tool realtime may decide pending requests when Voice agent can approve requests is enabled (the default); when off, a tap is required. Native Codex Realtime cannot decide: tap the request or switch to Local Voice. Confirm outcomes only from canonical request state.
@@ -32454,6 +32474,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `robustScoreThreshold` (number): Robust score threshold — Required for the recent normal range.
 - `minAbsoluteChange` (number): Minimum absolute change — Required for percentage change and the recent normal range.
 - `minPercentChange` (number): Minimum percent change — Required for percentage change and the recent normal range.
+- `source` (json): Source
 
 ## `workflow.authoring.conversation.bind`
 

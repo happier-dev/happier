@@ -1163,6 +1163,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "ui.voice_global.new_conversation",
   "ui.voice_global.open_conversation",
   "ui.voice_global.position.set",
+  "ui.voice_global.questions.review",
   "ui.voice_global.recover",
   "ui.voice_global.reset",
   "ui.voice_global.say.start",
@@ -4631,6 +4632,9 @@ export type GeneratedActions = Readonly<{
       readonly openConversation: (input: PublicActionInputById["ui.voice_global.open_conversation"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.open_conversation">>;
       readonly position: Readonly<{
         readonly set: (input: PublicActionInputById["ui.voice_global.position.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.position.set">>;
+      }> ;
+      readonly questions: Readonly<{
+        readonly review: (input: PublicActionInputById["ui.voice_global.questions.review"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.questions.review">>;
       }> ;
       readonly recover: (input: PublicActionInputById["ui.voice_global.recover"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.recover">>;
       readonly reset: (input: PublicActionInputById["ui.voice_global.reset"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.reset">>;
@@ -8485,6 +8489,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           openConversation: (input: PublicActionInputById["ui.voice_global.open_conversation"], options?: ActionExecutionOptions) => execute("ui.voice_global.open_conversation", input, options),
           position: {
             set: (input: PublicActionInputById["ui.voice_global.position.set"], options?: ActionExecutionOptions) => execute("ui.voice_global.position.set", input, options),
+          },
+          questions: {
+            review: (input: PublicActionInputById["ui.voice_global.questions.review"], options?: ActionExecutionOptions) => execute("ui.voice_global.questions.review", input, options),
           },
           recover: (input: PublicActionInputById["ui.voice_global.recover"], options?: ActionExecutionOptions) => execute("ui.voice_global.recover", input, options),
           reset: (input: PublicActionInputById["ui.voice_global.reset"], options?: ActionExecutionOptions) => execute("ui.voice_global.reset", input, options),

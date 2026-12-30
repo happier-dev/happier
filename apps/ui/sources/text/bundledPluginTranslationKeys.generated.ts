@@ -11685,6 +11685,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.firstRun.trustLive'
     | 'plugins.triage.tasks.fromADiscussion'
     | 'plugins.triage.tasks.hideDone'
+    | 'plugins.triage.tasks.hold.allow'
+    | 'plugins.triage.tasks.hold.pause'
+    | 'plugins.triage.tasks.hold.reason'
+    | 'plugins.triage.tasks.hold.shared'
+    | 'plugins.triage.tasks.hold.title'
+    | 'plugins.triage.tasks.hold.with'
+    | 'plugins.triage.tasks.hold.working.one'
+    | 'plugins.triage.tasks.hold.working.other'
     | 'plugins.triage.tasks.initialStatus.default'
     | 'plugins.triage.tasks.invalidField'
     | 'plugins.triage.tasks.job.add'
@@ -11763,6 +11771,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.labelColour.grey'
     | 'plugins.triage.tasks.labelColour.purple'
     | 'plugins.triage.tasks.labelColour.red'
+    | 'plugins.triage.tasks.links'
     | 'plugins.triage.tasks.make'
     | 'plugins.triage.tasks.markCompleted'
     | 'plugins.triage.tasks.mine'
@@ -11785,11 +11794,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.progress.blockedBy'
     | 'plugins.triage.tasks.progress.blockerUnavailable'
     | 'plugins.triage.tasks.progress.done'
+    | 'plugins.triage.tasks.progress.paused'
     | 'plugins.triage.tasks.progress.subtask'
     | 'plugins.triage.tasks.progress.subtasks'
     | 'plugins.triage.tasks.properties'
     | 'plugins.triage.tasks.ready.hidden.one'
     | 'plugins.triage.tasks.ready.hidden.other'
+    | 'plugins.triage.tasks.ready.hiddenPaused'
     | 'plugins.triage.tasks.ready.hiddenUnreadable'
     | 'plugins.triage.tasks.ready.hiddenWaiting.one'
     | 'plugins.triage.tasks.ready.hiddenWaiting.other'
@@ -11860,6 +11871,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.write.moving'
     | 'plugins.triage.tasks.write.openInSource'
     | 'plugins.triage.tasks.write.openSource'
+    | 'plugins.triage.tasks.write.parentCycle'
     | 'plugins.triage.tasks.write.refused'
     | 'plugins.triage.tasks.write.saving'
     | 'plugins.triage.tasks.write.transitionFieldsUnconfirmed'
@@ -23826,6 +23838,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.firstRun.trustLive",
   "plugins.triage.tasks.fromADiscussion",
   "plugins.triage.tasks.hideDone",
+  "plugins.triage.tasks.hold.allow",
+  "plugins.triage.tasks.hold.pause",
+  "plugins.triage.tasks.hold.reason",
+  "plugins.triage.tasks.hold.shared",
+  "plugins.triage.tasks.hold.title",
+  "plugins.triage.tasks.hold.with",
+  "plugins.triage.tasks.hold.working.one",
+  "plugins.triage.tasks.hold.working.other",
   "plugins.triage.tasks.initialStatus.default",
   "plugins.triage.tasks.invalidField",
   "plugins.triage.tasks.job.add",
@@ -23904,6 +23924,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.labelColour.grey",
   "plugins.triage.tasks.labelColour.purple",
   "plugins.triage.tasks.labelColour.red",
+  "plugins.triage.tasks.links",
   "plugins.triage.tasks.make",
   "plugins.triage.tasks.markCompleted",
   "plugins.triage.tasks.mine",
@@ -23926,11 +23947,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.progress.blockedBy",
   "plugins.triage.tasks.progress.blockerUnavailable",
   "plugins.triage.tasks.progress.done",
+  "plugins.triage.tasks.progress.paused",
   "plugins.triage.tasks.progress.subtask",
   "plugins.triage.tasks.progress.subtasks",
   "plugins.triage.tasks.properties",
   "plugins.triage.tasks.ready.hidden.one",
   "plugins.triage.tasks.ready.hidden.other",
+  "plugins.triage.tasks.ready.hiddenPaused",
   "plugins.triage.tasks.ready.hiddenUnreadable",
   "plugins.triage.tasks.ready.hiddenWaiting.one",
   "plugins.triage.tasks.ready.hiddenWaiting.other",
@@ -24001,6 +24024,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.write.moving",
   "plugins.triage.tasks.write.openInSource",
   "plugins.triage.tasks.write.openSource",
+  "plugins.triage.tasks.write.parentCycle",
   "plugins.triage.tasks.write.refused",
   "plugins.triage.tasks.write.saving",
   "plugins.triage.tasks.write.transitionFieldsUnconfirmed",
