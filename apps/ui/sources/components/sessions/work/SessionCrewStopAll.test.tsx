@@ -10,12 +10,19 @@ import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import '@/sync/syncEngine';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { deriveAgentActivityEntries, toLocalAgentActivityEntry } from '@/sync/domains/session/agentActivity';
+import { deriveExecutionRunSubagents } from '@/sync/domains/session/subagents/executionRuns/deriveExecutionRunSubagents';
+import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
+import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { t } from '@/text';
 
 import { projectSessionCrewTree } from './projectSessionCrewTree';
 import { SessionCrewTree } from './SessionCrewTree';
-import type { WorkItem } from './workProjection';
+import { SessionCrewStopAll } from './SessionCrewStopAll';
+import { describeWorkAgents } from './workAgentsLine';
+import { describeWorkPaneLine } from './workPaneLine';
+import { groupWorkByState, projectWork, type WorkItem } from './workProjection';
 import { WorkStandstillNote } from './WorkStandstillNote';
 import { SaveWorkAsTasksContext } from './WorkRowEnd';
 import { WorkStopsProvider } from './workStops';
@@ -108,6 +115,53 @@ async function renderCrew(agents: readonly Agent[], lead: Partial<Session> = {},
     return { screen, end, settle, control: () => screen.findHostByTestId('session-crew-stop-all'),
         press: () => act(async () => { screen.pressByTestId('session-crew-stop-all'); }) };
 }
+it.each(['delegate', 'review'] as const)('counts one active OpenCode Run with a completed %s', async (finishedIntent) => {
+    const now = Date.now();
+    const session = createSessionFixture({
+        id: 'lead', serverId: 'home', active: true, activeAt: now,
+        metadata: { path: '/work', host: 'runner', flavor: 'opencode' },
+        latestTurnStatus: 'completed', latestTurnStatusObservedAt: now - 1_000,
+        runtimeActivityState: 'active', runtimeActivityActiveCount: 1,
+        runtimeActivityObservedAt: now, runtimeActivityRevision: 7,
+    });
+    storage.setState({ sessions: { lead: session } });
+    const leadStatus = resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(session, now) });
+    expect(leadStatus.state).toBe('background_active');
+    const subagents = deriveExecutionRunSubagents({
+        messages: [],
+        activeExecutionRuns: [
+            { runId: 'active', status: 'running', intent: 'agent', startedAtMs: now - 1_000 },
+            { runId: 'delegate', status: 'succeeded', intent: 'delegate', startedAtMs: now - 3_000, finishedAtMs: now - 2_000 },
+            { runId: 'finished', status: 'succeeded', intent: finishedIntent, startedAtMs: now - 3_000, finishedAtMs: now - 2_000 },
+        ].map(run => ({ ...run, runClass: 'bounded', backendTarget: { kind: 'builtInAgent', agentId: 'opencode' } })),
+    });
+    const { entries } = deriveAgentActivityEntries({
+        headline: null, local: subagents.map(subagent => toLocalAgentActivityEntry({ subagent })),
+    });
+    const projection = projectWork({
+        sessionId: 'lead', serverId: 'home', accountId: 'person',
+        reportSessions: [], agentEntries: entries, workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+        runStops: new Map([['active', {}]]), describeAgentStatus: entry => entry.status,
+        describeProgress: ({ completed, total }) => `${completed} of ${total}`,
+    });
+    const groups = groupWorkByState(projection);
+    const screen = await renderScreen(
+        <WorkStopsProvider sessionId="lead" binding={binding} rows={new Map(projection.backgroundRuns.map(row => [row.key, row]))} leadStatus={leadStatus}>
+            <SessionCrewStopAll sessionId="lead" serverId="home" groups={groups} inner={[]} leadsCrew title="OpenCode" leadStatus={leadStatus} />
+        </WorkStopsProvider>,
+    );
+
+    const working = t('sessionWork.list.reportsWorking', { count: 1 });
+    expect(describeWorkPaneLine(projection.summary)).toContain(working);
+    expect(groups.working).toMatchObject([{ open: { runId: 'active' }, stopAddress: { target: { runId: 'active' } } }]);
+    expect(groups.recent).toHaveLength(2);
+    expect.soft(describeWorkAgents({ projection, leadStatus, silentKeys: new Set(), stopped: false })).toMatchObject({
+        agents: 4,
+        facts: [{ key: 'working', text: working }, { key: 'back', text: t('stepIn.line.back', { count: 2 }) }],
+    });
+    expect.soft(Boolean(screen.findHostByTestId('session-crew-stop-all'))).toBe(false);
+});
+
 const stopped = () => boundary.stop.mock.calls.map(([action, id, options]) => [action, id, options]);
 const RESUMABLE: Partial<Session> = { metadata: { path: '/work', host: 'runner', flavor: 'claude', claudeSessionId: 'native' } };
 const guest = { access: createSessionFixture({ accessLevel: 'edit' }).access };

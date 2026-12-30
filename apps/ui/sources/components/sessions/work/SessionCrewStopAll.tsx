@@ -9,6 +9,7 @@ import { selectSessionViewShellSessionForRouteState } from '@/components/session
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { isBackgroundOnlyWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import { useStorage } from '@/sync/domains/state/storage';
@@ -61,6 +62,7 @@ export function SessionCrewStopAll(props: Readonly<{
     leadsCrew: boolean;
     inner: readonly SessionCrewTreeRow[];
     groups: WorkStateGroups;
+    leadStatus: WorkItem['status'] | null | undefined;
 }>) {
     const { serverId, sessionId, groups } = props;
     const { goOn, helpers, standstill, stopAll, stoppingAll } = useWorkStops();
@@ -78,8 +80,10 @@ export function SessionCrewStopAll(props: Readonly<{
     const targets = ids.filter((_, index) => states[index] === 'stop');
     const keeps = ids.filter((_, index) => states[index] === 'keep');
     const withLead = states[0] === 'stop';
-    // The lead's Subagents run in its Session and end with it.
-    const count = targets.length + (withLead ? runCount : 0);
+    // In-session Runs end with their Session, which may have no independent work.
+    const leadCount = Number(withLead && !isBackgroundOnlyWorkStatus(props.leadStatus));
+    const underCount = targets.length - Number(withLead) + (withLead ? runCount : 0);
+    const count = underCount + leadCount;
     const label = stoppingAll ? asked : t(keeps.length > 0 ? 'crews.stopSome' : 'crews.stopAll', { count });
 
     const stop = useEventCallback(async () => {
@@ -87,7 +91,7 @@ export function SessionCrewStopAll(props: Readonly<{
             const item = sessions[index - 1];
             return [id, item ? readNameInTree(props.inner, item) ?? item.title : props.title];
         }));
-        const under = { count: count - 1 };
+        const under = { count: underCount };
         const message = [
             !withLead ? t('crews.stopAllOthers', { count })
                 : props.leadsCrew ? t('crews.stopAllWithLead', under) : t('crews.stopAllWithMember', { name: props.title, ...under }),

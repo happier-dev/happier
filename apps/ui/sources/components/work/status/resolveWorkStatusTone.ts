@@ -50,6 +50,11 @@ export type WorkStatusPresentation = HappierWorkStatusPresentation & Readonly<{
     hasCurrentRequest?: true;
 }>;
 
+/** Background activity describes work inside the Session, not another agent alongside its workers. */
+export function isBackgroundOnlyWorkStatus(status: WorkStatusPresentation | null | undefined): boolean {
+    return status?.state === 'background_active';
+}
+
 /** Attention placement and navigation use the same admitted actionable item type. */
 export function isWorkStatusNeedsYou(status: WorkStatusPresentation): boolean {
     return status.bucket === 'needs_you' && status.attentionType !== null && inboxItemViewV1(status.attentionType) === 'needs_you';

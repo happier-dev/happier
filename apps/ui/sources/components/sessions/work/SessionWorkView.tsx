@@ -794,7 +794,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
         return byKey;
     }, [stateGroups]);
     const stopAll = crewTree === null && fullStateGroups && session && sessionServerId
-        ? <SessionCrewStopAll sessionId={props.sessionId} serverId={sessionServerId} groups={fullStateGroups} inner={NO_CREW_ROWS} leadsCrew
+        ? <SessionCrewStopAll sessionId={props.sessionId} serverId={sessionServerId} groups={fullStateGroups} inner={NO_CREW_ROWS} leadsCrew leadStatus={sources?.leadStatus}
             title={sessionNameInCrew(session, roles, sessionServerId)} /> : undefined;
     // Sections without agent-roster rows (Needs you, Archived, etc.) never read streaming
     // `session` or `activityPreviewById`; keep their roster prop stable so React.memo skips them.

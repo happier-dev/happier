@@ -1,4 +1,4 @@
-import { isWorkStatusFailure, isWorkStatusNeedsYou, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
+import { isBackgroundOnlyWorkStatus, isWorkStatusFailure, isWorkStatusNeedsYou, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { t } from '@/text';
 
 import type { WorkItem, WorkProjection } from './workProjection';
@@ -63,7 +63,8 @@ export function describeWorkAgents(input: Readonly<{
     const going = [...counts.keys()].some(standing => standing !== 'back' && standing !== 'stopped' && standing !== 'failed' && standing !== 'ended');
     if (helpers.length === 0 || (!going && !input.stopped)) return null;
     // The lead's own result is the chat itself, and what it asks stands on the message field.
-    const lead = leadStatus ? readStanding(leadStatus, false) : null;
+    const countLead = !isBackgroundOnlyWorkStatus(leadStatus);
+    const lead = countLead && leadStatus ? readStanding(leadStatus, false) : null;
     if (lead === 'working' || lead === 'waiting' || lead === 'paused' || lead === 'stopped') add(lead);
     return {
         agents: helpers.length + 1,

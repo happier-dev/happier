@@ -233,7 +233,7 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
     return (
         // Lab agentsPanel:a draws a Crew's heading alone, and Info says which Crew it is; any other list says where it comes from.
         <WorkSection testID="session-crew-tree" title={listTitle} count={crew ? 0 : provenance ?? 0}
-            action={<SessionCrewStopAll sessionId={props.sessionId} serverId={props.serverId} title={props.title} leadsCrew={leadsCrew} inner={props.inner} groups={props.groups} />}>
+            action={<SessionCrewStopAll sessionId={props.sessionId} serverId={props.serverId} title={props.title} leadsCrew={leadsCrew} inner={props.inner} groups={props.groups} leadStatus={props.leadStatus} />}>
             <SessionCrewStandstillLine />
             <WorkFlatSheet>
             <ExpandableItem
