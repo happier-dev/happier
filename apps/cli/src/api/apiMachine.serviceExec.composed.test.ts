@@ -1,5 +1,7 @@
+import '../../../ui/sources/dev/vitestSetup';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { installationRecipientAnswerFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,6 +58,17 @@ import type { RpcHandlerContext } from './rpc/types';
 import { ApiClient } from './api';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { createExternalActionHomeProcessForTests } from '../../../server/sources/testkit/externalActionExecution.testkit.mjs';
+import { installApprovalCommonModuleMocks } from '../../../ui/sources/components/approvals/approvalsTestHelpers';
+import { TokenStorage } from '../../../ui/sources/auth/storage/tokenStorage';
+import { setServerProfileIdentityForUrl } from '../../../ui/sources/sync/domains/server/serverProfiles';
+import { createFrontDoorActionExecute } from '../../../ui/sources/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { upsertAndActivateServer } from '../../../ui/sources/sync/domains/server/serverRuntime';
+import { resetRuntimeFetch, setRuntimeFetch } from '../../../ui/sources/utils/system/runtimeFetch';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '../../../ui/sources/dev/testkit/fixtures/machineFixtures';
+import { createPlainAccountActionAdmissionHttpResponse } from '../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
+
+installApprovalCommonModuleMocks();
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -65,9 +78,11 @@ vi.mock('@/daemon/controlServer', () => ({
     startDaemonControlServer: async () => ({ port: 44322, stop: async () => {} }),
 }));
 
-async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel' | 'lost_native_ack' | 'lost_home_pending' | 'lost_home_completed',
+async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel' | 'lost_native_ack' | 'lost_home_pending' | 'lost_home_completed' | 'app_after_restart',
     machineRole: 'use' | 'manage' = 'manage') {
     const signedReplyLoss = scenario === 'lost_home_pending' || scenario === 'lost_home_completed';
+    const appAfterRestart = scenario === 'app_after_restart';
+    const installedIngress = signedReplyLoss || appAfterRestart;
     // Match the enclosing native/process test budget in vitest.config.ts.
     const waitFor = <T,>(callback: () => T | Promise<T>) =>
         vi.waitFor(callback, { timeout: 30_000 });
@@ -78,6 +93,7 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
     let currentnessChannel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>> | undefined;
     let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
     let client: ReturnType<ApiClient['machineSyncClient']> | undefined;
+    let signedHome: Awaited<ReturnType<typeof createExternalActionHomeProcessForTests>> | undefined;
     try {
         const profile = await addServerProfile({ name: 'service-exec', serverUrl: 'https://service-exec.invalid', webappUrl: 'https://service-exec.invalid' });
         const target = { serverId: 'srv_machine_service_exec', machineId: 'machine' };
@@ -90,7 +106,20 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
         vi.stubEnv('HAPPIER_SERVER_URL', profile.serverUrl);
         reloadConfiguration();
         const installation = await readOrCreateInstallationIdentity();
-        const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'requester', provenance: {
+        if (appAfterRestart) {
+            signedHome = await createExternalActionHomeProcessForTests({
+                serverIdentityId: target.serverId, accountId: 'requester', machineId: target.machineId,
+                installationId: installation.installationId,
+                installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
+                installationXWingKeySignature: installationRecipientAnswerFixture(installation, installation.installationId).installationXWingKeySignature,
+                dispatch: async (packet, { signal }) => {
+                    const manager: unknown = client && Reflect.get(client, 'rpcHandlerManager');
+                    if (!(manager instanceof RpcHandlerManager)) throw new Error('Expected installed daemon RPC owner');
+                    return manager.handleRequest({ ...packet, signal });
+                },
+            });
+        }
+        const token = signedHome?.token ?? `fixture.${Buffer.from(JSON.stringify({ sub: 'requester', provenance: {
             v: 1, kind: 'terminal', authority: 'account_automation',
         }, ...(signedReplyLoss ? { tokenEpoch: 7 } : {}) })).toString('base64url')}.fixture`;
         await writeCredentialsTokenOnly({ token });
@@ -107,21 +136,27 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
         let verifySignedHomeRequest: ((url: string, method: string, body: unknown, headers: AxiosHeaders) => boolean) | undefined;
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'requester' } };
-            if (String(url).endsWith('/v1/account/encryption/currentness')) return signedReplyLoss
+            if (String(url).endsWith('/v1/account/encryption/currentness')) return installedIngress
                 ? { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null,
                     contentKeyFingerprint: null, updatedAt: 1,
                     recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } }
                 : { status: 404, data: {} };
             if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-            if (signedReplyLoss && String(url).endsWith('/v1/machines')) return { status: 200, data: [machineRow] };
-            if (signedReplyLoss && String(url).endsWith(`/v1/machines/${target.machineId}`)) return { status: 200, data: { machine: machineRow } };
-            if (signedReplyLoss && String(url).endsWith('/v2/account/settings')) return { status: 200,
+            if (installedIngress && String(url).endsWith('/v1/machines')) return { status: 200, data: [machineRow] };
+            if (installedIngress && String(url).endsWith(`/v1/machines/${target.machineId}`)) return { status: 200, data: { machine: machineRow } };
+            if (installedIngress && String(url).endsWith('/v2/account/settings')) return { status: 200,
                 data: { version: 1, content: { t: 'plain', v: { actionsSettingsV1: actionSettings } } } };
             throw new Error(`Unexpected Home GET ${url}`);
         });
         // Only Home transports and the native Docker executable are replaced.
         // The receiver still creates and verifies actual installation proofs.
-        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+            const path = new URL(String(url)).pathname;
+            if (signedHome && path.startsWith(EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1)) {
+                const headers: Record<string, string> = {};
+                for (const [key, value] of new AxiosHeaders(options?.headers)) if (typeof value === 'string') headers[key] = value;
+                return signedHome.request('POST', path, body, headers, options?.signal instanceof AbortSignal ? options.signal : undefined);
+            }
             if (!String(url).endsWith('/v1/machines/machine/admission/verify') || !body || typeof body !== 'object'
                 || !('context' in body) || !('proof' in body) || !('method' in body)) throw new Error('Unexpected Home POST');
             const admission = SocketRpcMachineAdmissionContextV1Schema.parse(body.context);
@@ -138,7 +173,9 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
             if (signedReplyLoss && new AxiosHeaders(request.headers).has(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)) {
                 expect(verifySignedHomeRequest?.(String(request.url), String(request.method ?? 'GET').toUpperCase(),
                     request.data, new AxiosHeaders(request.headers))).toBe(true);
-            } else expect(request.headers).toMatchObject({ Authorization: `Bearer ${token}` });
+            } else if (!appAfterRestart || !new AxiosHeaders(request.headers).has(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)) {
+                expect(request.headers).toMatchObject({ Authorization: `Bearer ${token}` });
+            }
             if (new URL(String(request.url)).pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
                 return { status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() },
                     data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
@@ -171,7 +208,7 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
         });
         // Machine startup can acquire the shared Account observation. Redirect
         // its transport before that first holder captures the Home endpoint.
-        if (signedReplyLoss) currentnessChannel = await createRequesterCurrentnessSocketHarness();
+        if (installedIngress) currentnessChannel = await createRequesterCurrentnessSocketHarness();
         const api = await ApiClient.create(credentials);
         api.setServerFeaturesSnapshotProvider(() => ({ status: 'ready', features: FeaturesResponseSchema.parse({
             features: {}, capabilities: { serverIdentity: { serverIdentityId: target.serverId } },
@@ -203,7 +240,7 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
         const owner = runtime.registry.projectManagedServices;
         installed.setRPCHandlers({ spawnSession: async () => { throw new Error('A service command must not create a Session'); },
             stopSession: async () => ({ status: 'not_found' }), requestShutdown() {} });
-        if (!signedReplyLoss) installed.registerLocalServicesRoutes({ machineId: target.machineId, serverId: configuration.activeServerId,
+        if (!installedIngress) installed.registerLocalServicesRoutes({ machineId: target.machineId, serverId: configuration.activeServerId,
             accountId: 'requester', projectManagedServices: owner, resolveLauncherActionExecutor: () => {
                 const executor = createCliActionExecutor({ credentials, token, sessionId: 'cli-global',
                     // This independently constructed receiving executor needs
@@ -219,6 +256,18 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
                 return executor;
             } });
         const method = 'machines.services.exec';
+        const startReceivingDaemon = (onLocalServicesRoutesReady: (current: DaemonLocalServicesMachineRpcRoutes) => void) =>
+            createRequesterSessionControlRuntimeFixture({ happyHomeDir: home,
+                activeServerDir: configuration.activeServerDir, serverId: profile.id, serverHttpBaseUrl: profile.serverUrl,
+                machineId: target.machineId, custodianAccountId: 'requester', credentials,
+                connectedServicesMaterializationBaseDir: join(home, 'connected-services'),
+                registry: new ConnectedServiceRuntimeRegistry(), trackedSessions: new Map(), getRequester: () => null,
+                getApiMachineForSessions: () => installed, resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+                startup: { pluginRuntimeController: pluginReloadController, onLocalServicesRoutesReady,
+                    resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
+                        serverUrl: profile.serverUrl, resolveCurrentMachineId: () => target.machineId,
+                        resolveCurrentServerIdentityId: () => target.serverId }) },
+            });
         const lifetime = new AbortController();
         const admission = { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: target.machineId,
             installationId: installation.installationId, role: machineRole, encryptionMode: 'plain' as const };
@@ -237,7 +286,15 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
             // a different installation and must not reuse the prior release.
             const handles = await produceEnvironmentProjectServices({ owner, ...target, release: source,
                 specIdentity: `current-public-exec:${installation.installationId}`,
-                isCurrent: () => true, nativeEffects: { keys: rendered.keys, settleNative: project.settleNative }, io, project: activated });
+                isCurrent: () => true, nativeEffects: { keys: rendered.keys, settleNative: project.settleNative }, io,
+                ...(appAfterRestart ? { recovery: true as const, project: { composeArgs: activated.composeArgs, services: activated.services,
+                    nativeIdsForService: service => activated.nativeIdsForService(service),
+                    nativeFactsForService: service => activated.nativeFactsForService(service),
+                    // A restarted daemon finds the running containers again, without the deploy's in-memory masking.
+                    authorizeServiceObserver() {
+                        const { secretRedactionLease: _deployed, ...launch } = activated.authorizeServiceObserver();
+                        return launch;
+                    } } } : { project: activated }) });
             const handle = handles[0];
             if (!handle) throw new Error('Expected the actual mounted Environment service');
             const command = { ...target, target: { kind: 'current', serviceId: handle.serviceId, expectedGeneration: handle.instanceId },
@@ -245,6 +302,46 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
             const invoke = (input: unknown, signal = lifetime.signal) => installed.invokeLocalMachineAction(method, input, {
                 signal, rpcContext: { ...context, signal }, localActionContext: context.localActionContext,
             });
+            if (appAfterRestart) {
+                let routes: DaemonLocalServicesMachineRpcRoutes | undefined;
+                const startup = await startReceivingDaemon(current => { routes = current; });
+                try {
+                    const ingress = startup.runtime.externalActionIngressOwner;
+                    if (!ingress || !routes || !signedHome) throw new Error('Missing genuine startup receiving owner');
+                    installed.setRPCHandlers({ spawnSession: async () => { throw new Error('Unexpected Session'); },
+                        stopSession: async () => ({ status: 'not_found' }), requestShutdown() {} }, { externalActionIngressOwner: ingress });
+                    const homeProcess = signedHome;
+                    const appUrl = 'https://service-exec-app.invalid';
+                    // The App's own front door, transport and Home minting stay real. Only its network is joined to the Home here.
+                    setRuntimeFetch(async (url, init) => {
+                        const path = new URL(String(url)).pathname;
+                        if (path.startsWith(EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1)) {
+                            const answered = await homeProcess.request('POST', path, JSON.parse(String(init?.body)),
+                                Object.fromEntries(new Headers(init?.headers)), init?.signal ?? undefined);
+                            return Response.json(answered.data, { status: answered.status });
+                        }
+                        if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === target.machineId
+                            ? { ...createPlainMachineRowFixture({ id, accountId: 'requester' }), installationId: installation.installationId,
+                                installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64') } : null);
+                        if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                        const admitted = createPlainAccountActionAdmissionHttpResponse(path);
+                        if (admitted) return admitted;
+                        throw new Error(`Unexpected App request ${path}`);
+                    });
+                    await upsertAndActivateServer({ serverUrl: appUrl });
+                    await setServerProfileIdentityForUrl(appUrl, target.serverId);
+                    await TokenStorage.setCredentialsForServerUrl(appUrl, { serverId: target.serverId }, { token: homeProcess.presentUserToken });
+                    await docker.setCommandOutcome({ stdout: 'marker value', stderr: '', exitCode: 0 });
+                    const pressed = await createFrontDoorActionExecute().confirmed(method, command,
+                        { surface: 'ui', serverId: target.serverId, actionRequestId: randomUUID() });
+                    expect(pressed, JSON.stringify(pressed)).toMatchObject({ ok: true, result: {
+                        exitCode: 0, stdout: 'marker value', secretMasking: 'incomplete' } });
+                } finally {
+                    resetRuntimeFetch();
+                    await startup.dispose();
+                }
+                return;
+            }
             if (signedReplyLoss) {
                 // Ordinary terminal sign-in uses the current signed admission
                 // and requester-context carrier through the receiving owner.
@@ -351,18 +448,7 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
                     });
                 });
                 try {
-                    startup = await createRequesterSessionControlRuntimeFixture({ happyHomeDir: home,
-                        activeServerDir: configuration.activeServerDir, serverId: profile.id, serverHttpBaseUrl: profile.serverUrl,
-                        machineId: target.machineId, custodianAccountId: 'requester', credentials,
-                        connectedServicesMaterializationBaseDir: join(home, 'connected-services'),
-                        registry: new ConnectedServiceRuntimeRegistry(), trackedSessions: new Map(), getRequester: () => null,
-                        getApiMachineForSessions: () => installed, resolveQualifiedConnectedAccountV4Support: () => 'advertised',
-                        startup: { pluginRuntimeController: pluginReloadController,
-                            onLocalServicesRoutesReady: current => { routes = current; },
-                            resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
-                                serverUrl: profile.serverUrl, resolveCurrentMachineId: () => target.machineId,
-                                resolveCurrentServerIdentityId: () => target.serverId }) },
-                    });
+                    startup = await startReceivingDaemon(current => { routes = current; });
                     const ingress = startup.runtime.externalActionIngressOwner;
                     if (!ingress || !routes) throw new Error('Missing genuine startup receiving owner');
                     installed.setRPCHandlers({ spawnSession: async () => { throw new Error('Unexpected Session'); },
@@ -570,6 +656,7 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
             installationPrivateSeed: Buffer.from(installation.privateKey, 'base64url').subarray(0, 32) });
     } finally {
         await client?.shutdown();
+        await signedHome?.close();
         await runtime?.dispose();
         await currentnessChannel?.close();
         releaseHome?.();
@@ -598,3 +685,7 @@ it.each(['lost_home_pending', 'lost_home_completed'] as const)(
     'observes one ordinary signed current command after HTTP reply loss without replay (%s)', async scenario => {
         await exerciseCurrentService(scenario);
     });
+
+it("runs the owner's own App command in a service found again after a daemon restart, and says masking is incomplete", async () => {
+    await exerciseCurrentService('app_after_restart');
+}, 300_000); // Starts a separate Home process, like the other composed tests of it.

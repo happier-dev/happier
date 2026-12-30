@@ -85,7 +85,7 @@ it('preserves admitted requester proof and pressed Workflow material through sam
       expect(canReadIncompleteSecretMaskingForHost({ ...person, externalActionExecutionAuthorization: changed })).toBe(false);
     }
     for (const context of [
-      { ...person, approvedActionReplay: {} },
+      { ...person, approvedActionReplay: { artifactId: 'answered-ask' } },
       { ...person, authority: 'account_automation' as const },
       { ...person, actionCaller: { kind: 'session' as const, sessionId: 'agent', starterDepth: 0, turnDepth: 0 } },
       { ...person, inheritedLocalActionContext: { authority: 'account_automation' as const } },

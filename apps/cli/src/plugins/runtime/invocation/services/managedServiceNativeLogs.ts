@@ -18,7 +18,8 @@ export type ManagedServiceNativeLogReadOptionsForHost = Omit<ManagedServiceNativ
 
 export function canReadIncompleteSecretMaskingForHost(context: Parameters<typeof projectVerifiedExternalActionHostInvocation>[0]): boolean {
     const invocation = projectVerifiedExternalActionHostInvocation(context);
-    return !!invocation && isPresentUserHostInvocation(invocation) && !context.approvedActionReplay;
+    // An answered Ask names its artifact. The person's own confirmed press carries the same review without one.
+    return !!invocation && isPresentUserHostInvocation(invocation) && !context.approvedActionReplay?.artifactId;
 }
 
 /** Read and push share the supervisor's generation, redaction and byte boundary.

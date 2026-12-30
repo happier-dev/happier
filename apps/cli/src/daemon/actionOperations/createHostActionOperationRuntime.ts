@@ -13,7 +13,7 @@ import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, Ac
 import { buildActionExecutorContextForRpc, type RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { deriveActionActorV1, readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { logger } from '@/ui/logger';
-import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+import { readRequesterAccountActionContext, rebindRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { retainRequesterTokenAccountProjection } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
 
 import { createActionOperationRpcHandlers, resolveActionOperationScope, type ActionOperationRpcContext, type ActionOperationRpcHandlers } from './actionOperationRpcHandlers';
@@ -801,7 +801,11 @@ export async function runHostActionOperation(
       const retained = await requester?.retainForOperation?.(operation.signal);
       const release = retained ? () => retained.dispose()
         : requester?.retain() ?? retainRequesterTokenAccountProjection(context.externalActionExecutionAuthorization);
-      const authorization = retained?.authorization ?? context.externalActionExecutionAuthorization;
+      // The retained ports were captured before ingress verified this request. Keep that proof on the same signed root.
+      const authorization = retained && context.externalActionExecutionAuthorization
+        ? rebindRequesterAccountActionContext(retained.authorization, context.externalActionExecutionAuthorization,
+          readRequesterAccountActionContext(retained.authorization) ?? undefined)
+        : context.externalActionExecutionAuthorization;
       if (release && authorization && operation.retainRequesterOperation) {
         operation.retainRequesterOperation(authorization, release);
       }
@@ -810,7 +814,7 @@ export async function runHostActionOperation(
       // Preserve only attribution already carried by its admitted Action context.
       const { requesterWorkAttributionV1: _observedAttribution, retainRequesterOperation: _retainedRequester, ...operationContext } = operation;
       try { return await request.execute({ ...context, ...operationContext,
-        ...(retained ? { externalActionExecutionAuthorization: retained.authorization } : {}) }); }
+        ...(retained ? { externalActionExecutionAuthorization: authorization } : {}) }); }
       finally {
         if (!operation.retainRequesterOperation) {
           try { await release?.(); }

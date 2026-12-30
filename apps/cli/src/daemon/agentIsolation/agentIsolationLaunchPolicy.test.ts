@@ -250,7 +250,9 @@ describe('held Agent isolation launch admission', () => {
         expect(canReadIncompleteSecretMaskingForHost({ ...context, externalActionExecutionAuthorization: authorization })).toBe(false);
         expect(canReadIncompleteSecretMaskingForHost({ ...context,
             externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse(JSON.parse(JSON.stringify(context.externalActionExecutionAuthorization))) })).toBe(false);
-        expect(canReadIncompleteSecretMaskingForHost({ ...context, approvedActionReplay: {} })).toBe(false);
+        expect(canReadIncompleteSecretMaskingForHost({ ...context, approvedActionReplay: { artifactId: 'answered-ask' } })).toBe(false);
+        // The person's own confirmed press carries its review without an Ask.
+        expect(canReadIncompleteSecretMaskingForHost({ ...context, approvedActionReplay: {} })).toBe(true);
         expect(canReadIncompleteSecretMaskingForHost({ ...context, authority: 'account_automation' })).toBe(false);
         for (const surface of ['plugin', 'mcp'] as const) expect(canReadIncompleteSecretMaskingForHost({ ...context, surface })).toBe(false);
         const caller = { kind: 'session' as const, sessionId: 'owner-agent', starterDepth: 0, turnDepth: 0 };
