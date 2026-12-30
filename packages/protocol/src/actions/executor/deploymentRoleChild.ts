@@ -24,7 +24,7 @@ import { isPresentUserHostInvocation } from '../invocationAuthority.js';
 import { readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';
 import { readExternalActionBindingAuthority } from '../externalActionBindingAuthority.js';
 import { isBackupReceiverSetupChildOperandV1 } from '../../machines/peer/mediation/rpc/reviewedChildFamilyV1.js';
-import { deriveAdmittedDetachedReviewIdV1, isSealedLimitedTokenReviewBindingV1 } from '../../reviews/reviewStart.js';
+import { readLimitedTokenReviewWorkflowV1 } from '../../reviews/reviewStart.js';
 import { deriveBackupReceiverSetupRunIdV1 } from '../../workflows/workflowInvocationIdentityV1.js';
 import type { ExternalActionExecutionAuthorizationV1, ReviewedActionChildHttpProofV1 } from '../externalActionApi.js';
 import type { SocketRpcMachineAdmissionContextV1 } from '../../rpc/socket.js';
@@ -570,11 +570,12 @@ export async function invokeHostReviewedChildV1<T = ActionExecuteResult, TAction
       || !rolloutRecoveryDigest)) return reviewedChildScopeDenied('child_mismatch');
   const callerProof = readProof(context, parent.actionId, parentInput);
   const round = readRecord(readRecord(proofInput).reviewRound);
-  const ownReviewRecord = parent.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+  const reviewWorkflow = parent.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
     && callerProof?.operation?.parent.actionId === REVIEW_START_ACTION_ID_V1
-    && binding?.actionId === REVIEW_START_ACTION_ID_V1 && isSealedLimitedTokenReviewBindingV1(binding)
+    ? readLimitedTokenReviewWorkflowV1(binding) : undefined;
+  const ownReviewRecord = reviewWorkflow !== undefined && readRecord(parentInput).runId === reviewWorkflow.runId
     && isReviewRecordStepActionIdV1(qualifiedActionId)
-    && round.roundOrdinal === 1 && round.reviewId === deriveAdmittedDetachedReviewIdV1(binding);
+    && round.roundOrdinal === 1 && round.reviewId === reviewWorkflow.reviewId;
   const parentProof = callerProof?.operation?.[deploymentRoleChild] === true
     && (!binding || binding.actionId === callerProof.rootActionId) ? callerProof : undefined;
   const admittedParent = readHostAdmittedReviewedParentV1(context.hostReviewedChild);

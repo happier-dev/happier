@@ -4,6 +4,9 @@ import { REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, type ActionId } from '@h
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsReviewHumanV1';
 import { ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { bindHomeDomainActionHttpRequestV1, type HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { computeReviewContentArtifactTagV1, REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import * as privacyKit from 'privacy-kit';
@@ -22,6 +25,10 @@ import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabe
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 
+import { createReviewCommentOperations } from './comments/operations';
+import { registerReviewCommentRoutes } from './comments/routes';
+import { createSqlReviewCommentStore } from './comments/store';
+import { resolveReviewAccessInTx } from './reviewAccess';
 import { registerReviewReadRoutes } from './readRoutes';
 import { registerReviewHumanRoutes } from './reviewHumanRoutes';
 
@@ -51,6 +58,7 @@ describe('Review Home route admission', () => {
         }
         app = createAuthenticatedTestApp({ authentication: 'real' });
         registerReviewReadRoutes(app);
+        registerReviewCommentRoutes(app);
         registerReviewHumanRoutes(app);
         registerRemoteMcpRoutes(app, { oauth: { resolvePublicBaseUrl: () => publicBaseUrl } });
         await app.ready();
@@ -71,7 +79,7 @@ describe('Review Home route admission', () => {
         return { tokenId, headers: { authorization: `Bearer ${token}` } };
     }
 
-    function direct(actionId: HomeDomainActionIdV1, input: unknown, headers: { authorization: string }) {
+    function direct(actionId: HomeDomainActionIdV1, input: unknown, headers: { authorization: string; accept?: string }) {
         const { method, path, body } = bindHomeDomainActionHttpRequestV1(actionId, input);
         return app.inject({ method: method as 'GET' | 'POST', url: path, headers, payload: body });
     }
@@ -99,6 +107,7 @@ describe('Review Home route admission', () => {
         expect(opened.statusCode, opened.body).toBe(200);
         expect(opened.json()).toMatchObject({ review: { reviewId: ownReviewId } });
         expect(opened.json()).not.toHaveProperty('contentArtifact');
+        expect(opened.json()).not.toHaveProperty('reviewFindings');
         const history = await direct('review.history.list', { reviewId: ownReviewId, findingIdentity: 'finding' }, headers);
         expect(history.statusCode, history.body).toBe(200);
         expect(history.json()).toEqual({ matches: [] });
@@ -150,8 +159,9 @@ describe('Review Home route admission', () => {
     it('serves the same Review metadata to an admitted remote MCP requester and preserves typed refusals', async () => {
         const { tokenId, headers } = await issueToken(['reviews.list', 'review.get', 'review.history.list']);
         await expect(remoteResult('reviews.list', {}, headers)).resolves.toMatchObject({ items: [{ reviewId: ownReviewId }] });
-        await expect(remoteResult('review.get', { reviewId: ownReviewId }, headers))
-            .resolves.toMatchObject({ review: { reviewId: ownReviewId } });
+        const opened = await remoteResult('review.get', { reviewId: ownReviewId }, headers);
+        expect(opened).toMatchObject({ review: { reviewId: ownReviewId } });
+        expect(opened).not.toHaveProperty('reviewFindings');
         await expect(remoteResult('review.history.list', { reviewId: ownReviewId, findingIdentity: 'finding' }, headers))
             .resolves.toEqual({ matches: [] });
         await expect(remoteResult('review.get', { reviewId: foreignReviewId }, headers))
@@ -186,6 +196,73 @@ describe('Review Home route admission', () => {
         expect(listOnly.items[0].roundEvidence?.contentArtifact ?? null).toBeNull();
         const both = await remoteResult('reviews.list', input, await scoped(['reviews.list', 'review.get']));
         expect(both.items[0].roundEvidence.contentArtifact).toMatchObject({ id: reviewId });
+    });
+
+    it('serves only findings to an admitted plain Review reader and distinguishes an empty Review', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const [reviewId, emptyReviewId] = [randomUUID(), randomUUID()];
+        const createReview = (id: string) => db.artifact.create({ data: { id, accountId: owner.id,
+            kind: deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 }),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Review' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ v: 1, rounds: [] })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            reviewMetadata: { create: { subjectKind: 'comparison', sourceKind: 'direct', state: 'completed',
+                currentRoundOrdinal: 1, startedAt: new Date(1), finishedAt: new Date(2) } },
+        } });
+        await createReview(reviewId);
+        await createReview(emptyReviewId);
+        const reviewAccess = await resolveReviewAccessInTx(db, { actorAccountId: owner.id, reviewId });
+        if (!reviewAccess) throw new Error('Review is unavailable to its owner');
+        const operations = createReviewCommentOperations(createSqlReviewCommentStore(), {
+            now: Date.now, createId: prefix => `${prefix}-${randomUUID()}`,
+        });
+        const principal = { accountId: owner.id, reviewAccess, actor: { kind: 'user', userId: owner.id } } as const;
+        const finding = { id: 'finding-1', title: 'Review finding', severity: 'medium', category: 'correctness',
+            summary: 'The result uses the wrong value.' } as const;
+        const scope = { reviewId, anchor: { kind: 'file', filePath: 'result.ts' },
+            snapshot: { kind: 'none', capturedAt: 1 }, authorIntent: 'open' } as const;
+        const { comment } = await operations.create({ ...principal, input: { ...scope, finding,
+            findingId: finding.id, findingIdentity: 'a'.repeat(64), findingSeverity: finding.severity,
+            body: 'Private finding discussion', clientMutationId: randomUUID() } });
+        await operations.create({ ...principal, input: { ...scope,
+            body: 'Private standalone comment', clientMutationId: randomUUID() } });
+        await operations.reply({ ...principal, input: { reviewId, parentCommentId: comment.id,
+            expectedParentServerRevision: comment.serverRevision, body: 'Private reply', clientMutationId: randomUUID() } });
+        const tokenId = randomUUID();
+        const { token } = await auth.createApiToken({
+            accountId: owner.id, tokenId,
+            label: await preparePlainAccountApiTokenLabel(owner.id, 'Review getter'),
+            grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['review.get'] } },
+        });
+        const headers = { authorization: `Bearer ${token}` };
+        const opened = await remoteResult('review.get', { reviewId }, headers);
+        expect(opened).toMatchObject({ review: { reviewId }, reviewFindings: [finding] });
+        expect(JSON.stringify(opened)).not.toContain('Private ');
+        const comments = await app.inject({ method: 'GET', url: `/v1/reviews/comments/${comment.id}`, headers });
+        expect(comments.statusCode, comments.body).toBe(403);
+        await expect(remoteResult('review.get', { reviewId: foreignReviewId }, headers))
+            .resolves.toMatchObject({ errorCode: 'review_not_found' });
+        await expect(remoteResult('review.get', { reviewId: emptyReviewId }, headers))
+            .resolves.toMatchObject({ review: { reviewId: emptyReviewId }, reviewFindings: [] });
+
+        const signIn = await auth.createToken(owner.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const directHeaders = { authorization: `Bearer ${signIn}` };
+        const contentRequest = { reviewId, includeContentArtifact: true };
+        const legacy = await direct('review.get', contentRequest, directHeaders);
+        expect(legacy.statusCode, legacy.body).toBe(200);
+        expect(legacy.json()).not.toHaveProperty('reviewFindings');
+        const tag = computeReviewContentArtifactTagV1(legacy.json().contentArtifact);
+        const nextFinding = { ...finding, id: 'finding-2' };
+        await operations.create({ ...principal, input: { ...scope, finding: nextFinding, body: 'Private second finding discussion',
+            clientMutationId: randomUUID() } });
+        const projected = await direct('review.get', { ...contentRequest, knownContentArtifactTag: tag },
+            { ...directHeaders, accept: REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1 });
+        expect(projected.statusCode, projected.body).toBe(200);
+        expect(projected.json()).toMatchObject({
+            contentArtifactUnchanged: true,
+            reviewFindings: expect.arrayContaining([finding, nextFinding]),
+        });
+        expect(projected.json().reviewFindings).toHaveLength(2);
     });
 
     it('requires edit access for a PAT reviewer write and hides a foreign Review', async () => {

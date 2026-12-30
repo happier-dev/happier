@@ -511,12 +511,16 @@ export function requiresReviewWorkflowCompositionV1(input: Readonly<{
 type ReviewInvocationIdentity = Pick<ExternalActionExecutionAuthorizationBindingV1,
   'serverIdentityId' | 'accountId' | 'machineId' | 'installationId' | 'requestId' | 'requestEnvelopeDigest'>;
 
-export function isSealedLimitedTokenReviewBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1 | undefined) {
-  return binding !== undefined && 'credentialId' in binding && binding.accountEncryptionMode === 'e2ee'
+function isLimitedTokenReviewBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  return 'credentialId' in binding
     && binding.accountId === binding.custodianAccountId && binding.installationId !== undefined
     && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
     && binding.grant.oauth === undefined && binding.grant.targets === null && isApiTokenGrantRestrictedV1(binding.grant)
     && isApiTokenGrantActionAllowedV1(binding.grant, REVIEW_START_ACTION_ID_V1);
+}
+
+export function isSealedLimitedTokenReviewBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1 | undefined) {
+  return binding?.accountEncryptionMode === 'e2ee' && isLimitedTokenReviewBindingV1(binding);
 }
 
 function limitedTokenReviewNamespace(binding: ExternalActionExecutionAuthorizationBindingV1) {
@@ -542,6 +546,15 @@ export function matchesSealedLimitedTokenReviewIdV1(
 /** The generated Workflow has one Run identity for the admitted Review. */
 export function deriveAdmittedReviewWorkflowRunIdV1(reviewId: string): string {
   return deriveWorkflowReplacementId([REVIEW_START_ACTION_ID_V1, reviewId, 'workflow']);
+}
+
+/** The built-in Workflow consumes the first round of the Review created by this admitted start. */
+export function readLimitedTokenReviewWorkflowV1(binding: ExternalActionExecutionAuthorizationBindingV1 | undefined) {
+  if (binding?.actionId !== REVIEW_START_ACTION_ID_V1
+    || (binding.accountEncryptionMode !== 'plain' && binding.accountEncryptionMode !== 'e2ee')
+    || !isLimitedTokenReviewBindingV1(binding)) return;
+  const reviewId = deriveAdmittedDetachedReviewIdV1(binding);
+  return { binding, reviewId, runId: deriveAdmittedReviewWorkflowRunIdV1(reviewId) };
 }
 
 /** One Review identity for the original signed invocation, including a retry of it. */

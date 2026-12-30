@@ -1,5 +1,5 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { readSealedReviewWorkflowBindingV1 } from '@happier-dev/protocol/actions/executor/hostRootInputCredentialAction';
+import { readAdmittedLimitedTokenReviewWorkflowV1 } from '@happier-dev/protocol/actions/executor/hostRootInputCredentialAction';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
@@ -16,11 +16,16 @@ export function admitAcceptedWorkflowRunAuthorization<T extends object | undefin
   return authorization;
 }
 
-export function readAcceptedSealedReviewWorkflow(context: ActionExecutorContext) {
+export function readAcceptedLimitedTokenReviewWorkflow(context: ActionExecutorContext) {
   const root = context.externalActionExecutionAuthorization;
   const caller = context.actionCaller;
   if (!root || caller?.kind !== 'workflowRun' || acceptedWorkflowRunAuthorizations.get(root) !== caller.runId) return;
-  return readSealedReviewWorkflowBindingV1(context);
+  return readAdmittedLimitedTokenReviewWorkflowV1(context)?.binding;
+}
+
+export function readAcceptedSealedReviewWorkflow(context: ActionExecutorContext) {
+  const binding = readAcceptedLimitedTokenReviewWorkflow(context);
+  if (binding?.accountEncryptionMode === 'e2ee') return binding;
 }
 
 export function isAcceptedWorkflowRunAuthorization(authorization: object): boolean {

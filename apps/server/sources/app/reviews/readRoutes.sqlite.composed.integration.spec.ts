@@ -1618,13 +1618,15 @@ describe('Review read Actions through authenticated HTTP', () => {
         const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }));
         const read = () => executor.execute('review.get', { reviewId },
             { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true });
-        expect(await read()).toMatchObject({ ok: true, result: {
+        const opened = await read();
+        expect(opened).toMatchObject({ ok: true, result: {
             review: { state: 'completed', currentRoundOrdinal: 2, counts: {
                 total: 51, needsDecision: 1, findingsBySeverity: { blocker: 1, medium: 50 }, blockingCount: 1,
             } },
             human: { roundOrdinal: 2, requests: [{ required: true, roundOrdinal: 2 }],
                 verdicts: [{ roundOrdinal: 1, verdict: 'approve' }], needsYou: { requestedVerdict: true, needsYou: true } },
         } });
+        expect(opened).not.toHaveProperty('result.reviewFindings');
         await db.reviewVerdict.create({ data: { reviewId, roundOrdinal: 2, accountId: owner.id, verdict: 'request_changes' } });
         await db.reviewComment.update({ where: { id: pending.id }, data: { reviewTriageStatus: 'reject' } });
         expect(await read()).toMatchObject({ ok: true, result: {

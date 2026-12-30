@@ -87,7 +87,7 @@ import type { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
 import type { isServerFeaturesProbeRetryable, CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { ExecutionRunActionTransportOptions } from './cliActionDeps/types';
 import type { CliMachineActionCall } from './cliActionDeps/machineTransport';
-import { readAcceptedSealedReviewWorkflow } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
+import { readAcceptedLimitedTokenReviewWorkflow } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import type { CliWorkflowRunStorage } from './workflowRunStorage';
 import type { SessionPullRequestBindingResultV1 } from '@happier-dev/channels-protocol/v1';
 import type { WorkflowIngressContextV1 } from '@happier-dev/protocol';
@@ -1152,9 +1152,9 @@ export function createCliWorkflowFamily(
       if (!combined && runId
         && (args.actionId === 'workflow.run.get' || args.actionId === 'workflow.run.invocations.list')
         && typeof args.input === 'object' && args.input !== null && 'runId' in args.input && args.input.runId === runId) {
-        const sealedReview = caller?.kind === 'workflowRun' && caller.runId === runId
-          && readAcceptedSealedReviewWorkflow(args.context);
-        const credentials = sealedReview ? params.installedCredentials ?? params.credentials
+        const admittedReview = caller?.kind === 'workflowRun' && caller.runId === runId
+          && readAcceptedLimitedTokenReviewWorkflow(args.context);
+        const credentials = admittedReview ? params.installedCredentials ?? params.credentials
           : args.context.approvedActionReplay ? params.readWorkflowApprovalRunCredentials?.(args.context) : undefined;
         if (credentials) {
           // The effect keeps its original proof. Internal scope reads open the exact accepted Run with its Account custody.

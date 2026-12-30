@@ -1,7 +1,7 @@
 import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { MACHINE_OWNER_SHARE_WRITE_INCOMPLETE } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
-import { isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_GET_ACTION_ID_V1, isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { splitCommunityIndexPublisherRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { CliPrivateLabelError, createCliPrivateLabelActionOpener, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
@@ -63,7 +63,7 @@ import { buildPublicProfileSnapshot } from '@happier-dev/protocol/account/public
 import { bindHomeDomainHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { bindSessionAccessActionHttpRequestV1, projectSessionAccessGrantCredentialRefusalV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
-import { openReviewGetHeaderV1, ReviewGetRequestV1Schema, ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { openReviewGetHeaderV1, REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1, ReviewGetRequestV1Schema, ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { MachineAccessGrantsListResultV1Schema, MachineAccessMutationResultV1Schema, MachineAccessPrepareKeysInputV1Schema, MachineAccessRefusalV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachinePoolWireInputSchemasV1, type MachinePoolWireInputV1, MachinePoolWireOutputSchemasV1, openMachinePoolActionOutputV1, machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
@@ -2103,7 +2103,8 @@ export function createAccountServerActionDeps(input: Readonly<{
       }
       // Both ordinary Home Actions and sealed Review transport use this HTTP settlement owner.
       const requestHome = async (request: Readonly<{ method: string; path: string; body?: unknown }>,
-        outputSchema: z.ZodMiniType, sideEffectClass: ReturnType<typeof getActionSpec>['sideEffectClass']): Promise<unknown> => {
+        outputSchema: z.ZodMiniType, sideEffectClass: ReturnType<typeof getActionSpec>['sideEffectClass'],
+        acceptProjection?: string): Promise<unknown> => {
         if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
           return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
         }
@@ -2112,7 +2113,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         const binding = actionContext.externalActionExecutionAuthorization?.binding;
         // The metadata check runs inside the comment Action with the same native Account sign-in.
         // A signed comment operation is not itself a proof for the public review.get Action.
-        const nativeCommentScopeRead = reviewCommentScope && actionId === 'review.get'
+        const nativeCommentScopeRead = reviewCommentScope && actionId === REVIEW_GET_ACTION_ID_V1
           && sideEffectClass === 'read' && !actionContext.externalActionCredential
           && binding && 'authentication' in binding
           && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
@@ -2127,7 +2128,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           ...(request.body === undefined ? {} : { body: request.body }),
         });
         if (!requestHeaders.ok) return externalActionHeaderRefusalFailure(requestHeaders);
-        const accept = leveledSessionSettingsHttpProjectionForOutputSchemaV1(outputSchema);
+        const accept = acceptProjection ?? leveledSessionSettingsHttpProjectionForOutputSchemaV1(outputSchema);
         const dispatch = await dispatchAccountServerActionHttpRequest({
           headers: requestHeaders.headers,
           method: request.method,
@@ -2386,7 +2387,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         organizationInput = prepared.request;
       }
       const authorization = actionContext.externalActionExecutionAuthorization;
-      const reviewRead = actionId === 'review.get' ? ReviewGetRequestV1Schema.parse(actionInput) : undefined;
+      const reviewRead = actionId === REVIEW_GET_ACTION_ID_V1 ? ReviewGetRequestV1Schema.parse(actionInput) : undefined;
       const sealedReview = reviewRead && isSealedLimitedTokenReviewIdV1(reviewRead.reviewId)
         && isProvenLimitedTokenReview(authorization, actionId)
         ? { binding: authorization.binding, reviewId: reviewRead.reviewId } : undefined;
@@ -2397,13 +2398,15 @@ export function createAccountServerActionDeps(input: Readonly<{
       const request = preparedRequest ? bindPublicProfilePreparedHttpRequestV1(actionId, preparedRequest)
         : bindHomeDomainActionHttpRequestV1(actionId, organizationInput);
       await organizationDisplay?.assertCurrent();
+      const acceptProjection = reviewRead && !sealedReview && !reviewCommentScope
+        ? REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1 : undefined;
       const answered = await requestHome(request, homeDomainActionOutputSchemaV1(actionId, preparedRequest),
-        getActionSpec(actionId).sideEffectClass);
+        getActionSpec(actionId).sideEffectClass, acceptProjection);
       const refusal = parseActionExecuteFailure(answered);
       // This Action is one Home request, and the Home refused the caller before running it.
       const settled = refusal?.errorCode === 'present_user_required' && refusal.effectAttempted !== true
         ? { ...refusal, effectAttempted: false } : answered;
-      if (actionId === 'review.get') {
+      if (actionId === REVIEW_GET_ACTION_ID_V1) {
         const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
         const installed = input.installedReviewCredentials;
         const requester = authorization?.binding.accountId ?? actionContext.runtimeAccountId;

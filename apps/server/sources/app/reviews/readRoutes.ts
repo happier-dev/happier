@@ -2,7 +2,7 @@ import { z } from 'zod/mini';
 import {
     ReviewCommentReadErrorV1Schema, REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1, ReviewListHttpBodyV1Schema, ReviewListResponseV1Schema,
     REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, ReviewGetHttpBodyV1Schema, ReviewGetHttpResponseV1Schema,
-    REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, ReviewContentArtifactTagV1Schema, computeReviewContentArtifactTagV1,
+    REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1, REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, ReviewContentArtifactTagV1Schema, computeReviewContentArtifactTagV1,
     ReviewHistoryRequestV1Schema, ReviewHistoryResponseV1Schema,
 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { isApiTokenGrantActionAllowedV1, isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -23,6 +23,7 @@ import { resolveReviewAccessInTx, reviewNotFoundInTx } from './reviewAccess';
 import { readAdmittedReviewHumanStateInTx } from './reviewHumanService';
 import { reviewHumanErrorBody, reviewHumanErrorHttpStatus } from './reviewHumanRoutes';
 import { ReviewCommentOperationError } from './comments/errors';
+import { readAdmittedReviewFindingsInTx } from './comments/store';
 import { resolveReviewCreationPolicyInTx } from './reviewCreationPolicy';
 
 const ReadErrorSchema = z.union([
@@ -54,6 +55,7 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
     authentication?: SessionAccessAuthentication;
     reviewId: string;
     includeContentArtifact: boolean;
+    includeFindings?: boolean;
     includeHeaderArtifact?: boolean;
     knownContentArtifactTag?: string;
 }>) {
@@ -70,23 +72,25 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
             pendingDecisionCount: countsById.get(access.reviewId)?.needsDecision ?? 0,
         } });
     const review = projectAdmittedReviewDetail(access, countsById.get(access.reviewId) ?? { total: 0, needsDecision: 0 });
+    const findings = input.includeFindings ? await readAdmittedReviewFindingsInTx(tx, access) : undefined;
+    const detail = { review, human, ...(findings === undefined ? {} : { reviewFindings: findings }) };
     if (deferContentBody) {
         const admittedHeader = access.header?.ok ? access.header.artifact : null;
         const projectedHeader = admittedHeader ? projectArtifactHttpHeaderRead(admittedHeader) : null;
         if (projectedHeader && input.knownContentArtifactTag === computeReviewContentArtifactTagV1(projectedHeader)) {
-            return { review, human, contentArtifactUnchanged: true as const,
+            return { ...detail, contentArtifactUnchanged: true as const,
                 ...(input.includeHeaderArtifact ? { headerArtifact: projectedHeader } : {}) };
         }
         const loadedBody = admittedHeader
             ? (await readBodiesForAdmittedArtifactHeadersInTx(tx, new Map([[admittedHeader.id, admittedHeader]])))[0]
             : undefined;
-        return { review, human,
+        return { ...detail,
             ...(loadedBody ? { contentArtifact: projectArtifactHttpRead(loadedBody) } : {}),
             ...(input.includeHeaderArtifact ? { headerArtifact: loadedBody ? projectArtifactHttpHeaderRead(loadedBody) : null } : {}) };
     }
     const content = access.content;
     const header = content ?? access.header;
-    return { review, human,
+    return { ...detail,
         ...(content?.ok ? { contentArtifact: projectArtifactHttpRead(content.artifact) } : {}),
         ...(input.includeHeaderArtifact ? { headerArtifact: header?.ok ? projectArtifactHttpHeaderRead(header.artifact) : null } : {}) };
 }
@@ -142,8 +146,8 @@ export function registerReviewReadRoutes(app: Fastify) {
         } catch (error) { sendReadError(reply, error); return reply; }
     });
 
-    app.post(homeDomainActionPathForMethod('review.get', 'POST'), {
-        config: { allowApiToken: true, allowAdmittedRemoteMcpAction: 'review.get' },
+    app.post(homeDomainActionPathForMethod(REVIEW_GET_ACTION_ID_V1, 'POST'), {
+        config: { allowApiToken: true, allowAdmittedRemoteMcpAction: REVIEW_GET_ACTION_ID_V1 },
         preHandler: app.authenticate,
         attachValidation: true,
         schema: {
@@ -164,6 +168,8 @@ export function registerReviewReadRoutes(app: Fastify) {
                 authentication: readSessionAccessAuthenticationFromRequest(request),
                 reviewId: request.body.reviewId,
                 includeContentArtifact: !!request.query[REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1],
+                includeFindings: request.admittedInternalActionId === REVIEW_GET_ACTION_ID_V1
+                    || request.headers.accept === REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1,
                 includeHeaderArtifact: !!request.query[REVIEW_GET_HEADER_ARTIFACT_QUERY_V1],
                 knownContentArtifactTag: request.query[REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1],
             })));

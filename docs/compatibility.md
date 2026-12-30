@@ -1343,6 +1343,12 @@ retain their existing formats.
 
 ## Review start and replay (unreleased 0.3)
 
+The existing `review.get` Action response can carry published findings for plain
+Reviews. An empty `reviewFindings` array represents a readable result with no
+findings. Older Homes omit the field. Machine-forwarded Action reads request the
+plain findings projection through HTTP content negotiation so older consumers of
+the Review HTTP route keep their existing response shape.
+
 Review starts and retained Workflow inputs can carry tool selection and coding
 prompt behavior on Agent reviewers. A reviewer choice takes precedence over
 the Review choice, which takes precedence over the Preset. Both fields are

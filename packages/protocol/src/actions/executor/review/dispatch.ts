@@ -21,7 +21,7 @@ import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput, resolveSe
 import { readOtherPersonRecordRefusal } from '../sessionListAccess.js';
 import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { readRecord, hasOwn } from '../../../inputs/inputRecords.js';
-import { deriveAdmittedDetachedReviewIdV1, deriveAdmittedReviewWorkflowRunIdV1, isSealedLimitedTokenReviewBindingV1, mergeReviewSessionConfigOptionsV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, reviewTranscriptReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
+import { deriveAdmittedDetachedReviewIdV1, isSealedLimitedTokenReviewBindingV1, mergeReviewSessionConfigOptionsV1, readLimitedTokenReviewWorkflowV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, reviewTranscriptReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, SessionTranscriptGetResultSchema } from '../../specs/session/transcript.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission } from '../callerContext.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES } from '../../executionRunActionPermissionMode.js';
@@ -705,7 +705,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           // Resolve display content once from each selected Session's own Home.
           // Later rounds retain these identities with the admitted roster in the Artifact.
           const sealedStart = isSealedLimitedTokenReviewBindingV1(signedStart) ? signedReviewId : undefined;
-          const composedRunId = sealedStart ? deriveAdmittedReviewWorkflowRunIdV1(sealedStart) : globalThis.crypto.randomUUID();
+          const composedRunId = readLimitedTokenReviewWorkflowV1(signedStart)?.runId ?? globalThis.crypto.randomUUID();
           const startedAt = Date.now();
           const executableReviewerIds = reviewReviewerIdsForStartV1(reviewInput);
           const reviewStart: Omit<ReviewRoundStartV1, 'title' | 'startedAt' | 'signal'> = { reviewId: signedReviewId ?? globalThis.crypto.randomUUID(),

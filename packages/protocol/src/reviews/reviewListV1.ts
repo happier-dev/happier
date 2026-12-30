@@ -175,6 +175,7 @@ export const ReviewListResponseV1Schema = z.strictObject({
 });
 export type ReviewListResponseV1 = z.infer<typeof ReviewListResponseV1Schema>;
 
+export const REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1 = 'application/vnd.happier.review-findings.v1+json';
 export const REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1 = 'includeContentArtifact';
 export const REVIEW_GET_HEADER_ARTIFACT_QUERY_V1 = 'includeHeaderArtifact';
 export const REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1 = 'knownContentArtifactTag';
@@ -202,6 +203,7 @@ export const ReviewGetResponseV1Schema = z.strictObject({
   reviewHeader: z.optional(z.nullable(ReviewGetHeaderV1Schema)),
   /** Opened on the computer that created the Review, carried only inside the sealed Action reply. */
   reviewContent: z.optional(ReviewArtifactBodyV1Schema),
+  /** Omitted when unavailable; an empty array means the readable Review has no findings. */
   reviewFindings: z.optional(z.array(ReviewFindingContentSchema)),
 });
 export const ReviewGetHttpResponseV1Schema = z.strictObject({
@@ -209,6 +211,7 @@ export const ReviewGetHttpResponseV1Schema = z.strictObject({
   human: ReviewGetResponseV1Schema.shape.human,
   contentArtifact: ReviewGetResponseV1Schema.shape.contentArtifact,
   contentArtifactUnchanged: ReviewGetResponseV1Schema.shape.contentArtifactUnchanged,
+  reviewFindings: ReviewGetResponseV1Schema.shape.reviewFindings,
   headerArtifact: z.optional(z.nullable(ArtifactHttpHeaderReadV1Schema)),
 });
 export type ReviewGetHttpResponseV1 = z.infer<typeof ReviewGetHttpResponseV1Schema>;
