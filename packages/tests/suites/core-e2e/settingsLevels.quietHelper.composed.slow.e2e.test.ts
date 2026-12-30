@@ -14,6 +14,7 @@ import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openPr
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TranscriptRawRecordV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { WorkerUpdateV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { TEAM_CREATE_ACTION_ID_V1, TEAM_MEMBER_ADD_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 
@@ -174,8 +175,9 @@ async function quietReports(execute: Execute, sessionId: string, runId: string) 
     // A running Session's host writes its events in the Agent's envelope.
     const event = content.type === 'event' ? content.data
       : content.type === 'acp' && content.data.type === 'event' ? content.data.data : undefined;
-    if (!event || typeof event !== 'object' || !('type' in event) || event.type !== 'worker-update' || event.update.workerId !== runId || event.update.wake !== 'quiet') return [];
-    return [{ id: item.id, createdAt: item.createdAt, ...event.update }];
+    if (!event || typeof event !== 'object' || !('type' in event) || event.type !== 'worker-update' || !('update' in event)) return [];
+    const update = WorkerUpdateV1Schema.parse(event.update);
+    return update.workerId === runId && update.wake === 'quiet' ? [{ id: item.id, createdAt: item.createdAt, ...update }] : [];
   });
 }
 
