@@ -81,7 +81,7 @@ it('removes one missing Session without clearing the other saved target', async 
     let grant = saved;
     function Host() {
         const [value, setValue] = React.useState(saved);
-        return <ApiTokenGrantPickerBody picker="targets" value={value}
+        return <ApiTokenGrantPickerBody picker="targets" name="Zed" value={value}
             onChange={(next) => { grant = next; setValue(next); }} onPickerChange={() => {}} />;
     }
     const screen = await renderScreen(<Host />);
@@ -98,7 +98,7 @@ describe('choosing a token’s Actions', () => {
 
     it('offers an unselected MCP-only Action in consent and saved assistant access, with API keys excluded', async () => {
         const id = MANAGED_SESSION_HOOKS_ACTION_ID_V1;
-        const consent = await renderScreen(<ApiTokenGrantPickerBody picker="actionList" audience="mcp"
+        const consent = await renderScreen(<ApiTokenGrantPickerBody picker="actionList" name="Zed" audience="mcp"
             value={custom} onChange={() => {}} onPickerChange={() => {}} />);
         await act(async () => { consent.findByTestId(`${PICKER}.search`)!.props.onChangeText(id); });
         expect(consent.findByTestId(row(id))).toBeTruthy();
