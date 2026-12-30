@@ -180,6 +180,18 @@ export type FilesPaneTranslations = Readonly<{
         connectedEditorCannotLoad: string;
         connectedEditorFormat: string;
         connectedEditorConnection: string;
+        connectedEditorNoKey: string;
+        connectedEditorNoKeyFix: string;
+        connectedEditorNoAnswer: string;
+        connectedEditorNoAnswerFix: string;
+        connectedEditorSignedOut: string;
+        connectedEditorSignedOutFix: string;
+        connectedEditorTwice: string;
+        connectedEditorTwiceFix: string;
+        connectedEditorNotEditor: string;
+        connectedEditorNotEditorFix: string;
+        connectedEditorOtherAddress: string;
+        connectedEditorOtherAddressFix: string;
         connectedEditorMacro: string;
         connectedEditorStopped: string;
         connectedEditorStoppedSaved: string;
@@ -449,6 +461,18 @@ export const filesPaneTranslationsEnglish = { en: {
             connectedEditorCannotLoad: "Your document editor couldn’t open this file.",
             connectedEditorFormat: "Your document editor can’t open this kind of file.",
             connectedEditorConnection: "Your document editor can’t be used right now.",
+            connectedEditorNoKey: "Your Collabora server doesn’t sign its requests.",
+            connectedEditorNoKeyFix: "Add a proof key to it, then try again.",
+            connectedEditorNoAnswer: "Your document editor doesn’t answer.",
+            connectedEditorNoAnswerFix: "Check that its server is running.",
+            connectedEditorSignedOut: "Your document editor is no longer connected.",
+            connectedEditorSignedOutFix: "Connect it again in Settings.",
+            connectedEditorTwice: "This document editor is connected twice.",
+            connectedEditorTwiceFix: "Remove one of the two in Settings.",
+            connectedEditorNotEditor: "This address doesn’t lead to a working document editor.",
+            connectedEditorNotEditorFix: "Check its server, or the address in Settings.",
+            connectedEditorOtherAddress: "Your document editor gives out a different address.",
+            connectedEditorOtherAddressFix: "Its server has to use the address you connected.",
             connectedEditorMacro: "This file has macros, so your document editor can’t open it.",
             connectedEditorStopped: "Your document editor stopped.",
             connectedEditorStoppedSaved: "Your last save is here. Anything you typed after it may be missing.",

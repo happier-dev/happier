@@ -25,6 +25,12 @@ const NEWS: Readonly<Record<string, ConnectedEditorNews>> = {
     cannotLoad: { kind: 'notOpened', why: 'cannotLoad' },
     format: { kind: 'notOpened', why: 'format' },
     connection: { kind: 'notOpened', why: 'connection' },
+    noKey: { kind: 'notOpened', why: 'noKey' },
+    noAnswer: { kind: 'notOpened', why: 'noAnswer' },
+    signedOut: { kind: 'notOpened', why: 'signedOut' },
+    twice: { kind: 'notOpened', why: 'twice' },
+    notEditor: { kind: 'notOpened', why: 'notEditor' },
+    otherAddress: { kind: 'notOpened', why: 'otherAddress' },
     stoppedNone: { kind: 'stopped', lastSave: 'none' },
     stoppedSaved: { kind: 'stopped', lastSave: 'saved' },
 };

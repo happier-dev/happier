@@ -10,7 +10,9 @@ export type ConnectedEditorLaunch = Readonly<{
 export type ConnectedEditorIdentity = Readonly<{ title: string; destination: string }>;
 
 /** Why the document never opened there. The file is unchanged in each. */
-export type ConnectedEditorNotOpened = 'unreachable' | 'cannotLoad' | 'format' | 'macro' | 'connection' | 'https';
+export type ConnectedEditorNotOpened = 'unreachable' | 'cannotLoad' | 'format' | 'macro' | 'connection' | 'https'
+    /** The server doesn't sign its requests · doesn't answer · has no connection here, or two · isn't an editor · names another address. */
+    | 'noKey' | 'noAnswer' | 'signedOut' | 'twice' | 'notEditor' | 'otherAddress';
 
 /** While one of these holds, the editor stands in the file's place. */
 export type ConnectedEditorStage =
@@ -55,6 +57,17 @@ const NOT_OPENED_CODES: Readonly<Record<string, ConnectedEditorNotOpened>> = {
     office_editor_provider_unavailable: 'connection',
     office_editor_connection_unavailable: 'connection',
     office_editor_https_required: 'https',
+    office_editor_account_not_connected: 'signedOut',
+    office_editor_account_reconnect_required: 'signedOut',
+    office_editor_account_ambiguous: 'twice',
+    office_editor_destination_invalid: 'notEditor',
+    office_editor_same_origin_refused: 'notEditor',
+    office_editor_discovery_unavailable: 'notEditor',
+    office_editor_discovery_unreachable: 'noAnswer',
+    office_editor_discovery_http_error: 'notEditor',
+    office_editor_discovery_host_mismatch: 'otherAddress',
+    office_editor_discovery_proof_missing: 'noKey',
+    office_editor_discovery_format_unavailable: 'format',
     office_editor_format_unsupported: 'format',
     office_editor_macro_content: 'macro',
     office_editor_load_failed: 'cannotLoad',
