@@ -1,3 +1,12 @@
+import type { Socket } from 'socket.io';
+import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, SERVICE_DATABASE_FINDING_SOCKET_EVENT } from '@happier-dev/database-protocol';
+import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { createLocalServiceActionConfirmationNonceV1, LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
+import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
+import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
+import { createFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
@@ -57,6 +66,86 @@ describe('admitted requester Event publisher', () => {
             env: { HAPPIER_SQL_TELEMETRY: '1' } });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('reopens a teammate finding report after a reconnect, for Start and managed Restart', async () => {
+        const requester = await db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain', publicKey: null } });
+        const custodian = await db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain', publicKey: null } });
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const keyPair = tweetnacl.sign.keyPair();
+        await createTrustedMachineInstallation({ accountId: custodian.id, machineId, installationId, keyPair });
+        await db.machine.update({ where: { id: machineId }, data: {
+            metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/custodian', happyHomeDir: '/home/custodian/.happier' }),
+            daemonState: encodePlainMachineStoredContent({ status: 'running' }),
+            dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+        } });
+        const grant = await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
+            machineId, principal: { kind: 'account', accountId: requester.id }, level: 'admin' }));
+        expect(grant.kind).toBe('saved');
+        const admission = await resolveMachineAdmission({ actorAccountId: requester.id, machineId, requiredRole: 'use' });
+        if (admission.kind !== 'admitted') throw new Error(`Expected admitted requester: ${admission.code}`);
+        const serverIdentityId = await getOrCreateServerIdentityId();
+        const workspaceId = randomUUID();
+        const target = { kind: 'machine' as const, machineId };
+        const rootPath = '/checkout';
+        const serviceId = 'application';
+        const declaration = { workspaceRefId: workspaceId, selection: { kind: 'manifest' as const, name: serviceId } };
+        const start = DaemonLocalServiceLauncherStartRequestV1Schema.parse({ machineId, targetId: serviceId,
+            workspace: { serverId: serverIdentityId, workspaceId, rootPath, machineId }, declaration });
+        const restart = { requestId: randomUUID(), action: 'restart_managed' as const, force: false,
+            target: { kind: 'managed_service' as const, machineId, managedServiceId: randomUUID(),
+                workspaceId, cwd: rootPath, declaration },
+            expectedEffectDigest: 'a'.repeat(64) };
+        const restartInput = LocalServiceActionRequestV1Schema.parse({
+            ...restart, confirmationNonce: createLocalServiceActionConfirmationNonceV1(restart),
+        });
+        const member = { kind: 'worktree' as const, accountId: requester.id, installationId, projectKey: 'project',
+            workspace: { serverId: serverIdentityId, machineId, rootPath, workspaceId },
+            source: { kind: 'service' as const, serviceId, variable: 'DATABASE_URL' } };
+        const sourceScope = { serverId: serverIdentityId, machineId };
+        let retiredLease: string | undefined;
+        for (const [actionId, input] of [[LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, start],
+            [LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1, restartInput]] as const) {
+            const requestId = randomUUID();
+            const envelope = { v: 1 as const, requestId, target, input };
+            const authorization = await auth.mintExternalActionExecutionAuthorization({
+                serverIdentityId, accountId: requester.id, authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch },
+                machineId, admittedMachineRole: admission.role, actionId, requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target,
+            });
+            expect(authorization.binding.accountEncryptionMode).toBe('plain');
+            const disconnectHandlers: Array<() => void> = [];
+            const socket = Object.assign(createFakeSocket({ id: randomUUID(), data: { clientType: 'machine-scoped', machineId,
+                [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installationId } }), {
+                once(event: string, handler: () => void) {
+                    if (event === 'disconnect') disconnectHandlers.push(handler);
+                },
+            });
+            machineUpdateHandler(custodian.id, socket as unknown as Socket, { operationSocketBatchLimits: {
+                ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 },
+            }, isMachineSocketCurrent: async () => socket.connected });
+            const receive = getSocketHandler(socket, SERVICE_DATABASE_FINDING_SOCKET_EVENT);
+            const send = async (message: unknown) => new Promise<unknown>(resolve => { void receive(message, resolve); });
+            const open = await send({ kind: 'open', authorizationToken: authorization.token, requestId, member });
+            expect(open, actionId).toMatchObject({ kind: 'opened', id: expect.any(String) });
+            if (!open || typeof open !== 'object' || !('id' in open) || typeof open.id !== 'string') throw new Error('No lease');
+            const observedAt = Date.now();
+            const report = { kind: 'report', id: open.id, finding: {
+                subject: projectAutomationDatabaseFindingSubjectV1(serverIdentityId, member),
+                observationReceivedAt: observedAt, observedDelta: 1,
+                observation: { v: 1, sourceRef: CAPTURED_DATABASE_FINDING_EVENT_REF_V1,
+                    sourceScope, evidenceIdentity: randomUUID(), kind: 'suspected_n_plus_one',
+                    observedWindow: { fromMs: observedAt, toMs: observedAt }, coverage: { status: 'complete' }, summary: { records: 3 } },
+            } };
+            if (retiredLease) await expect(send({ ...report, id: retiredLease })).resolves.toEqual({ kind: 'closed' });
+            await expect(send(report)).resolves.toEqual({ kind: 'reported' });
+            socket.connected = false;
+            for (const disconnect of disconnectHandlers) disconnect();
+            await expect(send(report)).resolves.toEqual({ kind: 'closed' });
+            retiredLease = open.id;
+        }
+    });
 
     it.each(['plain', 'e2ee'] as const)('spends the existing %s requester root while retaining the installed custodian publisher', async encryptionMode => {
         const requester = await db.account.create({ data: { id: randomUUID(), encryptionMode,

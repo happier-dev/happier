@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { ManagedActivityPresenceV1Schema } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { decodeMachineStoredContent, encodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { LOCAL_SERVICE_START_ACTION_ID_V1 } from '@happier-dev/protocol';
+import { LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { ServiceDatabaseFindingSealedReportV1Schema } from '@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1';
 import { DatabaseWorktreeTargetV1Schema } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { CapturedDatabaseFindingV1Schema, SERVICE_DATABASE_FINDING_SOCKET_EVENT,
@@ -372,7 +373,10 @@ function registerServiceDatabaseFindingPublication(userId: string, socket: Socke
                 || member.data.workspace.serverId !== await initializeServerIdentityCache()) return { kind: 'rejected' };
             const accountId = await verifyExternalActionMachinePublicationRequester({
                 authorizationToken: raw.authorizationToken, requestId: raw.requestId, custodianAccountId: userId,
-                machineId, installationId, allowsAdmittedAction: actionId => actionId === LOCAL_SERVICE_START_ACTION_ID_V1,
+                machineId, installationId,
+                // Managed Restart launches its reviewed Start child under the signed Restart authorization.
+                allowsAdmittedAction: actionId => actionId === LOCAL_SERVICE_START_ACTION_ID_V1
+                    || actionId === LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1,
             });
             if (!accountId || accountId === userId || accountId !== member.data.accountId
                 || connection.signal.aborted) return { kind: 'rejected' };
