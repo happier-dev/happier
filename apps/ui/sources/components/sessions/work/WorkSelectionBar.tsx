@@ -110,7 +110,7 @@ function OpenWorkSelectionBar(props: WorkSelectionProps & Readonly<{
 
 const MARKS_MAX = 10;
 const MARKS_MIN_WIDTH = 480;
-const VERB_ICONS = { again: 'arrows-clockwise', accept: 'check-circle', leave: 'minus' } as const;
+const VERB_ICONS = { again: 'arrows-clockwise', next: 'arrow-up', accept: 'check-circle', leave: 'minus' } as const;
 
 /** What fits the chosen pieces; a number stands on it only where it doesn't fit all of them. */
 function PieceVerbs({ verbs, total }: Readonly<{ verbs: WorkPieceVerbs; total: number }>) {

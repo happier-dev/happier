@@ -1,4 +1,5 @@
 import { InternalTaskTransitionOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { ListReorderOutputV1Schema } from '@happier-dev/protocol/actions/listReorderAction';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import type { TodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
@@ -31,6 +32,22 @@ export async function editOwnTask(scope: ServerAccountScope, address: TaskResour
 /** The same for one of several pieces, where each says its own. */
 export function describePieceRefusal(code: string, message?: string): string {
     return code === 'task_version_conflict' ? t('stepIn.pieces.changed') : describeTaskRefusal(code, message);
+}
+
+/** Puts one of the person's own Tasks before every other in their order, which is the order ready Tasks are handed out in. */
+export async function putOwnTaskFirst(scope: ServerAccountScope, address: TaskResourceAddressV1): Promise<string | null> {
+    try {
+        const response = await executeAction('tasks.internal.reorder', { scope: { serverId: scope.serverId, accountId: scope.accountId },
+            sourceId: address.taskId, position: { anchorId: null, placement: 'before' } },
+        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: scope.serverId, expectedAccountId: scope.accountId });
+        if (!response.ok) return describePieceRefusal(response.errorCode, response.error);
+        const result = ListReorderOutputV1Schema.safeParse(response.result).data;
+        if (result?.status === 'applied') return null;
+        return result?.status === 'refused' && (result.reason === 'todo_reorder_stale' || result.reason === 'todo_reorder_conflict') ? t('stepIn.pieces.changed')
+            : describePieceRefusal(result && 'reason' in result ? result.reason : 'invalid_action_output');
+    } catch {
+        return t('errors.operationFailed');
+    }
 }
 
 /** Puts one Task into another state at the version the person saw. The answer names the version that change made. */

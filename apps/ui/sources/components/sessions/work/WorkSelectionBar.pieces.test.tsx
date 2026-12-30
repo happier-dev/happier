@@ -32,10 +32,13 @@ type Task = { state: string; version: number; returnToAccept?: number; claim?: {
 /** The Tasks as the Home keeps them. A pane reads them again after `changed`. */
 let tasks: Record<string, Task>;
 let changed: () => void = () => {};
+/** The person's order of open Tasks. */
+let order: string[];
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 let initial: ReturnType<typeof storage.getState>;
 
 beforeEach(async () => {
+    order = ['Table', 'Cart', 'Form', 'Pages'];
     tasks = {
         Cart: { state: 'ready_for_review', version: 4, returnToAccept: 4 }, Menu: { state: 'ready_for_review', version: 7, returnToAccept: 6 },
         Form: { state: 'unstarted', version: 2 }, Table: { state: 'started', version: 3, claim: { sessionId: 'page' } },
@@ -43,6 +46,12 @@ beforeEach(async () => {
     };
     // The Home answers at the version the person saw, and refuses any other.
     execute.mockReset().mockImplementation(async (action: string, input: { taskId: string; expectedVersion: number; state?: string; claim?: { kind: string } }) => {
+        if (action === 'tasks.internal.reorder') {
+            const { sourceId } = input as unknown as { sourceId: string };
+            if (!order.includes(sourceId)) return { ok: true, result: { status: 'refused', reason: 'todo_reorder_stale' } };
+            order = [sourceId, ...order.filter(id => id !== sourceId)];
+            return { ok: true, result: { status: 'applied' } };
+        }
         if (action !== 'tasks.internal.transition') return { ok: false, errorCode: 'unavailable', error: 'unavailable' };
         const task = tasks[input.taskId]!;
         if (task.version !== input.expectedVersion) return { ok: true, result: { status: 'refused', reason: 'task_version_conflict' } };
@@ -86,7 +95,7 @@ function Pane() {
     const activity = useSessionAgentActivity({ sessionId: 'lead', serverId });
     const sources = useSessionWorkSourcesOwner({ sessionId: 'lead', serverId,
         ownerMetadata: storage.getState().sessions.lead?.metadata ?? null, agentActivity: activity });
-    const facts = Object.entries(tasks).map(([taskId, task]) => ({ title: taskId, task: { address: { ownerAccountId: 'nora', taskId }, ...task } }));
+    const facts = Object.entries(tasks).map(([taskId, task]) => ({ title: taskId, task: { address: { ownerAccountId: 'nora', taskId }, ...task, ...(task.state === 'unstarted' ? { readiness: { ready: true } } : {}) } }));
     const taskItems = { sessionId: 'lead', scope: { serverId, accountId: 'nora' }, items: { linkedRefs: [], complete: true,
         items: new Map(facts.map(item => [buildWorkBoardItemKeyV1({ kind: 'task', pluginId: 'happier.triage', qualifiedId: { serverId, id: item.title } }), item])) } } as unknown as typeof sources.taskItems;
     const { pieces: read } = projectWorkPieces(facts.map(({ title, task }) =>
