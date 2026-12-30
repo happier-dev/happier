@@ -19,7 +19,7 @@ import { resolveSenderPermissionMode } from '@happier-dev/agent-session-host/ses
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { buildSessionReactionWakeMessageV1, SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { formatFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
-import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { withSessionMessageModelSelectionV1, type SessionModelSelection } from '@happier-dev/protocol/providers/model-selection';
 import { NON_BYPASSING_SESSION_PERMISSION_MODES } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import { renderSessionInputContextPromptV1, SessionInputForgeEvidenceV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
@@ -806,6 +806,64 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     expect(harness.queueCalls).toMatchObject([
       { message: { localId: 'held', text: 'held input' }, mode: { modelSelection: { ...ref, modelId: expected, ...(expected === 'working' && !sameRoute ? { endpointTemplateId: 'other' } : {}) } } },
     ]);
+  });
+
+  it('queues an owner message from a stale gateway copy on the newer Session choice during replacement', async () => {
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => JSON.stringify(mode), {
+      batcher: combinePermissionModeQueuedPrompts,
+    });
+    const harness = createSessionHarness();
+    const gateway = {
+      source: 'connected_account',
+      purpose: { consumer: { pluginId: 'example.gateway', localId: 'gateway' }, purpose: 'inference' },
+      endpointTemplateId: 'inference',
+      agentTargetKey: 'agent:happier.agent.codex/codex',
+      modelId: 'gateway-model',
+    } as const;
+    const native = { agentTargetKey: gateway.agentTargetKey, providerConnectionId: null, modelId: 'native-model' };
+    const stale = { v: 2, updatedAt: 42, ref: gateway } as const;
+    let currentChoice: SessionModelSelection = stale;
+    const inFlightSteer = {
+      readSessionModelSelectionIntent: () => currentChoice,
+      readSavedNativeModelSelection: () => native,
+      readActiveModelSelection: () => null,
+      isTurnInFlight: () => false,
+      supportsInFlightSteer: () => false,
+      steerText: async () => {},
+      registerProviderAcceptedEffect: () => {},
+    };
+    registerPermissionModeMessageQueueBinding({
+      session: harness.session, agentTargetKey: gateway.agentTargetKey, queue,
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {}, inFlightSteer,
+    });
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({
+      v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner',
+    });
+    const authority = settleSessionInputRequestV1({
+      request: buildTrustedHostSessionInputAdmissionV1('ui').request,
+      currentSessionPermissionCeiling: 'default', inputAdmissionReceipt,
+    });
+
+    // The replacement has committed its choice and the previous runtime no longer has an active model.
+    currentChoice = { v: 1, updatedAt: 43, ref: native };
+    const later = { ...stale, updatedAt: 44, ref: { ...gateway, modelId: 'picked-after-replacement' } };
+    for (const [localId, selection, sentAgainAfterRefusal] of [
+      ['stale-device', stale, false],
+      ['later-choice', later, true],
+    ] as const) {
+      harness.emit({
+        role: 'user', content: { type: 'text', text: localId }, localId, inputAdmissionReceipt,
+        meta: withSessionInputAuthorityV1(withSessionMessageModelSelectionV1({}, selection), authority),
+        ...(sentAgainAfterRefusal ? { sentAgainAfterRefusal: true } : {}),
+      });
+    }
+
+    expect(await queue.waitForMessagesAndGetAsString()).toMatchObject({
+      message: { localIds: ['stale-device'] }, mode: { modelSelection: native },
+    });
+    expect(await queue.waitForMessagesAndGetAsString()).toMatchObject({
+      message: { localIds: ['later-choice'] }, mode: { modelSelection: later.ref },
+    });
   });
 
   it.each([1, 2] as const)('delivers an explicitly retried native ACP V%i input with the newly chosen model before the next queued input', async (version) => {

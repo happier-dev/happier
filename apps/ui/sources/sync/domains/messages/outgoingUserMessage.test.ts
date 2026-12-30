@@ -7,6 +7,8 @@ const initialStorageState = storage.getState();
 describe('outgoing user message projection', () => {
     it.each([
         { source: 'account_provider_connection', providerConnectionId: 'pc_work' },
+        { source: 'connected_account', purpose: { consumer: { pluginId: 'example.gateway', localId: 'gateway' }, purpose: 'inference' },
+            endpointTemplateId: 'inference' },
         { source: 'team_resource', teamId: 'team', resourceId: 'resource',
             expectedResourceRevision: 2, deliveryMode: 'vendor-native' },
     ])('carries the current $source without a native legacy message projection', async ref => {

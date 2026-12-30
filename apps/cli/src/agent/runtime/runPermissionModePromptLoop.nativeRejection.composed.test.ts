@@ -30,6 +30,7 @@ import { bindRequesterSessionCredentialScope } from '@/persistence';
 import type { RunnerAgentSessionRuntimeSource } from './registry/engineRegistry/types';
 import { AgentProviderRequirementsV1Schema, type ProviderBoundModelRef } from '@happier-dev/protocol';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { projectAgentSessionProviderBindingV1, SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { createModelIntentMetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
@@ -924,7 +925,8 @@ describe('native prompt loop non-admission recovery', () => {
         { launched: 'own', picked: 'provider' },
         { launched: 'agent default', picked: 'provider' },
         { launched: 'provider', picked: 'own' },
-    ] as const)('starts on the launched $launched model when $picked was picked while it was starting', async ({ launched }) => {
+        { launched: 'provider', picked: 'connected account' },
+    ] as const)('starts on the launched $launched model when $picked was picked while it was starting', async ({ launched, picked }) => {
         const agentId = 'acme-pick-while-starting';
         const agentTargetKey = `backend:${agentId}`;
         const own: ProviderBoundModelRef = { agentTargetKey, providerConnectionId: null, modelId: 'own' };
@@ -933,7 +935,10 @@ describe('native prompt loop non-admission recovery', () => {
         const contributions = createExternalContributionFixtures(agentId);
         const session = createMutableApiSessionClientFixture({ sessionId: 'pick-while-starting',
             metadata: createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0,
-                modelSelectionIntentV1: { v: 1, updatedAt: 2, selection: launched === 'provider' ? own : provider } }) });
+                ...(picked === 'connected account' ? { modelSelectionIntentV2: { v: 2, updatedAt: 2, ref: {
+                    source: 'connected_account', agentTargetKey, modelId: 'account-model', endpointTemplateId: 'responses',
+                    purpose: { consumer: { pluginId: 'example.accounts', localId: 'native' }, purpose: 'inference' },
+                } } } : { modelSelectionIntentV1: { v: 1, updatedAt: 2, selection: launched === 'provider' ? own : provider } }) }) });
         const opened: Array<Readonly<{ connection: string | null; model: string | null | undefined }>> = [];
         const plan = await createNativeAgentRuntimeSessionPlanFixture({
             backend: contributions.backend, agent: contributions.agent, lease: createLease(agentId),
@@ -941,6 +946,9 @@ describe('native prompt loop non-admission recovery', () => {
             sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
             // The daemon prepared nothing for a Provider this process was not launched with.
             prepareManagedProviderBinding: async () => null,
+            // The newer Session choice rules out reauthorizing the previous binding, even though
+            // this startup still holds the exact binding the daemon already admitted for it.
+            prepareProviderBindingReplacement: async () => { throw createProviderErrorV1('provider_binding_changed'); },
             runtime: { sessions: { open: async request => {
                 opened.push({ connection: request.providerBinding?.connectionId ?? null, model: request.configuration.model.value });
                 return { send: async () => ({ status: 'admitted' as const }), watch: () => ({ dispose() {} }), dispose() {} };
@@ -966,6 +974,59 @@ describe('native prompt loop non-admission recovery', () => {
         // The running switch then applies the pick, as for any later one.
         expect(opened).toEqual([launched === 'provider' ? { connection: 'pc_provider', model: 'provider-model' }
             : { connection: null, model: launched === 'own' ? 'own' : 'default' }]);
+    });
+
+    it.each(['chat-model', 'gateway-model'])('opens the stopped Session on its admitted Connected Account gateway when its own sign-in was picked while starting (%s)', async (pickedModelId) => {
+        const agentId = 'acme-gateway-while-starting';
+        const agentTargetKey = `backend:${agentId}`;
+        const directory = '/tmp/gateway-while-starting';
+        const sessionId = 'gateway-while-starting';
+        const purpose = { consumer: { pluginId: 'example.accounts', localId: 'gateway' }, purpose: 'inference' };
+        const launched = { v: 2, updatedAt: 1, ref: {
+            source: 'connected_account', agentTargetKey, modelId: 'gateway-model', endpointTemplateId: 'responses', purpose,
+        } } as const;
+        const picked = { v: 2, updatedAt: 2, ref: {
+            source: 'native', agentTargetKey, modelId: pickedModelId,
+        } } as const;
+        const metadata = createTestMetadata({ modelSelectionIntentV2: picked });
+        const session = createMutableApiSessionClientFixture({ sessionId, metadata });
+        const materialization = { v: 1, kind: 'spawnEnv' } as const;
+        const binding = { source: { kind: 'connected_account', purpose,
+            account: { service: { pluginId: 'example.accounts', localId: 'gateway-key' }, accountId: 'gateway-profile' } },
+            model: { id: launched.ref.modelId, name: 'Gateway model' },
+            upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:8000/v1', credential: 'apiKey' },
+            materialization,
+        } as const;
+        const opened: AgentSessionOpenRequest[] = [];
+        const plan = await createNativeAgentRuntimeSessionPlanFixture({
+            ...createExternalContributionFixtures(agentId), lease: createLease(agentId), createSessionHostServiceOwners,
+            // The daemon carries the admitted Connected Account in managed custody for an ordinary runner.
+            // The initial host receives no materialized Provider handoff or replacement binding.
+            prepareManagedProviderBinding: async () => ({
+                handoff: { v: 1, materialization, providerBinding: binding, selection: launched.ref },
+                environmentOverlay: [], additionalRedactionValues: [],
+                transformAgentChildLaunchEnvironment: environment => environment, cleanup: () => undefined,
+            }),
+            runtime: { sessions: { async open(request) {
+                opened.push(request);
+                return { send: async () => ({ status: 'admitted' }), watch: () => ({ dispose() {} }), dispose() {} };
+            } } },
+            sessionInput: buildPluginSessionBindingInput({
+                credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+                directory, backendTarget: { kind: 'backend', backendId: agentId }, startedBy: 'daemon',
+                existingSessionId: sessionId, resume: 'native-conversation', modelSelection: launched,
+            }),
+        });
+        const created = await plan.config.createSessionRuntime({ directory, metadata, machineId: 'machine',
+            session, transcriptSession: session, messageBuffer: new MessageBuffer(), mcpServers: {},
+            permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[GatewayWhileStarting]' }),
+            getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false } as never);
+        try {
+            expect(opened).toMatchObject([{ kind: 'resume', providerBinding: binding,
+                configuration: { model: { value: launched.ref.modelId, updatedAtMs: launched.updatedAt } } }]);
+        } finally {
+            await created.operations.resetOrDisposeRuntime();
+        }
     });
 
     it.each(['rejected', 'unavailable', 'cancelled', 'slow_cleanup'] as const)(

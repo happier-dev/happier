@@ -2287,7 +2287,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             const openingExistingBinding = replacementReason === 'runtime_recovery'
                 || (!replacementReason && (openIntent.kind === 'resume' || sessionInput.resume.existingSessionId !== undefined));
             const replacementSelection = hostRuntimeParams.replacementPersonalModelSelection;
-            const modelSelection = replacementSelection ?? resolvePublicSessionModelSelection({
+            const launchedSelection = hostRuntimeParams.launchModelSelection;
+            const admittedModelSelection = launchedSelection ?? replacementSelection;
+            const modelSelection = admittedModelSelection ?? resolvePublicSessionModelSelection({
                 sessionInput,
                 metadata: hostRuntimeParams.metadata,
             });
@@ -2575,7 +2577,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     hostRuntimeParams.getPermissionMode(),
                     hostRuntimeParams.getWorkspaceWrites,
                     { agent: params.agent, runtimeDescriptorV1, idleCompaction, admittedPermissionIntent,
-                        admittedModelSelection: replacementSelection, nativeSignIn, openingExistingBinding,
+                        admittedModelSelection, nativeSignIn, openingExistingBinding,
                         allowPendingProviderBinding: useRunnerManagedProviderBinding || paidByTeam,
                         ...(resolvedLateSessionConnectedAccounts ? { sessionConnectedAccounts: resolvedLateSessionConnectedAccounts } : {}) },
                 );
@@ -3163,6 +3165,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         runtimeDescriptorV1,
                         idleCompaction,
                         admittedPermissionIntent,
+                        admittedModelSelection,
                         openingExistingBinding,
                         ...(resolvedLateSessionConnectedAccounts ? {
                             sessionConnectedAccounts:

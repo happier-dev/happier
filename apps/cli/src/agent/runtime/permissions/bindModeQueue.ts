@@ -13,7 +13,7 @@ import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputCausa
 import { readSessionInputForgeEvidenceV1, resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { readSessionMessageChoices, type SessionMessageChoices } from '@happier-dev/agents/session/state/metadataWriters';
 import { fitHappierReplaySeedWithinTotalBudget } from '@happier-dev/agents/sessions/replay/happierReplayPrompt';
-import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { readSessionMessageModelSelectionV1, type SessionModelSelection } from '@happier-dev/protocol/providers/model-selection';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isModelRefGrantedV1, isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { SessionModelRef } from '@happier-dev/protocol';
@@ -92,6 +92,8 @@ export type InFlightSteerController = Readonly<{
   isActivePromptModelSelection?: (selection: SessionModelRef) => boolean;
   /** The Session transition owner's model for the next ordinary prompt. */
   readArmedModelSelection?: () => SessionModelRef | null;
+  /** Current Session picker intent, including its original choice time. */
+  readSessionModelSelectionIntent?: () => SessionModelSelection | null;
   /** Saved native picker intent, consulted only when the owner sends refused input again. */
   readSavedNativeModelSelection?: () => SessionModelRef | null;
   /**
@@ -391,16 +393,22 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       if (!modelOverride || modelOverride.kind === 'invalid_structured') return null;
       if (modelOverride.kind === 'structured') {
         const requested = modelOverride.selection;
-        if (message.sentAgainAfterRefusal === true
-          && receipt.success && receipt.data.sessionRelationship === 'owner' && !receipt.data.sentByEmbedVisitor
+        if (receipt.success && receipt.data.sessionRelationship === 'owner' && !receipt.data.sentByEmbedVisitor
           && !message.callerInputConstraints && !receipt.data.callerInputConstraints
           && authority && !authority.sourceSession && isTypedByPerson(authority, receipt.data)) {
-          const current = opts.inFlightSteer?.readArmedModelSelection?.()
-            ?? opts.inFlightSteer?.readSavedNativeModelSelection?.()
-            ?? opts.inFlightSteer?.readActiveModelSelection?.();
-          if (current && current.agentTargetKey === requested.agentTargetKey) return current;
+          const intent = opts.inFlightSteer?.readSessionModelSelectionIntent?.();
+          if (intent?.ref.agentTargetKey === requested.ref.agentTargetKey
+            && intent.updatedAt > 0 && requested.updatedAt > 0 && intent.updatedAt !== requested.updatedAt) {
+            return intent.updatedAt > requested.updatedAt ? intent.ref : requested.ref;
+          }
+          if (message.sentAgainAfterRefusal === true) {
+            const current = opts.inFlightSteer?.readArmedModelSelection?.()
+              ?? opts.inFlightSteer?.readSavedNativeModelSelection?.()
+              ?? opts.inFlightSteer?.readActiveModelSelection?.();
+            if (current && current.agentTargetKey === requested.ref.agentTargetKey) return current;
+          }
         }
-        return requested;
+        return requested.ref;
       }
       const active = opts.inFlightSteer?.readActiveModelSelection?.() ?? null;
       if (!active || active.agentTargetKey !== opts.agentTargetKey) return null;
@@ -989,14 +997,14 @@ function resolveModelOverrideFromUserMessage(
   message: UserMessage,
   agentTargetKey: string | undefined,
 ): Readonly<
-  | { kind: 'structured'; selection: SessionModelRef }
+  | { kind: 'structured'; selection: SessionModelSelection }
   | { kind: 'invalid_structured' }
   | { kind: 'legacy'; modelId: string }
 > | null {
   const structured = readSessionMessageModelSelectionV1(message.meta);
   if (structured.status !== 'absent') {
     return structured.status === 'valid' && structured.selection.ref.agentTargetKey === agentTargetKey
-      ? { kind: 'structured', selection: structured.selection.ref }
+      ? { kind: 'structured', selection: structured.selection }
       : { kind: 'invalid_structured' };
   }
   const raw = message.meta && typeof message.meta === 'object'

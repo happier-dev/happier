@@ -2715,6 +2715,7 @@ async function runHostedSessionRuntime(
       modelTransitionCoordinator?.isActivePromptModelSelection(selection) === true,
     readArmedModelSelection: () => modelTransitionCoordinator?.readArmedSelection() ?? null,
     readSavedNativeModelSelection: () => modelTransitionCoordinator?.readSavedNativeSelection() ?? null,
+    readSessionModelSelectionIntent: () => modelTransitionCoordinator?.readAuthoredModelSelectionIntent() ?? null,
     supportsInFlightSteer: () => runtimeForInFlightSteer?.supportsInFlightSteer?.() === true,
     isProviderNativeCommand: (prompt) => runtimeForInFlightSteer?.isProviderNativeCommand?.(prompt) === true,
     isLocallyAnsweredCommand: (prompt) =>
@@ -4220,16 +4221,16 @@ async function runHostedSessionRuntime(
         agentTargetKey, modelId,
       };
     },
-    readModelSelectionIntent: () => {
+    readModelSelectionIntent: ({ authoredOnly } = {}) => {
       const metadata = heldModelIntent ?? currentLifecycleSession.getMetadataSnapshot();
       const typedIntent = readSessionModelSelectionV2FromMetadata(metadata);
       if (typedIntent) return typedIntent;
       if (metadata?.modelSelectionIntentV2 !== undefined) return null;
       const intent = resolveModelSelectionIntentFromSessionMetadata(metadata, modelTargetKey);
       if (intent) return intent.selection ? { v: 1, updatedAt: intent.updatedAt, ref: intent.selection } : null;
-      // A protected runner receives the admitted launch selection but cannot
-      // read the owner envelope where that intent was committed.
-      return currentLifecycleSession.canWriteOwnerMetadata() ? null : adoptedModelSelection;
+      // A protected runner can use its adopted model for transitions. Its
+      // projection can carry a publication timestamp instead of a choice time.
+      return authoredOnly || currentLifecycleSession.canWriteOwnerMetadata() ? null : adoptedModelSelection;
     },
     startedInTerminal: runtimeOpts.startedBy === 'terminal',
     getRuntimeLifetimeSignal: () => runtime.getRuntimeLifetimeSignal?.(),
@@ -4534,10 +4535,19 @@ async function runHostedSessionRuntime(
             updatedAt: freshUpdatedAt,
             ref: selection,
           });
-          await traceStartupAuthority('model_intent_reconciliation', claimedSession, async () => {
+          // A stopped Session can still be launching its previously admitted Gateway.
+          // Reconcile the newer saved own sign-in before this process can claim Pending.
+          const refreshStartupProvider = !sessionBirth && runtimeOpts.startedBy === 'daemon'
+            && runtimeOpts.existingSessionId === claimedSession.sessionId && claimedSession.hasOwnerMetadataAuthority()
+            && runtimeAuthority.scope === 'account' && initialConnectedAccountSelection !== undefined
+            && startupSeed.modelSelection !== null && startupSeed.modelSelection.updatedAt > 0
+            && (freshTypedIntent ? freshTypedIntent.ref.source === 'native' : freshLegacyIntent?.selection?.providerConnectionId === null)
+            && freshUpdatedAt > startupSeed.modelSelection.updatedAt;
+          const reconciled = await traceStartupAuthority('model_intent_reconciliation', claimedSession, async () => {
             const result = await modelTransitionCoordinator!.submit(freshTypedIntent?.ref ?? selection, {
               source: 'metadata',
               reuseInitialAdmission: true,
+              ...(refreshStartupProvider ? { refreshStartupProvider: true } : {}),
             });
             // Another model picked while this process was starting may need the Agent
             // reopened. It stays armed and the first message applies it.
@@ -4556,7 +4566,12 @@ async function runHostedSessionRuntime(
                 ...(result.failureCause ? { failureCause: result.failureCause } : {}),
               });
             }
+            return result;
           });
+          if (reconciled.startupProviderRefreshAccepted) {
+            void requestRuntimeStop().catch(reportTeardownFailure);
+            return publisherAuthority;
+          }
         }
       }
 
@@ -4643,6 +4658,16 @@ async function runHostedSessionRuntime(
   } else {
     if (!preparation) throw new Error('Session runtime startup requires established Session custody');
     await completeClaimedSessionAuthorityPreparation(claimedSession, await preparation);
+    if (runtimeStopRequested) {
+      await runCleanupSteps([
+        () => modelTransitionCoordinator?.dispose(),
+        () => { modelTransitionOwnerCurrent = false; },
+        unbindProviderInputOutcome,
+        clearAcceptedEffects,
+        disposeRuntimeModelsPublisher,
+      ]).catch(reportTeardownFailure);
+      if (await terminalizeBeforeAgentAdmission()) return;
+    }
     modelTransitionRpc.settle(modelTransitionCoordinator);
   }
   recordStartupPhase('model_authority_publication');

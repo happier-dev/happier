@@ -148,6 +148,7 @@ export function mapRuntimeConfigUpdateOutcomeToSessionModelTransitionApplyResult
 export type HostedSessionModelTransitionResult = SessionModelTransitionResultV1 & Readonly<{
   /** A completed native refusal can retire this exact prompt from Pending. */
   promptInputRejectedBeforeDispatch?: true;
+  startupProviderRefreshAccepted?: true;
 }>;
 
 type Proposal = {
@@ -164,6 +165,7 @@ type Proposal = {
   selection: ProviderBoundModelRef;
   source: 'command' | 'metadata' | 'prompt';
   reuseInitialAdmission?: boolean;
+  refreshStartupProvider?: true;
   applyTiming?: 'immediate' | 'next_prompt';
   runWithActiveSelection: RunPromptWithActiveModelSelection | null;
   effectStarted: boolean;
@@ -401,7 +403,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   /** The Agent whose conversation this is, and whether it already had messages when this run began. */
   conversation?: Readonly<{ agentId: AgentId; hasMessages: boolean }>;
   /** Current durable source, distinct from the route still opened until restart. */
-  readModelSelectionIntent: () => SessionModelSelection | null;
+  readModelSelectionIntent: (options?: Readonly<{ authoredOnly?: boolean }>) => SessionModelSelection | null;
   /** Exact Team selection in the signed runtime snapshot. That projection omits owner metadata timestamps. */
   readAcceptedTeamModelSelection?: () => SessionModelRef | null;
   /** Whether this start left out an account or a key of the person's own because the Provider replaces it. */
@@ -455,6 +457,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
       /** Startup echo of the validated launch handoff; other metadata reauthorizes. */
       reuseInitialAdmission?: boolean;
+      refreshStartupProvider?: true;
       applyTiming?: 'immediate' | 'next_prompt';
       callerInputConstraints?: CallerInputConstraintsV1;
       runWithActiveSelection?: NonNullable<Proposal['runWithActiveSelection']>;
@@ -462,7 +465,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       captureBefore?: boolean;
       expected?: SessionModelMutationExpectedV1;
     }>,
-  ) => Promise<SessionModelTransitionResultV1>;
+  ) => Promise<HostedSessionModelTransitionResult>;
   /**
    * A replacement runtime has opened under this exact already-admitted target.
    * It may refresh non-selection binding facts, but it cannot choose a target.
@@ -478,6 +481,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   readReplacementPersonalModelSelection: () => SessionModelSelection | undefined;
   /** Pending command or Team model intent that needs the next prompt's transition custody. */
   readArmedSelection: () => SessionModelRef | null;
+  /** The current Session model choice and the time it was chosen. */
+  readAuthoredModelSelectionIntent: () => SessionModelSelection | null;
   /** Saved native picker intent for an owner resend, independent of next-prompt arming. */
   readSavedNativeSelection: () => ProviderBoundModelRef | null;
   /** Restore applied intent through this same command queue; callers never guess the active route. */
@@ -1396,7 +1401,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       && connectedAccountSelection === null && desiredModel?.source !== 'team_resource'
       && proposal.selection.providerConnectionId === null
       && (proposal.source === 'command' || explicitModel?.ref.source === 'native'
-        || !sameSelection(activeTarget.selection, proposal.selection));
+        || proposal.refreshStartupProvider || !sameSelection(activeTarget.selection, proposal.selection));
     if (leavesConversationWithProvider(params.conversation?.agentId, {
       ranOnProvider: activeTarget.selection.providerConnectionId !== null || activeTarget.providerBinding !== null
         || activeTarget.connectedAccountSelection !== undefined,
@@ -1410,7 +1415,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     }
     const staysOnOpenedExternalConnection = activeTarget.runtimeBindingBasis?.deployment.kind === 'external'
       && activeTarget.selection.providerConnectionId === proposal.selection.providerConnectionId;
-    const refreshSelection = proposal.source === 'command'
+    const refreshStartupProvider = proposal.source === 'metadata' && proposal.refreshStartupProvider === true
+      && leavesConnectedAccountForNative && activeTarget === params.initialActiveTarget;
+    const refreshSelection = proposal.source === 'command' || refreshStartupProvider
       ? projectSessionModelRefToExecutionModelSelection(proposal.modelRef).modelSelection
       : undefined;
     if (refreshSelection && params.requestProviderRefresh && !staysOnOpenedExternalConnection
@@ -1433,7 +1440,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         }, preparation.signal);
         if (status === 'accepted') {
           proposal.effectStarted = true;
-          proposal.resolve({ ok: true, status: 'armed', activeSelection: activeTarget.selection, requestedSelection: proposal.selection });
+          proposal.resolve({
+            ok: true, status: 'armed', activeSelection: activeTarget.selection, requestedSelection: proposal.selection,
+            ...(refreshStartupProvider ? { startupProviderRefreshAccepted: true } : {}),
+          });
           return;
         }
         if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
@@ -2556,6 +2566,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       source: Proposal['source'];
       connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
       reuseInitialAdmission?: boolean;
+      refreshStartupProvider?: true;
       applyTiming?: 'immediate' | 'next_prompt';
       callerInputConstraints?: CallerInputConstraintsV1;
       captureBefore?: boolean;
@@ -2666,6 +2677,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       selection,
       source: context.source,
       ...(context.reuseInitialAdmission ? { reuseInitialAdmission: true } : {}),
+      ...(context.refreshStartupProvider ? { refreshStartupProvider: true } : {}),
       ...(context.applyTiming ? { applyTiming: context.applyTiming } : {}),
       runWithActiveSelection,
       ...(context.source === 'prompt' && context.restartRuntime ? { restartRuntime: context.restartRuntime } : {}),
@@ -2798,6 +2810,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       return { v: 1, ref: activeTarget.selection, updatedAt: params.readModelSelectionIntent()?.updatedAt ?? 0 };
     },
     readArmedSelection,
+    readAuthoredModelSelectionIntent: () => params.readModelSelectionIntent({ authoredOnly: true }),
     readSavedNativeSelection: (): ProviderBoundModelRef | null => {
       const intent = params.readModelSelectionIntent();
       return intent?.v === 1 && intent.ref.agentTargetKey === params.agentTargetKey && intent.ref.providerConnectionId === null
