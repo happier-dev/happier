@@ -95,7 +95,7 @@ export function createServerSelectionCertificateReader(
   activeServerId: string,
   apiServerUrl: string,
   options: Readonly<{ unboundHomeAddress: boolean; organizationPolicy: OrganizationPolicyLoadResult }>,
-): (targetUrl: string, scope?: 'home' | 'accountService') => unknown {
+): (targetUrl: string, scope?: 'home' | 'accountService', serverId?: string) => unknown {
   const { organizationPolicy, unboundHomeAddress } = options;
   const homeLocked = getOrganizationPolicyLock(organizationPolicy, 'home') !== null;
   const useOtherSavedOrigins = !unboundHomeAddress && !homeLocked;
@@ -123,9 +123,17 @@ export function createServerSelectionCertificateReader(
       savedByOrigin.set(origin, savedByOrigin.has(origin) ? undefined : profile.clientCertificate);
     }
   }
-  return (targetUrl, scope = 'home') => {
+  return (targetUrl, scope = 'home', serverId) => {
     const origin = readHomeHttpsOrigin(targetUrl);
     if (!origin) return undefined;
+    if (scope === 'home' && serverId !== undefined) {
+      if (homeLocked && serverId !== activeServerId) return undefined;
+      const profile = persisted?.servers[serverId];
+      if (!profile || profile.clientCertificate === undefined) return undefined;
+      const profileOrigin = readDeclaredHomeCertificateOrigin(profile.clientCertificate)
+        ?? readHomeHttpsOrigin(resolveServerProfileApiUrl(profile));
+      return origin === profileOrigin ? profile.clientCertificate : undefined;
+    }
     if (origin === activeOrigin) return association;
     if (useOtherSavedOrigins || (scope === 'accountService' && origin === separateServiceOrigin)) return savedByOrigin.get(origin);
     return undefined;

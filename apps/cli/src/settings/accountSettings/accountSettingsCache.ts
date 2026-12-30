@@ -3,8 +3,10 @@ import { chmod, mkdir, open, readFile, rename, stat, unlink, writeFile } from 'n
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
+import { readInvocationServerProfileId } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
+import { isServerIdFilesystemSafe } from '@/server/serverId';
 
 export type AccountSettingsCacheV1 = Readonly<{
   version: 1;
@@ -65,9 +67,16 @@ function resolveAccountSettingsCacheAccountScope(token: string | null | undefine
   return `token-${hashCacheScopePart(normalizedToken)}`;
 }
 
+function resolveAccountSettingsServerDir(): string {
+  const profileId = readInvocationServerProfileId();
+  if (profileId === undefined || profileId === configuration.activeServerId) return configuration.activeServerDir;
+  if (!isServerIdFilesystemSafe(profileId)) throw new Error('Invalid settings Home profile.');
+  return join(configuration.serversDir, profileId);
+}
+
 export function resolveAccountSettingsCachePath(
   credentials?: Readonly<{ token?: string | null }>,
-  serverDir: string = configuration.activeServerDir,
+  serverDir: string = resolveAccountSettingsServerDir(),
 ): string {
   const accountScope = resolveAccountSettingsCacheAccountScope(credentials?.token);
   return accountScope ? accountSettingsCachePath(accountScope, serverDir) : join(serverDir, 'account.settings.cache.json');
@@ -75,7 +84,7 @@ export function resolveAccountSettingsCachePath(
 
 /** The same path for an Account known by its id, without a token of its own. */
 export function resolveAccountSettingsCachePathForAccount(accountId: string): string {
-  return accountSettingsCachePath(accountCacheScope(accountId), configuration.activeServerDir);
+  return accountSettingsCachePath(accountCacheScope(accountId), resolveAccountSettingsServerDir());
 }
 
 function accountSettingsCachePath(accountScope: string, serverDir: string): string {

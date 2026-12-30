@@ -7,9 +7,13 @@ import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/accou
 import { formatSavedSecretCatalogFingerprintV1, parseSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { ActionCliFixedServerTarget } from '@/cli/actions/actionServerTarget';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { readDaemonState, type StoredCredentials } from '@/persistence';
+import { readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { resolveLiveDaemonControlTargetForServer } from '@/daemon/multiDaemon';
+import type { StoredCredentials } from '@/persistence';
+import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
 
 type ReadAction = (actionId: ActionId, input: unknown) => Promise<ActionExecuteResult>;
@@ -58,25 +62,40 @@ export async function tryAnswerLocalSessionSecretRequest(input: Readonly<{
   artifactId: string;
   approval?: NonNullable<Awaited<ReturnType<typeof readPendingSessionSecretApproval>>>;
   credentials: StoredCredentials;
-  serverBaseUrl?: string;
+  server: ActionCliFixedServerTarget;
+  currentLifecycle?: boolean;
   readAction: ReadAction;
   signal?: AbortSignal;
 }>): Promise<ActionExecuteResult | null> {
   if (!process.stdin.isTTY || !process.stdout.isTTY || input.signal?.aborted) return null;
-  const [machineId, daemon] = await Promise.all([readActiveMachineId(), readDaemonState()]);
-  if (!machineId || !daemon?.httpPort || !daemon.controlToken) return null;
+  const { server } = input;
+  const accountId = readAccountIdFromToken(input.credentials.token);
+  if (!accountId) return null;
   const request = input.approval ?? await readPendingSessionSecretApproval(input.artifactId, input.readAction);
   if (!request) return null;
   const origin = request.executionOriginV1;
-  if (origin.machineId !== machineId || origin.accountId !== readAccountIdFromToken(input.credentials.token) || !origin.serverId) return null;
+  const { machineId } = origin;
+  if (!origin.serverId || origin.accountId !== accountId || !machineId) return null;
+  const matchesHome = origin.serverIdentityId
+    ? origin.serverIdentityId === (server.serverIdentityId ?? await resolveServerProfileHomeIdentityId(server.serverId))
+    : await isServerProfileHomeIdentity(server.serverId, origin.serverId);
+  if (!matchesHome) return null;
+  const readControlTarget = async () => {
+    const daemon = await resolveLiveDaemonControlTargetForServer(input.currentLifecycle ? null : server.serverId);
+    if (!daemon?.controlToken || daemon.accountId !== accountId || daemon.machineId !== machineId
+      || await readRegisteredMachineId(server.serverId, accountId) !== machineId) return null;
+    return { pid: daemon.pid, httpPort: daemon.httpPort, controlToken: daemon.controlToken };
+  };
+  if (!await readControlTarget()) return null;
   const reviewed = SecretRequestPublicInputV1Schema.safeParse(request.actionArgs);
   if (!reviewed.success) return null;
   const [{ fetchAccountEncryptionCurrentness }, { continueDaemonPrivateActionInputs }] = await Promise.all([
     import('@/api/client/accountEncryptionCurrentness'),
     import('@/daemon/controlClient'),
   ]);
-  const mode = await fetchAccountEncryptionCurrentness({ token: input.credentials.token, credentials: input.credentials,
-    serverBaseUrl: input.serverBaseUrl, signal: input.signal });
+  const mode = await runWithServerHttpBaseUrl(server, () => fetchAccountEncryptionCurrentness({
+    token: input.credentials.token, credentials: input.credentials, serverBaseUrl: server.serverApiUrl, signal: input.signal,
+  }));
   console.error(terminal(reviewed.data.purpose));
   console.error(`The Session's Agent can read this secret for commands as ${reviewed.data.delivery.variable} until the Session ends.`);
   const option = (await promptInput('Type once [t], choose a saved secret [s], or leave pending [Enter]: ', { signal: input.signal })).toLowerCase().trim();
@@ -84,11 +103,12 @@ export async function tryAnswerLocalSessionSecretRequest(input: Readonly<{
     : option === 't' ? { kind: 'once' as const, value: await promptSecretInput('Secret value: ', { signal: input.signal }) } : null;
   if (!choice || choice.kind === 'once' && choice.value.length === 0) return null;
   try {
-    const daemon = await readDaemonState(); if (!daemon?.httpPort || !daemon.controlToken) return null;
+    const target = await readControlTarget();
+    if (!target) return null;
     return await continueDaemonPrivateActionInputs({ v: 1, kind: 'action_inputs', actionId: SECRET_REQUEST_ACTION_ID_V1,
       artifactId: input.artifactId, requestId: origin.requestId, request: reviewed.data,
       serverId: origin.serverId, machineId, accountEncryptionMode: mode.mode, choices: [{ path: 'value', choice }] },
-    { target: { pid: daemon.pid, httpPort: daemon.httpPort, controlToken: daemon.controlToken }, signal: input.signal });
+    { target, signal: input.signal });
   } finally {
     if (choice.kind === 'once') choice.value = '';
   }

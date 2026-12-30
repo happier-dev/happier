@@ -396,7 +396,9 @@ export async function tryExecuteLiveDaemonSignedRootAction(
   }
 
   const runWithActionServer = <T>(run: () => Promise<T>): Promise<T> => (
-    fixedServerApiUrl ? runWithServerHttpBaseUrl(fixedServerApiUrl, run) : run()
+    fixedServerId && fixedServerApiUrl
+      ? runWithServerHttpBaseUrl({ serverId: fixedServerId, serverApiUrl: fixedServerApiUrl }, run)
+      : run()
   );
 
   return await runWithActionServer(async () => {

@@ -125,9 +125,13 @@ export async function resolveDefaultCliWorkspaceForCwd(params: Readonly<{
   machineId?: string | null;
   signal?: AbortSignal;
 }>): Promise<ActionCliWorkspaceResolutionResult> {
+  const fixedServer = params.serverApiUrl === undefined ? undefined : {
+    serverId: params.serverId,
+    serverApiUrl: params.serverApiUrl,
+  };
   const accountId = readAccountIdFromToken(params.credentials.token);
   const localMachineId = await readRegisteredMachineId(params.serverId, accountId)
-    ?? await readActiveMachineId();
+    ?? (fixedServer ? null : await readActiveMachineId());
   const requestedMachineId = params.machineId?.trim() || null;
   if (requestedMachineId && requestedMachineId !== localMachineId) {
     return {
@@ -145,9 +149,8 @@ export async function resolveDefaultCliWorkspaceForCwd(params: Readonly<{
     };
   }
   const homeId = params.serverIdentityId ?? await resolveServerProfileHomeIdentityId(params.serverId) ?? params.serverId;
-  const serverHttpBaseUrl = params.serverApiUrl ?? resolveServerHttpBaseUrl();
   const { readProjectAccountRows } = await import('@/workspaces/projectAccountRows');
-  const rows = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRows({
+  const rows = await runWithServerHttpBaseUrl(fixedServer ?? resolveServerHttpBaseUrl(), () => readProjectAccountRows({
     credentials: params.credentials,
     serverId: homeId,
     ...(params.signal ? { signal: params.signal } : {}),

@@ -98,7 +98,7 @@ async function ensureHappyHomeDirExists(): Promise<void> {
   }
 }
 
-function resolveDaemonStateCandidatePathsForCurrentLifecycle(): readonly string[] {
+export function resolveDaemonStateCandidatePathsForCurrentLifecycle(): readonly string[] {
   return resolveDaemonStateCandidatePaths({
     serverDir: dirname(configuration.daemonStateFile),
     preferredRing: configuration.publicReleaseRing,

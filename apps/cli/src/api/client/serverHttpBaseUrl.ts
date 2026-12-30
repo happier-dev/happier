@@ -28,14 +28,16 @@ type ServerHttpRuntimePublication = Readonly<{
 }>;
 
 let runtimePublication: ServerHttpRuntimePublication | null = null;
-const invocationServerHttpBaseUrl = new AsyncLocalStorage<string>();
+type InvocationHome = Readonly<{ origin: string; serverId?: string }>;
+
+const invocationHome = new AsyncLocalStorage<InvocationHome>();
 
 export function normalizeServerHttpBaseUrl(serverUrl: string): string {
   return resolveLoopbackHttpUrl(serverUrl).replace(/\/+$/, '');
 }
 
 export function resolveServerHttpBaseUrl(): string {
-  return invocationServerHttpBaseUrl.getStore()
+  return invocationHome.getStore()?.origin
     ?? resolveActiveHomeHttpBaseUrl();
 }
 
@@ -46,7 +48,9 @@ export function resolveActiveHomeHttpBaseUrl(): string {
 /** An invocation bound to the active Home keeps its identity when its carrier changes. */
 export function resolveServerHttpHomeIdentityBaseUrl(): string {
   const origin = resolveServerHttpBaseUrl();
-  return runtimePublication?.origin === origin && runtimePublication.serverId === configuration.activeServerId
+  const serverId = readInvocationServerProfileId() ?? configuration.activeServerId;
+  return runtimePublication?.origin === origin && runtimePublication.serverId === serverId
+    && serverId === configuration.activeServerId
     ? normalizeServerHttpBaseUrl(configuration.apiServerUrl)
     : origin;
 }
@@ -61,8 +65,7 @@ export function readPublishedDirectHomeOrigin(serverId: string): string | undefi
 /** A live daemon consumer follows carrier replacement within its original Home. */
 export function captureServerHttpBaseUrl(): () => string {
   const origin = resolveServerHttpBaseUrl();
-  const invocationOrigin = invocationServerHttpBaseUrl.getStore();
-  if (invocationOrigin) return () => origin;
+  if (invocationHome.getStore()) return () => origin;
   const serverId = runtimePublication?.serverId ?? configuration.activeServerId;
   return () => runtimePublication?.serverId === serverId ? runtimePublication.origin : origin;
 }
@@ -70,16 +73,27 @@ export function captureServerHttpBaseUrl(): () => string {
 /** A saved profile's sign-in can only use that profile's Home in the current invocation. */
 export function resolveStoredProfileHttpBaseUrl(serverId: string, profileOrigin: string): string | undefined {
   const origin = runtimePublication?.serverId === serverId ? runtimePublication.origin : normalizeServerHttpBaseUrl(profileOrigin);
-  const invocationOrigin = invocationServerHttpBaseUrl.getStore();
-  return invocationOrigin === undefined || invocationOrigin === origin ? origin : undefined;
+  const invocation = invocationHome.getStore();
+  if (invocation?.serverId !== undefined && invocation.serverId !== serverId) return undefined;
+  return invocation === undefined || invocation.origin === origin ? origin : undefined;
 }
 
 /**
  * Runs one finite request/invocation against an immutable resolved Home endpoint.
  * This does not change process configuration or publish a runtime carrier.
  */
-export function runWithServerHttpBaseUrl<T>(serverUrl: string, run: () => T): T {
-  return invocationServerHttpBaseUrl.run(normalizeServerHttpBaseUrl(serverUrl), run);
+export function runWithServerHttpBaseUrl<T>(
+  target: string | Readonly<{ serverId: string; serverApiUrl: string }>,
+  run: () => T,
+): T {
+  const origin = normalizeServerHttpBaseUrl(typeof target === 'string' ? target : target.serverApiUrl);
+  const parent = invocationHome.getStore();
+  const serverId = typeof target !== 'string' ? target.serverId : parent?.origin === origin ? parent.serverId : undefined;
+  return invocationHome.run({ origin, serverId }, run);
+}
+
+export function readInvocationServerProfileId(): string | undefined {
+  return invocationHome.getStore()?.serverId;
 }
 
 /**

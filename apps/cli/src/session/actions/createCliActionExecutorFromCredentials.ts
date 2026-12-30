@@ -752,7 +752,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     featuresCache,
     () => runWithScopedAccountEncryptionModeCache(
       modeCache,
-      () => (fixedServerApiUrl ? runWithServerHttpBaseUrl(fixedServerApiUrl, run) : run()),
+      () => fixedServerId && fixedServerApiUrl
+        ? runWithServerHttpBaseUrl({ serverId: fixedServerId, serverApiUrl: fixedServerApiUrl }, run)
+        : run(),
     ),
   );
   const { resolveServerFeaturesSnapshotForCredentials, enrichApprovalRoutingContext, resolveInvocationRoutingContext } =
@@ -3370,13 +3372,14 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
       const signal = combineInvocationSignals(invocationSignal, context?.signal);
       try {
         signal?.throwIfAborted();
+        const credentialServerId = params.serverId ?? (context?.surface === 'cli' ? configuration.activeServerId : undefined);
         const outerCredentials = (await readCredentialSelection()).credentials;
         if (!outerCredentials) return { failure: actionFailure('not_authenticated') };
         const pat = !deploymentAdmission && shouldUsePatPublicActionTransport(outerCredentials, context);
         if (pat && parsed.kind === 'target_copy') {
           return { failure: actionFailure('filesystem_transfer_custody_required') };
         }
-        if ((params.serverId && !await isServerProfileHomeIdentity(params.serverId, parsed.destination.serverId))
+        if ((credentialServerId && !await isServerProfileHomeIdentity(credentialServerId, parsed.destination.serverId))
           || (context?.serverId && !await isServerProfileHomeIdentity(context.serverId, parsed.destination.serverId))
           || (params.machineId && params.machineId !== parsed.destination.machineId)
           || (context?.externalActionTarget && (context.externalActionTarget.kind !== 'machine'
@@ -3432,7 +3435,7 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
             ]);
             const useOriginalRequester = !deploymentAdmission && !pat && sourceHome === destinationHome
               && isOriginalCliActionContext(admittedContext) && admittedContext.authority === 'present_user';
-            const invoke = (home: typeof sourceHome, machineId: string): Parameters<typeof createPreparedFilesystemTransferClient>[0]['executeAction'] => async (id, value, targetContext) => {
+            const invoke = (home: typeof sourceHome, machineId: string): Parameters<typeof createPreparedFilesystemTransferClient>[0]['executeAction'] => (id, value, targetContext) => runWithServerHttpBaseUrl(home, async () => {
               await assertCurrent();
               if (deploymentAdmission && id !== 'daemon.filesystem.download' && id !== 'daemon.filesystem.copy'
                 && id !== 'action.operations.get') return actionFailure('action_forbidden');
@@ -3487,7 +3490,7 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
               }
               await assertCurrent();
               return result;
-            };
+            });
             const executeSource = invoke(sourceHome, parsed.source.machineId);
             const executeDestination = invoke(destinationHome, parsed.destination.machineId);
             const deploymentArchive = deploymentAdmission && params.machineId && params.externalActionMachineInstallationId

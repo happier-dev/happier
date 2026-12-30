@@ -56,7 +56,7 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
 }>) {
   const serverIdentityId = input.serverIdentityId ?? await resolveServerProfileHomeIdentityId(input.serverId);
   const held = input.serverFeaturesSnapshot;
-  const [accountId, features] = await runWithServerHttpBaseUrl(input.serverApiUrl, () => Promise.all([
+  const [accountId, features] = await runWithServerHttpBaseUrl(input, () => Promise.all([
     input.accountId ?? readAccountIdFromToken(input.credentials.token)
       ?? fetchAccountProfile({ token: input.credentials.token, projection: 'self', signal: input.signal }).then(profile => profile.id),
     held?.status === 'ready' && held.provenance === 'authenticated'
@@ -71,7 +71,7 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
   const trustRoots = features.features.capabilities.machines.peerMediation.grantSigningKeys;
   // The enclosing API also registers Actions that consume this transfer client.
   const { ApiClient } = await import('@/api/api');
-  const api = await ApiClient.create(input.credentials);
+  const api = await runWithServerHttpBaseUrl(input, () => ApiClient.create(input.credentials));
   const runtime = await createDaemonMachineIrohRuntime({ happyHomeDir: configuration.happyHomeDir,
     identity: 'ephemeral', relayConfig: readIrohRelayConfigFromEnv(process.env) });
   if (!runtime.available) {
@@ -87,7 +87,7 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
     ...(endpoint.relayUrls ? { relayUrls: [...endpoint.relayUrls] } : {}),
     ...(endpoint.directAddresses ? { directAddresses: [...endpoint.directAddresses] } : {}),
   });
-  const openMachineTunnel: Parameters<typeof createPreparedFilesystemTransferClient>[0]['openMachineTunnel'] = async request => {
+  const openMachineTunnel: Parameters<typeof createPreparedFilesystemTransferClient>[0]['openMachineTunnel'] = request => runWithServerHttpBaseUrl(input, async () => {
       if (request.serverId && !areServerProfileIdentifiersEquivalent(input.serverId, request.serverId,
         identifier => identifier === input.serverId || identifier === serverIdentityId ? serverIdentityId ?? input.serverId : null)) throw new Error('server_scope_mismatch');
       const signal = input.signal && request.signal ? AbortSignal.any([input.signal, request.signal]) : request.signal ?? input.signal;
@@ -134,8 +134,8 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
               deploymentChildExecution: deployment.receiver.execution, deploymentArchiveOrigin: deployment.archiveOrigin,
               method: 'POST', path: '/v1/machines/peer/mediation/route-grants', body: grantRequest });
           }
-          const grant = await runWithServerHttpBaseUrl(input.serverApiUrl, () => api.mintPeerMediationRouteGrant(grantRequest,
-            { ...(signal ? { signal } : {}), ...(authorizationHeaders ? { authorizationHeaders } : {}) }));
+          const grant = await api.mintPeerMediationRouteGrant(grantRequest,
+            { ...(signal ? { signal } : {}), ...(authorizationHeaders ? { authorizationHeaders } : {}) });
           await assertCurrent();
           return grant;
         },
@@ -169,7 +169,7 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
         throw new Error('transport_identity_mismatch');
       }
       return { ...tunnel, finiteAdmission: { homeId, accountId, grantId: handshake.grant.payload.grantId } };
-    };
+    });
   const client = createPreparedFilesystemTransferClient({ executeAction: input.executeAction, openMachineTunnel });
   return { client, openMachineTunnel, close: runtime.shutdown };
 }

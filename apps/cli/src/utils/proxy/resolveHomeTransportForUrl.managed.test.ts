@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { Server } from 'socket.io';
@@ -14,12 +15,15 @@ import { authenticateCliAccountService } from '@/auth/accountService/cliAccountS
 import { createCliAccountServiceSessionOwner } from '@/auth/accountService/cliAccountServiceSession';
 import { refreshCliDesignCloudPublication } from '@/session/actions/cliActionDeps/designCloudRefresh';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import credentialAxios, { accountServiceCredentialAxios } from '@/api/client/credentialAxios';
 import { createMachineSocketTransport } from '@/api/machine/connection/createMachineSocketTransport';
-import { configuration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { prepareDaemonHomeIrohTransport } from '@/daemon/peer/iroh/daemonHomeIrohTransport';
+import { addServerProfile } from '@/server/serverProfiles';
 import { probeServerVersion } from '@/server/serverTest';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { retainManagedHomeHttpsRoute } from './resolveManagedHomeHttpsTransport';
 import {
   fetchHomeConnectionObservation, fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport, prepareConfiguredManagedCertificateForUrl, prepareHomeCertificateTrial, resolveConfiguredHomeTransportForUrl,
 } from './resolveHomeTransportForUrl';
@@ -102,9 +106,9 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
     ? { handle: homeHandle, port, capability: homeCapability }
     : { handle: 'account', port, capability: 'account-admission' });
   native.stopManagedHomeHttps.mockResolvedValue(undefined);
-  const policy = (locked: boolean) => resolveInstalledOrganizationPolicy({ file: { status: 'present', raw: JSON.stringify({
+  const policy = (locked: boolean, lockHome = true) => resolveInstalledOrganizationPolicy({ file: { status: 'present', raw: JSON.stringify({
     schemaVersion: 4, organization: 'Example',
-    home: { url: endpoint, locked: true, clientCertificate: { reference: 'organization-managed-identity', locked } },
+    home: { url: endpoint, locked: lockHome, clientCertificate: { reference: 'organization-managed-identity', locked } },
     accountService: { url: `${origin}/account`, locked: true, clientCertificate: { reference: 'managed-account-identity', locked: true } },
   }) } });
   const originalPolicy = configuration.organizationPolicy;
@@ -205,13 +209,42 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
     expect(await resolveConfiguredHomeTransportForUrl(`${endpoint}/v1/features`)).toBeDefined();
     expect(await (await fetchWithRecheckedHomeTransport(`${endpoint}/v1/features`)).json())
       .toEqual({ path: '/home/v1/features', binding: 'renewed' });
+    await withTempDir('happier-managed-route-profile-', async (happyHomeDir) => {
+      const storage = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+      storage.patch({ HAPPIER_HOME_DIR: happyHomeDir });
+      Object.defineProperty(configuration, 'organizationPolicy', { value: policy(false, false) });
+      reloadConfiguration();
+      try {
+        const personalUrl = `${origin}/personal`;
+        const clientCertificate = { origin, certificatePath: join(happyHomeDir, 'client.pem'), keyPath: join(happyHomeDir, 'key.pem') };
+        const managed = await addServerProfile({ name: 'managed', serverUrl: endpoint, webappUrl: endpoint });
+        const personal = await addServerProfile({ name: 'personal', serverUrl: personalUrl, webappUrl: personalUrl, clientCertificate });
+        reloadConfiguration();
+        const managedTarget = { serverId: managed.id, serverApiUrl: endpoint };
+        const held = await runWithServerHttpBaseUrl(managedTarget, () => prepareConfiguredManagedCertificateForUrl(endpoint, 'home'));
+        const beforeOtherProfile = native.prepareManagedHomeHttps.mock.calls.length;
+        await runWithServerHttpBaseUrl({ serverId: personal.id, serverApiUrl: personalUrl }, async () => {
+          expect(await prepareConfiguredManagedCertificateForUrl(personalUrl, 'home')).toBeUndefined();
+        });
+        await runWithServerHttpBaseUrl(managedTarget, async () => {
+          expect(await (await fetchWithConfiguredHomeTransport(`${endpoint}/v1/features`)).json())
+            .toEqual({ path: '/home/v1/features', binding: 'renewed' });
+          const resumed = await prepareConfiguredManagedCertificateForUrl(endpoint, 'home');
+          expect.soft(resumed === held).toBe(true);
+        });
+        expect(native.prepareManagedHomeHttps).toHaveBeenCalledTimes(beforeOtherProfile);
+      } finally {
+        storage.restore();
+        Object.defineProperty(configuration, 'organizationPolicy', { value: policy(false) });
+        reloadConfiguration();
+      }
+    });
   } finally {
     await transport.destroy();
     Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy });
     env.restore();
-    const { prepareConfiguredManagedCertificateForUrl } = await import('./resolveHomeTransportForUrl');
-    prepareConfiguredManagedCertificateForUrl?.('https://unrelated.invalid', 'home');
-    prepareConfiguredManagedCertificateForUrl?.('https://unrelated.invalid', 'accountService');
+    retainManagedHomeHttpsRoute('home', () => false);
+    retainManagedHomeHttpsRoute('accountService', () => false);
     await socketServer.close();
   }
 });
@@ -291,7 +324,7 @@ it('contacts the protected Directory with its own grant for connected Index and 
   } finally {
     boundary.mockRestore();
     Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy });
-    prepareConfiguredManagedCertificateForUrl('https://unrelated.invalid', 'accountService');
+    retainManagedHomeHttpsRoute('accountService', () => false);
     await new Promise<void>(resolve => {
       listener.close(() => resolve());
       listener.closeAllConnections();

@@ -371,7 +371,7 @@ async function execute(
     });
     if (!credentials) throwActionFailure({ ok: false, errorCode: 'not_authenticated', error: 'Sign in before generating a deployment step.' });
     const { createConnectedServiceCredentialApi } = await import('@/api/client/connectedServiceCredentialApi');
-    const mode = await runWithServerHttpBaseUrl(fixedServer.serverApiUrl, () =>
+    const mode = await runWithServerHttpBaseUrl(fixedServer, () =>
       createConnectedServiceCredentialApi(credentials).getAccountEncryptionMode({ usage: 'fresh-authority', signal, throwOnTransportError: true }));
     // The emitted step runs this binary's in-process SDK, which seals an
     // encryption-capable HAPPIER_TOKEN for an end-to-end encrypted Account.
@@ -394,7 +394,7 @@ async function execute(
           errorCode: 'deployment_access_denied', error: 'deployment_access_denied' });
         return value;
       },
-      open: async artifactId => runWithServerHttpBaseUrl(fixedServer.serverApiUrl, () => artifacts.read(artifactId, {
+      open: async artifactId => runWithServerHttpBaseUrl(fixedServer, () => artifacts.read(artifactId, {
         signal, prepareRecipients: false, includeSharedAudience: false,
       })),
       assertCurrent: async () => {
@@ -476,8 +476,8 @@ async function execute(
       { code: 'invalid_arguments' },
     );
   }
-  const { credentials, fixedServer, serverIdentityId } = sessionMcp
-    ? { credentials: null, fixedServer: null, serverIdentityId: undefined }
+  const { credentials, fixedServer, currentServer, serverIdentityId } = sessionMcp
+    ? { credentials: null, fixedServer: null, currentServer: undefined, serverIdentityId: undefined }
     : await resolveActionCliCredentialTarget({
     requestedServerId,
     requireServerIdentityId: localInvocation?.requiresServerId === true,
@@ -531,7 +531,7 @@ async function execute(
   if (contributed && credentials && deps.createExecutorFn === DEFAULT_DEPS.createExecutorFn) {
     const { prepareCliPluginActionDiscovery } = await import('@/session/actions/prepareCliPluginActionDiscovery');
     const refusal = await prepareCliPluginActionDiscovery({ action: contributed, requestId,
-      credentials, readCredentials, signal, serverApiUrl: fixedServer?.serverApiUrl });
+      credentials, readCredentials, signal, fixedServer });
     if (refusal) unwrapOuterActionResult(refusal);
   }
   const irreversible = localInvocation?.spec.irreversible === true;
@@ -826,10 +826,12 @@ async function execute(
     ? ActionApprovalRequestCreatedResultSchema.safeParse(data).data
     : undefined;
   if (pending && pending.artifactId === receipt.artifactId) {
-    const answer = !json && credentials && executorOptions
+    const server = fixedServer ?? currentServer;
+    const answer = !json && server && credentials && executorOptions
       ? await (await import('@/cli/actions/adapters/sessionSecretRequest')).tryAnswerLocalSessionSecretRequest({
           artifactId: pending.artifactId, credentials, signal,
-          serverBaseUrl: fixedServer?.serverApiUrl,
+          server: { ...server, serverIdentityId },
+          currentLifecycle: !fixedServer,
           approval: reopenedSecretApproval ?? undefined,
           readAction,
         }) : null;
