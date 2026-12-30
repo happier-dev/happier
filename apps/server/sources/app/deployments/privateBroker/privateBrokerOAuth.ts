@@ -47,7 +47,9 @@ export type HostedBrokerOAuth = Readonly<{
         & OAuthOptions) => Promise<{ authorizationUrl: string; form?: Readonly<Record<string, string>>; attemptCredentials: Values }>;
     complete: (input: OAuthCallbackInput & Readonly<{ code: string; pkceVerifier: string; attemptCredentials: Values }>
         & OAuthOptions) => Promise<{ providerAccountId: string | null; providerIssuer?: string; displayName: string | null;
-            credentialValues: Values; configurationValues: Values; installation?: JsonValue; details?: JsonValue }>;
+            credentialValues: Values; configurationValues: Values; installation?: JsonValue; details?: JsonValue;
+            /** What an administrator signs to replace this credential with one typed in, when the flow itself can't run again. */
+            replacement?: Pick<BrokerScopedEntryHeaderV1, 'authenticationModeId' | 'settings'> }>;
 }>;
 
 type SignInOptions = OAuthOptions & Readonly<{
@@ -271,6 +273,7 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
                 oauth: 'waiting', sealedAnswer, returnDigest,
                 ...(providerIdentity ? { providerIdentity } : {}),
                 ...(result.installation !== undefined ? { installation: result.installation } : {}),
+                ...(result.replacement ? { replacement: result.replacement } : {}),
             }, envelope, Date.now())) return refuse('oauth_state_unavailable');
             return reply.redirect(returnUrl, 303);
         } catch (error) {

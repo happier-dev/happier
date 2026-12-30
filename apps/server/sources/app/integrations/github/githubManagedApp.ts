@@ -1,5 +1,6 @@
 import { z } from "zod/mini";
 
+import { ManagedGitHubAppBrokerReferenceV1Schema, ManagedGitHubAppSecretHealthV1Schema } from '@happier-dev/protocol/identity/githubApps';
 import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenAuthenticationEvidenceV1Schema } from '@happier-dev/protocol/auth/authToken';
 
 import { decryptString, encryptString } from "@/modules/encrypt";
@@ -40,6 +41,11 @@ const GitHubAppRegistrationSecretsV1Schema = z.strictObject({
     clientSecret: z.optional(z.string().check(z.minLength(1))),
     privateKey: z.optional(z.string().check(z.minLength(1))),
     webhookSecret: z.optional(z.string().check(z.minLength(1))),
+    /** The keys are in the private credential service. This is what the Home needs to ask for a read. */
+    broker: z.optional(z.strictObject({
+        reference: ManagedGitHubAppBrokerReferenceV1Schema,
+        secretHealth: ManagedGitHubAppSecretHealthV1Schema,
+    })),
 });
 
 export type GitHubAppRegistrationSecretsV1 = z.infer<typeof GitHubAppRegistrationSecretsV1Schema>;
@@ -129,6 +135,7 @@ export function projectGitHubAppSecretHealthV1(
     secrets: GitHubAppRegistrationSecretsV1,
 ): GitHubAppSecretHealthV1 {
     const parsed = GitHubAppRegistrationSecretsV1Schema.parse(secrets);
+    if (parsed.broker) return Object.freeze(parsed.broker.secretHealth);
     return Object.freeze({
         clientSecretConfigured: parsed.clientSecret !== undefined,
         privateKeyConfigured: parsed.privateKey !== undefined,

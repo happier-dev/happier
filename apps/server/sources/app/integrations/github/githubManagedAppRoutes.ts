@@ -76,7 +76,7 @@ export function registerGitHubAppCloneSourcesRoute(app: Fastify): void {
  * The safe registration projection plus the callback URL an administrator
  * registers on the App. The callback is derived from the Home's public server
  * URL, never persisted, and omitted when no public URL is configured rather
- * than guessed.
+ * than guessed. GitHub returns to the private credential service instead when that holds the App.
  */
 export function projectManagedGitHubAppRegistrationV1(row: GitHubAppRegistrationView, env: NodeJS.ProcessEnv) {
     const publicServerUrl = resolveConfiguredPublicServerUrl(env);
@@ -87,7 +87,7 @@ export function projectManagedGitHubAppRegistrationV1(row: GitHubAppRegistration
         lastVerifiedAt: row.lastVerifiedAt?.toISOString() ?? null,
         createdAt: row.createdAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
-        ...(publicServerUrl ? { callbackUrl: managedGitHubAppUserAuthorizationCallbackUrl(publicServerUrl) } : {}),
+        ...(publicServerUrl && !row.broker ? { callbackUrl: managedGitHubAppUserAuthorizationCallbackUrl(publicServerUrl) } : {}),
     };
 }
 
@@ -231,7 +231,7 @@ export function registerManagedGitHubAppRoutes(app: Fastify): void {
                     ...(input.githubAppSlug !== undefined ? { githubAppSlug: input.githubAppSlug } : {}),
                     ...(input.githubOwnerId !== undefined ? { githubOwnerId: input.githubOwnerId === null ? null : BigInt(input.githubOwnerId) } : {}),
                     ...(input.githubOwnerLogin !== undefined ? { githubOwnerLogin: input.githubOwnerLogin } : {}),
-                    secrets: { v: 1, ...input.secrets },
+                    secrets: "broker" in input.secrets ? input.secrets : { v: 1, ...input.secrets },
                 },
             });
             if (result.status !== "created") {
@@ -296,7 +296,7 @@ export function registerManagedGitHubAppRoutes(app: Fastify): void {
                     result.status,
                     result.status === "not_found"
                         ? "github_app_not_found"
-                        : result.status === "github_enterprise_origin_not_approved"
+                        : result.status === "github_enterprise_origin_not_approved" || result.status === "github_app_mismatch"
                             ? result.status
                             : "github_app_revision_conflict",
                 );

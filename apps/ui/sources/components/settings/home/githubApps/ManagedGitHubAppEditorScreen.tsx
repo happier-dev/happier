@@ -245,6 +245,7 @@ export const ManagedGitHubAppEditorContent = React.memo(function ManagedGitHubAp
                     ...(Object.keys(secrets).length > 0 ? { secrets } : {}),
                 },
             }, {
+                shownApp: { githubHost: draft.githubHost.trim(), githubAppId: draft.githubAppId.trim() },
                 onApprovalSucceeded: finishSave,
                 onApprovalFailed: reportApprovalFailure,
             });

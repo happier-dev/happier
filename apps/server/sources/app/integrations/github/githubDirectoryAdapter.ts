@@ -22,15 +22,17 @@ export type GitHubDirectoryResource =
     | Readonly<{ kind: "organization_teams" }>
     | Readonly<{ kind: "team_members"; githubTeamId: number }>;
 
-export type GithubDirectoryReadFailureCode =
-    | "installation_unavailable"
-    | "organization_unresolved"
-    | "permission_lost"
-    | "rate_limited"
-    | "upstream_unavailable"
-    | "malformed_response"
-    | "request_timeout"
-    | "request_cancelled";
+export const GITHUB_DIRECTORY_READ_FAILURE_CODES = [
+    "installation_unavailable",
+    "organization_unresolved",
+    "permission_lost",
+    "rate_limited",
+    "upstream_unavailable",
+    "malformed_response",
+    "request_timeout",
+    "request_cancelled",
+] as const;
+export type GithubDirectoryReadFailureCode = typeof GITHUB_DIRECTORY_READ_FAILURE_CODES[number];
 
 export type GithubDirectoryPageFailure = Readonly<{
     ok: false;
@@ -70,6 +72,13 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** A read that already failed with GitHub's own answer, classified where the request was made. */
+export class GitHubDirectoryRequestError extends Error {
+    constructor(readonly failure: GithubDirectoryPageFailure, readonly refusal?: string) {
+        super(failure.code);
+    }
+}
+
 export function classifyGitHubDirectoryRequestFailure(
     error: unknown,
     operationSignal: AbortSignal,
@@ -77,6 +86,7 @@ export function classifyGitHubDirectoryRequestFailure(
 ): GithubDirectoryPageFailure {
     if (parentSignal?.aborted) return { ok: false, code: "request_cancelled" };
     if (operationSignal.aborted) return { ok: false, code: "request_timeout" };
+    if (error instanceof GitHubDirectoryRequestError) return error.failure;
     const status = readHttpStatus(error);
     const retryAfter = readUpstreamResponseHeader(error, "retry-after");
     if (status === 429 || (status === 403
@@ -92,6 +102,13 @@ export function classifyGitHubDirectoryRequestFailure(
     if (status === 404) return { ok: false, code: "organization_unresolved", upstreamStatus: status };
     if (status === 401 || status === 403) return { ok: false, code: "permission_lost", upstreamStatus: status };
     return { ok: false, code: "upstream_unavailable", ...(status === undefined ? {} : { upstreamStatus: status }) };
+}
+
+/** A failed read of the installation itself, which carries its own time limit. */
+export function classifyGitHubInstallationEvidenceFailure(error: unknown): GithubDirectoryPageFailure {
+    if (error instanceof DOMException && error.name === "TimeoutError") return { ok: false, code: "request_timeout" };
+    if (error instanceof DOMException && error.name === "AbortError") return { ok: false, code: "request_cancelled" };
+    return classifyGitHubDirectoryRequestFailure(error, new AbortController().signal);
 }
 
 function parseGithubId(value: unknown): string | null {

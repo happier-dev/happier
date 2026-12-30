@@ -1,6 +1,6 @@
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { BROKER_OAUTH_STATE_PLACEHOLDER_V1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
-import { CanonicalGitHubHostV1Schema } from '@happier-dev/protocol/identity/githubApps';
+import { CanonicalGitHubHostV1Schema, GITHUB_APP_BROKER_MODE_V1, GITHUB_APP_MANIFEST_SETUP_PATH_V1 } from '@happier-dev/protocol/identity/githubApps';
 import { z } from 'zod/mini';
 
 import type { HostedBrokerOAuth } from '@/app/deployments/privateBroker/privateBrokerOAuth';
@@ -17,6 +17,9 @@ const manifestSettings = z.strictObject({
         z.strictObject({ kind: z.literal('organization'), login: text }),
     ]),
     enableChannels: z.optional(z.boolean()),
+    /** The Home registration this App will become; GitHub returns the administrator there after they install it. */
+    registrationId: z.optional(z.uuid()),
+    signIn: z.optional(z.unknown()),
 });
 
 export const hostedGitHubAppManifest: HostedBrokerOAuth = {
@@ -24,12 +27,15 @@ export const hostedGitHubAppManifest: HostedBrokerOAuth = {
         const settings = manifestSettings.safeParse(configurationValues);
         const host = CanonicalGitHubHostV1Schema.safeParse(destination);
         if (!settings.success || !host.success) throw new PluginError({ code: 'github_app_not_configured' });
-        const { appName, publicServerUrl, githubOwner, enableChannels } = settings.data;
+        const { appName, publicServerUrl, githubOwner, enableChannels, registrationId } = settings.data;
         const path = githubOwner.kind === 'organization'
             ? `/organizations/${encodeURIComponent(githubOwner.login)}/settings/apps/new` : '/settings/apps/new';
         const authorizationUrl = new URL(path, host.data);
         authorizationUrl.searchParams.set('state', BROKER_OAUTH_STATE_PLACEHOLDER_V1);
-        const manifest = createGitHubAppManifest({ appName, publicServerUrl, callbackUrl, userAuthorizationCallbackUrl: callbackUrl, enableChannels });
+        const setupUrl = registrationId ? new URL(GITHUB_APP_MANIFEST_SETUP_PATH_V1, publicServerUrl) : undefined;
+        setupUrl?.searchParams.set('registration_id', registrationId!);
+        const manifest = createGitHubAppManifest({ appName, publicServerUrl, callbackUrl, userAuthorizationCallbackUrl: callbackUrl,
+            ...(setupUrl ? { setupUrl: setupUrl.href } : {}), enableChannels });
         return { authorizationUrl: authorizationUrl.toString(), form: { manifest }, attemptCredentials: {} };
     },
     async complete({ code, destination, configurationValues, http, signal }) {
@@ -59,6 +65,10 @@ export const hostedGitHubAppManifest: HostedBrokerOAuth = {
                 githubAppId, githubHost: host.data, githubClientId: app.githubClientId, githubAppSlug: app.githubAppSlug,
                 githubOwnerId: app.githubOwnerId.toString(), githubOwnerLogin: app.githubOwnerLogin,
             },
+            // The App exists now. Its next keys are typed in, not created from this manifest again.
+            replacement: { authenticationModeId: GITHUB_APP_BROKER_MODE_V1, settings: {
+                githubAppId, ...(configurationValues.signIn === undefined ? {} : { signIn: configurationValues.signIn }),
+            } },
         };
     },
 };

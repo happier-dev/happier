@@ -3,8 +3,12 @@ export {
   GITHUB_CHANNEL_ACTION_IDS, GITHUB_WEBHOOK_ACTION_ID, GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID,
   MANAGED_GITHUB_APP_ACTION_IDS_V1, MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1,
 } from './githubAppsActionIdsV1.js';
+import { BrokerPressV1Schema, BrokerScopedAddressV1Schema } from '../broker/brokerJobV1.js';
+import { BrokerPermissionRefV1Schema } from '../broker/brokerPermissionV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '../plugins/contributions/webhooks.js';
 import { PluginMachineMaterializationRefV1Schema } from '../plugins/availability/materializationRefV1.js';
 import { PluginInstallationPublisherRequesterOperationV1Schema } from '../plugins/installations/manifests.js';
 
@@ -172,6 +176,8 @@ export const ManagedGitHubAppRegistrationV1Schema = lazyZodSchema(() => z.strict
    * Home has no public server URL configured.
    */
   callbackUrl: z.optional(z.string().check(z.url())),
+  /** Set while the private credential service keeps this App's keys: the entry that new keys replace. */
+  broker: z.optional(ManagedGitHubAppBrokerReferenceV1Schema),
 }));
 export type ManagedGitHubAppRegistrationV1 = z.infer<typeof ManagedGitHubAppRegistrationV1Schema>;
 
@@ -230,6 +236,63 @@ export const ManagedGitHubAppsListOutputV1Schema = lazyZodSchema(() => z.strictO
   installations: z.array(ManagedGitHubAppInstallationV1Schema),
 }));
 
+/** The App in the private credential service, and what a Home or Team permits it to do. */
+export const GITHUB_APP_BROKER_SERVICE_V1 = Object.freeze({
+  pluginId: GITHUB_APP_WEBHOOK_CONTRIBUTION_V1.pluginId, localId: 'managed-app',
+});
+export const GITHUB_APP_BROKER_MODE_V1 = 'githubApp';
+export const GITHUB_APP_MANIFEST_BROKER_MODE_V1 = 'githubAppManifest';
+const brokerAction = (id: string) => formatQualifiedPluginActionId({
+  pluginId: GITHUB_APP_BROKER_SERVICE_V1.pluginId, localId: `${GITHUB_APP_BROKER_SERVICE_V1.localId}/${id}`,
+});
+const GITHUB_APP_BROKER_STANDING_ACTIONS_V1 = {
+  describe: brokerAction('describe'),
+  verifyInstallation: brokerAction('verify-installation'),
+  repositoryInstallation: brokerAction('repository-installation'),
+  administrator: brokerAction('administrator'),
+  membership: brokerAction('membership'),
+  teamMemberships: brokerAction('team-memberships'),
+  directory: brokerAction('directory'),
+  signInIdentity: brokerAction('sign-in-identity'),
+  signInSharedInstallation: brokerAction('sign-in-shared-installation'),
+} as const;
+export const GITHUB_APP_BROKER_ACTIONS_V1 = Object.freeze({
+  ...GITHUB_APP_BROKER_STANDING_ACTIONS_V1, repositoryCredential: brokerAction('repository-credential'),
+});
+export const GITHUB_APP_BROKER_PERMISSION_ACTIONS_V1 = Object.freeze(Object.values(GITHUB_APP_BROKER_STANDING_ACTIONS_V1).sort());
+export const GITHUB_APP_SHARED_INSTALLATION_CALLBACK_PATH_V1 = '/v1/plugins/webhooks/github/callback';
+export const GITHUB_APP_IDENTITY_CALLBACK_PATH_V1 = '/v1/oauth/github-app/callback';
+export const GITHUB_APP_MANIFEST_SETUP_PATH_V1 = '/v1/identity/github-apps/manifest-setup/complete';
+
+/** Each sign-in of this App, fixed to the person's own Home before the administrator signs the entry. */
+export function createGitHubAppBrokerSignInSettingsV1(homeUrl: string) {
+  const at = (path: string) => new URL(path, homeUrl).href;
+  return {
+    [GITHUB_APP_BROKER_ACTIONS_V1.signInIdentity]: {
+      binding: { kind: 'managed-identity' }, returnUrl: at(GITHUB_APP_IDENTITY_CALLBACK_PATH_V1),
+    },
+    [GITHUB_APP_BROKER_ACTIONS_V1.signInSharedInstallation]: {
+      binding: { kind: 'shared-installation' }, returnUrl: at(GITHUB_APP_SHARED_INSTALLATION_CALLBACK_PATH_V1),
+    },
+  };
+}
+
+/** What the administrator signs with an App's keys. New keys replace the old ones only for the same App. */
+export function createGitHubAppBrokerSettingsV1(githubAppId: string, homeUrl: string) {
+  return { githubAppId, signIn: createGitHubAppBrokerSignInSettingsV1(homeUrl) };
+}
+
+/** The signed App entry and its standing permission. The App's keys stay in the private credential service. */
+export const ManagedGitHubAppBrokerReferenceV1Schema = lazyZodSchema(() => z.strictObject({
+  ...BrokerScopedAddressV1Schema.shape,
+  entryDigest: BrokerPressV1Schema.shape.inputDigest,
+  ...BrokerPermissionRefV1Schema.shape,
+}));
+export type ManagedGitHubAppBrokerReferenceV1 = z.infer<typeof ManagedGitHubAppBrokerReferenceV1Schema>;
+const ManagedGitHubAppBrokerSecretsV1Schema = lazyZodSchema(() => z.strictObject({
+  broker: ManagedGitHubAppBrokerReferenceV1Schema,
+}));
+
 export const ManagedGitHubAppCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
   owner: ManagedGitHubAppOwnerV1Schema,
   githubHost: CanonicalGitHubHostV1Schema,
@@ -238,11 +301,14 @@ export const ManagedGitHubAppCreateInputV1Schema = lazyZodSchema(() => z.strictO
   githubAppSlug: z.optional(z.nullable(GitHubTextSchema)),
   githubOwnerId: z.optional(z.nullable(PositiveDecimalIdSchema)),
   githubOwnerLogin: z.optional(z.nullable(GitHubTextSchema)),
-  secrets: z.strictObject({
-    clientSecret: z.optional(z.string().check(z.minLength(1))),
-    privateKey: z.string().check(z.minLength(1)),
-    webhookSecret: z.optional(z.string().check(z.minLength(1))),
-  }),
+  secrets: z.union([
+    z.strictObject({
+      clientSecret: z.optional(z.string().check(z.minLength(1))),
+      privateKey: z.string().check(z.minLength(1)),
+      webhookSecret: z.optional(z.string().check(z.minLength(1))),
+    }),
+    ManagedGitHubAppBrokerSecretsV1Schema,
+  ]),
 }));
 export const ManagedGitHubAppCreateOutputV1Schema = lazyZodSchema(() => z.strictObject({
   registration: ManagedGitHubAppRegistrationV1Schema,
@@ -274,7 +340,7 @@ export const ManagedGitHubAppUpdateInputV1Schema = lazyZodSchema(() => z.strictO
     githubClientId: z.optional(GitHubTextSchema),
     githubAppSlug: z.optional(z.nullable(GitHubTextSchema)),
     githubOwnerLogin: z.optional(z.nullable(GitHubTextSchema)),
-    secrets: z.optional(ManagedGitHubAppSecretReplacementV1Schema),
+    secrets: z.optional(z.union([ManagedGitHubAppSecretReplacementV1Schema, ManagedGitHubAppBrokerSecretsV1Schema])),
   }),
 }));
 export const ManagedGitHubAppUpdateOutputV1Schema = lazyZodSchema(() => z.strictObject({

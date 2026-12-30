@@ -1,13 +1,20 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { z } from "zod/mini";
+import { z } from "zod/mini";
 
 import type { ActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
 import type { OAuthFlowProvider } from "@/app/oauth/providers/types";
 import { readValidOAuthStateAttempt, replaceValidOAuthStateAttemptValue } from "../connectRoutes.oauthStateAttempt";
 import { buildRedirectUrl } from "./oauthExternalConfig";
-import { brokerSignInBrowserAttemptSchema, oauthStateAttemptSchema } from "./oauthExternalSchemas";
+import { brokerSignInBrowserAttemptSchema } from "./oauthExternalSchemas";
 
 const browserCookie = "__Host-happier-broker-oauth";
+
+/** The part of an OAuth or App installation attempt that binds the browser; its owner validates the rest. */
+const browserBoundAttemptSchema = z.looseObject({
+    provider: z.optional(z.string()),
+    callbackProvider: z.optional(z.string()),
+    brokerSignIn: z.optional(brokerSignInBrowserAttemptSchema),
+});
 
 type BrowserAttempt = z.output<typeof brokerSignInBrowserAttemptSchema>;
 
@@ -48,7 +55,8 @@ export async function startBrokerOAuthBrowserAttempt(input: Readonly<{
 export async function claimBrokerOAuthBrowserLaunch(input: Readonly<{
     sid: string;
     challenge: string;
-    callbackProvider: string;
+    /** Absent when the attempt's own key already names its callback. */
+    callbackProvider?: string;
 }>): Promise<Readonly<{ authorizationUrl: string; cookie: string }> | null> {
     const row = await readValidOAuthStateAttempt(input.sid);
     const attempt = row && parseStateAttempt(row.value);
@@ -98,9 +106,9 @@ export function preservesBrokerOAuthBrowserAttempt(value: string, attemptDigest:
     return broker.launch !== null || broker.attemptDigest !== attemptDigest;
 }
 
-function parseStateAttempt(value: string): z.output<typeof oauthStateAttemptSchema> | null {
+function parseStateAttempt(value: string): z.output<typeof browserBoundAttemptSchema> | null {
     try {
-        const parsed = oauthStateAttemptSchema.safeParse(JSON.parse(value));
+        const parsed = browserBoundAttemptSchema.safeParse(JSON.parse(value));
         return parsed.success ? parsed.data : null;
     } catch {
         return null;

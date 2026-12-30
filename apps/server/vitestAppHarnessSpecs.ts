@@ -9,6 +9,7 @@ export const appHarnessSpecs = [
     'sources/app/deployments/privateBroker/privateBrokerSocialAccount.sqlite.composed.integration.spec.ts',
     'sources/app/deployments/privateBroker/privateBrokerCloudSession.sqlite.composed.integration.spec.ts',
     'sources/app/integrations/workos/workosApp.sqlite.composed.integration.spec.ts',
+    'sources/app/integrations/github/githubBrokeredApp.sqlite.composed.integration.spec.ts',
     'sources/app/session/access/embedVisitorFailureProjection.frame.composed.integration.spec.ts',
     'sources/app/session/pending/pendingTeamWithdrawal.app.composed.integration.spec.ts',
     'sources/app/api/routes/share/publicShareGuestReactions.sqlite.composed.integration.spec.ts',

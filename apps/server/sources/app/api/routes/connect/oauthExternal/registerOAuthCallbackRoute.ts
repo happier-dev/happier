@@ -440,7 +440,8 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     error: oauthError,
                 });
             }
-            if (!code) {
+            const verificationBrokerAttempt = attemptParsed.data.brokerSignIn;
+            if (!code && !verificationBrokerAttempt) {
                 return finishVerification({
                     error: "missing_code",
                 });
@@ -460,16 +461,27 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                             : resolved.status,
                 });
             }
+            const { brokerSignIn } = resolved.provider;
+            if (Boolean(brokerSignIn) !== Boolean(verificationBrokerAttempt)) {
+                return finishVerification({ error: "auth_provider_configuration_changed" });
+            }
             try {
-                const exchanged = await exchangeOAuthCodeForProfile({
-                    provider: resolved.provider,
-                    env: requestHomeEnv,
-                    code,
-                    state,
-                    iss,
-                    pkceCodeVerifier: attemptParsed.data.pkceCodeVerifier,
-                    expectedNonce: attemptParsed.data.nonce,
-                });
+                const exchanged = brokerSignIn && verificationBrokerAttempt
+                    ? await brokerSignIn.read({
+                        attemptDigest: verificationBrokerAttempt.attemptDigest, returnValue: verificationBrokerAttempt.returnValue,
+                    }, createRequestAbortSignal(reply))
+                    : await exchangeOAuthCodeForProfile({
+                        provider: resolved.provider,
+                        env: requestHomeEnv,
+                        code: code!,
+                        state,
+                        iss,
+                        pkceCodeVerifier: attemptParsed.data.pkceCodeVerifier,
+                        expectedNonce: attemptParsed.data.nonce,
+                    });
+                if ("ok" in exchanged && !exchanged.ok) {
+                    return finishVerification({ error: exchanged.errorCode ?? exchanged.error });
+                }
                 const profile = parseManagedGitHubUserProfile(exchanged.profile);
                 const administrator = { githubUserId: BigInt(profile.id), githubUserLogin: profile.login };
                 const verified = await verifyGitHubAppInstallationWithAdministratorProfile({

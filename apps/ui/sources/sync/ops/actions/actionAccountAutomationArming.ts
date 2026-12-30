@@ -217,10 +217,10 @@ type InstalledScopedBrokerEntryInput = Readonly<{
     brokerId: string;
     wrappingKey: InstalledBrokerEntryInput['wrappingKey'];
     entry: Omit<BrokerScopedEntryHeaderV1, 'v' | 'brokerId' | 'homeId' | 'ownerSigningPublicKey'>;
-    secret: JsonValue;
 }>;
 
-export async function prepareInstalledScopedBrokerEntry(authority: InstalledBrokerJobAuthority, input: InstalledScopedBrokerEntryInput) {
+export async function prepareInstalledScopedBrokerEntry(authority: InstalledBrokerJobAuthority,
+    input: InstalledScopedBrokerEntryInput & Readonly<{ secret: JsonValue }>, completion?: BrokerScopedEntryV1['completion']) {
     const { BrokerScopedEntryHeaderV1Schema } = await import('@happier-dev/protocol/broker/brokerJobV1');
     return withInstalledBrokerJobSigningSeed(authority, true, async (homeId, seed) => {
         const parsed = BrokerScopedEntryHeaderV1Schema.safeParse({
@@ -228,7 +228,7 @@ export async function prepareInstalledScopedBrokerEntry(authority: InstalledBrok
             ownerSigningPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'),
         });
         if (!parsed.success) return null;
-        return sealAndSignInstalledBrokerEntry(parsed.data, input.wrappingKey, input.secret, seed);
+        return sealAndSignInstalledBrokerEntry(parsed.data, input.wrappingKey, input.secret, seed, completion);
     });
 }
 
@@ -272,16 +272,16 @@ type InstalledBrokerOAuthAttempt = PreparedBrokerEntry & Readonly<{
     close(): void;
 }>;
 
-export async function prepareInstalledBrokerOAuthEntry(authority: InstalledBrokerJobAuthority, input: InstalledBrokerEntryInput & Readonly<{
-    callbackUrl: string;
-    appCallbackUrl: string;
-    authorizeOrigin: string;
-    configurationValues: Readonly<Record<string, string | null>>;
-}>): Promise<InstalledBrokerOAuthAttempt | null> {
+type InstalledBrokerOAuthInput = Readonly<{ callbackUrl: string; appCallbackUrl: string; configurationValues: Readonly<Record<string, string | null>> }>;
+
+/** One provider form or consent page this installation opened. Its state and answer key never leave this device. */
+async function openInstalledBrokerOAuth<T extends Readonly<{ entryDigest: string }>>(authority: InstalledBrokerJobAuthority,
+    input: InstalledBrokerOAuthInput & Readonly<{ destination: string | null; authorizeOrigin: string }>,
+    prepare: (secret: JsonValue, completion: NonNullable<BrokerEntryV1['completion']>) => Promise<T | null>) {
     const { BROKER_OAUTH_STATE_PLACEHOLDER_V1, BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema,
         computeBrokerOAuthStateDigestV1, resolveBrokerOAuthCallbackV1, openBrokerOAuthAnswerV1, readBrokerOAuthAppCallbackV1, readBrokerOAuthAppReturnV1 }
         = await import('@happier-dev/protocol/broker/brokerOAuthV1');
-    const callback = resolveBrokerOAuthCallbackV1(input.callbackUrl, input.entry.destination);
+    const callback = resolveBrokerOAuthCallbackV1(input.callbackUrl, input.destination);
     let authorize: URL;
     try {
         authorize = new URL(input.authorizeOrigin);
@@ -307,7 +307,7 @@ export async function prepareInstalledBrokerOAuthEntry(authority: InstalledBroke
     };
     let keepAttempt = false;
     try {
-        const prepared = await prepareSignedInstalledBrokerEntry(authority, input, {
+        const prepared = await prepare({
             answerKey: encodeBase64(answerKey, 'base64url'), configurationValues: input.configurationValues,
         }, { stateDigest: computeBrokerOAuthStateDigestV1(state), callbackUrl: callback.href });
         if (!prepared || !isActive()) return null;
@@ -316,8 +316,8 @@ export async function prepareInstalledBrokerOAuthEntry(authority: InstalledBroke
         signal?.addEventListener('abort', close, { once: true });
         keepAttempt = true;
         return {
-            ...prepared,
-            openUrl(answer) {
+            prepared, callbackUrl: callback.href, close,
+            openStart(answer: unknown) {
                 if (!isActive() || state === null) return null;
                 const parsed = BrokerOAuthSealedStartAnswerV1Schema.safeParse(answer);
                 if (!parsed.success || parsed.data.entryDigest !== entryDigest) return null;
@@ -325,31 +325,79 @@ export async function prepareInstalledBrokerOAuthEntry(authority: InstalledBroke
                 if (opened?.status !== 'awaitingOAuth') return null;
                 const url = new URL(opened.authorizationUrl);
                 if (url.protocol !== 'https:' || url.origin !== authorize.origin
-                    || url.searchParams.getAll('redirect_uri').length !== 1 || url.searchParams.get('redirect_uri') !== callback.href
                     || url.searchParams.getAll('state').length !== 1 || url.searchParams.get('state') !== BROKER_OAUTH_STATE_PLACEHOLDER_V1) return null;
                 url.searchParams.set('state', state);
-                return url.href;
+                return { url, form: opened.form };
             },
-            prepareActivation(returnUrl) {
+            readReturn(returnUrl: string) {
                 if (!isActive()) return null;
                 const returned = readBrokerOAuthAppReturnV1(returnUrl, input.appCallbackUrl);
-                if (returned?.entryDigest !== entryDigest) return null;
-                return { ...prepared.signedEntry, returnValue: returned.returnValue };
+                return returned?.entryDigest === entryDigest ? returned : null;
             },
-            readCompletion(answer) {
+            openConnected(answer: unknown) {
                 if (!isActive()) return null;
                 const parsed = BrokerOAuthSealedCompletionAnswerV1Schema.safeParse(answer);
                 if (!parsed.success || parsed.data.entryDigest !== entryDigest) return null;
                 const opened = openBrokerOAuthAnswerV1(answerKey, parsed.data);
                 if (opened?.status !== 'connected') return null;
                 close();
-                return { accountId: opened.providerAccountId, displayName: opened.displayName };
+                return opened;
             },
-            close,
         };
     } finally {
         if (!keepAttempt) close();
     }
+}
+
+export async function prepareInstalledBrokerOAuthEntry(authority: InstalledBrokerJobAuthority,
+    input: InstalledBrokerEntryInput & InstalledBrokerOAuthInput & Readonly<{ authorizeOrigin: string }>,
+): Promise<InstalledBrokerOAuthAttempt | null> {
+    const attempt = await openInstalledBrokerOAuth(authority, { ...input, destination: input.entry.destination },
+        (secret, completion) => prepareSignedInstalledBrokerEntry(authority, input, secret, completion));
+    if (!attempt) return null;
+    const { prepared, callbackUrl, close } = attempt;
+    return {
+        ...prepared,
+        openUrl(answer) {
+            const url = attempt.openStart(answer)?.url;
+            return url && url.searchParams.getAll('redirect_uri').length === 1 && url.searchParams.get('redirect_uri') === callbackUrl
+                ? url.href : null;
+        },
+        prepareActivation(returnUrl) {
+            const returned = attempt.readReturn(returnUrl);
+            return returned && { ...prepared.signedEntry, returnValue: returned.returnValue };
+        },
+        readCompletion(answer) {
+            const opened = attempt.openConnected(answer);
+            return opened && { accountId: opened.providerAccountId, displayName: opened.displayName };
+        },
+        close,
+    };
+}
+
+/** A Home or Team entry the provider completes. Only the installation that started it can activate it. */
+export async function prepareInstalledScopedBrokerOAuthEntry(authority: InstalledBrokerJobAuthority,
+    input: InstalledScopedBrokerEntryInput & InstalledBrokerOAuthInput & Readonly<{ authorizeOrigin: string }>) {
+    const activationSeed = getRandomBytes(32);
+    const attempt = await openInstalledBrokerOAuth(authority, { ...input, destination: input.entry.destination },
+        async (secret, completion) => prepareInstalledScopedBrokerEntry(authority, { ...input, secret }, {
+            ...completion, activationSigningPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(activationSeed), 'base64url'),
+        })).catch(error => { activationSeed.fill(0); throw error; });
+    if (!attempt) { activationSeed.fill(0); return null; }
+    const { prepared, callbackUrl, openStart, openConnected } = attempt;
+    return {
+        ...prepared, callbackUrl, openStart, openConnected,
+        async prepareActivation(returnUrl: string) {
+            const returned = attempt.readReturn(returnUrl);
+            if (!returned) return null;
+            const { createBrokerOAuthActivationSigningInputV1 } = await import('@happier-dev/protocol/broker/brokerOAuthV1');
+            const activationSignature = encodeBase64(await signAccountMlDsa65(
+                createBrokerOAuthActivationSigningInputV1(returned), activationSeed, getRandomBytes,
+            ), 'base64url');
+            return { ...prepared.signedEntry, returnValue: returned.returnValue, activationSignature };
+        },
+        close() { activationSeed.fill(0); attempt.close(); },
+    };
 }
 
 export async function verifySelectedBrokerEntry(selected: SelectedBrokerEntry,

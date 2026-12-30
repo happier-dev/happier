@@ -12,7 +12,7 @@ import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
-import { readGitHubAppInstallationEvidence } from "./githubAppInstallationClient";
+import { readGitHubAppAccess, readGitHubAppInstallationEvidence } from "./githubAppHomeClient";
 import { createGitHubAppManifest, exchangeGitHubAppManifest } from "./githubAppManifestClient";
 import { managedGitHubAppUserAuthorizationCallbackUrl } from "./githubManagedUserOAuth";
 import {
@@ -292,7 +292,8 @@ export async function completeGitHubAppManifestInstallationSetup(input: Readonly
         });
         if (consumed.count !== 1) return { status: "invalid_state" };
     }
-    if (!runtime.runtime.secrets.privateKey) return { status: "github_app_not_configured" };
+    const access = readGitHubAppAccess(runtime.runtime.secrets);
+    if (!access) return { status: "github_app_not_configured" };
     const network = await inReadSnapshot(async (tx) => await resolveManagedIdentityNetworkPolicyInTx(tx, {
         env: input.env,
         timeoutSeconds: 30,
@@ -302,7 +303,7 @@ export async function completeGitHubAppManifestInstallationSetup(input: Readonly
         evidence = await readGitHubAppInstallationEvidence({
             githubHost: registration.githubHost,
             githubAppId: registration.githubAppId,
-            privateKey: runtime.runtime.secrets.privateKey,
+            ...access,
             githubInstallationId: input.githubInstallationId,
             networkPolicy: network.policy,
         });

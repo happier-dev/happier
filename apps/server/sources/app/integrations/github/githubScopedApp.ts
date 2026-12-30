@@ -1,74 +1,66 @@
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { CanonicalGitHubHostV1Schema } from '@happier-dev/protocol/identity/githubApps';
+import {
+    CanonicalGitHubHostV1Schema, GITHUB_APP_BROKER_ACTIONS_V1, GITHUB_APP_BROKER_MODE_V1, GITHUB_APP_BROKER_SERVICE_V1,
+    GITHUB_APP_MANIFEST_BROKER_MODE_V1,
+} from '@happier-dev/protocol/identity/githubApps';
 import {
     MachineInstallationBindingPayloadV1Schema,
     MachineInstallationStoredBindingSchema,
 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { App, Octokit } from 'octokit';
 import { z } from 'zod/mini';
 
 import {
     defineBrokerHostedOperation,
+    defineBrokerHostedStandingRead,
     type HostedBrokerContribution,
 } from '@/app/deployments/privateBroker/privateBrokerJobs';
+import type { HostedBrokerCredentialLifecycle } from '@/app/deployments/privateBroker/privateBrokerEntryRenewal';
+import type { HostedBrokerSignIn } from '@/app/deployments/privateBroker/privateBrokerOAuth';
 import { createHostedBrokerProviderFetch } from '@/app/plugins/readHostedBrokerContributions';
 
 import {
     createPurposeNarrowedGitHubInstallationOctokit,
+    GITHUB_REQUEST_HEADERS,
+    githubApiBaseUrl,
     readGitHubAppInstallationEvidence,
     readGitHubHttpStatus,
+    readGitHubRepositoryInstallation,
+    readGitHubTeamMembershipObservation,
+    verifyGitHubOrganizationAdministrator,
     verifyGitHubOrganizationMember,
 } from './githubAppInstallationClient';
-import {
-    GITHUB_MAX_DIRECTORY_PAGE_SIZE,
-    readPurposeNarrowedGitHubDirectoryPage,
-} from './githubDirectoryAdapter';
+import { classifyGitHubInstallationEvidenceFailure, readPurposeNarrowedGitHubDirectoryPage } from './githubDirectoryAdapter';
 import { issueGitHubRepositoryCredentialToInstallation } from './githubRepositoryCredentialDelivery';
-import { hostedGitHubAppManifest } from './githubScopedAppManifest';
 import { validateGitHubAppInstallationEvidenceV1 } from './githubManagedApp';
+import { createManagedGitHubUserOAuthProvider, parseManagedGitHubUserProfile } from './githubManagedUserOAuth';
+import { GITHUB_MANAGED_APP_BROKER_OAUTH } from './githubScopedAppActionIds';
+import { hostedGitHubAppManifest } from './githubScopedAppManifest';
 import {
-    GITHUB_MANAGED_APP_BROKER_MODE,
-    GITHUB_MANAGED_APP_MANIFEST_BROKER_MODE,
-    GITHUB_MANAGED_APP_BROKER_OAUTH,
-    GITHUB_MANAGED_APP_BROKER_OPERATIONS,
-    GITHUB_MANAGED_APP_BROKER_SERVICE,
-    githubManagedAppBrokerActionId,
-} from './githubScopedAppActionIds';
+    GITHUB_SCOPED_APP_READS,
+    type GitHubScopedAppRead,
+    type GitHubScopedAppReadInput,
+    type GitHubScopedAppReadOutput,
+} from './githubScopedAppReads';
 
 const decimalId = z.string().check(z.regex(/^[1-9][0-9]*$/u));
 const nonEmpty = z.string().check(z.minLength(1));
-const positiveInt = z.number().check(z.int(), z.positive());
 const appCredential = z.strictObject({
     githubHost: CanonicalGitHubHostV1Schema,
     githubAppId: decimalId,
     githubAppSlug: z.optional(nonEmpty),
+    githubClientId: z.optional(nonEmpty),
     privateKey: nonEmpty,
+    clientSecretConfigured: z.boolean(),
+    webhookSecretConfigured: z.boolean(),
 });
-const installationFields = {
+const appDescription = z.looseObject({
+    id: z.number(), slug: nonEmpty, client_id: nonEmpty, owner: z.looseObject({ id: z.number(), login: nonEmpty }),
+});
+const repositoryCredentialRequest = z.strictObject({
     registrationId: nonEmpty,
     githubInstallationId: decimalId,
     githubOrganizationId: decimalId,
-};
-const installationSchema = z.strictObject(installationFields);
-const directoryRequest = z.strictObject({
-    ...installationFields,
-    githubOrganizationLogin: nonEmpty,
-    page: positiveInt,
-    perPage: z.number().check(z.int(), z.positive(), z.maximum(GITHUB_MAX_DIRECTORY_PAGE_SIZE)),
-    resource: z.discriminatedUnion('kind', [
-        z.strictObject({ kind: z.literal('organization_members') }),
-        z.strictObject({ kind: z.literal('organization_teams') }),
-        z.strictObject({ kind: z.literal('team_members'), githubTeamId: positiveInt }),
-    ]),
-});
-const membershipRequest = z.strictObject({
-    ...installationFields,
-    githubOrganizationLogin: nonEmpty,
-    githubUserId: decimalId,
-    githubUserLogin: nonEmpty,
-});
-
-const repositoryCredentialRequest = z.strictObject({
-    ...installationFields,
     repositoryId: decimalId,
     purpose: z.enum(['clone', 'channels']),
     recipient: MachineInstallationBindingPayloadV1Schema,
@@ -76,66 +68,116 @@ const repositoryCredentialRequest = z.strictObject({
 });
 
 const appModes = {
-    [GITHUB_MANAGED_APP_BROKER_SERVICE.localId]: [GITHUB_MANAGED_APP_BROKER_MODE, GITHUB_MANAGED_APP_MANIFEST_BROKER_MODE],
+    [GITHUB_APP_BROKER_SERVICE_V1.localId]: [GITHUB_APP_BROKER_MODE_V1, GITHUB_APP_MANIFEST_BROKER_MODE_V1],
 };
 type AppCredential = z.output<typeof appCredential> & { fetch: typeof fetch };
+type InstallationClientCredential = Pick<AppCredential, 'githubHost' | 'privateKey' | 'fetch'> & { githubAppId: bigint };
 
-function defineGitHubAppRead<Input extends z.output<typeof installationSchema>>(
-    id: { [K in keyof typeof GITHUB_MANAGED_APP_BROKER_OPERATIONS]: typeof GITHUB_MANAGED_APP_BROKER_OPERATIONS[K] extends 'read' ? K : never }[keyof typeof GITHUB_MANAGED_APP_BROKER_OPERATIONS],
-    inputSchema: { safeParse: (input: unknown) => { success: true; data: Input } | { success: false } },
-    use: (input: Input, app: z.output<typeof appCredential> & { fetch: typeof fetch }, signal: AbortSignal) => Promise<unknown>,
+function installationClientCredential({ githubHost, githubAppId, privateKey, fetch }: AppCredential): InstallationClientCredential {
+    return { githubHost, githubAppId: BigInt(githubAppId), privateKey, fetch };
+}
+
+function defineGitHubAppRead<K extends GitHubScopedAppRead>(
+    read: K,
+    use: (input: GitHubScopedAppReadInput<K>, app: AppCredential, signal: AbortSignal, registrationId: string)
+        => Promise<GitHubScopedAppReadOutput<K>>,
 ) {
-    return defineBrokerHostedOperation({
-        id,
-        actionId: githubManagedAppBrokerActionId(id),
-        effect: GITHUB_MANAGED_APP_BROKER_OPERATIONS[id],
-        allowsScopedOwner: true,
+    const { actionId, input: inputSchema } = GITHUB_SCOPED_APP_READS[read];
+    return defineBrokerHostedStandingRead<GitHubScopedAppReadInput<K>>({
+        id: actionId,
+        actionId,
         authenticationModeIds: appModes,
-        inputSchema,
+        inputSchema: inputSchema as unknown as z.ZodMiniType<GitHubScopedAppReadInput<K>>,
         async run({ credentials, input, http, signal }) {
             const [entry] = credentials;
-            if (credentials.length !== 1 || !entry || !('service' in entry.ref) || entry.ref.accountId !== input.registrationId) {
-                return { ok: false, code: 'github_app_mismatch' };
-            }
+            if (credentials.length !== 1 || !entry || !('service' in entry.ref)) throw new PluginError({ code: 'github_app_mismatch' });
             const app = appCredential.parse(JSON.parse(entry.grant));
-            return use(input, { ...app, fetch: createHostedBrokerProviderFetch(http, signal) }, signal);
+            return use(input, { ...app, fetch: createHostedBrokerProviderFetch(http, signal) }, signal, entry.ref.accountId);
         },
     });
 }
 
-async function verifyInstallation(
-    input: z.output<typeof installationSchema>,
-    app: z.output<typeof appCredential> & { fetch: typeof fetch },
-    signal: AbortSignal,
-) {
-    const expected = {
-        githubAppId: BigInt(app.githubAppId),
-        githubInstallationId: BigInt(input.githubInstallationId),
-        githubOrganizationId: BigInt(input.githubOrganizationId),
+/** GitHub names the App that owns this key, so a Home can't be told another one. */
+async function describeApp(app: AppCredential, signal: AbortSignal) {
+    const { data } = await new App({
+        appId: app.githubAppId, privateKey: app.privateKey,
+        Octokit: Octokit.defaults({ baseUrl: githubApiBaseUrl(app.githubHost), request: { fetch: app.fetch } }),
+    }).octokit.request('GET /app', { headers: GITHUB_REQUEST_HEADERS, request: { signal } }).catch((error: unknown) => {
+        throw readGitHubHttpStatus(error) === 401 ? new PluginError({ code: 'github_app_mismatch' }) : error;
+    });
+    const observed = appDescription.safeParse(data);
+    if (!observed.success || String(observed.data.id) !== app.githubAppId
+        || (app.githubClientId && observed.data.client_id !== app.githubClientId)) {
+        throw new PluginError({ code: 'github_app_mismatch' });
+    }
+    const { slug, client_id: githubClientId, owner } = observed.data;
+    return {
+        githubHost: app.githubHost, githubAppId: app.githubAppId, githubClientId, githubAppSlug: slug,
+        githubOwnerId: String(owner.id), githubOwnerLogin: owner.login,
+        clientSecretConfigured: app.clientSecretConfigured, webhookSecretConfigured: app.webhookSecretConfigured,
     };
+}
+
+function githubSignIn(actionId: HostedBrokerSignIn['actionId']): HostedBrokerSignIn {
+    const providerFor = (input: Parameters<HostedBrokerSignIn['begin']>[0] | Parameters<HostedBrokerSignIn['complete']>[0]) => {
+        const { githubClientId, githubHost } = input.configurationSecrets;
+        const { clientSecret } = input.credentialValues;
+        if (!githubClientId || !clientSecret || !githubHost || githubHost !== input.destination) {
+            throw new PluginError({ code: 'github_app_not_configured' });
+        }
+        return { githubHost, provider: createManagedGitHubUserOAuthProvider({
+            providerId: actionId, githubHost, clientId: githubClientId, clientSecret, redirectUrl: input.callbackUrl,
+            fetch: createHostedBrokerProviderFetch(input.http, input.signal),
+        }) };
+    };
+    return {
+        actionId, authenticationModeIds: appModes,
+        async begin(input) {
+            const { provider } = providerFor(input);
+            return {
+                authorizationUrl: await provider.resolveAuthorizeUrl({
+                    env: {}, state: input.state, scope: provider.resolveScope({ env: {}, flow: 'auth' }),
+                    codeChallenge: input.pkce.challenge, codeChallengeMethod: input.pkce.method,
+                }),
+                attemptCredentials: {},
+            };
+        },
+        async complete(input) {
+            const { provider, githubHost } = providerFor(input);
+            const { accessToken } = await provider.exchangeCodeForAccessToken({
+                env: {}, code: input.code, pkceCodeVerifier: input.pkceVerifier,
+            });
+            const profile = parseManagedGitHubUserProfile(await provider.fetchProfile({ env: {}, accessToken }));
+            // Whether this person belongs to an organization is its own read, against the installation the Home names.
+            return { membership: 'allowed', identity: {
+                issuer: githubHost, subject: String(profile.id), login: profile.login,
+                ...(profile.name ? { displayName: profile.name } : {}),
+            } };
+        },
+    };
+}
+
+async function verifyInstallation(
+    input: Pick<z.output<typeof repositoryCredentialRequest>, 'githubInstallationId' | 'githubOrganizationId'>,
+    app: AppCredential, signal: AbortSignal,
+) {
+    const credential = installationClientCredential(app);
+    const githubInstallationId = BigInt(input.githubInstallationId);
     let observed;
     try {
-        observed = await readGitHubAppInstallationEvidence({ ...app, ...expected, signal });
+        observed = await readGitHubAppInstallationEvidence({ ...credential, githubInstallationId, signal });
     } catch {
         return { ok: false, code: 'github_installation_unavailable' } as const;
     }
-    const match = validateGitHubAppInstallationEvidenceV1({ expected, observed });
-    if (!match.ok) return match;
-    return {
-        ok: true,
-        installation: {
-            ...match.value,
-            githubAppId: app.githubAppId,
-            githubInstallationId: input.githubInstallationId,
-            githubOrganizationId: input.githubOrganizationId,
-        },
-    } as const;
+    return validateGitHubAppInstallationEvidenceV1({ observed, expected: {
+        githubAppId: credential.githubAppId, githubInstallationId, githubOrganizationId: BigInt(input.githubOrganizationId),
+    } });
 }
 
 async function issueRepositoryCredential(input: z.output<typeof repositoryCredentialRequest>, app: AppCredential, signal: AbortSignal) {
     const evidence = await verifyInstallation(input, app, signal);
     if (!evidence.ok) return evidence;
-    if (evidence.installation.suspended || !app.githubAppSlug) {
+    if (evidence.value.suspended || !app.githubAppSlug) {
         return { ok: false, code: 'github_credential_unavailable' } as const;
     }
     const installation = {
@@ -177,9 +219,9 @@ async function issueRepositoryCredential(input: z.output<typeof repositoryCreden
 }
 
 const repositoryCredentialOperation = defineBrokerHostedOperation({
-    id: 'managed-app/repository-credential',
-    actionId: githubManagedAppBrokerActionId('managed-app/repository-credential'),
-    effect: GITHUB_MANAGED_APP_BROKER_OPERATIONS['managed-app/repository-credential'],
+    id: GITHUB_APP_BROKER_ACTIONS_V1.repositoryCredential,
+    actionId: GITHUB_APP_BROKER_ACTIONS_V1.repositoryCredential,
+    effect: 'write',
     allowsScopedOwner: true,
     authenticationModeIds: appModes,
     inputSchema: repositoryCredentialRequest,
@@ -206,56 +248,81 @@ const repositoryCredentialOperation = defineBrokerHostedOperation({
 });
 
 export const hostedBrokerContribution: HostedBrokerContribution = {
-    pluginId: GITHUB_MANAGED_APP_BROKER_SERVICE.pluginId,
+    pluginId: GITHUB_APP_BROKER_SERVICE_V1.pluginId,
     oauthAuthenticationModeIds: GITHUB_MANAGED_APP_BROKER_OAUTH,
     readOAuth(service, mode) {
-        if (service === GITHUB_MANAGED_APP_BROKER_SERVICE.localId && mode === GITHUB_MANAGED_APP_MANIFEST_BROKER_MODE) {
+        if (service === GITHUB_APP_BROKER_SERVICE_V1.localId && mode === GITHUB_APP_MANIFEST_BROKER_MODE_V1) {
             return hostedGitHubAppManifest;
         }
     },
     operations: [
         repositoryCredentialOperation,
-        defineGitHubAppRead('managed-app/verify-installation', installationSchema, verifyInstallation),
-        defineGitHubAppRead('managed-app/directory', directoryRequest, async (input, app, signal) => {
-            const evidence = await verifyInstallation(input, app, signal);
-            if (!evidence.ok || evidence.installation.suspended
-                || evidence.installation.githubOrganizationLogin !== input.githubOrganizationLogin) {
-                return { ok: false, code: 'installation_unavailable' };
+        defineGitHubAppRead('describe', async (_input, app, signal, registrationId) => ({ registrationId, ...await describeApp(app, signal) })),
+        defineGitHubAppRead('verifyInstallation', async (input, app, signal) => {
+            try {
+                const evidence = await readGitHubAppInstallationEvidence({
+                    ...installationClientCredential(app), githubInstallationId: BigInt(input.githubInstallationId), signal,
+                });
+                return { ok: true, evidence: evidence && { ...evidence, githubAppId: String(evidence.githubAppId),
+                    githubInstallationId: String(evidence.githubInstallationId), githubOrganizationId: String(evidence.githubOrganizationId) } };
+            } catch (error) {
+                return classifyGitHubInstallationEvidenceFailure(error);
             }
-            return readPurposeNarrowedGitHubDirectoryPage({
-                ...app, ...input, organizationId: Number(input.githubOrganizationId),
-                organizationLogin: evidence.installation.githubOrganizationLogin,
-                githubInstallationId: BigInt(input.githubInstallationId), signal,
-            });
         }),
-        defineGitHubAppRead('managed-app/membership', membershipRequest, async (input, app, signal) => {
-            const evidence = await verifyInstallation(input, app, signal);
-            if (!evidence.ok || evidence.installation.suspended
-                || evidence.installation.githubOrganizationLogin !== input.githubOrganizationLogin) {
-                return { status: 'unavailable' };
-            }
-            return verifyGitHubOrganizationMember({
-                ...app, ...input, githubAppId: BigInt(app.githubAppId),
-                githubInstallationId: BigInt(input.githubInstallationId), githubUserId: BigInt(input.githubUserId), signal,
+        defineGitHubAppRead('repositoryInstallation', async ({ repository }, app, signal) => {
+            const found = await readGitHubRepositoryInstallation({ ...installationClientCredential(app), repository, signal });
+            return found.status !== 'installed' ? found : { ...found, githubInstallationId: String(found.githubInstallationId),
+                account: { ...found.account, id: String(found.account.id) } };
+        }),
+        defineGitHubAppRead('administrator', (input, app, signal) => verifyGitHubOrganizationAdministrator({
+            ...installationClientCredential(app), ...input, signal,
+            githubInstallationId: BigInt(input.githubInstallationId), githubUserId: BigInt(input.githubUserId),
+        })),
+        defineGitHubAppRead('membership', (input, app, signal) => verifyGitHubOrganizationMember({
+            ...installationClientCredential(app), ...input, signal,
+            githubInstallationId: BigInt(input.githubInstallationId), githubUserId: BigInt(input.githubUserId),
+        })),
+        defineGitHubAppRead('teamMemberships', async (input, app, signal) => {
+            const observed = await readGitHubTeamMembershipObservation({
+                ...installationClientCredential(app), ...input, signal,
+                githubInstallationId: BigInt(input.githubInstallationId), githubOrganizationId: BigInt(input.githubOrganizationId),
             });
+            return observed.status === 'complete' ? { ...observed, activeTeamIds: [...observed.activeTeamIds] } : observed;
+        }),
+        defineGitHubAppRead('directory', async (input, app, signal) => {
+            const page = await readPurposeNarrowedGitHubDirectoryPage({
+                ...installationClientCredential(app), ...input, githubInstallationId: BigInt(input.githubInstallationId), signal,
+            });
+            return page.ok ? { ...page, items: [...page.items] } : page;
         }),
     ],
+    signIn: [githubSignIn(GITHUB_APP_BROKER_ACTIONS_V1.signInIdentity), githubSignIn(GITHUB_APP_BROKER_ACTIONS_V1.signInSharedInstallation)],
     readCredentialLifecycle(service, mode) {
-        if (service !== GITHUB_MANAGED_APP_BROKER_SERVICE.localId
-            || (mode !== GITHUB_MANAGED_APP_BROKER_MODE && mode !== GITHUB_MANAGED_APP_MANIFEST_BROKER_MODE)) return;
+        if (service !== GITHUB_APP_BROKER_SERVICE_V1.localId
+            || (mode !== GITHUB_APP_BROKER_MODE_V1 && mode !== GITHUB_APP_MANIFEST_BROKER_MODE_V1)) return;
+        const materialize: HostedBrokerCredentialLifecycle['materialize'] = async ({ credentialValues, configurationValues, destination }) => {
+            const parsed = appCredential.safeParse({
+                githubHost: destination,
+                githubAppId: configurationValues.githubAppId,
+                ...(configurationValues.githubAppSlug ? { githubAppSlug: configurationValues.githubAppSlug } : {}),
+                ...(configurationValues.githubClientId ? { githubClientId: configurationValues.githubClientId } : {}),
+                privateKey: credentialValues.privateKey,
+                clientSecretConfigured: Boolean(credentialValues.clientSecret),
+                webhookSecretConfigured: Boolean(credentialValues.webhookSecret),
+            });
+            if (!parsed.success) throw new PluginError({ code: 'broker_operation_unavailable' });
+            if (configurationValues.githubHost !== parsed.data.githubHost) {
+                throw new PluginError({ code: 'github_app_origin_mismatch' });
+            }
+            return JSON.stringify(parsed.data);
+        };
         return {
-            async materialize({ credentialValues, configurationValues, destination }) {
-                const parsed = appCredential.safeParse({
-                    githubHost: destination,
-                    githubAppId: configurationValues.githubAppId,
-                    githubAppSlug: configurationValues.githubAppSlug,
-                    privateKey: credentialValues.privateKey,
-                });
-                if (!parsed.success) throw new PluginError({ code: 'broker_operation_unavailable' });
-                if (configurationValues.githubHost !== parsed.data.githubHost) {
-                    throw new PluginError({ code: 'github_app_origin_mismatch' });
-                }
-                return JSON.stringify(parsed.data);
+            materialize,
+            async validateReplacement({ settings, ...input }) {
+                const app = appCredential.parse(JSON.parse(await materialize(input)));
+                if (settings.githubAppId !== app.githubAppId) throw new PluginError({ code: 'github_app_mismatch' });
+                const { http, signal } = input;
+                await describeApp({ ...app, fetch: createHostedBrokerProviderFetch(http, signal) }, signal);
             },
             async refresh() { return { status: 'reconnectRequired' }; },
         };

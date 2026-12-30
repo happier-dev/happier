@@ -90,7 +90,8 @@ function signInAttemptResourceId(attemptDigest: string): string {
 
 type EntryOAuthTarget =
     | { oauth: 'pending' }
-    | { oauth: 'waiting'; sealedAnswer: string; returnDigest: string; providerIdentity?: string; installation?: JsonValue }
+    | { oauth: 'waiting'; sealedAnswer: string; returnDigest: string; providerIdentity?: string; installation?: JsonValue;
+        replacement?: Pick<BrokerScopedEntryHeaderV1, 'authenticationModeId' | 'settings'> }
     | { oauth: 'connected'; sealedAnswer: string; installation?: JsonValue; returnDigest?: string }
     | { oauth: 'denied'; code: string };
 
@@ -168,7 +169,8 @@ async function admitScopedReplacement(database: Pool | PoolClient, header: Broke
         pins: Record<string, JsonValue>; provider_identity: string | null;
     }>(`SELECT live.entry_digest, NOT live.withdrawn AND live.envelope IS NOT NULL AS available,
             live.target->'pins'->>$5::text IS NOT NULL AS pinned,
-            ROW(live.scope->'ref', live.scope->'authenticationModeId', live.scope->'destination', live.scope->'settings')
+            ROW(live.scope->'ref', COALESCE(live.target#>'{replacement,authenticationModeId}', live.scope->'authenticationModeId'),
+                live.scope->'destination', COALESCE(live.target#>'{replacement,settings}', live.scope->'settings'))
                 IS NOT DISTINCT FROM ROW($6::jsonb, to_jsonb($7::text), $8::jsonb, $9::jsonb) AS same_configuration,
             live.target->'pins' AS pins, live.target->>'providerIdentity' AS provider_identity
         ${resolvedBrokerEntry()}

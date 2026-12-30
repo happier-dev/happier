@@ -1,17 +1,18 @@
-import type { OutboundIdentityNetworkPolicy } from "@/app/net/outboundIdentityNetworkPolicy";
 import type { OAuthFlowProvider } from "@/app/oauth/providers/types";
-import { createOutboundIdentityFetch } from "@/app/net/outboundIdentityFetch";
 import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
+import { openGitHubInstallationTransport, type GitHubInstallationTransport } from "./githubAppInstallationClient";
 
 export type ManagedGitHubUserOAuthConfig = Readonly<{
     providerId: string;
     callbackProviderId?: string;
     githubHost: string;
     clientId: string;
-    clientSecret: string;
     redirectUrl: string;
-    networkPolicy: OutboundIdentityNetworkPolicy;
-}>;
+}> & GitHubInstallationTransport & (
+    | Readonly<{ clientSecret: string; brokerSignIn?: never }>
+    /** The private credential service exchanges the code; this Home only reads who signed in. */
+    | Readonly<{ clientSecret?: never; brokerSignIn: NonNullable<OAuthFlowProvider["brokerSignIn"]> }>
+);
 
 /**
  * The OAuth callback route segment every managed GitHub App user authorization
@@ -79,6 +80,7 @@ export function createManagedGitHubUserOAuthProvider(
     return Object.freeze({
         id: input.providerId,
         ...(input.callbackProviderId ? { callbackProviderId: input.callbackProviderId } : {}),
+        ...(input.brokerSignIn ? { brokerSignIn: input.brokerSignIn } : {}),
         // The exchange below already discards refresh and expiry; the identity binder stores
         // no token either, so the OAuth continuation row keeps none.
         accessTokenCustody: "identity_proof_only",
@@ -103,7 +105,8 @@ export function createManagedGitHubUserOAuthProvider(
             return url.toString();
         },
         exchangeCodeForAccessToken: async ({ code, pkceCodeVerifier }) => {
-            const outbound = createOutboundIdentityFetch({ policy: input.networkPolicy });
+            if (!input.clientSecret) throw new Error("broker_operation_unavailable");
+            const outbound = openGitHubInstallationTransport(input);
             try {
                 const data = asRecord(await readJson(await outbound.fetch(
                     new URL(`${webBaseUrl}/login/oauth/access_token`),
@@ -132,7 +135,7 @@ export function createManagedGitHubUserOAuthProvider(
             }
         },
         fetchProfile: async ({ accessToken }) => {
-            const outbound = createOutboundIdentityFetch({ policy: input.networkPolicy });
+            const outbound = openGitHubInstallationTransport(input);
             try {
                 return parseManagedGitHubUserProfile(await readJson(await outbound.fetch(
                     new URL(`${apiBaseUrl}/user`),

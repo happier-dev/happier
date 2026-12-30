@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { Platform } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ManagedGitHubAppsListOutputV1Schema, MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/identity/githubApps';
+import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDeferred } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -508,5 +509,69 @@ describe('managed GitHub App present-user mutations', () => {
         expect(openPopup).not.toHaveBeenCalled();
         expect(Boolean(screen.findByTestId('github-manifest-start')!.props.disabled)).toBe(false);
         expect(screen.findByTestId('github-manifest-app-name')?.props.value).toBe('Happier');
+    });
+});
+
+describe('GitHub App keys on a Home with a private credential service', () => {
+    const homeUrl = 'https://service-home.test';
+    const keys = { 'github-app-private-key': 'typed-private-key', 'github-app-client-secret': 'typed-client-secret', 'github-app-webhook-secret': 'typed-webhook-secret' };
+    async function openServiceHome(reportedHomeId: string) {
+        const browserStorage = installLocalStorageMock();
+        const appConfig = await import('@/sync/runtime/appConfig');
+        const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        const { HOME_BROKER_ENTRIES_PATH_V1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
+        const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(7));
+        const pin = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: {
+            v: 1, brokerId: 'github-broker', homeId: 'srv_service_home', homeOrigin: homeUrl,
+            callbackUrl: 'https://broker.test/v1/broker/oauth/callback', appCallbackUrl: 'https://app.test/oauth/connected-account/callback',
+            proofLifetimeMs: 55_000, wrappingKey: { keyId: 'key-1', publicKey: encodeBase64(recipient.publicKey, 'base64url') },
+        } });
+        surface.scope.serverId = await harness.addHome({ name: 'Service Home', serverUrl: homeUrl, accountId: 'account-1',
+            currentAccount: true, accountEncryptionMode: 'plain', serverIdentityId: reportedHomeId });
+        harness.answer(surface.scope.serverId, listPath, { body: apps });
+        return { entriesPath: HOME_BROKER_ENTRIES_PATH_V1, close: () => { pin.mockRestore(); browserStorage.restore(); } };
+    }
+    /** The App as the person sees it, with new keys typed beside it. */
+    async function editor(registrationId?: string) {
+        const screen = await renderReady(<ManagedGitHubAppEditorContent surface={surface}
+            manifestReturn={{ kind: 'home', serverId: surface.scope.serverId }} registrationId={registrationId} />);
+        if (registrationId) await waitForHomeGovernance(() => expect(screen.findByTestId('github-app-id')?.props.value).toBe('12'));
+        await changeText(screen, { ...keys, ...(registrationId ? {} : { 'github-app-id': '12', 'github-app-client-id': 'Iv1.client' }) });
+        expect(screen.findByTestId('github-app-client-secret')?.props.value).toBe(keys['github-app-client-secret']);
+        return screen;
+    }
+
+    it('signs the GitHub address the person saw, not one the Home names when they save', async () => {
+        const home = await openServiceHome('srv_service_home');
+        try {
+            harness.answer(surface.scope.serverId, `POST ${home.entriesPath}`, { status: 403, body: {} });
+            const screen = await editor('registration-1');
+            expect(screen.findByTestId('github-app-host')?.props.value).toBe('https://github.com');
+            harness.answer(surface.scope.serverId, listPath, { body: { ...apps, registrations: [
+                { ...apps.registrations[0], githubHost: 'https://other-github.test', githubAppId: '99' },
+            ] } });
+            await screen.pressByTestIdAsync('github-app-save');
+            await waitForHomeGovernance(() => expect(harness.requestsFor(home.entriesPath)).toHaveLength(1));
+            expect(harness.requestsFor(home.entriesPath)[0]!.input).toMatchObject({
+                entry: { destination: 'https://github.com', settings: { githubAppId: '12' } },
+            });
+        } finally {
+            home.close();
+        }
+    });
+
+    it.each(['create', 'update'] as const)('sends no key when %s finds another Home at the pinned address', async kind => {
+        const home = await openServiceHome('srv_another_home');
+        try {
+            const screen = await editor(kind === 'update' ? 'registration-1' : undefined);
+            await screen.pressByTestIdAsync('github-app-save');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('github-app-save')?.props.disabled).toBeFalsy());
+            expect(harness.requestsFor(kind === 'create' ? createPath : '/v1/identity/github-apps/update')).toHaveLength(0);
+            expect(JSON.stringify(harness.requests.map(request => request.input ?? null))).not.toMatch(/typed-/u);
+            expect(replaceMock).not.toHaveBeenCalled();
+        } finally {
+            home.close();
+        }
     });
 });

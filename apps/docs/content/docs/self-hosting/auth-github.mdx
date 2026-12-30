@@ -241,6 +241,11 @@ App's private key and client secret encrypted. For GitHub Enterprise Server, cre
 on the approved enterprise host and enter its App id, client id, private key, and optional
 secrets through the manual setup path. Credentials are write-only after submission.
 
+To replace a private key, create a new one at GitHub and save it for the App in Happier.
+On Happier Cloud, enter the App's client secret and webhook secret again too. Then delete
+the old key at GitHub. Happier can't delete it there, so a leaked key keeps working until
+you do.
+
 Next, install the App on the organization and verify the installation in Happier. If you edit
 the installation or organization ID while verification opens, choose **Verify installation**
 again. Verification opens a fresh GitHub authorization so Happier can prove that the signed-in

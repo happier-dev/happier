@@ -12,8 +12,12 @@ import {
     BROKER_OAUTH_CALLBACK_PATH_V1, BROKER_OAUTH_STATE_PLACEHOLDER_V1, resolveBrokerOAuthCallbackV1,
     computeBrokerOAuthStateDigestV1, createBrokerOAuthActivationSigningInputV1, openBrokerOAuthAnswerV1, readBrokerOAuthAppReturnV1,
 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import {
+    BrokerScopedPermissionV1Schema, HOME_BROKER_PERMISSIONS_PATH_V1, computeBrokerPermissionDigestV1, createBrokerPermissionSigningInputV1,
+} from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import {
+    createGitHubAppBrokerSignInSettingsV1, GITHUB_APP_BROKER_ACTIONS_V1, GITHUB_APP_BROKER_PERMISSION_ACTIONS_V1,
     GITHUB_APP_CLONE_CREDENTIAL_PATH_V1, GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1,
 } from '@happier-dev/protocol/identity/githubApps';
 import tweetnacl from 'tweetnacl';
@@ -33,6 +37,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { db } from '@/storage/db';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
+import { readGitHubScopedApp } from './githubAppHomeClient';
 import { renderGitHubAppManifestSubmissionPage } from './githubManagedAppManifest';
 
 const requireBrowserTests = createRequire(new URL('../../../../../../packages/tests/package.json', import.meta.url));
@@ -95,6 +100,10 @@ it.each([
                     pem: privateKey, webhook_secret: null, owner: { id: 90, login: 'Acme' } });
             }
             const authorization = new Headers(init?.headers).get('authorization');
+            if (path === '/app') {
+                expect(authorization).toMatch(/^bearer ey/i);
+                return Response.json({ id: 70, slug: 'fixture-app', client_id: 'fixture-client', owner: { id: 90, login: 'Acme' } });
+            }
             if (path === '/app/installations/80') {
                 expect(authorization).toMatch(/^bearer ey/i);
                 return Response.json({ id: 80, app_id: 70, account: { type: 'Organization', id: 90, login: 'Acme' },
@@ -143,14 +152,15 @@ it.each([
             v: 1, brokerId, homeId, owner, entryId: randomUUID(), entryVersion: 1,
             ref: { service: { pluginId, localId: 'managed-app' }, accountId: 'registration-one' },
             authenticationModeId: usesManifest ? 'githubAppManifest' : 'githubApp', destination: githubHost,
-            settings: usesManifest ? { appName: 'Fixture App', publicServerUrl: 'https://home.github-fixture.example',
-                githubOwner: { kind: 'organization', login: 'Acme' } } : {},
+            settings: { signIn: createGitHubAppBrokerSignInSettingsV1('https://home.github-fixture.example'),
+                ...(usesManifest ? { appName: 'Fixture App', publicServerUrl: 'https://home.github-fixture.example',
+                    githubOwner: { kind: 'organization', login: 'Acme' } } : { githubAppId: '70' }) },
             ownerSigningPublicKey: Buffer.from(await deriveAccountMlDsa65PublicKey(signer)).toString('base64url'),
         } satisfies BrokerScopedEntryHeaderV1;
-        const prepareEnrollment = async (target: BrokerScopedEntryHeaderV1, githubHost: string) => {
+        const prepareEnrollment = async (target: BrokerScopedEntryHeaderV1, githubHost: string, githubAppId = '70') => {
             const sealedSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(target, key.keyId), {
                 credentialValues: { privateKey, clientSecret },
-                configurationValues: { githubHost, githubAppId: '70', githubAppSlug: 'fixture-app' },
+                configurationValues: { githubHost, githubAppId, githubClientId: 'fixture-client', githubAppSlug: 'fixture-app' },
             });
             const entry = { ...target, sealedSecretDigest: computeBrokerSealedSecretDigestV1(sealedSecret) };
             return { entry, sealedSecret, signature: await sign(createBrokerEntrySigningInputV1(entry)) };
@@ -279,48 +289,70 @@ it.each([
             };
             return { input, press: { request, signature: await sign(createBrokerPressSigningInputV1(request), seed) } };
         };
-        const verify = await signedJob('managed-app/verify-installation', installation);
-        const evidence = await post(HOME_BROKER_JOBS_PATH_V1, verify);
-        expect(evidence.statusCode, evidence.body).toBe(200);
-        expect(evidence.json()).toMatchObject({ ok: true, result: { ok: true, installation: {
+        const permit = async (digest: string, actions = GITHUB_APP_BROKER_PERMISSION_ACTIONS_V1) => {
+            const scopedPermission = BrokerScopedPermissionV1Schema.parse({
+                v: 1, homeId, brokerId, owner, permissionId: randomUUID(), entryDigest: digest,
+                signingPublicKey: header.ownerSigningPublicKey, actions: [...actions],
+            });
+            const answer = await post(HOME_BROKER_PERMISSIONS_PATH_V1, {
+                scopedPermission, signature: await sign(createBrokerPermissionSigningInputV1(scopedPermission)),
+            });
+            expect(answer.statusCode, answer.body).toBe(201);
+            return { v: 1 as const, homeId, brokerId, owner, entryDigest: digest, permissionId: scopedPermission.permissionId,
+                permissionDigest: computeBrokerPermissionDigestV1(scopedPermission) };
+        };
+        const reference = await permit(entryDigest);
+        const app = await readGitHubScopedApp(reference, 'describe', {});
+        expect(app).toEqual({ registrationId: 'registration-one', githubHost, githubAppId: '70', githubClientId: 'fixture-client',
+            githubAppSlug: 'fixture-app', githubOwnerId: '90', githubOwnerLogin: 'Acme',
+            clientSecretConfigured: true, webhookSecretConfigured: false });
+        const evidence = await readGitHubScopedApp(reference, 'verifyInstallation', { githubInstallationId: '80' });
+        expect(evidence).toMatchObject({ ok: true, evidence: {
             githubAppId: '70', githubInstallationId: '80', githubOrganizationId: '90', githubOrganizationLogin: 'Acme',
-        } } });
-        const directory = await post(HOME_BROKER_JOBS_PATH_V1, await signedJob('managed-app/directory', {
-            ...installation, githubOrganizationLogin: 'Acme', page: 1, perPage: 20, resource: { kind: 'organization_members' },
-        }));
-        expect(directory.statusCode, directory.body).toBe(200);
-        expect(directory.json(), directory.body).toMatchObject({ ok: true, result: { ok: true, items: [{ login: 'member' }] } });
-        const membership = await post(HOME_BROKER_JOBS_PATH_V1, await signedJob('managed-app/membership', {
-            ...installation, githubOrganizationLogin: 'Acme', githubUserId: '25', githubUserLogin: 'member',
-        }));
-        expect(membership.statusCode, membership.body).toBe(200);
-        expect(membership.json(), membership.body).toEqual({ ok: true, result: { status: 'active' } });
-        expect([evidence.body, directory.body, membership.body].join('')).not.toMatch(/github-private-|PRIVATE KEY/u);
+        } });
+        const directory = await readGitHubScopedApp(reference, 'directory', {
+            githubInstallationId: '80', organizationLogin: 'Acme', page: 1, perPage: 20, resource: { kind: 'organization_members' },
+        });
+        expect(directory).toMatchObject({ ok: true, items: [{ login: 'member' }] });
+        const membership = await readGitHubScopedApp(reference, 'membership', {
+            githubInstallationId: '80', githubOrganizationLogin: 'Acme', githubUserId: '25', githubUserLogin: 'member',
+        });
+        expect(membership).toEqual({ status: 'active' });
+        expect(JSON.stringify([app, evidence, directory, membership])).not.toMatch(/github-private-|PRIVATE KEY/u);
         expect((await database.database.query('SELECT count(*)::int AS count FROM broker_operation')).rows).toEqual([{ count: 0 }]);
         const before = calls.length;
+        if (!usesManifest) {
+            // The signed App ID stays the old one, but the sealed keys belong to another App.
+            const otherApp = await post(HOME_BROKER_ENTRIES_PATH_V1, await prepareEnrollment(
+                { ...header, entryId: randomUUID(), replaces: entryDigest }, githubHost, '71'));
+            expect(otherApp.json()).toMatchObject({ ok: false, errorCode: 'github_app_mismatch' });
+        }
         expect((await post(HOME_BROKER_ENTRIES_PATH_V1, enrollment, memberToken)).statusCode).toBe(403);
         expect((await post(HOME_BROKER_JOBS_PATH_V1, { input: installation })).statusCode).toBe(403);
-        expect((await post(HOME_BROKER_JOBS_PATH_V1, { ...verify, input: { ...installation, githubInstallationId: '81' } })).statusCode).toBe(403);
-        const wrongEntry = await post(HOME_BROKER_JOBS_PATH_V1, await signedJob('managed-app/verify-installation', {
-            ...installation, registrationId: 'registration-two',
-        }));
-        expect(wrongEntry.json()).toMatchObject({ result: { ok: false, code: 'github_app_mismatch' } });
-        expect((await post(HOME_BROKER_JOBS_PATH_V1, await signedJob('managed-app/verify-installation', installation, randomBytes(32)))).statusCode).toBe(403);
+        // A person can't use the Home's standing permission, and the Home can't go beyond it.
+        expect((await post(HOME_BROKER_JOBS_PATH_V1, {
+            scopedRead: { ...reference, actionId: GITHUB_APP_BROKER_ACTIONS_V1.directory }, input: {},
+        })).statusCode).toBe(403);
+        const describeOnly = await permit(entryDigest, [GITHUB_APP_BROKER_ACTIONS_V1.describe]);
+        for (const refusedReference of [describeOnly, { ...reference, permissionDigest: describeOnly.permissionDigest },
+            { ...reference, owner: kind === 'home' ? { kind: 'team' as const, teamId: 'another-team' } : { kind: 'home' as const } }]) {
+            await expect(readGitHubScopedApp(refusedReference, 'verifyInstallation', { githubInstallationId: '80' }))
+                .rejects.toMatchObject({ failure: { code: 'installation_unavailable' } });
+        }
+        expect(calls).toHaveLength(before);
         if (kind === 'team' && !usesManifest) {
-            const mismatchedOrigin = await prepareEnrollment({ ...header, entryId: randomUUID() }, 'https://other.github.example');
-            const mismatched = await post(HOME_BROKER_ENTRIES_PATH_V1, mismatchedOrigin);
+            const mismatched = await post(HOME_BROKER_ENTRIES_PATH_V1,
+                await prepareEnrollment({ ...header, entryId: randomUUID() }, 'https://other.github.example'));
             expect(mismatched.statusCode, mismatched.body).toBe(201);
-            const refusal = await post(HOME_BROKER_JOBS_PATH_V1,
-                await signedJob('managed-app/verify-installation', installation, signer, mismatched.json().entryDigest));
-            expect(refusal.statusCode, refusal.body).toBe(409);
+            await expect(readGitHubScopedApp(await permit(mismatched.json().entryDigest), 'describe', {}))
+                .rejects.toMatchObject({ refusal: 'github_app_origin_mismatch' });
             const privateHost = 'https://private.github.example';
-            const privateEnrollment = await prepareEnrollment({ ...header, entryId: randomUUID(), destination: privateHost }, privateHost);
-            const privateEntry = await post(HOME_BROKER_ENTRIES_PATH_V1, privateEnrollment);
+            const privateEntry = await post(HOME_BROKER_ENTRIES_PATH_V1,
+                await prepareEnrollment({ ...header, entryId: randomUUID(), destination: privateHost }, privateHost));
             expect(privateEntry.statusCode, privateEntry.body).toBe(201);
-            const blocked = await post(HOME_BROKER_JOBS_PATH_V1,
-                await signedJob('managed-app/verify-installation', installation, signer, privateEntry.json().entryDigest));
-            expect(blocked.json()).toMatchObject({ result: { ok: false, code: 'github_installation_unavailable' } });
-            expect(calls.slice(before)).toEqual([]);
+            await expect(readGitHubScopedApp(await permit(privateEntry.json().entryDigest), 'verifyInstallation', { githubInstallationId: '80' }))
+                .resolves.toMatchObject({ ok: false });
+            expect(calls).toHaveLength(before);
         }
         if (kind === 'team' && !usesManifest) {
             const controllerKey = tweetnacl.sign.keyPair();
@@ -394,7 +426,7 @@ it.each([
         const callsBeforeWithdrawal = calls.length;
         const withdrawn = await post(HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, { v: 1, homeId, brokerId, owner, entryDigest });
         expect(withdrawn.statusCode, withdrawn.body).toBe(200);
-        expect((await post(HOME_BROKER_JOBS_PATH_V1, verify)).statusCode).toBe(403);
+        await expect(readGitHubScopedApp(reference, 'describe', {})).rejects.toMatchObject({ failure: { code: 'installation_unavailable' } });
         expect(calls).toHaveLength(callsBeforeWithdrawal);
     } finally {
         relay.mockRestore();

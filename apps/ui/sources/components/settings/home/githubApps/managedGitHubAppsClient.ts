@@ -1,12 +1,15 @@
 import type { z } from 'zod/mini';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { homeDomainActionInputSchemaV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { type ManagedGitHubAppActionIdV1, MANAGED_GITHUB_APP_ACTION_INPUT_SCHEMAS_V1, MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/identity/githubApps';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
-import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
+import { homeDomainFailureCode, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
+import { connectedAccountBrokerFailure } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { connectGitHubAppBroker } from '@/sync/ops/github/githubBrokerAdministration';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import {
     createHomeActionApprovalContinuation,
@@ -41,7 +44,13 @@ type ManagedGitHubAppsExecuteOptions<TValue> = Readonly<{
     onApprovalFailed?: (code: string) => void;
 }>;
 
+/** The App as the person saw it beside the key fields. New keys go to this address, never to one the Home names later. */
+type ShownGitHubApp = Readonly<{ githubHost: string; githubAppId: string }>;
+type ManagedGitHubAppUpdateOptions = ManagedGitHubAppsExecuteOptions<OutputMap['identity.githubApps.update']>
+    & Readonly<{ shownApp?: ShownGitHubApp }>;
+
 type ManagedGitHubAppsExecuteImplementationOptions = Readonly<{
+    shownApp?: ShownGitHubApp;
     signal?: AbortSignal;
     onApprovalSucceeded?: unknown;
     onApprovalFailed?: unknown;
@@ -69,7 +78,7 @@ export type ManagedGitHubAppsClient = Readonly<{
         (actionId: 'identity.githubApps.list', input: InputMap['identity.githubApps.list'], options?: ManagedGitHubAppsExecuteOptions<OutputMap['identity.githubApps.list']>): Promise<ManagedGitHubAppsActionResult<OutputMap['identity.githubApps.list']>>;
         (actionId: 'identity.githubApps.create', input: InputMap['identity.githubApps.create'], options?: ManagedGitHubAppsExecuteOptions<OutputMap['identity.githubApps.create']>): Promise<ManagedGitHubAppsActionResult<OutputMap['identity.githubApps.create']>>;
         (actionId: 'identity.githubApps.manifestSetup.start', input: InputMap['identity.githubApps.manifestSetup.start'], options?: ManagedGitHubAppsExecuteOptions<OutputMap['identity.githubApps.manifestSetup.start']>): Promise<ManagedGitHubAppsActionResult<OutputMap['identity.githubApps.manifestSetup.start']>>;
-        (actionId: 'identity.githubApps.update', input: InputMap['identity.githubApps.update'], options?: ManagedGitHubAppsExecuteOptions<OutputMap['identity.githubApps.update']>): Promise<ManagedGitHubAppsActionResult<OutputMap['identity.githubApps.update']>>;
+        (actionId: 'identity.githubApps.update', input: InputMap['identity.githubApps.update'], options?: ManagedGitHubAppUpdateOptions): Promise<ManagedGitHubAppsActionResult<OutputMap['identity.githubApps.update']>>;
         (actionId: 'identity.githubApps.verifyInstallation', input: InputMap['identity.githubApps.verifyInstallation'], options?: ManagedGitHubAppsExecuteOptions<OutputMap['identity.githubApps.verifyInstallation']>): Promise<ManagedGitHubAppsActionResult<OutputMap['identity.githubApps.verifyInstallation']>>;
         (actionId: 'identity.githubApps.remove', input: InputMap['identity.githubApps.remove'], options?: ManagedGitHubAppsExecuteOptions<OutputMap['identity.githubApps.remove']>): Promise<ManagedGitHubAppsActionResult<OutputMap['identity.githubApps.remove']>>;
     };
@@ -77,6 +86,44 @@ export type ManagedGitHubAppsClient = Readonly<{
 
 export function createManagedGitHubAppsClient(scope: ServerAccountScope): ManagedGitHubAppsClient {
     const executeManagedAction = scopedHomeActionExecutor(scope);
+    /** A Home with a private credential service receives a permission to use the App, never its keys. */
+    async function keepKeysInCredentialService(
+        actionId: ManagedGitHubAppActionIdV1, input: unknown,
+        { signal, shownApp }: ManagedGitHubAppsExecuteImplementationOptions = {},
+    ): Promise<unknown> {
+        if (actionId === 'identity.githubApps.create') {
+            const app = MANAGED_GITHUB_APP_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+            const { secrets } = app;
+            if ('broker' in secrets) return input;
+            const broker = await connectGitHubAppBroker({ scope, signal, read: async () => ({ app, secrets }) });
+            return broker ? { ...app, secrets: { broker } } : input;
+        }
+        if (actionId !== 'identity.githubApps.update') return input;
+        const update = MANAGED_GITHUB_APP_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+        const { owner, registrationId, patch } = update;
+        const { secrets } = patch;
+        if (!secrets || 'broker' in secrets) return input;
+        const broker = await connectGitHubAppBroker({ scope, signal, read: async () => {
+            if (!shownApp) return connectedAccountBrokerFailure('github_app_not_configured');
+            const listed = await execute('identity.githubApps.list', { owner }, { signal });
+            const app = listed.kind === 'succeeded' ? listed.value.registrations.find(row => row.id === registrationId) : undefined;
+            if (!app) return connectedAccountBrokerFailure(listed.kind === 'failed' ? listed.failure.code : 'github_app_not_found');
+            const { privateKey, clientSecret, webhookSecret } = secrets;
+            // The service keeps the App as one entry, so a new key comes with every secret this App already had.
+            if (!privateKey || (app.secretHealth.clientSecretConfigured && !clientSecret)
+                || (app.secretHealth.webhookSecretConfigured && !webhookSecret)) {
+                return connectedAccountBrokerFailure('github_app_not_configured');
+            }
+            return {
+                registrationId,
+                ...(app.broker ? { previous: app.broker } : {}),
+                app: { owner, ...shownApp,
+                    githubClientId: patch.githubClientId ?? app.githubClientId, githubAppSlug: patch.githubAppSlug ?? app.githubAppSlug },
+                secrets: { privateKey, ...(clientSecret ? { clientSecret } : {}), ...(webhookSecret ? { webhookSecret } : {}) },
+            };
+        } });
+        return broker ? { ...update, patch: { ...patch, secrets: { broker } } } : input;
+    }
     function execute(
         actionId: 'identity.githubApps.list',
         input: InputMap['identity.githubApps.list'],
@@ -95,7 +142,7 @@ export function createManagedGitHubAppsClient(scope: ServerAccountScope): Manage
     function execute(
         actionId: 'identity.githubApps.update',
         input: InputMap['identity.githubApps.update'],
-        options?: ManagedGitHubAppsExecuteOptions<OutputMap['identity.githubApps.update']>,
+        options?: ManagedGitHubAppUpdateOptions,
     ): Promise<ManagedGitHubAppsActionResult<OutputMap['identity.githubApps.update']>>;
     function execute(
         actionId: 'identity.githubApps.verifyInstallation',
@@ -122,7 +169,16 @@ export function createManagedGitHubAppsClient(scope: ServerAccountScope): Manage
         if (!parsedInput.success) {
             return { kind: 'failed', failure: { code: 'invalid_parameters', retryable: false } };
         }
-        const actionResult = await executeManagedAction(actionId, parsedInput.data, {
+        let actionInput: unknown;
+        try {
+            actionInput = await keepKeysInCredentialService(actionId, parsedInput.data, options);
+        } catch (error) {
+            const failure = parseActionExecuteFailure(error);
+            if (!failure) throw error;
+            const refusal = homeDomainFailureFromActionFailure(failure);
+            return { kind: 'failed', failure: { code: homeDomainFailureCode(refusal), retryable: refusal.retryable } };
+        }
+        const actionResult = await executeManagedAction(actionId, actionInput, {
             surface: 'ui',
             authority: 'present_user',
             serverId: scope.serverId,
@@ -149,7 +205,7 @@ export function createManagedGitHubAppsClient(scope: ServerAccountScope): Manage
                     artifactId: outcome.artifactId,
                     actionId,
                     scope,
-                    expectedInput: parsedInput.data,
+                    expectedInput: actionInput,
                     onSucceeded: async (value) => await onApprovalSucceeded?.(value),
                     onFailed: (code) => onApprovalFailed?.(code),
                 }),
