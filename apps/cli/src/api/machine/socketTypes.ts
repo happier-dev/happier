@@ -51,7 +51,7 @@ import { SERVICE_DATABASE_FINDING_SOCKET_EVENT } from '@happier-dev/database-pro
 
 export interface DaemonToServerEvents {
     [SERVICE_DATABASE_FINDING_SOCKET_EVENT]: (
-        request: import('@/plugins/runtime/automations/requesterMachineServicePublication').ServiceDatabaseFindingPublicationCommand
+        request: import('@/daemon/local/services/databaseFindings/serviceDatabaseFindingPublication').ServiceDatabaseFindingPublicationCommand
             | import('@happier-dev/database-protocol').OpenServiceDatabaseFindingPublication,
         ack: (result: import('@happier-dev/database-protocol').ServiceDatabaseFindingPublicationResult
             | { kind: 'opened'; id: string }) => void,

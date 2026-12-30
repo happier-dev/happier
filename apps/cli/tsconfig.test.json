@@ -2493,6 +2493,8 @@
     "src/daemon/local/services/actions/terminate.processTree.test.ts",
     "src/daemon/local/services/actions/terminate.test.ts",
     "src/daemon/local/services/credentialAdmission.test.ts",
+    "src/daemon/local/services/databaseFindings/openWorktreeDatabaseFindingPublication.test.ts",
+    "src/daemon/local/services/databaseFindings/serviceDatabaseFindingPublication.test.ts",
     "src/daemon/local/services/inventory/annotationsFile.test.ts",
     "src/daemon/local/services/inventory/classification.test.ts",
     "src/daemon/local/services/inventory/endpoint.test.ts",

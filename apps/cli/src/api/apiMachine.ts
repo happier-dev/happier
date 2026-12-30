@@ -416,7 +416,7 @@ import { readActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/
 import type { AgentProviderCatalogObservationService } from '@/providers/probe/agentCatalogObservation';
 
 import { SERVICE_DATABASE_FINDING_SOCKET_EVENT, type OpenServiceDatabaseFindingPublication } from '@happier-dev/database-protocol';
-import type { ServiceDatabaseFindingReporter } from '@/plugins/runtime/automations/requesterMachineServicePublication';
+import type { ServiceDatabaseFindingReporter } from '@/daemon/local/services/databaseFindings/serviceDatabaseFindingPublication';
 import type { DaemonToServerEvents, ServerToDaemonEvents } from './machine/socketTypes';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { SessionPendingActivationCoalescedHintV1Schema } from '@happier-dev/protocol/sessions/board/changeHint';
@@ -6776,7 +6776,7 @@ export class ApiMachineClient {
         serviceSignal: AbortSignal,
     ): Promise<ServiceDatabaseFindingReporter | undefined> {
         if (!this.socket) return;
-        const { bindServiceDatabaseFindingPublication } = await import('@/plugins/runtime/automations/requesterMachineServicePublication');
+        const { bindServiceDatabaseFindingPublication } = await import('@/daemon/local/services/databaseFindings/serviceDatabaseFindingPublication');
         const isConnected = () => this.currentConnectionState.phase === 'online' && this.socket?.connected === true;
         return bindServiceDatabaseFindingPublication({
             request, serviceSignal, isConnected,

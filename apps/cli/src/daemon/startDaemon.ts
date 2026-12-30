@@ -50,6 +50,7 @@ import { settleRequesterPendingSessionPreparationRefusal } from './sessions/pend
 import type { ApiMachineClient, ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { installDaemonMachineAdmissionTransport } from './machineAdmissionTransport';
+import { createWorktreeDatabaseFindingPublisher } from './local/services/databaseFindings/openWorktreeDatabaseFindingPublication';
 import { adoptSessionSecretFiles, createSessionSecretRequestTargetResolver } from './sessions/sessionSecretRequests';
 import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
 import { TrackedSession } from './types';
@@ -1132,9 +1133,9 @@ export async function startDaemon(
       ...(externalActionAccountId ? { accountId: externalActionAccountId } : {}),
       transport: machineAdmissionTransport,
       resolveServiceFindingHomeIdentity: () => resolveBoundHomeServerIdentityId(),
-      async openServiceDatabaseFinding(request, signal) {
-        return await apiMachineForSessions?.openServiceDatabaseFindingPublication(request, signal);
-      },
+      openServiceDatabaseFinding: createWorktreeDatabaseFindingPublisher(
+        async (request, signal) => await apiMachineForSessions?.openServiceDatabaseFindingPublication(request, signal),
+      ),
       clientActionExecute: createClientActionReverseDispatcher(() => apiMachineForSessions),
       confidentialSecretFill: async (args) => confidentialSecretFill
         ? await confidentialSecretFill(args) : { status: 'refused', code: 'target_unavailable' },

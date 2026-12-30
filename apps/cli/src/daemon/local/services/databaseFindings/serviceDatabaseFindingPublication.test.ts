@@ -1,9 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { CapturedDatabaseFindingV1, OpenServiceDatabaseFindingPublication } from '@happier-dev/database-protocol';
 
-import { getDaemonServiceDatabaseFindingPublisher, installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
-
-import { bindServiceDatabaseFindingPublication } from './requesterMachineServicePublication';
+import { bindServiceDatabaseFindingPublication } from './serviceDatabaseFindingPublication';
 
 type Transport = Parameters<typeof bindServiceDatabaseFindingPublication>[0];
 const request = { kind: 'open', authorizationToken: 'signed-start', requestId: 'start-1' } as OpenServiceDatabaseFindingPublication;
@@ -32,27 +30,6 @@ function socketBoundary() {
 }
 
 describe('borrowed Service finding publication', () => {
-    it('opens the Service report on the current Machine socket using the checkout’s authenticated Home identity', async () => {
-        const socket = socketBoundary();
-        const homeId = 'home-identity';
-        const binding = {
-            serverId: 'local-profile',
-            resolveServiceFindingHomeIdentity: () => homeId,
-            transport: async () => { throw new Error('ordinary admission is not this report'); },
-            openServiceDatabaseFinding: (start: typeof request, signal: AbortSignal) =>
-                bindServiceDatabaseFindingPublication({ ...socket.transport, request: start, serviceSignal: signal }),
-        };
-        const release = installDaemonMachineAdmissionTransport(binding);
-        try {
-            expect(getDaemonServiceDatabaseFindingPublisher('another-home')).toBeUndefined();
-            const open = getDaemonServiceDatabaseFindingPublisher(homeId);
-            const report = await open?.(request, socket.service.signal);
-            expect(await report?.(finding)).toEqual({ kind: 'reported' });
-        } finally {
-            socket.service.abort();
-            release();
-        }
-    });
     it('reopens with the same Start proof after a lost acknowledgment and a new connection', async () => {
         const socket = socketBoundary();
         const report = await bindServiceDatabaseFindingPublication(socket.transport);

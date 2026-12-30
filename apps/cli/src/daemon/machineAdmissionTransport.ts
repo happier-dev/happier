@@ -2,6 +2,7 @@ import type { CliActionMachineAdmissionTransport } from '@/session/actions/creat
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import type { RequesterConfidentialActionInputsExecutor } from './surfaces/confidentialSecretFill';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import type { createWorktreeDatabaseFindingPublisher } from './local/services/databaseFindings/openWorktreeDatabaseFindingPublication';
 
 /** A local process has no authority to substitute Account admission for this socket. */
 export class MachineAdmissionTransportUnavailableError extends Error {
@@ -18,7 +19,7 @@ type DaemonMachineAdmissionBinding = Readonly<{
   accountId?: string;
   transport: CliActionMachineAdmissionTransport;
   resolveServiceFindingHomeIdentity?: () => string | null;
-  openServiceDatabaseFinding?: import('@/api/apiMachine').ApiMachineClient['openServiceDatabaseFindingPublication'];
+  openServiceDatabaseFinding?: ReturnType<typeof createWorktreeDatabaseFindingPublisher>;
   clientActionExecute?: ActionExecutorDeps['clientActionExecute'];
   confidentialSecretFill?: ActionExecutorDeps['confidentialSecretFill'];
   confidentialActionInputs?: RequesterConfidentialActionInputsExecutor;

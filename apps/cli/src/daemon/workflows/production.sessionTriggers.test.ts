@@ -79,7 +79,7 @@ import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, signRestricte
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
-import { bindServiceDatabaseFindingEvidence } from '@/plugins/runtime/automations/serviceDatabaseFindingEvidence';
+import { bindServiceDatabaseFindingEvidence } from '@/daemon/local/services/databaseFindings/serviceDatabaseFindingEvidence';
 import { computeServiceDatabaseFindingReportMacV1, deriveServiceDatabaseFindingReportKeyV1, serializeServiceDatabaseFindingEvidenceV1 } from '@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1';
 import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
   DatabaseFindingEventPayloadV1Schema, databaseFindingEventOccurrenceId, databaseFindingEventSourceInstanceId } from '@happier-dev/database-protocol';
