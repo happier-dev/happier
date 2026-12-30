@@ -618,9 +618,9 @@ export class VoiceAgentManager {
           tools.set(msg.callId, msg.toolName);
           activeStream?.trace?.({ phase: 'native_tool_start', toolName: msg.toolName });
         }
-        // Text before a native tool describes work still to be done. The SDK
-        // publishes that message's snapshot before its tool-call boundary.
-        voiceAgent.chatBuffer = '';
+        // A foreground tool boundary ends procedural narration. A child
+        // can publish tool activity after the foreground answer is complete.
+        if (msg.sidechainId === undefined) voiceAgent.chatBuffer = '';
         return;
       }
       if (msg.type === 'tool-result' && activeStream?.tracedTools) {
