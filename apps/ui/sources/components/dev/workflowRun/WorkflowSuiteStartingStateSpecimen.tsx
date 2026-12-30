@@ -12,6 +12,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { createWorkflowEditorDraft, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
+import { answerSignInImport } from './signInImportSpecimenAnswers';
 
 type Binding = WorkflowActionLeafV1['input'][string];
 type Literal = Extract<Binding, { kind: 'literal' }>;
@@ -87,8 +88,10 @@ export const WORKFLOW_SUITE_STARTING_STATE_SOURCES: SuiteStartingStateSources = 
     importSignIns: async ({ target, profile }) => {
         await new Promise(resolve => setTimeout(resolve, 1_500));
         if (profile.profileId === 'viewer') return { kind: 'unavailable', failure: { ok: false, errorCode: 'profile_policy_denied', error: 'This browser profile is already open in another Session.' } };
+        const endAnswers = await answerSignInImport(LIFETIME.scope, 'mac');
         const imported = await new Promise<boolean>(resolve => presentBrowserLoginImportSheet({ serverId: 'home', accountId: 'specimen', machineId: 'mac', browserSessionId: 'shop-run', viewId: 'shop', profileId: profile.profileId, profileName: profile.name,
             ...(target.kind === 'externalUrl' ? { site: new URL(target.url).origin } : {}) }, resolve));
+        endAnswers();
         return imported ? { kind: 'selected', profileId: profile.profileId } : { kind: 'closed' };
     },
     readDatabases: async () => [{ environmentId: 'qa', targetLinkId: 'ledger-db', name: 'ledger-db', platform: 'Neon' }],

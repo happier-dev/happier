@@ -20,9 +20,12 @@ export type DemoRpcDispatch = (request: DemoRpcRequest) => Promise<unknown>;
 let actionDispatch: DemoActionDispatch | null = null;
 let rpcDispatch: DemoRpcDispatch | null = null;
 
-export function installDemoDispatchSlots(action: DemoActionDispatch, rpc: DemoRpcDispatch): void {
+/** Returns the way back to what was installed before, for a dev specimen that answers only while its own sheet is open. */
+export function installDemoDispatchSlots(action: DemoActionDispatch, rpc: DemoRpcDispatch): () => void {
+    const [previousAction, previousRpc] = [actionDispatch, rpcDispatch];
     actionDispatch = action;
     rpcDispatch = rpc;
+    return () => { actionDispatch = previousAction; rpcDispatch = previousRpc; };
 }
 
 export function readDemoActionDispatch(): DemoActionDispatch | null {

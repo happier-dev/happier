@@ -108,6 +108,7 @@ async function mountSheet(options: Readonly<{
   passkeyCatalog?: HomeDomainAnswer;
   identity?: string;
   destinationAccountId?: string;
+  site?: string;
 }> = {}) {
   await loadSyncSingletonForTests();
   installHomeGovernanceBoundaries(home);
@@ -150,6 +151,7 @@ async function mountSheet(options: Readonly<{
         viewId: 'view-a',
         profileId: 'profile-a',
         profileName: 'CREDUI3 profile',
+        ...(options.site ? { site: options.site } : {}),
       }}
     />,
   );
@@ -319,6 +321,21 @@ describe('BrowserLoginImportSheet', () => {
     expect(footer.findByTestId('browser-login-import:cancel')).toBeTruthy();
   });
 
+  it('takes the promise of signed-in pages away when the import failed', async () => {
+    machine.answer = async (call) => {
+      if (call.method === RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES) return sources;
+      return { status: 'unavailable', code: 'source_locked' };
+    };
+    const setChrome = vi.fn<(chrome: CustomModalChromeConfig | null) => void>();
+    const { screen } = await mountSheet({ identity: 'login-import-failed', setChrome, site: 'http://localhost:5173' });
+    const opened = setChrome.mock.calls.at(-1)?.[0];
+    const footer = await renderScreen(<>{opened && 'footer' in opened ? opened.footer : null}</>);
+    await footer.pressByTestIdAsync('browser-login-import:import');
+    await vi.waitFor(() => expect(screen.findByTestId('browser-login-import:outcome')).toBeTruthy());
+    // The sheet keeps a part that isn't given, so only `null` removes the line.
+    expect(setChrome.mock.calls.at(-1)?.[0]).toMatchObject({ kind: 'card', subtitle: null });
+  });
+
   it('imports cookies for the listed sites from the chosen profile and shows each record', async () => {
     machine.answer = async (call) => {
       if (call.method === RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES)
@@ -382,6 +399,34 @@ describe('BrowserLoginImportSheet', () => {
     expect(onImported).toHaveBeenCalledOnce();
     // A completed import has nothing to retry.
     expect(screen.findByTestId('browser-login-import:back')).toBeFalsy();
+  });
+
+  it('shows the page\'s own site as a row that can be changed, and reads it over http', async () => {
+    machine.answer = async (call) => {
+      if (call.method === RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES) return sources;
+      if (call.method === RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIE_SOURCE_READ) return { status: 'ready', cookies: [], skipped: [] };
+      if (call.method === RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIES_APPLY) return { status: 'completed', records: [] };
+      throw new Error(`unexpected ${call.method}`);
+    };
+    const { screen } = await mountSheet({ identity: 'login-import-site', site: 'http://localhost:5173' });
+    expect(screen.findByTestId('browser-login-import:sites.item.0')).toBeNull();
+    expect(screen.findByTestId('browser-login-import:sites.item.0.row')).toBeTruthy();
+    expect(screen.getTextContent()).toContain('localhost:5173');
+    expect(screen.getTextContent()).not.toContain('http://localhost');
+
+    await screen.pressByTestIdAsync('browser-login-import:sites.item.0.row');
+    screen.changeTextByTestId('browser-login-import:sites.item.0', 'localhost:4000');
+    await flushHookEffects();
+    await screen.pressByTestIdAsync('browser-login-import:sites.add');
+    screen.changeTextByTestId('browser-login-import:sites.item.1', 'github.com');
+    await flushHookEffects();
+    // The one being typed is a field; the finished one above it reads as a row again.
+    expect(screen.findByTestId('browser-login-import:sites.item.0.row')).toBeTruthy();
+    expect(screen.findByTestId('browser-login-import:sites.item.1')).toBeTruthy();
+    await screen.pressByTestIdAsync('browser-login-import:import');
+    await vi.waitFor(() => expect(screen.findByTestId('browser-login-import:result')).toBeTruthy());
+    const read = machine.calls.find((call) => call.method === RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIE_SOURCE_READ)!;
+    expect(BrowserCookieSourceReadV1Schema.parse(read.payload).sites).toEqual(['http://localhost:4000', 'https://github.com']);
   });
 
   it('shows an Action refusal when the destination Account has changed', async () => {

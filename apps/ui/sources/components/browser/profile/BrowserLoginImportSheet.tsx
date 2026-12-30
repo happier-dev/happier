@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   BrowserLoginSourcesResultV1Schema,
@@ -10,25 +10,27 @@ import {
   type BrowserProfileLoginsImportV1,
 } from '@happier-dev/protocol/browser/profile/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { HappierField, HappierRadioChoiceList, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
 import type { z } from 'zod/mini';
 
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
-import {
-  RoundButton,
-  RoundButtonSizeScope,
-} from '@/components/ui/buttons/RoundButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { StringListField } from '@/components/ui/forms/StringListField';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { createAnchoredSheetChrome } from '@/modal/components/card/anchoredSheetChrome';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -91,11 +93,14 @@ export function presentBrowserLoginImportSheet(
     props: { destination, onImported: () => { imported = true; } },
     chrome: {
       ...createAnchoredSheetChrome({
+        header: 'question',
         title: t('browserShell.loginImport.title'),
+        subtitle: t('browserShell.loginImport.purpose'),
         testID: 'browser-login-import',
       }),
       bodyScroll: 'auto',
     },
+    webPlacement: 'top',
     closeOnBackdrop: false,
     ...(closed ? { onDismissRequest: closed, onHostUnmount: closed } : {}),
   });
@@ -107,7 +112,7 @@ function siteUrl(value: string): string | null {
   if (!trimmed) return null;
   try {
     const url = new URL(
-      /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`,
+      /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `${/^(?:localhost|127\.0\.0\.1)(?::|\/|$)/i.test(trimmed) ? 'http' : 'https'}://${trimmed}`,
     );
     return url.hostname.includes('.') || url.hostname === 'localhost'
       ? url.origin
@@ -115,6 +120,13 @@ function siteUrl(value: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** A site as a person reads it: without the scheme the address would get anyway. */
+function shownSite(site: string | undefined): string {
+  if (!site) return '';
+  const bare = site.replace(/^https?:\/\//i, '');
+  return siteUrl(bare) === siteUrl(site) ? bare : site;
 }
 
 function codeLabel(
@@ -174,6 +186,8 @@ export function BrowserLoginImportSheet(
   const { destination } = props;
   const { theme } = useUnistyles();
   const styles = stylesheet;
+  const fieldTheme = usePluginUiTheme(theme);
+  const gutter = useFlowSheetGutterPx();
   const [kind, setKind] = React.useState<Kind>('cookies');
   const [sourceMachine, setSourceMachine] = React.useState<{
     id: string;
@@ -182,7 +196,7 @@ export function BrowserLoginImportSheet(
   }>({ id: destination.machineId });
   const sourceMachineId = sourceMachine.id;
   const [sourceKey, setSourceKey] = React.useState<string | null>(null);
-  const [sites, setSites] = React.useState<string[]>([destination.site ?? '']);
+  const [sites, setSites] = React.useState<string[]>([shownSite(destination.site)]);
   const [passkeyRefs, setPasskeyRefs] = React.useState<readonly string[]>([]);
   const [phase, setPhase] = React.useState<Phase>({ kind: 'editing' });
   const [read, setRead] = React.useState<SourceRead>({
@@ -350,11 +364,8 @@ export function BrowserLoginImportSheet(
   };
 
   const busy = phase.kind === 'importing';
-  const intoValue = t('browserShell.loginImport.intoValue', {
-    profile:
-      destination.profileName ?? t('browserShell.loginImport.thisBrowser'),
-    machine: machineName(destination.machineId),
-  });
+  const intoProfile = destination.profileName ?? t('browserShell.loginImport.thisBrowser');
+  const intoMachine = machineName(destination.machineId);
 
   const settled = phase.kind === 'settled' ? phase.result : null;
   const onBackToEditing = useEventCallback(() => setPhase({ kind: 'editing' }));
@@ -368,119 +379,104 @@ export function BrowserLoginImportSheet(
   const importDisabled = !input || busy;
   // The card's footer holds the decision, so it stays in view while the body scrolls (sibling:
   // DeploymentLinkMachineSheet). Without card chrome (an embedding host) it ends the body.
-  const footer = React.useMemo(() => (
-    <RoundButtonSizeScope size="normal" presentation="uniform">
-      <View style={styles.actions}>
-        {isSettled ? (
-          <>
-            {showRetry ? (
-              <RoundButton
-                testID="browser-login-import:back"
-                display="secondary"
-                title={t('common.retry')}
-                onPress={onBackToEditing}
-              />
-            ) : null}
-            <RoundButton
-              testID="browser-login-import:done"
-              title={t('browserShell.loginImport.done')}
-              onPress={props.onClose}
-            />
-          </>
-        ) : (
-          <>
-            <RoundButton
-              testID="browser-login-import:cancel"
-              display="secondary"
-              title={t('common.cancel')}
-              onPress={onCancel}
-            />
-            <RoundButton
-              testID="browser-login-import:import"
-              title={
-                busy
-                  ? t('browserShell.loginImport.importing')
-                  : t('browserShell.loginImport.import')
-              }
-              loading={busy}
-              disabled={importDisabled}
-              onPress={onRunImport}
-            />
-          </>
-        )}
-      </View>
-    </RoundButtonSizeScope>
-  ), [styles.actions, isSettled, showRetry, onBackToEditing, props.onClose, onCancel, busy, importDisabled, onRunImport]);
+  const footer = React.useMemo(() => isSettled ? (
+    <ModalCardFooterActions>
+      {showRetry ? (
+        <RoundButton testID="browser-login-import:back" display="secondary" title={t('common.retry')} onPress={onBackToEditing} />
+      ) : null}
+      <RoundButton testID="browser-login-import:done" title={t('browserShell.loginImport.done')} onPress={props.onClose} />
+    </ModalCardFooterActions>
+  ) : (
+    // On a phone the head's X closes the sheet; an import that runs is stopped here, so Cancel stays then.
+    <ModalCardFooterActions cancel={{ testID: 'browser-login-import:cancel', onPress: onCancel }} phoneCancel={busy}>
+      <RoundButton
+        testID="browser-login-import:import"
+        title={busy ? t('browserShell.loginImport.importing') : t('browserShell.loginImport.import')}
+        loading={busy}
+        disabled={importDisabled}
+        onPress={onRunImport}
+      />
+    </ModalCardFooterActions>
+  ), [isSettled, showRetry, onBackToEditing, props.onClose, onCancel, busy, importDisabled, onRunImport]);
   const { setChrome } = props;
   const chrome = React.useMemo(() => ({
     kind: 'card' as const,
-    subtitle: isSettled ? undefined : t('browserShell.loginImport.purpose'),
+    // `null` takes the opening's line away: an outcome doesn't promise signed-in pages.
+    subtitle: isSettled ? null : t('browserShell.loginImport.purpose'),
     footer,
   }), [isSettled, footer]);
   useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
-  const inlineFooter = setChrome ? null : (
-    <View style={styles.inlineFooter}>{footer}</View>
+  const frame = (testID: string, children: React.ReactNode) => (
+    <CorePluginUiPresentationScope inherit>
+      <ListPresentationProvider value="page" pageInsets="contained">
+        <View testID={testID} style={[styles.frame, { paddingHorizontal: gutter }]}>
+          {children}
+          {setChrome ? null : footer}
+        </View>
+      </ListPresentationProvider>
+    </CorePluginUiPresentationScope>
   );
 
-  if (settled) {
-    return (
-      <ListPresentationProvider value="page" pageInsets="contained">
-        <ScrollView
-          style={styles.scroll}
-          contentContainerStyle={styles.frame}
-          testID="browser-login-import:result"
-        >
-          <ResultBody
-            result={settled}
-            into={intoValue}
-            sourceBrowser={kind === 'cookies' ? sourceBrowserName(chosenSource) : null}
-          />
-          {inlineFooter}
-        </ScrollView>
-      </ListPresentationProvider>
-    );
-  }
+  if (settled) return frame('browser-login-import:result', (
+    <ResultBody
+      result={settled}
+      into={t('browserShell.loginImport.intoValue', { profile: intoProfile, machine: intoMachine })}
+      sourceBrowser={kind === 'cookies' ? sourceBrowserName(chosenSource) : null}
+    />
+  ));
 
-  return (
-    <ListPresentationProvider value="page" pageInsets="contained">
-    <ScrollView
-      style={styles.scroll}
-      contentContainerStyle={styles.frame}
-      keyboardShouldPersistTaps="handled"
-      testID="browser-login-import:form"
-    >
+  const sourceOptions: readonly HappierRadioChoiceOption[] = [
+    ...(sources?.sources ?? []).map((source) => {
+      const key = `${source.browser}:${source.profileId}`;
+      return {
+        id: key,
+        testID: `browser-login-import:source:${key}`,
+        title: sourceTitle(source),
+        description: machineName(sourceMachineId),
+        leading: <Icon name="laptop" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+      };
+    }),
+    // A browser Happier can't read from says why, and can't be chosen.
+    ...(sources?.unsupported ?? []).map((entry) => ({
+      id: `unsupported:${entry.browser}`,
+      testID: `browser-login-import:unsupported:${entry.browser}`,
+      title: t(`browserShell.loginImport.browsers.${entry.browser}`),
+      description: entry.code === 'source_unavailable' ? t('browserShell.loginImport.notInstalled') : codeLabel(entry.code),
+      leading: <Icon name="laptop" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+      disabled: true,
+    })),
+  ];
+
+  return frame('browser-login-import:form', (
+    <>
       {setChrome ? null : (
-        <Text variant="body" style={styles.purpose}>
+        <Text variant="body" style={styles.quiet}>
           {t('browserShell.loginImport.purpose')}
         </Text>
       )}
-      <ItemGroup header="none">
-        <SegmentedChoiceItem
-          title={t('browserShell.loginImport.kindTitle')}
-          testIDPrefix="browser-login-import:kind"
-          options={[
-            { id: 'cookies', label: t('browserShell.loginImport.kindCookies') },
-            {
-              id: 'passkeys',
-              label: t('browserShell.loginImport.kindPasskeys'),
-            },
-          ]}
-          value={kind}
-          disabled={busy}
-          onChange={setKind}
-          showDivider={false}
-        />
-      </ItemGroup>
+      <SegmentedTabBar<Kind>
+        role="radiogroup"
+        accessibilityLabel={t('browserShell.loginImport.kindTitle')}
+        testIDPrefix="browser-login-import:kind"
+        labelSize="field"
+        tabs={[
+          { id: 'cookies', label: t('browserShell.loginImport.kindCookies') },
+          { id: 'passkeys', label: t('browserShell.loginImport.kindPasskeys') },
+        ]}
+        activeTabId={kind}
+        disabled={busy}
+        onSelectTab={setKind}
+      />
 
       {kind === 'cookies' ? (
         <>
-          <ItemGroup
-            title={t('browserShell.loginImport.fromTitle')}
-            description={t('browserShell.loginImport.fromDescription')}
-            // The source Machine is a choice among many, so one chooser in the section header
+          <HappierField
+            theme={fieldTheme}
+            label={t('browserShell.loginImport.fromTitle')}
+            // The source Machine is a choice among many, so one chooser beside the label
             // (the Machine chip used across the app) rather than a row per Machine.
-            action={
+            labelAction={
               machineIds.length > 1 || !machineIds.includes(sourceMachineId) ? (
                 <SelectionListFilterChip
                   filter={{
@@ -524,206 +520,125 @@ export function BrowserLoginImportSheet(
               ) : undefined
             }
           >
-            {read.state === 'loading' ? (
-              <SectionContentRow>
-                <SurfaceStateCard
-                  testID="browser-login-import:sources-loading"
-                  kind="loading"
-                  size="line"
-                  title={t('browserShell.loginImport.sourcesLoading')}
-                  accessibilitySemantics="status"
-                />
-              </SectionContentRow>
-            ) : read.state === 'failed' ? (
-              <SectionContentRow>
-                <SurfaceStateCard
-                  testID="browser-login-import:sources-failed"
-                  kind="error"
-                  size="line"
-                  title={t('browserShell.loginImport.sourcesFailed')}
-                  action={{
-                    label: t('common.retry'),
-                    testID: 'browser-login-import:sources-retry',
-                    onPress: () => setReadAttempt((n) => n + 1),
-                  }}
-                />
-              </SectionContentRow>
+            {read.state === 'failed' ? (
+              <SurfaceStateCard
+                testID="browser-login-import:sources-failed"
+                kind="error"
+                size="line"
+                title={t('browserShell.loginImport.sourcesFailed')}
+                action={{
+                  label: t('common.retry'),
+                  testID: 'browser-login-import:sources-retry',
+                  onPress: () => setReadAttempt((n) => n + 1),
+                }}
+              />
             ) : (
               <>
-                {read.sources.sources.map((source) => {
-                  const key = `${source.browser}:${source.profileId}`;
-                  return (
-                    <Item
-                      key={key}
-                      testID={`browser-login-import:source:${key}`}
-                      title={sourceTitle(source)}
-                      selected={chosenSource === source}
-                      showChevron={false}
-                      disabled={busy}
-                      onPress={() => setSourceKey(key)}
-                    />
-                  );
-                })}
-                {read.sources.sources.length === 0 ? (
-                  <Item
-                    testID="browser-login-import:sources-empty"
-                    title={t('browserShell.loginImport.sourcesEmpty')}
-                    mode="info"
-                    showChevron={false}
-                  />
+                {sources?.sources.length === 0 ? (
+                  <SurfaceStateCard testID="browser-login-import:sources-empty" kind="empty" size="line" title={t('browserShell.loginImport.sourcesEmpty')} />
                 ) : null}
-                {read.sources.unsupported.map((entry) => (
-                  <Item
-                    key={entry.browser}
-                    testID={`browser-login-import:unsupported:${entry.browser}`}
-                    title={t(
-                      `browserShell.loginImport.browsers.${entry.browser}`,
-                    )}
-                    subtitle={
-                      entry.code === 'source_unavailable'
-                        ? t('browserShell.loginImport.notInstalled')
-                        : codeLabel(entry.code)
-                    }
-                    mode="info"
-                    showChevron={false}
-                    disabled
+                {sources !== null && sourceOptions.length === 0 ? null : (
+                  <HappierRadioChoiceList
+                    presentation="rows"
+                    theme={fieldTheme}
+                    accessibilityLabel={sources === null ? t('browserShell.loginImport.sourcesLoading') : t('browserShell.loginImport.fromTitle')}
+                    options={sourceOptions}
+                    value={chosenSource ? `${chosenSource.browser}:${chosenSource.profileId}` : null}
+                    onChange={setSourceKey}
+                    disabled={busy}
+                    loadingRows={{ count: 2, leading: true, testID: 'browser-login-import:sources-loading' }}
                   />
-                ))}
+                )}
               </>
             )}
-          </ItemGroup>
-          <ItemGroup
-            title={t('browserShell.loginImport.sitesTitle')}
-            description={t('browserShell.loginImport.sitesDescription')}
-          >
-            <Item
-              title={t('browserShell.loginImport.sitesTitle')}
-              accessoryLayout="stacked"
-              showChevron={false}
-              showDivider={false}
-              rightElement={
-                <StringListField
-                  testID="browser-login-import:sites"
-                  values={sites}
-                  onChange={setSites}
-                  itemLabel={(position) =>
-                    t('browserShell.loginImport.siteLabel', { position })
-                  }
-                  removeLabel={(position) =>
-                    t('browserShell.loginImport.siteRemove', { position })
-                  }
-                  addLabel={t('browserShell.loginImport.siteAdd')}
-                  itemPlaceholder="github.com"
-                  disabled={busy}
-                  itemError={(index) =>
-                    sites[index]?.trim() && !siteUrls[index]
-                      ? t('browserShell.loginImport.siteInvalid')
-                      : null
-                  }
-                />
-              }
+          </HappierField>
+          <HappierField theme={fieldTheme} label={t('browserShell.loginImport.sitesTitle')}>
+            <StringListField
+              testID="browser-login-import:sites"
+              values={sites}
+              onChange={setSites}
+              rows={{ icon: 'globe', note: t('browserShell.loginImport.sitesDescription') }}
+              itemLabel={(position) => t('browserShell.loginImport.siteLabel', { position })}
+              removeLabel={(position) => t('browserShell.loginImport.siteRemove', { position })}
+              addLabel={t('browserShell.loginImport.siteAdd')}
+              itemPlaceholder="github.com"
+              disabled={busy}
+              itemError={(index) => sites[index]?.trim() && !siteUrls[index] ? t('browserShell.loginImport.siteInvalid') : null}
             />
-          </ItemGroup>
+          </HappierField>
         </>
       ) : (
-        <ItemGroup
-          title={t('browserShell.loginImport.passkeysTitle')}
-          description={t('browserShell.loginImport.passkeysDescription')}
-        >
-          {passkeys.length === 0 ? (
-            catalog.status === 'loading' || catalog.status === 'refreshing' ? (
-              <SectionContentRow>
-                <SurfaceStateCard
-                  testID="browser-login-import:passkeys-loading"
-                  kind="loading"
-                  size="line"
-                  title={t('common.loading')}
-                  accessibilitySemantics="status"
-                />
-              </SectionContentRow>
-            ) : catalog.error ? (
-              <SectionContentRow>
-                <SurfaceStateCard
-                  testID="browser-login-import:passkeys-failed"
-                  kind="error"
-                  size="line"
-                  title={resolveActionExecutionErrorMessage(catalog.errorCause, t('secrets.catalog.operationFailed'), { safeToRetry: true })}
-                  accessibilitySemantics="alert"
-                  action={{
-                    label: t('common.retry'),
-                    testID: 'browser-login-import:passkeys-retry',
-                    onPress: catalog.reload,
-                  }}
-                />
-              </SectionContentRow>
-            ) : (
-              <Item
-                testID="browser-login-import:passkeys-empty"
-                title={t('browserShell.loginImport.passkeysEmpty')}
-                mode="info"
-                showChevron={false}
-              />
-            )
+        <HappierField theme={fieldTheme} label={t('browserShell.loginImport.passkeysTitle')}>
+          {passkeys.length > 0 ? (
+            <ItemGroup header="none" surface="choices" constrainToContentWidth={false}>
+              {passkeys.map((entry) => {
+                const chosen = passkeyRefs.includes(entry.ref);
+                return (
+                  <Item
+                    key={entry.ref}
+                    testID={`browser-login-import:passkey:${entry.ref}`}
+                    title={entry.name ?? t('secrets.catalog.unavailableName')}
+                    leftElement={(
+                      <View style={styles.passkeyLead}>
+                        <SelectionCheckGlyph state={chosen ? 'checked' : 'unchecked'} />
+                        <Icon name="key" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+                      </View>
+                    )}
+                    accessibilityRole="checkbox"
+                    accessibilityChecked={chosen}
+                    showChevron={false}
+                    disabled={busy || entry.materialStatus !== 'ready'}
+                    onPress={() => setPasskeyRefs((current) => chosen ? current.filter((ref) => ref !== entry.ref) : [...current, entry.ref])}
+                  />
+                );
+              })}
+            </ItemGroup>
+          ) : catalog.status === 'loading' || catalog.status === 'refreshing' ? (
+            <SurfaceStateCard
+              testID="browser-login-import:passkeys-loading"
+              kind="loading"
+              size="line"
+              title={t('common.loading')}
+              accessibilitySemantics="status"
+            />
+          ) : catalog.error ? (
+            <SurfaceStateCard
+              testID="browser-login-import:passkeys-failed"
+              kind="error"
+              size="line"
+              title={resolveActionExecutionErrorMessage(catalog.errorCause, t('secrets.catalog.operationFailed'), { safeToRetry: true })}
+              accessibilitySemantics="alert"
+              action={{
+                label: t('common.retry'),
+                testID: 'browser-login-import:passkeys-retry',
+                onPress: catalog.reload,
+              }}
+            />
           ) : (
-            passkeys.map((entry) => {
-              const chosen = passkeyRefs.includes(entry.ref);
-              return (
-                <Item
-                  key={entry.ref}
-                  testID={`browser-login-import:passkey:${entry.ref}`}
-                  title={entry.name ?? t('secrets.catalog.unavailableName')}
-                  icon={
-                    <Icon
-                      name="key"
-                      size={ICON_SIZE.md}
-                      color={theme.colors.text.secondary}
-                    />
-                  }
-                  selected={chosen}
-                  showChevron={false}
-                  disabled={busy || entry.materialStatus !== 'ready'}
-                  onPress={() =>
-                    setPasskeyRefs((current) =>
-                      chosen
-                        ? current.filter((ref) => ref !== entry.ref)
-                        : [...current, entry.ref],
-                    )
-                  }
-                />
-              );
-            })
+            <SurfaceStateCard testID="browser-login-import:passkeys-empty" kind="empty" size="line" title={t('browserShell.loginImport.passkeysEmpty')} />
           )}
-        </ItemGroup>
+        </HappierField>
       )}
 
-      <ItemGroup
-        title={t('browserShell.loginImport.intoTitle')}
-        description={
-          kind === 'cookies'
-            ? t('browserShell.loginImport.disclosure')
-            : t('browserShell.loginImport.disclosurePasskeys')
-        }
+      {/* Who can use what is brought in stands right under where it goes. */}
+      <HappierField
+        theme={fieldTheme}
+        label={t('browserShell.loginImport.intoTitle')}
+        hint={kind === 'cookies' ? t('browserShell.loginImport.disclosure') : t('browserShell.loginImport.disclosurePasskeys')}
       >
-        <Item
-          testID="browser-login-import:into"
-          title={intoValue}
-          mode="info"
-          showChevron={false}
-          showDivider={false}
-          icon={
-            <Icon
-              name="globe"
-              size={ICON_SIZE.md}
-              color={theme.colors.text.secondary}
-            />
-          }
-        />
-      </ItemGroup>
-
-      {inlineFooter}
-    </ScrollView>
-    </ListPresentationProvider>
-  );
+        <ItemGroup header="none" surface="choices" constrainToContentWidth={false}>
+          <Item
+            testID="browser-login-import:into"
+            title={intoProfile}
+            subtitle={intoMachine}
+            mode="info"
+            showChevron={false}
+            icon={<Icon name="browsers" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
+          />
+        </ItemGroup>
+      </HappierField>
+    </>
+  ));
 }
 
 /** What happened, item by item: a completed import can still hold skipped and refused entries. */
@@ -736,6 +651,7 @@ function ResultBody(
   }>,
 ) {
   const { theme } = useUnistyles();
+  const fieldTheme = usePluginUiTheme(theme);
   const { result } = props;
   if (result.status !== 'completed') {
     const canceled =
@@ -749,13 +665,8 @@ function ResultBody(
         ? t('browserShell.loginImport.sourcesEmpty')
         : codeLabel(result.code, props.sourceBrowser);
     return (
-      <ItemGroup
-        title={
-          canceled
-            ? t('browserShell.loginImport.canceledTitle')
-            : t('browserShell.loginImport.failedTitle')
-        }
-      >
+      <HappierField theme={fieldTheme} label={canceled ? t('browserShell.loginImport.canceledTitle') : t('browserShell.loginImport.failedTitle')}>
+      <ItemGroup header="none" surface="choices" constrainToContentWidth={false}>
         <Item
           testID="browser-login-import:outcome"
           title={title}
@@ -776,6 +687,7 @@ function ResultBody(
           showDivider={false}
         />
       </ItemGroup>
+      </HappierField>
     );
   }
   const imported = result.records.filter(
@@ -787,17 +699,14 @@ function ResultBody(
     result.records.some((record) => record.code === code),
   ).map((code) => t(`browserShell.loginImport.nextSteps.${code}`));
   return (
-    <ItemGroup
-      title={
-        result.records.length === 0
-          ? t('browserShell.loginImport.resultNone')
-          : t('browserShell.loginImport.resultSummary', {
-              imported,
-              total: result.records.length,
-            })
-      }
+    <HappierField
+      theme={fieldTheme}
+      label={result.records.length === 0
+        ? t('browserShell.loginImport.resultNone')
+        : t('browserShell.loginImport.resultSummary', { imported, total: result.records.length })}
       description={[props.into, ...nextSteps].join('\n')}
     >
+      {result.records.length === 0 ? null : <ItemGroup header="none" surface="choices" constrainToContentWidth={false}>
       {result.records.map((record, index) => (
         <Item
           key={`${record.domain}:${record.name}:${index}`}
@@ -825,28 +734,13 @@ function ResultBody(
           showDivider={index < result.records.length - 1}
         />
       ))}
-    </ItemGroup>
+      </ItemGroup>}
+    </HappierField>
   );
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
-  scroll: { flexShrink: 1, minHeight: 0 },
-  frame: {
-    paddingHorizontal: theme.space.s16,
-    paddingTop: theme.space.s4,
-    paddingBottom: theme.space.s16,
-    gap: theme.space.s4,
-  },
-  purpose: {
-    color: theme.colors.text.secondary,
-    paddingBottom: theme.space.s8,
-  },
-  inlineFooter: { paddingTop: theme.space.s12 },
-  actions: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'flex-end',
-    alignItems: 'center',
-    gap: theme.space.s8,
-  },
+  frame: { gap: theme.space.s16, paddingBottom: theme.space.s16 },
+  passkeyLead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
+  quiet: { color: theme.colors.text.secondary },
 }));
