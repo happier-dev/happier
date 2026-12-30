@@ -644,6 +644,7 @@ describe('useProviderModelProjection', () => {
             providers: { enabled: true }, teams: { enabled: true, credentialResources: { enabled: true, externalApi: { enabled: false } } },
         } }) })).serverId;
         account.home.answer(serverId, '/v1/teams/list', { body: { items: [], nextCursor: null } });
+        answerDiscovery([]);
         rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, () => {
             throw new RpcError('Machine transport unavailable', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE);
         });
