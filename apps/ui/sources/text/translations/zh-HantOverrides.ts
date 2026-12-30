@@ -2094,7 +2094,13 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
   panes: { mainColumn: paneMainColumnTranslations['zh-Hant'], emptyEditor: paneEmptyEditorTranslations['zh-Hant'], shortcutsSheet: paneShortcutsSheetTranslations['zh-Hant'] },
   capabilities: capabilityKitTranslations.zhHant,
     resourceProposal: resourceProposalTranslations.zhHant,
-    alwaysOnLookAfter: { repair: machineRepairTranslations['zh-Hant'] },
+    alwaysOnLookAfter: {
+        watching: '監視中',
+        down: ({ duration }: { duration: string }) => `已中斷 ${duration}`,
+        lastCheck: ({ when }: { when: string }) => `上次檢查：${when}`,
+        toldYou: '已通知你',
+        repair: machineRepairTranslations['zh-Hant'],
+    },
     experiments,
     leveledSettings: leveledSettingsTranslations['zh-Hant'],
     machineMaintenance: {

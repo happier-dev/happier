@@ -2,7 +2,13 @@ import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRe
 import type { ServerFetchOptions } from '@/sync/http/client';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MACHINE_PAIRING_STATUS_QUERY_V1, MACHINE_RENTAL_WAKE_OWNER_QUERY_V1, MachinePublishedRowWireV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
-import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1, MachinePresenceTransitionsV1Schema } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
+import {
+    MACHINE_CARETAKING_OBSERVATION_PROJECTION_V1,
+    MACHINE_PRESENCE_EVENTS_PROJECTION_V1,
+    type MachineCaretakingObservationV1,
+    MachineCaretakingObservationV1Schema,
+    MachinePresenceTransitionsV1Schema,
+} from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -136,6 +142,30 @@ export async function readMachineActionBootstrap(params: Readonly<{
     const { machine } = machineDetailResponse.parse(await response.json());
     if (machine.id !== params.machineId) throw new Error('Invalid Machine detail response');
     return machine;
+}
+
+const machineCaretakingResponse = z.object({
+    machine: z.object({ id: z.string() }),
+    caretakingObservation: z.optional(MachineCaretakingObservationV1Schema),
+});
+
+/** An absent observation leaves caretaking status unknown on an older Home. */
+export async function readMachineCaretaking(params: Readonly<{
+    request: MachineRowsRequest;
+    machineId: string;
+    signal?: AbortSignal;
+}>): Promise<MachineCaretakingObservationV1 | null> {
+    const response = await params.request(`/v1/machines/${encodeURIComponent(params.machineId)}`, {
+        headers: { Accept: MACHINE_CARETAKING_OBSERVATION_PROJECTION_V1 }, signal: params.signal,
+    }, {
+        requestOrigin: { owner: 'machine-rows', purpose: 'read-machine-rows',
+            callSite: 'sync/api/machines/machineRowsApi.ts#readMachineCaretaking' },
+    });
+    if (response.status === 404) return null;
+    assertMachineReadResponse(response);
+    const { machine, caretakingObservation } = machineCaretakingResponse.parse(await response.json());
+    if (machine.id !== params.machineId) throw new Error('Invalid Machine detail response');
+    return caretakingObservation ?? null;
 }
 
 /** Exact selected IDs, not ordinary discovery: ephemeral targets retain exact admission. */

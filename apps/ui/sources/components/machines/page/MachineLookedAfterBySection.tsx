@@ -44,8 +44,10 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { t } from '@/text';
 
+import { MachineDownGroup, MachineLookedAfterHead } from './MachineCaretaking';
 import { MachineManagedInventorySection } from './MachineManagedInventorySection';
 import { MachineResponseRow } from './MachineResponseRow';
+import { useMachineCaretaking, type MachineCaretakingRead } from './useMachineCaretaking';
 
 const CHECK_KINDS = ['configuredCheck'] as const;
 const NO_OPEN = () => {};
@@ -60,13 +62,14 @@ export function MachineLookedAfterBySection(props: Readonly<{
     serverId: string;
     machineId: string;
     machineName: string;
-    online: boolean;
+    /** Whether it answers; null until that is known. */
+    online: boolean | null;
     /** The provider its managed record names, read by the page's managed-machine owner; null when Happier did not create it. */
     provider: MachinePowerProvider | null;
     accountScope: ServerAccountScope | null;
 }>) {
     const [busy, setBusy] = React.useState(false);
-    const machine = React.useMemo(() => ({ id: props.machineId, name: props.machineName, online: props.online, provider: props.provider }),
+    const machine = React.useMemo(() => ({ id: props.machineId, name: props.machineName, online: props.online === true, provider: props.provider }),
         [props.machineId, props.machineName, props.online, props.provider]);
     const alwaysOn = useAlwaysOnLookAfter({ serverId: props.serverId, machine, disabled: busy || props.accountScope === null,
         testID: 'machine-detail.alwaysOn', presentation: 'rows' });
@@ -75,6 +78,8 @@ export function MachineLookedAfterBySection(props: Readonly<{
     const presented = useLayoutPresentationActive();
     const query = React.useMemo(() => ({ scope: accountScope, machine: null, projectKey: null, presented,
         kinds: CHECK_KINDS, completeConfiguredChecks: true }), [accountScope, presented]);
+    const caretaking = useMachineCaretaking({ scope: accountScope, machineId: props.machineId, online: props.online,
+        enabled: presented && alwaysOn.current?.kind === 'home' });
     const onApply = React.useCallback(async () => {
         if (!accountScope) return;
         setBusy(true);
@@ -94,7 +99,7 @@ export function MachineLookedAfterBySection(props: Readonly<{
                 {state => (
                     <MachineChecksAndResponses serverId={props.serverId} machineId={props.machineId} machineName={props.machineName}
                         scope={accountScope} state={state} title={t('alwaysOnLookAfter.lookedAfterBy', { who: current.name })}
-                        online={props.online} homeName={current.kind === 'home' ? current.name : null}
+                        online={props.online} caretaking={caretaking} homeName={current.kind === 'home' ? current.name : null}
                         line={t(`alwaysOnLookAfter.${line}`, { machine: props.machineName })} />
                 )}
             </MachineManagedInventorySection>
@@ -138,7 +143,9 @@ function MachineChecksAndResponses(props: Readonly<{
     state: ManagedInventorySectionsState;
     title: string;
     line: string;
-    online: boolean;
+    online: boolean | null;
+    /** How the Home's watch goes; null while the Machine looks after itself, or an older Home doesn't say. */
+    caretaking: MachineCaretakingRead | null;
     /** The Home that looks after the Machine; null while the Machine looks after itself. */
     homeName: string | null;
 }>) {
@@ -158,7 +165,7 @@ function MachineChecksAndResponses(props: Readonly<{
         onSelect: row => router.push(serviceCheckRowHref(row) as never), onSelectedRow: NO_OPEN }), [router]);
     return (
         <>
-            <ItemGroup title={props.title} description={props.line} surface="none" testID="machine-detail.alwaysOn"
+            <MachineLookedAfterHead title={props.title} line={props.line} caretaking={props.caretaking} online={props.online}
                 action={<AddMachineCheck serverId={serverId} machineId={machineId} homeId={census.value?.homeId ?? null}
                     environmentIds={environmentIds} active={active} />} />
             {checkedHere ? <ItemGroup surface="none" header="none">
@@ -170,7 +177,7 @@ function MachineChecksAndResponses(props: Readonly<{
                     accessibilityLabel={t('projects.deployments.monitoring.checks')} />
             ) : null}
             <MachineDownResponses serverId={serverId} machineId={machineId} machineName={props.machineName} checks={rows}
-                online={props.online} homeName={props.homeName} />
+                online={props.online} caretaking={props.caretaking} homeName={props.homeName} />
         </>
     );
 }
@@ -317,7 +324,8 @@ function MachineDownResponses(props: Readonly<{
     machineId: string;
     machineName: string;
     checks: readonly ManagedConfiguredCheckRow[];
-    online: boolean;
+    online: boolean | null;
+    caretaking: MachineCaretakingRead | null;
     homeName: string | null;
 }>) {
     const { serverId, machineId, machineName } = props;
@@ -349,8 +357,7 @@ function MachineDownResponses(props: Readonly<{
     };
     const wentOffline = formatWorkflowMachineEventTitle({ event: 'offline' }, machineName);
     return (
-        <ItemGroup title={t('alwaysOnLookAfter.whenItGoesDown')} titleRole="label" description={t('alwaysOnLookAfter.whenItGoesDownLine')}
-            testID="machine-detail.responses">
+        <MachineDownGroup caretaking={props.caretaking} online={props.online}>
             <ResponseRow testID="machine-detail.response.tellYou" title={t('alwaysOnLookAfter.tellYou')}
                 line={channelNames || t('projects.deployments.monitoring.homeCheck.phoneAndDevices')}
                 on={automations === null ? null : tell?.on === true || offlineAlert.enabled === true}
@@ -360,8 +367,8 @@ function MachineDownResponses(props: Readonly<{
                 onEdit={() => edit(investigate, t('projects.deployments.monitoring.homeCheck.investigateName', { name: machineName }),
                     promptDefinition(t('alwaysOnLookAfter.investigatePrompt', { machine: machineName })))} />
             {props.homeName === null ? null : <MachineRepairRow key={`${serverId}\u0000${machineId}`} serverId={serverId} machineId={machineId}
-                machineName={machineName} homeName={props.homeName} online={props.online} />}
-        </ItemGroup>
+                machineName={machineName} homeName={props.homeName} online={props.online === true} />}
+        </MachineDownGroup>
     );
 }
 const NO_CHANNELS: readonly NotificationSendTo[] = [];

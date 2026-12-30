@@ -47,7 +47,7 @@ export function MachineServicesHubTab(props: MachinePageTabBodyProps) {
       {isMachinePageTabRoot(props.params) ? (
         <>
           <MachineLookedAfterBySection serverId={props.serverId} machineId={props.machineId} machineName={props.machineName}
-            online={props.online === true} provider={provider} accountScope={binding?.isCurrent() ? binding.scope : null} />
+            online={props.online} provider={provider} accountScope={binding?.isCurrent() ? binding.scope : null} />
           <MachineScheduledTab {...foldedBody(props, SCHEDULED_ROOT)} />
           <SubjectTriggersSection
             subject={triggerSubject}
