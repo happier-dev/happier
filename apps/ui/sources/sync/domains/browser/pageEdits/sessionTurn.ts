@@ -3,6 +3,7 @@ import type { Message } from '@happier-dev/session-core/messages';
 import { readInboxReadySessionMessage } from '@/activity/presentation/buildInboxReadySessionResult';
 import { readableMessageText } from '@/components/sessions/transcript/messageDisplayText';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { findLast } from '@/utils/findLast';
 
 import type { PageEditorAgentTurn } from './types';
 
@@ -16,7 +17,7 @@ export function readPageEditorSessionTurn(
     if (!session?.latestTurnId || !session.latestTurnStatus) return null;
     const turnId = session.latestTurnId;
     const turn = session.sessionTurns?.sessionId === session.id
-        ? session.sessionTurns.turns.findLast(candidate => candidate.turnId === turnId) : undefined;
+        ? findLast(session.sessionTurns.turns, candidate => candidate.turnId === turnId) : undefined;
     if (!turn?.agentId) return null;
 
     const state = {

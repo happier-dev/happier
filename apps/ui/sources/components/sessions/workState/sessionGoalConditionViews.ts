@@ -16,8 +16,12 @@ import type { SessionGoalConditionDraft, SessionGoalConditionView, SessionGoalPa
 type ConditionWords = SessionGoalConditionAnswerV1['condition'];
 type WorkflowAcceptedInvocationAddressV1 = SessionGoalCheckAnswerV1['invocation'];
 
+function isGoalPersonAnswer(answer: SessionGoalConditionAnswerV1): answer is Extract<SessionGoalConditionAnswerV1, { person: unknown }> {
+    return 'person' in answer;
+}
+
 function isGoalCheckAnswer(answer: SessionGoalConditionAnswerV1): answer is SessionGoalCheckAnswerV1 {
-    return !('person' in answer);
+    return !isGoalPersonAnswer(answer);
 }
 
 function historyConditionId(entry: SessionGoalConditionHistoryEntryV1): string {
@@ -122,7 +126,7 @@ function answerState(
     proof?: WorkflowGoalConditionV1['proof'],
     fewerCases = false,
 ): GoalConditionLineState {
-    if (answer && !isGoalCheckAnswer(answer)) {
+    if (answer && isGoalPersonAnswer(answer)) {
         const { accountId, answer: said, answeredAt } = answer.person;
         const name = people.nameOf(accountId);
         const when = formatRelativeTime(answeredAt, people.now);
@@ -180,7 +184,7 @@ export function projectSessionGoalHeadline(goal: SessionWorkStateItem) {
 /** Everybody whose answer to this Goal is kept. */
 export function readGoalConditionPeople(goal: SessionWorkStateItem | null): readonly string[] {
     const answers = [...goal?.conditionAnswers ?? [], ...(goal?.conditionHistory ?? []).map(entry => entry.answer)];
-    return [...new Set(answers.flatMap(answer => answer && !isGoalCheckAnswer(answer) ? [answer.person.accountId] : []))];
+    return [...new Set(answers.flatMap(answer => answer && isGoalPersonAnswer(answer) ? [answer.person.accountId] : []))];
 }
 
 /**
@@ -199,10 +203,10 @@ export function buildSessionGoalConditionViews(
     const items = (goal.conditions ?? []).map((condition): SessionGoalConditionView => {
         const answers = currentAnswers.filter(candidate => candidate.conditionId === condition.id);
         const check = answers.find(isGoalCheckAnswer);
-        const said = answers.find(candidate => !isGoalCheckAnswer(candidate));
+        const said = answers.find(isGoalPersonAnswer);
         // Another condition was changed since: what was said about this one stays readable until it is said again.
         const kept = goal.conditionAnswers?.filter(candidate => candidate.conditionId === condition.id && candidate.revision !== goal.revision);
-        const keptSaid = condition.proof === 'person' ? kept?.find(candidate => !isGoalCheckAnswer(candidate)) : undefined;
+        const keptSaid = condition.proof === 'person' ? kept?.find(isGoalPersonAnswer) : undefined;
         // A number somebody confirms has to be right as well.
         const answer = condition.kind === 'measure' && check && check.verdict !== 'met' ? check
             : said ?? keptSaid ?? check ?? kept?.find(isGoalCheckAnswer);
