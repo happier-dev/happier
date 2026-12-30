@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { DIRECT_SIGN_IN_RESTART_FAILURE_PHASE } from "@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason";
+import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION } from "@happier-dev/protocol/sessions/pending/pendingRequestedActionV1";
+
 import { db, initDbMysql, initDbPostgres } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { releaseUndispatchedPendingInputsInTx } from "./retainedPendingContext";
 
 const allowedProviderActions = ["send", "steer", "interrupt_and_send"] as const;
 
@@ -15,7 +20,7 @@ function resolveContractProvider(): "postgres" | "mysql" {
     throw new Error(`Unsupported provider-action contract provider: ${raw}`);
 }
 
-describe("SessionPendingMessage providerAction DB contract", () => {
+describe("SessionPendingMessage DB contract", () => {
     const provider = resolveContractProvider();
 
     beforeAll(async () => {
@@ -70,5 +75,69 @@ describe("SessionPendingMessage providerAction DB contract", () => {
         await expect(db.$executeRawUnsafe(
             `UPDATE ${table} SET ${column} = 'retry' WHERE ${idColumn} = '${pending.id}'`,
         )).rejects.toThrow();
+    });
+
+    it("releases only the restart-held ordinary and native inputs and readdresses the admission receipt", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const session = await db.session.create({
+            data: { accountId: account.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain" },
+        });
+        const target = {
+            homeId: "test-home", accountId: account.id, sessionId: session.id,
+            machineId: randomUUID(), installationId: randomUUID(),
+        };
+        const receipt = {
+            v: 1, issuer: "authenticatedAccount", actorAccountId: account.id, sessionRelationship: "owner",
+            admittedTarget: { ...target, machineId: randomUUID(), installationId: randomUUID() },
+        };
+        const held = {
+            sessionId: session.id, authorAccountId: account.id,
+            content: { t: "plain", v: { role: "user", content: { type: "text", text: "waiting" } } },
+            requestedAction: { v: 1, kind: "enqueue" }, status: "queued", deliveryState: "blocked",
+        };
+        await db.sessionPendingMessage.createMany({
+            data: [
+                {
+                    ...held, localId: "sign-in-restart", position: 1, deliveryBlockedReason: "runtime_config_blocked",
+                    inputAdmissionReceipt: receipt,
+                    deliveryFailure: {
+                        v: 1, scope: "primary_session", status: "failed", source: "agent_session_error",
+                        code: "agent_signed_out", occurredAt: 2,
+                        failureCause: {
+                            phase: "client_start", failureReason: "unknown",
+                            actionCause: {
+                                phase: DIRECT_SIGN_IN_RESTART_FAILURE_PHASE, errorClass: "Error",
+                                errorCode: "agent_signed_out", httpStatus: null,
+                            },
+                        },
+                    },
+                },
+                { ...held, localId: "config-block", position: 2, deliveryBlockedReason: "runtime_config_blocked" },
+                {
+                    ...held, localId: "native-answer", position: 3, deliveryBlockedReason: "host_retired_before_dispatch",
+                    requestedAction: PENDING_NATIVE_ANSWER_REQUESTED_ACTION,
+                },
+                {
+                    ...held, localId: "run-input", position: 4, deliveryBlockedReason: "host_retired_before_dispatch",
+                    targetExecutionRunId: "child-run",
+                },
+            ],
+        });
+
+        const result = await inTx(tx => releaseUndispatchedPendingInputsInTx(tx, session.id, target));
+        expect(result).toBe(2);
+        const rows = await db.sessionPendingMessage.findMany({
+            where: { sessionId: session.id },
+            select: { localId: true, deliveryState: true, inputAdmissionReceipt: true },
+            orderBy: { position: "asc" },
+        });
+        expect(rows).toEqual([
+            { localId: "sign-in-restart", deliveryState: null, inputAdmissionReceipt: { ...receipt, admittedTarget: target } },
+            { localId: "config-block", deliveryState: "blocked", inputAdmissionReceipt: null },
+            { localId: "native-answer", deliveryState: null, inputAdmissionReceipt: null },
+            { localId: "run-input", deliveryState: "blocked", inputAdmissionReceipt: null },
+        ]);
+
+        await expect(inTx(tx => releaseUndispatchedPendingInputsInTx(tx, session.id, target))).resolves.toBe(0);
     });
 });

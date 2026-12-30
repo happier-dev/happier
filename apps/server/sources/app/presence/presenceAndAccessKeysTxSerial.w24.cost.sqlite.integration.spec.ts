@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol";
 
+import { DIRECT_SIGN_IN_RESTART_FAILURE_PHASE } from "@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason";
+import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION } from "@happier-dev/protocol/sessions/pending/pendingRequestedActionV1";
+
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -79,7 +82,7 @@ async function measureTxAndSqlTelemetry<T>(label: string, fn: () => Promise<T>):
     }
 }
 
-describe("Wave-24 presence pending groupBy & access key tx serialization (SQLite)", () => {
+describe("Wave-24 presence pending queue reads & access key tx serialization (SQLite)", () => {
     let harness: LightSqliteHarness | undefined;
 
     beforeAll(async () => {
@@ -114,7 +117,7 @@ describe("Wave-24 presence pending groupBy & access key tx serialization (SQLite
         await harness?.close();
     });
 
-    it("aggregates queued and blocked SessionPendingMessage counts in 1 groupBy query with maxConcurrentTxOps === 1", async () => {
+    it("reads held inputs once, aggregates pending counts once, and serializes transaction operations", async () => {
         const owner = await db.account.create({
             data: { publicKey: `pk-pres-owner-${randomUUID()}`, encryptionMode: "plain" },
             select: { id: true },
@@ -141,8 +144,39 @@ describe("Wave-24 presence pending groupBy & access key tx serialization (SQLite
         await db.accessKey.create({
             data: { accountId: owner.id, machineId, sessionId: session.id, data: "encrypted" },
         });
+        const held = {
+            sessionId: session.id,
+            authorAccountId: owner.id,
+            content: { t: "plain", v: { role: "user", content: { type: "text", text: "waiting" } } },
+            requestedAction: { v: 1, kind: "enqueue" },
+            status: "queued",
+            deliveryState: "blocked",
+        };
         await db.sessionPendingMessage.createMany({
             data: [
+                {
+                    ...held,
+                    localId: "sign-in-restart",
+                    deliveryBlockedReason: "runtime_config_blocked",
+                    deliveryFailure: {
+                        v: 1, scope: "primary_session", status: "failed", source: "agent_session_error",
+                        code: "agent_signed_out", occurredAt: 2,
+                        failureCause: {
+                            phase: "client_start", failureReason: "unknown",
+                            actionCause: {
+                                phase: DIRECT_SIGN_IN_RESTART_FAILURE_PHASE, errorClass: "Error",
+                                errorCode: "agent_signed_out", httpStatus: null,
+                            },
+                        },
+                    },
+                    position: 6,
+                },
+                { ...held, localId: "other-config-block", deliveryBlockedReason: "runtime_config_blocked", position: 7 },
+                { ...held, localId: "withdrawn", deliveryBlockedReason: "team_access_removed", position: 8 },
+                {
+                    ...held, localId: "native-answer", requestedAction: PENDING_NATIVE_ANSWER_REQUESTED_ACTION,
+                    deliveryBlockedReason: "host_retired_before_dispatch", position: 9,
+                },
                 {
                     sessionId: session.id,
                     authorAccountId: owner.id,
@@ -212,20 +246,33 @@ describe("Wave-24 presence pending groupBy & access key tx serialization (SQLite
 
         expect(measured.result.status).toBe("registered");
         if (measured.result.status !== "registered") throw new Error("expected registered publisher");
-        // Delivering row becomes blocked (2 blocked total); retired-before-dispatch becomes null; run-scoped row excluded.
         expect(measured.result.pendingState).toEqual({
-            pendingCount: 4,
-            pendingBlockedCount: 2,
+            pendingCount: 6,
+            pendingBlockedCount: 3,
             pendingVersion: 1,
         });
         expect(measured.maxConcurrentTxOps, JSON.stringify(measured.overlaps)).toBe(1);
 
+        const heldInputReads = measured.requests.filter(
+            (req) => req.model === "SessionPendingMessage" && req.action === "findMany",
+        );
         const pendingAggregateOps = measured.requests.filter(
             (req) => req.model === "SessionPendingMessage"
                 && (req.action === "aggregate" || req.action === "groupBy" || req.action === "count"),
         );
-        expect(pendingAggregateOps).toHaveLength(1);
-        expect(countTableVerb(measured.summary, "SELECT", "SessionPendingMessage")).toBe(1);
+        expect(heldInputReads, "held inputs eligible for release").toHaveLength(1);
+        expect(pendingAggregateOps, "pending counts").toHaveLength(1);
+        expect(countTableVerb(measured.summary, "SELECT", "SessionPendingMessage")).toBe(2);
+        expect(await db.sessionPendingMessage.findMany({
+            where: { sessionId: session.id, localId: { in: ["native-answer", "sign-in-restart", "other-config-block", "withdrawn"] } },
+            select: { localId: true, deliveryState: true },
+            orderBy: { position: "asc" },
+        })).toEqual([
+            { localId: "sign-in-restart", deliveryState: null },
+            { localId: "other-config-block", deliveryState: "blocked" },
+            { localId: "withdrawn", deliveryState: "blocked" },
+            { localId: "native-answer", deliveryState: null },
+        ]);
     });
 
     it("serializes session/machine lookups and skips Machine lookup when session is missing in sessionMachineAccessKeyMutations", async () => {
