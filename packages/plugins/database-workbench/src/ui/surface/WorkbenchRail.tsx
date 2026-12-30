@@ -661,6 +661,17 @@ function SavedQueryRail({ onOpenedSaved, consoleOpen, ...rail }: Parameters<type
 }>) {
   const record = useDatabaseSavedQueryRecord(rail.targetKey);
   const savedQueryOpen = consoleOpen && record.query !== null;
-  return <WorkbenchRailList {...rail} savedQueryOpen={savedQueryOpen}
+  const instance = useWorkbenchInstance();
+  const { targetKey, onOpen } = rail;
+  const open = React.useCallback((intent: RailIntent) => {
+    if (intent.mode === 'console') {
+      // The Console row leaves the saved query, also one still being read. Its SQL stays as the draft.
+      const console = instance.console(targetKey);
+      console.beginOpening();
+      console.closeSaved();
+    }
+    onOpen(intent);
+  }, [instance, targetKey, onOpen]);
+  return <WorkbenchRailList {...rail} onOpen={open} savedQueryOpen={savedQueryOpen}
     savedQueries={<SavedQueriesRailGroup targetKey={rail.targetKey} selected={consoleOpen} onOpened={onOpenedSaved} />} />;
 }

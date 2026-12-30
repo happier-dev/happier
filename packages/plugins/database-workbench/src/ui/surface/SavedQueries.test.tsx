@@ -1497,6 +1497,24 @@ describe('saved queries in the Console', () => {
     expect(console.text.get().sql).toBe('SELECT 2 + 40');
   });
 
+  it('leaves the open saved query when the person presses Console, and keeps its SQL as a draft', async () => {
+    const { page, remote, instance, targetKey } = await mountConsole({ sql: '', readRailPage: true });
+    const sql = 'SELECT 1';
+    const query = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+      label: 'Weekly report', connectionRef, sql, parameters: [],
+    }));
+    const console = instance.console(targetKey);
+    await act(async () => { await instance.navigate({ mode: 'console' }); await console.openSaved({ ...query, sql }); });
+    await settle();
+    expect(console.saved.get('saved')).toMatchObject({ rowId: query.rowId });
+
+    await page.press(await page.getByRole('button', { name: 'Console' }));
+    await settle();
+
+    expect(console.saved.get('saved')).toBeNull();
+    expect(console.text.get().sql).toBe(sql);
+  });
+
   it('does not open the Console when a saved query answers after the Workbench closes', async () => {
     const onOpened = vi.fn();
     const { page, remote, instance, targetKey } = await mountConsole({ sql: '', showRail: true, onSavedQueryOpened: onOpened });
