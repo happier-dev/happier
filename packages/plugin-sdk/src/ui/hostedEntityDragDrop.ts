@@ -19,7 +19,8 @@ export function isSecondaryEntityRowControl(event: Event, element: HTMLElement):
     const control = (event.target as Element | null)?.closest?.(`${primary},input,textarea,select,[role="checkbox"],[role="switch"],[contenteditable="true"]`);
     // A menu/explicit secondary control stays secondary even when a noninteractive row has no primary button.
     if (control?.matches('[aria-haspopup]:not([aria-haspopup="false"]),[data-entity-drag-secondary="true"]')) return true;
-    return control !== null && control !== undefined && control !== element && control !== element.querySelector(primary);
+    // An enclosing treeitem provides keyboard structure for the row.
+    return Boolean(control && control !== element && !control.contains(element) && control !== element.querySelector(primary));
 }
 
 /** DOM delivery only; the single mounted host bridge owns event ordering and admission. */

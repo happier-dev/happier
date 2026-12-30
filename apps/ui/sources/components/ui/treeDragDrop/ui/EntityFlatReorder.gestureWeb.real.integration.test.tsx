@@ -201,3 +201,50 @@ it.each([
         });
     }
 });
+
+it('starts a Project row carry under its treeitem and leaves the row menu in control of its own gesture', async () => {
+    const scope = { serverId: 'home', accountId: 'account' };
+    let runtime: ReturnType<typeof useEntityDragDropRuntime> | undefined;
+    function ProjectRow() {
+        const owner = useEntityDragDropRuntime();
+        runtime = owner;
+        const attach = useEntityDragDomBinding({
+            runtime: owner, sourceId: 'project-row', enabled: true,
+            canStart: (event, host) => !isSecondaryEntityRowControl(event, host),
+        });
+        React.useEffect(() => owner.registerSource({ id: 'project-row', scope, isCurrent: () => true,
+            getItem: () => ({ kind: 'destination', scope, href: '/projects/work' }) }), [owner]);
+        return (
+            <div role="tree">
+                <div role="treeitem">
+                    <div ref={attach}>
+                        <button>work</button>
+                        <button aria-haspopup="menu">Project actions</button>
+                    </div>
+                </div>
+            </div>
+        );
+    }
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => root!.render(<ProjectRow />));
+
+    const host = container.querySelector<HTMLElement>('[draggable="true"]');
+    const menu = container.querySelector<HTMLElement>('[aria-haspopup="menu"]');
+    expect(host).not.toBeNull();
+    expect(menu).not.toBeNull();
+    const dragStart = (target: HTMLElement) => target.dispatchEvent(
+        new MouseEvent('dragstart', { bubbles: true, cancelable: true, clientX: 70, clientY: 165 }),
+    );
+    await act(async () => {
+        expect(dragStart(menu!)).toBe(false);
+        expect(runtime!.getSnapshot().sourceId).toBeNull();
+
+        // Chromium dispatches dragstart to the draggable div itself for a drag from the row.
+        expect(dragStart(host!)).toBe(true);
+        expect(runtime!.getSnapshot()).toMatchObject({ phase: 'carrying', sourceId: 'project-row' });
+        host!.dispatchEvent(new MouseEvent('dragend', { bubbles: true }));
+    });
+});
