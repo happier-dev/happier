@@ -10,6 +10,11 @@ import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/ac
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { allowRealServerSocketBoundary, configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 
+// Only the installed App signs for the private service.
+vi.mock('react-native', async original => {
+    const module = await original<typeof import('react-native')>();
+    return { ...module, Platform: { ...module.Platform, OS: 'ios' } };
+});
 vi.mock('socket.io-client', async original =>
     (await import('../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 
