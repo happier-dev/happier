@@ -100,7 +100,6 @@ import {
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
 import { readRuntimeAuthRecoveryDeferredRestartReason } from '@/daemon/connectedServices/runtimeAuth/resolveRuntimeAuthRecoveryResultDisposition';
 import { projectConnectedServiceRuntimeAuthRecoveryReport } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoverySessionEvent';
-import { HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY, parseSessionConnectedServicesBindingsJson } from '@/agent/runtime/sessionConnectedServicesBindingsEnv';
 import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY, HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer, holdProviderInputForRecovery } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
@@ -909,10 +908,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const nativeSignInRefused = !brokeredModel && !connectedModel && signInFailure;
       const nativeModel = !activeModel || ('source' in activeModel
         ? activeModel.source === 'native' : activeModel.providerConnectionId === null);
+      // Launch control captures and consumes the bindings environment before the runner starts.
       const savedBindings = brokeredModel || (nativeSignInRefused && nativeModel && !teamModel)
-        ? parseSessionConnectedServicesBindingsJson(environment[HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY] ?? null)
+        ? params.opts.launchControlMetadata?.connectedServices
         : null;
-      // A Direct account picked for the Agent's sign-in is carried by the launch binding.
       const directResourceIds = !teamModel && savedBindings ? new Set(declaredServiceIds.flatMap(serviceId => {
         const binding = savedBindings.bindingsByServiceId[serviceId];
         return binding?.source === 'team_resource' && binding.deliveryMode === 'direct' ? [binding.resourceId] : [];

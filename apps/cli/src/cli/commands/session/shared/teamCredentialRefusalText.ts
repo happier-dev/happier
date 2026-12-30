@@ -6,7 +6,7 @@ import {
 
 /** The App says the same in its own translations (session.startFailure.teamCredentialBinding). */
 const SENTENCES = {
-  connected_service_credential_reconnect_required: 'The account behind this Team model needs reconnecting. Ask the person who shared it to reconnect it.',
+  connected_service_credential_reconnect_required: 'Connected account needs reconnect. Ask the person who shared this credential to fix it.',
   invalid_input: 'This Session’s Team model choice couldn’t be read. Choose the Team model again.',
   feature_disabled: 'This Home doesn’t offer Team models. Choose another model.',
   session_missing: 'The Session was removed before its Team model was set up. Start a new Session.',

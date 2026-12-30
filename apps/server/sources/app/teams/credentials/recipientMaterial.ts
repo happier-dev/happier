@@ -715,8 +715,14 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
     }
     const sourceMemberKey = sourceCurrentness.key;
     const publishedSourceVersion = publishedSourceVersions[sourceMemberKey] ?? null;
+    // A Connected Account share pins the credential incarnation at admission.
+    // Once that exact member is published, its health can explain a refusal
+    // even while its newer revision waits for publication. A Pool pins only
+    // the Pool itself, so its selected member still needs an exact basis.
+    const reconnectForPinnedAccount = admitted.sourceBinding.kind === "connected_account" && sourceCurrentness.authenticationFailure !== undefined;
     if (sourceCurrentness.sourceVersion !== null
-        && (publishedSourceVersion === null || !matchesTeamCredentialSourceVersionBasisV1(publishedSourceVersion, sourceCurrentness.sourceVersion))) {
+        && (publishedSourceVersion === null || (!reconnectForPinnedAccount
+            && !matchesTeamCredentialSourceVersionBasisV1(publishedSourceVersion, sourceCurrentness.sourceVersion)))) {
         return { ok: false as const, outcome: "unavailable" as const, reason: "source_changed" as const };
     }
     if (sourceCurrentness.authenticationFailure) {

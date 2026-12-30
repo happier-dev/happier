@@ -19,6 +19,7 @@ import {
     TeamCredentialDirectMaterialUpsertResponseV1Schema,
     TeamCredentialDirectMaterialCensusOutputV1Schema,
     TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1,
+    teamCredentialDirectMaterialPathV1,
     type TeamCredentialSourceBindingV1,
     type TeamCredentialSourceMemberV1,
     type TeamCredentialDirectMaterialPreparationResponseV1,
@@ -58,13 +59,14 @@ import { executeAdmittedHomeDomainAction } from '@/app/api/routes/actions/execut
 import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { registerTeamCredentialResourceRoutes } from "./registerTeamCredentialResourceRoutes";
 import { upsertTeamCredentialRecipientMaterialInTx } from "./recipientMaterial";
+import { createTeamDirectActionMaterialFixture } from "./directActionMaterial.testkit";
 import * as installationStore from '../../../../../cli/src/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 type DirectMaterialOpen = (input: Readonly<{
-    teamId?: string;
+    teamId?: string | null;
     signal?: AbortSignal;
 }> & TeamCredentialDirectMaterialOpenRequestV1) => Promise<
     | Readonly<{ ok: true; payload: TeamCredentialDirectMaterialPayloadV1 }>
@@ -745,6 +747,129 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             expect(disabled.statusCode, disabled.body).toBe(200);
             const reenabled = await save(replacement, resource.revision + 2);
             expect(reenabled.json()).toEqual({ error: "broker_unavailable" });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(["Team", "friend"] as const)("reports sign-out on a %s share while its published credential revision is stale", async audience => {
+        const fixture = await createTeamDirectActionMaterialFixture({
+            homeServerIdentityId: await getOrCreateServerIdentityId(process.env),
+            personalShare: audience === "friend",
+        });
+        const { custodian, recipient, resource, sourceAccount, sourceMemberKey } = fixture;
+        if (audience === "friend") await db.teamMembership.delete({ where: { id: fixture.membership.id } });
+        const session = await db.session.create({ data: {
+            accountId: recipient.id, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain",
+        } });
+        const slot = { kind: "connected_service_purpose", purpose: fixture.purpose } as const;
+        await db.sessionTeamCredentialBinding.create({ data: {
+            sessionId: session.id, slotKind: "connected_service_purpose:direct",
+            slotKey: Buffer.from(encodeSessionTeamCredentialSlotKeyV1(slot)),
+            resourceId: resource.id, resourceRevision: resource.revision,
+        } });
+        const { createRequesterTeamCredentialDirectMaterialClient } = await importTestModule<{
+            createRequesterTeamCredentialDirectMaterialClient(input: Readonly<{
+                credentials: Readonly<{ token: string; encryption: null }>;
+                serverHttpBaseUrl: string; readAccountEncryptionMode(): Promise<"plain">;
+            }>): DirectMaterialClient;
+        }>("../../../../../cli/src/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient");
+        const app = createAuthenticatedTestApp();
+        app.addHook("onRequest", async request => {
+            const account = request.headers.authorization === "Bearer borrower" ? recipient : custodian;
+            request.headers["x-test-user-id"] = account.id;
+            request.authTokenEpoch = account.tokenEpoch;
+        });
+        registerTeamCredentialResourceRoutes(app);
+        registerQualifiedConnectedAccountCredentialRoutesV4(app);
+        await app.listen({ host: "127.0.0.1", port: 0 });
+        try {
+            const address = app.server.address();
+            if (!address || typeof address === "string") throw new Error("expected TCP test address");
+            const createClient = (token: string) => createRequesterTeamCredentialDirectMaterialClient({
+                credentials: { token, encryption: null }, serverHttpBaseUrl: `http://127.0.0.1:${address.port}`,
+                readAccountEncryptionMode: async () => "plain",
+            });
+            const client = createClient("borrower");
+            const sessionOpen = { teamId: resource.teamId, resourceId: resource.id, slot, disclosedMember: sourceAccount,
+                consumer: { kind: "session" as const, sessionId: session.id } };
+            const path = teamCredentialDirectMaterialPathV1(sessionOpen);
+            const headers = { authorization: "Bearer custodian" };
+            await expect(client.open(sessionOpen)).resolves.toMatchObject({
+                ok: true, payload: { material: { credential: { values: { token: fixture.primary.token } } } },
+            });
+
+            const credentialPath = "/v4/connect/qualified/credential";
+            const authenticationModeId = "api-key";
+            const nextCredential = { v: 1 as const, values: { token: "replacement-fixture-token" } };
+            const updated = await app.inject({ method: "POST", url: credentialPath, headers, payload: {
+                ref: sourceAccount, authenticationModeId, content: { t: "plain", v: nextCredential }, metadata: { scopes: [] },
+                expectedCredentialRevision: fixture.primary.credentialRevision, expectedConfigurationRevision: null,
+            } });
+            expect(updated.statusCode).toBe(200);
+            const { credentialRevision } = QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(updated.json());
+            expect(credentialRevision).not.toBe(fixture.primary.credentialRevision);
+            const movedSource = await client.open(sessionOpen);
+            expect(movedSource).toEqual({ ok: false, reason: "source_changed" });
+
+            const updateHealth = async (needsReauth: boolean) => {
+                const response = await app.inject({ method: "PATCH", url: `${credentialPath}/health`, headers, payload: {
+                    ref: sourceAccount, expectedCredentialRevision: credentialRevision, expectedConfigurationRevision: null,
+                    health: needsReauth
+                        ? { v: 1, status: "needs_reauth", reconnectRequired: true, providerErrorCode: "invalid_grant" }
+                        : { v: 1, status: "connected", reconnectRequired: false },
+                } });
+                expect(response.statusCode).toBe(200);
+            };
+            await updateHealth(true);
+            const reconnect = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
+            const { teamId: _teamId, ...openBody } = sessionOpen;
+            const unavailable = await app.inject({ method: "POST", url: path,
+                headers: { authorization: "Bearer borrower" }, payload: openBody });
+            expect.soft({ status: unavailable.statusCode, body: unavailable.json() }).toEqual({
+                status: teamCredentialErrorHttpStatusV1(reconnect), body: { error: reconnect },
+            });
+            await expect.soft(client.open(sessionOpen)).resolves.toEqual({ ok: false, operationError: { error: reconnect } });
+            await expect(createClient("custodian").open(sessionOpen)).resolves.toEqual({ ok: false, reason: "access_removed" });
+            await expect(client.open({ ...sessionOpen, disclosedMember: { ...sourceAccount, accountId: "unpublished" } }))
+                .resolves.toEqual({ ok: false, reason: "source_changed" });
+
+            await updateHealth(false);
+            await expect(client.open(sessionOpen)).resolves.toEqual({ ok: false, reason: "source_changed" });
+            const prepared = await app.inject({
+                method: "GET", url: `${path}?view=preparation&sourceMemberKey=${sourceMemberKey}`, headers,
+            });
+            expect(prepared.statusCode).toBe(200);
+            const preparation = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse(prepared.json());
+            const { projectTeamCredentialDirectSourceCurrentnesses, resolveTeamCredentialResourceSourceInTx } = await import("./resourceSourceResolver");
+            const resolution = await inTx(tx => resolveTeamCredentialResourceSourceInTx(tx, {
+                custodianAccountId: custodian.id, source: preparation.source,
+            }));
+            const [member] = projectTeamCredentialDirectSourceCurrentnesses(preparation.source, resolution);
+            if (!member?.sourceVersion) throw new Error("Expected a current Connected Account version");
+            const stored = createTeamCredentialDirectMaterialStoredV1({ recipientMode: "plain", payload: {
+                ...fixture.payload, sourceVersion: member.sourceVersion,
+                material: { kind: "qualified_connected_account", authenticationModeId, credential: nextCredential, configuration: null },
+            } });
+            const published = await app.inject({ method: "PUT", url: path, headers, payload: { items: [{
+                recipientAccountId: recipient.id, sourceMemberKey, sourceVersion: member.sourceVersion, recipientMode: "plain",
+                recipientContentPublicKeyFingerprint: null, stored, expectedResourceRevision: preparation.resourceRevision,
+                expectedStoredSourceVersion: fixture.sourceVersion, expectedPublishedSourceVersion: preparation.publishedSourceVersion,
+            }] } });
+            expect(published.statusCode).toBe(200);
+            expect(TeamCredentialDirectMaterialUpsertResponseV1Schema.parse(published.json()).results)
+                .toEqual([expect.objectContaining({ status: "stored" })]);
+            await expect(client.open(sessionOpen)).resolves.toMatchObject({
+                ok: true, payload: { material: { credential: nextCredential } },
+            });
+
+            await updateHealth(true);
+            const withdrawn = await app.inject({
+                method: "POST", url: "/v1/teams/credential-resources/delete", headers,
+                payload: { resourceId: resource.id, expectedRevision: resource.revision },
+            });
+            expect(withdrawn.statusCode).toBe(200);
+            await expect(client.open(sessionOpen)).resolves.toEqual({ ok: false, reason: "access_removed" });
         } finally {
             await app.close();
         }

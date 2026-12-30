@@ -5293,6 +5293,8 @@ export function useSessionComposerController({
                 recovery: { label: t('connectedServices.title'), onPress: () => router.push('/(app)/settings/connected-services') },
             } : presentation.recovery === 'choose_account' && !isReadOnly && connectedServicesAuthRecoveryChip ? {
                 recovery: { label: t('session.pendingActivation.actions.chooseAccount'), onPress: openSessionAccountChooser },
+            } : presentation.recovery === 'choose_model' && canSelectModel ? {
+                recovery: { label: t('session.providerBinding.chooseModelAction'), onPress: openSessionModelPicker },
             } : canContinue ? {
                 recovery: { label: t('session.startFailure.continueWithHistory'), onPress: () => openHistoryContinuation(restoredDraftText) },
             } : signInTeamId && sessionRouteServerId ? {

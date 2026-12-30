@@ -15,7 +15,7 @@ import { teamCredentialReconnectPresentation } from '@/components/settings/teams
 import { t } from '@/text';
 
 export type ResumeFailurePresentation = Readonly<
-    | { kind: 'alert'; message: string; errorCode?: string; reasonCode?: string; teamCredential?: SessionRuntimeTeamCredentialDenialDetailsV1; recovery?: 'connected_accounts' | 'machine_runtime_reload' | 'continue_from_transcript' | 'choose_account' }
+    | { kind: 'alert'; message: string; errorCode?: string; reasonCode?: string; teamCredential?: SessionRuntimeTeamCredentialDenialDetailsV1; recovery?: 'connected_accounts' | 'machine_runtime_reload' | 'continue_from_transcript' | 'choose_account' | 'choose_model' }
     /** A Team requires another sign-in; the Team is named when the refusal names it. */
     | { kind: 'alert'; message: string; errorCode: 'team_authentication_required'; reasonCode?: undefined; recovery: 'team_sign_in'; signInTeamId: string | null }
     | { kind: 'directory_missing'; errorCode: typeof SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING }
@@ -50,7 +50,7 @@ export function resolveResumeFailurePresentation(result: Readonly<{
         ? Reflect.get(result.details, 'errorDetail') : undefined));
     if (detail?.kind === 'launch_error' && detail.teamCredential) {
         const reconnect = teamCredentialReconnectPresentation(detail.teamCredential.reasonCode);
-        if (reconnect) return { kind: 'alert', errorCode: detail.code, message: reconnect.message, teamCredential: detail.teamCredential };
+        if (reconnect) return { kind: 'alert', errorCode: detail.code, message: reconnect.message, teamCredential: detail.teamCredential, recovery: 'choose_model' };
     }
     const requesterResumeCause = result.failureCause?.phase === 'session.message.requester_resume'
         ? result.failureCause.errorCode : null;

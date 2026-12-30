@@ -210,7 +210,7 @@ describe('session resume failure presentation', () => {
             errorCode: 'resume_failed',
             errorDetail: { kind: 'launch_error', code, message: 'Private validation detail', teamCredential },
         }, 'Resume failed');
-        expect(presentation).toMatchObject({ kind: 'alert', errorCode: code, teamCredential });
+        expect(presentation).toMatchObject({ kind: 'alert', errorCode: code, teamCredential, recovery: 'choose_model' });
         expect(presentation.kind === 'alert' && presentation.message).toContain(t('teams.credentials.recovery.ownerHandoff'));
         expect(resumeFailureNeedsOwner(presentation)).toBe(true);
     });

@@ -827,7 +827,7 @@ export function presentSessionActivationFailure(
         recovery: 'choose_account',
     };
     const teamReconnect = teamCredentialReconnectPresentation(runtimeIssue?.teamCredential?.reasonCode ?? readTeamCredentialRefusalCodeV1(reason));
-    if (teamReconnect) return { message: teamReconnect.message, recovery: null };
+    if (teamReconnect) return { message: teamReconnect.message, recovery: 'choose_model' };
     if (reason === 'connected_service_credential_reconnect_required' || reason === 'connected_service_credential_refresh_unavailable') return {
         message: t(`connectedServices.diagnostics.title.${reason}`),
         detail: t(`connectedServices.diagnostics.body.${reason}`),

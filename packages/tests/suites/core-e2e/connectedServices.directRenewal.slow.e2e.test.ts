@@ -1,4 +1,5 @@
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
+import { classifyActionCliResult } from '../../../../apps/cli/src/cli/actions/commandPresentation';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -10,12 +11,18 @@ import { expect, it, onTestFinished } from 'vitest';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { ConnectedServiceCredentialHealthV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/sessions/spawnSession';
+import { teamCredentialDirectMaterialPathV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
@@ -47,7 +54,9 @@ it.each([
   { agent: 'claude', mode: 'e2ee', sharing: 'Team' },
   { agent: 'codex', mode: 'plain', sharing: 'friend' },
   { agent: 'claude', mode: 'plain', sharing: 'editor' },
-] as const)('keeps the conversation when the next Send renews a refused $mode $sharing Direct $agent sign-in', async ({ agent, mode, sharing }) => {
+  { agent: 'claude', mode: 'plain', sharing: 'friend' },
+] as const)('keeps the conversation through a $mode $sharing Direct $agent sign-in refusal', async ({ agent, mode, sharing }) => {
+  const testsStoppedStarts = agent === 'claude' && sharing === 'friend';
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   const testDir = run.testDir(`${agent}-${sharing}`);
@@ -79,7 +88,11 @@ it.each([
     vendorCalls.push(signIns.get(accessToken) ?? 'unknown');
     if (typeof userText === 'string') vendorPrompts.push(userText);
     if (typeof userText === 'string' && userText.includes(heldPrompt)) await releaseRefusal.promise;
-    response.writeHead(accessToken === acceptedToken ? 200 : 401).end();
+    if (accessToken === acceptedToken) {
+      response.writeHead(200).end();
+      return;
+    }
+    response.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { code: 'token_invalidated' } }));
   });
   vendor.listen(0, '127.0.0.1');
   onTestFinished(() => new Promise<void>((resolve, reject) => vendor.close(error => error ? reject(error) : resolve())));
@@ -154,7 +167,7 @@ it.each([
         writePolicy: await readEncryptedAccountWritePolicy({ baseUrl, token: member.credentials.token }), settings });
     }
   }
-  await home.enrollDaemon(owner, { env: nativeEnv });
+  const ownerMachine = await home.enrollDaemon(owner, { env: nativeEnv });
   const editor = sharing === 'editor' ? await home.createAccount('editor', { encryptionMode: 'plain' }) : null;
   const computerOwner = editor ? await home.createAccount('computer-owner', { encryptionMode: 'plain' }) : member;
   const editorId = editor ? await fetchAccountId(baseUrl, editor.auth.token) : null;
@@ -207,6 +220,7 @@ it.each([
     brokerPlacement: null, requestPolicy: null, allMembersAllowedRoutes: teamId ? ['direct'] : null, groupGrants: [], memberGrants: [],
     ...(teamId ? {} : { accountGrants: [{ accountId: memberId, allowedRoutes: ['direct'] }] }), usageLimits: [] });
   let shareState: unknown;
+  let sharedResourceRevision: number | undefined;
   await waitFor(async () => {
     const result = await fetchJson(`${baseUrl}${TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1}`, { method: 'POST',
       headers: { Authorization: `Bearer ${member.credentials.token}`, 'Content-Type': 'application/json' },
@@ -216,18 +230,26 @@ it.each([
     if (page.failures.length) throw new Error(JSON.stringify(page.failures));
     const resource = page.resources.find(row => row.id === resourceId);
     shareState = resource ? { readiness: resource.readiness, delivery: resource.directMaterialState, routes: resource.allowedRoutes } : page.resources.length;
+    sharedResourceRevision = resource?.resourceRevision;
     return !!resource?.connectedServiceSelections.some(selection => selection.deliveryMode === 'direct');
   }, { intervalMs: 1_000, timeoutMs: 65_000, context: 'Home prepares the Direct grant' }).catch(error => { throw new Error(`${String(error)} ${JSON.stringify(shareState)}`); });
   const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agent] } as const;
-  const started = await joinSessionStart(member, machine.target.serverId, await member.executeAsPerson('session.spawn_new', {
+  const modelSelection = { v: 2, updatedAt: Date.now(), ref: { source: 'native',
+    agentTargetKey: buildBackendTargetKeyV2(agentTarget), modelId: agent === 'claude' ? 'claude-sonnet-4-6' : 'gpt-5.4' } } as const;
+  if (sharedResourceRevision === undefined) throw new Error('The discovered Direct share has no revision');
+  const start = async () => joinSessionStart(member, machine.target.serverId, await member.executeAsPerson('session.spawn_new', {
     executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
-    agentTarget, modelSelection: { v: 2, updatedAt: Date.now(), ref: { source: 'native',
-      agentTargetKey: buildBackendTargetKeyV2(agentTarget), modelId: agent === 'claude' ? 'claude-sonnet-4-6' : 'gpt-5.4' } },
+    agentTarget, modelSelection,
     terminal: { mode: 'plain' }, ...(teamId ? { primaryTeamId: teamId } : {}),
+    ...(agent === 'codex' ? { teamCredentialBindings: [{
+      v: 1, slot: { kind: 'connected_service_purpose', purpose: { consumer: agentTarget.identity, purpose: 'primary' } },
+      resourceId, teamId, expectedResourceRevision: sharedResourceRevision, deliveryMode: 'direct',
+    }] } : {}),
     connectedServices: { v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(service)]: {
       source: 'team_resource', resourceId, deliveryMode: 'direct', disclosedMember: ref,
     } } },
   }));
+  const started = await start();
   if (!started.ok) throw new Error(`Session spawn refused: ${started.errorCode} ${started.error}`);
   const session = SessionSpawnNewActionResultV1Schema.parse(started.result);
   if (session.type !== 'success') throw new Error(`Session did not open: ${JSON.stringify(session)}`);
@@ -255,11 +277,102 @@ it.each([
   await send('previous successful message');
   await waitForNative(async () => vendorCalls.length === 1 && (await nativeTurns()).length === 1 && (await state()).latestTurnStatus === 'completed',
     'old sign-in starts a conversation');
+  if (testsStoppedStarts) {
+    await action(member, 'session.stop', { sessionId });
+    await waitForNative(async () => !(await state()).active, 'borrower Session stops before the next start');
+    const cli = await member.actionsFromEnrolledCli(machine);
+    const reconnect = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
+    const teamCredential = { v: 1, resourceId, reasonCode: reconnect };
+    const setLenderHealth = async (credential: Awaited<ReturnType<typeof save>>, health: ConnectedServiceCredentialHealthV1) => {
+      const result = await fetchJson(`${baseUrl}/v4/connect/qualified/credential/health`, {
+        method: 'PATCH', headers: authHeaders,
+        body: JSON.stringify({ ref, expectedCredentialRevision: credential.credentialRevision,
+          expectedConfigurationRevision: credential.configurationRevision, health }),
+      });
+      expect(result.status, JSON.stringify(result.data)).toBe(200);
+    };
+    const openSelected = () => fetchJson(`${baseUrl}${teamCredentialDirectMaterialPathV1({ teamId, resourceId })}`, {
+      method: 'POST', headers: { Authorization: `Bearer ${member.credentials.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ resourceId, slot: { kind: 'connected_service_purpose', purpose: { consumer: agentTarget.identity,
+        purpose: 'model_upstream' } }, disclosedMember: ref, consumer: { kind: 'session', sessionId } }),
+    });
+    const sendWithCli = async (message: string) => {
+      const result = await cli.execute('session.message.send', { sessionId, message, reply: 'none' });
+      if (!result.ok) {
+        const detail = result.details && typeof result.details === 'object' ? Reflect.get(result.details, 'errorDetail') : undefined;
+        return { detail: normalizeSpawnSessionErrorDetail(detail), message: result.error };
+      }
+      const payload = SessionMessageSendResultV1Schema.parse(result.result);
+      const detail = 'errorDetail' in payload ? payload.errorDetail : 'startFailure' in payload ? payload.startFailure : undefined;
+      const failure = await classifyActionCliResult('session.message.send', payload);
+      const launch = normalizeSpawnSessionErrorDetail(detail);
+      return { detail: launch, message: failure?.errorMessage ?? (launch?.kind === 'launch_error' ? launch.message : undefined) };
+    };
+    // Only the lender can republish Direct material. Keep the lender daemon down while opening the old publication.
+    let currentCredential = first;
+    await ownerMachine.restart(async () => {
+      currentCredential = await save(`synthetic-rotated-${randomUUID()}`, currentCredential);
+      const changed = await openSelected();
+      expect(changed.status, JSON.stringify(changed.data)).toBe(200);
+      expect(changed.data).toMatchObject({ status: 'unavailable', reason: 'source_changed' });
+      const staleSend = await sendWithCli('Stopped Send while the source changes');
+      expect.soft(staleSend.detail).toMatchObject({ kind: 'launch_error', code: 'plugin_connected_account_direct_material_source_changed' });
+      expect.soft(staleSend.message).toEqual(expect.any(String));
+      expect.soft(staleSend.message).not.toContain('PluginError(');
+
+      await setLenderHealth(currentCredential, {
+        v: 1, status: 'needs_reauth', reconnectRequired: true, providerErrorCode: 'invalid_grant',
+      });
+
+      const resumed = await member.executeAsPerson('session.open', { sessionId, intent: 'resume' });
+      expect.soft(resumed).toMatchObject({ ok: false, errorCode: TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1,
+        details: { errorDetail: { kind: 'launch_error', code: reconnect, teamCredential } } });
+      const sent = await sendWithCli('Stopped Send after the lender signs out');
+      expect.soft(sent.detail).toMatchObject({ kind: 'launch_error', code: reconnect, teamCredential });
+      const born = await start();
+      const birthDetails = born.ok ? born.result : born.details;
+      const birthFailure = SessionSpawnNewActionResultV1Schema.safeParse(birthDetails).data;
+      const newRefusal = birthFailure?.type === 'error'
+        ? birthFailure.code === 'session_team_credential_binding_rejected' ? birthFailure.reason
+          : 'launchError' in birthFailure ? birthFailure.launchError?.teamCredential?.reasonCode : undefined
+        : undefined;
+      expect.soft(newRefusal ?? (!born.ok ? born.failureCause?.errorCode : undefined), JSON.stringify(born)).toBe(reconnect);
+      expect.soft(await nativeTurns()).toHaveLength(1);
+      expect.soft(vendorCalls).toEqual(['old']);
+    });
+    // Mirror verified reconnect settlement at the OAuth boundary. The V4 save preserves prior health.
+    acceptedToken = renewedToken;
+    const renewed = await save(renewedToken, currentCredential);
+    await setLenderHealth(renewed, { v: 1, status: 'connected', reconnectRequired: false });
+    let lastDirectOpen: { httpStatus: number; status?: unknown; reason?: unknown } | undefined;
+    await waitForNative(async () => {
+      const opened = await openSelected();
+      const data = typeof opened.data === 'object' && opened.data !== null ? opened.data : {};
+      lastDirectOpen = { httpStatus: opened.status, status: Reflect.get(data, 'status'),
+        reason: Reflect.get(data, 'reason') ?? Reflect.get(data, 'error') };
+      return lastDirectOpen.httpStatus === 200 && lastDirectOpen.status === 'ready';
+    }, 'lender republishes the reconnected sign-in').catch((error: unknown) => {
+      throw new Error(`${String(error)} ${JSON.stringify(lastDirectOpen)}`);
+    });
+    await send('Continue the same stopped conversation after the lender reconnects');
+    await waitForNative(async () => vendorCalls.length === 2 && (await nativeTurns()).length === 2 && (await state()).latestTurnStatus === 'completed',
+      'the stopped borrower continues with the reconnected sign-in');
+    const [before, after] = await nativeTurns();
+    expect(after?.conversation).toBe(before?.conversation);
+    expect(vendorCalls).toEqual(['old', 'renewed']);
+    return;
+  }
   acceptedToken = renewedToken;
   await send('first message refused by the vendor');
   await waitForNative(async () => !!await readRefusedTurn(), 'first vendor refusal settles', 80_000);
   const refused = await readRefusedTurn();
   expect(refused?.lastRuntimeIssue?.source).toBe('auth_error');
+  if (agent === 'codex') {
+    expect(vendorPrompts).toContainEqual(expect.stringContaining('first message refused by the vendor'));
+    expect(refused?.lastRuntimeIssue?.teamCredential).toEqual({
+      v: 1, resourceId, reasonCode: 'connected_service_credential_reconnect_required',
+    });
+  }
   expect((await nativeTurns()).length).toBe(2);
   if (agent === 'claude') {
     await send('next message before the lender reconnects');
@@ -297,6 +410,28 @@ it.each([
   expect(turns.every(turn => turn.conversation && turn.conversation === turns[0]?.conversation)).toBe(true);
   expect(vendorPrompts.filter(prompt => prompt.includes(renewedMessage))).toHaveLength(1);
   expect(vendorCalls).toEqual([...beforeReconnect, 'renewed']);
+  if (agent === 'codex') {
+    const personal = await joinSessionStart(owner, ownerMachine.target.serverId, await owner.executeAsPerson('session.spawn_new', {
+      executionTarget: ownerMachine.target, directory: { kind: 'path', path: ownerMachine.workspaceDir },
+      agentTarget, modelSelection, terminal: { mode: 'plain' },
+      connectedServices: { v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(service)]: {
+        source: 'connected', selection: 'profile', profileId: ref.accountId,
+      } } },
+    }));
+    if (!personal.ok) throw new Error(`Personal Session spawn refused: ${personal.errorCode} ${personal.error}`);
+    const personalSession = SessionSpawnNewActionResultV1Schema.parse(personal.result);
+    if (personalSession.type !== 'success') throw new Error(`Personal Session did not open: ${JSON.stringify(personalSession)}`);
+    const personalPrompt = 'refusal on the lender’s own account';
+    acceptedToken = queueRenewedToken;
+    await action(owner, 'session.message.send', { sessionId: personalSession.sessionId, message: personalPrompt, reply: 'none' });
+    const readPersonalSession = () => fetchSessionV2(baseUrl, owner.credentials.token, personalSession.sessionId);
+    await waitFor(async () => (await readPersonalSession()).latestTurnStatus === 'failed',
+      { intervalMs: 1_000, timeoutMs: 80_000, context: 'the personal Codex sign-in refusal settles' });
+    expect(vendorPrompts).toContainEqual(expect.stringContaining(personalPrompt));
+    const ownIssue = (await readPersonalSession()).lastRuntimeIssue;
+    expect(ownIssue?.source).toBe('auth_error');
+    expect(ownIssue?.teamCredential).toBeUndefined();
+  }
   if (agent === 'claude') {
     expect(turns[1]?.call).toBe(turns[0]?.call);
     expect(turns[2]?.call).not.toBe(turns[1]?.call);

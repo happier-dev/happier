@@ -1313,9 +1313,15 @@ describe('a Session whose Agent account refused queued input: one message and on
         const retained = issue({ code: reasonCode, source: 'team_credential',
             teamCredential: { v: 1, resourceId: 'selected-share', reasonCode } });
         for (const presentation of [presentSessionActivationFailure(queued), presentSessionActivationFailure(queued, retained)]) {
-            expect(presentation.recovery).toBeNull();
+            expect(presentation.recovery).toBe('choose_model');
             expect(presentation.message).toContain(t('teams.credentials.recovery.ownerHandoff'));
         }
+        const session = { activeAt: 100, active: false, pendingActivationAuthorization: failed,
+            pendingActivationFailureDetails: queued };
+        expect(getPendingDeliveryBlockedReasonPresentation(blockedFirstInput, false, session)).toMatchObject({
+            message: expect.stringContaining(t('teams.credentials.recovery.ownerHandoff')), chooseModel: true,
+        });
+        expect(resolveSessionDeliveryFailure([blockedFirstInput], session, false)).toBeNull();
     });
 
     it('offers account recovery only for credential or pool refusals', async () => {

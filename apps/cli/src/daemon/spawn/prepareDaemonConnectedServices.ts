@@ -61,6 +61,7 @@ import {
 } from '../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import {
     sanitizeConnectedServiceDiagnosticError,
+    sanitizeConnectedServiceDiagnosticString,
 } from '../connectedServices/runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 import {
     CONNECTED_SERVICE_LOCAL_PATH_REDACTION_MARKER,
@@ -513,19 +514,20 @@ export async function prepareDaemonConnectedServices(input: PrepareDaemonConnect
                     }),
                 };
             }
-            if (isPluginError(error) && error.code.startsWith('plugin_connected_account_direct_')) {
-                return { ok: false, result: projectSpawnValidationFailure(error.code, sanitizeConnectedServiceDiagnosticError(error)) };
+            const pluginFailure = isPluginError(error)
+                ? { code: error.code, message: sanitizeConnectedServiceDiagnosticString(error.message.trim()) }
+                : null;
+            if (pluginFailure?.code.startsWith('plugin_connected_account_direct_')) {
+                return { ok: false, result: projectSpawnValidationFailure(pluginFailure.code, pluginFailure.message) };
             }
-            // An unclassified resolution failure is still upstream/plugin text:
-            // it can name a credential or a local path, and it crosses both the
-            // retained daemon log and the spawn result to the requesting client.
             const safeResolutionFailure = sanitizeConnectedServiceDiagnosticError(error);
             logger.debug('[DAEMON RUN] Connected services resolution failed', {
                 reason: safeResolutionFailure,
             });
             return {
                 ok: false,
-                result: projectSpawnValidationFailure('connected_service_resolution_failed', `Connected services resolution failed: ${safeResolutionFailure}`),
+                result: projectSpawnValidationFailure('connected_service_resolution_failed',
+                    `Connected services resolution failed: ${pluginFailure?.message ?? safeResolutionFailure}`),
             };
         }
         if (missingIdentityRepair) {

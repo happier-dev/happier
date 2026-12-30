@@ -7,6 +7,7 @@ import { checkRuntimeAuthUsageLimitRecovery } from '@/daemon/connectedServices/r
 import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
+import { captureSessionLaunchControlMetadata } from '@/agent/runtime/createSessionMetadata';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { projectUsageLimitWait } from '@/session/usageLimitRecoveryControls/projectUsageLimitWait';
 import type { MaterializeNextPendingResult } from '@/api/session/sessionClientPort';
@@ -4793,8 +4794,12 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
             kind: 'team_credential_provider_model' as const, teamId: 'team-1', resourceId: 'shared-resource', expectedResourceRevision: 1,
             deliveryMode: 'direct' as const, agentTargetKey: 'agent:happier.agent.antigravity/antigravity', modelId: 'fixture-model',
           }) }) : runtime,
-          ...(restoredCredit ? { opts: { ...base.opts, startedBy: 'daemon' as const } }
-            : foreground ? { opts: { ...base.opts, startedBy: 'terminal' as const } } : {}),
+          opts: {
+            ...base.opts,
+            ...(restoredCredit ? { startedBy: 'daemon' as const }
+              : foreground ? { startedBy: 'terminal' as const } : {}),
+            ...(nativeSignIn ? { launchControlMetadata: captureSessionLaunchControlMetadata() } : {}),
+          },
           ...(nativeSignIn ? { readActiveModelSelection: () => ({
             source: 'native', agentTargetKey: 'backend:' + nativeSignIn.agent, modelId: 'default',
           }) } : {}),
@@ -4969,7 +4974,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
             });
             expect(JSON.stringify(sharedReaderIssue)).not.toContain('lender-account');
             expect(vi.mocked(base.session.enqueueAgentMessageCommitted!).mock.calls.map(([, body]) => body)).toContainEqual({
-              type: 'message', message: expect.stringContaining('Ask the person who shared it to reconnect it.'),
+              type: 'message', message: expect.stringContaining('Ask the person who shared this credential to fix it.'),
             });
           } else {
             expect(sharedReaderIssue?.teamCredential).toBeUndefined();
@@ -4981,7 +4986,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
             resourceId: 'shared-resource', reasonCode: 'connected_service_credential_reconnect_required',
           } });
           expect(vi.mocked(base.session.enqueueAgentMessageCommitted!).mock.calls.map(([, body]) => body)).toContainEqual({
-            type: 'message', message: expect.stringContaining('Ask the person who shared it to reconnect it.'),
+            type: 'message', message: expect.stringContaining('Ask the person who shared this credential to fix it.'),
           });
           return;
         }
