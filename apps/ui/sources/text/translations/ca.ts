@@ -41,6 +41,7 @@ import { approvalProfileConnections } from './features/approvalProfileConnection
 import { sideQuestion } from './features/sideQuestion.ca';
 import { askSomebody } from './features/askSomebody.ca';
 import { answerTogether } from './features/answerTogether.ca';
+import { investigation } from './features/investigation.ca';
 import { taskDeletion } from './features/taskDeletion.ca';
 import { workflowSuites } from './features/workflowSuites.ca';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.ca';
@@ -22561,6 +22562,7 @@ La meva pregunta: `,
    ...sideQuestion,
    ...askSomebody,
    ...answerTogether,
+   ...investigation,
    ...taskDeletion,
    ...workflowSuites,
    ...workflowLocatorRepair,

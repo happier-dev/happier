@@ -18,8 +18,11 @@ export type QuestionPictureView = Readonly<{
 /** Pictures answer no question: a press opens the picture large, the choice beside it is what gets picked. */
 export function QuestionPicture(props: Readonly<{
   picture: QuestionPictureView;
-  /** `choice` stands on its choice, all of one height so they compare; `subject` is the thing the question is about. */
-  role: 'choice' | 'subject';
+  /**
+   * `choice` stands on its choice, all of one height so they compare; `subject` is the thing the question is about;
+   * `mark` is that thing small, beside a name.
+   */
+  role: 'choice' | 'subject' | 'mark';
   testID: string;
 }>) {
   const { theme } = useUnistyles();
@@ -29,6 +32,7 @@ export function QuestionPicture(props: Readonly<{
   const source = React.useMemo(() => ({
     source: { kind: 'uri' as const, uri: uri ?? '' }, enabled: uri !== null, cacheKey: null,
   }), [uri]);
+  if (phase === 'unavailable' && props.role === 'mark') return null;
   if (phase === 'unavailable') {
     return (
       <View testID={`${props.testID}.words`} style={[styles.words, props.role === 'choice' ? styles.choiceWords : styles.subjectWords]}>
@@ -37,7 +41,7 @@ export function QuestionPicture(props: Readonly<{
     );
   }
   return (
-    <View testID={props.testID} style={props.role === 'choice' ? styles.choice : styles.subject}>
+    <View testID={props.testID} style={styles[props.role]}>
       {phase === 'ready' && uri !== null ? (
         <ImageWell
           kind="image"
@@ -71,6 +75,14 @@ const styles = StyleSheet.create((theme) => ({
     // With room for it, the choices stand beside the picture too: it takes no height of its own.
     marginBottom: { xs: 0, md: -90 },
     borderRadius: 9,
+    overflow: 'hidden',
+    backgroundColor: theme.colors.surface.inset,
+  },
+  // Lab `.i6-rp header .i6-a`.
+  mark: {
+    width: 52,
+    height: 39,
+    borderRadius: 8,
     overflow: 'hidden',
     backgroundColor: theme.colors.surface.inset,
   },

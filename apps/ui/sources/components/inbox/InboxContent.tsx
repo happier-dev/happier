@@ -14,6 +14,9 @@ import { Platform, View } from 'react-native';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { AnswerQuestionsAction } from './questions/AnswerQuestionsAction';
 import { InboxLookedAt } from './questions/InboxLookedAt';
+import { groupInvestigatedRows } from './investigation/groupInvestigatedRows';
+import { InboxInvestigationHead, stopInboxInvestigation } from './investigation/InboxInvestigationHead';
+import { useInboxInvestigations, type InboxInvestigationGroup } from './investigation/useInboxInvestigations';
 import { filterInboxQuestionsToFirstHome, useInboxQuestions } from './questions/inboxQuestions';
 import { SettledInboxQuestions, useSettledInboxQuestions } from './questions/settledInboxQuestions';
 import { AskedRequestForm } from '@/components/questions/askSomebody/AskedRequestForm';
@@ -24,6 +27,7 @@ import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionAc
 import { InboxDismissRowMenu } from './InboxRowMenu';
 import { alertInboxNoticeDismissalFailure } from './noticeDismissalFailure';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { UsageNoticeInboxRow } from '@/components/inbox/cards/UsageNoticeInboxRow';
@@ -394,7 +398,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         return serverId ? [[`session:${serverId}:${candidate.sessionId}` as string, candidate] as const] : [];
     })), [model.sessionPresentation.readySessions]);
     const openItems = React.useMemo(() => selectInboxItemsForView(model.items, view), [model.items, view]);
-    const selection = useInboxSelection(model.items, openItems, view);
+    const selection = useInboxSelection(model.items, openItems);
     const questions = useInboxQuestions(model.items, model);
     const presented = useLayoutPresentationActive();
     const { items: viewItems, rows: settledRows } = useSettledInboxQuestions(openItems, questions, page && presented && view === 'needs_you');
@@ -540,10 +544,19 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
             attention: type === 'approval' || type === 'decision' })), [viewItems, model.order]);
     // The first section with questions in it offers to answer them all in one go.
     const headQuestions = React.useMemo(() => filterInboxQuestionsToFirstHome(questions), [questions]);
-    const questionSection = React.useMemo(() => {
+    // Rows an Agent looks into together stand in a group of their own; once they are all answered its head stands alone.
+    const investigations = useInboxInvestigations(model.items);
+    const needsYouParts = React.useMemo(() => groupInvestigatedRows(needsYouSections, investigations), [investigations, needsYouSections]);
+    const loneInvestigations = React.useMemo(() => investigations.filter(group => !needsYouParts.some(part => part.investigation === group)), [investigations, needsYouParts]);
+    const renderInvestigation = React.useCallback((group: InboxInvestigationGroup, alone = false) => <InboxInvestigationHead key={group.sessionId} sessionId={group.sessionId} serverId={group.serverId} alone={alone}
+        like={model.items.find(item => item.focus.kind === 'session' && group.itemKeys.includes(item.key))?.focus.id}
+        state={group.state} count={group.itemKeys.length} reason={group.title} rows={group.rows}
+        onOpen={() => navigate(buildScopedSessionRouteHref({ sessionId: group.sessionId, serverId: group.serverId }))}
+        onStop={() => stopInboxInvestigation(group)} />, [model.items, navigate]);
+    const questionPart = React.useMemo(() => {
         const keys = new Set(questions.map(({ itemKey }) => itemKey));
-        return needsYouSections.findIndex(section => section.items.some(item => keys.has(item.key)));
-    }, [needsYouSections, questions]);
+        return needsYouParts.findIndex(part => part.leads && part.all.some(item => keys.has(item.key)));
+    }, [needsYouParts, questions]);
     // Updates and Mentions read newest first under the day they arrived (lab P4 "Today").
     const dayNowMs = useSessionListRuntimeDeadlineNowMs(startOfNextLocalDayMs, presented && view !== 'needs_you' && viewItems.length > 0);
     const daySections = React.useMemo(() => {
@@ -561,10 +574,10 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
     // view's rows: an empty Mentions tab beside a full Needs you is still a tab with nothing retained.
     const hasMachineRows = notices.machines.length > 0 || model.machineReachabilityEntries.length > 0;
     const viewHasRows = view === 'needs_you'
-        ? needsYouSections.length > 0 || model.sharedCauses.length > 0 || model.actionOperationEntries.length > 0
+        ? needsYouSections.length > 0 || loneInvestigations.length > 0 || model.sharedCauses.length > 0 || model.actionOperationEntries.length > 0
         : daySections.length > 0
             || (view === 'updates' && (hasMachineRows || model.friendRequests.length > 0 || notices.usage.length > 0));
-    const needsYouEmpty = !hasInboxNeedsYouRows(model) && settledRows.size === 0 && sentAnswers.length === 0;
+    const needsYouEmpty = !hasInboxNeedsYouRows(model) && settledRows.size === 0 && sentAnswers.length === 0 && loneInvestigations.length === 0;
     const updatesCount = countInboxUpdates(model);
     const workflowUnavailable = model.workflowAttention.available
         && (model.workflowAttention.phase === 'failed' || model.workflowAttention.refreshFailed);
@@ -655,9 +668,9 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
     const loading = model.isLoading && !viewHasRows;
 
     const segments = React.useMemo(() => buildInboxRowSegments(view === 'needs_you'
-        ? needsYouSections.map((section) => ({ key: `type:${section.type}`, items: section.items }))
+        ? needsYouParts.map(({ section, investigation, items }) => ({ key: `type:${section.type}${investigation ? `:${investigation.sessionId}` : ''}`, items }))
         : daySections.map((section) => ({ key: `day:${section.key}`, items: section.items })), segmentSize),
-    [daySections, needsYouSections, segmentSize, view]);
+    [daySections, needsYouParts, segmentSize, view]);
     const markAllReadTargetCount = model.sessionPresentation.markAllReadTargets.length + otherUnread.length;
     const renderSegment = React.useCallback((segment: InboxRowSegment) => {
         const sectionIndex = segment.sectionIndex;
@@ -674,25 +687,27 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                 : row;
         });
         if (view === 'needs_you') {
-            const section = needsYouSections[sectionIndex]!;
-            const open = settledRows.size === 0 ? section.items : section.items.filter(item => !settledRows.get(item.key)?.alone);
+            const { section, investigation, all, leads } = needsYouParts[sectionIndex]!;
+            const open = settledRows.size === 0 ? all : all.filter(item => !settledRows.get(item.key)?.alone);
+            const heads = segment.first && leads;
             return (
                 <InboxSection
                     key={segment.key}
-                    testID={segment.first ? `inbox.type.${section.type}` : `inbox.type.${section.type}:${segment.start}`}
-                    title={!segment.first ? undefined : section.type === 'oldest' ? t('inbox.work.showFirst.oldestSection') : t(`inbox.work.types.${section.type}`)}
+                    testID={heads ? `inbox.type.${section.type}` : `inbox.type.${section.type}:${investigation ? `${investigation.sessionId}:` : ''}${segment.start}`}
+                    title={!heads ? undefined : section.type === 'oldest' ? t('inbox.work.showFirst.oldestSection') : t(`inbox.work.types.${section.type}`)}
                     surface={sectionSurface}
-                    spacingBefore={segment.first && (sectionIndex > 0 || model.sharedCauses.length > 0) ? 'separated' : undefined}
-                    leading={page && segment.first && section.icon ? (
+                    spacingBefore={heads && (sectionIndex > 0 || model.sharedCauses.length > 0) ? 'separated' : segment.first && !leads ? 'following' : undefined}
+                    leading={page && heads && section.icon ? (
                         <Icon name={section.icon} size={16}
                             color={section.attention ? theme.colors.state.attention.foreground : theme.colors.text.secondary} />
                     ) : undefined}
-                    meta={page && segment.first ? <Text style={styles.count}>{open.length || ''}</Text> : undefined}
-                    rightAccessory={segment.first && sectionIndex === questionSection
+                    meta={page && heads ? <Text style={styles.count}>{open.length || ''}</Text> : undefined}
+                    rightAccessory={segment.first && sectionIndex === questionPart
                         ? <AnswerQuestionsAction questions={headQuestions} itemKeys={open.map(item => item.key)} selection={selection} results={page ? 'inbox' : 'here'} /> : undefined}
                     virtualizedSegment={virtualizedSegment}
                 >
-                    {rows}
+                    {investigation && sectionSurface === 'pageFlat' ? <View style={styles.investigated}>{segment.first ? renderInvestigation(investigation) : null}{rows}</View>
+                        : <>{segment.first && investigation ? renderInvestigation(investigation) : null}{rows}</>}
                 </InboxSection>
             );
         }
@@ -716,11 +731,12 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         markAllReadAction,
         markAllReadTargetCount,
         model.sharedCauses.length,
-        needsYouSections,
+        needsYouParts,
         page,
         pluginGroupHeads,
         headQuestions,
-        questionSection,
+        questionPart,
+        renderInvestigation,
         renderRow,
         sectionSurface,
         selection,
@@ -774,6 +790,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
             {view === 'needs_you' ? (
                 <>
                     {page && presented ? <InboxLookedAt questions={questions} results="inbox" /> : null}
+                    {loneInvestigations.map(group => <InboxSection key={group.sessionId} testID={`inbox.investigation.alone:${group.sessionId}`} surface={sectionSurface}>{renderInvestigation(group, true)}</InboxSection>)}
                     {/* What holds up several workers comes before what each of them asks. */}
                     {model.sharedCauses.length > 0 ? (
                         <InboxSection testID="inbox.causes" surface={sectionSurface}
@@ -1111,6 +1128,8 @@ function InboxEmptyFocus({ title, children }: React.PropsWithChildren<{ title: s
 const segmentKey = (segment: InboxRowSegment) => segment.key;
 
 const styles = StyleSheet.create((theme) => ({
+    /** On a phone nothing frames a group, so the tint lies under all of it. */
+    investigated: { backgroundColor: theme.colors.surface.inset },
     askedForm: { paddingHorizontal: HAPPIER_WORK_PAGE_ROW_METRICS.trailingInsetPx, paddingBottom: theme.space.s16 },
     askedFormBetween: { paddingBottom: theme.space.s24 },
     container: {

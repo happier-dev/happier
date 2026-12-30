@@ -45,6 +45,7 @@ import type { SessionAttentionStanding } from '@happier-dev/protocol/sessions/or
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { areSessionAppearanceColorsEqual, type SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
+import { readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import type { StorageState } from '@/sync/store/types';
@@ -194,6 +195,8 @@ export type InboxItem = Readonly<{
         requestId: string;
         currentHandler: Readonly<{ kind: 'person' }> | Readonly<{ kind: 'session'; address: SessionAddress }>;
     }>;
+    /** The exact admitted input named by an addressed Session row. */
+    addressedInput?: Readonly<{ requestLocalId: string; text: string; recipientId: string }>;
     discussion?: Readonly<{
         accountId: string;
         messageRef: DiscussionOpenedMessageV1['messageRef'];
@@ -315,6 +318,22 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         const workerUpdateHeadline = update ? describeWorkerUpdateHeadline(update, { title: readInboxSessionTitle(session, serverId) }) : undefined;
         return { reportsTo, ...(workerUpdateHeadline ? { workerUpdateHeadline } : {}) };
     };
+    const readAddressedInput = (focus: Extract<InboxItemFocus, { kind: 'session' }>, currentInputLocalId?: string): Pick<InboxItem, 'addressedInput'> => {
+        if (!currentInputLocalId) return {};
+        const address = { serverId: focus.serverId, sessionId: focus.id };
+        if (!isRecordingVisible(address)) return {};
+        const transcript = readStoredSessionTranscriptForAddress({
+            sessions: input.sessionsById, sessionMessages: input.sessionMessagesById,
+        }, address);
+        const messageId = transcript?.reducerState.localIds.get(currentInputLocalId);
+        const message = messageId ? transcript?.messagesById[messageId] : undefined;
+        if (message?.kind !== 'user-text' || message.seq === undefined || message.localId !== currentInputLocalId) return {};
+        const authority = readSessionInputAuthority(message.meta, 'stored');
+        if (!authority?.replyIntent || authority.returnedAnswer) return {};
+        const recipientId = authority.sourceSession?.sourceSessionId ?? authority.replyIntent.humanOrigin?.sessionId;
+        if (!recipientId) return {};
+        return { addressedInput: { requestLocalId: message.localId, text: message.displayText ?? message.text, recipientId } };
+    };
     for (const group of input.workGroups) for (const item of group.items) {
         if (item.kind === 'session') {
             const candidate = item.entry.candidate;
@@ -343,6 +362,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                 ...(pending ? { pending: rankPendingRequest(pending) } : {}),
                 workStatus: candidate.workStatus,
                 ...readSessionFacts(candidate.session, serverId, candidate.presentationSource),
+                ...readAddressedInput(focus, candidate.session.latestTurnAuthorityInput?.localId),
                 ...(pending?.questionV1 ? { question: { ...pending.questionV1, requestId: pending.id,
                     currentHandler: pending.currentHandler?.kind === 'session'
                         ? { kind: 'session' as const, address: { serverId, sessionId: pending.currentHandler.sessionId } }
@@ -434,6 +454,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             title: candidate.title, context: candidate.subtitle || null, createdAt: candidate.lastTurnCompletedAt ?? candidate.presentationSource?.lifecycle.updatedAt ?? candidate.session.updatedAt,
             workStatus: candidate.workStatus,
             ...readSessionFacts(candidate.session, serverId, candidate.presentationSource),
+            ...readAddressedInput(focus, candidate.session.latestTurnAuthorityInput?.localId),
             read: false, focus, pageRoute: resolveInboxItemPageRoute(focus), source: { kind: 'session', id: candidate.sessionId, serverId, displayName: candidate.title,
                 ...(onceDelivery ? { onceDelivery } : {}) } });
     }
@@ -709,6 +730,7 @@ function sameItem(left: InboxItem, right: InboxItem): boolean {
         && sameOptionalArrayOfJson(left.source.onceDeliveries, right.source.onceDeliveries)
         && shallow(left.source.workflowFailureSeen, right.source.workflowFailureSeen)
         && sameAuthor(left.author, right.author) && shallow(left.producerSession, right.producerSession)
+        && shallow(left.addressedInput, right.addressedInput)
         && sameQuestion(left.question, right.question)
         && sameDiscussion(left.discussion, right.discussion)
         && left.machineSignIn === right.machineSignIn && left.failedReceipt === right.failedReceipt

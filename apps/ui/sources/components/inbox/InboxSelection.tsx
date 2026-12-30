@@ -6,11 +6,13 @@ import { createHappierListMultiSelectionStore, type HappierListMultiSelectionSto
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
 import { CollectionRowSelectionContext } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import { showLaterChoices } from '@/components/reminders/laterMenu/showLaterChoices';
 import { bindLaterWriter, useLaterMenuChoices, writeLaterResult, type LaterChoices } from '@/components/reminders/laterMenu/useLaterMenu';
@@ -22,10 +24,16 @@ import { findInboxItemForFocus } from './inboxItemNavigation';
 import type { InboxItem } from './inboxItems';
 import { projectInboxBulkTargets } from './inboxBulkTargets';
 import { alertInboxNoticeDismissalFailure } from './noticeDismissalFailure';
+import type { InvestigationSource } from './investigation/investigation';
+import { InvestigationStart } from './investigation/InvestigationStart';
+import { projectInvestigationSelection } from './investigation/investigationSelection';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 
-export function useInboxSelection(items: readonly InboxItem[], visible: readonly InboxItem[], view: string) {
+/** One selection for the whole Inbox: what was picked under Needs you stays picked while Mentions is looked through. */
+export function useInboxSelection(items: readonly InboxItem[], visible: readonly InboxItem[]) {
     const lifetime = useActiveServerAccountScopeLifetime();
-    const scopeKey = JSON.stringify([lifetime?.scope, view]);
+    const scopeKey = JSON.stringify(lifetime?.scope ?? null);
     const [store] = React.useState(() => createHappierListMultiSelectionStore({ scopeKey, visibleOrderedKeys: [] }));
     React.useLayoutEffect(() => {
         store.updateScope({ scopeKey, visibleOrderedKeys: visible.map(item => item.key), eligibleKeys: items.map(item => item.key) });
@@ -92,6 +100,16 @@ export function InboxSelectionBar({ store, model, questions, placement }: { stor
     const targets = React.useMemo(() => projectInboxBulkTargets(model.items, selectedKeys, model.targetBySessionAddress, model.accountNotices, questions, model.sessionCandidates),
         [model.items, selectedKeys, model.targetBySessionAddress, model.accountNotices, questions, model.sessionCandidates]);
     const { selectedActionTargets } = targets;
+    // One look stays in one Home: the first picked row's.
+    const investigationHome = count > 1 ? model.items.find(item => selectedKeys.has(item.key) && item.type !== 'approval')?.focus.serverId ?? null : null;
+    const { binding: investigator } = useServerCredentialAccountScopeBinding(investigationHome);
+    const investigated = React.useMemo(() => investigator && investigationHome ? projectInvestigationSelection(model.items, selectedKeys, questions, investigator,
+        sessionId => readSessionDisplayTitle({ sessionId, serverId: investigationHome })) : [], [investigationHome, investigator, model.items, questions, selectedKeys]);
+    const [investigation, setInvestigation] = React.useState<Readonly<{ lifetime: ServerAccountScopeLifetime; sources: readonly InvestigationSource[] }> | null>(null);
+    const endInvestigation = React.useCallback((started: boolean) => {
+        setInvestigation(null);
+        if (started) store.exit();
+    }, [store]);
     usePublishCurrentUiContext(React.useMemo(() => ({ selectedActionTargets }), [selectedActionTargets]));
     const label = t('inbox.bulk.selected', { count });
     const dismiss = async () => {
@@ -134,7 +152,9 @@ export function InboxSelectionBar({ store, model, questions, placement }: { stor
     const rare = phone ? 'menu' as const : 'inline' as const;
     // A verb that applies to some rows runs on those. Keep a disabled read verb when none applies, so the
     // selection still explains what it can do rather than leaving an empty action bar.
-    return <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.inbox} testID="inbox.selection" placement={placement} visible={count > 0} label={label} count={count}
+    return <>
+    {investigation ? <InvestigationStart {...investigation} onEnd={endInvestigation} /> : null}
+    <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.inbox} testID="inbox.selection" placement={placement} visible={count > 0} label={label} count={count}
         status={targets.sessions.length === 0 && targets.notices.length === 0 && targets.questions.length === 0 ? readReason : undefined} statusTestID="inbox.selection.reason"
         dismiss={{ label: t('answerTogether.selectNone'), onPress: store.exit }} actions={[
             ...(targets.questions.length > 0 ? [{ id: 'answer', testID: 'inbox.selection.answer', label: t('answerTogether.together'), fits: fitsOf(targets.counts.questions),
@@ -143,6 +163,9 @@ export function InboxSelectionBar({ store, model, questions, placement }: { stor
             { id: 'ask', testID: 'inbox.selection.ask', label: t('askSomebody.open'), fits: fitsOf(targets.counts.questions),
                 renderIcon: (color: string, size: number) => <Icon name="users" size={size} color={color} />,
                 disabled: busy, onPress: askSomebody }] : []),
+            ...(investigator && investigated.length > 1 ? [{ id: 'investigate', testID: 'inbox.selection.investigate', label: t('investigation.open'), fits: fitsOf(Math.min(investigated.length, count)),
+                renderIcon: (color: string, size: number) => investigation ? <ActivitySpinner size={size} color={color} /> : <Icon name="graph" size={size} color={color} />,
+                disabled: busy || investigation !== null, onPress: () => setInvestigation({ lifetime: investigator, sources: investigated }) }] : []),
             ...(targets.later.length > 0 ? [{ id: 'later', testID: 'inbox.selection.later', label: t('sessionsList.reminders.later'), fits: fitsOf(targets.counts.later),
                 renderIcon: (color: string, size: number) => <Icon name="clock" size={size} color={color} />,
                 disabled: busy, onPress: () => showLaterChoices(laterChoices),
@@ -158,5 +181,6 @@ export function InboxSelectionBar({ store, model, questions, placement }: { stor
                 placement: rare, description: t('answerTogether.dismissOnly'),
                 renderIcon: (color: string, size: number) => <Icon name="bell-slash" size={size} color={color} />,
                 disabled: busy, onPress: dismiss }] : []),
-        ]} />;
+        ]} />
+    </>;
 }

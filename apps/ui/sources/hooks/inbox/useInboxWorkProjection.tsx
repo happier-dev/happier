@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { shallow } from 'zustand/shallow';
 import { createStore, type StoreApi } from 'zustand/vanilla';
+import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { SessionAttentionStanding } from '@happier-dev/protocol/sessions/organization/standings';
 import { useActivityOverview } from '@/activity/source/useActivityOverview';
@@ -8,7 +9,7 @@ import { useActivityBoundaryRefresh } from '@/activity/source/useActivityBoundar
 import { useActivityFollowCandidatesDemand } from '@/activity/source/activityPersonalSessionMembership';
 import { useActivityAttentionSource } from '@/activity/source/useActivityAttentionSource';
 import { readActivitySourceAttentionMessages } from '@/activity/source/buildActivityOverviewFromSource';
-import { buildInboxSessionPresentation, inboxSessionCandidateNeedsRequestDetails, type InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
+import { buildInboxSessionPresentation, classifyInboxSessionCandidate, inboxSessionCandidateNeedsRequestDetails, type InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
 import { buildInboxWorkGroups, isInboxSessionFailureWithoutRequest, type InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
 import { readWorkflowPublicationApprovalRunId } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -123,19 +124,24 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     const presented = useLayoutPresentationActive();
     const readsDetails = presented || waitForInitialResourceCoverage;
     const { overview } = useActivityOverview();
+    const profileScope = useStorage(state => state.profileScope);
     const detailAddresses = React.useMemo(() => overview.candidates.flatMap(candidate => {
         const serverId = candidate.address?.serverId ?? candidate.serverId;
         if (!serverId) return [];
         const addresses: SessionAddress[] = [];
-        if (inboxSessionCandidateNeedsRequestDetails(candidate)) {
+        const classification = classifyInboxSessionCandidate(candidate);
+        const canShowAddressedInput = profileScope && areServerProfileIdentifiersEquivalent(serverId, profileScope.serverId)
+            && classification.section !== null && candidate.session.latestTurnAuthorityInput
+            && isSessionAwarenessContentReadableV1(candidate.awareness.encryption);
+        if (canShowAddressedInput || inboxSessionCandidateNeedsRequestDetails(candidate, classification)) {
             addresses.push({ serverId, sessionId: candidate.sessionId });
         }
         const managerSessionId = readSessionManagerSessionIdV1(candidate.presentationSource?.relations ?? candidate.session);
         if (managerSessionId) addresses.push({ serverId, sessionId: managerSessionId });
         return addresses;
-    }), [overview.candidates]);
-    // Only request rows and worker headlines consume transcript details. The Activity source owns
-    // address admission and keeps unrelated transcript arrivals outside this projection.
+    }), [overview.candidates, profileScope]);
+    // Request rows, addressed inputs and worker headlines read the admitted, retained transcript.
+    // The Activity source keeps unrelated transcript arrivals outside this projection.
     const source = useActivityAttentionSource({ detailAddresses });
     // The full grouping census serves a presented Inbox or an explicit Action read.
     useInboxArtifactRowDemand(readsDetails);
@@ -144,7 +150,6 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     const openApprovalEntries = React.useMemo(() => [...Object.values(focusedApprovals), ...otherHomeApprovals],
         [focusedApprovals, otherHomeApprovals]);
     const artifactSource = useInboxArtifactSource();
-    const profileScope = useStorage(state => state.profileScope);
     const pluginSessionInbox = useInboxPluginSessionRows(waitForInitialResourceCoverage);
     const executionRuns = useInboxExecutionRunSource(readsDetails);
     const { workflowAttention, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval } = useFullWorkflowAttentionSource(readsDetails);

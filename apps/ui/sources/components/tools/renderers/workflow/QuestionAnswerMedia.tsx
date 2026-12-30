@@ -13,7 +13,7 @@ import type { QuestionFormState } from './useQuestionForm';
 export function QuestionKeptPicture(props: Readonly<{
   serverId: string | undefined;
   picture: QuestionArtifactReference;
-  role: 'choice' | 'subject';
+  role: 'choice' | 'subject' | 'mark';
   testID: string;
 }>) {
   const image = useQuestionArtifactImage(props.serverId, props.picture);

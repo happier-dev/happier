@@ -36,6 +36,7 @@ import { approvalProfileConnections } from './features/approvalProfileConnection
 import { sideQuestion } from './features/sideQuestion.zh-Hant';
 import { askSomebody } from './features/askSomebody.zh-Hant';
 import { answerTogether } from './features/answerTogether.zh-Hant';
+import { investigation } from './features/investigation.zh-Hant';
 import { taskDeletion } from './features/taskDeletion.zh-Hant';
 import { workflowSuites } from './features/workflowSuites.zh-Hant';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.zh-Hant';
@@ -18098,6 +18099,7 @@ settingsSession: {
   ...sideQuestion,
   ...askSomebody,
   ...answerTogether,
+  ...investigation,
   ...taskDeletion,
   ...workflowSuites,
   ...workflowLocatorRepair,

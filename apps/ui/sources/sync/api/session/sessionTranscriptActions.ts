@@ -1,4 +1,5 @@
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { qualifyTranscriptAccountActor, type TranscriptAccountActorMetadata } from '@happier-dev/session-core/messages';
 import { fetchSessionMessagesPage } from '@happier-dev/sync-client';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, type SessionTranscriptGetItem, type SessionTranscriptGetResult } from '@happier-dev/protocol/actions';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -14,9 +15,17 @@ import { openNamedSessionMessages } from '@/sync/runtime/readStoredSessionConten
 import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
 
 type Input = Omit<Parameters<NonNullable<ActionExecutorDeps['sessionTranscriptGet']>>[0], 'context'> & { context?: unknown };
+type AppTranscriptItem = SessionTranscriptGetItem & { localId?: string } & TranscriptAccountActorMetadata;
+type AppTranscriptOptions = Readonly<{
+    includeLocalIds?: true;
+    includeAccountActor?: true;
+    passive?: true;
+    storedRole?: 'user';
+    onSession?(session: Awaited<ReturnType<typeof readSessionSnapshotForAuthority>>['session']): void;
+}>;
 type TranscriptPage = Exclude<SessionTranscriptGetResult, { ok: true }> | (
     Omit<Exclude<Extract<SessionTranscriptGetResult, { ok: true }>, { projection: string }>, 'items'> & {
-        items: (SessionTranscriptGetItem & { localId?: string })[];
+        items: AppTranscriptItem[];
     }
 );
 function failure(errorCode: string): Exclude<SessionTranscriptGetResult, { ok: true }> { return { ok: false, errorCode, errorMessage: errorCode }; }
@@ -93,7 +102,7 @@ function readTranscriptErrorCode(error: unknown, signal?: AbortSignal): string {
 
 /** The Action's exact-Home reader uses current grants and committed rows, independently of the loaded UI window. */
 export async function readSessionTranscriptForAction(
-    input: Input, scope: ServerAccountScope, appOptions?: Readonly<{ includeLocalIds: true; onSession?(session: Awaited<ReturnType<typeof readSessionSnapshotForAuthority>>['session']): void }>,
+    input: Input, scope: ServerAccountScope, appOptions?: AppTranscriptOptions,
 ): Promise<TranscriptPage> {
     if (input.projection) return failure('external_shareable_projection_unavailable');
     const direction = input.direction ?? 'before';
@@ -110,7 +119,8 @@ export async function readSessionTranscriptForAction(
             const encryptionCurrentness = captureEncryptionGenerationCurrentness(authority.context.encryption, scope);
             const check = () => { guard.check(); if (!encryptionCurrentness.isCurrent()) refuse('action_account_scope_changed'); };
             const { session } = await readSessionSnapshotForAuthority({ authority, sessionId: input.sessionId, includeTurns: false, signal: guard.signal,
-                isCurrent: () => { check(); return true; } });
+                isCurrent: () => { check(); return true; },
+                ...(appOptions?.passive ? { claimUnopenedStepSession: false, includeMetadataTupleMutationSnapshot: false } : {}) });
             check();
             if (session.access?.capabilities.readTranscript !== true) return failure('session_access_denied');
             appOptions?.onSession?.(session);
@@ -120,6 +130,7 @@ export async function readSessionTranscriptForAction(
             if (contentContext.mode === 'e2ee' && !encryption) return failure('session_encryption_not_found');
             const page = await readTranscriptPage(authority, check, { sessionId: input.sessionId, scope: input.scope ?? 'main',
                 ...(input.sidechainId ? { sidechainId: input.sidechainId } : {}),
+                ...(appOptions?.storedRole ? { role: appOptions.storedRole } : {}),
                 ...(input.messageId === undefined ? { limit: input.limit ?? SESSION_TRANSCRIPT_GET_MAX_LIMIT } : { messageId: input.messageId }),
                 ...(cursor === undefined ? {} : direction === 'after' ? { afterSeq: cursor } : { beforeSeq: cursor }),
                 signal: guard.signal });
@@ -130,7 +141,7 @@ export async function readSessionTranscriptForAction(
                 || page.hasMore !== false || page.nextBeforeSeq != null || page.nextAfterSeq != null)) return failure('session_transcript_unavailable');
             const openedRows = await openNamedSessionMessages(contentContext, page.messages, guard.signal);
             check();
-            const items: (SessionTranscriptGetItem & { localId?: string })[] = [];
+            const items: AppTranscriptItem[] = [];
             let payloadTruncations = 0;
             for (let index = 0; index < page.messages.length; index += 1) {
                 const row = page.messages[index]!;
@@ -156,6 +167,7 @@ export async function readSessionTranscriptForAction(
                 }
                 items.push({ id: row.id, seq: row.seq, createdAt: row.createdAt, semanticRole: role, role, kind: body.kind,
                     ...(appOptions?.includeLocalIds && row.localId ? { localId: row.localId } : {}),
+                    ...(appOptions?.includeAccountActor ? { accountActor: qualifyTranscriptAccountActor(row.accountActor, scope.serverId) } : {}),
                     ...(row.messageRole ? { storedMessageRole: row.messageRole } : {}),
                     ...(body.text !== undefined ? { text: maxChars == null ? body.text : body.text.slice(0, maxChars) } : {}),
                     ...(body.summary !== undefined ? { summary: maxChars == null ? body.summary : body.summary.slice(0, maxChars) } : {}),

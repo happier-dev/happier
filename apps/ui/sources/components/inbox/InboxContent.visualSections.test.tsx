@@ -1320,7 +1320,7 @@ it('removes Sessions marked read from selection and keeps the skipped Session se
     expect(model.markRead).toHaveBeenCalledWith(model.sessionPresentation.markAllReadTargets);
     await screen.update(<InboxContent model={model} view="needs_you" />);
     const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');
-    expect(screen.findByType(SelectionActionBar).props.visible).toBe(false);
+    expect(screen.findByType(SelectionActionBar).props.visible).toBe(true);
 });
 
 it('offers only the verbs that apply to the selection, as plain words', async () => {
@@ -1412,7 +1412,7 @@ it('dismisses the selected notices at once and leaves approval requests selected
     confirm.mockRestore();
 });
 
-it('shares pointer and keyboard selection across a narrowed inventory and clears on a view change', async () => {
+it('shares pointer and keyboard selection across a narrowed inventory and across views', async () => {
     const { InboxContent } = await import('./InboxContent');
     const model = createModel({ needsYou: false, readySessionIds: ['ready-a', 'ready-b'] });
     const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
@@ -1431,24 +1431,26 @@ it('shares pointer and keyboard selection across a narrowed inventory and clears
     expect(isChecked(screen, readyRow('ready-b'))).toBe(true);
     await screen.update(<InboxContent model={model} view="needs_you" />);
     const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');
-    expect(screen.findByType(SelectionActionBar).props.visible).toBe(false);
+    expect(screen.findByType(SelectionActionBar).props.visible).toBe(true);
 });
 
-it('retains eligible hidden picks while narrowing and removes them when the scope changes', async () => {
+it('keeps an explicit mixed choice across Inbox views', async () => {
     const { useInboxSelection } = await import('./InboxSelection');
     const items = createModel({ needsYou: false, readySessionIds: ['ready-a', 'ready-b'] }).items;
     let selection: ReturnType<typeof useInboxSelection> | null = null;
-    function Probe({ visible, view }: { visible: readonly InboxItem[]; view: string }) {
-        selection = useInboxSelection(items, visible, view);
+    function Probe({ visible }: { visible: readonly InboxItem[] }) {
+        selection = useInboxSelection(items, visible);
         return null;
     }
-    const screen = await renderScreen(<Probe visible={items} view="updates" />);
+    const screen = await renderScreen(<Probe visible={items} />);
     const store = selection!;
     await act(async () => { store.selectAllVisible(); });
-    await screen.update(<Probe visible={items.slice(1)} view="updates" />);
+    await screen.update(<Probe visible={items.slice(1)} />);
     expect(store.getSnapshot().selectedKeys).toEqual(new Set(items.map(item => item.key)));
-    await screen.update(<Probe visible={items} view="needs_you" />);
-    expect(store.getSnapshot().count).toBe(0);
+    await act(async () => { store.setSelectedKeys([items[0]!.key]); });
+    await screen.update(<Probe visible={items.slice(1)} />);
+    await act(async () => { store.toggle(items[1]!.key); });
+    expect(store.getSnapshot().selectedKeys).toEqual(new Set(items.map(item => item.key)));
 });
 
 

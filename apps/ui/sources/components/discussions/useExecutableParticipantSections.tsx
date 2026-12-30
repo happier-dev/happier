@@ -84,7 +84,7 @@ export function executableParticipantOptionId(
 }
 
 /** The Agent the consumer Session already runs on this Machine; the person can still pick another. */
-function readConsumerSessionAgentTarget(serverId: string, consumerSessionId: string | null, machineId: string) {
+export function readConsumerSessionAgentTarget(serverId: string, consumerSessionId: string | null, machineId: string) {
   const session = consumerSessionId
     ? selectHomeQualifiedSession(getStorage().getState(), consumerSessionId, serverId, getActiveServerSnapshot().serverId) : null;
   return session && readSessionOwnerMetadataView(session)?.machineId === machineId

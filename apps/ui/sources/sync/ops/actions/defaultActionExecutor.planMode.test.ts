@@ -4129,6 +4129,386 @@ describe('default Action executor mode and catalog contracts', () => {
         .action_execute!({ actionId: 'session.user_action.answer', input }, { serverId }));
     expect(refused).toMatchObject({ ok: false, errorCode: 'present_user_required' });
   });
+  it('starts an investigation with the chosen account and announces committed birth before settlement', async () => {
+    const { startInvestigation } = await import('@/components/inbox/investigation/investigationSession');
+    const { SessionServerStartSpawnDraftV1Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+    const { HomeSessionDefaultsProjectionV1Schema } = await import('@happier-dev/protocol/home/governance/projection');
+    const { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } =
+      await import('@happier-dev/protocol/actions/executor/actionAutomationAdmission');
+    const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+      await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const signedIn = await resolveServerCredentialAccountScope(serverId);
+    if (signedIn.kind !== 'bound') throw new Error('Expected the signed-in Home: ' + signedIn.kind);
+    const lifetime = captureServerCredentialAccountScopeLifetime(signedIn);
+    const launch = SessionServerStartSpawnDraftV1Schema.parse({
+      executionTarget: { serverId, machineId: 'machine-a' }, directory: { kind: 'path', path: '/repo' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      connectedServices: { v: 2, bindingsByServiceId: {
+        'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'research-account' },
+      } },
+      permissionMode: 'yolo',
+    });
+    let launchSettled = false;
+    let committedBeforeSettlement = false;
+    const presented = vi.fn(() => {
+      committedBeforeSettlement = !launchSettled;
+    });
+    const spawned = vi.fn();
+    const operationId = 'investigation-birth';
+    const userAttemptId = 'start-investigation-with-draft';
+    const sessionId = 'investigation-born';
+    const { machine } = await answerExternalActionAccountForHome(homes, serverId, {
+      machineId: 'machine-a', actionId: 'session.spawn_new', tokenEpoch: 0,
+      execute(input) {
+        spawned(input);
+        return { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true,
+          sessionId, operation: { ...launch.executionTarget, operationId } };
+      },
+    });
+    homes.answer(serverId, 'POST /v1/home/governance/get', { body: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) });
+    homes.answer(serverId, `GET ${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`, { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
+    homes.answer(serverId, 'GET /v1/machines', { body: [machine] });
+    const existing = storage.getState().machineListByServerId[serverId]?.find(entry => entry.id === machine.id);
+    if (!existing) throw new Error('Expected the scoped Machine inventory');
+    storage.getState().applyMachines([{ ...existing, access: { custodian: { accountId: 'alice', displayName: 'Alice' },
+      role: 'manage', resourceMode: 'plain', accessState: 'ready' } }], true, { sourceServerId: connection!.serverId });
+    const outcome = await startInvestigation({ lifetime, launch, userAttemptId, machineHomeDir: '/home/alice',
+      sources: [{ kind: 'evidence', id: 'one', name: 'One', evidence: 'One issue', route: '/one' },
+        { kind: 'evidence', id: 'two', name: 'Two', evidence: 'Two issues', route: '/two' }],
+      observation: { onCommitted: presented, operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3] } } },
+    }).finally(() => { launchSettled = true; });
+    expect.soft(spawned).toHaveBeenCalledWith(expect.objectContaining({ agentTarget: launch.agentTarget,
+      connectedServices: launch.connectedServices, permissionMode: 'read-only', observeSessionCommit: true }));
+    expect(presented).toHaveBeenCalledOnce();
+    expect(presented).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId, executionTarget: { ...launch.executionTarget, serverId: lifetime.scope.serverId },
+    }));
+    expect(committedBeforeSettlement).toBe(true);
+    expect(outcome).toMatchObject({ kind: 'launch', outcome: { status: 'executed', action: { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } } } });
+  });
+
+  it('returns an investigation’s own replies to their sources through the existing Action owners', async () => {
+    const { projectInvestigationSelection } = await import('@/components/inbox/investigation/investigationSelection');
+    const { buildInboxItems } = await import('@/components/inbox/inboxItems');
+    const { buildActivityOverviewSnapshot } = await import('@/activity/attention/buildActivityOverviewSnapshot');
+    const { buildInboxSessionPresentation } = await import('@/activity/presentation/buildInboxSessionPresentation');
+    const { createSessionMessagesFixture } = await import('@/dev/testkit/fixtures/transcriptFixtures');
+    const { withSessionInputAuthority } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
+    const { investigationPrompt } = await import('@/components/inbox/investigation/investigation');
+    const { openInvestigation, readInvestigationFirstUserMessage } = await import('@/components/inbox/investigation/investigationSession');
+    const { SessionMessagesPageV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionMessagesPageV1');
+    const { buildRealtimeConversationRawRecord } = await import('@/voice/transcript/VoiceTranscriptProjector');
+    const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+      await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const { createHappierListMultiSelectionStore } = await import('@happier-dev/plugin-ui/presentation');
+    const signedIn = await resolveServerCredentialAccountScope(serverId);
+    if (signedIn.kind !== 'bound') throw new Error('Expected the signed-in Home: ' + signedIn.kind);
+    const lifetime = captureServerCredentialAccountScopeLifetime(signedIn);
+    installActionSettings({});
+    const questionSession = 'investigation-question';
+    const addressedSession = 'investigation-addressee';
+    const requestId = 'question-1';
+    const nativeLocalId = 'original-input';
+    const picture = { artifactId: 'question-picture', bodyVersion: 4, description: 'The question’s diagram' };
+    const question = { tool: 'AskUserQuestion', kind: 'user_action' as const, turnId: 'original-turn', createdAt: 123,
+      arguments: { questions: [{ id: 'revision', question: 'Which revision?', selection: 'single', required: true, picture,
+        options: [{ id: '42', label: 'Revision 42', description: 'Fixed' }, { id: '41', label: 'Revision 41', description: 'Old' }] }] } };
+    const readQuestion = installSession(questionSession, { name: 'Original asker', machineId: 'machine-a', flavor: 'claude' });
+    const row = { ...readQuestion(), agentStateVersion: 1,
+      agentState: JSON.stringify({ requests: { [requestId]: question }, completedRequests: {} }) };
+    homes.answer(serverId, `/v2/sessions/${questionSession}`, { body: { session: row } });
+    homes.answer(serverId, `/v2/sessions/${questionSession}?accessProjectionVersion=1`, { body: { session: row } });
+    storage.setState({ sessions: { ...storage.getState().sessions, [questionSession]: createSessionFixture({
+      ...storage.getState().sessions[questionSession], agentState: { requests: { [requestId]: question }, completedRequests: {} },
+    }) } });
+    installSession(addressedSession, { machineId: 'machine-a', flavor: 'claude' });
+    const nativeSession = createSessionFixture({ id: addressedSession, serverId, encryptionMode: 'plain', active: true,
+      activeAt: 1_000, seq: 2, latestReadyEventSeq: 2, latestTurnStatus: 'completed', lastViewedSessionSeq: 0,
+      latestTurnAuthorityInput: { localId: nativeLocalId, turnId: 'original-addressed-turn', observedAt: 1_000 } });
+    const sessionPresentation = buildInboxSessionPresentation({
+      overview: buildActivityOverviewSnapshot({ sessions: [nativeSession], nowMs: 1_000 }),
+    });
+    const inbox = { workGroups: [], sessionPresentation, accountServerId: serverId, workflowServerId: null,
+      notices: [], sessionsById: { [addressedSession]: nativeSession } };
+    const before = buildInboxItems(inbox);
+    expect(before[0]?.focus).toMatchObject({ kind: 'session', id: addressedSession });
+    expect(before[0]?.addressedInput).toBeUndefined();
+    const inputMessage = { kind: 'user-text' as const, id: 'native-request', localId: nativeLocalId, seq: 1, createdAt: 900,
+      text: 'What did you find?', meta: withSessionInputAuthority(undefined, { v: 1, producer: 'happierApp',
+        caller: { kind: 'host' }, permission: { admittedPermissionCeiling: 'default' },
+        replyIntent: { mode: 'return', humanOrigin: { sessionId: 'original-sender' } } }) };
+    const transcript = createSessionMessagesFixture({ isLoaded: true, messageIdsOldestFirst: [inputMessage.id],
+      messagesById: { [inputMessage.id]: inputMessage } });
+    transcript.reducerState.localIds.set(nativeLocalId, inputMessage.id);
+    const [addressedRow] = buildInboxItems({ ...inbox, sessionMessagesById: { [addressedSession]: transcript } }, before);
+    expect(addressedRow?.addressedInput).toEqual({ requestLocalId: nativeLocalId,
+      text: 'What did you find?', recipientId: 'original-sender' });
+    if (!addressedRow) throw new Error('Expected the addressed Inbox row');
+    installSession('original-sender', { name: 'Original sender', path: '/recipient' });
+    const progress = { v: 1, mode: 'return', humanOrigin: { sessionId: 'original-sender' }, disposition: 'observing' };
+    homes.answer(serverId, `/v2/sessions/${addressedSession}/messages/by-local-id/${nativeLocalId}/reply`,
+      { body: { v: 1, status: 'available', progress } });
+    daemonAnswer = ({ method }) => method.endsWith(':session.message.reply') ? { v: 1, ok: true, progress } : { ok: true };
+    const makeItem = (focus: import('@/components/inbox/inboxItemFocus').InboxItemFocus,
+      type: import('@/components/inbox/inboxItems').InboxItemType): import('@/components/inbox/inboxItems').InboxItem => ({
+      key: focus.id, type, producer: 'live', view: type === 'update' ? 'updates' : 'needs_you',
+      title: focus.id, context: null, createdAt: 1, read: false, focus, pageRoute: '/inbox',
+      source: { kind: focus.kind, id: focus.id, serverId },
+    });
+    const items = [
+      makeItem({ kind: 'session', id: questionSession, serverId }, 'decision'),
+      addressedRow,
+      { ...makeItem({ kind: 'discussion', id: 'thread', messageId: 'thread-post', serverId }, 'update'),
+        discussion: { accountId: lifetime.scope.accountId, messageRef: { kind: 'discussion' as const,
+          discussion: { serverId, discussionId: 'thread' }, messageId: 'thread-post' }, seq: 1, newMessageCount: 1, anchor: null } },
+      makeItem({ kind: 'notice', id: 'notice', serverId }, 'blocked'),
+      makeItem({ kind: 'approval', id: 'approval', serverId }, 'approval'),
+    ];
+    const keys = items.map(item => item.key);
+    const selection = createHappierListMultiSelectionStore({ scopeKey: serverId, visibleOrderedKeys: keys });
+    selection.selectAllVisible();
+    const sources = projectInvestigationSelection(items, selection.getSnapshot().selectedKeys, [{
+      itemKey: questionSession, member: { key: 'exact-question', address: { serverId, sessionId: questionSession },
+        sessionTitle: 'Original asker', request: { id: requestId, ...question } },
+    }], lifetime, id => id === 'original-sender' ? 'Original sender' : null);
+    expect(sources.map(source => source.kind)).toEqual(['question', 'addressed', 'discussion', 'notice']);
+    expect.soft(sources[0]).toMatchObject({ id: 'exact-question', itemKey: questionSession });
+    expect.soft(sources[0]).toMatchObject({ picture });
+    const opening = { lifetime, sessionId: 'investigation-session', availability: 'unavailable' as const,
+      firstUserMessage: { kind: 'user-text' as const, id: 'prompt', localId: 'prompt', seq: 1, createdAt: 1,
+        accountActor: { v: 1 as const, accountId: lifetime.scope.accountId, serverId, profile: null },
+        text: investigationPrompt('What do these four have in common?', sources.map(source => source.kind === 'question' || source.kind === 'addressed'
+          ? { ...source, name: 'Mia', ...(source.kind === 'addressed' ? { recipient: 'Mia' } : {}) } : source)) } };
+    expect.soft(openInvestigation({ ...opening, sessionId: 'other-person-investigation',
+      firstUserMessage: { ...opening.firstUserMessage,
+        accountActor: { ...opening.firstUserMessage.accountActor, accountId: 'other-person' } },
+    })).toBeNull();
+    const review = openInvestigation(opening);
+    if (!review) throw new Error('Expected an investigation in its ordinary Session');
+    review.updateTranscript([{ kind: 'agent-text', id: 'finding', localId: null, seq: 2, createdAt: 2, text: [
+      'investigation-finding', JSON.stringify({ cause: 'The old revision', proposals: [
+        { position: 1, text: 'Revision 42' }, { position: 2, text: 'The new revision passed.' },
+        { position: 3, text: 'Update the thread' }, { position: 4, text: 'Inspect the notice' },
+      ] }), 'end-investigation-finding',
+    ].join('\n') }]);
+    await vi.waitFor(() => expect(review.read().rows.map(entry => entry.status)).toEqual(['ready', 'ready', 'unconfirmed', 'notice']));
+    expect.soft(review.compare(1)?.source.name).toBe('Original asker');
+    expect.soft(review.compare(2)?.source).toMatchObject({ name: 'Original sender', recipient: 'Original sender' });
+    expect(review.compare(3)?.source).toMatchObject({ kind: 'discussion', messageId: 'thread-post' });
+    expect(review.compare(4)).toMatchObject({ status: 'notice', draft: null });
+    expect(outgoing).toHaveLength(0);
+    await review.send([1, 2]);
+    expect(review.read().rows.map(entry => entry.status), JSON.stringify(review.read())).toEqual(['sent', 'sent', 'unconfirmed', 'notice']);
+    expect.soft(review.compare(1)?.at).toEqual(expect.any(Number));
+    expect.soft(review.compare(2)?.at).toEqual(expect.any(Number));
+    expect(outgoing).toEqual(expect.arrayContaining([
+      { method: `${questionSession}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`,
+        params: expect.objectContaining({ id: requestId, turnId: question.turnId, answers: { revision: ['42'] } }) },
+      { method: `${addressedSession}:session.message.reply`,
+        params: { sessionId: addressedSession, requestLocalId: nativeLocalId, reply: { kind: 'answer', message: 'The new revision passed.' } } },
+    ]));
+    expect(outgoing).toHaveLength(2);
+    expect(openInvestigation(opening)).toBe(review);
+    const completed = { ...row, agentStateVersion: 2, agentState: JSON.stringify({ requests: {}, completedRequests: {
+      [requestId]: { ...question, status: 'approved', completedAt: 5_000, structuredAnswersV1: { revision: ['41'] } },
+    } }) };
+    homes.answer(serverId, `/v2/sessions/${questionSession}?accessProjectionVersion=1`, { body: { session: completed } });
+    homes.answer(serverId, `/v2/sessions/${questionSession}`, { body: { session: completed } });
+    homes.answer(serverId, `/v2/sessions/${addressedSession}/messages/by-local-id/${nativeLocalId}/reply`, {
+      body: { v: 1, status: 'available', progress: { ...progress, disposition: 'returned',
+        outcome: { kind: 'answer', result: { sessionId: addressedSession, messageId: 'published-reply' } } } },
+    });
+    homes.answer(serverId, `/v1/sessions/${addressedSession}/messages?scope=main&messageId=published-reply`, { body: SessionMessagesPageV1Schema.parse({
+      messages: [{ id: 'published-reply', localId: null, seq: 5, createdAt: 6_000, messageRole: 'agent',
+        content: { t: 'plain', v: buildRealtimeConversationRawRecord({ id: 'published-reply', role: 'assistant', text: 'Someone else replied.' }) } }],
+      hasMore: false, nextBeforeSeq: null,
+    }) });
+    const reopened = openInvestigation({ ...opening, sessionId: 'cold-investigation' });
+    if (!reopened) throw new Error('Expected cold reconstruction from the committed message');
+    await vi.waitFor(() => expect(reopened.read().rows.slice(0, 2).map(row => row.status))
+      .toEqual(['alreadyAnswered', 'alreadyAnswered']));
+    expect.soft(reopened.compare(1)).toMatchObject({ at: 5_000, answer: 'Revision 41' });
+    expect.soft(reopened.compare(2)).toMatchObject({ at: 6_000, answer: 'Someone else replied.' });
+    await reopened.send([1, 2]);
+    expect(outgoing).toHaveLength(2);
+    installSession(opening.sessionId, {});
+    homes.answer(serverId, `/v1/sessions/${opening.sessionId}/messages?scope=main&role=user&limit=1&afterSeq=0`, { body: SessionMessagesPageV1Schema.parse({
+      messages: [{ id: 'prompt', localId: 'prompt', seq: 7, createdAt: 1, messageRole: 'user',
+        accountActor: { v: 1, accountId: lifetime.scope.accountId, profile: null },
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: opening.firstUserMessage.text } } } }],
+      hasMore: true, nextAfterSeq: 7,
+    }) });
+    const first = await readInvestigationFirstUserMessage({ lifetime, sessionId: opening.sessionId });
+    expect(first).toMatchObject({ seq: 7, text: opening.firstUserMessage.text,
+      accountActor: { serverId: lifetime.scope.serverId, accountId: lifetime.scope.accountId } });
+  });
+
+  it('sends an investigation’s reply exactly as its card shows it, or keeps it there', async () => {
+    const { investigationPrompt } = await import('@/components/inbox/investigation/investigation');
+    const { openInvestigation } = await import('@/components/inbox/investigation/investigationSession');
+    const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+      await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const signedIn = await resolveServerCredentialAccountScope(serverId);
+    if (signedIn.kind !== 'bound') throw new Error('Expected the signed-in Home: ' + signedIn.kind);
+    const lifetime = captureServerCredentialAccountScopeLifetime(signedIn);
+    installActionSettings({});
+    daemonAnswer = () => ({ ok: true });
+    const color = { id: 'color', question: 'Which color?', selection: 'single', required: true,
+      options: [{ id: 'teal', label: 'Teal' }, { id: 'red', label: 'Red' }] };
+    const list = 'Please do this:\n1. Stop the server\n2. Restore the backup';
+    const condition = 'Teal. But wait until Friday before you print them.';
+    const asked = [
+      { id: 'exact-text', words: list, questions: [{ id: 'plan', question: 'What now?', selection: 'text', required: true }] },
+      { id: 'exact-note', words: condition, questions: [{ ...color, allowNote: true }] },
+      { id: 'exact-choice', words: condition, questions: [color] },
+      { id: 'exact-withdrawn', words: 'Teal', questions: [color] },
+      { id: 'exact-replaced', words: 'Teal', questions: [color] },
+      // Shared by somebody else: its Home doesn't say what that Session asks.
+      { id: 'exact-unread', words: 'Teal', questions: [color] },
+    ];
+    for (const { id, questions } of asked) {
+      const request = { tool: 'AskUserQuestion', kind: 'user_action' as const, turnId: 'turn', createdAt: 123, arguments: { questions } };
+      const requests = { [id]: request };
+      const state = id === 'exact-withdrawn'
+        ? { requests: {}, completedRequests: { [id]: { ...request, status: 'canceled', completedAt: 200 } } }
+        : { requests: id === 'exact-replaced' ? {} : requests, completedRequests: {} };
+      const read = installSession(id, { name: id, machineId: 'machine-a', flavor: 'claude' });
+      const row = { ...read(), agentStateVersion: 1, agentState: id === 'exact-unread' ? null : JSON.stringify(state) };
+      homes.answer(serverId, `/v2/sessions/${id}`, { body: { session: row } });
+      homes.answer(serverId, `/v2/sessions/${id}?accessProjectionVersion=1`, { body: { session: row } });
+      storage.setState({ sessions: { ...storage.getState().sessions, [id]: createSessionFixture({
+        ...storage.getState().sessions[id], agentState: id === 'exact-unread' ? null : { requests, completedRequests: {} },
+      }) } });
+    }
+    const review = openInvestigation({ lifetime, sessionId: 'exact-investigation', availability: 'unavailable',
+      firstUserMessage: { kind: 'user-text', id: 'prompt', localId: 'prompt', seq: 1, createdAt: 1,
+        accountActor: { v: 1, accountId: lifetime.scope.accountId, serverId, profile: null },
+        text: investigationPrompt('What do these have in common?', asked.map(({ id }) => ({ kind: 'question', id, name: id, evidence: id,
+          route: '/inbox', sessionId: id, requestId: id, facts: { turnId: 'turn', requestCreatedAt: 123 } }))) } });
+    if (!review) throw new Error('Expected an investigation in its ordinary Session');
+    const finding = (id: string, seq: number, words: readonly string[]) => ({ kind: 'agent-text' as const, id, localId: null, seq, createdAt: seq,
+      text: ['investigation-finding', JSON.stringify({ cause: id, proposals: words.map((text, index) => ({ position: index + 1, text })) }),
+        'end-investigation-finding'].join('\n') });
+    review.updateTranscript([finding('corrected', 90, asked.map(({ words }) => words))]);
+    // Scrolling up in a long Session brings its first finding in last.
+    review.updateTranscript([finding('first', 2, asked.map(() => 'Old words'))]);
+    expect(review.read().rows.map(row => row.draft)).toEqual(asked.map(({ words }) => words));
+    await vi.waitFor(() => expect(review.read().rows.map(row => [row.status, row.cause])).toEqual([
+      ['ready', undefined], ['ready', undefined], ['ready', undefined], ['gone', 'withdrawn'], ['gone', 'replaced'], ['unconfirmed', undefined],
+    ]));
+    await review.send();
+    expect(outgoing).toHaveLength(2);
+    expect(outgoing).toEqual(expect.arrayContaining([
+      { method: `exact-text:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`, params: expect.objectContaining({ answers: { plan: [list] } }) },
+      { method: `exact-note:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`,
+        params: expect.objectContaining({ answers: { color: ['teal'] }, answerDetails: { color: { note: condition } } }) },
+    ]));
+    expect(review.read().rows.map(row => row.status)).toEqual(['sent', 'sent', 'refused', 'gone', 'gone', 'unconfirmed']);
+    expect(review.compare(3)).toMatchObject({ cause: 'incomplete_question_answer', draft: condition });
+  });
+
+  it('observes only registered Inbox investigation Sessions and follows their finding', async () => {
+    const { useInboxInvestigations } = await import('@/components/inbox/investigation/useInboxInvestigations');
+    const { registerInboxInvestigation } = await import('@/components/inbox/investigation/inboxInvestigationMembership');
+    const { investigationPrompt } = await import('@/components/inbox/investigation/investigation');
+    const { openInvestigation } = await import('@/components/inbox/investigation/investigationSession');
+    const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+      await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const { createSessionMessagesFixture } = await import('@/dev/testkit/fixtures/transcriptFixtures');
+    const { SessionMessagesPageV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionMessagesPageV1');
+    installActionSettings({}, true);
+    const credentials = await resolveServerCredentialAccountScope(serverId);
+    if (credentials.kind !== 'bound') throw new Error('Expected the signed-in Home');
+    const lifetime = captureServerCredentialAccountScopeLifetime(credentials);
+    const features = createRootLayoutFeaturesResponse({ features: { sharing: { session: { enabled: false } } } });
+    homes.answer(serverId, '/v1/features', { body: features });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    const sessionId = 'inbox-group-investigation';
+    const recipient = 'inbox-group-request';
+    const localId = 'inbox-group-request-local';
+    const noticeId = 'inbox-group-evidence';
+    installSession(sessionId, { machineId: 'machine-a', flavor: 'claude' });
+    installSession(recipient, { name: 'Original requester' });
+    homes.answer(serverId, `/v2/sessions/${recipient}/messages/by-local-id/${localId}/reply`, {
+      body: { v: 1, status: 'available', progress: { v: 1, mode: 'return', humanOrigin: { sessionId: recipient }, disposition: 'observing' } },
+    });
+    const text = investigationPrompt('What do these two have in common?', [
+      { kind: 'addressed', id: recipient, name: 'Original requester', evidence: 'What happened?', route: '/inbox',
+        sessionId: recipient, requestLocalId: localId, recipient: 'Original requester' },
+      { kind: 'evidence', id: noticeId, name: 'Test failure', evidence: 'One test failed', route: '/inbox' },
+    ]);
+    const accountActor = { v: 1 as const, accountId: lifetime.scope.accountId, profile: null };
+    const prompt = { kind: 'user-text' as const, id: 'group-prompt', localId: 'group-prompt', seq: 1, createdAt: 1, text,
+      accountActor: { ...accountActor, serverId } };
+    homes.answer(serverId, `/v1/sessions/${sessionId}/messages?scope=main&role=user&limit=1&afterSeq=0`, { body: SessionMessagesPageV1Schema.parse({
+      messages: [{ id: prompt.id, localId: prompt.localId, seq: prompt.seq, createdAt: prompt.createdAt, messageRole: 'user', accountActor,
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } } }],
+      hasMore: false, nextAfterSeq: null,
+    }) });
+    const transcript = createSessionMessagesFixture({ isLoaded: true, messageIdsOldestFirst: [prompt.id], messagesById: { [prompt.id]: prompt } });
+    storage.setState({ sessionMessages: { ...storage.getState().sessionMessages, [sessionId]: transcript } });
+    const items = [recipient, 'inbox-unrelated'].map(id => ({ key: id, focus: { kind: 'session' as const, id, serverId } }));
+    const requestsBeforeMount = homes.requests.length;
+    const hook = await renderHook(() => useInboxInvestigations(items));
+    try {
+      await flushHookEffects();
+      expect(hook.getCurrent()).toEqual([]);
+      expect(homes.requests.slice(requestsBeforeMount).filter(({ path }) => path.includes(sessionId) || path.includes(recipient))).toEqual([]);
+      // A membership under a different Account cannot activate this Inbox.
+      await act(async () => registerInboxInvestigation({ ...lifetime.scope, accountId: 'another-account' }, 'foreign-investigation', [recipient]));
+      expect(hook.getCurrent()).toEqual([]);
+      await act(async () => registerInboxInvestigation(lifetime.scope, sessionId, [recipient, noticeId]));
+      await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject([{ sessionId, serverId: lifetime.scope.serverId, itemKeys: [recipient, noticeId], state: 'looks',
+        rows: [{ status: 'noDraft' }, { status: 'evidence' }] }]));
+      const finding = { kind: 'agent-text' as const, id: 'group-finding', localId: null, seq: 2, createdAt: 2, text: [
+        'investigation-finding', JSON.stringify({ title: 'Same test failure', cause: 'One test failed', proposals: [{ position: 1, text: 'It failed once.' }] }),
+        'end-investigation-finding',
+      ].join('\n') };
+      await act(async () => storage.setState({ sessionMessages: { ...storage.getState().sessionMessages, [sessionId]: {
+        ...transcript, messagesVersion: 1, messageIdsOldestFirst: [prompt.id, finding.id],
+        messagesById: { [prompt.id]: prompt, [finding.id]: finding },
+      } } }));
+      await vi.waitFor(() => expect(hook.getCurrent()[0]).toMatchObject({ state: 'ready', title: 'Same test failure', rows: [{ draft: 'It failed once.' }, {}] }));
+      const review = openInvestigation({ lifetime, sessionId, firstUserMessage: prompt, availability: 'unavailable' });
+      if (!review) throw new Error('Expected the same registered investigation');
+      await act(async () => review.takeOut(1));
+      expect(hook.getCurrent()[0]).toMatchObject({ state: 'finished', itemKeys: [recipient, noticeId] });
+      await act(async () => storage.setState({ sessions: { ...storage.getState().sessions, [sessionId]: {
+        ...storage.getState().sessions[sessionId]!, seq: finding.seq, latestReadyEventSeq: finding.seq,
+        lastViewedSessionSeq: finding.seq - 1,
+      } } }));
+      expect(hook.getCurrent()[0]).toMatchObject({ state: 'finished' });
+      await act(async () => storage.setState({ sessions: { ...storage.getState().sessions, [sessionId]: {
+        ...storage.getState().sessions[sessionId]!, lastViewedSessionSeq: finding.seq,
+      } } }));
+      expect(hook.getCurrent()).toEqual([]);
+      // Stopping the look lets its rows go at once.
+      const looking = 'inbox-group-looking';
+      installSession(looking, { machineId: 'machine-a', flavor: 'claude' });
+      await act(async () => registerInboxInvestigation(lifetime.scope, looking, [recipient]));
+      expect(hook.getCurrent()).toMatchObject([{ sessionId: looking, state: 'looks' }]);
+      // A Stop that nobody confirmed keeps the group: the Agent may still go on and give its finding.
+      daemonAnswer = () => ({ status: 'incomplete', reason: 'destroy_failed' });
+      await act(async () => {
+        await expect(hook.getCurrent()[0]!.stop()).resolves.toMatchObject({ ok: true, result: { success: false } });
+      });
+      expect(hook.getCurrent()).toMatchObject([{ sessionId: looking }]);
+      daemonAnswer = () => ({ status: 'stopped' });
+      await act(async () => {
+        await expect(hook.getCurrent()[0]!.stop()).resolves.toMatchObject({ ok: true, result: { sessionId: looking, stopped: true } });
+      });
+      expect(hook.getCurrent()).toEqual([]);
+      // Its Session was deleted: its rows are ordinary ones again.
+      const deleted = 'inbox-group-deleted';
+      for (const path of [`/v2/sessions/${deleted}`, `/v2/sessions/${deleted}?accessProjectionVersion=1`]) {
+        homes.answer(serverId, path, { status: 404, body: { error: 'Session not found' } });
+      }
+      await act(async () => registerInboxInvestigation(lifetime.scope, deleted, [recipient]));
+      await vi.waitFor(() => expect(hook.getCurrent()).toEqual([]));
+    } finally { await hook.unmount(); }
+  });
+
   it.each(['ui', 'voice'] as const)('publishes exact answer and pass through the %s Action and preserves publisher refusals', async surface => {
     installActionSettings({}, true);
     installSession('reply-receiver', { machineId: 'machine-a', flavor: 'claude' });

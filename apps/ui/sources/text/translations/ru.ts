@@ -41,6 +41,7 @@ import { approvalProfileConnections } from './features/approvalProfileConnection
 import { sideQuestion } from './features/sideQuestion.ru';
 import { askSomebody } from './features/askSomebody.ru';
 import { answerTogether } from './features/answerTogether.ru';
+import { investigation } from './features/investigation.ru';
 import { taskDeletion } from './features/taskDeletion.ru';
 import { workflowSuites } from './features/workflowSuites.ru';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.ru';
@@ -23635,6 +23636,7 @@ settingsSession: {
    ...sideQuestion,
    ...askSomebody,
    ...answerTogether,
+   ...investigation,
    ...taskDeletion,
    ...workflowSuites,
    ...workflowLocatorRepair,

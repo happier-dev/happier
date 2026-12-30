@@ -2,7 +2,7 @@ import type { Question } from '@/components/tools/renderers/workflow/askUserQues
 
 import type { AdviceSuggestion } from './askSomebodyTypes';
 
-const numberedSection = /^(?:[ \t]{0,3})(?:#{1,6}[ \t]+)?(\d+)[.)][ \t]+/gm;
+export const numberedSection = /^(?:[ \t]{0,3})(?:#{1,6}[ \t]+)?(\d+)[.)][ \t]+/gm;
 
 /** What advice says about one question: its numbered section, or everything where one question was asked and no list answers it. */
 function readSection(text: string, position: number, questionCount: number): string | null {
@@ -28,7 +28,12 @@ export function readAdviceForQuestion(text: string, position: number, question: 
     const part = question.isSecret ? null : readSection(text, position, questionCount);
     if (!part) return null;
     if (question.selection === 'text') return { kind: 'text', text: part };
+    const optionIndex = readAdviceChoice(part, question);
+    return optionIndex === null ? null : { kind: 'choice', optionIndex };
+}
 
+/** The one choice named at the start of these words. */
+export function readAdviceChoice(part: string, question: Question): number | null {
     const firstLine = part.split('\n', 1)[0]!.trim().replace(/\*\*/g, '').normalize('NFC');
     const labels = question.options.map(option => option.label.normalize('NFC'));
     // "Rome" alone, or "Rome. It is closer" / "Rome — it is closer".
@@ -49,5 +54,5 @@ export function readAdviceForQuestion(text: string, position: number, question: 
         return new RegExp(`(?:^|[^\\p{L}\\p{N}])${label}(?:$|[^\\p{L}\\p{N}])`, 'iu').test(rest) ? [index] : [];
     });
     if (mentionedOptions.some(index => index !== optionIndex) || /\boption\s+\d+\b/i.test(rest)) return null;
-    return { kind: 'choice', optionIndex };
+    return optionIndex;
 }

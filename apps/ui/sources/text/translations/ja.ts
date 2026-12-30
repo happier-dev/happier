@@ -41,6 +41,7 @@ import { approvalProfileConnections } from './features/approvalProfileConnection
 import { sideQuestion } from './features/sideQuestion.ja';
 import { askSomebody } from './features/askSomebody.ja';
 import { answerTogether } from './features/answerTogether.ja';
+import { investigation } from './features/investigation.ja';
 import { taskDeletion } from './features/taskDeletion.ja';
 import { workflowSuites } from './features/workflowSuites.ja';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.ja';
@@ -23605,6 +23606,7 @@ settingsSession: {
    ...sideQuestion,
    ...askSomebody,
    ...answerTogether,
+   ...investigation,
    ...taskDeletion,
    ...workflowSuites,
    ...workflowLocatorRepair,
