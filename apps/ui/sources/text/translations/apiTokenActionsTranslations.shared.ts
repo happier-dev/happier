@@ -1,6 +1,6 @@
 import { fillTranslation } from './fillTranslation';
 
-/** Where an API key's Actions come from (lab mcp-connect-1212 r4 `t-chooser`). */
+/** Creating an API token (lab mcp-connect-1212 r4 `t-limited`) and where a key's Actions come from (`t-chooser`). */
 export type ApiTokenActionsCopy = Readonly<{
     custom: string;
     customDescription: string;
@@ -11,12 +11,35 @@ export type ApiTokenActionsCopy = Readonly<{
     makeCopy: string;
     profilesUnread: string;
     profilesNote: string;
+    createSubtitle: string;
+    name: string;
+    canDo: string;
+    fullDescription: string;
+    moreAccess: string;
+    moreOff: string;
+    moreOn: string;
+    homeReads: string;
+    shownOnce: string;
+    unnamed: string;
+    stepLead: string;
+    onlyThese: string;
+    targetsTitle: string;
+    targetsLead: string;
+    modelsTitle: string;
+    modelsLead: string;
+    automationsTitle: string;
+    websitesTitle: string;
+    scriptsOnly: string;
 }>;
 
 export function createApiTokenActionsTranslations(copy: ApiTokenActionsCopy) {
     return {
         apiTokenActions: {
             ...copy,
+            customDescription: fillTranslation<{ name: string }>(copy.customDescription),
+            targetsTitle: fillTranslation<{ name: string }>(copy.targetsTitle),
+            modelsTitle: fillTranslation<{ name: string }>(copy.modelsTitle),
+            automationsTitle: fillTranslation<{ name: string }>(copy.automationsTitle),
             customCount: fillTranslation<{ count: number }>(copy.customCount),
             makeCopy: fillTranslation<{ name: string }>(copy.makeCopy),
         },

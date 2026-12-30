@@ -1,11 +1,14 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
 import type { ActionSettingsActionId, ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { API_TOKEN_FULL_GRANT_V1, hasApiTokenGrantLimitsV1, isApiTokenActionEffectWithinTargetV1, readApiTokenDeployChoiceV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
+import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { ActionPicker, ActionPickerFact } from '@/components/settings/actions/picker/ActionPicker';
 import { showNewApprovalProfile } from '@/components/settings/actions/profile/NewApprovalProfileModal';
 import { useActionPolicyWriter } from '@/components/settings/actions/useActionPolicyWriter';
@@ -20,8 +23,10 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemGroup, ItemGroupDefaultSurfaceProvider, withItemGroupDividers } from '@/components/ui/lists/ItemGroup';
+import { useItemGroupRowPosition } from '@/components/ui/lists/ItemGroupRowPosition';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SegmentedChoiceItem, type SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
 import { StepTransitionFrame } from '@/components/ui/motion';
@@ -94,7 +99,19 @@ import { formatApiTokenAccessSummary, buildApiTokenAccessSummaryParts } from '..
  */
 
 /** `actions` chooses where the Actions come from; `actionList` picks them for this key alone. */
-export type ApiTokenGrantPicker = 'actions' | 'actionList' | 'automations' | 'targets' | 'models';
+export type ApiTokenGrantPicker = 'actions' | 'actionList' | 'automations' | 'targets' | 'models' | 'websites';
+
+/** A picker as a flow sheet's own step: the question it answers about what is being given access, and what the answer does. */
+export function describeApiTokenGrantStep(picker: ApiTokenGrantPicker, name: string): Readonly<{ title: string; subtitle?: string }> {
+    switch (picker) {
+        case 'actions': return { title: t('mcpOAuthConsent.stepTitle', { app: name }), subtitle: t('apiTokenActions.stepLead') };
+        case 'actionList': return { title: t('mcpOAuthConsent.stepTitle', { app: name }), subtitle: t('apiTokenActions.onlyThese') };
+        case 'automations': return { title: t('apiTokenActions.automationsTitle', { name }) };
+        case 'targets': return { title: t('apiTokenActions.targetsTitle', { name }), subtitle: t('apiTokenActions.targetsLead') };
+        case 'models': return { title: t('apiTokenActions.modelsTitle', { name }), subtitle: t('apiTokenActions.modelsLead') };
+        case 'websites': return { title: t('apiTokenActions.websitesTitle'), subtitle: t('settingsApiTokens.grant.websites.description') };
+    }
+}
 
 export type ApiTokenGrantEditorProps = Readonly<{
     value: ApiTokenGrantV1;
@@ -142,6 +159,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         flex: 1,
         minWidth: 0,
     },
+    scopeNote: { ...Typography.variant('body'), color: theme.colors.text.secondary, marginTop: theme.space.s8 },
+    checkLead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
     search: {
         marginBottom: theme.space.s10,
     },
@@ -207,7 +226,7 @@ export const ApiTokenGrantEditor = React.memo(function ApiTokenGrantEditor(props
                     <View style={styles.pickerHead}>
                         <SelectionListBackChip label={t('settingsApiTokens.grant.back')} onPress={close} testID={`${testID}-back`} />
                     </View>
-                    <ApiTokenGrantPickerBody picker={picker} onPickerChange={onPickerChange} value={props.value} onChange={onChange} disabled={props.disabled} />
+                    <ApiTokenGrantPickerBody picker={picker} name={apiTokenGrantName(props.label)} onPickerChange={onPickerChange} value={props.value} onChange={onChange} disabled={props.disabled} />
                 </View>
             )}
         </StepTransitionFrame>
@@ -220,9 +239,16 @@ type GrantPartProps = Readonly<{
     disabled?: boolean;
 }>;
 
+/** A token's name as a sentence reads it, before the person has given it one too. */
+export function apiTokenGrantName(label: string): string {
+    return label.trim() || t('apiTokenActions.unnamed');
+}
+
 /** The open picker's own content, for a container that draws its own head and way back (this editor, the consent sheet). */
 export function ApiTokenGrantPickerBody(props: GrantPartProps & Readonly<{
     picker: ApiTokenGrantPicker;
+    /** What is being given access, as the choices name it (`apiTokenGrantName`, an app's own name). */
+    name: string;
     onPickerChange: (picker: ApiTokenGrantPicker) => void;
     /** Back to the choice from the Action list, keeping its changes; opens the choice by default. */
     onReturnToChoice?: () => void;
@@ -235,7 +261,7 @@ export function ApiTokenGrantPickerBody(props: GrantPartProps & Readonly<{
 }>) {
     const { disabled, onChange, picker, value } = props;
     if (picker === 'actions') {
-        return <ApiTokenGrantActionsChooser value={value} onChange={onChange} disabled={disabled} profiles={props.profiles}
+        return <ApiTokenGrantActionsChooser value={value} name={props.name} onChange={onChange} disabled={disabled} profiles={props.profiles}
             onOpenList={() => props.onPickerChange('actionList')} />;
     }
     if (picker === 'actionList') return <ApiTokenGrantActionsPicker value={value} onChange={onChange} disabled={disabled} audience={props.audience ?? resolveApiTokenGrantAudience(value)}
@@ -243,6 +269,8 @@ export function ApiTokenGrantPickerBody(props: GrantPartProps & Readonly<{
             onSavedAsProfile={props.onReturnToChoice ?? (() => props.onPickerChange('actions'))} />;
     if (picker === 'automations') return <ApiTokenGrantAutomationsPicker value={value} onChange={onChange} disabled={disabled} />;
     if (picker === 'targets') return <ApiTokenGrantTargetsPicker value={value} onChange={onChange} disabled={disabled} />;
+    // The step's own question and lead stand above it.
+    if (picker === 'websites') return <ApiTokenGrantWebsitesSection value={value} onChange={onChange} disabled={disabled} untitled />;
     return <ApiTokenGrantModelsPicker value={value} onChange={onChange} disabled={disabled} />;
 }
 
@@ -273,7 +301,10 @@ export const ApiTokenGrantAccessRows = React.memo(function ApiTokenGrantAccessRo
     onOpenPicker: (picker: ApiTokenGrantPicker) => void;
     /** Says under the reach that the token opens only the Sessions it starts or was given. */
     opensOnlyOwnSessions?: boolean;
+    /** Adds which sites may use the credential from a browser, for a token that a page can hold. */
+    websites?: boolean;
 }>) {
+    const position = useItemGroupRowPosition();
     const offersAutomations = apiTokenGrantOffersAutomations(props.value);
     const names = useApiTokenGrantNames(offersAutomations && Boolean(props.value.automationIds?.length));
     const environmentIds = props.value.targets?.environments ?? [];
@@ -304,12 +335,13 @@ export const ApiTokenGrantAccessRows = React.memo(function ApiTokenGrantAccessRo
             ? t('settingsApiTokens.grant.models.none')
             : summarizeNames(models.map((ref) => names.modelName(ref) ?? ref.modelId));
 
-    return (
+    // Several rows of one section: each is its own row there, so the hairlines run between them and on to what follows.
+    return withItemGroupDividers(
         <>
             <Item
                 testID="api-token-grant-actions"
                 title={t('settingsApiTokens.grant.actions.title')}
-                subtitle={actionsSummary}
+                detail={actionsSummary}
                 onPress={() => props.onOpenPicker('actions')}
                 disabled={props.disabled}
             />
@@ -317,7 +349,7 @@ export const ApiTokenGrantAccessRows = React.memo(function ApiTokenGrantAccessRo
                 <Item
                     testID="api-token-grant-automations"
                     title={t('settingsApiTokens.grant.automations.title')}
-                    subtitle={automationsSummary}
+                    detail={automationsSummary}
                     onPress={() => props.onOpenPicker('automations')}
                     disabled={props.disabled}
                 />
@@ -326,21 +358,50 @@ export const ApiTokenGrantAccessRows = React.memo(function ApiTokenGrantAccessRo
                 testID="api-token-grant-targets"
                 // "Sessions and machines" would misname an Environment; the token detail page's word covers both.
                 title={environmentIds.length > 0 ? t('settingsApiTokens.detail.where') : t('settingsApiTokens.grant.targets.title')}
-                subtitle={props.opensOnlyOwnSessions ? `${targetsSummary}\n${t('settingsApiTokens.detail.contentOwnSessions')}` : targetsSummary}
-                subtitleLines={props.opensOnlyOwnSessions ? 0 : undefined}
+                detail={targetsSummary}
+                subtitle={props.opensOnlyOwnSessions ? t('settingsApiTokens.detail.contentOwnSessions') : undefined}
+                subtitleLines={0}
                 onPress={() => props.onOpenPicker('targets')}
                 disabled={props.disabled}
             />
             <Item
                 testID="api-token-grant-models"
                 title={t('settingsApiTokens.grant.models.title')}
-                subtitle={modelsSummary}
+                detail={modelsSummary}
                 onPress={() => props.onOpenPicker('models')}
                 disabled={props.disabled}
             />
-        </>
+            {props.websites ? (
+                <Item
+                    testID="api-token-grant-websites"
+                    title={t('settingsApiTokens.grant.websites.title')}
+                    detail={props.value.origins.length === 0 ? t('apiTokenActions.scriptsOnly')
+                        : summarizeNames(props.value.origins.map((origin) => origin.replace(/^https?:\/\//, '')))}
+                    onPress={() => props.onOpenPicker('websites')}
+                    disabled={props.disabled}
+                />
+            ) : null}
+        </>,
+        { first: position?.isFirst !== false, last: position?.isLast !== false },
     );
 });
+
+/**
+ * Limited's own rows inside a choice row (lab mcp-connect-1212 r4 `t-limited`, `a-limited`): open rows on the choice's
+ * words and tint, parted by the section's hairlines, each opening its step.
+ */
+export function ApiTokenGrantLimitedRows(props: React.ComponentProps<typeof ApiTokenGrantAccessRows> & Readonly<{ label: string }>) {
+    const { label, ...rows } = props;
+    return (
+        <ListPresentationProvider value="page" pageInsets="contained">
+            <ItemGroupDefaultSurfaceProvider value="flat">
+                <ItemGroup header="none" density="compact" accessibilityLabel={label}>
+                    <ApiTokenGrantAccessRows {...rows} />
+                </ItemGroup>
+            </ItemGroupDefaultSurfaceProvider>
+        </ListPresentationProvider>
+    );
+}
 
 /** The saved deployment choice of a token that names the deploy, whatever else it may do: Automatic, or Ask each time. */
 export function ApiTokenGrantDeployApprovalRow(props: GrantPartProps) {
@@ -430,6 +491,8 @@ export const ApiTokenGrantApproveRow = React.memo(function ApiTokenGrantApproveR
 export const ApiTokenGrantWebsitesSection = React.memo(function ApiTokenGrantWebsitesSection(props: GrantPartProps & Readonly<{
     title?: string;
     description?: string;
+    /** The step it fills already asks the question and says what the answer does. */
+    untitled?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
@@ -448,8 +511,10 @@ export const ApiTokenGrantWebsitesSection = React.memo(function ApiTokenGrantWeb
 
     return (
         <ItemGroup
-            title={props.title ?? t('settingsApiTokens.grant.websites.title')}
-            description={props.description ?? t('settingsApiTokens.grant.websites.description')}
+            {...(props.untitled ? { accessibilityLabel: t('settingsApiTokens.grant.websites.title') } : {
+                title: props.title ?? t('settingsApiTokens.grant.websites.title'),
+                description: props.description ?? t('settingsApiTokens.grant.websites.description'),
+            })}
         >
             {props.value.origins.map((origin) => (
                 <Item
@@ -536,7 +601,7 @@ function ApiTokenGrantReview(props: Readonly<{ value: ApiTokenGrantV1; label: st
     );
 }
 
-/** A choice row with a checkbox on the right: one family, action, session, computer or model. */
+/** A choice row with its checkbox first, as in the Action list: one Workflow, Session, computer or Environment. */
 function CheckRow(props: Readonly<{
     testID: string;
     title: string;
@@ -546,22 +611,22 @@ function CheckRow(props: Readonly<{
     icon?: React.ReactNode;
     onToggle: () => void;
 }>) {
-    const { theme } = useUnistyles();
+    const styles = stylesheet;
     return (
         <Item
             testID={props.testID}
             title={props.title}
             subtitle={props.subtitle ?? undefined}
-            icon={props.icon}
+            leftElement={(
+                <View style={styles.checkLead}>
+                    <SelectionCheckGlyph state={props.checked ? 'checked' : 'unchecked'} />
+                    {props.icon}
+                </View>
+            )}
+            // The box and the kind's glyph side by side, before the title.
+            {...(props.icon ? { iconBoxSize: 48 } : {})}
             accessibilityRole="checkbox"
             accessibilityChecked={props.checked}
-            rightElement={(
-                <Icon
-                    name={props.checked ? 'check-square' : 'square'}
-                    size={20}
-                    color={props.checked ? theme.colors.accent.blue : theme.colors.text.secondary}
-                />
-            )}
             disabled={props.disabled}
             onPress={props.onToggle}
             showChevron={false}
@@ -569,7 +634,7 @@ function CheckRow(props: Readonly<{
     );
 }
 
-/** "Every …" or "Only these": the scope choice every picker opens with (the canonical radio rows). */
+/** "Every …" or "Only these": the scope choice every picker opens with, as the flow's choice rows (r3 `t-where`). */
 const ScopeChoice = React.memo(function ScopeChoice(props: Readonly<{
     testIDPrefix: string;
     allTitle: string;
@@ -581,33 +646,23 @@ const ScopeChoice = React.memo(function ScopeChoice(props: Readonly<{
     onChange: (all: boolean) => void;
 }>) {
     const { theme } = useUnistyles();
-    const selectedMark = <Icon name="check" size={16} color={theme.colors.text.primary} />;
+    const styles = stylesheet;
     return (
-        <ItemGroup accessibilityRole="radiogroup" accessibilityLabel={props.onlyTitle} description={props.description}>
-            <Item
-                testID={`${props.testIDPrefix}-all`}
-                title={props.allTitle}
-                accessibilityRole="radio"
-                webRole="radio"
-                selected={props.all}
-                rightElement={props.all ? selectedMark : undefined}
+        <View>
+            <HappierRadioChoiceList<'all' | 'only'>
+                presentation="rows"
+                theme={usePluginUiTheme(theme)}
+                accessibilityLabel={props.onlyTitle}
+                value={props.all ? 'all' : 'only'}
+                onChange={(next) => props.onChange(next === 'all')}
                 disabled={props.disabled}
-                onPress={() => props.onChange(true)}
-                showChevron={false}
+                options={[
+                    { id: 'all', testID: `${props.testIDPrefix}-all`, title: props.allTitle },
+                    { id: 'only', testID: `${props.testIDPrefix}-only`, title: props.onlyTitle, description: props.onlySubtitle ?? undefined },
+                ]}
             />
-            <Item
-                testID={`${props.testIDPrefix}-only`}
-                title={props.onlyTitle}
-                subtitle={props.onlySubtitle ?? undefined}
-                accessibilityRole="radio"
-                webRole="radio"
-                selected={!props.all}
-                rightElement={!props.all ? selectedMark : undefined}
-                disabled={props.disabled}
-                onPress={() => props.onChange(false)}
-                showChevron={false}
-            />
-        </ItemGroup>
+            {props.description ? <Text style={styles.scopeNote}>{props.description}</Text> : null}
+        </View>
     );
 });
 

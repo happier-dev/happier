@@ -4,7 +4,7 @@ import * as React from 'react';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { installBrowserClipboardBoundary, renderScreen, standardCleanup } from '@/dev/testkit';
+import { installBrowserClipboardBoundary, renderScreen as renderBareScreen, standardCleanup } from '@/dev/testkit';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { createReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import { createTextModuleMock } from '@/dev/testkit/mocks/text';
@@ -12,7 +12,7 @@ import type { CustomModalChromeConfig } from '@/modal';
 
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 import type { ApiTokenSettingsController, ApiTokenSettingsState } from './apiTokenSettingsController';
-import { layoutHitArea } from '@/dev/testkit/harness/hitFrameReach';
+import { API_TOKEN_READ_ONLY_GRANT_V1 } from './grant/apiTokenGrantDraft';
 
 const ACCESSIBILITY_ANNOUNCEMENT = 'Copy your token now — it is shown once.';
 let focusTarget: HTMLButtonElement | null = null;
@@ -109,6 +109,12 @@ function flattenStyle(style: unknown): Record<string, unknown> {
     return style && typeof style === 'object' ? { ...style } as Record<string, unknown> : {};
 }
 
+/** The card frame draws every modal inside the App's presentation scope (`ModalCardFrame`). */
+const renderScreen: typeof renderBareScreen = async (element, options) => {
+    const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+    return renderBareScreen(<CorePluginUiPresentationScope>{element}</CorePluginUiPresentationScope>, options);
+};
+
 function flattenInteractionStyle(style: unknown, focused: boolean): Record<string, unknown> {
     return flattenStyle(typeof style === 'function'
         ? style({ pressed: false, focused })
@@ -184,12 +190,11 @@ afterEach(() => {
 });
 
 describe('ApiTokenCreateModal', () => {
-    it.each(['basics', 'access'] as const)('carries the complete create draft through recovery from %s', async (step) => {
+    it('carries the complete create draft through recovery', async () => {
         const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
         const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: ['session_transcripts'], ids: [] }, origins: ['https://crm.acme.dev'] } satisfies ApiTokenGrantV1;
         const draft = { label: 'Release deploy', expiryPreset: '1y' as const, encryptionAccess: true, access: 'limited' as const, grant };
-        let state: ApiTokenSettingsState = { ...createState(null), createDraft: draft,
-            createError: step === 'basics' ? 'api_token_encryption_not_ready' : null };
+        let state: ApiTokenSettingsState = { ...createState(null), createDraft: draft };
         const listeners = new Set<() => void>();
         const controller: ApiTokenSettingsController = {
             ...createController(state),
@@ -205,14 +210,9 @@ describe('ApiTokenCreateModal', () => {
         const screen = await renderScreen(
             <ApiTokenCreateModal controller={controller} onClose={onClose} setChrome={setChrome} />,
         );
-        if (step === 'access') {
-            const footer = async () => renderScreen(<>{requireCardChrome(setChrome.mock.calls.at(-1)?.[0]).footer}</>);
-            await (await footer()).pressByTestIdAsync('settings-api-tokens-create-continue');
-            expect(screen.findByTestId('api-token-grant-actions')).toBeTruthy();
-            expect(screen.findByTestId('settings-api-tokens-create-error')).toBeNull();
-            await (await footer()).pressByTestIdAsync('settings-api-tokens-create-submit');
-            expect(screen.findByTestId('settings-api-tokens-create-error')).toBeTruthy();
-        }
+        expect(screen.findByTestId('settings-api-tokens-create-error')).toBeNull();
+        await (await renderScreen(<>{requireCardChrome(setChrome.mock.calls.at(-1)?.[0]).footer}</>)).pressByTestIdAsync('settings-api-tokens-create-submit');
+        expect(screen.findByTestId('settings-api-tokens-create-error')).toBeTruthy();
 
         await screen.pressByTestIdAsync('settings-api-tokens-restore-encryption');
 
@@ -266,6 +266,7 @@ describe('ApiTokenCreateModal', () => {
         const controller = createController(state);
         const update = vi.spyOn(controller, 'setCreateDraft');
         const screen = await renderScreen(<ApiTokenCreateModal controller={controller} onClose={vi.fn()} setChrome={vi.fn()} />);
+        await screen.pressByTestIdAsync('settings-api-tokens-more-access');
         const choice = screen.findByTestId('settings-api-tokens-encryption-access');
         await act(async () => choice!.props.onValueChange(true));
         expect(update).toHaveBeenCalledWith({ ...state.createDraft, encryptionAccess: true });
@@ -275,17 +276,20 @@ describe('ApiTokenCreateModal', () => {
         const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
         const full = { ...createState(null), encryptionAvailability: 'ready' as const, encryptionIssuesContentRoot: true };
         const fullScreen = await renderScreen(<ApiTokenCreateModal controller={createController(full)} onClose={vi.fn()} setChrome={vi.fn()} />);
+        await fullScreen.pressByTestIdAsync('settings-api-tokens-more-access');
         expect(fullScreen.getTextContent()).toContain('settingsApiTokens.encryption.consequence');
         expect(fullScreen.getTextContent()).not.toContain('settingsApiTokens.encryption.originalKeyConsequence');
         // Before the Account's switch, even a full-access token is issued only the original content key.
         const beforeSwitch: ApiTokenSettingsState = { ...full, encryptionIssuesContentRoot: false };
         const beforeSwitchScreen = await renderScreen(<ApiTokenCreateModal controller={createController(beforeSwitch)} onClose={vi.fn()} setChrome={vi.fn()} />);
+        await beforeSwitchScreen.pressByTestIdAsync('settings-api-tokens-more-access');
         expect(beforeSwitchScreen.getTextContent()).toContain('settingsApiTokens.encryption.originalKeyConsequence');
         expect(beforeSwitchScreen.getTextContent()).not.toContain('settingsApiTokens.encryption.consequence');
         // Only full access carries an Account key.
         const limited: ApiTokenSettingsState = { ...full,
             createDraft: { ...full.createDraft, access: 'limited', grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [] } } } };
         const limitedScreen = await renderScreen(<ApiTokenCreateModal controller={createController(limited)} onClose={vi.fn()} setChrome={vi.fn()} />);
+        await limitedScreen.pressByTestIdAsync('settings-api-tokens-more-access');
         expect(limitedScreen.findByTestId('settings-api-tokens-encryption-access')).toBeNull();
     });
 
@@ -295,42 +299,41 @@ describe('ApiTokenCreateModal', () => {
         const controller = createController(state);
         const update = vi.spyOn(controller, 'setCreateDraft');
         const screen = await renderScreen(<ApiTokenCreateModal controller={controller} onClose={vi.fn()} setChrome={vi.fn()} />);
+        await screen.pressByTestIdAsync('settings-api-tokens-more-access');
         const choice = screen.findByTestId('settings-api-tokens-unattended-team-access');
         await act(async () => choice!.props.onValueChange(true));
         expect(update).toHaveBeenCalledWith({ ...state.createDraft, authorizeUnattendedTeamAccess: true });
     });
 
-    it('sets the expiry from its segmented choice', async () => {
+    it('sets the expiry from its field', async () => {
         const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
         const setCreateDraft = vi.fn();
         const controller: ApiTokenSettingsController = { ...createController(createState(null)), setCreateDraft };
         const screen = await renderScreen(<ApiTokenCreateModal controller={controller} onClose={vi.fn()} setChrome={vi.fn()} />);
 
-        await screen.pressByTestIdAsync('settings-api-tokens-expiry:30d');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        await act(async () => { screen.findByType(DropdownMenu).props.onSelect('30d'); });
 
         expect(setCreateDraft).toHaveBeenCalledWith({ label: '', expiryPreset: '30d' });
     });
 
-    it.each(['readOnly', 'limited'] as const)('opens Choose access after %s, Full access, then Limited', async (first) => {
+    it.each(['readOnly', 'limited'] as const)('keeps what Limited holds after %s, Full access, then Limited', async (first) => {
         const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
         const { createApiTokenSettingsController } = await import('./apiTokenSettingsController');
         const controller = createApiTokenSettingsController();
         const custom = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] } };
         controller.setCreateDraft({ label: 'Dashboard', expiryPreset: '90d', ...(first === 'limited' ? { grant: custom } : {}) });
-        const setChrome = vi.fn<(chrome: CustomModalChromeConfig | null) => void>();
-        const screen = await renderScreen(<ApiTokenCreateModal controller={controller} onClose={vi.fn()} setChrome={setChrome} />);
+        const screen = await renderScreen(<ApiTokenCreateModal controller={controller} onClose={vi.fn()} setChrome={vi.fn()} />);
 
         await screen.pressByTestIdAsync(`settings-api-tokens-access:${first}`);
         await screen.pressByTestIdAsync('settings-api-tokens-access:full');
         await screen.pressByTestIdAsync('settings-api-tokens-access:limited');
-        const footer = await renderScreen(<>{requireCardChrome(setChrome.mock.calls.at(-1)?.[0]).footer}</>);
-        await footer.pressByTestIdAsync('settings-api-tokens-create-continue');
 
         expect(screen.findByTestId('api-token-grant-actions')).toBeTruthy();
         if (first === 'limited') expect(controller.getState().createDraft.grant).toEqual(custom);
     });
 
-    it('continues a limited token to the grant editor before it can be created', async () => {
+    it('opens a limited token\'s limits in place, and waits for an Action before it can be created', async () => {
         const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
         const state: ApiTokenSettingsState = {
             ...createState(null),
@@ -340,10 +343,6 @@ describe('ApiTokenCreateModal', () => {
         const screen = await renderScreen(<ApiTokenCreateModal controller={createController(state)} onClose={vi.fn()} setChrome={setChrome} />);
         const footer = async () => await renderScreen(<>{requireCardChrome(setChrome.mock.calls.at(-1)?.[0]).footer}</>);
 
-        expect((await footer()).findByTestId('settings-api-tokens-create-submit')).toBeNull();
-        const continueButton = (await footer()).findByTestId('settings-api-tokens-create-continue');
-        await act(async () => { continueButton?.props.onPress(); });
-
         expect(screen.findByTestId('api-token-grant-actions')).toBeTruthy();
         // No action is chosen yet, so the grant cannot succeed and Create stays unavailable.
         expect((await footer()).findByTestId('settings-api-tokens-create-submit')?.props.disabled).toBe(true);
@@ -351,36 +350,31 @@ describe('ApiTokenCreateModal', () => {
 
     it('offers encryption access where a limited token is widened to every action, machine and model', async () => {
         const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
-        const accessStep = async (grant: typeof API_TOKEN_FULL_GRANT_V1) => {
+        const openDraft = async (grant: typeof API_TOKEN_FULL_GRANT_V1) => {
             const state: ApiTokenSettingsState = { ...createState(null), encryptionAvailability: 'ready',
                 createDraft: { label: 'Nightly work', expiryPreset: '30d', access: 'limited', grant } };
             const controller = createController(state);
             const update = vi.spyOn(controller, 'setCreateDraft');
-            const setChrome = vi.fn<(chrome: CustomModalChromeConfig | null) => void>();
-            const screen = await renderScreen(<ApiTokenCreateModal controller={controller} onClose={vi.fn()} setChrome={setChrome} />);
-            const footer = await renderScreen(<>{requireCardChrome(setChrome.mock.calls.at(-1)?.[0]).footer}</>);
-            await act(async () => { footer.findByTestId('settings-api-tokens-create-continue')?.props.onPress(); });
+            const screen = await renderScreen(<ApiTokenCreateModal controller={controller} onClose={vi.fn()} setChrome={vi.fn()} />);
+            await screen.pressByTestIdAsync('settings-api-tokens-more-access');
             return { screen, state, update };
         };
-        const widened = await accessStep(API_TOKEN_FULL_GRANT_V1);
+        const widened = await openDraft(API_TOKEN_FULL_GRANT_V1);
         // Nothing limits this token any more, so it gets no key of its own and isn't held to its own Sessions.
         expect(widened.screen.getTextContent()).not.toContain('settingsApiTokens.detail.contentOwnSessions');
         await act(async () => widened.screen.findByTestId('settings-api-tokens-encryption-access')!.props.onValueChange(true));
         expect(widened.update).toHaveBeenCalledWith({ ...widened.state.createDraft, encryptionAccess: true });
 
-        const limited = await accessStep({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] } });
+        const limited = await openDraft({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] } });
         expect(limited.screen.findByTestId('settings-api-tokens-encryption-access')).toBeNull();
     });
 
-    it('says beside "Sessions and machines" which Sessions a limited token opens on an encrypted Account', async () => {
+    it('says under its limits which Sessions a limited token opens on an encrypted Account', async () => {
         const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
         const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [] } };
         const targetsRow = async (encryptionAvailability: ApiTokenSettingsState['encryptionAvailability']) => {
-            const setChrome = vi.fn<(chrome: CustomModalChromeConfig | null) => void>();
             const screen = await renderScreen(<ApiTokenCreateModal controller={createController({ ...createState(null), encryptionAvailability,
-                createDraft: { label: 'Leads dashboard', expiryPreset: '30d', access: 'limited', grant } })} onClose={vi.fn()} setChrome={setChrome} />);
-            const footer = await renderScreen(<>{requireCardChrome(setChrome.mock.calls.at(-1)?.[0]).footer}</>);
-            await act(async () => { footer.findByTestId('settings-api-tokens-create-continue')?.props.onPress(); });
+                createDraft: { label: 'Leads dashboard', expiryPreset: '30d', access: 'limited', grant } })} onClose={vi.fn()} setChrome={vi.fn()} />);
             return screen.getTextContent();
         };
         expect(await targetsRow('ready')).toContain('settingsApiTokens.detail.contentOwnSessions');
@@ -402,7 +396,7 @@ describe('ApiTokenCreateModal', () => {
         expect(await editing(null)).not.toContain('settingsApiTokens.detail.contentOwnSessions');
     });
 
-    it('makes the open grant picker\'s Done the one footer action, returning to the same draft summary', async () => {
+    it('makes the open step\'s Done the footer action, returning to the same draft', async () => {
         const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
         const state: ApiTokenSettingsState = {
             ...createState(null),
@@ -411,14 +405,11 @@ describe('ApiTokenCreateModal', () => {
         const setChrome = vi.fn<(chrome: CustomModalChromeConfig | null) => void>();
         const screen = await renderScreen(<ApiTokenCreateModal controller={createController(state)} onClose={vi.fn()} setChrome={setChrome} />);
         const footer = async () => await renderScreen(<>{requireCardChrome(setChrome.mock.calls.at(-1)?.[0]).footer}</>);
-        const continueButton = (await footer()).findByTestId('settings-api-tokens-create-continue');
-        await act(async () => { continueButton?.props.onPress(); });
 
         await screen.pressByTestIdAsync('api-token-grant-actions');
         const pickerFooter = await footer();
-        // Lab T5: while a picker is open, its Done is the footer; Create and Back wait for the summary.
+        // While a step is open its Done is the footer, and Create waits for the form.
         expect(pickerFooter.findByTestId('settings-api-tokens-create-submit')).toBeNull();
-        expect(pickerFooter.findByTestId('settings-api-tokens-create-back')).toBeNull();
         const done = pickerFooter.findByTestId('api-token-grant-picker-done');
         expect(done).toBeTruthy();
 
@@ -426,6 +417,53 @@ describe('ApiTokenCreateModal', () => {
         expect(screen.findByTestId('api-token-grant-actions')).toBeTruthy();
         expect((await footer()).findByTestId('api-token-grant-picker-done')).toBeNull();
         expect((await footer()).findByTestId('settings-api-tokens-create-submit')).toBeTruthy();
+    });
+
+    it('takes back an open step\'s own change with Back, and keeps it with Done', async () => {
+        const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
+        const { createApiTokenSettingsController } = await import('./apiTokenSettingsController');
+        const controller = createApiTokenSettingsController();
+        const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] } };
+        controller.setCreateDraft({ label: 'Leads dashboard', expiryPreset: '30d', access: 'limited', grant });
+        const setChrome = vi.fn<(chrome: CustomModalChromeConfig | null) => void>();
+        const screen = await renderScreen(<ApiTokenCreateModal controller={controller} onClose={vi.fn()} setChrome={setChrome} />);
+        const chrome = () => requireCardChrome(setChrome.mock.calls.at(-1)?.[0]);
+        const onlyThese = async () => {
+            await screen.pressByTestIdAsync('api-token-grant-targets');
+            await screen.pressByTestIdAsync('api-token-grant-targets-scope-only');
+            expect(controller.getState().createDraft.grant?.targets).toEqual({ sessions: [], machines: [] });
+        };
+
+        await onlyThese();
+        await act(async () => { chrome().back?.onPress(); });
+        expect(controller.getState().createDraft.grant).toEqual(grant);
+        expect(chrome().back).toBeUndefined();
+
+        await onlyThese();
+        await (await renderScreen(<>{chrome().footer}</>)).pressByTestIdAsync('api-token-grant-picker-done');
+        expect(controller.getState().createDraft.grant?.targets).toEqual({ sessions: [], machines: [] });
+    });
+
+    it.each([
+        ['readOnly', API_TOKEN_READ_ONLY_GRANT_V1],
+        ['full', API_TOKEN_FULL_GRANT_V1],
+    ] as const)('lets a %s token answer permission requests without changing what it can do', async (access, grant) => {
+        const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
+        const { createApiTokenSettingsController } = await import('./apiTokenSettingsController');
+        const controller = createApiTokenSettingsController();
+        controller.setCreateDraft({ label: 'Zed', expiryPreset: '90d' });
+        const screen = await renderScreen(<ApiTokenCreateModal controller={controller} onClose={vi.fn()} setChrome={vi.fn()} />);
+        const setApprove = async (value: boolean) => await act(async () => { screen.findByTestId('api-token-grant-approve-switch')?.props.onValueChange(value); });
+
+        await screen.pressByTestIdAsync(`settings-api-tokens-access:${access}`);
+        await setApprove(true);
+        expect(controller.getState().createDraft).toEqual({ label: 'Zed', expiryPreset: '90d', access: 'limited', grant: { ...grant, approve: true } });
+        // Reopened from the draft alone, it is still the same choice.
+        const reopened = await renderScreen(<ApiTokenCreateModal controller={controller} onClose={vi.fn()} setChrome={vi.fn()} />);
+        expect(reopened.findByTestId('api-token-grant-actions')).toBeNull();
+
+        await setApprove(false);
+        expect(controller.getState().createDraft.grant).toEqual(access === 'full' ? undefined : grant);
     });
 
     it('gives editing access the same picker Done, in place of Save, while a picker is open', async () => {
@@ -615,10 +653,7 @@ describe('ApiTokenCreateModal', () => {
         );
 
         expect(screen.findByTestId('settings-api-tokens-create-label')?.props.editable).toBe(false);
-        expect(screen.findByTestId('settings-api-tokens-action-settings')?.props).toMatchObject({
-            disabled: true,
-            accessibilityState: { disabled: true },
-        });
+        expect(screen.findByTestId('api-token-grant-approve-switch')?.props.disabled).toBe(true);
     });
 
     it('announces the one-time token and leaves Copy independently reachable to assistive technology', async () => {
@@ -876,65 +911,14 @@ describe('ApiTokenCreateModal', () => {
         expect(screen.findByTestId('settings-api-tokens-reveal-stage-success')).toBeNull();
     });
 
-    it.each([
-        ['web', 'web', 24],
-        ['iOS', 'ios', 44],
-        ['Android', 'android', 48],
-    ] as const)('routes to Action Settings through a physical %s target', async (_name, platform, minimum) => {
-        runtime.platform = platform;
-        const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
-        const onClose = vi.fn();
-        const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
-        const screen = await renderScreen(
-            <HappierUiPlatformProvider platform={{ platform, colorScheme: 'light' }}>
-                <ApiTokenCreateModal
-                    controller={createController(createState(null))}
-                    onClose={onClose}
-                    setChrome={vi.fn()}
-                />
-            </HappierUiPlatformProvider>,
-        );
-
-        const actionSettings = screen.findByTestId('settings-api-tokens-action-settings');
-        expect(actionSettings?.props.accessibilityRole).toBe('link');
-        // The inline link keeps its text-sized box; the platform target is its hit area.
-        if (platform !== 'web') {
-            const area = await layoutHitArea(() => screen.findByTestId('settings-api-tokens-action-settings'), { width: 120, height: 20 });
-            expect(area.height).toBeGreaterThanOrEqual(minimum);
-        }
-
-        screen.pressByTestId('settings-api-tokens-action-settings');
-        expect(onClose).toHaveBeenCalledOnce();
-        expect(runtime.push).toHaveBeenCalledWith('/settings/actions');
-    });
-
     it('paints the canonical visible focus ring on every custom web action', async () => {
         const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
-        const createScreen = await renderScreen(
-            <ApiTokenCreateModal
-                controller={createController(createState(null))}
-                onClose={vi.fn()}
-                setChrome={vi.fn()}
-            />,
-        );
-
         focusTarget = document.createElement('button');
         document.body.appendChild(focusTarget);
         await act(async () => {
             document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
             focusTarget?.focus();
         });
-
-        for (const testID of [
-            'settings-api-tokens-action-settings',
-        ]) {
-            const focusedStyle = flattenInteractionStyle(createScreen.findByTestId(testID)?.props.style, true);
-            expect(focusedStyle).toMatchObject({
-                outlineStyle: 'solid',
-                outlineWidth: 2,
-                outlineColor: expect.any(String),
-            });
-        }
 
         const revealScreen = await renderScreen(
             <ApiTokenCreateModal

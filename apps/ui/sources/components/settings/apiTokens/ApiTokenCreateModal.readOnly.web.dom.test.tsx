@@ -84,7 +84,6 @@ it.each(['create', 'editAccess'] as const)('submits Read only directly after an 
             const node = element(testID);
             await act(async () => node.click());
         };
-        if (!edit) await press('settings-api-tokens-create-continue');
         await press('api-token-grant-targets');
         await press('api-token-grant-targets-scope-only');
         await press(`api-token-grant-machine:${machineId}`);

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierBodyEdgeContext, HappierMetadata, HappierRadioChoiceList, HappierValidationMessage, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
+import { HappierBodyEdgeContext, HappierRadioChoiceList, HappierValidationMessage, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
 import { ACCOUNT_SIGN_OUT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -22,10 +22,11 @@ import { useAccountEncryptionMode } from '@/components/settings/account/useAccou
 import { describeApprovalProfile } from '@/components/settings/actions/profile/describeApprovalProfile';
 import { EncryptedContentRow } from '@/components/settings/apiTokens/encryptedContent/EncryptedContentRow';
 import {
-    ApiTokenGrantAccessRows,
+    ApiTokenGrantLimitedRows,
     ApiTokenGrantApproveRow,
     ApiTokenGrantPickerBody,
     doesApiTokenGrantPickerFill,
+    describeApiTokenGrantStep,
     type ApiTokenGrantPicker,
 } from '@/components/settings/apiTokens/grant/ApiTokenGrantEditor';
 import { API_TOKEN_LIMITED_GRANT_START_V1 } from '@/components/settings/apiTokens/grant/apiTokenGrantDraft';
@@ -39,16 +40,14 @@ import { Typography } from '@/constants/Typography';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
-import { formatAccountDisplayName, resolveViewerAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { toServerHostDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
+import { useSignedInAccountIdentity } from '@/hooks/account/useSignedInAccountIdentity';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { useProfile } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 
 import {
@@ -64,7 +63,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         gap: theme.space.s16,
     },
     limited: {
-        marginTop: theme.space.s8,
+        marginTop: theme.space.s4,
     },
     // The Action list scrolls itself under the step's heading.
     filling: {
@@ -81,19 +80,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
         flexShrink: 1,
-    },
-    // Side by side while both keep a readable width; in a narrow card the second stands under the first.
-    factColumns: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        columnGap: theme.space.s24,
-        rowGap: theme.space.s8,
-    },
-    factColumn: {
-        flexGrow: 1,
-        flexShrink: 1,
-        flexBasis: 200,
-        minWidth: 0,
     },
     footer: {
         gap: theme.space.s12,
@@ -149,15 +135,6 @@ export type McpOAuthConsentDraft = Readonly<{
     encryptedContent: boolean;
 }>;
 
-const ACCOUNT_NAME_KEYS = ['name', 'username'] as const;
-const selectAccountName = (profile: Parameters<typeof formatAccountDisplayName>[0]) => formatAccountDisplayName(profile);
-const ACCOUNT_HINT_KEYS = ['name', 'username', 'id'] as const;
-const ACCOUNT_SHORT_ID_LENGTH = 5;
-const selectAccountHint = (profile: Readonly<{ id: string; name?: string | null; username?: string | null }>) => {
-    const username = profile.username?.trim();
-    return username && username !== profile.name?.trim() ? username
-        : t('accountDisplay.shortId', { id: profile.id.slice(-ACCOUNT_SHORT_ID_LENGTH) });
-};
 
 /** App-side OAuth codes: only these say the app sent something Home can't accept. Anything else is neutral. */
 const APP_FAULT_ERRORS: ReadonlySet<string> = new Set([
@@ -185,8 +162,7 @@ function McpOAuthConsentReview(props: Readonly<{
     accountScope?: ServerAccountScope | null;
 }>) {
     const home = useHomeLabels();
-    const accountName = useProfile(selectAccountName, ACCOUNT_NAME_KEYS);
-    const accountHint = useProfile(selectAccountHint, ACCOUNT_HINT_KEYS);
+    const { name: accountName, hint: accountHint } = useSignedInAccountIdentity();
     const { accountScope } = props;
     const { executeForPresentation, ready } = useMountedActionExecution(accountScope);
     const encrypted = useAccountEncryptionMode() === 'e2ee';
@@ -229,7 +205,7 @@ function McpOAuthConsentReview(props: Readonly<{
     const context = React.useMemo<McpOAuthConsentContext>(() => ({
         homeName: home.name,
         homeHost: home.host,
-        accountName: resolveViewerAccountDisplayName(accountName),
+        accountName,
         accountHint,
         encrypted,
         profiles: {
@@ -359,26 +335,13 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
             leading: glyph('sliders-horizontal'),
             detail: access === 'limited' ? (
                 <View ref={limitedRows} style={stylesheet.limited} testID={`${TEST_ID}-limited-rows`}>
-                    <ApiTokenGrantAccessRows value={limited} disabled={submitting} onOpenPicker={openStep} />
+                    <ApiTokenGrantLimitedRows label={t('mcpOAuthConsent.limited.title')} value={limited} disabled={submitting} onOpenPicker={openStep} />
                 </View>
             ) : undefined,
         },
     ];
-    // The request's security facts stay visible as facts, not in the picture's captions (FO caption ruling 19:43).
-    const facts = [
-        { label: t('mcpOAuthConsent.factAccount'), value: context.accountHint },
-        { label: t('mcpOAuthConsent.factHome'), value: context.homeHost },
-        { label: t('mcpOAuthConsent.factName'), value: t('mcpOAuthConsent.nameFromApp') },
-        {
-            label: t('mcpOAuthConsent.factReturnsTo'),
-            value: info.returnsTo.loopback ? `${info.returnsTo.host} · ${t('mcpOAuthConsent.onThisDevice')}` : info.returnsTo.host,
-        },
-        // How long the connection lasts describes the connection, not the press: a fact, not a line beside Connect.
-        { label: t('mcpOAuthConsent.factLasts'), value: t('mcpOAuthConsent.lastsDays', { count: String(info.tokenLifetimeDays) }) },
-    ];
-    const expiresAtMs = Date.parse(info.expiresAt);
-    // Without the consent, an encrypted Account's computer runs no plugin Action for this connection. On a phone it scrolls, last in the body
-    // (Runtime 16 Dec 05:12), because the pinned summary already says in words whether encrypted content is included.
+    // Without the consent, an encrypted Account's computer runs no plugin Action for this connection. It reads under the switch that
+    // decides it; the pinned summary says in words whether encrypted content is included.
     const encryptedNote = context.encrypted && !draft.encryptedContent ? (
         <View style={stylesheet.encrypted} testID={`${TEST_ID}-encrypted`}>
             <Icon name="lock" size={14} color={theme.colors.text.secondary} />
@@ -387,22 +350,12 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
             </Text>
         </View>
     ) : null;
-    // Two columns where the sheet is wide (who and where; the app and where it returns), one on a phone.
-    const factsBlock = (
-        <View style={phone ? undefined : stylesheet.factColumns} testID={`${TEST_ID}-facts`}>
-            <View style={phone ? undefined : stylesheet.factColumn}>
-                <HappierMetadata entries={phone ? facts : facts.slice(0, 2)} theme={pluginTheme} />
-            </View>
-            {phone ? null : (
-                <View style={stylesheet.factColumn}>
-                    <HappierMetadata entries={facts.slice(2)} theme={pluginTheme} />
-                </View>
-            )}
-        </View>
-    );
+    // The answer is restated beside Connect where the choices scroll away from it: on a phone, and under the encrypted
+    // Account's longer sheet (r5 `a-phone-summary`, r5b `a-encrypted`; r4 `a-read` on a wide window has none).
+    const summarized = phone || context.encrypted;
     const summary = [
-        ...(access === 'read_only' ? [t('mcpOAuthConsent.readOnly.title')]
-            : access === 'full' ? [t('mcpOAuthConsent.full.title')]
+        ...(access === 'read_only' ? [t('settingsApiTokens.detail.readOnlyActions')]
+            : access === 'full' ? [t('mcpOAuthConsent.summaryFull')]
                 : !grant ? [t('mcpOAuthConsent.limited.title'), t('mcpOAuthConsent.summaryChoose')]
                     : describeLimited(limited, answer.profile)),
         ...(approve ? [t('mcpOAuthConsent.summaryApprove')] : []),
@@ -411,7 +364,7 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
 
     if (access === 'limited' && picker !== null) {
         const fills = doesApiTokenGrantPickerFill(picker, limited);
-        const actions = picker === 'actions' || picker === 'actionList';
+        const step = describeApiTokenGrantStep(picker, app);
         return (
             <ConnectFamilyFrame
                 signedIn
@@ -420,15 +373,14 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
                 testID={TEST_ID}
                 step={picker}
                 body={fills ? 'fill' : undefined}
-                title={actions ? t('mcpOAuthConsent.stepTitle', { app })
-                    : t(picker === 'targets' ? 'settingsApiTokens.grant.targets.title' : picker === 'models' ? 'settingsApiTokens.grant.models.title' : 'settingsApiTokens.grant.automations.title')}
-                subtitle={picker === 'actions' ? t('mcpOAuthConsent.stepLead') : undefined}
+                title={step.title}
+                subtitle={picker === 'actions' ? t('mcpOAuthConsent.stepLead') : step.subtitle}
                 primary={{ testID: `${TEST_ID}-step-done`, label: t('common.done'), onPress: finishSteps }}
                 secondary={{ testID: `${TEST_ID}-step-back`, label: t('common.back'), onPress: backStep }}
             >
                 <CorePluginUiPresentationScope>
                     <View style={fills ? stylesheet.filling : undefined}>
-                        <ApiTokenGrantPickerBody picker={picker} onPickerChange={openStep} audience="mcp" onActionDetailsOpen={onActionDetailsOpen}
+                        <ApiTokenGrantPickerBody picker={picker} name={app} onPickerChange={openStep} audience="mcp" onActionDetailsOpen={onActionDetailsOpen}
                             onReturnToChoice={() => onDraft({ picker: draft.steps.at(-2)?.picker ?? 'actions', steps: draft.steps.slice(0, -1) })}
                             value={limited} onChange={(next) => onDraft({ limited: next })} profiles={profileSource} />
                     </View>
@@ -446,21 +398,19 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
             captions={[
                 {
                     name: context.accountName,
-                    says: t('mcpOAuthConsent.captionYou'),
+                    facts: [context.accountHint],
                     ...(props.onNotYou ? { action: { label: t('mcpOAuthConsent.notYou'), onPress: props.onNotYou, testID: `${TEST_ID}-not-you` } } : {}),
                 },
-                { name: context.homeName, says: t('mcpOAuthConsent.captionHome') },
-                { name: app, says: t('mcpOAuthConsent.captionApp') },
+                { name: context.homeName, facts: [context.homeHost] },
+                { name: app, facts: [t('mcpOAuthConsent.nameFromApp'), t('mcpOAuthConsent.returnsTo', { host: info.returnsTo.host })] },
             ]}
             title={t('mcpOAuthConsent.title', { app })}
-            subtitle={Number.isFinite(expiresAtMs)
-                ? `${t('mcpOAuthConsent.lead')} ${t('mcpOAuthConsent.openUntil', { time: formatAsOfTime(expiresAtMs) })}`
-                : t('mcpOAuthConsent.lead')}
+            subtitle={t('mcpOAuthConsent.lead', { app, count: String(info.tokenLifetimeDays) })}
             footer={(
                 <View style={stylesheet.footer}>
-                    {/* Wide windows keep the standing limit beside the answer; a phone reads it after the choices. */}
-                    {phone ? null : encryptedNote}
-                    <Text style={stylesheet.summary} testID={`${TEST_ID}-summary`} accessibilityLiveRegion="polite">{summary}</Text>
+                    {summarized ? (
+                        <Text style={stylesheet.summary} testID={`${TEST_ID}-summary`} accessibilityLiveRegion="polite">{summary}</Text>
+                    ) : null}
                     {refusal ? (
                         <HappierValidationMessage
                             testID={`${TEST_ID}-refusal`}
@@ -490,7 +440,6 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
             )}
         >
             <View style={stylesheet.body}>
-                {phone ? null : factsBlock}
                 <CorePluginUiPresentationScope>
                     <HappierRadioChoiceList<McpOAuthConsentAccess>
                         presentation="rows"
@@ -502,9 +451,6 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
                         options={options}
                     />
                 </CorePluginUiPresentationScope>
-                {/* A phone reads the request's facts right after the choices, so a short screen opens on a choice
-                    (design acceptance round 3); a wide window keeps them under the question. */}
-                {phone ? factsBlock : null}
                 {/* The row stands on the sheet's body edge, the choice rows' edge, not on a section's inset. */}
                 <HappierBodyEdgeContext.Provider value>
                     <ApiTokenGrantApproveRow
@@ -512,7 +458,8 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
                         onChange={(next) => onDraft({ approve: next.approve })}
                         disabled={submitting}
                         onDescription={t(access === 'full' ? 'mcpOAuthConsent.approveOnWithBackgroundRuns' : 'mcpOAuthConsent.approveOn', { app })}
-                        announceChange={false}
+                        offDescription={t('mcpOAuthConsent.approveOff')}
+                        announceChange={!summarized}
                     />
                 </HappierBodyEdgeContext.Provider>
                 {/* Encrypted Accounts only (the persisted Account mode): the person's separate consent, off by default and sent
@@ -533,7 +480,7 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
                         />
                     </HappierBodyEdgeContext.Provider>
                 ) : null}
-                {phone ? encryptedNote : null}
+                {encryptedNote}
             </View>
         </ConnectFamilyFrame>
     );

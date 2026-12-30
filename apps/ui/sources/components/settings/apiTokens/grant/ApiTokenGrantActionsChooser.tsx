@@ -45,6 +45,8 @@ export const ApiTokenGrantActionsChooser = React.memo(function ApiTokenGrantActi
     value: ApiTokenGrantV1;
     onChange: (next: ApiTokenGrantV1) => void;
     disabled?: boolean;
+    /** What the key is for, as the choice names it ("Zed"). */
+    name: string;
     /** Opens the Action picker for a selection of this key's own. */
     onOpenList: () => void;
     profiles?: ApiTokenGrantProfileSource;
@@ -86,7 +88,7 @@ export const ApiTokenGrantActionsChooser = React.memo(function ApiTokenGrantActi
         {
             id: 'custom', title: t('apiTokenActions.custom'), leading: glyph('sliders-horizontal'),
             description: custom && value.actions && value.actions.families.length + value.actions.ids.length > 0
-                ? t('apiTokenActions.customCount', { count: value.actions.families.length + value.actions.ids.length }) : t('apiTokenActions.customDescription'),
+                ? t('apiTokenActions.customCount', { count: value.actions.families.length + value.actions.ids.length }) : t('apiTokenActions.customDescription', { name: props.name }),
             detail: custom ? (
                 <TextLinkButton testID={`${TEST_ID}:open`} presentation="inline" label={t('apiTokenActions.chooseActions')} disabled={disabled} onPress={props.onOpenList} />
             ) : undefined,
