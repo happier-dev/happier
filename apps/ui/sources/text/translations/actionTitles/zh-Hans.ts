@@ -2331,6 +2331,7 @@ export const zhHansApprovalSummaries = {
     "Show {widget} with {frameStyle} framing on {surface}.": "在{surface}上用{frameStyle}边框显示{widget}。",
     "Show {widget} with the surface default frame on {surface}.": "在{surface}上用该区域的默认边框显示{widget}。",
     "No network access": "无法访问网络",
+    "Actions of the plugin {plugin}": "插件 {plugin} 的操作",
     "Only {origins}": "仅限 {origins}",
     "Change network access for {widget} on {surface}.": "在{surface}上更改{widget}的网络访问权限。",
     "Change settings for {widget} on {surface}.": "在{surface}上更改{widget}的设置。",

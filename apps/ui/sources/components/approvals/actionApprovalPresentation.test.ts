@@ -5,6 +5,7 @@ import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs
 import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
+import { resolveActionTitle } from '@/text/actionTitles';
 import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary } from './actionApprovalPresentation';
 import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
@@ -93,6 +94,18 @@ describe('the shared Action approval presentation owner', () => {
         expect(rows).toContainEqual(expect.objectContaining({ path: 'surface', technical: true }));
         expect(rows).toContainEqual(expect.objectContaining({ path: 'instance.networkOverride', value: network }));
         expect(rows.find(row => row.path === 'instance.networkOverride')).not.toHaveProperty('technical', true);
+    });
+
+    it('names what a page may do in the App locale', async () => {
+        await preloadTranslations('de');
+        setPreferredLanguageFromSettings('de');
+        const { rows } = describeUiApprovalActionFields({ actionId: 'session.board.item.upsert', actionArgs: {
+            sessionId: 's', itemId: 'page', expectedItemRevision: null, destination: 'board',
+            item: { v: 1, source: { kind: 'hostedHtml', source: { v: 1, entrypoint: 'index.html', files: {} },
+                requestedCapabilities: { hostMethods: ['executeAction'], actions: ['session.archive', { pluginId: 'acme.compose', localId: 'refresh' }] } } },
+        } });
+        expect(rows).toContainEqual(expect.objectContaining({ title: t('common.actions'),
+            value: `Aktionen des Plugins acme.compose \u00b7 ${resolveActionTitle('session.archive', getActionSpec('session.archive'))}` }));
     });
 
     it('labels the named terminal machine using the App locale', async () => {

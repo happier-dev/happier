@@ -2330,6 +2330,7 @@ export const itApprovalSummaries = {
     "Show {widget} with {frameStyle} framing on {surface}.": "Mostra {widget} con la cornice {frameStyle}: {surface}.",
     "Show {widget} with the surface default frame on {surface}.": "Mostra {widget} con la cornice predefinita: {surface}.",
     "No network access": "Nessun accesso alla rete",
+    "Actions of the plugin {plugin}": "Azioni del plugin {plugin}",
     "Only {origins}": "Solo {origins}",
     "Change network access for {widget} on {surface}.": "Modifica l’accesso alla rete per {widget}: {surface}.",
     "Change settings for {widget} on {surface}.": "Modifica le impostazioni per {widget}: {surface}.",

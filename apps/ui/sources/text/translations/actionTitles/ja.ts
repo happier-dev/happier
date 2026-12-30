@@ -2331,6 +2331,7 @@ export const jaApprovalSummaries = {
     "Show {widget} with {frameStyle} framing on {surface}.": "{surface}の{widget}を{frameStyle}の枠で表示する。",
     "Show {widget} with the surface default frame on {surface}.": "{surface}の{widget}をその場所の既定の枠で表示する。",
     "No network access": "ネットワークアクセスなし",
+    "Actions of the plugin {plugin}": "プラグイン {plugin} のアクション",
     "Only {origins}": "{origins} のみ",
     "Change network access for {widget} on {surface}.": "{surface}の{widget}のネットワークアクセスを変更する。",
     "Change settings for {widget} on {surface}.": "{surface}の{widget}の設定を変更する。",

@@ -2330,6 +2330,7 @@ export const ptApprovalSummaries = {
     "Show {widget} with {frameStyle} framing on {surface}.": "Mostrar {widget} com a moldura {frameStyle}: {surface}.",
     "Show {widget} with the surface default frame on {surface}.": "Mostrar {widget} com a moldura predefinida: {surface}.",
     "No network access": "Sem acesso à rede",
+    "Actions of the plugin {plugin}": "Ações do plugin {plugin}",
     "Only {origins}": "Apenas {origins}",
     "Change network access for {widget} on {surface}.": "Alterar o acesso à rede para {widget}: {surface}.",
     "Change settings for {widget} on {surface}.": "Alterar as definições de {widget}: {surface}.",

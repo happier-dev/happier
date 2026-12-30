@@ -2330,6 +2330,7 @@ export const frApprovalSummaries = {
     "Show {widget} with {frameStyle} framing on {surface}.": "Afficher {widget} avec le cadre {frameStyle} : {surface}.",
     "Show {widget} with the surface default frame on {surface}.": "Afficher {widget} avec le cadre par défaut de cet espace : {surface}.",
     "No network access": "Aucun accès au réseau",
+    "Actions of the plugin {plugin}": "Actions du plugin {plugin}",
     "Only {origins}": "Uniquement {origins}",
     "Change network access for {widget} on {surface}.": "Modifier l’accès au réseau pour {widget} : {surface}.",
     "Change settings for {widget} on {surface}.": "Modifier les paramètres pour {widget} : {surface}.",

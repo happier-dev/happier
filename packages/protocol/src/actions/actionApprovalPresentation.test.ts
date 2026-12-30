@@ -1861,6 +1861,35 @@ describe('approval field presentation', () => {
       .rows.some((row) => row.title === 'Network')).toBe(false);
   });
 
+  it('names what a page may do by the title of each Action it declares, wherever the page is placed or kept', () => {
+    const html = { v: 1, entrypoint: 'index.html', files: { 'index.html': { mime: 'text/html', contentBase64: 'PGI+aGk8L2I+' } } };
+    const body = (actions?: unknown) => ({ kind: 'html', source: html, requestedCapabilities: { ...(actions ? { hostMethods: ['executeAction'], actions } : {}) } });
+    const definition = (actions?: unknown) => ({ v: 1, id: 'd', name: 'Checks', body: body(actions) });
+    const group = (actions?: unknown) => ({ kind: 'group', id: 'g', children: [undefined, actions].map((own, i) => ({ kind: 'widget',
+      instance: { v: 1, id: `i${i}`, bindings: {}, definition: { kind: 'inline', definition: definition(own) } } })) });
+    const places: ReadonlyArray<readonly [string, (actions?: unknown) => Record<string, unknown>]> = [
+      ['session.board.item.upsert', actions => ({ sessionId: 's', itemId: 'page', expectedItemRevision: null, destination: 'board',
+        item: { v: 1, source: { ...body(actions), kind: 'hostedHtml' } } })],
+      ['session.board.item.upsert', actions => ({ sessionId: 's', itemId: 'page', expectedItemRevision: null, destination: 'board',
+        item: { v: 1, source: { kind: 'widget', instance: { v: 1, id: 'i', bindings: {}, definition: { kind: 'inline', definition: definition(actions) } } } } })],
+      ['widgets.item.add', actions => ({ surface: { serverId: 'home', accountId: 'a', owner: { kind: 'sessionBoard', sessionId: 's' } }, size: 'small',
+        instance: { v: 1, id: 'i', bindings: {}, definition: { kind: 'inline', definition: definition(actions) } } })],
+      ['widgets.definition.create', actions => ({ artifactId: 'd', definition: definition(actions) })],
+      ['widgets.definition.update', actions => ({ artifactId: 'd', patch: { body: body(actions) } })],
+      ['widgets.group.add', actions => ({ group: group(actions) })],
+      ['widgets.fragment.create', actions => ({ artifactId: 'd', fragment: { name: 'Group', group: group(actions) } })],
+      ['widgets.fragment.update', actions => ({ artifactId: 'd', patch: { group: group(actions) } })],
+    ];
+    const actionsRow = (actionId: string, actionArgs: unknown) => describeApprovalActionFields({ actionId, actionArgs }).rows.find(row => row.title === 'Actions');
+    for (const [actionId, input] of places) {
+      expect(actionsRow(actionId, input(['session.archive', 'session.messages.recent.get', { pluginId: 'acme.compose', localId: 'refresh' }, { pluginId: 'acme.compose', localId: 'send' }])), actionId)
+        .toMatchObject({ value: ['Actions of the plugin acme.compose', getActionSpec('session.archive').title, getActionSpec('session.messages.recent.get').title].join(' \u00b7 ') });
+      expect(actionsRow(actionId, input()), actionId).toBeUndefined();
+    }
+    // Declared without the method that runs it, an Action never reaches the page.
+    expect(actionsRow('widgets.definition.create', { artifactId: 'd', definition: { ...definition(), body: { ...body(), requestedCapabilities: { actions: ['session.archive'] } } } })).toBeUndefined();
+  });
+
   it('previews the visual being approved, and an HTML one with no network until it is approved', () => {
     const html = { v: 1, entrypoint: 'index.html', files: { 'index.html': { mime: 'text/html', contentBase64: 'PGI+aGk8L2I+' } } };
     const args = (source: unknown) => ({ sessionId: 'session-1', itemId: 'visual', expectedItemRevision: null,

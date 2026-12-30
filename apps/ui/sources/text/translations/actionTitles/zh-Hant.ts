@@ -2331,6 +2331,7 @@ export const zhHantApprovalSummaries = {
     "Show {widget} with {frameStyle} framing on {surface}.": "在{surface}上用{frameStyle}邊框顯示{widget}。",
     "Show {widget} with the surface default frame on {surface}.": "在{surface}上用該區域的預設邊框顯示{widget}。",
     "No network access": "無法存取網路",
+    "Actions of the plugin {plugin}": "外掛 {plugin} 的操作",
     "Only {origins}": "僅限 {origins}",
     "Change network access for {widget} on {surface}.": "在{surface}上變更{widget}的網路存取權限。",
     "Change settings for {widget} on {surface}.": "在{surface}上變更{widget}的設定。",

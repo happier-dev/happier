@@ -2330,6 +2330,7 @@ export const ruApprovalSummaries = {
     "Show {widget} with {frameStyle} framing on {surface}.": "Показать {widget} с рамкой {frameStyle}: {surface}.",
     "Show {widget} with the surface default frame on {surface}.": "Показать {widget} со стандартной рамкой: {surface}.",
     "No network access": "Без доступа к сети",
+    "Actions of the plugin {plugin}": "Действия плагина {plugin}",
     "Only {origins}": "Только {origins}",
     "Change network access for {widget} on {surface}.": "Изменить доступ к сети для элемента {widget}: {surface}.",
     "Change settings for {widget} on {surface}.": "Изменить настройки элемента {widget}: {surface}.",

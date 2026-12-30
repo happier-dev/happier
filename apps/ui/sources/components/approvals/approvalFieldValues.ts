@@ -49,7 +49,7 @@ import { formatTriggerSummary } from '@/components/workflows/triggers/formatTrig
 import { deploymentBackupCredentialLabel } from '@/components/projects/deployments/deploymentPresentation';
 import { getTranslationValue, t, tLoose } from '@/text';
 import { resolveActionTitleKey } from '@/text/translations/actionTitleKeys';
-import { resolveApprovalPhrase } from '@/text/actionTitles';
+import { resolveActionTitle, resolveApprovalPhrase } from '@/text/actionTitles';
 import { formatHappierDataBytes, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { describePermissionChoice, getPermissionModeOptionsForAgentType, type PermissionChoiceDescription } from '@/sync/domains/permissions/permissionModeOptions';
@@ -76,6 +76,10 @@ export function formatFieldChoice(key: string, value: unknown, actionId?: string
     if (key === 'actionApproval' && (actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID)
         && (value === 'automatic' || value === 'ask')) {
         return { label: t(`settingsApiTokens.grant.deployApproval.${value}`) };
+    }
+    if (key === 'requestedActionId') {
+        const action = typeof value === 'string' ? findActionSpec(value) : null;
+        return action ? { label: resolveActionTitle(action.id, action) } : null;
     }
     if (key === 'manualModelPolicy') {
         if (value === 'allowed') return { label: t('settingsActions.modes.allowed') };

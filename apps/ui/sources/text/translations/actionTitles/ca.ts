@@ -2330,6 +2330,7 @@ export const caApprovalSummaries = {
     "Show {widget} with {frameStyle} framing on {surface}.": "Mostra {widget} amb el marc {frameStyle}: {surface}.",
     "Show {widget} with the surface default frame on {surface}.": "Mostra {widget} amb el marc per defecte: {surface}.",
     "No network access": "Sense accés a la xarxa",
+    "Actions of the plugin {plugin}": "Accions del plugin {plugin}",
     "Only {origins}": "Només {origins}",
     "Change network access for {widget} on {surface}.": "Canvia l’accés a la xarxa per a {widget}: {surface}.",
     "Change settings for {widget} on {surface}.": "Canvia la configuració de {widget}: {surface}.",

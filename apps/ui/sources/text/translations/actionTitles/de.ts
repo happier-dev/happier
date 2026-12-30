@@ -2330,6 +2330,7 @@ export const deApprovalSummaries = {
     "Show {widget} with {frameStyle} framing on {surface}.": "{surface}: {widget} mit dem Rahmenstil {frameStyle} anzeigen.",
     "Show {widget} with the surface default frame on {surface}.": "{surface}: {widget} mit dem dort üblichen Rahmen anzeigen.",
     "No network access": "Kein Netzwerkzugriff",
+    "Actions of the plugin {plugin}": "Aktionen des Plugins {plugin}",
     "Only {origins}": "Nur {origins}",
     "Change network access for {widget} on {surface}.": "{surface}: Den Netzwerkzugriff für {widget} ändern.",
     "Change settings for {widget} on {surface}.": "{surface}: Die Einstellungen für {widget} ändern.",

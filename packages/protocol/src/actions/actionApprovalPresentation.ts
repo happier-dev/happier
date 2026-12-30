@@ -53,7 +53,7 @@ import { VoiceConversationTargetSchema } from './voiceConversationActionFamily.j
 import type { ActionInputFieldHint, ActionInputOption } from './actionInputHintsRuntime.js';
 import { readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import type { PrivateLabelStoredV1 } from '../crypto/privateLabelV1.js';
-import { normalizeUiSurfaceCapabilityRequestV1 } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
+import { admitCallerAuthoredUiSurfaceCapabilitiesV1, normalizeUiSurfaceCapabilityRequestV1 } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
 import { SessionSurfaceItemV1Schema, type SessionSurfaceItemV1 } from '../sessions/board/item.js';
 import { SetSessionAccessContextResponseV1Schema, type SetSessionAccessContextResponseV1 } from '../sessions/access/sessionAccessOperationsV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -2050,6 +2050,11 @@ export function describeApprovalActionFields(input: Readonly<{
     }
     rows.splice(at < 0 ? rows.length : at + 1, 0, network);
   }
+  const pageActions = describeApprovalPageActions(input.actionId, presentationInput, input.context);
+  if (pageActions) {
+    const at = network ? rows.indexOf(network) : rows.findIndex(row => row.path === pageActions.path.split('.')[0]);
+    rows.splice(at < 0 ? rows.length : at + 1, 0, pageActions);
+  }
   // A structured row with nothing readable left is read in Details, never as a bare title.
   return presentWorkflowTriggerApproval({ actionId: input.actionId, actionArgs: presentationInput }, {
     rows: rows.map(row => row.kind === 'value' && row.entries && !row.technical
@@ -2143,6 +2148,42 @@ function describeApprovalVisualNetwork(actionId: string, input: unknown, context
   const capabilities = normalizeUiSurfaceCapabilityRequestV1(source.requestedCapabilities);
   if (!capabilities) return null;
   return { kind: 'value', path: 'item.source.requestedCapabilities', title: 'Network', value: describeApprovalNetworkValue(capabilities, context) };
+}
+
+/** Every HTML page a request places or keeps, by the argument that holds it. A page placed by reference was reviewed when it was made. */
+function readApprovalPages(actionId: string, input: unknown): Readonly<{ argument: string; pages: readonly unknown[] }> | null {
+  const inlinePage = (instance: unknown) => readInputPath(instance, 'definition.definition.body');
+  const groupPages = (path: string) => {
+    const children = readInputPath(input, path);
+    return Array.isArray(children) ? children.map(child => inlinePage(readInputPath(child, 'instance'))) : [];
+  };
+  switch (actionId) {
+    case 'session.board.item.upsert':
+      return { argument: 'item', pages: [readInputPath(input, 'item.source'), inlinePage(readInputPath(input, 'item.source.instance'))] };
+    case 'widgets.item.add': return { argument: 'instance', pages: [inlinePage(readInputPath(input, 'instance'))] };
+    case 'widgets.group.add': return { argument: 'group', pages: groupPages('group.children') };
+    case 'widgets.definition.create': return { argument: 'definition', pages: [readInputPath(input, 'definition.body')] };
+    case 'widgets.definition.update': return { argument: 'patch', pages: [readInputPath(input, 'patch.body')] };
+    case 'widgets.fragment.create': return { argument: 'fragment', pages: groupPages('fragment.group.children') };
+    case 'widgets.fragment.update': return { argument: 'patch', pages: groupPages('patch.group.children') };
+    default: return null;
+  }
+}
+
+/** What the pages may do once approved: each Action they get, by its title. */
+function describeApprovalPageActions(actionId: string, input: unknown, context?: ApprovalPresentationContext): ApprovalActionFieldRow | null {
+  const found = readApprovalPages(actionId, input);
+  if (!found) return null;
+  const titles = found.pages.flatMap(page => {
+    const admission = admitCallerAuthoredUiSurfaceCapabilitiesV1({
+      request: readInputPath(page, 'requestedCapabilities'), admittedHostMethods: ['executeAction'] });
+    if (admission.kind !== 'admitted' || !admission.advertisedHostMethods.includes('executeAction')) return [];
+    return admission.capabilities.actions.map(action => typeof action === 'string'
+      ? context?.formatFieldChoice?.('requestedActionId', action)?.label ?? getActionSpec(action).title
+      : phrase(context, 'Actions of the plugin {plugin}', { plugin: action.pluginId }));
+  });
+  if (titles.length === 0) return null;
+  return { kind: 'value', path: `${found.argument}.requestedActions`, title: 'Actions', value: [...new Set(titles)].join(' \u00b7 ') };
 }
 
 /** The network a placed widget gets from its own override, in the same words as a Session visual. */

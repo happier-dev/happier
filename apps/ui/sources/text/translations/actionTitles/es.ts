@@ -2330,6 +2330,7 @@ export const esApprovalSummaries = {
     "Show {widget} with {frameStyle} framing on {surface}.": "Mostrar {widget} con el marco {frameStyle}: {surface}.",
     "Show {widget} with the surface default frame on {surface}.": "Mostrar {widget} con el marco predeterminado: {surface}.",
     "No network access": "Sin acceso a la red",
+    "Actions of the plugin {plugin}": "Acciones del plugin {plugin}",
     "Only {origins}": "Solo {origins}",
     "Change network access for {widget} on {surface}.": "Cambiar el acceso a la red para {widget}: {surface}.",
     "Change settings for {widget} on {surface}.": "Cambiar los ajustes de {widget}: {surface}.",

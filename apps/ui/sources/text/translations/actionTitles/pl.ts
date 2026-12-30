@@ -2330,6 +2330,7 @@ export const plApprovalSummaries = {
     "Show {widget} with {frameStyle} framing on {surface}.": "Pokaż {widget} z ramką {frameStyle}: {surface}.",
     "Show {widget} with the surface default frame on {surface}.": "Pokaż {widget} z domyślną ramką: {surface}.",
     "No network access": "Bez dostępu do sieci",
+    "Actions of the plugin {plugin}": "Akcje wtyczki {plugin}",
     "Only {origins}": "Tylko {origins}",
     "Change network access for {widget} on {surface}.": "Zmień dostęp do sieci dla elementu {widget}: {surface}.",
     "Change settings for {widget} on {surface}.": "Zmień ustawienia elementu {widget}: {surface}.",
