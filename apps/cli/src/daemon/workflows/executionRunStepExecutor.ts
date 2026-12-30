@@ -589,7 +589,7 @@ function workflowExecutionRunStartContext(
 }
 
 type DetachedRunPreparationParams = Omit<Parameters<WorkflowStepPreparer>[0], 'producerBinding'>
-  & Pick<Parameters<WorkflowStepExecutor>[0], 'producerBinding' | 'tools'>;
+  & Pick<Parameters<WorkflowStepExecutor>[0], 'tools'> & Readonly<{ producerBinding?: WorkflowProducerBinding }>;
 
 async function resolveRetainedConversation(
   deps: WorkflowDetachedExecutionRunStepExecutorDeps,

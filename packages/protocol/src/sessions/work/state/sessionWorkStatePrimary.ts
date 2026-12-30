@@ -5,7 +5,7 @@ import { sameStrictJsonValue } from '../../../json/strictJsonValue.js';
 import type { SessionGoalSetRequestV1 } from './sessionWorkStateRpc.js';
 import { SessionWorkStateItemV1Schema, type SessionWorkStateItemV1, type SessionWorkStateV1, type SessionWorkStateWriteItemV1 } from './sessionWorkStateV1.js';
 
-export const SESSION_GOAL_REVISION_CONFLICT = 'goal_revision_conflict';
+export const SESSION_GOAL_REVISION_CONFLICT = 'goal_revision_conflict' as const;
 export const SESSION_GOAL_CONDITIONS_OPEN = 'goal_conditions_open';
 
 export function readSessionWorkStatePrimaryGoalV1(workState: SessionWorkStateV1 | null) {
