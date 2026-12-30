@@ -36,6 +36,7 @@ import { t } from '@/text';
 import { formatWorkflowFieldLabel } from './workflowValuePresentation';
 import { readMachineAvailabilityReason, resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { WorkflowValidationIssueV1Schema, type WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { formatExactTurnAutomationError, readWorkflowAuthorizationProblemCopy } from '@/components/automations/automationErrorFormatting';
@@ -908,6 +909,17 @@ export function formatWorkflowVisibilityTeamFailure(code: string | null | undefi
     }
     return isTeamAuthenticationFailureCode(code) ? presentTeamAuthenticationFailure(code).body
         : t('workflows.start.visibility.loadFailed');
+}
+
+/** A Save can name the exact step and operand whose Action is unavailable. */
+export function readWorkflowSaveStepIssues(error: unknown): readonly WorkflowValidationIssue[] {
+    if (!(error instanceof WorkflowActionError) || error.code !== 'target_unavailable') return [];
+    const { rawDetails } = error;
+    if (!rawDetails || typeof rawDetails !== 'object' || !('issues' in rawDetails) || !Array.isArray(rawDetails.issues)) return [];
+    return rawDetails.issues.flatMap((value: unknown) => {
+        const { data: issue } = WorkflowValidationIssueV1Schema.safeParse(value);
+        return issue?.code === 'target_unavailable' && issue.severity === 'error' && issue.blockId && issue.path ? [issue] : [];
+    });
 }
 
 /** Convenience for the surfaces that show one sentence rather than a state card. */

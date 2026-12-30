@@ -2741,6 +2741,43 @@ describe('editor workflow composer', () => {
         expectNoWorkflowWrites();
     });
 
+    it('shows a refused reading operand Save at the affected Workflow step', async () => {
+        const { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000076';
+        const literal = <T,>(value: T) => ({ kind: 'literal' as const, value });
+        await seedSavedDefinition(definitionId, createWorkflowDefinitionFixture({
+            inputs: [{ name: 'reading', valueType: 'json', required: true }],
+            blocks: [
+                { kind: 'wait', id: 'review', document: { text: 'Review the reading', references: [], attachments: [] } },
+                { kind: 'action', id: 'preview', name: 'Preview depot reading', actionId: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1,
+                    input: { source: { kind: 'input', name: 'reading' }, previewTo: literal(7_000_000_000),
+                        threshold: literal(25), kind: literal('threshold'), seasonality: literal('none'), direction: literal('above') } },
+            ],
+        }));
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-editor-view:flow')).not.toBeNull());
+            await screen.pressByTestIdAsync('workflow-editor-view:flow');
+            const body = screen.findByType(WorkflowEditorBody);
+            const draft = body.props.draftStore.get();
+            await act(async () => body.props.onChange({ ...draft, blocks: draft.blocks.map(block =>
+                block.kind === 'action' && block.id === 'preview' ? { ...block, input: { ...block.input,
+                    source: literal({ action: { pluginId: 'example.dispatch-board', localId: 'read-series' },
+                        inputs: { depot: 'west' }, measure: 'dispatched', unit: 'parcels', subject: 'west',
+                        granularity: 'day', rangeInput: 'window' }) } } : block) }));
+            await screen.pressByTestIdAsync('workflow-editor-save');
+            await waitForHomeGovernance(() => expect(body.props.saveStatus?.kind).toBe('failed'));
+            expect(definitionWrites()).toEqual([]);
+            expect(screen.findByTestId('workflow-editor-flow-node-preview-issue')).not.toBeNull();
+            expect(screen.findByTestId('workflow-editor-flow-node-review-issue')).toBeNull();
+            expect(screen.findByTestId('workflow-editor-save-retry')).not.toBeNull();
+            expect(screen.findByTestId('workflow-editor-save-retry')?.props.disabled).not.toBe(true);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('saves an above-50 Data View alert and reopens its fixed limit', async () => {
         const { NOTIFICATION_NOTIFY_ME_ACTION_ID } = await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
         const { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } = await import('@happier-dev/protocol/actions/actionIds');

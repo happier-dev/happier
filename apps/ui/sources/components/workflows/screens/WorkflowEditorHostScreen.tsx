@@ -135,7 +135,7 @@ import {
 import { useDeviceType } from '@/utils/platform/responsive';
 import { environmentTriggerKind, readEnvironmentScheduleAuthoring } from '../triggers/environmentScheduleAuthoring';
 import { Text } from '@/components/ui/text/Text';
-import { resolveDefaultWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorCommands, type WorkflowEditorView } from './WorkflowEditorBody';
+import { resolveDefaultWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorBodyProps, type WorkflowEditorCommands, type WorkflowEditorView } from './WorkflowEditorBody';
 import { WorkflowDefaultEngineControls } from '../editor/WorkflowDefaultEngineControls';
 import { useWorkflowAuthoringFacts, useWorkflowAuthoringHost } from './useWorkflowAuthoringHost';
 import { useWorkflowDraftComparison, type WorkflowSaveConflict, type WorkflowSaveStatusState } from '../editor/WorkflowSaveStatus';
@@ -161,7 +161,7 @@ import { createExecutionRunStartContentChip } from '@/components/sessions/runs/l
 import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/useSessionActionFieldOptions';
 import { describeRegistrySourceFailure } from '@/registries/describeRegistrySourceStatus';
 import { readWorkflowActionFieldRequests } from '@/components/workflows/presentation/workflowActionFieldRequests';
-import { formatWorkflowProblemMessage, resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { formatWorkflowProblemMessage, readWorkflowSaveStepIssues, resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { localizeWorkflowBuiltinDefinition } from '../presentation/workflowBuiltinInputPresentation';
 import { useWorkflowRunsStartingComputer } from '@/components/workflows/presentation/useWorkflowRunsStartingComputer';
 import { exportWorkflowDocumentViaAction } from '@/sync/domains/workflows/workflowInterchange';
@@ -780,7 +780,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     /** Trigger acknowledgment or fallback time for a Workflow revision with no recorded timestamp. */
     const [saveTime, setSaveTime] = React.useState<Readonly<{ kind: 'workflow' | 'trigger'; atMs: number }> | null>(null);
     /** The last explicit Save's failure, stated in the save status until the next Save. */
-    const [saveFailure, setSaveFailure] = React.useState<string | WorkflowTriggerSaveFailure | null | undefined>(undefined);
+    const [saveFailure, setSaveFailure] = React.useState<string | WorkflowTriggerSaveFailure | Readonly<{
+        kind: 'definition_refused';
+        message: string;
+        stepIssues: NonNullable<WorkflowEditorBodyProps['saveStepIssues']>;
+    }> | null | undefined>(undefined);
     // Every host-carried intent goes through the page's own command gate, so
     // it can never bypass the reason the page shows beside the visible action.
     const editorCommandsRef = React.useRef<WorkflowEditorCommands | null>(null);
@@ -2056,7 +2060,13 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 // cannot open. It stays in the save status (no alert, no toast),
                 // with the edits kept and Try again beside it.
                 const failure = `${formatWorkflowProblemMessage(error)} ${t('workflows.save.failedBody')}`;
-                setSaveFailure(failure);
+                const issues = readWorkflowSaveStepIssues(error);
+                if (issues.length > 0 && history.getRevision() === draftRevision) {
+                    setSaveFailure({ kind: 'definition_refused', message: failure, stepIssues: { draft, issues } });
+                    setView(current => current === 'sentence' ? 'steps' : current);
+                } else {
+                    setSaveFailure(failure);
+                }
                 if (asCopy) await Modal.alert(t('workflows.save.failedTitle'), failure);
                 return { status: 'refused', reason: error instanceof WorkflowActionError && error.code ? error.code : 'save_failed' };
             } finally {
@@ -2175,7 +2185,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     }, [draftId, draftStore, isInPlaceImport, isPhone, newSource, reviewedRunSeed]);
 
     const triggersEdited = triggers.isEdited();
-    const placementRefused = typeof saveFailure === 'object' && saveFailure?.code === WORKFLOW_TRIGGER_PROJECT_REQUIRED;
+    const placementRefused = typeof saveFailure === 'object' && saveFailure?.kind === 'failed' && saveFailure.code === WORKFLOW_TRIGGER_PROJECT_REQUIRED;
     const activeSaveFailure = placementRefused && (projectTarget !== null || !triggersEdited) ? undefined : saveFailure;
     const readDraftDirty = useEventCallback((documentDraft: WorkflowEditorDraft | null, documentDescription: string) => documentDraft !== null
         && (projectTargetDirty || executionTarget !== savedExecutionTargetRef.current || saveConflict !== null
@@ -2638,6 +2648,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const missingMachineReason = hasPlacementMachines ? undefined : t('newSession.noMachinesFound');
         if (activeSaveFailure !== undefined && routeDraftDirty) {
             if (activeSaveFailure === null || typeof activeSaveFailure === 'string') return { kind: 'failed', reason: activeSaveFailure };
+            if (activeSaveFailure.kind === 'definition_refused') return { kind: 'failed', reason: activeSaveFailure.message };
             if (activeSaveFailure.code === WORKFLOW_TRIGGER_PROJECT_REQUIRED) {
                 return { kind: 'triggerPlacementRequired', reason: missingMachineReason === undefined ? activeSaveFailure.message
                     : t('workflows.triggers.editor.partialSaveBecause', { cause: missingMachineReason }) };
@@ -3559,6 +3570,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 approvals={approvals}
                 accountLifetime={props.accountLifetime}
                 draftStore={bodyDraftStore}
+                saveStepIssues={typeof activeSaveFailure === 'object' && activeSaveFailure?.kind === 'definition_refused'
+                    ? activeSaveFailure.stepIssues : undefined}
                 onBack={draftNavigation.requestBack}
                 onBlockRemoved={onBlockRemoved}
                 focusNameOnMount={newSource !== null && (catalogSeed !== undefined || newSource.exampleKey !== undefined)}

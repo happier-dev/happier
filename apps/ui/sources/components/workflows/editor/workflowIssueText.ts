@@ -33,6 +33,12 @@ export function formatWorkflowIssueText(
 ): string {
     const segments = issue.path.split('/').filter((segment) => segment.length > 0);
     const last = segments.at(-1);
+    if (issue.code === 'target_unavailable' && draft !== undefined && segments.includes('input')) {
+        const blockId = resolveWorkflowIssueBlockId(draft, issue);
+        if (blockId !== null && findWorkflowBlock(draft, blockId)?.kind === 'action') {
+            return t('workflows.problem.preExecution.actionUnavailable');
+        }
+    }
     if (issue.code === 'invalid_input' || issue.code === 'missing_required_input') {
         if (last === 'text' && segments.at(-2) === 'document') {
             const blockId = draft === undefined ? null : resolveWorkflowIssueBlockId(draft, issue);

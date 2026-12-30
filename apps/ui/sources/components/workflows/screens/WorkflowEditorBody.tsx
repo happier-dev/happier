@@ -428,6 +428,7 @@ const WORKFLOW_HOW_WHERE_CARD_ID = 'card:howWhere';
 type WorkflowFirstCardId = typeof WORKFLOW_WHEN_CARD_ID | typeof WORKFLOW_HOW_WHERE_CARD_ID;
 
 export type WorkflowEditorBodyProps = Readonly<{
+    saveStepIssues?: Readonly<{ draft: WorkflowEditorDraft; issues: readonly WorkflowValidationIssue[] }>;
     triggerEvents?: NonNullable<Parameters<typeof validateWorkflowEditorDraft>[1]>['triggerEvents'];
     /** How the workflow starts, so each step can say which approval profile it really gets. */
     approvals?: WorkflowStepPlace['approvals'];
@@ -1236,7 +1237,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         composerCustody.readStagedAttachmentKey,
     );
     // One validation per draft for every reader; a new staged attachment or catalog re-validates.
-    const readValidation = React.useMemo((): ReadWorkflowEditorValidation => {
+    const readLocalValidation = React.useMemo((): ReadWorkflowEditorValidation => {
         let last: Readonly<{ draft: WorkflowEditorDraft; validation: WorkflowDraftValidation }> | null = null;
         return (draft) => {
             if (last?.draft === draft) return last.validation;
@@ -1249,6 +1250,17 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         };
         // The staged key is the custody's change signal for `readStagedAttachments`.
     }, [composerCustody, props.authoringFacts, props.triggerEvents, stagedAttachmentKey]);
+    const { saveStepIssues } = props;
+    const hasSaveStepIssues = useWorkflowEditorSelector(draftStore, draft => saveStepIssues?.draft === draft);
+    // A refusal informs the submitted draft's step displays. Retry still validates the current draft locally.
+    const readValidation = React.useMemo((): ReadWorkflowEditorValidation => {
+        if (saveStepIssues === undefined) return readLocalValidation;
+        return draft => {
+            const validation = readLocalValidation(draft);
+            return draft === saveStepIssues.draft ? { ...validation, issues: [...saveStepIssues.issues, ...validation.issues] } : validation;
+        };
+    }, [readLocalValidation, saveStepIssues]);
+    const revealIssues = !hasPageCommands || issuesRevealed || hasSaveStepIssues;
     const resolveBlockLabel = React.useCallback((blockId: string): string => {
         const block = findWorkflowBlock(readDraft(), blockId);
         return block === null ? blockId : workflowBlockReferenceLabel(block);
@@ -1259,7 +1271,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // Every page command answers the same owner, so a disabled control can name
     // its cause instead of going silently inert. The page reads these facts, not the draft.
     const targetResolved = !projectUnresolved || !documentEditable;
-    const commandFacts = useWorkflowEditorSelector(draftStore, (draft) => readWorkflowCommandFacts(draft, readValidation(draft), {
+    const commandFacts = useWorkflowEditorSelector(draftStore, (draft) => readWorkflowCommandFacts(draft, readLocalValidation(draft), {
         documentEditable, targetResolved, runPending,
     }), sameRetainedValue);
     const { blockingIssue, blockingIssueBlockId, runBlockedReason, errorCount, runReason, saveReason, exportReason } = commandFacts;
@@ -1512,7 +1524,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         draftStore,
         workflowDefinitionId: props.currentWorkflowRef ?? undefined,
         readValidation,
-        revealValidation: !hasPageCommands || issuesRevealed,
+        revealValidation: revealIssues,
         onChange,
         documentEditable,
         ...(props.inspectorGroupDisclosure === undefined ? {} : { groupDisclosure: props.inspectorGroupDisclosure }),
@@ -1537,8 +1549,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         documentEditable,
         draftStore,
         readValidation,
-        hasPageCommands,
-        issuesRevealed,
+        revealIssues,
         onChange,
         props.authoringFacts,
         props.existingSessions,
@@ -1732,7 +1743,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 onChange,
                 ...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange }),
                 readValidation,
-                revealIssues: !hasPageCommands || issuesRevealed,
+                revealIssues,
                 composerCustody,
                 composerScope: props.composerScope,
                 readInspector: () => buildSettingsProps(settingsPopover.blockId),
@@ -1779,7 +1790,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         <WorkflowResultFoot draftStore={draftStore} onChange={onChange} editable={documentEditable} decides={props.resultDecides ?? null}
             onOpenWorkflowSettings={hasPageCommands ? openReportSettings : undefined} testIDPrefix={testIDPrefix} />
     ), [documentEditable, draftStore, hasPageCommands, onChange, openReportSettings, props.resultDecides, testIDPrefix]);
-    const revealIssues = !hasPageCommands || issuesRevealed;
     const blockListProps = React.useMemo(() => ({
             onCopyBlockYaml: copyBlockYaml,
             draftStore,
@@ -2038,7 +2048,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         ? <>{duplicateButton}{suiteRunBar ? null : props.runNowAction ?? null}</> : null;
 
     const validationPublisher = props.onValidationChange === undefined ? null : (
-        <WorkflowEditorValidationPublisher draftStore={draftStore} readValidation={readValidation} onValidationChange={props.onValidationChange} />
+        <WorkflowEditorValidationPublisher draftStore={draftStore} readValidation={readLocalValidation} onValidationChange={props.onValidationChange} />
     );
     const nameEditable = props.showNameField !== false && documentEditable;
     // The save line (or, without one, what to fix). Without a Run now beside it, run review opens below it.
