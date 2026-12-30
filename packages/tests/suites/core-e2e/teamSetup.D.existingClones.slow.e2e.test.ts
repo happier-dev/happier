@@ -116,7 +116,7 @@ it('TS.D.existingClones finds only immediate-child origin matches and opens a di
   const gitEvents = (await readFile(tracePath, 'utf8')).slice(traceBefore.length).trim().split('\n')
     .map(line => JSON.parse(line) as { event: string; argv?: string[] });
   const origins = gitEvents.filter(event => event.event === 'start'
-    && event.argv?.join(' ').includes('config --local --get remote.origin.url'));
+    && event.argv?.join(' ').includes('remote get-url origin'));
   expect(origins).toHaveLength(4);
   const unavailable = await discover({ cwd: join(folder, 'moved-folder'), repositories: [] });
   expect(unavailable).toMatchObject({ success: false, errorCode: 'ENOENT', error: expect.any(String) });
