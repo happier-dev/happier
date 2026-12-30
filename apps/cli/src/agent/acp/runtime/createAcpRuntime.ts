@@ -789,9 +789,9 @@ export function createAcpRuntime(params: {
     }
   };
 
-  const assertRuntimeGeneration = (expectedGeneration: number): void => {
+  const assertRuntimeGeneration = (expectedGeneration: number, onReset?: () => Error): void => {
     if (runtimeGeneration === expectedGeneration) return;
-    throw new AcpSessionIdentityBindingError(
+    throw onReset?.() ?? new AcpSessionIdentityBindingError(
       'ACP_SESSION_IDENTITY_STALE_GENERATION',
       'ACP session startup completed after the runtime generation was reset',
     );
@@ -2696,13 +2696,33 @@ export function createAcpRuntime(params: {
     });
   };
 
+  const assertPromptRuntimeGeneration = (generation: number): void => {
+    assertRuntimeGeneration(generation, () =>
+      createRejectedBeforeProviderEffectError(new Error('ACP runtime reset before prompt delivery')));
+  };
+
+  const assertPromptCanReachProvider = (generation: number, turn: RuntimeTurnState): void => {
+    assertPromptRuntimeGeneration(generation);
+    if (turn.pendingTurnOutcome?.kind === 'aborted') {
+      throw new DOMException('ACP turn was cancelled before prompt delivery', 'AbortError');
+    }
+  };
+
   const submitSteerPrompt = async (
     b: AcpRuntimeBackend,
     providerSessionId: string,
+    generation: number,
     turn: RuntimeTurnState,
     prompt: string,
     options?: InFlightSteerPromptOptions,
   ): Promise<AcpPromptSubmissionEvidence | null> => {
+    assertPromptCanReachProvider(generation, turn);
+    if (turn !== turnState) {
+      throw createRejectedBeforeProviderEffectError(
+        new Error('ACP steer target ended before prompt delivery'),
+        'provider_rejected_before_acceptance',
+      );
+    }
     if (!b.sendSteerPrompt && !b.sendSteerPromptWithEvidence) {
       throw new Error(`${params.provider} ACP backend does not support in-flight steer`);
     }
@@ -2754,18 +2774,6 @@ export function createAcpRuntime(params: {
       );
     }
 
-    const assertRuntimeGeneration = (): void => {
-      if (runtimeGeneration !== generation) {
-        throw createRejectedBeforeProviderEffectError(new Error('ACP runtime reset before prompt delivery'));
-      }
-    };
-    const assertPromptCanReachProvider = (pending: RuntimeTurnState): void => {
-      assertRuntimeGeneration();
-      if (pending.pendingTurnOutcome?.kind === 'aborted') {
-        throw new DOMException('ACP turn was cancelled before prompt delivery', 'AbortError');
-      }
-    };
-
     const settlePriorProviderTurnAndRebind = async (
       priorTurn: RuntimeTurnState,
       priorCompletion?: Promise<AcpTurnOutcome | void>,
@@ -2780,7 +2788,7 @@ export function createAcpRuntime(params: {
           logger.debug(`[${params.provider}] Prior turn settlement failed before host prompt submission`, error);
         });
       }
-      assertRuntimeGeneration();
+      assertPromptRuntimeGeneration(generation);
       if (priorTurn === turnState) {
         // The prior provider turn ended without rotating turnState (for example, status:error while
         // adopted by the host already queued transcript flush and error surfacing onto
@@ -2793,7 +2801,7 @@ export function createAcpRuntime(params: {
           });
         }
       }
-      assertPromptCanReachProvider(priorTurn);
+      assertPromptCanReachProvider(generation, priorTurn);
       return rebindHostTurn();
     };
 
@@ -2803,7 +2811,7 @@ export function createAcpRuntime(params: {
     } catch (error) {
       throw createRejectedBeforeProviderEffectError(error);
     }
-    assertPromptCanReachProvider(turn);
+    assertPromptCanReachProvider(generation, turn);
     if (hostCallerTurn !== null && hostCallerTurn !== turnState) {
       turn = rebindHostTurn();
     }
@@ -2819,7 +2827,7 @@ export function createAcpRuntime(params: {
       let handledAsSteer = false;
 
       while (b.hasActiveProviderTurn?.() === true && !handledAsSteer) {
-        assertPromptCanReachProvider(turn);
+        assertPromptCanReachProvider(generation, turn);
         if (!canSteerProviderTurn) {
           if (!b.waitForResponseComplete) {
             throw createRejectedBeforeProviderEffectError(
@@ -2844,7 +2852,7 @@ export function createAcpRuntime(params: {
             }
           : undefined;
         try {
-          submissionEvidence = await submitSteerPrompt(b, providerSessionId, turn, prompt, steerOptions);
+          submissionEvidence = await submitSteerPrompt(b, providerSessionId, generation, turn, prompt, steerOptions);
           handledAsSteer = true;
         } catch (steerError) {
           if (
@@ -2860,7 +2868,7 @@ export function createAcpRuntime(params: {
       }
 
       if (!handledAsSteer) {
-        assertPromptCanReachProvider(turn);
+        assertPromptCanReachProvider(generation, turn);
         try {
           if (metadata && b.sendPromptPayloadWithEvidence) {
             submissionEvidence = await b.sendPromptPayloadWithEvidence(providerSessionId, { text: prompt, meta: metadata });
@@ -3247,17 +3255,20 @@ export function createAcpRuntime(params: {
       if (!inFlightSteerEnabled) {
         throw new Error(`${params.provider} runtime does not support in-flight steer`);
       }
-      if (!sessionId) {
+      const providerSessionId = sessionId;
+      if (!providerSessionId) {
         throw new Error(`${params.provider} ACP session was not started`);
       }
 
+      const generation = runtimeGeneration;
+      const turn = turnState;
       const b = await ensureBackend();
       const {
         onProviderPromptAccepted, onProviderPromptRejected, onProviderPromptUnconfirmed, ...deliveryIdentity
       } = options ?? {};
       let submissionEvidence: AcpPromptSubmissionEvidence | null;
       try {
-        submissionEvidence = await submitSteerPrompt(b, sessionId, turnState, prompt, options === undefined ? undefined : deliveryIdentity);
+        submissionEvidence = await submitSteerPrompt(b, providerSessionId, generation, turn, prompt, options === undefined ? undefined : deliveryIdentity);
       } catch (error) {
         if (error instanceof AcpPromptSubmissionPhaseError) {
           if (error.phase === 'rejected_before_effect') {
