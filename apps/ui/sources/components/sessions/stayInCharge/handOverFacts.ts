@@ -48,7 +48,7 @@ export function describeHandOverSummary({ facts, title, names }: Readonly<{ fact
     return [
         names ? t('stayInCharge.handMessage', { title, names }) : t('stayInCharge.handMessageJob', { title }),
         goal ? t('stayInCharge.sumGoal', { goal }) : null,
-        total > 0 ? t('stayInCharge.sumDone', { done: back.length, total }) : null,
+        back.length ? t('stayInCharge.sumDone', { done: back.length, total }) : null,
         todo.length ? t('stayInCharge.sumToDo', { names: formatAgentNameListFolded(todo.map(piece => piece.title), 12) }) : null,
         paused.length ? t('stayInCharge.sumPaused', { names: formatAgentNameListFolded(paused, 6) }) : null,
         asking.length ? t('stayInCharge.sumOpen', { names: formatAgentNameListFolded(asking, 3), question: question ?? '' }) : null,
