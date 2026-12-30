@@ -675,7 +675,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         })?.bindingsByServiceId ?? {}
     ), [params.agentId, params.sessionMetadata]);
     const unavailableNativeSignInServiceIds = React.useMemo(() => resolveUnavailableNativeSignInServiceIds(
-        params.guestAccountPicker ? false : params.connectedToNativeSwitchUnsupported, metadataBindingsByServiceId,
+        params.guestAccountPicker ? undefined : params.connectedToNativeSwitchUnsupported, metadataBindingsByServiceId,
     ), [params.guestAccountPicker, params.connectedToNativeSwitchUnsupported, metadataBindingsByServiceId]);
     const [optimisticBindingsByServiceId, setOptimisticBindingsByServiceId] = React.useState(metadataBindingsByServiceId);
     const guestRouting = React.useMemo(() => {
@@ -683,7 +683,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         const agentId = params.agentId;
         if (!agentId) return [];
         return supportedConnectedServiceIds.flatMap(serviceId => {
-            const route = (binding: ConnectedServicesServiceBinding): SwitchRouting => ({
+            const route = (binding: ConnectedServiceBindingsV2['bindingsByServiceId'][string]): SwitchRouting => ({
                 agentId, selectedServiceId: serviceId, bindings: { v: 2, bindingsByServiceId: { [serviceId]: binding } },
             });
             return [route({ source: 'native' }), ...(profileOptionsByServiceId[serviceId] ?? [])

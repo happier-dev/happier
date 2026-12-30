@@ -2425,8 +2425,8 @@ describe('AskUserQuestionView', () => {
             changeTextTestInstance(screen.findByTestId('ask-user-question.freeform:0'), 'ordinary draft', 'ordinary field');
             changeTextTestInstance(screen.findByTestId('ask-user-question.freeform:1'), 'private draft', 'marked field');
         });
-        expect(screen.findByTestId('ask-user-question.freeform:1').props.secureTextEntry).toBe(true);
-        await act(async () => { screen.findByTestId('ask-user-question.submit').props.onPress(); });
+        expect(screen.findByTestId('ask-user-question.freeform:1')!.props.secureTextEntry).toBe(true);
+        await act(async () => { screen.findByTestId('ask-user-question.submit')!.props.onPress(); });
         try {
             expect(sessionAllowWithAnswers).toHaveBeenCalledWith(expect.objectContaining({
                 answers: { public: ['ordinary draft'], private: ['private draft'] },
@@ -2447,9 +2447,9 @@ describe('AskUserQuestionView', () => {
         activeAskUserQuestionRequest = { tool: 'AskUserQuestion', kind: 'user_action' };
         const asked = await renderScreen(React.createElement(AskUserQuestionView, makeToolViewProps(makeTool({ input }), { sessionId: 's1' })));
         const field = asked.findByTestId('ask-user-question.freeform:0');
-        expect(field.props.placeholder).toBe('tools.askUserQuestion.secretPlaceholder');
+        expect(field!.props.placeholder).toBe('tools.askUserQuestion.secretPlaceholder');
         await act(async () => { changeTextTestInstance(field, 'private words', 'marked field'); });
-        await act(async () => { asked.findByTestId('ask-user-question.submit').props.onPress(); });
+        await act(async () => { asked.findByTestId('ask-user-question.submit')!.props.onPress(); });
         expect(asked.getTextContent()).toContain('tools.askUserQuestion.secretGiven');
         expect(asked.getTextContent()).not.toContain('private words');
 
