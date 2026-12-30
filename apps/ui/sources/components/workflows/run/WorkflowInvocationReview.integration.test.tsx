@@ -1330,7 +1330,7 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         readPicture.mockImplementation(async (id, scope, _signal, revision) => {
             if (scope.serverId !== 'srv_workflow-review-integration' || scope.accountId !== accountId) throw new Error('Picture read lost its Home or Account');
             if (id !== 'day' || revision?.bodyVersion !== 3) return null;
-            const artifact = { id, bodyVersion: 3, title: id, isDecrypted: true, access: 'owner' as const, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            const artifact: import('@/sync/domains/artifacts/artifactTypes').DecryptedArtifact = { id, bodyVersion: 3, title: id, isDecrypted: true, access: 'owner', headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
                 body: { blobId: 'ca78c733-497e-41f3-94c9-65c09c68201b', mime: 'image/png', sizeBytes: bytes.length, sha256: '0'.repeat(64) } };
             return { artifact, latest: artifact, savedAt: 1, binaryBytes: bytes };
         });

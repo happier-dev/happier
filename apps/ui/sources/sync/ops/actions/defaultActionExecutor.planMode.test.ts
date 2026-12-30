@@ -4382,7 +4382,7 @@ describe('default Action executor mode and catalog contracts', () => {
       }) } });
     }
     const opening = { lifetime, availability: 'unavailable' as const,
-      firstUserMessage: { kind: 'user-text', id: 'prompt', localId: 'prompt', seq: 1, createdAt: 1,
+      firstUserMessage: { kind: 'user-text' as const, id: 'prompt', localId: 'prompt', seq: 1, createdAt: 1,
         accountActor: { v: 1 as const, accountId: lifetime.scope.accountId, serverId, profile: null },
         text: investigationPrompt('What do these have in common?', asked.map(({ id }) => ({ kind: 'question', id, name: `Picked ${id}`, evidence: id,
           route: '/inbox', sessionId: id, requestId: id, facts: { turnId: 'turn', requestCreatedAt: 123 } }))) } };
