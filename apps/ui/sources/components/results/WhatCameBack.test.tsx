@@ -64,4 +64,27 @@ describe('WhatCameBack', () => {
         } satisfies DecryptedArtifact } }));
         expect(screen.getTextContent()).toContain(HEADER.excerpt);
     });
+
+    it('says in a conversation who can see a result once its Home has said it, and what it is until then', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const hold = (sharedWithOthers?: boolean) => act(async () => storage.setState({ artifacts: { sale: {
+            id: 'sale', title: 'Spring sale', header: { title: 'Spring sale', mime: 'text/html' }, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: true,
+            ...(sharedWithOthers === undefined ? {} : { sharedWithOthers }),
+        } satisfies DecryptedArtifact } }));
+        await hold();
+        const items = [{ key: 'sale', testID: 'result', onOpen: () => true, reference: { kind: 'artifact', artifactId: 'sale', bodyVersion: 1, title: 'Spring sale', mime: 'text/html' } as const }];
+        const chat = await renderScreen(<WhatCameBack serverId="home" items={items} />);
+        const overview = await renderScreen(<WhatCameBack serverId="home" items={items} layout="cards" />);
+        const says = (screen: typeof chat) => screen.getTextContent(screen.findByTestId('result:fact')!);
+        const kind = t('sessionWork.cameBack.kind.page');
+        expect(says(chat)).toBe(kind);
+
+        await hold(false);
+        expect(says(chat)).toBe(t('memoryContext.memory.accessPrivate'));
+        await hold(true);
+        expect(says(chat)).toBe(t('memoryContext.memory.accessShared'));
+        expect(says(overview)).toBe(kind);
+        await hold();
+        expect(says(chat)).toBe(kind);
+    });
 });

@@ -10,6 +10,7 @@ import { useReturnedRunName } from '@/components/results/returnedRunName';
 import { useConversationName } from '@/components/sessions/presentation/useConversationName';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { useStorage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { ResultPicture, type ResultPictureEntry, type ResultPictureSize } from './ResultPicture';
@@ -89,6 +90,13 @@ function DatedResultRow({ cameBack, ...row }: ReturnedRowProps & Readonly<{ came
     return <ReturnedResultRow {...row} origin={joinHappierFacts(run ?? conversation, age)} />;
 }
 
+/** Who can see a kept result, as its Home says it on the row this device holds; null while that isn't known. */
+function useReturnedResultAudience(artifactId: string | null): string | null {
+    const scope = React.useMemo(() => ({ artifacts: artifactId ? [artifactId] : [] }), [artifactId]);
+    const shared = useStorage(state => artifactId ? state.artifacts[artifactId]?.sharedWithOthers : undefined, scope);
+    return shared === undefined ? null : t(shared ? 'memoryContext.memory.accessShared' : 'memoryContext.memory.accessPrivate');
+}
+
 function ReturnedResultRow({ item, serverId, divided, layout, pictures, origin }: ReturnedRowProps & Readonly<{ origin?: string | null }>) {
     const [unavailable, setUnavailable] = React.useState(false);
     const { reference, onOpen } = item;
@@ -101,11 +109,13 @@ function ReturnedResultRow({ item, serverId, divided, layout, pictures, origin }
     const artifactId = kept?.artifactId;
     const version = kept?.bodyVersion;
     const entry = React.useMemo(() => artifactId && serverId ? { serverId, artifactId, bodyVersion: version } : null, [artifactId, serverId, version]);
+    // In a conversation the line says who can see it, once that is known: what it is shows in its picture.
+    const audience = useReturnedResultAudience(layout === 'sheet' && entry ? entry.artifactId : null);
     // Things that came back on their own are first versions, until a newer one came back.
     const versionInLine = layout === 'cards' && version !== undefined && version > 1 ? t('artifacts.browser.history.version', { n: version }) : null;
     return <ResultRow testID={item.testID} icon={icon} entry={entry} plain={!kept && reference.kind !== 'workspace_file'} pictures={pictures} title={title} divided={divided} problem={Boolean(problem)}
         version={layout === 'sheet' ? version : undefined}
-        fact={unavailable ? t('common.unavailable') : problem ?? joinHappierFacts(versionInLine, fact, origin)} open={press && open ? { label: open, onPress: press } : undefined} />;
+        fact={unavailable ? t('common.unavailable') : problem ?? joinHappierFacts(versionInLine, audience ?? fact, origin)} open={press && open ? { label: open, onPress: press } : undefined} />;
 }
 
 /** The bordered sheet rows of results stand on. */
