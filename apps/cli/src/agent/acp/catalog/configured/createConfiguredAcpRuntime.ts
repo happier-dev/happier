@@ -8,6 +8,7 @@ import { logger } from '@/ui/logger';
 import { createAgentSessionMediaPersister } from '@/session/sessionMedia/createAgentSessionMediaPersister';
 import { createSessionMediaAccessPolicy } from '@/session/sessionMedia/createSessionMediaAccessPolicy';
 import { isAgentMediaCapabilitySupported } from '@happier-dev/agents';
+import { readSessionTranscriptStorage } from '@/agent/runtime/readSessionTranscriptStorage';
 import type { SessionProviderInputConsumer } from '@/agent/runtime/sessionInput/types';
 
 import { createConfiguredAcpBackend } from './createConfiguredAcpBackend';
@@ -34,7 +35,7 @@ export function createConfiguredAcpRuntime(params: CreateConfiguredAcpRuntimePar
   let activeBackend: AcpBackend | null = null;
   const supportsInFlightSteer = params.backend.capabilities.supportsInFlightSteer === true;
   const shouldPersistSessionMedia =
-    process.env.HAPPIER_TRANSCRIPT_STORAGE !== 'direct' &&
+    readSessionTranscriptStorage() !== 'direct' &&
     isAgentMediaCapabilitySupported('customAcp', 'emitsSessionMedia');
 
   return createAcpRuntime({

@@ -105,6 +105,7 @@ describe('createConfiguredAcpRuntime session media', () => {
   });
 
   it('saves an image the agent sends and attaches it to the assistant row', async () => {
+    vi.stubEnv('HAPPIER_TRANSCRIPT_STORAGE', 'persisted');
     await withTempDir('happier-configured-acp-media-', async (dir) => {
       const row = await runImageTurn(dir);
 
@@ -123,8 +124,8 @@ describe('createConfiguredAcpRuntime session media', () => {
     });
   }, 20_000);
 
-  it('saves no image when the session keeps its transcript with the agent', async () => {
-    vi.stubEnv('HAPPIER_TRANSCRIPT_STORAGE', 'direct');
+  it.each(['direct', ' DIRECT '])('saves no image when the session uses direct transcript storage (%j)', async (storage) => {
+    vi.stubEnv('HAPPIER_TRANSCRIPT_STORAGE', storage);
     await withTempDir('happier-configured-acp-media-', async (dir) => {
       const row = await runImageTurn(dir);
 
