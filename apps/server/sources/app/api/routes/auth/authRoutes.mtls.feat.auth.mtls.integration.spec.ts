@@ -1378,9 +1378,9 @@ describe("authRoutes (mTLS) (integration)", () => {
         const accountKeys = {
             publicKey: privacyKit.encodeHex(signing.publicKey),
             contentPublicKey,
-            contentPublicKeySig: signAccountContentKeyBindingV1({
+            contentPublicKeySig: new Uint8Array(signAccountContentKeyBindingV1({
                 accountSigningSecretKey: signing.secretKey, contentPublicKey,
-            }),
+            })),
             encryptionMode: "e2ee" as const,
         };
         const account = await db.account.create({ data: accountKeys });
