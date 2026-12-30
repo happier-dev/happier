@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Pressable } from 'react-native';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { PluginContributesV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { INTERNAL_TASK_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
@@ -13,6 +14,9 @@ import { act, createDeferred, findAllHostTestInstances, renderScreen, standardCl
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { subscribeBoardTaskItems, type BoardTaskItems } from '@/components/boards/model/boardTaskItems';
+import { createPluginUiClientExecutableRegistrationIndex } from '@/components/plugins/reactNative/clientExecutableContributions';
+import { createExternalWorkItemsPluginFixture, createWorkItemsAccountFixture } from '@/dev/testkit/fixtures/workItemsPlugin';
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
 import {
@@ -23,6 +27,7 @@ import {
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
+import { projectSessionWorkTaskPieces, type PresentedSessionTaskItems } from './sessionWorkTaskItems';
 import { useSaveWorkAsTasks } from './useSaveWorkAsTasks';
 import { projectWork, type WorkProjection, type WorkProjectionInput } from './workProjection';
 import { WorkTasksPressProvider } from './workTasksPress';
@@ -87,10 +92,11 @@ function work(sessionId: string, overrides: Partial<WorkProjectionInput> = {}): 
     });
 }
 
-function WorkPane({ session, projection, waitingForSaveBinding, own = true }: Readonly<{
+function WorkPane({ session, projection, waitingForSaveBinding, taskItems, own = true }: Readonly<{
     session: Session;
     projection: WorkProjection;
     waitingForSaveBinding?: boolean;
+    taskItems?: PresentedSessionTaskItems;
     own?: boolean;
 }>) {
     const { id: sessionId, serverId } = session;
@@ -99,7 +105,7 @@ function WorkPane({ session, projection, waitingForSaveBinding, own = true }: Re
     const bindings = useServerCredentialAccountScopes([serverId]);
     const operationBinding = serverId ? bindings.get(serverId) : undefined;
     const { action, line } = useSaveWorkAsTasks({
-        sessionId, serverId: serverId ?? null, own, sources: { projection, agentActivity, operationBinding }, place: 'pane',
+        sessionId, serverId: serverId ?? null, own, sources: { projection, agentActivity, operationBinding, taskItems }, place: 'pane',
     });
     return <>
         {action ? <Pressable testID={action.inlineTestID} accessibilityLabel={action.title} onPress={action.onPress} /> : null}
@@ -137,13 +143,13 @@ async function setup() {
     });
     list.mockImplementation((_input, accountId, resolvedHome) => listed([], accountId, resolvedHome));
     write.mockImplementation(success);
-    const mount = async (initialProjection = work(lead.id), waitingForSaveBinding = false) => {
-        const screen = await renderScreen(<WorkPane session={lead} projection={initialProjection} waitingForSaveBinding={waitingForSaveBinding} />,
+    const mount = async (initialProjection = work(lead.id), waitingForSaveBinding = false, taskItems?: PresentedSessionTaskItems) => {
+        const screen = await renderScreen(<WorkPane session={lead} projection={initialProjection} waitingForSaveBinding={waitingForSaveBinding} taskItems={taskItems} />,
             { wrapper: WorkTasksPressProvider });
         await vi.waitFor(() => expect(screen.findHostByTestId(SAVE)).toBeTruthy());
         return Object.assign(screen, {
             show: (projection: WorkProjection, { session = lead, own = true }: { session?: Session; own?: boolean } = {}) =>
-                screen.update(<WorkPane session={session} projection={projection} own={own} />),
+                screen.update(<WorkPane session={session} projection={projection} own={own} taskItems={taskItems} />),
             lineText: () => {
                 const line = screen.findHostByTestId(LINE);
                 return line ? findAllHostTestInstances(line, () => true)
@@ -219,6 +225,65 @@ it('checks a lost reply using the original offer without writing a second time',
     expect(list).toHaveBeenCalledTimes(1);
     expect(write).toHaveBeenCalledTimes(1);
     expect(screen.findHostByTestId(CLOSE)).toBeTruthy();
+});
+
+it('reads the saved review Task into the mounted Work inventory when Check save confirms a lost reply', async () => {
+    const { lead, mount, success } = await setup();
+    const serverId = lead.serverId!;
+    const taskId = 'saved-session:build';
+    const controller = new AbortController();
+    const accountLifetime = { ...createWorkItemsAccountFixture(serverId, controller.signal).accountLifetime,
+        scope: { serverId, accountId: 'owner' } };
+    const fixture = createExternalWorkItemsPluginFixture({
+        [taskId]: { title: 'Build', category: null, linkedSessions: [{ serverId, sessionId: lead.id }],
+            task: { address: { ownerAccountId: 'owner', taskId }, state: 'ready_for_review', returnedBy: { sessionId: 'build' } } },
+    });
+    const pluginId = fixture.plugin.manifest.id;
+    const contributes = PluginContributesV2Schema.parse(fixture.plugin.manifest.contributes);
+    const executionOrigin = { serverIdentityId: 'srv_server1', materializationRef: { pluginId, machineId: 'machine', materializationId: 'materialization' } };
+    const index = createPluginUiClientExecutableRegistrationIndex();
+    const registration = index.createScope({ pluginId, contributes, target: { ...fixture.client, platform: 'web' }, executionOrigin,
+        occurrenceId: 'current', pluginVersion: '1.0.0', authority: { serverId, machineId: 'machine' }, accountLifetime,
+        lifecycle: { signal: controller.signal, isCurrent: accountLifetime.isCurrent } });
+    let committed = false;
+    let reads = 0;
+    registration.api.workItems.register('work-items', { ...fixture.runtime,
+        findLinked: request => {
+            reads += 1;
+            return committed ? fixture.runtime.findLinked(request) : Promise.resolve({ itemIds: [], complete: true });
+        },
+    });
+    registration.commit();
+    let latest: BoardTaskItems | undefined;
+    const visit = subscribeBoardTaskItems({ serverId, refs: [], sessions: [{ serverId, sessionId: lead.id }], sources: [{
+        id: `${pluginId}/work-items`, pluginId, pluginVersion: '1.0.0', occurrenceId: 'current',
+        definition: contributes.workItems[0]!, executionOrigin,
+    }], platform: 'web', reader: index, signal: controller.signal }, items => { latest = items; });
+    onTestFinished(async () => { visit.stop(); controller.abort(); await registration.unwind(); });
+    const projectedPieces = () => latest && projectSessionWorkTaskPieces({ sessionId: lead.id, scope: accountLifetime.scope, items: latest, links: [] });
+    await vi.waitFor(() => expect(latest?.complete).toBe(true));
+    expect(projectedPieces()).toBeUndefined();
+    const screen = await mount(work(lead.id, { reportSessions: [report('build', 'Build', 'completed', 1)] }), false, {
+        sessionId: lead.id, scope: accountLifetime.scope, items: { ...latest!, refresh: () => { void visit.refresh(); } }, links: [],
+    });
+
+    write.mockImplementationOnce(async input => {
+        committed = true;
+        read.mockResolvedValueOnce(success(input));
+        throw new TypeError('Connection lost after the Home committed');
+    });
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.saveUnsure')));
+    expect(reads).toBe(1);
+    expect(projectedPieces()).toBeUndefined();
+
+    await screen.pressByTestIdAsync(CHECK);
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 1, needsYou: 0, review: 1, working: 0, open: 0 })));
+    await vi.waitFor(() => expect(projectedPieces()?.[0]).toMatchObject({
+        ref: { kind: 'task', taskId }, classification: { state: 'ready_for_review' }, workerKeys: ['session:build'],
+    }));
+    expect(reads).toBe(2);
+    expect(write).toHaveBeenCalledTimes(1);
 });
 
 it('does not count a failed helper offered again after another helper was saved', async () => {

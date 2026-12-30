@@ -395,6 +395,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     // What this Session led and archived is read here, where it is shown; a closed strip never asks.
     const demandWork = presented && stepRunId === null;
     const archivedReports = useSessionArchivedReports({ sessionId: props.sessionId, serverId: sessionServerId, enabled: demandWork });
+    const savedTaskReadFailed = projection?.savedTaskPiecesRead === 'failed';
     const archivedCount = projection?.archivedSessions.length ?? 0;
     // Live Sessions can appear in the list or map. Archived row content follows the list's disclosure.
     const hasCrew = roles?.crew !== undefined && stepRunId === null;
@@ -897,14 +898,18 @@ export const SessionWorkView = React.memo((props: Readonly<{
             ) : null}
             {archivedReports.identityConflictServerId ? (
                 <SessionListQueryHomeIdentityRefusal serverId={archivedReports.identityConflictServerId} testID="session-work-archive-home-identity" />
-            ) : archivedReports.failure ? (
+            ) : null}
+            {archivedReports.failure || savedTaskReadFailed ? (
                 <SurfaceFreshnessLine
                     testID="session-work-archive-failed"
                     tone="warning"
                     reason={t('sessionsList.queryRefreshFailedEmptyDescription')}
                     action={{
                         label: t('common.retry'),
-                        onPress: () => fireAndForget(archivedReports.retry(), { tag: 'SessionWorkView.retryArchivedReports' }),
+                        onPress: () => {
+                            if (archivedReports.failure) fireAndForget(archivedReports.retry(), { tag: 'SessionWorkView.retryArchivedReports' });
+                            if (savedTaskReadFailed) sources?.taskItems?.items.refresh?.();
+                        },
                     }}
                 />
             ) : null}

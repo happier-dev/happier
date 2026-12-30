@@ -6,6 +6,7 @@ import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflow
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { deriveAgentActivityEntries, NO_SESSION_AGENT_ACTIVITY_ATTENTION, toLocalAgentActivityEntry } from '@/sync/domains/session/agentActivity';
 import { deriveExecutionRunSubagents } from '@/sync/domains/session/subagents/executionRuns/deriveExecutionRunSubagents';
+import { groupWorkForBoard } from './workBoardEntries';
 import { projectWork, type WorkProjectionInput } from './workProjection';
 import { groupPiecesByFailure, readWorkPieceKey, selectWorkPieces, type WorkPieceRef, type WorkPieceSource } from './workPieces';
 
@@ -86,6 +87,29 @@ describe('failed pieces on the Work board', () => {
 });
 
 describe('pieces in Session Work', () => {
+    it('does not present a saved job’s settled helper as Done during or after an incomplete Task read', () => {
+        const input = workInput('lead', []);
+        expect(groupWorkForBoard(projectWork(input)).find(row => row.key === 'session:earlier')?.group).toBe('done');
+        const pending = projectWork({ ...input, savedTaskPiecesRead: 'loading' });
+        expect(groupWorkForBoard(pending).find(row => row.key === 'session:earlier')?.group).toBeUndefined();
+        expect(groupWorkForBoard(pending).find(row => row.key === 'session:active')?.group).toBe('working');
+
+        const review = projectWork({ ...input, pieceSources: [{
+            ref: { kind: 'task', ownerAccountId: 'owner', taskId: 'review' }, title: 'Review',
+            classification: { state: 'ready_for_review' }, workerKeys: ['session:earlier'],
+        }] }, pending);
+        expect(groupWorkForBoard(review).map(row => row.group)).toContain('ready_for_review');
+        const reread = projectWork({ ...input, savedTaskPiecesRead: 'loading' }, review);
+        expect(reread.pieces).toBe(review.pieces);
+        expect(reread.savedTaskPiecesRead).toBeUndefined();
+
+        const failed = projectWork({ ...input, savedTaskPiecesRead: 'failed' }, review);
+        expect(failed.pieces).toBe(review.pieces);
+        expect(failed.savedTaskPiecesRead).toBe('failed');
+        const coldFailure = projectWork({ ...input, savedTaskPiecesRead: 'failed' }, pending);
+        expect(groupWorkForBoard(coldFailure).find(row => row.key === 'session:earlier')).toBeUndefined();
+    });
+
     it('uses exact assignment and occurrence refs, displays a worker on each piece, and counts it once', () => {
         const verification = { kind: 'assignment', sessionId: 'earlier', name: 'verification' } as const;
         const shipping = { kind: 'workflow_item', runId: 'release', path: { blockId: 'ship', scope: [] } } satisfies WorkPieceRef;

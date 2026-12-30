@@ -16,6 +16,7 @@ import { presentWorkItem } from './WorkItemRow';
 import { canChooseWork, groupWorkForBoard, readWorkLeads, type WorkBoardEntry } from './workBoardEntries';
 import { describePieceForReaders, describePieceWork, useOpenWorkPiece, WorkPieceAgentMark, WorkPieceMarks } from './WorkPieceRow';
 import { WorkFailureCards } from './WorkFailureCards';
+import { WorkSection } from './WorkSection';
 import { groupPiecesByFailure, type WorkPieceFilter } from './workPieces';
 import { useOptionalWorkSelection } from './workSelection';
 import { describeExactWorkTime, renderWorkTime } from './workTime';
@@ -104,8 +105,13 @@ export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Read
         if (entry.item === undefined) openPiece(entry.piece, entry.workers);
         else onOpenItem(entry.item);
     }, [onOpenItem, openPiece]);
-    return <PieceGroupBoard entries={cards} layout={props.layout} anatomy={anatomy} partOf={partOf} round={!beside} describeCount={describeCount} readAtMs={readAtMs} gathered={gathered} choosing={choosing}
-        onOpen={open} testID="session-work-board" />;
+    return <>
+        {projection.savedTaskPiecesRead === 'loading' && show !== 'agents'
+            ? <WorkSection testID="session-work-board-loading" title={describePieceGroup('working')} count={0} loading />
+            : null}
+        <PieceGroupBoard entries={cards} layout={props.layout} anatomy={anatomy} partOf={partOf} round={!beside} describeCount={describeCount} readAtMs={readAtMs} gathered={gathered} choosing={choosing}
+            onOpen={open} testID="session-work-board" />
+    </>;
 });
 
 const SHOWN_AGENTS = 3;

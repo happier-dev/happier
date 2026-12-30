@@ -52,8 +52,9 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
         const picked = refs.filter(ref => ref.kind === 'task');
         const unavailable = !projection.interactionEnabled || !accountLifetime?.isCurrent();
         return { refs: picked, linkedRefs: [], items: unavailable ? new Map(picked.map(ref => [buildWorkBoardItemKeyV1(ref), null])) : EMPTY.items,
-            complete: false, settled: unavailable };
-    }, [selectionKey, projection.interactionEnabled, accountLifetime]);
+            complete: false, settled: unavailable,
+            ...(includeNativeTaskFacts ? { nativeTasksRead: unavailable ? 'failed' : 'loading' } : {}) };
+    }, [selectionKey, projection.interactionEnabled, accountLifetime, includeNativeTaskFacts]);
     const [state, setState] = React.useState<Readonly<{ selectionKey: string; serverId: string | null;
         lifetime: typeof accountLifetime; sources: typeof sources; registrations: readonly unknown[]; value: BoardTaskItems }> | null>(null);
     React.useEffect(() => {

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { readSessionWorkEventV1, SESSION_WORK_EVENT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { readSessionLiveManagedSessionCountV1, readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
@@ -376,6 +377,21 @@ export function SessionWorkPageOwner(props: SessionWorkPageAddress) {
     return shouldMount ? <SessionWorkPageSources {...props} fallback={fallback} /> : null;
 }
 
+function hasSavedWorkNotice(
+    messageIdsOldestFirst: readonly string[],
+    messagesById: Readonly<Record<string, Message>>,
+    accountId: string,
+): boolean {
+    // The committed save notice is evidence of a saved job while the Task owner catches up.
+    for (let index = messageIdsOldestFirst.length - 1; index >= 0; index--) {
+        const message = messagesById[messageIdsOldestFirst[index]!];
+        if (message?.kind !== 'agent-event' || !message.localId?.startsWith(SESSION_WORK_EVENT_LOCAL_ID_PREFIX)) continue;
+        const event = readSessionWorkEventV1(message.event);
+        if (event?.kind === 'saved_as_tasks' && event.accountId === accountId) return true;
+    }
+    return false;
+}
+
 function SessionWorkPageSources({ accountScope, sessionId, fallback }: SessionWorkPageAddress & { fallback: symbol }) {
     const { serverId } = accountScope;
     const session = useSessionViewShellSession(sessionId, serverId);
@@ -541,12 +557,20 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         () => (enabled && params.sessionId ? { sessions: [params.sessionId] as const, sessionMessages: [params.sessionId] as const } : EMPTY_STORAGE_SCOPE),
         [enabled, params.sessionId],
     );
-    const [workerUpdates, transcriptLoaded, guestTranscriptLoaded] = useStorage(useShallow((state) => {
+    const nativeTasksRead = taskItems?.items.nativeTasksRead;
+    const [workerUpdates, transcriptLoaded, guestTranscriptLoaded, savedWorkNoticeIds] = useStorage(useShallow((state) => {
         const transcript = enabled && params.sessionId
             ? readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(params.serverId, params.sessionId)) : null;
         return [transcript?.latestWorkerUpdates?.session,
-            enabled && state.sessionMessages[params.sessionId]?.isLoaded === true, transcript?.isLoaded === true] as const;
+            enabled && state.sessionMessages[params.sessionId]?.isLoaded === true, transcript?.isLoaded === true,
+            nativeTasksRead && operationAccountId !== null ? transcript?.messageIdsOldestFirst : undefined] as const;
     }), transcriptScope);
+    const savedWorkNotice = React.useMemo(() => {
+        if (!savedWorkNoticeIds || operationAccountId === null) return false;
+        const transcript = readStoredSessionTranscriptForAddress(
+            getStorage().getState(), normalizeSessionAddress(params.serverId, params.sessionId));
+        return transcript !== null && hasSavedWorkNotice(savedWorkNoticeIds, transcript.messagesById, operationAccountId);
+    }, [operationAccountId, params.serverId, params.sessionId, savedWorkNoticeIds]);
     const workerReports = useStorage(useShallow((state) => {
         const messages = workerUpdates && readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(params.serverId, params.sessionId))?.messagesById;
         return messages ? Object.values(workerUpdates).map(update => messages[update.messageId]) : EMPTY_WORKER_REPORTS;
@@ -594,7 +618,9 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         sessionId: string; serverId: string | null; accountId: string | null; projection: WorkProjection;
     }> | null>(null);
     const projection = React.useMemo(() => {
-        const previous = previousProjection.current;
+        const captured = previousProjection.current;
+        const previous = captured?.sessionId === params.sessionId && captured.serverId === operationServerId
+            && captured.accountId === operationAccountId ? captured.projection : null;
         const next = projectWork({
             sessionId: params.sessionId,
             serverId: operationServerId,
@@ -616,17 +642,18 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             canSendAgentMessages: leadCanWrite,
             readAgentTakesMessages: (entryId) => readSubagentForEntry(entryId)?.capabilities.canSend,
             pieceSources,
+            savedTaskPiecesRead: savedWorkNotice || previous?.pieces.some(piece => piece.ref.kind === 'task')
+                ? nativeTasksRead : undefined,
             workflowHeadlineRuns: workflowActivity.activeRuns,
             managedRuns: toManagedRunSources(managedRuns),
             ownTriggerRunIds,
             describeAgentStatus,
             describeProgress,
             describeReportsTo,
-        }, previous?.sessionId === params.sessionId && previous.serverId === operationServerId && previous.accountId === operationAccountId
-            ? previous.projection : null);
+        }, previous);
         previousProjection.current = { sessionId: params.sessionId, serverId: operationServerId, accountId: operationAccountId, projection: next };
         return next;
-    }, [actionOperations, entries, leadCanWrite, managedRuns, operationAccountId, operationServerId, ownTriggerRunIds, params.sessionId, pieceSources, readFailureDiagnostic, readSubagentForEntry, reportSources, subagents, workCapacity, workflowActivity.activeRuns]);
+    }, [actionOperations, entries, leadCanWrite, managedRuns, operationAccountId, operationServerId, ownTriggerRunIds, params.sessionId, pieceSources, readFailureDiagnostic, readSubagentForEntry, reportSources, savedWorkNotice, subagents, nativeTasksRead, workCapacity, workflowActivity.activeRuns]);
 
     const lifetime = useActiveServerAccountScopeLifetime(enabled);
     const readWork = useEventCallback(() => ({

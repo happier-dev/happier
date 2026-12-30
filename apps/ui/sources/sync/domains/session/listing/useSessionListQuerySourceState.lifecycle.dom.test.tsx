@@ -390,6 +390,30 @@ describe('useSessionListQuerySourceState committed controller lifecycle', () => 
         } finally { await screen.unmount(); }
     });
 
+    it('retries a failed scoped archive read directly once the focused Home is reachable', async () => {
+        const home = boundary.focusedHome();
+        let requests = 0;
+        boundary.http.answer(home, '/v2/sessions/query', { select() {
+            requests += 1;
+            return requests === 1 ? { dispatchThenFail: true } : {
+                body: { sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false },
+            };
+        } });
+        const query = { ...QUERY, storage: 'archived' as const, underSessionId: 'lead' };
+        const screen = await mount([{ serverId: home, query, queryMembership: 'rowOnly' }]);
+        try {
+            await waitForSessionListQueryState(() => expect(screen.state.current?.statesByServerId[home]).toMatchObject({
+                phase: 'error', failureReason: 'network', failedOperation: 'replace',
+            }));
+            expect(boundary.socket(home).connected).toBe(true);
+            const first = boundary.events.length;
+            await act(async () => { await screen.state.current?.retry(); });
+            await screen.ready(home);
+            expect(requests).toBe(2);
+            expect(boundary.events.slice(first)).not.toContainEqual({ kind: 'connected', origin: boundary.origin(home) });
+        } finally { await screen.unmount(); }
+    });
+
     it('retries the failed Home at its retained cursor and leaves the settled Home untouched', async () => {
         const [healthy, failing] = boundary.serverIds as [string, string, string];
         const screen = await mount(homes(healthy, failing));

@@ -14,7 +14,7 @@ import {
 import { buildTodoSessionLinkKeyV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { answerSourceDeclaredAccountPluginForHome } from '@/dev/testkit/harness/portableAccountPlugin';
@@ -24,6 +24,10 @@ import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixt
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SESSION_WORK_EVENT_LOCAL_ID_PREFIX, SESSION_WORK_EVENT_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
+import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
+import type { Message } from '@happier-dev/session-core/messages';
+import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-triage/manifest';
 
 const packaged = vi.hoisted(() => ({ artifacts: [] as unknown[], declarations: [] as unknown[],
@@ -58,7 +62,7 @@ vi.mock('socket.io-client', async original =>
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
-installDisconnectedServerSocketBoundary();
+installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
 afterEach(async () => { await standardCleanup(); await homes.reset(); });
 
 it.each([false, true])('reads linked and assigned Work Tasks together, including after reopen (different Machine version: %s)', async (versionSkew) => {
@@ -166,8 +170,13 @@ it.each([false, true])('reads linked and assigned Work Tasks together, including
     });
     const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } }, features: {
         machines: { enabled: true },
+        sessions: { enabled: true, filteredListing: { enabled: true } },
+        encryption: { plaintextStorage: { enabled: true } },
         plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
     } });
+    const emptySessionPage = { sessions: [], hasNext: false, nextCursor: null, attentionHasNext: false, attentionNextCursor: null };
+    homes.answer(serverId, 'GET /v2/sessions', { body: emptySessionPage });
+    homes.answer(serverId, 'GET /v1/sessions', { body: emptySessionPage });
     homes.answer(serverId, '/v1/features', { body: features });
     homes.answer(serverId, '/v1/features/authenticated', { body: features });
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -228,7 +237,23 @@ it.each([false, true])('reads linked and assigned Work Tasks together, including
                 } },
             });
         };
-        homes.answer(serverId, 'GET /v1/tasks', { select: () => ({ body: TaskResourcesListResponseV1Schema.parse({
+        let taskFailure: Promise<void> | null = null;
+        let archiveFails = false;
+        let archiveReads = 0;
+        homes.answer(serverId, 'POST /v2/sessions/query', { select(input) {
+            const query = SessionListQueryV1Schema.parse(input);
+            if (query.storage === 'archived' && query.underSessionId === sessionId) {
+                archiveReads += 1;
+                if (archiveFails) return { body: {}, status: 503 };
+            }
+            return { body: emptySessionPage };
+        } });
+        homes.answer(serverId, 'GET /v1/tasks', { async select() {
+            if (taskFailure) {
+                await taskFailure;
+                return { body: {}, status: 503 };
+            }
+            return { body: TaskResourcesListResponseV1Schema.parse({
             tasks: [
                 task(taskId, title, sessionId, { state: 'started', attemptBinding: { sessionId: helperA }, claimedAt: 2,
                     blockedBy: [hiddenTaskId] }),
@@ -238,7 +263,8 @@ it.each([false, true])('reads linked and assigned Work Tasks together, including
             ],
             ...(!hasHiddenTaskAccess ? { unavailableTasks: [{ ownerAccountId: accountId, taskId: hiddenTaskId,
                 error: 'task_content_unavailable', reason: 'resource_encryption_material_unavailable' }] } : {}),
-        }) }) });
+            }) };
+        } });
         homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
 
         homes.answer(serverId, 'POST /v1/user/profiles', { body: { users: [{
@@ -269,6 +295,10 @@ it.each([false, true])('reads linked and assigned Work Tasks together, including
         let projection: AppShellPluginUiProjectionValue | undefined;
         function ProjectionProbe() { projection = useAppShellPluginUiProjection(value => value); return null; }
         let beforeUnmount: ReturnType<typeof useSessionWorkSourcesOwner> | undefined;
+        const { SessionWorkView } = await import('@/components/sessions/work/SessionWorkView');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
         function WorkHost({ children }: React.PropsWithChildren) {
             const agentActivity = useSessionAgentActivity({ sessionId, serverId, session });
             const sources = useSessionWorkSourcesOwner({ sessionId, serverId, ownerMetadata: session.metadata,
@@ -430,6 +460,97 @@ it.each([false, true])('reads linked and assigned Work Tasks together, including
             results.get('reader')?.write();
             expect(router.push).toHaveBeenLastCalledWith(taskHref);
         } finally { await readAlong.unmount(); }
+
+        if (!versionSkew) {
+            const { ensureSessionDraftRepositoryHydrated } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+            const { readStoredSessionTranscriptForAddress } = await import('@/sync/domains/messages/readStoredSessionMessagesForAddress');
+            const { SessionPresentedSurfacePresentationTarget } = await import('@/components/sessions/companion/presentation/SessionPresentedSurfacePresentationTarget');
+            await settleInitialHomeReadsForTest();
+            await ensureSessionDraftRepositoryHydrated(account.scope);
+            primeServerFeaturesSnapshot({ serverId: account.scope.serverId, snapshot: { status: 'ready', features } });
+
+            const pendingTaskFailure = createDeferred<void>();
+            taskFailure = pendingTaskFailure.promise;
+            archiveFails = true;
+            let noticeReads = 0;
+            const notice: Message = { id: 'notice', kind: 'agent-event', createdAt: 1,
+                localId: SESSION_WORK_EVENT_LOCAL_ID_PREFIX + 'fixture',
+                event: { type: 'message', message: 'Saved as Tasks',
+                    get [SESSION_WORK_EVENT_SIDECAR_KEY]() {
+                        noticeReads += 1;
+                        return { v: 1, kind: 'saved_as_tasks', accountId: account.scope.accountId, helpers: [] };
+                    } } };
+            const textRows = Array.from({ length: 256 }, (_, index): Message => ({
+                id: `text-${index}`, kind: 'agent-text', localId: null, createdAt: index + 2, text: 'Work in progress',
+            }));
+            const ids = [notice.id, ...textRows.map(row => row.id)];
+            const bodies = Object.fromEntries([...textRows, notice].map(row => [row.id, row]));
+            const seedTranscript = (piece: number) => {
+                const current = { ...bodies, 'text-255': { ...textRows[255]!, text: `Piece ${piece}` } as Message };
+                storage.setState(state => ({
+                    sessions: { ...state.sessions, [sessionId]: { ...(state.sessions[sessionId] ?? session), serverId } },
+                    sessionMessages: { ...state.sessionMessages, [sessionId]: createSessionMessagesFixture({
+                        isLoaded: true, messagesVersion: piece, messageIdsOldestFirst: ids, messagesById: current,
+                        latestWorkerUpdates: { latestMessage: null },
+                    }) },
+                }));
+            };
+            const taskReadsBeforeFailure = taskReads();
+            const work = await mount(<AppPaneProvider>
+                <SessionPresentedSurfacePresentationTarget sessionId={sessionId} serverId={account.scope.serverId}
+                    presented openBoard={() => ({ status: 'unavailable' })}
+                    revealBoardItem={() => ({ status: 'unavailable' })} returnToChat={() => ({ status: 'unchanged' })}
+                    openFullSurface={() => ({ status: 'unavailable' })} />
+                <PluginSurfaceFocusEligibilityProvider active>
+                    <SessionWorkView sessionId={sessionId} serverId={account.scope.serverId}
+                        scopeId={createSessionPaneScopeId(sessionId, account.scope.serverId)} />
+                </PluginSurfaceFocusEligibilityProvider>
+            </AppPaneProvider>);
+            const retry = 'session-work-archive-failed-action';
+            try {
+                // Cold Work starts its own read before the saved line arrives from Chat.
+                await vi.waitFor(() => expect(taskReads()).toBeGreaterThan(taskReadsBeforeFailure));
+                expect(noticeReads).toBe(0);
+                await act(async () => seedTranscript(0));
+                expect(readStoredSessionTranscriptForAddress(storage.getState(), { serverId, sessionId })?.messageIdsOldestFirst)
+                    .toBe(ids);
+                await vi.waitFor(() => expect(noticeReads).toBeGreaterThan(0));
+                const readsBeforeStreaming = noticeReads;
+                for (let piece = 1; piece <= 20; piece++) await act(async () => seedTranscript(piece));
+                expect.soft(noticeReads).toBe(readsBeforeStreaming);
+
+                await act(async () => pendingTaskFailure.resolve());
+                await vi.waitFor(() => expect(beforeUnmount?.taskItems?.items)
+                    .toMatchObject({ complete: false, settled: true }));
+                expect.soft(work.findAll(node => typeof node.type === 'string' && node.props.testID === retry)).toHaveLength(1);
+                expect(archiveReads).toBeGreaterThan(0);
+                expect(work.findHostByTestId(retry)).not.toBeNull();
+
+                const taskReadsBeforeRetry = taskReads();
+                const archiveReadsBeforeRetry = archiveReads;
+                archiveFails = false;
+                await work.pressByTestIdAsync(retry);
+                await vi.waitFor(() => {
+                    expect(archiveReads).toBeGreaterThan(archiveReadsBeforeRetry);
+                    expect.soft(taskReads()).toBeGreaterThan(taskReadsBeforeRetry);
+                });
+                await vi.waitFor(() => {
+                    expect(beforeUnmount?.taskItems?.items.settled).toBe(true);
+                    expect(work.findHostByTestId(retry)).not.toBeNull();
+                });
+                taskFailure = null;
+                hasHiddenTaskAccess = true;
+                await work.pressByTestIdAsync(retry);
+                await vi.waitFor(() => {
+                    expect(beforeUnmount?.taskItems?.items.complete).toBe(true);
+                    expect(beforeUnmount?.projection.pieces.some(piece => piece.title === title)).toBe(true);
+                    expect(work.findHostByTestId(retry)).toBeNull();
+                });
+            } finally {
+                pendingTaskFailure.resolve();
+                await work.unmount();
+            }
+        }
     } finally {
         intentsReady.resolve();
         disposeLoader();

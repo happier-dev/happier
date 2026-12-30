@@ -18,7 +18,7 @@ import { useWorkTasksPress, type WorkTasksPlace, type WorkTasksPress } from './w
 import { hasWorkTasksToSave, projectWorkTasksToSave, readWorkTaskKeysAlreadyOnTasks, type WorkTasksToSaveInput } from './workTasksToSave';
 import { useWorkShowPreference, useWorkViewPreference } from './workViewPreference';
 
-type Sources = Pick<SessionWorkSources, 'projection' | 'agentActivity' | 'operationBinding'>;
+type Sources = Pick<SessionWorkSources, 'projection' | 'agentActivity' | 'operationBinding' | 'taskItems'>;
 type Work = Pick<WorkTasksToSaveInput, 'sessionId' | 'projection' | 'isSideQuestion'>;
 type Offer = WorkTasksPress['offer'];
 
@@ -137,11 +137,13 @@ export function useSaveWorkAsTasks(input: Readonly<{
     const [, setView] = useWorkViewPreference(account?.scope ?? null, sessionId, 'board');
     const [, setShow] = useWorkShowPreference(account?.scope ?? null, sessionId);
     const { end: endSelecting } = useWorkSelection();
+    const refreshTaskItems = sources?.taskItems?.items.refresh;
     const showAdded = React.useCallback(() => {
+        refreshTaskItems?.();
         endSelecting();
         setShow('everything');
         setView('board');
-    }, [endSelecting, setShow, setView]);
+    }, [endSelecting, refreshTaskItems, setShow, setView]);
     // Another Session or Account never shows this answer.
     const shown = work && press?.place === place && press.sessionId === sessionId && press.serverId === serverId && press.account === account ? press : null;
     const line = shown && finished

@@ -97,7 +97,7 @@ export function resolveWorkReadPresentation(input: Readonly<{
         + input.projection.backgroundRuns.length + input.projection.agents.length + input.projection.projectCommands.length : 0;
     return {
         nothingYet: input.projection !== null && input.transcriptLoaded && itemCount === 0
-            && !managedLoading && !archivedLoading && !managedUnavailable && !input.managedRuns?.refreshFailed,
+            && !managedLoading && !archivedLoading && !input.projection.savedTaskPiecesRead && !managedUnavailable && !input.managedRuns?.refreshFailed,
         holdWorkingPlace: (managedLoading || archivedLoading) && itemCount === 0,
         managedUnavailable,
     };
@@ -289,6 +289,7 @@ export function readWorkSummaryPresentation(summary: WorkSummary): Readonly<{ bu
 }
 
 export type WorkProjection = WorkPieceProjection & Readonly<{
+    savedTaskPiecesRead?: 'loading' | 'failed';
     sessions: readonly WorkItem[];
     workflows: readonly WorkItem[];
     backgroundRuns: readonly WorkItem[];
@@ -350,6 +351,8 @@ export type WorkProjectionInput = Readonly<{
     sessionId: string;
     /** The Task, Workflow and lead sources already authorized for this Session. */
     pieceSources?: readonly WorkPieceSource[];
+    /** The Session is known to have a saved job whose Task read is pending or failed. */
+    savedTaskPiecesRead?: WorkProjection['savedTaskPiecesRead'];
     /** Exact captured Home and its authenticated Account; absent evidence admits no operation rows. */
     serverId?: string | null;
     accountId?: string | null;
@@ -793,10 +796,24 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         if (itemStalled) stalled += 1;
     }
 
-    const pieces = projectWorkPieces(input.pieceSources, input.pieceSources?.length
+    const projectedPieces = projectWorkPieces(input.pieceSources, input.pieceSources?.length
         ? [...sessions, ...workflows, ...backgroundRuns, ...agents, ...projectCommands] : undefined, previous);
+    const retainedPieces = input.savedTaskPiecesRead && projectedPieces.pieces.length === 0
+        && previous?.pieces.some(piece => piece.ref.kind === 'task') ? previous : null;
+    const pieces = retainedPieces ? {
+        pieces: retainedPieces.pieces,
+        piecesByWorkerKey: retainedPieces.piecesByWorkerKey,
+        pieceKeyByOrigin: retainedPieces.pieceKeyByOrigin,
+        pieceCounts: retainedPieces.pieceCounts,
+        pieceAttention: retainedPieces.pieceAttention,
+        highestPieceDependencies: retainedPieces.highestPieceDependencies,
+        pieceDependencyEdges: retainedPieces.pieceDependencyEdges,
+    } : projectedPieces;
+    const savedTaskPiecesRead = input.savedTaskPiecesRead === 'loading' && pieces.pieces.length > 0
+        ? undefined : input.savedTaskPiecesRead;
     const next: WorkProjection = {
         ...pieces,
+        ...(savedTaskPiecesRead ? { savedTaskPiecesRead } : {}),
         sessions: sessions.length === 0 ? EMPTY_ITEMS : sessions,
         workflows: workflows.length === 0 ? EMPTY_ITEMS : workflows,
         backgroundRuns: backgroundRuns.length === 0 ? EMPTY_ITEMS : backgroundRuns,
@@ -815,7 +832,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
     };
     if (!previous) return next;
     const retained: WorkProjection = {
-        ...pieces,
+        ...next,
         sessions: retainWorkItems(next.sessions, previous.sessions),
         workflows: retainWorkItems(next.workflows, previous.workflows),
         backgroundRuns: retainWorkItems(next.backgroundRuns, previous.backgroundRuns),

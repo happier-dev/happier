@@ -20,6 +20,8 @@ export type BoardTaskItems = Readonly<{
     complete: boolean;
     /** Every demanded reader has answered, including incomplete or unavailable answers. */
     settled: boolean;
+    /** Present while the native Task read is pending or ended incomplete. */
+    nativeTasksRead?: 'loading' | 'failed';
     /** Re-read the demanded batch after a source Action, including sources without watch. */
     refresh?: () => void;
 }>;
@@ -36,22 +38,29 @@ export function subscribeBoardTaskItems(input: Parameters<typeof readBoardTaskIt
         const items = new Map<string, PluginWorkItemV1 | null>([...refs.keys()].map(key => [key, null]));
         let complete = watchesComplete;
         let settled = true;
+        let nativeTasksRead: BoardTaskItems['nativeTasksRead'];
         for (const source of input.sources) {
             const state = states.get(source);
             if (!state) continue;
+            if (input.includeNativeTaskFacts && source.pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1) {
+                if (state.pending || !state.result) nativeTasksRead = 'loading';
+                else if (!state.result.complete) nativeTasksRead ??= 'failed';
+            }
             if (!state.result) { complete = false; settled = false; continue; }
             complete &&= state.result.complete;
             for (const ref of state.result.refs) refs.set(buildWorkBoardItemKeyV1(ref), ref);
             for (const ref of state.result.linkedRefs) linked.set(buildWorkBoardItemKeyV1(ref), ref);
             for (const [key, item] of state.result.items) items.set(key, item);
         }
-        publish({ refs: [...refs.values()], linkedRefs: [...linked.values()], items, complete, settled });
+        publish({ refs: [...refs.values()], linkedRefs: [...linked.values()], items, complete, settled,
+            ...(nativeTasksRead ? { nativeTasksRead } : {}) });
     };
     const refreshSource = (source: BoardTaskSource): Promise<void> => {
         const state = states.get(source);
         if (!state || stopped || input.signal.aborted) return Promise.resolve();
         if (state.pending) { state.again = true; return state.pending; }
         const refs = input.refs.filter(ref => ref.kind === 'task' && ref.pluginId === source.pluginId);
+        const publishesRefresh = input.includeNativeTaskFacts === true && source.pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1;
         state.pending = (async () => {
             do {
                 state.again = false;
@@ -60,9 +69,13 @@ export function subscribeBoardTaskItems(input: Parameters<typeof readBoardTaskIt
                 } catch {
                     state.result = { refs, linkedRefs: [], items: new Map(), complete: false, settled: true };
                 }
-                publishCurrent();
+                if (!publishesRefresh) publishCurrent();
             } while (state.again && !stopped && !input.signal.aborted);
-        })().finally(() => { state.pending = null; });
+        })().finally(() => {
+            state.pending = null;
+            if (publishesRefresh) publishCurrent();
+        });
+        if (publishesRefresh && state.result !== null) publishCurrent();
         return state.pending;
     };
     const itemIdsByPluginId = new Map<string, string[]>();

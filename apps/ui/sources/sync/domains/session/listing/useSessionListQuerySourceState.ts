@@ -765,27 +765,25 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         const attempts = readableHomes.flatMap(home => {
             const state = readHomeState(home);
             const failed = state?.phase === 'error' || state?.phase === 'offline';
-            return retryFailedOperation && !failed ? [] : [{ home, state }];
+            return retryFailedOperation && !failed ? [] : [home];
         });
-        // Replacement recovery re-arms unavailable Homes through their transport owner.
-        // An admitted continuation failure keeps its cursor and retries directly; reconnecting
-        // a still-online Home could replace that request with a first-page read.
-        await Promise.all(attempts.map(async ({ home, state }) => {
+        // Restore the transport only while the Home is offline. A failed HTTP page
+        // does not require restarting a reachable Home before retrying its query.
+        await Promise.all(attempts.map(async home => {
             if (discoveryRefusals.has(home.serverId)) {
                 await retryServerFeaturesSnapshot({ serverId: home.serverId });
                 return;
             }
-            const reconnect = state?.phase === 'offline'
-                || (state?.phase === 'error' && state.failureReason === 'network'
-                    && (!retryFailedOperation || state.failedOperation === undefined || state.failedOperation === 'replace'));
-            if (reconnect) await retrySessionListQueryHome(home.serverId).catch(() => undefined);
+            if (getSessionListQueryHomeAvailability(home.serverId) === 'offline') {
+                await retrySessionListQueryHome(home.serverId).catch(() => undefined);
+            }
             return managedOrdinaryHomes.has(home.serverId)
                 ? refreshOrdinarySessionList(home.serverId)
                 : retryFailedOperation
                     ? controllersRef.current.get(home.serverId)?.retry()
                     : controllersRef.current.get(home.serverId)?.refresh();
         }));
-        return readFailure(attempts.map(({ home }) => home));
+        return readFailure(attempts);
     }, [discoveryRefusals, readableHomes, readFailure, readHomeState, managedOrdinaryHomes]);
     const refresh = React.useCallback(() => recover(false), [recover]);
     const retry = React.useCallback(() => recover(true), [recover]);

@@ -80,6 +80,40 @@ describe('pieces and agents in the views of a Session’s work', () => {
         await screen.unmount();
     }, 180_000);
 
+    it('shows the existing loading section until the saved Tasks can replace the standalone helper', async () => {
+        const { SessionWorkBoard } = await import('./SessionWorkBoard');
+        const { projectWork } = await import('./workProjection');
+        const input = {
+            sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set<string>(),
+            agentEntries: [agent('helper', 'succeeded')], describeAgentStatus: (entry: AgentActivityEntry) => entry.status,
+            describeProgress: () => '',
+        };
+        const board = (projection: ReturnType<typeof projectWork>) =>
+            <SessionWorkBoard projection={projection} layout="stacked" onOpenItem={() => {}} />;
+        const chat = projectWork(input);
+        const screen = await renderScreen(board(chat));
+        const helper = 'session-work-board-card:agent:helper';
+        const loading = 'session-work-board-loading';
+        expect(screen.findByTestId(helper)).not.toBeNull();
+        expect(screen.findByTestId(loading)).toBeNull();
+
+        const pending = projectWork({ ...input, savedTaskPiecesRead: 'loading' }, chat);
+        await screen.update(board(pending));
+        expect(screen.findByTestId(loading)).not.toBeNull();
+        expect(screen.findByTestId(helper)).toBeNull();
+
+        const failure = projectWork({ ...input, savedTaskPiecesRead: 'failed' }, pending);
+        await screen.update(board(failure));
+        expect(screen.findByTestId(loading)).toBeNull();
+        expect(screen.findByTestId(helper)).toBeNull();
+
+        const review = projectWork({ ...input, pieceSources: [task('Review', 'ready_for_review', ['helper'])] }, failure);
+        await screen.update(board(review));
+        expect(screen.findByTestId(loading)).toBeNull();
+        expect(screen.findByTestId(`session-work-board-card:${review.pieces[0]!.key}`)).not.toBeNull();
+        await screen.unmount();
+    }, 180_000);
+
     it('says over the crew how far the job is and explains only the blocks somebody’s row shows', async () => {
         const { SessionWorkProgress } = await import('./SessionWorkProgress');
         const { projection } = await setup();

@@ -1380,6 +1380,28 @@ describe('SessionListQueryHomeController', () => {
         } finally { dispose(); controller.dispose(); }
     });
 
+    it('recovers the scoped archive when its pre-reconnect read fails after the Home returns', async () => {
+        const firstPage = createDeferred<ReturnType<typeof result>>();
+        const fetchPage = vi.fn()
+            .mockImplementationOnce(() => firstPage.promise)
+            .mockResolvedValueOnce(result(['archived-report']));
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage });
+        const query = { ...QUERY_ARCHIVED, underSessionId: 'lead' };
+        try {
+            const initial = controller.update({ query, selected: true, online: true, supported: true, queryMembership: 'rowOnly' });
+            await vi.waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(1));
+            const recovered = Promise.all([controller.invalidate('recover'), controller.invalidate('recover')]);
+            firstPage.reject(new Error('Home restarted'));
+            await initial;
+            await recovered;
+            expect(controller.getSnapshot()).toMatchObject({
+                phase: 'ready',
+                addresses: [{ serverId: 'home-a', sessionId: 'archived-report' }],
+                failureReason: null,
+            });
+        } finally { controller.dispose(); }
+    });
+
     it('re-reads on a socket reconnect only the corpus the outage left without a current answer', async () => {
         const requests: SessionListQueryPageRequest[] = [];
         let failNext = false;

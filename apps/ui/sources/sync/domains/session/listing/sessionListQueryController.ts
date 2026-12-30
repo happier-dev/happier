@@ -732,6 +732,15 @@ export function createSessionListQueryHomeController(params: Readonly<{
         return startPage('replace');
     };
 
+    const retry = (): Promise<void> => {
+        if (inFlight) return inFlight;
+        if (state.phase === 'error') {
+            if (state.failedOperation === 'ordinary' && state.hasNext && state.nextCursor) return startPage('ordinary');
+            if (state.failedOperation === 'attention' && state.attentionHasNext && state.attentionNextCursor) return startPage('attention');
+        }
+        return refresh();
+    };
+
     return {
         getSnapshot: () => state,
         subscribe: (listener) => {
@@ -872,14 +881,7 @@ export function createSessionListQueryHomeController(params: Readonly<{
             }
         },
         refresh,
-        retry: () => {
-            if (inFlight) return inFlight;
-            if (state.phase === 'error') {
-                if (state.failedOperation === 'ordinary' && state.hasNext && state.nextCursor) return startPage('ordinary');
-                if (state.failedOperation === 'attention' && state.attentionHasNext && state.attentionNextCursor) return startPage('attention');
-            }
-            return refresh();
-        },
+        retry,
         invalidate: (scope, rowFacets) => {
             if (disposed || !input) return Promise.resolve();
             if (!input.selected || input.deferRead) {
@@ -899,8 +901,16 @@ export function createSessionListQueryHomeController(params: Readonly<{
                 return Promise.resolve();
             }
             if (scope === 'recover') {
-                // A read already replacing the corpus (the online transition starts one) is the recovery.
-                if (inFlight) return inFlight;
+                if (inFlight) {
+                    const recoveringRevision = revision;
+                    return inFlight.then(() => {
+                        // A read started before catch-up can still fail after the Home returns.
+                        if (revision === recoveringRevision && !inFlight && state.phase === 'error'
+                            && (state.failureReason === 'network' || state.failureReason === 'response')) {
+                            return retry();
+                        }
+                    });
+                }
                 if (state.phase === 'ready' && state.appliedQueryKey === state.requestedQueryKey) return Promise.resolve();
             }
             return refresh();

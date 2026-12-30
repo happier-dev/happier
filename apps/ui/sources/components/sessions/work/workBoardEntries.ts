@@ -65,12 +65,10 @@ export function groupWorkForBoard(
             rows.push(old?.piece === entry && old.workers === workers ? old : { key: entry.key, group: entry.group, piece: entry, workers });
             continue;
         }
-        if (old?.item === entry) {
-            rows.push(old);
-            continue;
-        }
-        const group = resolvePieceGroup(readWorkItemGroupInput(entry));
-        if (group !== null) rows.push({ key: entry.key, item: entry, group });
+        const group = old?.item === entry ? old.group : resolvePieceGroup(readWorkItemGroupInput(entry));
+        if (projection.savedTaskPiecesRead && group === 'done'
+            && (entry.kind === 'session' || entry.kind === 'background_run' || entry.kind === 'agent')) continue;
+        if (group !== null) rows.push(old?.item === entry ? old : { key: entry.key, item: entry, group });
     }
     return rows.length === 0 ? EMPTY_BOARD : retainShallow(previous, rows);
 }
