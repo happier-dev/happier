@@ -28,6 +28,7 @@ describe('Todo reads through Account currentness', () => {
         const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
         const currentness = createPlainAccountEncryptionCurrentnessFixture();
         let refuseCurrentness = false;
+        let offline = false;
         let currentnessReads = 0;
         let todoReads = 0;
         let connectedSocket: Parameters<typeof configureConnectedServerSocketBoundary>[0] | undefined;
@@ -37,6 +38,7 @@ describe('Todo reads through Account currentness', () => {
             serverUrl, accountId, credentials,
             configureSocket: socket => { configureConnectedServerSocketBoundary(socket); connectedSocket = socket; },
             request: async input => {
+                if (offline) throw new TypeError('Failed to fetch');
                 const path = new URL(String(input)).pathname;
                 if (path === '/v1/tasks' || path.startsWith('/v1/tasks/')) return Response.json({ statusCode: 404, error: 'Not Found', message: `Route GET:${path} not found` }, { status: 404 });
                 if (path === '/v1/account/encryption/currentness') {
@@ -106,6 +108,11 @@ describe('Todo reads through Account currentness', () => {
         await expect(executeListReorderAction({ actionId: 'tasks.internal.reorder',
             input: { scope, sourceId: 'deleted', position: { anchorId: null, placement: 'before' } } }))
             .resolves.toMatchObject({ status: 'refused' });
+        offline = true;
+        await expect(executeListReorderAction({ actionId: 'tasks.internal.reorder',
+            input: { scope, sourceId: 'deleted', position: { anchorId: null, placement: 'before' } } }))
+            .resolves.toEqual({ status: 'refused', reason: 'server_unreachable' });
+        offline = false;
         expect(todoReads).toBe(beforeRefusal);
         await connection.dispose();
         const beforeRetired = currentnessReads;

@@ -13,6 +13,7 @@ import { bindAccountEncryptionObservation, readAccountEncryptionObservationBindi
 import { createAccountKvJsonTransport, createUiAccountKvCipherForStorageContext, openUiAccountKvJsonRow, type AccountKvJsonTransport } from '@/sync/ops/account/accountKvJsonTransport';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { parseToken } from '@/utils/auth/parseToken';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { AsyncLock } from '@/utils/system/lock';
 import {
     parseTodoStoredContent,
@@ -25,6 +26,7 @@ import {
     type TodoItem,
 } from './todoStoredContent';
 import {
+    AccountStorageCurrentnessUnavailableError,
     resolveAccountStorageContext,
     type AccountStorageContext,
 } from '@/sync/encryption/accountStorageContext';
@@ -71,6 +73,9 @@ export async function resolveTodoAccountStorageContext(
     try {
         return await resolveAccountStorageContext(credentials, { ...options, acceptsRotatedContentRoot: true });
     } catch (error) {
+        // A Home out of reach says nothing about the stored content.
+        const source = error instanceof AccountStorageCurrentnessUnavailableError ? error.cause : error;
+        if (readServerUnreachableFetchCode(source) !== null) throw source;
         throw new TodoStoredContentUnavailableError(
             TODO_INDEX_KEY,
             'account_currentness_unavailable',
