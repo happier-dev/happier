@@ -1,4 +1,3 @@
-import timers from 'node:timers/promises';
 import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { definePlugin, DeploymentTargetVariablesSyncResultV1ProtocolSchema, PluginError } from '@happier-dev/plugin-sdk';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
@@ -251,7 +250,9 @@ it.each([
     },
   });
   const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { http } });
-  const delay = vi.spyOn(timers, 'setTimeout').mockResolvedValue(undefined);
+  const realSetTimeout = globalThis.setTimeout;
+  const delay = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number) =>
+    realSetTimeout(run, ms === 1_000 ? 0 : ms)) as typeof setTimeout);
   try {
     const result = await kit.invokeAction('variables-sync', { ...syncInput, owned, remove: ['REMOVE_ME'] });
     expect(result).toMatchObject(failure ? {

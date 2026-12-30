@@ -1,4 +1,3 @@
-import timers from 'node:timers/promises';
 import {
   createDeploymentTargetVariableSyncV1, projectDeploymentTargetVariablesV1,
   type DeploymentTargetObservedVariableV1,
@@ -108,12 +107,22 @@ function mutationFailureCode(error: unknown, context: VariablesContext): Failure
   }
 }
 
+// This Action also runs inside the Home and the App, where Node's own modules aren't available.
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(signal.reason); return; }
+    const stop = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => { signal.removeEventListener('abort', stop); resolve(); }, ms);
+    signal.addEventListener('abort', stop, { once: true });
+  });
+}
+
 async function settleRemoval(graphql: Graphql, workflowId: string, signal: AbortSignal): Promise<FailureCode | undefined> {
   // Hosted variable saves have no deadline. Use Railway CLI's default workflow observation budget.
   // https://github.com/railwayapp/cli/blob/3124fb465b30efec42e96aaf9e0b66a0aba9bb93/src/controllers/workflow.rs#L28-L108
   const maxAttempts = 120;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    if (attempt > 0) await timers.setTimeout(1_000, undefined, { signal });
+    if (attempt > 0) await pause(1_000, signal);
     const status = await readRailwayWorkflowStatus(graphql, workflowId).catch(() => {
       signal.throwIfAborted();
       return undefined;
