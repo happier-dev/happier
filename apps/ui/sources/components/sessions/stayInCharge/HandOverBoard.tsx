@@ -38,7 +38,7 @@ const Card = React.memo(function Card({ good, onToggleHelper }: Readonly<{ good:
             : <Icon name={good.icon} size={16} color={theme.colors.text.secondary} />}</View>
         <View style={styles.cardWords}>
             <Text style={styles.cardTitle}>{good.title}</Text>
-            {good.picture ? <View style={styles.picture}>{good.picture}{good.line ? <Text style={styles.pictureLine}>{good.line}</Text> : null}</View>
+            {good.picture ? <View style={styles.picture}><View style={styles.pictureMarks}>{good.picture}</View>{good.line ? <Text style={styles.pictureLine}>{good.line}</Text> : null}</View>
                 : good.line ? <Text style={[styles.cardLine, good.state === 'failed' ? styles.failed : null]}>{good.line}</Text> : null}
             {good.helpers ? <View style={styles.helpers}>{good.helpers.map(helper => <Pressable key={helper.key}
                 testID={`hand-over:helper:${helper.key}`} accessibilityRole="checkbox" accessibilityState={{ checked: !helper.stays }}
@@ -182,6 +182,8 @@ const styles = StyleSheet.create(theme => ({
     cardTitle: { ...Typography.variant('label', 'semiBold'), lineHeight: 19, color: theme.colors.text.primary },
     cardLine: { ...Typography.variant('label', 'regular'), lineHeight: 18, color: theme.colors.text.secondary },
     picture: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingTop: 4 },
+    // Many pieces go on in the next row instead of out of the card.
+    pictureMarks: { flexShrink: 1 },
     pictureLine: { ...Typography.variant('meta', 'regular'), color: theme.colors.text.secondary },
     failed: { color: theme.colors.state.danger.foreground },
     again: { ...Typography.variant('label', 'semiBold'), color: theme.colors.text.primary },
