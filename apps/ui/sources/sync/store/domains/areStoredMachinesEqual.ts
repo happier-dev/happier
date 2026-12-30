@@ -147,6 +147,7 @@ function areStoredMachineValuesEqual(
     return previous.id === next.id
         && areSessionValuesDeepEqual(previous.managedMachineRef, next.managedMachineRef)
         && areSessionValuesDeepEqual(previous.managedInputRuntime, next.managedInputRuntime)
+        && previous.rentalWakeOwnerAccountId === next.rentalWakeOwnerAccountId
         && areSessionValuesDeepEqual(previous.deploymentApp ?? null, next.deploymentApp ?? null)
         && previous.kind === next.kind
         && (!includeResources || previous.seq === next.seq)

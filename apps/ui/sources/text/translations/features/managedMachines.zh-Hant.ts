@@ -1049,6 +1049,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `訊息已排入佇列 · 尚不清楚 ${machine} 的狀態`,
         presetAccessEnded: "對這台機器的團隊預設組合的存取權已結束。",
         presetAccessEndedDetail: "你的訊息會繼續留在佇列中。請向團隊管理員申請存取權，或請管理這台機器的人啟動它。",
+        rentalOwnerWakeRequired: "租用這台機器的人需要喚醒它。",
         refusedDetail: "訊息會繼續留在佇列中。管理這台機器的人可以啟動它，或授予你管理權限。",
     },
     managedController: {

@@ -2,6 +2,7 @@ import { WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER } from '../../workflows/workflo
 import { lazyDefinition } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
+export const MANAGED_RENTAL_OWNER_WAKE_REQUIRED = 'managed_rental_owner_wake_required';
 export const MANAGED_POWER_REQUIRED = 'managed_power_required';
 /** A Session input may be kept by Pending while admitted managed lifecycle work owns the computer. */
 export const MANAGED_LIFECYCLE_PENDING = 'managed_lifecycle_pending';

@@ -133,6 +133,20 @@ export function readManagedAdmissionState(value: unknown): StoredManagedAdmissio
     return value as StoredManagedAdmission;
 }
 
+export function readManagedBrokerRental(admitted: StoredManagedAdmission) {
+    return admitted.computeInput && 'brokerRental' in admitted.computeInput ? admitted.computeInput.brokerRental : undefined;
+}
+
+/** Wake of a retained Broker rental is a signed control by its original renter. */
+export function readSignedManagedBrokerRentalWake(admitted: StoredManagedAdmission) {
+    const rental = admitted.brokerRentalAnswer && readManagedBrokerRental(admitted);
+    return rental?.input.retention.kind === 'computer' ? rental : undefined;
+}
+
+export function readManagedRentalWakeOwner(row: Pick<StoredManagedMachine, 'admittedInput'>): string | undefined {
+    return readSignedManagedBrokerRentalWake(readManagedAdmissionState(row.admittedInput))?.press.request.requester.accountId;
+}
+
 /** Persisted fields consumed by the checked Machine projections. */
 export const managedMachineProjectionSelect = {
     id: true, homeId: true, custodianAccountId: true, controllerMachineId: true,

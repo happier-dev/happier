@@ -71,6 +71,7 @@ export type MachineContentKeyTransitionResultV1<PublishedMachineRow> =
 
 /** Opt-in keeps older clients' closed Machine read schemas compatible. */
 export const MACHINE_PAIRING_STATUS_QUERY_V1 = 'pairingStatus';
+export const MACHINE_RENTAL_WAKE_OWNER_QUERY_V1 = 'includeRentalWakeOwner';
 
 /** Known fields of the incumbent Machine row; stored reads drop additive fields. */
 const MachinePublishedRowCanonicalV1Schema = lazyZodSchema(() => z.strictObject({
@@ -79,6 +80,7 @@ const MachinePublishedRowCanonicalV1Schema = lazyZodSchema(() => z.strictObject(
   id: z.string().check(z.minLength(1)),
   managedMachineRef: defineStoredReadProjection(z.nullable(ManagedMachineRefV1Schema), () => ManagedMachineRefReadV1Schema),
   managedInputRuntime: z.optional(z.nullable(ManagedMachineInputRuntimeV1Schema)),
+  rentalWakeOwnerAccountId: z.optional(z.nullable(z.string())),
   devcontainerChild: z.optional(z.nullable(DevcontainerChildProjectionV1Schema)),
   deploymentApp: z.optional(z.nullable(DeploymentAppMachineAssociationV1Schema)),
   metadata: z.nullable(z.string()),

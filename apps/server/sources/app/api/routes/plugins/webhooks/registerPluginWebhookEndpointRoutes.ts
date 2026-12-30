@@ -323,6 +323,7 @@ export function registerPluginWebhookEndpointRoutes(
         const result = await readPluginWebhookDeliveryWakeV1({
             accountId: request.userId, deliveryId: request.body.deliveryId,
             connectionWake: request.query.connectionWake === "1",
+            rentalWakeHold: request.query.rentalWakeHold === "1",
         });
         return result ? reply.send(result) : reply.code(404).send({ error: "delivery_not_found" });
     });

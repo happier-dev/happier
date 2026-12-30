@@ -24,7 +24,7 @@ import {
     type ManagedMachinePresetRecipientProjectionV1, type ManagedMachinePresetSavedSecretReferenceRewriteV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import {
-    isManagedOpaquePresetReadV1, ManagedListOutputV1Schema, type ManagedMachineReadV1, type ManagedOpaquePresetReadV1,
+    ManagedListOutputV1Schema, type ManagedMachineReadV1, type ManagedOpaquePresetReadV1,
     type ManagedMachineActionInputV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedOpaquePresetMachineV1, type ManagedMachineEnrollmentIdentityV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -283,7 +283,8 @@ async function resolveWriterMode(scope: ServerAccountScope, signal?: AbortSignal
 
 async function openManagedMachineReadSnapshot(read: ManagedMachineReadV1,
     reader: () => Promise<ManagedMachinePresetReadCustodyV1 | null>): Promise<ManagedMachineReadSnapshotV1> {
-    if (!isManagedOpaquePresetReadV1(read)) return read;
+    // The admitted Get and List may extend the opaque read with operation metadata.
+    if (!('machine' in read)) return read;
     const { machine, presetContent } = read;
     const mode = machine.preset.contentEncryptionMode;
     const custody = await (await reader())?.open(mode);

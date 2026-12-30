@@ -5,6 +5,7 @@ import { deriveManagedWakeProjection } from '@/sync/domains/pending/managedWakeP
 import { PendingActivationAuthorizationV1Schema, type PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { getPendingMessageVisualState, resolveSessionDeliveryFailure } from './pendingMessageVisualState';
 import { t } from '@/text';
+import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
 const waiting = { requestId: 'p2', requestedAt: 200, status: 'waiting' as const };
@@ -74,6 +75,16 @@ describe('resolvePendingActivationBanner', () => {
         for (const canStart of [true, false]) expect(resolvePendingActivationBanner({ ...input, canStart })).toEqual(waits);
         expect(resolvePendingActivationBanner({ ...input, resumingAt: 1 })).toEqual(waits);
         expect(resolvePendingActivationBanner({ ...input, active: true, machineReachable: true })).toBeNull();
+    });
+    it('tells the sender that only the renter can wake the computer while the input waits', () => {
+        const input = {
+            activeAt: 100, active: false, machineReachable: false, canWrite: true,
+            pendingMessages: [{ ...rows[1], pendingActivationHoldReason: MANAGED_RENTAL_OWNER_WAKE_REQUIRED }],
+        } satisfies Parameters<typeof resolvePendingActivationBanner>[0];
+        expect(resolvePendingActivationBanner(input)).toMatchObject({
+            kind: 'queued_offline', row: { localId: 'p2' }, primaryAction: null,
+            titleKey: 'session.pendingActivation.queued.title', detailKey: 'managedWake.rentalOwnerWakeRequired',
+        });
     });
     it('keeps unknown Machine queues generic and closed until observed reachability returns', () => {
         const input = { activeAt: 100, active: false, machineReachable: null, canWrite: true, pendingMessages: rows };

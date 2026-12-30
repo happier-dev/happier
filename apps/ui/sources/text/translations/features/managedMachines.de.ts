@@ -1049,6 +1049,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `Nachricht in der Warteschlange · Zustand von ${machine} noch unbekannt`,
         presetAccessEnded: "Der Zugriff auf die Teamvorlage dieses Rechners ist beendet.",
         presetAccessEndedDetail: "Deine Nachricht bleibt in der Warteschlange. Bitte einen Team-Admin um Zugriff oder die Person, die den Rechner verwaltet, ihn zu starten.",
+        rentalOwnerWakeRequired: "Die Person, die diesen Rechner gemietet hat, muss ihn aufwecken.",
         refusedDetail: "Sie bleibt in der Warteschlange. Wer den Rechner verwaltet, kann ihn starten oder dir Verwaltungszugriff geben.",
     },
     managedController: {

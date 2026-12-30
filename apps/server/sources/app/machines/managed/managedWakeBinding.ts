@@ -3,7 +3,7 @@ import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionEx
 import { managedResourceLifecycleFieldsV1 } from '@happier-dev/protocol/machines/managed/managedResourceDependencyV1';
 import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
-import { isHomeManagedStartUnderway } from './managedMachineProjection';
+import { isHomeManagedStartUnderway, readManagedRentalWakeOwner } from './managedMachineProjection';
 import { resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
@@ -161,6 +161,7 @@ function projectWakeBinding(homeId: string, row: StoredManagedMachine | undefine
         controllerAccountId: controllerBinding ? controller?.accountId : undefined,
         owners: { actorAccountId: target.actorAccountId, custodianAccountId: row.custodianAccountId },
         controllerRole: role, canControlPower: role === 'manage' && hasManagedProviderPowerAction(row),
+        rentalWakeOwnerAccountId: readManagedRentalWakeOwner(row),
         wakeOnAcceptedMessage: row.wakeOnAcceptedMessage, inspectionRequired: runtime.inspectionRequired, wakeState: runtime.wakeState,
         submittedStart: runtime.wakeState === 'starting' && !homeStarting ? readSubmittedManagedStart(row) : undefined,
         homeStarting, poweringOff: runtime.state === 'stopping',

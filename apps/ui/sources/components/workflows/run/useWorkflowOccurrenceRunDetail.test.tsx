@@ -4,7 +4,7 @@ import { createAutomationRunFixture } from '@/dev/testkit/fixtures/workflowRunFi
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { AutomationV3RunDetailSchema, type AutomationV3RunListItem } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY, AutomationV3RunDetailSchema, type AutomationV3RunListItem } from '@happier-dev/protocol/automations/automationApiV3';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -32,7 +32,8 @@ async function serveRun(row: AutomationV3RunListItem, historyFailure = false) {
     const features = createRootLayoutFeaturesResponse({ features: { automations: { enabled: true }, workflows: { enabled: true } } });
     served = await serveAccountHomes({
         homes: [{ key: 'runs', serverUrl: 'https://occurrence-detail.test', accountId: ACCOUNT_ID, accountMode: 'plain', currentAccount: true }],
-        route: ({ path }) => path === DETAIL_PATH ? Response.json(AutomationV3RunDetailSchema.parse({ ...row,
+        route: ({ path, url }) => path === DETAIL_PATH && url.searchParams.get(AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY) === '1'
+            ? Response.json(AutomationV3RunDetailSchema.parse({ ...row,
             triggerEvidenceEnvelope: null, executionInputEnvelope: null, resultEnvelope: null, errorDetailEnvelope: null,
             legacySummaryCiphertext: null, executionNativeRunId: null, executionNativeCallId: null, executionNativeSidechainId: null, events: [] }))
             : path === RUNS_PATH ? historyFailure ? Response.json({ error: 'unavailable' }, { status: 503 })

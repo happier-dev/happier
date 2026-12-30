@@ -49,7 +49,8 @@ import { markAccountChanged, type AccountChangePublication } from '@/app/changes
 import { readWorkflowRunOriginWakeCandidatesInTx } from '@/app/workflows/workflowRunAttention';
 import { hasWebhookDeliveryWakeAdmission, webhookDeliveryWakeAdmissionWhere } from '@/app/plugins/webhooks/webhookDeliveryWakeAdmission';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { canHomeStartManagedMachine, isManagedMachineObservedAsleep } from './managedMachineProjection';
+import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import { canHomeStartManagedMachine, isManagedMachineObservedAsleep, readManagedRentalWakeOwner } from './managedMachineProjection';
 import { admitManagedControl } from './managedMutations';
 import { isOnlineFullWakeInstallation, matchesManagedWakeTakeoverTarget, readManagedWakeOffersInTx, readManagedWakeTakeoverRecipientsInTx } from './managedWakeTakeover';
 import type { ManagedProjectionController } from './managedRows';
@@ -594,6 +595,7 @@ type ManagedWakeTargetInput = Readonly<{
 
 function projectManagedWakeTarget(input: ManagedWakeTargetInput,
     binding: Awaited<ReturnType<typeof readManagedWakeTargetBindingInTx>>): ManagedWakeTargetV1 | undefined {
+    if (binding?.rentalWakeOwnerAccountId) return undefined;
     if (binding?.inputLifecycle && (input.origin.kind === 'session-input' || input.finiteActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1)) return undefined;
     if (input.requireInspection && !(binding?.inspectionRequired || binding?.homeStarting
         && (input.finiteActionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 || input.finiteActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
@@ -638,9 +640,11 @@ export async function readManagedPendingActivationHoldReasonInTx(tx: Tx, input: 
     }
     if (!current?.inspectionRequired || current.inputLifecycle || current.binding.homeId !== input.homeId) return undefined;
     if (input.forEmbedVisitor) {
-        return current.wakeState !== 'asleep' || input.resumeRequested && current.wakeOnAcceptedMessage
+        if (current.wakeState !== 'asleep') return undefined;
+        return !current.rentalWakeOwnerAccountId && input.resumeRequested && current.wakeOnAcceptedMessage
             && mayInputStartComputer(input.forEmbedVisitor.sender, current.owners) ? undefined : 'waits_for_person';
     }
+    if (current.wakeState === 'asleep' && current.rentalWakeOwnerAccountId) return MANAGED_RENTAL_OWNER_WAKE_REQUIRED;
     if (!hasManagedWakeAuthority(current.controllerRole, current.wakeOnAcceptedMessage, 'session-input')) {
         return current.memberStartEnded ? 'managed_preset_access_ended' : 'managed_power_required';
     }
@@ -655,7 +659,8 @@ export async function isEmbedVisitorStartRefusedInTx(tx: Tx, input: Readonly<{ a
     if (!input.sender.sentByEmbedVisitor) return false;
     const current = await readManagedWakeTargetBindingInTx(tx, input);
     if (!current || !current.poweringOff && !(current.inspectionRequired && current.wakeState === 'asleep')) return false;
-    return !current.wakeOnAcceptedMessage || !current.binding.controller && !mayInputStartComputer(input.sender, current.owners);
+    return Boolean(current.rentalWakeOwnerAccountId) || !current.wakeOnAcceptedMessage
+        || !current.binding.controller && !mayInputStartComputer(input.sender, current.owners);
 }
 
 /** Accepted origins invalidate the same policy reader as managed resource changes. */
@@ -963,6 +968,7 @@ export async function readManagedWebhookDeliveryWakeInTx(tx: Tx, input: Readonly
         managedId: binding?.binding.managedId ?? null,
         power: binding?.observedPower ?? null,
         eligibleForWake: recipientAccountId !== undefined,
+        rentalWakeOwnerAccountId: binding?.wakeState === 'asleep' ? binding.rentalWakeOwnerAccountId : undefined,
     };
 }
 
@@ -1495,7 +1501,11 @@ const homeWokenMachineWhere = { controllerMachineId: null, presetId: { not: null
 /** The Home starts this computer again when its owner's work is due there, so that work needn't keep it on. */
 export async function isWokenByHomeForOwnWork(client: Pick<Tx, 'managedMachine'>, machineId: string, accountId: string): Promise<boolean> {
     const row = await client.managedMachine.findFirst({ where: { ...homeWokenMachineWhere, enrolledMachineId: machineId, custodianAccountId: accountId } });
-    return row !== null && canHomeStartManagedMachine(row);
+    return row !== null && canHomeWakeForAcceptedWork(row);
+}
+
+function canHomeWakeForAcceptedWork(row: StoredManagedMachine): boolean {
+    return canHomeStartManagedMachine(row) && !readManagedRentalWakeOwner(row);
 }
 
 async function readSleepingHomeMachinesInTx(tx: Tx, input: Readonly<{ homeId: string; machineIds?: readonly string[] }>) {
@@ -1505,7 +1515,7 @@ async function readSleepingHomeMachinesInTx(tx: Tx, input: Readonly<{ homeId: st
     if (input.machineIds) for (const ids of portableQueryChunks({ values: input.machineIds, bindingsPerValue: 1, fixedBindings: 8 })) {
         rows.push(...await readRows({ in: [...ids] }));
     } else rows.push(...await readRows({ not: null }));
-    return rows.filter(row => isManagedMachineObservedAsleep(row) && canHomeStartManagedMachine(row));
+    return rows.filter(row => isManagedMachineObservedAsleep(row) && canHomeWakeForAcceptedWork(row));
 }
 
 function asleepSince(row: StoredManagedMachine): number {

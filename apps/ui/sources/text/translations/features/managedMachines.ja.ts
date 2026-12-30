@@ -1049,6 +1049,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `メッセージは待機中 · ${machine} の状態はまだ不明です`,
         presetAccessEnded: "このマシンのチームプリセットへのアクセス権がなくなりました。",
         presetAccessEndedDetail: "メッセージはキューに残ります。チーム管理者にアクセス権を依頼するか、マシンの管理者に起動を依頼してください。",
+        rentalOwnerWakeRequired: "このマシンをレンタルした人が起動する必要があります。",
         refusedDetail: "キューに残ります。このマシンを管理している人が起動するか、管理アクセスを付与できます。",
     },
     managedController: {

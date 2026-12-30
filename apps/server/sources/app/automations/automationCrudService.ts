@@ -1,3 +1,5 @@
+import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import { readManagedWakeTargetBindingInTx } from '@/app/machines/managed/managedWakeBinding';
 import type { PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { readRetainedAccountSelectionIssue } from "@happier-dev/protocol/plugins/actions/v2";
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -7770,6 +7772,7 @@ export async function getAutomationRun(params: {
     accountId: string;
     automationId: string;
     runId: string;
+    includeManagedRentalWakeHold?: boolean;
 }): Promise<AutomationRunDetailItem | null> {
     return inReadSnapshot(async tx => {
         const row = await tx.automationRun.findFirst({
@@ -7797,8 +7800,10 @@ export async function getAutomationRun(params: {
                 where: { id: cloudDataViewId, accountId: params.accountId },
                 select: { viewArtifactId: true },
             }),
-            accountMode === 'e2ee' && isUnstartedRetainedAutomationRun(run, accountMode)
-                ? readAutomationRunDetailReadinessHoldInTx(tx, params.accountId, run) : null,
+            readAutomationRunDetailReadinessHoldInTx(tx, params.accountId, run,
+                accountMode === 'e2ee' && isUnstartedRetainedAutomationRun(run, accountMode),
+                params.includeManagedRentalWakeHold === true && run.state === 'queued'
+                    && run.causeKind === 'trigger' && run.causeTriggerKind === 'schedule'),
         ]);
         return {
             ...run,
@@ -7815,9 +7820,21 @@ async function readAutomationRunDetailReadinessHoldInTx(
     tx: Tx,
     accountId: string,
     run: CauseRow & Readonly<{ id: string; automationId: string | null; executionInputEnvelope: string | null }>,
+    includeRetainedEncryptionHold: boolean,
+    includeManagedRentalWakeHold: boolean,
 ) {
-    if (run.executionInputEnvelope === null ? !retainedV2OriginKindForRun(run) : !readRetainedAutomationRunInput(run, 'e2ee')) return null;
+    const readEncryptionHold = includeRetainedEncryptionHold && (run.executionInputEnvelope === null
+        ? Boolean(retainedV2OriginKindForRun(run)) : Boolean(readRetainedAutomationRunInput(run, 'e2ee')));
+    if (!includeManagedRentalWakeHold && !readEncryptionHold) return null;
     const targets = await readWorkflowRunMachineTargetsInTx(tx, { accountId, run });
+    const selected = targets.length === 1 ? targets[0] : undefined;
+    if (includeManagedRentalWakeHold && selected) {
+        const binding = await readManagedWakeTargetBindingInTx(tx, { actorAccountId: accountId, machineId: selected.machineId });
+        if (binding?.wakeState === 'asleep' && binding.rentalWakeOwnerAccountId) {
+            return { reason: MANAGED_RENTAL_OWNER_WAKE_REQUIRED, ownerAccountId: binding.rentalWakeOwnerAccountId, machineId: selected.machineId } as const;
+        }
+    }
+    if (!readEncryptionHold) return null;
     if (run.executionInputEnvelope === null) {
         const prepared = await prepareUnstartedPredecessorInputTx(tx, {
             accountId, candidate: run, accountMode: 'e2ee',
@@ -7825,7 +7842,6 @@ async function readAutomationRunDetailReadinessHoldInTx(
         });
         if (!prepared?.predecessorInput) return null;
     }
-    const selected = targets.length === 1 ? targets[0] : undefined;
     const machine = selected?.custodianAccountId === accountId && selected.installationId
         ? { machineId: selected.machineId, installationId: selected.installationId } : undefined;
     return await readRetainedAutomationRunHoldInTx(tx, { accountId, machine });

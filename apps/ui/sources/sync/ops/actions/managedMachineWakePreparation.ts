@@ -1,4 +1,5 @@
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps, HostReviewedChildrenDomainPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { prepareManagedMachineWakeChildren, prepareManagedStartForMessage, ManagedMachineControllerError, type ManagedWakePreparationReads } from '@happier-dev/cli-common/machines/managed';
@@ -35,7 +36,7 @@ export async function prepareUiManagedMachineWake(
     if (request.machineRuntimeDemand.target.kind === 'managed-machine') return null;
     if (!account) return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
     // An Embed or somebody a Session is shared with can't wake its owner's computer; the Home takes the Action to it.
-    if (request.machineRuntimeDemand.target.kind === 'session' && request.actionId !== 'session.message.send') {
+    if (request.machineRuntimeDemand.target.kind === 'session' && request.actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1) {
         if (account.credentialAuthorityKind === 'api_token') return null;
         const state = storage.getState();
         const session = areServerAccountScopesEqual(state.profileScope, account.accountLifetime.scope)
@@ -44,9 +45,29 @@ export async function prepareUiManagedMachineWake(
     }
     // The Home can't start such a computer for a message; this device may hold the key.
     if (request.machineRuntimeDemand.activation === 'accepted-input' && request.machineRuntimeDemand.target.kind === 'session') {
-        const target = readMachineControlTargetForSession({ ...account.accountLifetime.scope, sessionId: request.machineRuntimeDemand.target.sessionId });
-        const machine = target && resolveServerScopedMachine(storage.getState(), account.serverId, target.machineId);
-        if (machine && isMachineAwayUntilOwnDeviceStartsIt(account.accountLifetime.scope, machine)) {
+        const { sessionId } = request.machineRuntimeDemand.target;
+        const state = storage.getState();
+        const target = readMachineControlTargetForSession({ ...account.accountLifetime.scope, sessionId });
+        const machine = target && resolveServerScopedMachine(state, account.serverId, target.machineId);
+        const runtime = machine?.managedInputRuntime;
+        if (machine?.rentalWakeOwnerAccountId) {
+            const session = areServerAccountScopesEqual(state.profileScope, account.accountLifetime.scope)
+                ? state.sessions[sessionId] : undefined;
+            if (runtime?.wakeState === 'asleep' && machine.rentalWakeOwnerAccountId === account.accountId
+                && composerSend && request.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+                && request.context.surface === 'ui' && request.context.authority === 'present_user'
+                && request.approvalReplay !== true && account.credentialAuthorityKind !== 'api_token'
+                && session && !isSessionAccessRecipient(session.access, session.accessLevel)) {
+                const prepared = await prepareManagedStartForMessage(request, machine.id, createUiManagedMachineWakeReads(account, undefined, true),
+                    execution => executeUiManagedMachineRuntimeDemand(execution, account));
+                // No controller is the shared preparation's answer when its person disabled wake on input.
+                // The ordinary delivery path can still keep that input at its Home.
+                if (prepared && 'ok' in prepared && prepared.errorCode === 'target_unavailable'
+                    && prepared.failureCause?.phase === 'machines.managed.wake'
+                    && 'nativeErrorReason' in prepared.failureCause && prepared.failureCause.nativeErrorReason === 'no_controller') return null;
+                return prepared;
+            }
+        } else if (machine && isMachineAwayUntilOwnDeviceStartsIt(account.accountLifetime.scope, machine)) {
             // Files go to the computer itself, so it has to run before they can be sent.
             return prepareManagedStartForMessage(request, machine.id, createUiManagedMachineWakeReads(account),
                 withFiles ? execution => executeUiManagedMachineRuntimeDemand(execution, account) : undefined);
@@ -55,7 +76,7 @@ export async function prepareUiManagedMachineWake(
     // An active mounted own-Account Session already has push-current target facts
     // in storage, and accepted-input wake preparation returns null anyway. Home's
     // execution-authorization and the daemon's send owner still enforce live authority.
-    if (composerSend && request.actionId === 'session.message.send' && request.context.surface === 'ui'
+    if (composerSend && request.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && request.context.surface === 'ui'
         && request.approvalReplay !== true && request.machineRuntimeDemand.activation === 'accepted-input'
         && request.machineRuntimeDemand.target.kind === 'session') {
         const state = storage.getState();
@@ -89,7 +110,7 @@ export async function prepareUiManagedMachineWake(
         }
     }
     let facts: ReturnType<typeof projectSessionMessageTarget> | undefined;
-    const captureTarget = request.actionId === 'session.message.send' ? (read: SessionTargetRead) => {
+    const captureTarget = request.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? (read: SessionTargetRead) => {
         facts = projectSessionMessageTarget(read);
     } : undefined;
     const result = await prepareManagedMachineWakeChildren(request,
@@ -155,6 +176,7 @@ type SessionTargetRead = Awaited<ReturnType<typeof readMachineControlTargetForSe
 /** Preparation resolves the captured Home's exact Session target once. */
 export function createUiManagedMachineWakeReads(account: LazyActionAccountContext,
     captureTarget?: (read: SessionTargetRead) => void,
+    structuralRead = false,
 ): ManagedWakePreparationReads {
     return {
         readMachineTarget: async (machineId, context) => {
@@ -205,6 +227,8 @@ export function createUiManagedMachineWakeReads(account: LazyActionAccountContex
                 const result = await createManagedMachineActionClient({ request: account.request }).execute('machines.managed.get', target,
                     { signal: context.signal });
                 account.assertCurrent();
+                // A Broker rental's signed Wake uses its existing Home control and needs no sealed preset content.
+                if (structuralRead) return unwrapManagedMachineReadV1(result);
                 const [opened] = await openManagedMachineReadSnapshots(account.accountLifetime.scope, [result], context.signal);
                 account.assertCurrent();
                 return opened ?? null;

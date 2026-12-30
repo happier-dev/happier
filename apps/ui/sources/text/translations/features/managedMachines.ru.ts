@@ -1050,6 +1050,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `Сообщение в очереди · состояние ${machine} пока неизвестно`,
         presetAccessEnded: "Доступ к командному пресету этой машины закончился.",
         presetAccessEndedDetail: "Сообщение остаётся в очереди. Попросите доступ у администратора команды или попросите того, кто управляет машиной, запустить её.",
+        rentalOwnerWakeRequired: "Эту машину должен разбудить тот, кто её арендовал.",
         refusedDetail: "Оно остаётся в очереди. Тот, кто управляет машиной, может запустить её или дать вам доступ на управление.",
     },
     managedController: {

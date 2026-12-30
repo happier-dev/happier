@@ -232,6 +232,7 @@ export type UpdateEvent = {
     type: 'new-machine';
     managedMachineRef: ManagedMachineRefV1 | null;
     managedInputRuntime?: ManagedMachineInputRuntimeV1 | null;
+    rentalWakeOwnerAccountId?: string | null;
     devcontainerChild?: DevcontainerChildProjectionV1 | null;
     keyBasis?: MachineKeyBasisV1;
     kind?: MachineKind;
@@ -259,6 +260,7 @@ export type UpdateEvent = {
     type: 'update-machine';
     managedMachineRef?: ManagedMachineRefV1 | null;
     managedInputRuntime?: ManagedMachineInputRuntimeV1 | null;
+    rentalWakeOwnerAccountId?: string | null;
     devcontainerChild?: DevcontainerChildProjectionV1 | null;
     keyBasis?: MachineKeyBasisV1;
     machineId: string;

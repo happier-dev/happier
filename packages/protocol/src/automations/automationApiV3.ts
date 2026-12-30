@@ -1,3 +1,4 @@
+import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '../machines/managed/managedRefusalCodeV1.js';
 import { SignedBrokerPressV1Schema } from '../broker/brokerJobV1.js';
 import { BrokerPermissionRefV1Schema, BrokerPermissionPublicKeyV1Schema, BrokerScheduledJobV1Schema } from '../broker/brokerPermissionV1.js';
 import { BrokerRentalStartV1Schema, BrokerRentalWorkflowRunV1Schema } from '../broker/brokerRentalStartV1.js';
@@ -1995,10 +1996,14 @@ function addWorkflowRunCorrespondenceIssue(value: Readonly<{ id: string; workflo
   }
 }
 
-/** Presentation-only hold produced by Home for an admitted, unstarted retained Run. */
+/** Opt-in before sending the rental variant to clients with a closed hold union. */
+export const AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY = 'includeManagedRentalWakeHold';
+
+/** Presentation-only hold produced by Home for an admitted, queued Run. */
 export const AutomationRunReadinessHoldV1Schema = lazyZodSchema(() => z.discriminatedUnion('reason', [
   z.strictObject({ reason: z.literal('recipient_unavailable'), recipientReason: AccountRecipientEnvelopeUnavailableReasonSchema }),
   z.strictObject({ reason: z.literal('machine_delivery_pending'), machineId: IDENTIFIER_SCHEMA }),
+  z.strictObject({ reason: z.literal(MANAGED_RENTAL_OWNER_WAKE_REQUIRED), machineId: IDENTIFIER_SCHEMA, ownerAccountId: IDENTIFIER_SCHEMA }),
 ]));
 export type AutomationRunReadinessHoldV1 = z.infer<typeof AutomationRunReadinessHoldV1Schema>;
 

@@ -29,7 +29,9 @@ import { buildMachineScopedSocketAuth } from '@happier-dev/protocol/machines/own
 import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import { HostedRestrictedRunDeliveryV2Schema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '@happier-dev/protocol/testing/accountScopedCipherFixtures';
+import { MACHINE_RENTAL_WAKE_OWNER_QUERY_V1, MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY, AutomationV3RunDetailSchema, HostedRestrictedRunDeliveryV2Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -42,6 +44,8 @@ import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { requireAccountSealCurrentnessProofV1, projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
@@ -100,10 +104,22 @@ import { sweepHomeBrokerRentalLeases } from '@/app/deployments/privateBroker/hom
 import { readBrokerComputersOfEndedRuns, startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { auth } from '@/app/auth/auth';
+import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { listDaemonAssignments } from '@/app/automations/automationAssignmentService';
+import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
+import { sessionRoutes } from '@/app/api/routes/session/sessionRoutes';
+import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
+import { writeSessionRuntimeMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { registerAndPersistRestrictedBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '../../../../../cli/src/auth/restrictedBootstrapEnrollment';
+import { encrypt } from '../../../../../cli/src/api/encryption';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '../../../../../cli/src/api/clientCompatibility/cliClientCompatibility';
+import { createTestMetadata } from '../../../../../cli/src/testkit/backends/sessionMetadata';
 import { runRemoteTerminalEnrollment } from '../../../../../cli/src/auth/remoteTerminalEnrollment';
 import { readManagedEnrollmentInputFromStdin } from '../../../../../cli/src/cli/commands/auth/enrollRemote';
 import { resolveCliHomeTarget } from '../../../../../cli/src/server/homeTarget';
@@ -121,8 +137,20 @@ import { admitHostedPresetSandbox, enrollHostedPresetSandboxInTx } from './hoste
 import { storeOpaquePresetLaunch } from './managedRows';
 import { getMachinePreset } from './machinePresetService';
 
-vi.mock('socket.io-client', async original =>
-    (await import('../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
+const appSocketTransport = vi.hoisted(() => ({ home: undefined as { origin: string; loopback: string } | undefined }));
+vi.mock('socket.io-client', async original => {
+    const { createSocketIoClientBoundary } = await import('../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness');
+    const cold = await createSocketIoClientBoundary(original);
+    const { io } = await original<typeof import('socket.io-client')>();
+    const dial = (...args: Parameters<typeof io>) => {
+        const [origin, options] = args;
+        const home = appSocketTransport.home;
+        return home && typeof origin === 'string' && new URL(origin).origin === home.origin
+            ? io(home.loopback, options) : cold.io(...args);
+    };
+    const factory = Object.assign(dial, cold.io, { io: dial, connect: dial });
+    return { ...cold, io: factory, connect: factory, default: factory };
+});
 
 const embeddedApp = vi.hoisted(() => ({ config: undefined as object | undefined }));
 vi.mock('expo-modules-core', async original => {
@@ -193,7 +221,7 @@ describe('a Broker-made computer\'s first start', () => {
         contentRoot: Uint8Array;
         /** The daemon takes its Run. Reaching the coordinator is the first step starting. */
         run(): Promise<Readonly<{ directory?: unknown; result: unknown; accounts?: unknown }>>;
-    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'schedule' | 'schedule-delete' | 'manual' | 'manual-renew' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-lost' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-terms' | 'manual-ssh-restart' = 'legacy') {
+    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'schedule' | 'schedule-delete' | 'manual' | 'manual-renew' | 'manual-input-wake' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-lost' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-terms' | 'manual-ssh-restart' = 'legacy') {
         await withConfiguredDaemonTestHome({ prefix: 'happier-broker-creation-setup-guest-' }, async () => {
             const homeId = `srv_${'r'.repeat(32)}`;
             const harness = await createLightSqliteHarness({
@@ -226,6 +254,7 @@ describe('a Broker-made computer\'s first start', () => {
             let restoreFirstClock = () => {};
             let readNativeTtl: (id: string) => number | undefined = () => undefined;
             let readNativeState: (id: string) => string | undefined = () => undefined;
+            let announceGuestAvailable: (() => void) | undefined;
             let advanceFirstClock = (_at: number) => {};
             closeBroker.push(() => restoreFirstClock());
             try {
@@ -296,12 +325,17 @@ describe('a Broker-made computer\'s first start', () => {
                 registerExternalActionRoutes(app);
                 registerHomeBrokerRoutes(app);
                 if (mode === 'manual-terms') registerHomeComputeRoutes(app);
-                if (realSsh) registerKeyChallengeAuthRoute(app);
+                if (realSsh || mode === 'manual-input-wake') registerKeyChallengeAuthRoute(app);
                 const continuityStore = createSimpleCacheHomeConnectionDescriptorContinuityStore();
                 machinesRoutes(app, { resolveHomeConnectionDescriptor: async () => await readHomeConnectionDescriptor({
                     env: await readHomeConfigEnv(), continuityStore, visibility: 'authenticated',
                 }) });
                 accountRoutes(app);
+                if (mode === 'manual-input-wake') {
+                    changesRoutes(app);
+                    sessionRoutes(app);
+                    sessionPendingRoutes(app);
+                }
                 automationRoutes(app);
                 featuresRoutes(app, { homeConnectionDescriptorContinuityStore: continuityStore });
                 if (manual) closeBroker.push(startSocket(app));
@@ -402,7 +436,8 @@ describe('a Broker-made computer\'s first start', () => {
                                     socket.connect();
                                 });
                                 guestStage = 'socket connected';
-                                socket.emit('machine-alive', { machineId: enrolled, time: Date.now() });
+                                announceGuestAvailable = () => socket.emit('machine-alive', { machineId: enrolled, time: Date.now() });
+                                announceGuestAvailable();
                                 await expect.poll(async () => (await db.machine.findUniqueOrThrow({ where: { id: enrolled } })).active)
                                     .toBe(true);
                                 guestStage = 'online';
@@ -571,6 +606,7 @@ describe('a Broker-made computer\'s first start', () => {
                             web.sandboxes.delete(sandbox[0]);
                         },
                         loseProviderConnection: () => { web.state.isDown = true; },
+                        readProviderWakes: () => web.calls.filter(call => call.startsWith('POST /api/v1/sandboxes/') && call.endsWith('/resume')).length,
                     };
                 }
                 const rentalControls = async (
@@ -589,7 +625,7 @@ describe('a Broker-made computer\'s first start', () => {
                 };
                 async function proveManualAppStart() {
                     const { key, origin, receiptPublicKey, enrolledEntries, store, providerResourceIds, editTerms,
-                        loseProviderComputer, loseProviderConnection } = await prepareBrokerProviders();
+                        loseProviderComputer, loseProviderConnection, readProviderWakes } = await prepareBrokerProviders();
                     const homeHost = 'home.example.test';
                     const homeOrigin = docker ? await (async () => {
                         const tls = await createEphemeralTlsServerFixture({ additionalDnsNames: [homeHost] });
@@ -609,6 +645,11 @@ describe('a Broker-made computer\'s first start', () => {
                         for (const [name, value] of Object.entries(await docker.env(tls.caCertificatePath, origin.origin))) vi.stubEnv(name, value);
                         return origin.origin;
                     })() : await startHttpsTestTransport(app, closeBroker, homeHost);
+                    if (mode === 'manual-input-wake') {
+                        // The fixture TLS proxy forwards HTTP. Route the App's real push connection to the same Home listener.
+                        appSocketTransport.home = { origin: homeOrigin, loopback: serverHttpBaseUrl };
+                        closeBroker.push(() => { appSocketTransport.home = undefined; });
+                    }
                     // Map the fixture hostname to the listener at the transport boundary, preserving the signed TLS origin.
                     const previousDispatcher = getGlobalDispatcher();
                     const resolveFixtureAddress: LookupFunction = (hostname, options, callback) =>
@@ -1145,6 +1186,190 @@ describe('a Broker-made computer\'s first start', () => {
                             const hold = await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } });
                             expect(hold.status).toBe(gone ? 'settled' : 'reserved');
                             expect(await currentHolds()).toBe(gone ? 0 : 1);
+                        } else if (mode === 'manual-input-wake') {
+                            const { read, press } = await rentalControls(secondAccount, pressedManagedId);
+                            expect(await press(MANAGED_POWER_SET_ACTION_ID_V1, 'stop')).toMatchObject({ ok: true });
+                            expect(await sweep()).toEqual([]);
+                            expect(await sweep()).toEqual([]);
+                            expect((await read()).machine).toMatchObject({ hostedLifecycle: { state: 'stopped' } });
+                            await db.machine.update({ where: { id: wantedMachineId }, data: { active: false, lastActiveAt: new Date(0) } });
+
+                            const { sync } = await import('../../../../../ui/sources/sync/sync');
+                            const { apiSocket } = await import('../../../../../ui/sources/sync/api/session/apiSocket');
+                            let appConnection: string | undefined;
+                            const stopWatchingAppConnection = apiSocket.onStatusChange(status => { appConnection = status; });
+                            closeBroker.push(stopWatchingAppConnection);
+                            await expect.poll(() => appConnection, { timeout: 15_000 }).toBe('connected');
+                            const { storage } = await import('../../../../../ui/sources/sync/domains/state/storage');
+                            const { submitUiSessionMessage } = await import('../../../../../ui/sources/sync/ops/actions/submitSessionMessage');
+                            const { createSyncBackedSubmitPort } = await import('../../../../../ui/sources/sync/domains/session/input/syncBackedSubmitPort');
+                            const dataKey = randomBytes(32);
+                            const store = (value: object) => Buffer.from(encrypt(dataKey, 'dataKey', value)).toString('base64');
+                            const owner = second.credentials;
+                            const ownerHeaders = { authorization: `Bearer ${owner.token}`,
+                                ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
+                            const metadata = createTestMetadata({ machineId: wantedMachineId, path: '/work', flavor: 'claude',
+                                claudeSessionId: randomUUID(), lifecycleState: 'running' });
+                            const agentState = { controlledByUser: false, requests: {}, completedRequests: {} };
+                            const ownerMetadata = createSessionOwnerMetadataV1({ metadata });
+                            if (!ownerMetadata.ok) throw new Error('The Session fixture must supply supported owner metadata');
+                            const created = await app.inject({ method: 'POST', url: '/v1/sessions', headers: ownerHeaders, payload: {
+                                tag: randomUUID(), encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+                                sharedMetadata: { ciphertext: store(projectSessionSharedMetadataV1({ metadata, agentState })) },
+                                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: ownerMetadata.ownerMetadata,
+                                    material: { type: 'contentRoot', contentRoot: rotatedRoot }, randomBytes,
+                                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: Date.now() }),
+                                }),
+                                agentState: store(agentState),
+                                dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ dataKey, contentRoot: rotatedRoot,
+                                    purpose: 'session', randomBytes })),
+                            } });
+                            expect(created.statusCode, created.body).toBe(200);
+                            const sessionId: string = created.json().session.id;
+                            const pendingPath = `/v2/sessions/${sessionId}/pending`;
+                            expect(await inTx(tx => writeSessionRuntimeMachineTargetInTx(tx, { id: sessionId }, {
+                                homeId, accountId, sessionId, machineId: wantedMachineId, installationId: installation.installationId,
+                            }))).toBe(true);
+                            await db.accessKey.create({ data: { accountId, sessionId, machineId: wantedMachineId, data: 'test-key' } });
+                            await sync.refreshMachines({ serverId: second.serverId, machineId: wantedMachineId });
+                            const tokenId = randomUUID();
+                            const unattended = await auth.createApiToken({ accountId, tokenId,
+                                label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'Pending input'),
+                                grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                                    actions: { families: [], ids: [SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1] },
+                                    targets: { sessions: [sessionId], machines: [] },
+                                }),
+                            });
+                            const request = async (method: 'GET' | 'POST', payload?: object) => await app.inject({
+                                method, url: pendingPath, ...(payload ? { payload } : {}),
+                                headers: { ...ownerHeaders, authorization: `Bearer ${unattended.token}` },
+                            });
+                            const queued = await request('POST', { localId: 'without-device', messageRole: 'user', content: { t: 'encrypted',
+                                c: store({ role: 'user', content: { type: 'text', text: 'Without a device' } }) },
+                                requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true });
+                            expect(queued.statusCode, queued.body).toBe(200);
+                            const listed = await request('GET');
+                            expect(listed.statusCode, listed.body).toBe(200);
+                            expect.soft(listed.json()).toMatchObject({ pending: [expect.objectContaining({
+                                localId: 'without-device', activationHoldReason: 'managed_rental_owner_wake_required',
+                            })] });
+                            expect(readNativeState(pressedManagedId)).toBe('archived');
+
+                            const admittedAt = new Date();
+                            const dueAt = new Date(admittedAt.getTime() - 1_000);
+                            const scheduled = await db.automation.create({ data: {
+                                id: randomUUID(), accountId, name: 'Scheduled rental work', enabled: true,
+                                targetType: 'existing_session', templateVersion: 3,
+                                templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
+                                assignments: { create: { machineId: wantedMachineId, enabled: true } },
+                                triggers: { create: { id: randomUUID(), kind: 'schedule', enabled: true,
+                                    scheduleKind: 'interval', everyMs: 60_000, nextRunAt: dueAt } },
+                            }, select: { id: true, triggers: { select: { id: true, revision: true } } } });
+                            const assignments = await listDaemonAssignments({ accountId, machineId: wantedMachineId, includeAssignmentResidency: true });
+                            expect.soft(assignments).toEqual(expect.arrayContaining([
+                                expect.objectContaining({ automation: expect.objectContaining({ id: scheduled.id }), keepsMachineInUse: true }),
+                            ]));
+                            const trigger = scheduled.triggers[0]!;
+                            const occurrence = await inTx(tx => admitDueAutomationScheduleTriggerTx({ tx, triggerId: trigger.id,
+                                expectedRevision: trigger.revision, expectedNextRunAt: dueAt, now: admittedAt }));
+                            expect(occurrence).toMatchObject({ kind: 'admitted', run: { state: 'queued', attempt: 0 } });
+                            if (occurrence?.kind !== 'admitted') throw new Error('Expected the scheduled Run');
+                            const detailPath = `/v3/automations/${scheduled.id}/runs/${occurrence.run.id}`;
+                            const readAsOwner = async (path: string) => await app.inject({ method: 'GET', url: path,
+                                headers: ownerHeaders });
+                            const legacyDetail = await readAsOwner(detailPath);
+                            expect(legacyDetail.statusCode, legacyDetail.body).toBe(200);
+                            expect(AutomationV3RunDetailSchema.parse(legacyDetail.json())).not.toHaveProperty('retainedReadinessHold');
+                            const scheduleDetail = await readAsOwner(`${detailPath}?${AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY}=1`);
+                            expect(scheduleDetail.statusCode, scheduleDetail.body).toBe(200);
+                            expect(AutomationV3RunDetailSchema.parse(scheduleDetail.json())).toMatchObject({ state: 'queued',
+                                retainedReadinessHold: { reason: 'managed_rental_owner_wake_required', ownerAccountId: accountId, machineId: wantedMachineId } });
+                            expect(readProviderWakes()).toBe(0);
+
+                            const machinePath = `/v1/machines/${wantedMachineId}`;
+                            const legacyMachine = await readAsOwner(machinePath);
+                            expect(legacyMachine.statusCode, legacyMachine.body).toBe(200);
+                            const legacyMachineRow = MachinePublishedRowWireV1Schema.parse(legacyMachine.json().machine);
+                            expect(legacyMachineRow).not.toHaveProperty('rentalWakeOwnerAccountId');
+                            const currentMachine = await readAsOwner(`${machinePath}?${MACHINE_RENTAL_WAKE_OWNER_QUERY_V1}=1`);
+                            expect(currentMachine.statusCode, currentMachine.body).toBe(200);
+                            const projectedMachine = MachinePublishedRowWireV1Schema.parse(currentMachine.json().machine);
+                            expect(projectedMachine).toMatchObject({ rentalWakeOwnerAccountId: accountId, managedInputRuntime: { wakeState: 'asleep' } });
+                            expect(projectedMachine.managedInputRuntime).toEqual(legacyMachineRow.managedInputRuntime);
+
+                            // The composer and exact Account requests use the same installed sign-in.
+                            const { TokenStorage } = await import('../../../../../ui/sources/auth/storage/tokenStorage');
+                            const credentials = await TokenStorage.getCredentialsForServerUrl(second.home.serverUrl, { serverId: second.serverId });
+                            if (!credentials) throw new Error('Expected the installed Home credential');
+                            const { syncSwitchServer } = await import('../../../../../ui/sources/sync/sync');
+                            const { getActiveServerSnapshot } = await import('../../../../../ui/sources/sync/domains/server/serverRuntime');
+                            await syncSwitchServer(credentials, getActiveServerSnapshot());
+                            await sync.refreshMachines({ serverId: second.serverId, machineId: wantedMachineId });
+                            const opened = await sync.ensureSessionVisibleForMessageRoute(sessionId, {
+                                serverId: second.serverId, hydrateMessages: false, forceRefresh: true,
+                            });
+                            expect(opened).toMatchObject({ kind: 'available' });
+                            const session = storage.getState().sessions[sessionId];
+                            expect(session?.ownerMetadataView).toMatchObject({ machineId: wantedMachineId });
+                            if (!session) throw new Error('Expected the App to open the rental Session');
+                            const inputLifetime = new AbortController();
+                            closeBroker.push(() => inputLifetime.abort());
+                            const send = (localId: string) => submitUiSessionMessage(createSyncBackedSubmitPort(), {
+                                sessionId, session, serverId: second.serverId, accountLifetime: secondAccount.accountLifetime,
+                                localId, text: 'Continue', configuredMode: 'server_pending', callerSurface: 'session_composer',
+                                actionContext: { surface: 'ui', signal: inputLifetime.signal },
+                                sessionInactiveResumePolicy: 'online_only', resumeCapabilityOptions: { accountSettings: storage.getState().settings },
+                            });
+                            expect(readProviderWakes()).toBe(0);
+                            let settled: PromiseSettledResult<Awaited<ReturnType<typeof send>>> | undefined;
+                            const sent = send('sent-from-app').then(
+                                value => settled = { status: 'fulfilled', value },
+                                reason => settled = { status: 'rejected', reason },
+                            );
+                            await expect.poll(async () => Promise.race([sent, Promise.resolve(readNativeState(pressedManagedId))]), { timeout: 15_000 })
+                                .toBe('ready');
+                            expect(readProviderWakes()).toBe(1);
+                            expect(await db.sessionPendingMessage.count({ where: { sessionId, localId: 'sent-from-app' } })).toBe(0);
+                            expect(announceGuestAvailable).toBeTypeOf('function');
+                            announceGuestAvailable!();
+                            await expect.poll(async () => (await db.machine.findUniqueOrThrow({ where: { id: wantedMachineId } })).active).toBe(true);
+                            await expect.poll(async () => (await read()).machine.observation?.power, { timeout: 15_000 }).toBe('running');
+                            await sync.refreshMachines({ serverId: second.serverId, machineId: wantedMachineId });
+                            await expect.poll(() => settled !== undefined, { timeout: 15_000 }).toBe(true);
+                            const outcome = await sent;
+                            if (outcome.status === 'rejected') throw outcome.reason;
+                            if (outcome.value.type !== 'success') throw new Error(JSON.stringify(outcome.value));
+                            expect(outcome.value).toMatchObject({ persistence: 'pending', localId: 'sent-from-app' });
+                            expect(await db.sessionPendingMessage.count({ where: { sessionId, localId: 'sent-from-app' } })).toBe(1);
+                            expect(readProviderWakes()).toBe(1);
+                            const afterWake = await readAsOwner(`${detailPath}?${AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY}=1`);
+                            expect(afterWake.statusCode, afterWake.body).toBe(200);
+                            expect(AutomationV3RunDetailSchema.parse(afterWake.json())).not.toHaveProperty('retainedReadinessHold');
+
+                            expect(await press(MANAGED_POWER_SET_ACTION_ID_V1, 'stop')).toMatchObject({ ok: true });
+                            expect(await sweep()).toEqual([]);
+                            expect(await sweep()).toEqual([]);
+                            expect((await read()).machine).toMatchObject({ hostedLifecycle: { state: 'stopped' } });
+                            const { executeManagedMachineNativeAction } = await import('../../../../../ui/sources/sync/api/machines/managedMachineOrigination');
+                            const updateWakePreference = async (wakeOnAcceptedMessage: boolean) => {
+                                const current = (await read()).machine;
+                                expect(await executeManagedMachineNativeAction({ account: secondAccount,
+                                    actionId: MANAGED_RETENTION_UPDATE_ACTION_ID_V1,
+                                    context: { surface: 'ui', authority: 'present_user', actionRequestId: randomUUID() },
+                                    input: { homeId, managedId: pressedManagedId, expectedIntentRevision: current.intentRevision,
+                                        retention: current.retention, wakeOnAcceptedMessage },
+                                })).toMatchObject({ ok: true });
+                                await sync.refreshMachines({ serverId: second.serverId, machineId: wantedMachineId });
+                            };
+                            await updateWakePreference(false);
+                            await expect(send('without-auto-wake')).resolves.toMatchObject({ type: 'success', persistence: 'pending', localId: 'without-auto-wake' });
+                            expect(await db.sessionPendingMessage.count({ where: { sessionId, localId: 'without-auto-wake' } })).toBe(1);
+                            expect(readNativeState(pressedManagedId)).toBe('archived');
+                            expect(readProviderWakes()).toBe(1);
+                            await updateWakePreference(true);
+                            loseProviderComputer(pressedManagedId);
+                            await expect(send('app-wake-refused')).rejects.toMatchObject({ code: 'managed_not_found' });
+                            expect(await db.sessionPendingMessage.count({ where: { sessionId, localId: 'app-wake-refused' } })).toBe(0);
                         } else if (mode === 'manual-ordinary') {
                             const { read, press } = await rentalControls(secondAccount, pressedManagedId);
                             expect(await press(MANAGED_POWER_SET_ACTION_ID_V1, 'stop')).toMatchObject({ ok: true });
@@ -1612,6 +1837,10 @@ describe('a Broker-made computer\'s first start', () => {
 
     it.each(['manual-wake-absent', 'manual-wake-unconfirmed'] as const)('reports a signed App Wake immediately (%s)', async mode => {
         await onBrokerGuest(async () => {}, [], mode);
+    }, 120_000);
+
+    it('holds a rental message from an unattended client and signs one Wake from the App Send', async () => {
+        await onBrokerGuest(async () => {}, [], 'manual-input-wake');
     }, 120_000);
 
     it('stops, wakes and deletes an ordinary rental from the App and shows its Broker retention', async () => {

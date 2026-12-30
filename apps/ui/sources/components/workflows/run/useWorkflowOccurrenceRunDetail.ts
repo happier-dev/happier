@@ -153,7 +153,7 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
     const readinessHold = directDetailIsCurrent && directDetail.detail.state === 'queued'
         ? directDetail.detail.retainedReadinessHold : undefined;
     const heldMachineId = React.useRef<string | undefined>(undefined);
-    heldMachineId.current = readinessHold?.reason === 'machine_delivery_pending' ? readinessHold.machineId : undefined;
+    heldMachineId.current = readinessHold && 'machineId' in readinessHold ? readinessHold.machineId : undefined;
     const readNotCurrent = React.useRef(false);
     readNotCurrent.current = loadFailed || directDetail === null;
     const cancelling = cancellingState.generation === routeGeneration && cancellingState.value;

@@ -17,7 +17,7 @@ import { log } from "@/utils/logging/log";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { auth } from "@/app/auth/auth";
 import { isMachineCliSignIn, readEndedMachineSignInIdsInTx } from "@/app/auth/accountSignIns";
-import { MACHINE_PAIRING_STATUS_QUERY_V1 } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
+import { MACHINE_PAIRING_STATUS_QUERY_V1, MACHINE_RENTAL_WAKE_OWNER_QUERY_V1 } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -64,6 +64,7 @@ import {
     serializeAccessibleMachineRow,
     MACHINE_HOST_FACTS_HTTP_PROJECTION,
     serializeMachineHostFacts,
+    serializeManagedRentalWakeOwner,
     type MachineSerializationRow,
 } from "@/app/machines/machineSerialization";
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
@@ -157,7 +158,8 @@ async function readRunnerClaimsInTx(tx: Tx, creatorAccountId: string,
     return claims;
 }
 
-const machinePairingStatusQuery = { [MACHINE_PAIRING_STATUS_QUERY_V1]: z.optional(z.literal('1')) };
+const machineReadProjectionQuery = { [MACHINE_PAIRING_STATUS_QUERY_V1]: z.optional(z.literal('1')),
+    [MACHINE_RENTAL_WAKE_OWNER_QUERY_V1]: z.optional(z.literal('1')) };
 
 async function readAccessibleMachineProjectionsInTx(
     tx: Tx,
@@ -210,6 +212,8 @@ async function readAccessibleMachineProjectionsInTx(
         ...(input.includeOwnInstallationProof ? { includeInstallationKeySelfBinding: true as const } : {}),
         ...(input.admission ? { admission: input.admission } : {}),
         ...(schedulesRecipientRepair ? { includeRecipientWork: schedulesTerminalRepair ? 'owned' : true } : {}) });
+    const includeRentalWakeOwner = input.request.query != null && typeof input.request.query === 'object'
+        && MACHINE_RENTAL_WAKE_OWNER_QUERY_V1 in input.request.query && input.request.query[MACHINE_RENTAL_WAKE_OWNER_QUERY_V1] === '1';
     const wantsPairingStatus = input.projection === undefined && schedulesAccountRepair && !externalActionExecutionAuthorized
         && input.request.query != null && typeof input.request.query === 'object'
         && MACHINE_PAIRING_STATUS_QUERY_V1 in input.request.query
@@ -263,15 +267,17 @@ async function readAccessibleMachineProjectionsInTx(
                 installationXWingKeySignature: machine.installationXWingKeySignature,
                 installationBinding: preparedBirth ? machine.installationBinding : undefined,
             }) : undefined;
+        const serialized = serializeAccessibleMachineRow(machine, {
+            ...opening,
+            ...(sessionStart === 'scoped' || sessionStart === 'run_only' ? { access: { ...opening.access, sessionStart } } : {}),
+            devcontainerChild: children?.get(machine.id) ?? null,
+            deploymentApp: apps?.get(machine.id) ?? null,
+            omitBodies: input.projection === 'actionBootstrap',
+            recipientAccountStoredContentProtocolVersion: recipientProtocolVersion,
+        });
         const row = {
-            ...serializeAccessibleMachineRow(machine, {
-                ...opening,
-                ...(sessionStart === 'scoped' || sessionStart === 'run_only' ? { access: { ...opening.access, sessionStart } } : {}),
-                devcontainerChild: children?.get(machine.id) ?? null,
-                deploymentApp: apps?.get(machine.id) ?? null,
-                omitBodies: input.projection === 'actionBootstrap',
-                recipientAccountStoredContentProtocolVersion: recipientProtocolVersion,
-            }),
+            ...serialized,
+            ...(includeRentalWakeOwner ? { rentalWakeOwnerAccountId: serializeManagedRentalWakeOwner(machine, serialized.managedInputRuntime) } : {}),
             ...(accessClass ? { accessClass } : {}),
             ...(pairingRequiredIds.has(machineId) ? { pairingRequired: true as const } : {}),
             ...installationRecipient,
@@ -1395,7 +1401,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
     app.get('/v1/machines', {
         preHandler: app.authenticate,
         schema: {
-            querystring: z.object({ ...machinePairingStatusQuery, includeRevoked: z.optional(z.enum(['true', 'false'])),
+            querystring: z.object({ ...machineReadProjectionQuery, includeRevoked: z.optional(z.enum(['true', 'false'])),
                 revokedProjection: z.optional(z.literal('compact')),
                 daemonStateScope: z.optional(z.literal('active')),
                 sharedWithTeamId: z.optional(z.string().check(z.minLength(1))) }),
@@ -1511,7 +1517,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
     app.post('/v1/machines/read-batch', {
         preHandler: app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "machines") },
-        schema: { body: MachineReadBatchRequestV1Schema, querystring: z.object(machinePairingStatusQuery) },
+        schema: { body: MachineReadBatchRequestV1Schema, querystring: z.object(machineReadProjectionQuery) },
     }, async (request, reply) => {
         const ids = [...new Set(request.body.machineIds)];
         const mediaType = request.headers.accept;
@@ -1585,7 +1591,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             params: z.object({
                 id: z.string()
             }),
-            querystring: z.object(machinePairingStatusQuery),
+            querystring: z.object(machineReadProjectionQuery),
         }
     }, async (request, reply) => {
         const { id } = request.params;

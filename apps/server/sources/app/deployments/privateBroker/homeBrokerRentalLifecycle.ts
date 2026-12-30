@@ -41,7 +41,9 @@ export async function recordHomeBrokerRentalLease(homeId: string, hold: Readonly
                 const row = await tx.managedMachine.findUnique({ where: { id: hold.managedMachineId } });
                 const admission = row && readManagedAdmissionState(row.admittedInput).currentAdmission;
                 if (row && admission?.kind === 'control' && admission.request.requestId === wakeRequestId) {
-                    await updateManagedHostedLifecycleInTx(tx, row, { state: 'running', deleteAt: null });
+                    await updateManagedHostedLifecycleInTx(tx, row, { state: 'running', deleteAt: null }, {
+                        observation: { observedAt: startedAt.getTime(), availability: 'present', power: 'running', storage: 'retained' },
+                    });
                 }
             }
         } else {

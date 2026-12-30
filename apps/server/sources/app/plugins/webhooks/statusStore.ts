@@ -26,6 +26,7 @@ export async function readPluginWebhookDeliveryWakeV1(input: Readonly<{
     accountId: string;
     deliveryId: string;
     connectionWake?: boolean;
+    rentalWakeHold?: boolean;
 }>): Promise<PluginWebhookDeliveryWakeReadResultV1 | null> {
     return await inReadSnapshot(async (tx) => {
         const row = await tx.pluginWebhookDelivery.findFirst({
@@ -44,7 +45,9 @@ export async function readPluginWebhookDeliveryWakeV1(input: Readonly<{
         }) : null;
         const notice = readHostedTelegramNoticeReceipt(row.statusNoticeOutcome);
         const woke = Boolean(notice || (row.state === 'queued' && wake?.eligibleForWake));
-        if (input.connectionWake && (!woke || (row.repliedAt && Date.now() - row.repliedAt.getTime() >= 24 * 60 * 60 * 1000))) {
+        const rentalWakeOwnerAccountId = input.rentalWakeHold && row.state === 'queued'
+            ? wake?.rentalWakeOwnerAccountId : undefined;
+        if (input.connectionWake && ((!woke && !rentalWakeOwnerAccountId) || (row.repliedAt && Date.now() - row.repliedAt.getTime() >= 24 * 60 * 60 * 1000))) {
             return null;
         }
         const currentness = deriveAccountEncryptionCurrentnessFromRow(row.account);
@@ -73,7 +76,8 @@ export async function readPluginWebhookDeliveryWakeV1(input: Readonly<{
         return {
             deliveryId: input.deliveryId,
             stages,
-            machine: { machineId: row.targetMachineId, managedId: wake?.managedId ?? null, power: wake?.power ?? null },
+            machine: { machineId: row.targetMachineId, managedId: wake?.managedId ?? null, power: wake?.power ?? null,
+                ...(rentalWakeOwnerAccountId ? { rentalWakeOwnerAccountId } : {}) },
             incoming: incoming?.ok ? incoming.envelope : null,
             incomingConversation,
             statusNotice: notice && noticeText !== null ? {

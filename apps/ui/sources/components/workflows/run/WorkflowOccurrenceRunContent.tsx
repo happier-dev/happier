@@ -1,3 +1,4 @@
+import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { findLast } from '@/utils/findLast';
 import { AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE } from '@happier-dev/protocol/automations/event';
 import { describeWorkflowReplyHandoffProblem, nameMissingAgentProblem, resolveWorkflowRunProblemPresentation } from '../presentation/workflowProblemPresentation';
@@ -565,13 +566,18 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
         { name: claimedByLabel, canManage: canManageMachine(claimedByMachine) });
     const openAgentSetup = problem?.repair === 'agent_setup' && claimedByMachine && accountLifetime ? () => router.push(machinePageHref({
         door: 'rail', target: { machineId: claimedByMachine.id, serverId: accountLifetime.scope.serverId }, page: 'agents' }) as never) : undefined;
-    const heldMachineId = readinessHold?.reason === 'machine_delivery_pending' ? readinessHold.machineId : null;
+    const heldMachineId = readinessHold && 'machineId' in readinessHold ? readinessHold.machineId : null;
     const heldMachine = useServerScopedMachine(accountLifetime?.scope.serverId ?? '', heldMachineId ?? '');
     const readinessMessage = readinessHold?.reason === 'machine_delivery_pending'
         ? t('automations.detail.runDetail.waitForMachineEncryption')
-        : readinessHold?.recipientReason === 'encryption_setup_required'
-            ? t('automations.detail.runDetail.waitForAccountEncryptionSetup')
-            : readinessHold ? t('automations.detail.runDetail.waitForAccountEncryptionRepair') : null;
+        : readinessHold?.reason === MANAGED_RENTAL_OWNER_WAKE_REQUIRED
+            ? t('managedWake.rentalOwnerWakeRequired')
+            : readinessHold?.recipientReason === 'encryption_setup_required'
+                ? t('automations.detail.runDetail.waitForAccountEncryptionSetup')
+                : readinessHold ? t('automations.detail.runDetail.waitForAccountEncryptionRepair') : null;
+    const openHeldRental = readinessHold?.reason === MANAGED_RENTAL_OWNER_WAKE_REQUIRED && accountLifetime ? () => router.push(machinePageHref({
+        door: 'rail', target: { machineId: readinessHold.machineId, serverId: accountLifetime.scope.serverId },
+    }) as never) : undefined;
 
     if (scopeUnavailable) return <SurfaceStateCard testID="workflow-run-unavailable" kind="unavailable"
         title={t('workflows.destination.history.loadFailedTitle')} reason={t('workflows.destination.history.loadFailedBody')} />;
@@ -656,7 +662,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                             {readinessMessage ? (
                                 <Item testID="automation-run-detail-readiness-hold" title={readinessMessage}
                                     detail={heldMachine ? getMachineDisplayName(heldMachine) : heldMachineId ?? undefined}
-                                    showChevron={false} mode="info" />
+                                    showChevron={Boolean(openHeldRental)} mode={openHeldRental ? 'interactive' : 'info'} onPress={openHeldRental} />
                             ) : null}
                             {problem ? (
                                 <Item title={problem.message} titleLines={0} subtitleLines={0} showChevron={false} mode="info"
@@ -1091,8 +1097,10 @@ function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, managedRu
     managedRunMachineId?: string | null;
     showsPreset?: boolean;
 }>): React.ReactElement {
-    const { run, currentDetail, loading, loadFailed, refresh, accountLifetime } = detail;
+    const { run, currentDetail, loading, loadFailed, refresh, accountLifetime, readinessHold } = detail;
     const router = useRouter();
+    const heldRentalId = readinessHold?.reason === MANAGED_RENTAL_OWNER_WAKE_REQUIRED ? readinessHold.machineId : null;
+    const heldRental = useServerScopedMachine(accountLifetime?.scope.serverId ?? '', heldRentalId ?? '');
     // The managed Run owns its outcome. The immutable cause identifies the source request,
     // but cannot establish whether a person has answered it since this Run started.
     const attentionSourceSessionId = (managedRunState === 'failed' || managedRunState === 'interrupted')
@@ -1106,6 +1114,11 @@ function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, managedRu
         {/* Sections of the Run's page: title and description above their rows, as every page section reads. The Run
             body hosts them in its page column and decides their insets there (WorkflowRunContent). */}
         {run === null ? loading ? <ActivitySpinner size="small" /> : null : <>
+            {heldRentalId && accountLifetime ? <Item testID="automation-run-detail-readiness-hold"
+                title={t('managedWake.rentalOwnerWakeRequired')}
+                detail={heldRental ? getMachineDisplayName(heldRental) : heldRentalId}
+                onPress={() => router.push(machinePageHref({ door: 'rail', target: { machineId: heldRentalId,
+                    serverId: accountLifetime.scope.serverId } }) as never)} /> : null}
             {attentionSourceSessionId !== null && accountLifetime ? <Item
                 testID="workflow-run-attention-source-recovery"
                 icon={<Icon name="chat-circle-dots" />}

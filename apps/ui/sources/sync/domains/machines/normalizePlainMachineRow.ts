@@ -36,6 +36,7 @@ export type FetchedMachineRow = Readonly<{
     id: string;
     managedMachineRef?: Machine['managedMachineRef'];
     managedInputRuntime?: Machine['managedInputRuntime'];
+    rentalWakeOwnerAccountId?: Machine['rentalWakeOwnerAccountId'];
     deploymentApp?: Machine['deploymentApp'];
     devcontainerChild?: DevcontainerChildProjectionV1 | null;
     kind?: Machine['kind'];
@@ -104,6 +105,7 @@ export function readMachinePublishedContext(machine: FetchedMachineRow) {
     return {
         ...(machine.managedMachineRef !== undefined ? { managedMachineRef: machine.managedMachineRef } : {}),
         ...(machine.managedInputRuntime !== undefined ? { managedInputRuntime: machine.managedInputRuntime } : {}),
+        ...(machine.rentalWakeOwnerAccountId !== undefined ? { rentalWakeOwnerAccountId: machine.rentalWakeOwnerAccountId } : {}),
         ...(machine.deploymentApp !== undefined ? { deploymentApp: machine.deploymentApp } : {}),
         dataEncryptionKey: machine.dataEncryptionKey ?? null,
         ...(machine.keyBasis !== undefined ? { keyBasis: machine.keyBasis } : {}),

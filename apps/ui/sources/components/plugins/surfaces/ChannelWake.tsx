@@ -48,7 +48,7 @@ export function ChannelWake({ sourceInstanceId, channelTitle, waiting, waitingBa
                     const status = PluginWebhookAccountStatusResultV1Schema.parse(await endpointsResponse.json());
                     const endpoint = status.endpoints.find(row => row.sourceInstanceId === sourceInstanceId && row.latestDeliveryId);
                     if (!endpoint?.latestDeliveryId) return null;
-                    const response = await post(`${PLUGIN_WEBHOOK_DELIVERY_WAKE_READ_HTTP_PATH_V1}?connectionWake=1`, { deliveryId: endpoint.latestDeliveryId });
+                    const response = await post(`${PLUGIN_WEBHOOK_DELIVERY_WAKE_READ_HTTP_PATH_V1}?connectionWake=1&rentalWakeHold=1`, { deliveryId: endpoint.latestDeliveryId });
                     if (response.status === 404) return null;
                     if (!response.ok) throw new Error('Channel wake unavailable');
                     const snapshot = PluginWebhookDeliveryWakeReadResultV1Schema.parse(await response.json());
@@ -81,8 +81,10 @@ export function ChannelWake({ sourceInstanceId, channelTitle, waiting, waitingBa
 
     const snapshot = wake?.snapshot;
     const details = snapshot?.connectionWake;
-    if (!wake || !snapshot || !details || !lifetime.isCurrent() || waiting?.tone === 'warning') return waitingBanner;
-    if (details.wakeFailed && snapshot.machine.power === 'stopped') return wakeFailureBanner;
+    if (!wake || !snapshot || !details || !lifetime.isCurrent()) return waitingBanner;
+    const waitsForRenter = Boolean(snapshot.machine.rentalWakeOwnerAccountId);
+    if (!waitsForRenter && waiting?.tone === 'warning') return waitingBanner;
+    if (!waitsForRenter && details.wakeFailed && snapshot.machine.power === 'stopped') return wakeFailureBanner;
     const stages = snapshot.stages.map(stage => stage === 'wakingMachine' ? 'waking' : stage);
     const current: AlwaysOnWakeStep = stages.at(-1) ?? 'received';
     return <AlwaysOnWakeView
@@ -92,7 +94,11 @@ export function ChannelWake({ sourceInstanceId, channelTitle, waiting, waitingBa
         stepTimes={{ received: time(details.receivedAt), statusNoteSent: time(snapshot.statusNotice?.sentAt),
             agentWorking: time(details.agentStartedAt), replied: time(snapshot.repliedAt) }}
         {...(!details.endToEndEncrypted ? { plainMachineLabel: t('common.machine') } : {})}
-        machine={{ title: presence.name ?? waiting?.machineName ?? t('common.machine'), summary: waiting?.title ?? '', facts: [] }}
+        machine={{
+            title: presence.name ?? waiting?.machineName ?? t('common.machine'),
+            summary: waitsForRenter ? t('managedWake.rentalOwnerWakeRequired') : waiting?.title ?? '',
+            facts: [],
+        }}
         channel={{ title: channelTitle, messages: wake.messages, agentTyping: false }}
         compact={width < 520}
     />;

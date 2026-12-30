@@ -10,7 +10,7 @@ import type { MachineKeyBasisV1 } from '@happier-dev/protocol/machines/machineCo
 import type { DevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import type { ManagedMachineRefV1, ManagedMachineInputRuntimeV1, ManagedMachineNewSessionWakeV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveManagedAsleepWakeV1, resolveManagedMachineRuntimeV1, resolveManagedWakeAvailabilityV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
-import { isHomeManagedStartUnderway, projectManagedMachine } from './managed/managedMachineProjection';
+import { isHomeManagedStartUnderway, projectManagedMachine, readManagedRentalWakeOwner } from './managed/managedMachineProjection';
 import type { StoredManagedMachine } from './managed/managedRows';
 import type { DeploymentAppMachineAssociationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 
@@ -92,11 +92,19 @@ export function serializeManagedInputRuntime(row: Pick<MachineSerializationRow, 
         const runtime = resolveManagedMachineRuntimeV1(projection, row.id, true, isHomeManagedStartUnderway(managed));
         const wakeState = managed.wakeOnAcceptedMessage ? runtime.wakeState : null;
         const newSessionWake = row.managedWakeAvailability ?? resolveManagedWakeAvailabilityV1(projection.controller, undefined);
-        return { nativeReady: runtime.ready, wakeState, newSessionWake,
-            state: runtime.state,
+        return { nativeReady: runtime.ready, wakeState, newSessionWake, state: runtime.state,
             ...(runtime.state === 'asleep' ? { asleepWake: resolveManagedAsleepWakeV1(wakeState === 'asleep', newSessionWake) } : {}) };
     }
     catch { return null; }
+}
+
+export function serializeManagedRentalWakeOwner(
+    row: Pick<MachineSerializationRow, 'managedResource'>,
+    runtime: ManagedMachineInputRuntimeV1 | null,
+): string | null {
+    const managed = row.managedResource;
+    return runtime?.state === 'asleep' && managed && 'admittedInput' in managed
+        ? readManagedRentalWakeOwner(managed) ?? null : null;
 }
 
 /** Publish the owner envelope, never the caller's recipient-specific wrapping. */

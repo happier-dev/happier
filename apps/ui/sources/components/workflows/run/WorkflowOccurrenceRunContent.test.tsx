@@ -1,3 +1,5 @@
+import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import React from 'react';
 import { en as workflowEnglish } from '@/text/translations/workflowTranslations.shared';
 import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -23,7 +25,7 @@ import { AutomationSourceSelectorIdV1Schema} from '@happier-dev/protocol/automat
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { AutomationTriggerIdSchema} from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { AutomationV3RunDetailSchema, type AutomationV3RunDetail, type AutomationV3RunListItem } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY, AutomationV3RunDetailSchema, type AutomationV3RunDetail, type AutomationV3RunListItem } from '@happier-dev/protocol/automations/automationApiV3';
 import { createCanonicalJsonSigningInput} from '@happier-dev/protocol/crypto/canonicalJson';
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { materializeAutomationRunExecutionRecipeV1, serializeAutomationRunExecutionRecipeV1} from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
@@ -49,7 +51,9 @@ installDisconnectedServerSocketBoundary();
 const RUN_HOME_IDENTITY = 'srv_run_detail';
 let serverId: string;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
-const DETAIL_PATH = '/v3/automations/a1/runs/run-1';
+const detailPath = (automationId: string, runId: string) =>
+    `/v3/automations/${automationId}/runs/${runId}?${AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY}=1`;
+const DETAIL_PATH = detailPath('a1', 'run-1');
 const LIST_PATH = '/v3/automations/a1/runs?limit=20';
 
 installAutomationScreensCommonModuleMocks({
@@ -1169,7 +1173,7 @@ describe('canonical Run page occurrence target', () => {
         const previous = run({ id: 'run-before', state: 'succeeded', errorCode: null });
         const newer = run({ id: 'run-after', state: 'succeeded', createdAt: 30, updatedAt: 31, errorCode: null });
         const previousResultPath = HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', previous.id);
-        const previousDetailPath = `/v3/automations/a1/runs/${previous.id}`;
+        const previousDetailPath = detailPath('a1', previous.id);
         await harness.setActionPolicy(serverId, [HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1], 'ui', 'allowed');
         harness.answer(serverId, DETAIL_PATH, { body: detail(row, { hostedDataViewRun: true, hostedDataViewArtifactId: artifactId }) });
         harness.answer(serverId, LIST_PATH, { body: { runs: [newer, row, otherView], nextCursor: otherView.id } });
@@ -1177,7 +1181,7 @@ describe('canonical Run page occurrence target', () => {
         const earlierPage = `${LIST_PATH}&cursor=${otherView.id}`;
         harness.answer(serverId, anchoredPage, { body: { runs: [otherView], nextCursor: otherView.id } });
         harness.answer(serverId, earlierPage, { body: { runs: [previous], nextCursor: null } });
-        harness.answer(serverId, `/v3/automations/a1/runs/${otherView.id}`, {
+        harness.answer(serverId, detailPath('a1', otherView.id), {
             body: detail(otherView, { hostedDataViewRun: true, hostedDataViewArtifactId: '203e8997-9715-4fad-9da2-d901c26647e0' }),
         });
         harness.answer(serverId, previousDetailPath, { body: detail(previous, { hostedDataViewRun: true, hostedDataViewArtifactId: artifactId }) });
@@ -1986,7 +1990,10 @@ describe('canonical Run page occurrence target', () => {
         }
     });
 
-    it('keeps the queued Run cancellable and clears its wait on the selected Machine acknowledgement', async () => {
+    it.each([
+        { reason: 'machine_delivery_pending', title: 'automations.detail.runDetail.waitForMachineEncryption' },
+        { reason: MANAGED_RENTAL_OWNER_WAKE_REQUIRED, title: 'managedWake.rentalOwnerWakeRequired' },
+    ] as const)('keeps a Run cancellable and clears its $reason hold on the selected Machine change', async ({ reason, title }) => {
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         const { storage } = await import('@/sync/domains/state/storage');
         routeParamsState.serverId = serverId;
@@ -1998,13 +2005,18 @@ describe('canonical Run page occurrence target', () => {
                 happyHomeDir: '/home/test', homeDir: '/home/test' },
         })]);
         harness.answer(serverId, DETAIL_PATH, { body: { ...detail(queuedRun),
-            retainedReadinessHold: { reason: 'machine_delivery_pending', machineId },
+            retainedReadinessHold: reason === MANAGED_RENTAL_OWNER_WAKE_REQUIRED
+                ? { reason, ownerAccountId: 'account-a', machineId } : { reason, machineId },
         } });
         const screen = await open(queuedRun);
         await waitForHomeGovernance(() => expect(screen.findHostByTestId(readinessRow)?.props).toMatchObject({
-            title: 'automations.detail.runDetail.waitForMachineEncryption', detail: 'Build box',
+            title, detail: 'Build box',
         }));
         expect(screen.findByProps({ title: 'common.cancel' }).props.onPress).toEqual(expect.any(Function));
+        if (reason === MANAGED_RENTAL_OWNER_WAKE_REQUIRED) {
+            await screen.pressByTestIdAsync(readinessRow);
+            expect(routerPushSpy).toHaveBeenLastCalledWith(machinePageHref({ door: 'rail', target: { machineId, serverId: RUN_HOME_IDENTITY } }));
+        }
         const requestCount = harness.requestsFor(DETAIL_PATH).length;
         const publishAcknowledgement = (entityId: string) => publishHomeAccountChange(serverId, [entityId], {
             feedPageConsumed: true, changeKinds: ['machine'], automationRunsAffect: false,
@@ -2343,7 +2355,7 @@ describe('canonical Run page occurrence target', () => {
     it('keeps a reused uncached route loading until its own request settles', async () => {
         const screen = await respond(run());
         const pending = createDeferred<void>();
-        const nextPath = '/v3/automations/a2/runs/run-2';
+        const nextPath = detailPath('a2', 'run-2');
         harness.answer(serverId, nextPath, { body: detail(run({ id: 'run-2', automationId: 'a2' })), respondAfter: pending.promise });
         harness.answer(serverId, '/v3/automations/a2/runs?limit=20', { body: { runs: [], nextCursor: null }, respondAfter: pending.promise });
         routeParamsState.id = 'a2';

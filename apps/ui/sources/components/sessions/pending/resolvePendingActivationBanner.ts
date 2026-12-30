@@ -1,4 +1,5 @@
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import type { PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { SessionAutoResumeAdmissionV1, SessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
@@ -18,12 +19,15 @@ export type PendingActivationBannerPresentation = Readonly<{
     /** Whose Stop holds a `held` Session. */
     holdCause?: SessionInputHeldCauseV1;
     titleKey?: 'managedWake.refused' | 'managedWake.presetAccessEnded' | 'errors.stoppedSessionOnOthersMachine' | 'session.pendingActivation.queued.title';
-    detailKey?: 'managedWake.refusedDetail' | 'managedWake.presetAccessEndedDetail';
+    detailKey?: 'managedWake.refusedDetail' | 'managedWake.presetAccessEndedDetail' | 'managedWake.rentalOwnerWakeRequired';
 }>;
 
 /** Only somebody else can start the computer: the line says why and whom to ask, and offers no start. */
 const START_REFUSALS: Partial<Record<NonNullable<PendingMessage['pendingActivationHoldReason']>,
     Required<Pick<PendingActivationBannerPresentation, 'titleKey' | 'detailKey'>>>> = {
+    [MANAGED_RENTAL_OWNER_WAKE_REQUIRED]: {
+        titleKey: 'session.pendingActivation.queued.title', detailKey: 'managedWake.rentalOwnerWakeRequired',
+    },
     managed_power_required: { titleKey: 'managedWake.refused', detailKey: 'managedWake.refusedDetail' },
     managed_preset_access_ended: { titleKey: 'managedWake.presetAccessEnded', detailKey: 'managedWake.presetAccessEndedDetail' },
 };

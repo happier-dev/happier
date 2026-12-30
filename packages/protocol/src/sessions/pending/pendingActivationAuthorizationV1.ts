@@ -1,6 +1,7 @@
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '../../auth/restrictedMachineCredentialScope.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '../../machines/managed/managedRefusalCodeV1.js';
 import { ManagedWakeTargetV1Schema } from '../../machines/managed/managedIntentV1.js';
 import { SessionInputMachineTargetV1Schema } from '../messages/sessionInputAdmission.js';
 import { SpawnSessionErrorCodeSchema } from '../creation/spawnSessionErrorCode.js';
@@ -13,7 +14,7 @@ export type PendingActivationFailureCodeV1 = z.infer<typeof PendingActivationFai
 
 /** Optional read-only queue diagnostics. Unknown reasons are ignored, never activation authority. */
 export const PendingActivationHoldReasonV1Schema = lazyZodSchema(() => z.enum([
-  'resume_not_requested', 'managed_power_required', SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1,
+  'resume_not_requested', 'managed_power_required', MANAGED_RENTAL_OWNER_WAKE_REQUIRED, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1,
   /** All an Embed's visitor is told: nobody can answer right now. It names no computer and no cause. */
   'waits_for_person',
   /** A Team Preset made the computer for this member, who may no longer start from it. */

@@ -190,13 +190,34 @@ describe('a messaging connection whose machine is off', () => {
         } });
         await screen.pressByTestIdAsync('channels-connection-connection-1');
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('managedMachines.controller.requiredUnnamed')));
-        await waitForHomeGovernance(() => expect(home.requestsFor(`${wakeReadPath}?connectionWake=1`).length).toBeGreaterThan(0));
+        await waitForHomeGovernance(() => expect(home.requestsFor(`${wakeReadPath}?connectionWake=1&rentalWakeHold=1`).length).toBeGreaterThan(0));
         expect(screen.findByTestId('always-on-wake-rail')).toBeNull();
         expect(screen.getTextContent()).toContain('Messages are kept for up to 7 days.');
 
         await act(async () => { await publishMachineInventoryForTest({ serverId, accountId: 'owner' },
             [controller, createMachineFixture({ id: 'guest', active: true, activeAt: Date.now() })]); });
         await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain('Waiting for '));
+    });
+
+    it('shows a queued rental delivery waiting for the renter before any Wake attempt', async () => {
+        const deliveryId = 'cjkz31r5v0000t3dbi11c6r15';
+        const provider = 'happier.channel.telegram';
+        const machineId = 'rental-guest';
+        home.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
+        answerWebhookStatus(0);
+        home.answer(serverId, '/v1/plugins/webhooks/status/read', { body: wakeEndpointStatus(provider, machineId, deliveryId) });
+        home.answer(serverId, '/v1/plugins/webhooks/delivery/wake/read', { body: {
+            deliveryId, stages: ['received'], machine: { machineId, managedId: 'rental', power: 'stopped', rentalWakeOwnerAccountId: 'renter' },
+            incoming: null, incomingConversation: null, statusNotice: null, automationRunId: null, repliedAt: null, reply: null,
+            connectionWake: { receivedAt: 1, agentStartedAt: null, wakeFailed: false, endToEndEncrypted: true },
+        } });
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [
+            createMachineFixture({ id: machineId, active: false, activeAt: 0 }),
+        ]);
+        const screen = await mountConnection('durablePush', machineId);
+        await screen.pressByTestIdAsync('channels-connection-connection-1');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('managedWake.rentalOwnerWakeRequired')));
+        expect(screen.findByTestId('always-on-wake-rail')).not.toBeNull();
     });
 
     it('shows the opened webhook wake and refreshes it with the Account change', async () => {

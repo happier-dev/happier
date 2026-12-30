@@ -13,7 +13,7 @@ import { resolvePluginLocalizedStringV2Text } from "@happier-dev/protocol/plugin
 import { readManagedController, readManagedAdmissionState, projectManagedMachine, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedMachineProjection';
 import { MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedResizeActionIdV1, isManagedPowerOrDeleteActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isManagedMachineDeleteUnstartedV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
-export { readManagedController, readManagedAdmissionState, projectManagedMachine, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedMachineProjection';
+export { readManagedBrokerRental, readManagedController, readManagedAdmissionState, projectManagedMachine, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedMachineProjection';
 import type { Prisma } from "@prisma/client";
 import type { ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import * as z from "zod/mini";
@@ -60,7 +60,7 @@ import { resolveManagedMachineRole, resolveManagedMachineRoles, type ManagedMach
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 export { resolveManagedMachineRole } from './managedRole';
 import { readMachineAudienceAccountIdsForMachinesInTx } from '@/app/machines/machineRecipientWork';
-import { serializeManagedMachineRef, serializeManagedInputRuntime } from '@/app/machines/machineSerialization';
+import { serializeManagedMachineRef, serializeManagedInputRuntime, serializeManagedRentalWakeOwner } from '@/app/machines/machineSerialization';
 
 export type StoredManagedMachine = Prisma.ManagedMachineGetPayload<Record<string, never>>;
 
@@ -343,10 +343,6 @@ export function projectManagedAcquisitionComputeInput(input: ManagedAdmissionInp
     // A replay returns the first retained ciphertext even when a retry carries another one.
     const { presetContentOverride: _override, keepReady: _admissionOnly, ...computeInput } = input;
     return computeInput;
-}
-
-export function readManagedBrokerRental(admitted: StoredManagedAdmission) {
-    return admitted.computeInput && 'brokerRental' in admitted.computeInput ? admitted.computeInput.brokerRental : undefined;
 }
 
 export function readManagedAcquisitionIdentity(value: unknown) {
@@ -1100,11 +1096,14 @@ export async function invalidateManagedMachinesInTx(tx: Tx, rows: readonly Store
                 const before = row.enrolledMachineId === machineId ? previous : null;
                 const beforeWake = serializeManagedInputRuntime({ id: machineId, ...beforeWakeProjection });
                 const managedInputRuntime = serializeManagedInputRuntime({ id: machineId, ...currentWakeProjection });
+                const previousRentalWakeOwner = serializeManagedRentalWakeOwner(beforeWakeProjection, beforeWake);
+                const rentalWakeOwnerAccountId = serializeManagedRentalWakeOwner(currentWakeProjection, managedInputRuntime);
                 const managedMachineRef = enrollmentChanged ? references.get(machineId) : undefined;
                 if (managedMachineRef === undefined
+                    && previousRentalWakeOwner === rentalWakeOwnerAccountId
                     && pluginJsonValuesEqual(beforeWake, managedInputRuntime)
                     && managedDevcontainerChildProjectionsEqualV1(before ?? undefined, child ?? undefined)) return [];
-                return [{ machineId, child, managedInputRuntime, managedMachineRef, accountIds: audiences.get(machineId) ?? [] }];
+                return [{ machineId, child, managedInputRuntime, managedMachineRef, rentalWakeOwnerAccountId, accountIds: audiences.get(machineId) ?? [] }];
             });
             return { row, controllerAccountIds, resourceAccountIds,
                 controllerReplaced: fresh !== null && fresh.controllerMachineId !== row.controllerMachineId, children };
@@ -1119,7 +1118,7 @@ export async function invalidateManagedMachinesInTx(tx: Tx, rows: readonly Store
         if (controllerReplaced && row.controllerMachineId) await markAccountsChanged(tx, {
             accountIds: controllerAccountIds, kind: 'machine', entityId: row.controllerMachineId,
         });
-        for (const { machineId, child, managedMachineRef, managedInputRuntime, accountIds: childAccountIds } of children) {
+        for (const { machineId, child, managedMachineRef, managedInputRuntime, rentalWakeOwnerAccountId, accountIds: childAccountIds } of children) {
             const cursors = await markAccountsChanged(tx, { accountIds: childAccountIds, kind: 'machine', entityId: machineId });
             const recipientAccess = child
                 ? await resolveMachineAccessForActorsInTx(tx, { machineId, actorAccountIds: cursors.map(publication => publication.accountId) })
@@ -1130,7 +1129,7 @@ export async function invalidateManagedMachinesInTx(tx: Tx, rows: readonly Store
                 const devcontainerChild = access?.accessState === 'ready' ? child : null;
                 afterTx(tx, () => eventRouter.emitUpdate({ userId: accountId,
                     payload: buildUpdateMachineUpdate(machineId, publication.resolveCursor(), randomKeyNaked(12), undefined, undefined, {
-                        devcontainerChild, managedInputRuntime, ...(managedMachineRef !== undefined ? { managedMachineRef } : {}),
+                        devcontainerChild, managedInputRuntime, rentalWakeOwnerAccountId, ...(managedMachineRef !== undefined ? { managedMachineRef } : {}),
                     }),
                     recipientFilter: { type: 'machine-scoped-only', machineId } }));
             }

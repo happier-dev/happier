@@ -661,6 +661,7 @@ export function buildUpdateMachineUpdate(
     extra?: {
         managedMachineRef?: ManagedMachineRefV1 | null;
         managedInputRuntime?: ManagedMachineInputRuntimeV1 | null;
+        rentalWakeOwnerAccountId?: string | null;
         devcontainerChild?: DevcontainerChildProjectionV1 | null;
         dataEncryptionKey?: string | null;
         keyBasis?: MachineKeyBasisV1;

@@ -1049,6 +1049,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `Message en file d’attente · l’état de ${machine} n’est pas encore connu`,
         presetAccessEnded: "L’accès au préréglage d’équipe de cette machine a pris fin.",
         presetAccessEndedDetail: "Ton message reste en file d’attente. Demande l’accès à un admin de l’équipe, ou à la personne qui gère la machine de la démarrer.",
+        rentalOwnerWakeRequired: "La personne qui a loué cette machine doit la réveiller.",
         refusedDetail: "Il reste en file d’attente. Une personne qui gère la machine peut la démarrer ou vous donner l’accès Gérer.",
     },
     managedController: {

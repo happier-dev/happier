@@ -1049,6 +1049,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `Missatge a la cua · encara no se sap l’estat de ${machine}`,
         presetAccessEnded: "L’accés al valor predefinit de l’equip d’aquesta màquina s’ha acabat.",
         presetAccessEndedDetail: "El missatge continua a la cua. Demana accés a un administrador de l’equip, o a qui gestiona la màquina que la iniciï.",
+        rentalOwnerWakeRequired: "La persona que ha llogat aquesta màquina l’ha de despertar.",
         refusedDetail: "Continua a la cua. Qui gestiona la màquina la pot iniciar o donar-te accés de gestió.",
     },
     managedController: {

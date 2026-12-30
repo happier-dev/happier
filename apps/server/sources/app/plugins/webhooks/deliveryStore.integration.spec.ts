@@ -1826,6 +1826,45 @@ describe("plugin webhook durable delivery admission", () => {
         expect(await db.pluginWebhookRoute.findUnique({ where: { id: route.id } })).toMatchObject({ enabled: false });
     });
 
+    it("shows a queued rental hold only to Channel readers that request it", async () => {
+        const { account } = await seedCurrentTarget();
+        const { managed } = await seedStoppedWakeTarget(account.id);
+        // This fixture starts at the durable projection of a completed Broker Start.
+        await db.managedMachine.update({ where: { id: managed.id }, data: { admittedInput: {
+            brokerRentalAnswer: {},
+            computeInput: { brokerRental: {
+                input: { retention: { kind: "computer" } },
+                press: { request: { requester: { accountId: account.id } } },
+            } },
+        } } });
+        const delivery = await admitPluginWebhookDeliveryV1(admissionParams());
+        if (delivery.kind !== "admitted") throw new Error(`Expected admitted delivery, got ${delivery.kind}`);
+
+        const app = createAuthenticatedTestApp();
+        registerPluginWebhookEndpointRoutes(app, undefined, {
+            HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+        });
+        try {
+            const read = (query = "") => app.inject({
+                method: "POST", url: `/v1/plugins/webhooks/delivery/wake/read${query}`,
+                headers: { "x-test-user-id": account.id }, payload: { deliveryId: delivery.deliveryId },
+            });
+            const legacyCustody = await read();
+            expect(legacyCustody.statusCode).toBe(200);
+            expect(legacyCustody.json().machine).toEqual({ machineId: "machine-1", managedId: managed.id, power: "stopped" });
+            expect((await read("?connectionWake=1")).statusCode).toBe(404);
+
+            const current = await read("?connectionWake=1&rentalWakeHold=1");
+            expect(current.statusCode).toBe(200);
+            expect(current.json()).toMatchObject({
+                stages: ["received"], machine: { machineId: "machine-1", managedId: managed.id, power: "stopped",
+                    rentalWakeOwnerAccountId: account.id },
+            });
+        } finally {
+            await app.close();
+        }
+    });
+
     it("commits one frozen exact-target envelope before scheduling a content-free wake", async () => {
         await seedCurrentTarget();
         const wake = vi.fn();

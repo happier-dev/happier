@@ -21263,7 +21263,15 @@ above; it does not promise managed wake against an older development Home.
 Current development Machine reads and new/update events also publish optional
 `managedInputRuntime: { nativeReady, wakeState, newSessionWake?, asleepWake?, state? } | null`. The managed runtime
 owner derives native qualification independently of connectivity; existing
-guest presence still decides reachability. `wakeState` is `asleep`, `starting`
+guest presence still decides reachability. Machine reads that request
+`includeRentalWakeOwner=1` and loose Machine update events can carry
+`rentalWakeOwnerAccountId` beside that runtime. Updated Pending reads report
+`managed_rental_owner_wake_required`. Exact scheduled Run detail exposes the same
+typed hold for a single frozen rental target when the App requests
+`includeManagedRentalWakeHold=1`. Channel wake reads expose the renter when
+requested with `rentalWakeHold=1`. Existing callers keep their closed response
+shapes. These projections do not change stored formats. `wakeState` is
+`asleep`, `starting`
 or null and makes a wake claim only while the owner enables accepted-input
 wake. Home Pending owns wake for existing Session input, including a
 controllerless resource served by a running custodian Account daemon. Optional `newSessionWake` is `{ kind: 'available' }` or

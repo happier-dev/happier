@@ -348,6 +348,7 @@ export interface Machine {
     deploymentApp?: import('@happier-dev/protocol/machines/enrollmentV1').DeploymentAppMachineAssociationV1 | null;
     /** Home's native qualification and owner-enabled wake presentation; absence makes no claim. */
     managedInputRuntime?: import('@happier-dev/protocol/machines/managed/managedMachineV1').ManagedMachineInputRuntimeV1 | null;
+    rentalWakeOwnerAccountId?: string | null;
     access?: import('@happier-dev/protocol/machines/machineAccessV1').AccessibleMachineAccessV1;
     /** Inventory scope derived from the authenticated requester and projected custodian. */
     isShared?: boolean;

@@ -99,7 +99,10 @@ export async function fetchMachineRows(params: MachineRosterRequest): Promise<re
     return rows;
 }
 
-function fetchMachineCensus(params: MachineCensusRequest & Readonly<{ includePairingStatus?: true }>, validator?: string) {
+function fetchMachineCensus(
+    params: MachineCensusRequest & Readonly<{ includePairingStatus?: true; includeRentalWakeOwner?: true }>,
+    validator?: string,
+) {
     const request =
         params.request
         ?? ((path: string, init: RequestInit) =>
@@ -117,7 +120,7 @@ function fetchMachineCensus(params: MachineCensusRequest & Readonly<{ includePai
     }
     // Sync also supplies retained Session/recent-path replacement identity. The
     // visible Machine selectors still exclude revoked rows from discovery.
-    return readMachineCensus({ request, readTransport: params.readTransport, sharedScopeKey, signal: params.signal, fresh: params.fresh, compactRevoked: params.compactRevoked, daemonStateScope: params.daemonStateScope, includePairingStatus: params.includePairingStatus, validator,
+    return readMachineCensus({ request, readTransport: params.readTransport, sharedScopeKey, signal: params.signal, fresh: params.fresh, compactRevoked: params.compactRevoked, daemonStateScope: params.daemonStateScope, includePairingStatus: params.includePairingStatus, includeRentalWakeOwner: params.includeRentalWakeOwner, validator,
         headers: {
             'Authorization': `Bearer ${params.credentials.token}`,
             'Content-Type': 'application/json',
@@ -175,6 +178,8 @@ export async function buildUpdatedMachineFromSocketUpdate(params: {
             : existingMachine?.managedMachineRef !== undefined ? { managedMachineRef: existingMachine.managedMachineRef } : {}),
         ...(machineUpdate.managedInputRuntime !== undefined ? { managedInputRuntime: machineUpdate.managedInputRuntime }
             : existingMachine?.managedInputRuntime !== undefined ? { managedInputRuntime: existingMachine.managedInputRuntime } : {}),
+        ...(machineUpdate.rentalWakeOwnerAccountId !== undefined ? { rentalWakeOwnerAccountId: machineUpdate.rentalWakeOwnerAccountId }
+            : existingMachine?.rentalWakeOwnerAccountId !== undefined ? { rentalWakeOwnerAccountId: existingMachine.rentalWakeOwnerAccountId } : {}),
         ...(existingMachine?.deploymentApp !== undefined ? { deploymentApp: existingMachine.deploymentApp } : {}),
         // IMPORTANT: socket UpdateContainer.seq is an account cursor, not the machine entity seq.
         seq: existingMachine?.seq ?? 0,
@@ -451,7 +456,7 @@ export async function fetchAndApplyMachines(params: {
         const selectionSource = params.readTransport ? { readTransport: params.readTransport }
             : params.request ? { request: params.request } : undefined;
         const selected = (params.exactSelection || knownSelection && params.readTransport) && params.machineIds && selectionSource
-            ? await readMachineRows({ ...selectionSource, machineIds: params.machineIds, signal: params.signal, includePairingStatus: true }) : undefined;
+            ? await readMachineRows({ ...selectionSource, machineIds: params.machineIds, signal: params.signal, includePairingStatus: true, includeRentalWakeOwner: true }) : undefined;
         // The exact wire also serves key-preparation readers with sparse rows.
         // Inventory publication needs the complete liveness/identity carriers.
         const selectedRows = selected && [...selected.values()].flatMap(row => row
@@ -463,7 +468,7 @@ export async function fetchAndApplyMachines(params: {
         // recovery for an absent/inaccessible row; ordinary named changes patch.
         completeCensus = params.exactSelection !== true && (!selectedRows || selectedRows.length !== selected!.size);
         if (completeCensus) {
-            const census = await fetchMachineCensus({ credentials, request: params.request, includePairingStatus: true,
+            const census = await fetchMachineCensus({ credentials, request: params.request, includePairingStatus: true, includeRentalWakeOwner: true,
                 readTransport: params.readTransport, signal: params.signal, compactRevoked: true,
                 daemonStateScope: params.daemonStateScope }, params.censusValidator);
             if (!shouldContinue()) return;
@@ -581,6 +586,8 @@ export async function fetchAndApplyMachines(params: {
                 // update path applies).
                 ...(machine.managedInputRuntime === undefined && presence.managedInputRuntime !== undefined
                     ? { managedInputRuntime: presence.managedInputRuntime } : {}),
+                ...(machine.rentalWakeOwnerAccountId === undefined && presence.rentalWakeOwnerAccountId !== undefined
+                    ? { rentalWakeOwnerAccountId: presence.rentalWakeOwnerAccountId } : {}),
                 ...(hydratingPublishedRows ? {
                     updatedAt: Math.max(machine.updatedAt, presence.updatedAt),
                     ...(presence.metadataVersion > machine.metadataVersion

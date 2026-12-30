@@ -1049,6 +1049,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `Mensaje en cola · aún no se conoce el estado de ${machine}`,
         presetAccessEnded: "El acceso al ajuste predefinido del equipo de esta máquina terminó.",
         presetAccessEndedDetail: "Tu mensaje sigue en cola. Pide acceso a un administrador del equipo, o a quien gestiona la máquina que la inicie.",
+        rentalOwnerWakeRequired: "La persona que alquiló esta máquina tiene que reactivarla.",
         refusedDetail: "Sigue en cola. Quien gestiona la máquina puede iniciarla o darte acceso de gestión.",
     },
     managedController: {

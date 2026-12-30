@@ -1049,6 +1049,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `Messaggio in coda · lo stato di ${machine} non è ancora noto`,
         presetAccessEnded: "L’accesso al preset del team di questa macchina è terminato.",
         presetAccessEndedDetail: "Il messaggio resta in coda. Chiedi l’accesso a un admin del team, o a chi gestisce la macchina di avviarla.",
+        rentalOwnerWakeRequired: "La persona che ha noleggiato questa macchina deve riattivarla.",
         refusedDetail: "Resta in coda. Chi gestisce la macchina può avviarla o darti l’accesso di gestione.",
     },
     managedController: {

@@ -1051,6 +1051,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         unknown: ({ machine }: { machine: string }) => `Wiadomość w kolejce · stan ${machine} nie jest jeszcze znany`,
         presetAccessEnded: "Dostęp do ustawienia zespołu dla tej maszyny się skończył.",
         presetAccessEndedDetail: "Wiadomość zostaje w kolejce. Poproś administratora zespołu o dostęp albo osobę zarządzającą maszyną o jej uruchomienie.",
+        rentalOwnerWakeRequired: "Osoba, która wynajęła tę maszynę, musi ją wybudzić.",
         refusedDetail: "Zostaje w kolejce. Osoba zarządzająca maszyną może ją uruchomić lub dać ci dostęp do zarządzania.",
     },
     managedController: {

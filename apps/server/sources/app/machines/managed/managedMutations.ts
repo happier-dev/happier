@@ -65,7 +65,7 @@ import { readHostedNativeTarget, scheduleHostedHomeComputeChangeInTx, settleActi
 import { reopenHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
 import { reportRefusedComputeSpendingLimit } from '@/app/sandboxes/computeNotices';
 import { openMadeComputerCredentialInTx } from './madeComputerCredential';
-import { canHomeStartManagedMachine, doesHomeDeleteManagedMachine, isFundedHostedMachine, isHomeManagedStartUnderway, isHomeProvidedMachine, isManagedMachineObservedAsleep, readStoredOpaquePresetLaunch } from './managedMachineProjection';
+import { canHomeStartManagedMachine, doesHomeDeleteManagedMachine, isFundedHostedMachine, isHomeManagedStartUnderway, isHomeProvidedMachine, isManagedMachineObservedAsleep, readSignedManagedBrokerRentalWake, readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
 import { revokeAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
@@ -367,9 +367,8 @@ export async function admitManagedControl(params: Readonly<{
             if (!isManagedMetadataControlActionIdV1(request.action)) {
                 const carrier = projectManagedAdmissionCarrier(current);
                 if (!startedByUser || controller) {
-                    const rental = admitted.brokerRentalAnswer && readManagedBrokerRental(admitted);
-                    const signedRentalControl = wake && rental && rental.input.retention.kind === 'computer'
-                        || deleteNow && (rental || admitted.scheduledBrokerRental);
+                    const signedRentalControl = wake && readSignedManagedBrokerRentalWake(admitted)
+                        || deleteNow && (admitted.brokerRentalAnswer && readManagedBrokerRental(admitted) || admitted.scheduledBrokerRental);
                     if (!signedRentalControl || current.allocation !== 'bound' || !isStoredOpaquePresetMachine(current)
                         || params.admittedCreationRecovery) return carrier;
                     if (!canSign) throw new ManagedMachineError('permission_denied');

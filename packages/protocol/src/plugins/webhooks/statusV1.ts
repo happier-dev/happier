@@ -54,6 +54,7 @@ export const PluginWebhookAccountWakeStatusQueryV1Schema = lazyZodSchema(() => z
 
 export const PluginWebhookDeliveryWakeQueryV1Schema = lazyZodSchema(() => z.object({
   connectionWake: z.optional(z.literal('1')),
+  rentalWakeHold: z.optional(z.literal('1')),
 }));
 
 export const PluginWebhookDeliveryWakeReadInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -71,6 +72,7 @@ export const PluginWebhookDeliveryWakeReadResultV1Schema = lazyZodSchema(() => z
     machineId: z.nullable(z.string()),
     managedId: z.nullable(z.string()),
     power: z.nullable(ProviderObservedPowerV1Schema),
+    rentalWakeOwnerAccountId: z.optional(z.string()),
   }),
   incoming: z.nullable(StoredPluginWebhookDeliveryContentV1Schema),
   incomingConversation: z.nullable(AutomationStoredContentEnvelopeV1Schema),

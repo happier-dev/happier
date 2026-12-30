@@ -9,6 +9,7 @@ import { automationOccurrenceRequest, type AutomationOccurrenceActionId, type Au
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import {
+    AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY,
     AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY,
     AutomationAssignmentUpdateRequestSchema,
     AutomationV3ClearRunHistoryResponseSchema,
@@ -437,7 +438,7 @@ export async function getAutomationRunDetail(
     context?: AutomationRequestContext,
 ): Promise<AutomationV3RunDetail> {
     const raw = await readAutomationApiJson(
-        `/v3/automations/${encodeURIComponent(automationId)}/runs/${encodeURIComponent(runId)}`,
+        `/v3/automations/${encodeURIComponent(automationId)}/runs/${encodeURIComponent(runId)}?${AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY}=1`,
         { headers: getAutomationAuthHeaders(credentials) },
         { includeAuth: false }, context, context?.request ?? serverFetch, credentials,
     );

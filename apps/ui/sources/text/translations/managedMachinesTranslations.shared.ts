@@ -1067,6 +1067,7 @@ export const managedMachinesEn = {
         unknown: ({ machine }: { machine: string }) => `Message queued · ${machine}’s state isn’t known yet`,
         presetAccessEnded: "Access to this machine’s Team Preset ended.",
         presetAccessEndedDetail: "Your message stays queued. Ask a Team admin for access, or whoever manages the machine to start it.",
+        rentalOwnerWakeRequired: "The person who rented this machine needs to wake it.",
         refusedDetail: "It stays queued. Someone who manages the machine can start it or give you Manage access.",
     },
     managedController: {

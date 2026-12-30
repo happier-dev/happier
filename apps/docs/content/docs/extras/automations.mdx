@@ -1822,6 +1822,8 @@ In 0.3 development, an occurrence that no Machine has claimed stays queued.
 Open it to see why it is waiting. To end the wait, choose **Stop** in the Run
 list or **Cancel** in the occurrence details. If the Run is waiting for capacity,
 its status reads **Waits for a free start slot on** followed by the Machine name.
+A scheduled Run assigned to a single sleeping computer rented through a private
+Broker waits for the person who rented it to wake it. Open the Run to see that reason.
 
 ### Debug a failed Run in the editor (development source)
 
