@@ -323,6 +323,7 @@ export const MachineLockedReasonSchema = z.enum([
     'content_unreadable',
     'recipient_key_pending',
     'recipient_access_refused',
+    'recipient_encryption_incompatible',
     'content_unpublished',
     'custodian_only',
     'daemon_upgrade_required',

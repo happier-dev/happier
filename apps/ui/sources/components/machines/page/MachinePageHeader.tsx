@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
-import { canManageMachine, isForeignMachineRestricted } from '@/sync/domains/machines/canManageMachine';
+import { canManageMachine, isForeignMachineLocked, isForeignMachineRestricted } from '@/sync/domains/machines/canManageMachine';
 import { openMachinePairingHelp } from '@/components/machines/add/openMachinePairingHelp';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
 import { View } from 'react-native';
@@ -46,7 +46,7 @@ import { useMachineStartSession } from './useMachineStartSession';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
+import { describeMachineLockedReason, getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import type { MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { useMachinePresenceRows } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -274,7 +274,9 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
         ? describeMachineDestinationEligibility(sessionStart.eligibility, machine) : undefined;
     const startReadiness = machineCanSpawn || !machine || wakeRefusal ? null
         : resolveMachineSpawnReadiness({ machine, selectedMachineId: target.machineId, scope: machineAccountScope });
-    const startUnavailableReason = wakeRefusal ?? (startReadiness ? describeMachineStartUnavailable(startReadiness, target.machineSentenceName) : undefined);
+    // Somebody else's locked machine: Start session says its lock too, and the machine is asked nothing.
+    const foreignLockedReason = isForeignMachineLocked(machine) ? describeMachineLockedReason(machine, 'page') : null;
+    const startUnavailableReason = foreignLockedReason ?? wakeRefusal ?? (startReadiness ? describeMachineStartUnavailable(startReadiness, target.machineSentenceName) : undefined);
     // Sessions are off on this Machine: the recovery is one tap away, through the canonical tab Action (machine roles).
     const door = useMachinesDoor();
     const editRolesHref = startReadiness?.status === 'roleInactive' && target.machineId
@@ -309,7 +311,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     const machineId = machine?.id;
     const presented = useLayoutPresentationActive();
     const machineShell = useMachineShellAvailability({ serverId: target.serverId, machineId,
-        enabled: presented && online === true && !isForeignMachineRestricted(machine, machineAccountScope?.accountId) });
+        enabled: presented && online === true && foreignLockedReason === null && !isForeignMachineRestricted(machine, machineAccountScope?.accountId) });
     const machineName = props.managedIdentity && machine
         ? getMachineDisplayName({ ...machine, managedName: props.managedIdentity.name }, []) : target.machineName;
     const handleOpenTerminal = React.useCallback(() => {
@@ -440,7 +442,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
                     online={online && !runtimePresence?.showStatus} offlineLine={runtimePresence?.label}
                     lastSeenAt={lastSeenAt} waitsForPassword={passwordOperationId !== null}
                     fallback={fallbackDescription} />
-            ) : fallbackDescription}
+            ) : foreignLockedReason ? undefined : fallbackDescription}
             // A managed Machine brings its own artwork; every other Machine takes the header owner's glyph, at the owner's size.
             leading={props.managedIdentity?.mark
                 ? <PageHeaderMarkSlot testID="machine-detail-managed-mark">{props.managedIdentity.mark}</PageHeaderMarkSlot>

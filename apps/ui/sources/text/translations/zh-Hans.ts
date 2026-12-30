@@ -18647,6 +18647,8 @@ settingsSession: {
         unpublished: "所有者尚未发布详细信息",
         custodianOnly: "仅限所有者；“可以管理”权限不够",
         upgradeRequired: "所有者需要更新 Happier",
+        accountNotEncrypted: "你的账户未加密",
+        accountNotEncryptedHelp: "这台机器已启用端到端加密。请为你的账户启用加密以打开它，或请对方共享未加密的机器。",
     },
     unknownPath: "未知路径",
     previousSessionsTitle: "之前的会话（最多最近 5 个）",

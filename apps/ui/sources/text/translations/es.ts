@@ -18982,6 +18982,8 @@ settingsSession: {
         unpublished: "Detalles aún no publicados por su propietario",
         custodianOnly: "Solo el propietario; Puede administrar no basta",
         upgradeRequired: "El propietario debe actualizar Happier",
+        accountNotEncrypted: "Tu cuenta no está cifrada",
+        accountNotEncryptedHelp: "Esta máquina tiene cifrado de extremo a extremo. Activa el cifrado en tu cuenta para abrirla o pide una máquina sin cifrado.",
     },
     unknownPath: "ruta desconocida",
     previousSessionsTitle: "Sesiones anteriores (hasta las 5 más recientes)",

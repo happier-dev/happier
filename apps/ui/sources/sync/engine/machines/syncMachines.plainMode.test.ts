@@ -322,6 +322,20 @@ describe('fetchAndApplyMachines plaintext account storage', () => {
                 ? 'recipient_key_pending' : 'recipient_access_refused' } });
         expect(machineDataKeys.has('shared')).toBe(false);
     });
+    it('keeps the reason the Home gives when this Account is not encrypted', async () => {
+        let applied: Machine[] = [];
+        await fetchAndApplyMachines({
+            credentials: { token: 'header.eyJzdWIiOiJib2IifQ==.signature' }, encryption: null, machineDataKeys: new Map(),
+            request: async () => Response.json([{
+                id: 'shared', metadata: null, metadataVersion: 1, dataEncryptionKey: null,
+                access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'e2ee',
+                    accessState: 'refused', reason: 'recipient_encryption_incompatible' },
+                seq: 1, active: true, activeAt: 1, createdAt: 1, updatedAt: 1,
+            }]),
+            applyMachines: (machines) => { applied = machines; },
+        });
+        expect(applied[0]?.availability).toEqual({ kind: 'locked', reason: 'recipient_encryption_incompatible' });
+    });
     it('refreshes and withdraws the accepted Machine operation projection without depending on encrypted content changes', async () => {
         let appliedMachines: Machine[] = [];
         const hydrate = async (capabilities: unknown, revision: number) => fetchAndApplyMachines({

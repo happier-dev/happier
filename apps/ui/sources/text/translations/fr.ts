@@ -18857,6 +18857,8 @@ settingsSession: {
         unpublished: "Détails pas encore publiés par son propriétaire",
         custodianOnly: "Propriétaire uniquement ; Peut gérer ne suffit pas",
         upgradeRequired: "Le propriétaire doit mettre à jour Happier",
+        accountNotEncrypted: "Votre compte n’est pas chiffré",
+        accountNotEncryptedHelp: "Cette machine est chiffrée de bout en bout. Activez le chiffrement pour votre compte afin de l’ouvrir, ou demandez une machine non chiffrée.",
     },
     unknownPath: "chemin inconnu",
     previousSessionsTitle: "Sessions précédentes (5 plus récentes au maximum)",

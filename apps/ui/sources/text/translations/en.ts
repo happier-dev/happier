@@ -21382,6 +21382,8 @@ const enMachine = {
     unpublished: "Details not published by its owner yet",
     custodianOnly: "Owner only; Can manage isn't enough",
     upgradeRequired: "Owner must update Happier",
+    accountNotEncrypted: "Your account isn't encrypted",
+    accountNotEncryptedHelp: "This machine is end-to-end encrypted. Turn on encryption for your account to open it, or ask for a machine that isn't encrypted.",
   },
   unknownPath: 'unknown path',
   previousSessionsTitle: 'Previous Sessions (up to 5 most recent)',

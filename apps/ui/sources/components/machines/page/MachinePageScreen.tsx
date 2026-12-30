@@ -64,6 +64,10 @@ import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { MachineNotFoundPage } from './MachineNotFoundPage';
 import { machinesIndexHref } from './machinePageHref';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { isForeignMachineLocked } from '@/sync/domains/machines/canManageMachine';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { describeMachineLockedReason } from '@/utils/sessions/machineDisplayNames';
 
 const styles = StyleSheet.create(() => ({
     // The tab strip is the one divider between the identity and the tab's body: the same breath above and below it,
@@ -118,6 +122,7 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
     const router = useRouter();
     const routeParams = useLocalSearchParams<Record<string, string>>();
     const { machine, machineId, serverId } = target;
+    const foreignLocked = isForeignMachineLocked(machine);
 
     // A machine Happier created reads as what it is: its provider's mark, where it came from, and its
     // observed power and kind. Reuse target's shared read so the page does not subscribe twice.
@@ -202,7 +207,7 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
     // Every tab is a page the column Action selects; a folded tab is never in the bar and opens under its parent,
     // which the bar shows selected.
     const navigation = useMachinePageNavigation({ serverId, machineId, scope, tabs, activeId: machinePageTabEntryKey(tab.entry),
-        parentId: tab.entry.parent, phone, presented: Boolean(machine) && !(managedEnrolled.machine && !enrolledDetailId), selectTab });
+        parentId: tab.entry.parent, phone, presented: Boolean(machine) && !foreignLocked && !(managedEnrolled.machine && !enrolledDetailId), selectTab });
     const executeNavigation = useMountedScopeActionCommand(scope);
     const onSelectPage = React.useCallback((id: string) => selectMachineNavigationItem(executeNavigation, navigation.model, id),
         [executeNavigation, navigation.model]);
@@ -295,6 +300,20 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
         );
     }
 
+    if (foreignLocked) {
+        // Somebody else's machine this person can't open answers none of its tabs, so the page is its identity and why.
+        return (
+            <>
+                <Stack.Screen options={screenOptions} />
+                <ItemList pageColumn={MACHINE_PAGE_COLUMN} refreshControl={refreshControl}>
+                    {withHeaderBack(<ManagedMachinePageHeader target={target} managedEnrolled={managedEnrolled} renaming={rename.saving} onRename={rename.start} tab={tab.entry.id} />)}
+                    <ItemGroup surface="none"><MachineLockedState machine={machine} serverId={serverId} /></ItemGroup>
+                    {rename.editor}
+                </ItemList>
+            </>
+        );
+    }
+
     // A page that is too long to mount whole (Storage's Suggestions) draws its own virtualized scroller and leads it with this chrome.
     const ownsScroll = tab.entry.ownsScroll?.(tab.params) === true;
     const bodies = (
@@ -346,6 +365,17 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
         </MachinePageStateContext.Provider>
         </MachinePagePluginScope>
     );
+}
+
+/** Why another Account's machine can't be opened here, with the one step this person can take themselves. */
+function MachineLockedState({ machine, serverId }: Readonly<{ machine: Machine; serverId: string }>) {
+    const router = useRouter();
+    const title = describeMachineLockedReason(machine) ?? t('common.unavailable');
+    const reason = describeMachineLockedReason(machine, 'page');
+    const encryptionHelps = machine.availability?.kind === 'locked' && machine.availability.reason === 'recipient_encryption_incompatible';
+    return <SurfaceStateCard testID="machine-detail-locked" kind="denied" title={title} reason={reason === title ? null : reason}
+        action={encryptionHelps ? { label: t('teams.credentials.share.keyAction'), testID: 'machine-detail-locked-settings',
+            onPress: () => router.push({ pathname: SETTINGS_ROUTES.accountSecurity, params: { serverId } }) } : undefined} />;
 }
 
 /** Only this tab chrome subscribes to counts; a crossing does not rerender the surrounding page. */

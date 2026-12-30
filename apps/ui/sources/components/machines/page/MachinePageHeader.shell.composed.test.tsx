@@ -18,6 +18,7 @@ import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embed
 import { Modal } from '@/modal';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { t } from '@/text';
+import { describeMachineLockedReason } from '@/utils/sessions/machineDisplayNames';
 
 // Machine RPC and the terminal DOM renderer are external boundaries. The mounted
 // header, Action front door, schemas, adapter and terminal controller stay real.
@@ -181,6 +182,45 @@ it.each([
         } finally { await sheet.unmount(); }
     } finally { await screen.unmount(); await home.dispose(); }
 });
+
+it.each(['recipient_encryption_incompatible', 'recipient_access_refused', 'recipient_key_pending', 'content_unpublished',
+    'daemon_upgrade_required', 'machine_owner_share_required'] as const)(
+    "says why somebody else's computer is locked instead of asking it for a terminal: %s", async reason => {
+        const machineId = 'locked-shared';
+        const serverUrl = `https://locked-${reason.replaceAll('_', '-')}.test`;
+        const serverIdentityId = `srv_locked_${reason}`;
+        const failure = { ok: false as const, errorCode: 'external_action_unauthorized', error: 'external_action_unauthorized' };
+        const list = vi.fn(() => failure);
+        const boundary = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: 'bob',
+            custodian: { accountId: 'alice', displayName: 'Alice' }, sharedMachineRole: 'use', machineId,
+            actionId: 'machines.terminal.list', tokenEpoch: 0, requesterInvocation: 'credentials', execute: list, failure: () => failure });
+        const readable = createHydratedPlainMachineFixture({ id: machineId, accountId: 'alice', machine: {
+            isShared: true, activeAt: Date.now(), installationId: boundary.machine.installationId,
+            installationPublicKey: boundary.machine.installationPublicKey,
+            access: { role: 'use', resourceMode: 'plain', accessState: 'ready', custodian: { accountId: 'alice', displayName: 'Alice' } },
+        } });
+        const machine = { ...readable, metadata: null, daemonState: null, availability: { kind: 'locked' as const, reason } };
+        const home = await serveActionHomes({ homes: [{ key: 'member', serverUrl, serverIdentityId, accountId: 'bob', currentAccount: true }],
+            route: async request => await boundary.handle(request.url, { method: request.method, headers: request.headers,
+                body: request.body === undefined ? undefined : JSON.stringify(request.body), signal: request.signal }) ?? undefined });
+        const serverId = home.homes.member!.id;
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        await publishMachineInventoryForTest({ serverId, accountId: 'bob' }, [machine]);
+        const screen = await renderScreen(<MachinePagePresenceProvider serverId={serverId} machineId={machineId}>
+            <MachinePageHeader target={{ machineId, requestedServerId: serverId, serverId, activeServerId: serverId, machine,
+                machineName: 'Locked machine', machineSentenceName: 'this machine', isServerSwitching: false,
+                isHydratingMachine: false, switchReady: true }} managedIdentity={null} renaming={false} onRename={() => {}} />
+        </MachinePagePresenceProvider>);
+        try {
+            await flushHookEffects();
+            await flushHookEffects();
+            expect(list).not.toHaveBeenCalled();
+            expect(screen.findByTestId('machine-detail-shell-unavailable')).toBeNull();
+            expect(screen.getTextContent()).not.toContain(t('machineDetailPage.description'));
+            const start = screen.findByTestId('machine-detail-start-session');
+            expect(start?.props.accessibilityState?.disabled).toBe(true);
+        } finally { await screen.unmount(); await home.dispose(); }
+    });
 
 it.each([
     { ok: false, errorCode: 'terminal_cwd_denied', error: 'requester_root_unavailable' },

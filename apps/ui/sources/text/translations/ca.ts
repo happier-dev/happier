@@ -17969,6 +17969,8 @@ settingsSession: {
             unpublished: "Detalls encara no publicats pel propietari",
             custodianOnly: "Només el propietari; Pot gestionar no n'hi ha prou",
             upgradeRequired: "El propietari ha d'actualitzar Happier",
+            accountNotEncrypted: "El teu compte no està xifrat",
+            accountNotEncryptedHelp: "Aquesta màquina està xifrada d’extrem a extrem. Activa el xifratge al teu compte per obrir-la o demana una màquina sense xifrar.",
         },
         unknownPath: 'camí desconegut',
         previousSessionsTitle: 'Sessions anteriors (fins a les 5 més recents)',

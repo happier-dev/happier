@@ -19362,6 +19362,8 @@ settingsSession: {
         unpublished: "Dettagli non ancora pubblicati dal proprietario",
         custodianOnly: "Solo il proprietario; Può gestire non basta",
         upgradeRequired: "Il proprietario deve aggiornare Happier",
+        accountNotEncrypted: "Il tuo account non è cifrato",
+        accountNotEncryptedHelp: "Questa macchina usa la cifratura end-to-end. Attiva la cifratura per il tuo account per aprirla o chiedi una macchina non cifrata.",
     },
     unknownPath: "percorso sconosciuto",
     previousSessionsTitle: "Sessioni precedenti (fino alle 5 più recenti)",

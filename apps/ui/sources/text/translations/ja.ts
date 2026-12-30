@@ -19268,6 +19268,8 @@ settingsSession: {
         unpublished: "所有者が詳細をまだ公開していません",
         custodianOnly: "所有者のみ（管理可能では不可）",
         upgradeRequired: "所有者が Happier を更新する必要があります",
+        accountNotEncrypted: "アカウントが暗号化されていません",
+        accountNotEncryptedHelp: "このマシンはエンドツーエンド暗号化されています。開くにはアカウントの暗号化を有効にするか、暗号化されていないマシンの共有を依頼してください。",
     },
     unknownPath: "不明なパス",
     previousSessionsTitle: "以前のセッション（直近5件まで）",

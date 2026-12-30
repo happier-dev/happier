@@ -530,7 +530,7 @@ export async function fetchAndApplyMachines(params: {
     const accessLockedReason = (machine: FetchedMachineRow): MachineLockedReason | null => {
         if (!machine.isShared && machine.access === undefined) return null;
         const reason = machine.access?.reason;
-        if (machine.access?.accessState !== 'ready' && (reason === 'content_unpublished'
+        if (machine.access?.accessState !== 'ready' && (reason === 'content_unpublished' || reason === 'recipient_encryption_incompatible'
             || reason === 'custodian_only' || reason === 'daemon_upgrade_required' || reason === MACHINE_OWNER_SHARE_REQUIRED)) return reason;
         if (machine.access?.accessState === 'key_pending') return 'recipient_key_pending';
         if (machine.access?.accessState === 'refused') return 'recipient_access_refused';

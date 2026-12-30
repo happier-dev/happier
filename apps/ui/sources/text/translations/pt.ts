@@ -19086,6 +19086,8 @@ settingsSession: {
         unpublished: "Detalhes ainda não publicados pelo proprietário",
         custodianOnly: "Só o proprietário; Pode gerenciar não basta",
         upgradeRequired: "O proprietário tem de atualizar o Happier",
+        accountNotEncrypted: "Sua conta não tem criptografia",
+        accountNotEncryptedHelp: "Esta máquina tem criptografia de ponta a ponta. Ative a criptografia na sua conta para abri-la ou peça uma máquina sem criptografia.",
     },
     unknownPath: "caminho desconhecido",
     previousSessionsTitle: "Sessões anteriores (até as 5 mais recentes)",

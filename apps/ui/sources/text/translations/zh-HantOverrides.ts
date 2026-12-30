@@ -15904,6 +15904,8 @@ settingsSession: {
             unpublished: "擁有者尚未發布詳細資訊",
             custodianOnly: "僅限擁有者；「可以管理」權限不夠",
             upgradeRequired: "擁有者需要更新 Happier",
+            accountNotEncrypted: "你的帳戶未加密",
+            accountNotEncryptedHelp: "這台機器已啟用端對端加密。請為你的帳戶啟用加密以開啟它，或請對方共享未加密的機器。",
         },
         offlineHelp: '• 確保您的機器在線上\n• 執行 happier daemon status 進行診斷\n• 您是否在執行最新的 CLI 版本？請執行 happier self update',
         customPathPlaceholder: '輸入自訂路徑',

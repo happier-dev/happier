@@ -41,6 +41,9 @@ const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMe
 const { ItemList } = await import('@/components/ui/lists/ItemList');
 const { Modal } = await import('@/modal');
 const { router } = await import('expo-router');
+const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+const { SETTINGS_ROUTES } = await import('@/components/settings/catalog/routes');
+const { describeMachineLockedReason } = await import('@/utils/sessions/machineDisplayNames');
 
 beforeEach(() => { installReactDomPortalBoundaryForTests(); });
 afterEach(() => {
@@ -407,4 +410,49 @@ it('restores a Setup visit from the header when reopening a bare Machine route',
     await act(async () => { router.setParams({ tab: 'overview' }); });
     expect(reopened.findByTestId('machine-page-tab-body.overview')).not.toBeNull();
     await expectQuietUnmount(reopened);
+});
+
+it.each([
+    { reason: 'recipient_encryption_incompatible', tab: 'overview' },
+    { reason: 'recipient_access_refused', tab: 'services' },
+    { reason: 'recipient_key_pending', tab: 'overview' },
+    { reason: 'content_unpublished', tab: 'services' },
+    { reason: 'daemon_upgrade_required', tab: 'overview' },
+    { reason: 'machine_owner_share_required', tab: 'services' },
+] as const)("says only why somebody else's computer is locked, on whatever tab its link names: $reason", async ({ reason, tab }) => {
+    onTestFinished(() => { router.setParams({ tab: 'overview' }); });
+    router.setParams({ tab });
+    const access = { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use' as const, resourceMode: 'e2ee' as const,
+        accessState: reason === 'recipient_key_pending' ? 'key_pending' as const : 'refused' as const,
+        // A plain refusal carries no reason on the wire.
+        ...(reason === 'recipient_access_refused' ? {} : { reason }) };
+    const locked = { active: true, activeAt: Date.now(), isShared: true, storageMode: 'e2ee' as const, metadata: null, daemonState: null, access,
+        availability: { kind: 'locked' as const, reason } };
+    const { screen } = await mountMachinePage(locked);
+    const { t } = await import('@/text');
+    const card = screen.findByType(SurfaceStateCard);
+    expect(card.props.testID).toBe('machine-detail-locked');
+    expect(card.props.title).toBe(describeMachineLockedReason(createMachineFixture(locked)));
+    // Only an unencrypted Account can do something about it itself, and the page leads there.
+    const settings = screen.findByTestId('machine-detail-locked-settings');
+    if (reason === 'recipient_encryption_incompatible') {
+        expect(card.props.reason).toBe(t('machine.lockedReason.accountNotEncryptedHelp'));
+        const push = vi.spyOn(router, 'push');
+        await act(async () => { settings!.props.onPress(); });
+        expect(push).toHaveBeenCalledWith({ pathname: SETTINGS_ROUTES.accountSecurity, params: { serverId: 'srv_machine_navigation' } });
+    } else expect(settings).toBeNull();
+    // Nothing that could be repaired, updated or authorized: no tab, no start help, and the machine is asked nothing.
+    expect(screen.findByTestId(`machine-page-tab-body.${tab}`)).toBeNull();
+    expect(screen.findByTestId('machine-detail-unavailable')).toBeNull();
+    expect(screen.findByTestId('machine-detail-header')).not.toBeNull();
+    expect(probe.rpc).not.toHaveBeenCalled();
+    await expectQuietUnmount(screen);
+});
+
+it("keeps the page of the person's own locked computer", async () => {
+    const { screen } = await mountMachinePage({ active: true, activeAt: Date.now(), metadata: null, daemonState: null,
+        availability: { kind: 'locked', reason: 'encryption_material_unavailable' } });
+    expect(screen.findByTestId('machine-detail-locked')).toBeNull();
+    expect(screen.findByTestId('machine-page-tab-body.overview')).not.toBeNull();
+    await expectQuietUnmount(screen);
 });

@@ -19153,6 +19153,8 @@ settingsSession: {
             unpublished: "Details vom Eigentümer noch nicht veröffentlicht",
             custodianOnly: "Nur Eigentümer; Kann verwalten reicht nicht",
             upgradeRequired: "Eigentümer muss Happier aktualisieren",
+            accountNotEncrypted: "Dein Konto ist nicht verschlüsselt",
+            accountNotEncryptedHelp: "Dieser Rechner ist Ende-zu-Ende-verschlüsselt. Aktiviere die Verschlüsselung für dein Konto, um ihn zu öffnen, oder bitte um einen unverschlüsselten Rechner.",
         },
         unknownPath: 'unbekannter Pfad',
         previousSessionsTitle: 'Frühere Sessions (bis zu 5 aktuelle)',

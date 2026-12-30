@@ -238,6 +238,14 @@ describe('describeMachineLockedReason', () => {
         for (const reason of reasons) expect(keyReasons).not.toContain(reason);
     });
 
+    it('says in the list that this Account is not encrypted, and on the page what helps', () => {
+        const machine = lockedFor('recipient_encryption_incompatible');
+        expect(describeMachineLockedReason(machine)).toBe(t('machine.lockedReason.accountNotEncrypted'));
+        expect(describeMachineLockedReason(machine, 'page')).toBe(t('machine.lockedReason.accountNotEncryptedHelp'));
+        // Every other reason has one wording for both.
+        expect(describeMachineLockedReason(lockedFor('content_unpublished'), 'page')).toBe(t('machine.lockedReason.unpublished'));
+    });
+
     it('names the owner who can share a locked computer', () => {
         expect(describeMachineLockedReason({ ...lockedFor('machine_owner_share_required'),
             access: { custodian: { displayName: 'Ada' } },
