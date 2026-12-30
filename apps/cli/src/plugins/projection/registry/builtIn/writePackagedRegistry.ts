@@ -13,7 +13,7 @@ import {
     type PackagedRegistryData, type PackagedRegistryFile,
 } from './packagedRegistry';
 import { readPackagedRegistryInputs } from './packagedBundledAsset';
-import { encodePackagedRegistryGraph } from './packagedRegistryGraph';
+import { encodePackagedRegistryGraph, packRegistryRows } from './packagedRegistryGraph';
 
 function encode(data: PackagedRegistryData, runtimeRoot: string, publish = false) {
     const executable = new Map<object, ReadonlySet<string>>([
@@ -59,7 +59,7 @@ export function writePackagedRegistry(
     });
     writeFileSync(join(runtimeRoot, PACKAGED_REGISTRY_FIELDS_PATH), graph.deferred.join('\n'));
     writeFileSync(path, JSON.stringify([inputs, {
-        root: graph.root, rows: graph.rows, fieldRanges,
+        ...packRegistryRows(graph), fieldRanges,
     }] satisfies PackagedRegistryFile));
     const [storedInputs, storedGraph] = JSON.parse(readFileSync(path, 'utf8')) as PackagedRegistryFile;
     assert.equal(storedInputs, inputs);

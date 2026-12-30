@@ -10,12 +10,12 @@ import { projectAgentCliSessionCommandCatalogEntry } from '../agentCliSessionCom
 import { bindResolvedActionContribution } from '../actions';
 import type { ResolvedCatalogEntry, ResolvedContributionRegistry } from '../types';
 import type { loadBundledPluginLocatorResult } from './locators';
-import { decodePackagedRegistryGraph, readEncodedDeclarationField, type PackagedRegistryGraph } from './packagedRegistryGraph';
+import { decodePackagedRegistryGraph, readEncodedDeclarationField, type packRegistryRows } from './packagedRegistryGraph';
 import { readBundledDeclarationUtf8Range } from './declarationAssetFormat.mjs';
 import { readPackagedRegistryInputs } from './packagedBundledAsset';
 import { hasDefaultBundledPluginPublication } from './publication';
 
-export const PACKAGED_REGISTRY_PATH = 'assets/bundled-plugin-manifests/resolved-registry.v2.json';
+export const PACKAGED_REGISTRY_PATH = 'assets/bundled-plugin-manifests/resolved-registry.v3.json';
 export const PACKAGED_REGISTRY_FIELDS_PATH = 'assets/bundled-plugin-manifests/resolved-registry-fields.v2.jsonl';
 
 export type ProcessRoleContributions = Pick<ResolvedContributionRegistry,

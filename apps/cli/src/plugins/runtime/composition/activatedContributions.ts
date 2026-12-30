@@ -412,7 +412,7 @@ export function mergeActivatedContributes(
             }))
             : contribution.definition.id
     );
-    const baseActionIds = new Set(base.actions.map(contributionKey));
+    const baseActionIds = new Set(activated.actions.length ? base.actions.map(contributionKey) : []);
     const activatedActions = activated.actions.filter((action) => !baseActionIds.has(contributionKey(action)));
     const providerRuntimeRegistrations = activated.targetRegistrations.filter((entry) => (
         entry.registration.family === 'providers'

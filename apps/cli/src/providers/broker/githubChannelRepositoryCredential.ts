@@ -1,6 +1,6 @@
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
-import { CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/channels-protocol/v1';
+import { CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import {
     GITHUB_CHANNEL_ACTION_IDS,
     GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1,

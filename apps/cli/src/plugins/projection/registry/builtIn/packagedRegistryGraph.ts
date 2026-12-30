@@ -106,7 +106,7 @@ function bindEncodedDeclarationField(encoded: string, runtimeRoot: string): () =
 
 export function readEncodedDeclarationField(encoded: string, runtimeRoot: string): unknown {
     const graph = JSON.parse(encoded) as PackagedRegistryGraph;
-    return decodePackagedRegistryGraph(graph, runtimeRoot, undefined, index =>
+    return decodePackagedRegistryGraph(packRegistryRows(graph), runtimeRoot, undefined, index =>
         bindEncodedDeclarationField(graph.deferred[index]!, runtimeRoot));
 }
 
@@ -122,21 +122,51 @@ function bindDeclarationField(read: () => unknown): () => unknown {
     };
 }
 
+// Let JSON.parse construct the actual objects. Only links and non-JSON fields need fixing up.
+export function packRegistryRows(graph: Pick<PackagedRegistryGraph, 'root' | 'rows'>) {
+    const links: (number | string)[] = [];
+    const other: [number, string, Cell][] = [];
+    const maps: [number, readonly (readonly [Cell, Cell])[]][] = [];
+    const sets: [number, readonly Cell[]][] = [];
+    const nulls: number[] = [];
+    const freeze: number[] = [];
+    const side: [number, Cell][] = [];
+    const rows = graph.rows.map((row, id): object => {
+        if (row[1]) freeze.push(id);
+        const scalar = (key: string | number, cell: Cell) => {
+            if (!Array.isArray(cell)) return cell;
+            if (typeof cell[0] === 'number') links.push(id, key, cell[0]);
+            else other.push([id, String(key), cell]);
+            return null;
+        };
+        switch (row[0]) {
+            case 'map': maps.push([id, row[2]]); return {};
+            case 'set': sets.push([id, row[2]]); return {};
+            case 'array': return row[2].map((cell, index) => scalar(index, cell));
+            case 'object':
+            case 'null-object':
+                if (row[0] === 'null-object') nulls.push(id);
+                if (Array.isArray(row[3]) && row[3].length) side.push([id, row[3]]);
+                return Object.fromEntries(row[2].map(([key, cell]) => [key, scalar(key, cell)]));
+        }
+    });
+    return { root: graph.root, rows, links, other, maps, sets, nulls, freeze, side };
+}
+
 export function decodePackagedRegistryGraph(
-    graph: Pick<PackagedRegistryGraph, 'root' | 'rows'>,
+    graph: ReturnType<typeof packRegistryRows>,
     runtimeRoot: string,
     bind?: (data: unknown) => void,
     deferredRead?: (index: number) => () => unknown,
 ): unknown {
-    const rows: object[] = graph.rows.map(([kind]) => {
-        switch (kind) {
-            case 'array': return [];
-            case 'map': return new Map();
-            case 'set': return new Set();
-            case 'null-object': return Object.create(null) as object;
-            case 'object': return {};
-        }
-    });
+    const { rows, links } = graph;
+    for (const id of graph.nulls) Object.setPrototypeOf(rows[id]!, null);
+    for (const [id] of graph.maps) rows[id] = new Map();
+    for (const [id] of graph.sets) rows[id] = new Set();
+    function linked(id: string | number): object {
+        if (typeof id !== 'number' || rows[id] === undefined) throw new Error('Invalid packaged registry link');
+        return rows[id];
+    }
     const schemas = new Map<number, () => unknown>();
     function decode(cell: Cell): unknown {
         if (!Array.isArray(cell)) return cell;
@@ -146,45 +176,39 @@ export function decodePackagedRegistryGraph(
             return join(runtimeRoot, path);
         }
         if (cell.length === 0) return undefined;
-        if (typeof cell[0] !== 'number' || rows[cell[0]] === undefined) throw new Error('Invalid packaged registry link');
-        return rows[cell[0]];
+        if (cell[0] === 'deferred') throw new Error('Unexpected packaged declaration link');
+        return linked(cell[0]);
     }
-    graph.rows.forEach((row, id) => {
-        const [kind, , entries] = row;
+    for (let n = 0; n < links.length; n += 3) {
+        const owner = linked(links[n]!) as Record<string, unknown>;
+        owner[links[n + 1]!] = linked(links[n + 2]!);
+    }
+    for (const [id, key, cell] of graph.other) {
         const target = rows[id]!;
-        if (kind === 'array') {
-            (target as unknown[]).push(...entries.map(decode));
-        } else if (kind === 'set') {
-            for (const entry of entries) (target as Set<unknown>).add(decode(entry));
-        } else if (kind === 'map') {
-            for (const [k, v] of entries) (target as Map<unknown, unknown>).set(decode(k), decode(v));
-        } else {
-            for (const [key, cell] of entries) {
-                if (Array.isArray(cell) && cell[0] === 'deferred') {
-                    const [, index, jsonObject] = cell;
-                    let read = schemas.get(index);
-                    if (!read) {
-                        if (!deferredRead) throw new Error('Missing packaged declaration field reader');
-                        read = bindDeclarationField(deferredRead(index));
-                        schemas.set(index, read);
-                    }
-                    defineDeferredDeclarationField(target, key, read, jsonObject ? { jsonObject: true } : undefined);
-                } else if (key === '__proto__') {
-                    Object.defineProperty(target, key, { value: decode(cell), enumerable: true, writable: true, configurable: true });
-                } else {
-                    (target as Record<string, unknown>)[key] = decode(cell);
-                }
-            }
+        if (!Array.isArray(cell) || cell[0] !== 'deferred') {
+            (target as Record<string, unknown>)[key] = decode(cell);
+            continue;
         }
-    });
-    // The sidecar owner copies its record. Install it after all its fields have been linked.
-    graph.rows.forEach((row, id) => {
-        if ((row[0] === 'object' || row[0] === 'null-object') && Array.isArray(row[3]) && row[3].length !== 0) {
-            attachPrecomputedDeclarationFields(rows[id]!, decode(row[3]) as Readonly<Record<string, unknown>>);
+        const [, index, jsonObject] = cell;
+        let read = schemas.get(index);
+        if (!read) {
+            if (!deferredRead) throw new Error('Missing packaged declaration field reader');
+            read = bindDeclarationField(deferredRead(index));
+            schemas.set(index, read);
         }
-    });
+        defineDeferredDeclarationField(target, key, read, jsonObject ? { jsonObject: true } : undefined);
+    }
+    for (const [id, entries] of graph.maps) {
+        for (const [k, v] of entries) (rows[id] as Map<unknown, unknown>).set(decode(k), decode(v));
+    }
+    for (const [id, entries] of graph.sets) {
+        for (const entry of entries) (rows[id] as Set<unknown>).add(decode(entry));
+    }
+    for (const [id, cell] of graph.side) {
+        attachPrecomputedDeclarationFields(rows[id]!, decode(cell) as Readonly<Record<string, unknown>>);
+    }
     const data = decode(graph.root);
     bind?.(data);
-    graph.rows.forEach((row, id) => { if (row[1]) Object.freeze(rows[id]); });
+    for (const id of graph.freeze) Object.freeze(rows[id]);
     return data;
 }

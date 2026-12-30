@@ -80,7 +80,7 @@ it('opens and validates zero individual bundled declarations during a default pa
         fs.writeFileSync(loader, 'module.exports = (specifier) => import(specifier);');
         const load = createRequire(import.meta.url)(loader) as (specifier: string) => Promise<unknown>;
         const importEntry = (entry: string) => load(pathToFileURL(join(output, entry)).href);
-        const registryAsset = 'assets/bundled-plugin-manifests/resolved-registry.v2.json';
+        const registryAsset = 'assets/bundled-plugin-manifests/resolved-registry.v3.json';
         const registryPath = join(root, registryAsset);
         const fieldsPath = join(root, 'assets/bundled-plugin-manifests/resolved-registry-fields.v2.jsonl');
         if (fs.existsSync(producer)) {
