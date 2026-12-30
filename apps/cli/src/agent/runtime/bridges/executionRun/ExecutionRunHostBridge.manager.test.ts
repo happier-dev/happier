@@ -5540,7 +5540,11 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       const result = await rpc.handleRequest({ method: `${sessionId}:execution.run.start`, callerAuthority: 'present_user',
         params: { intent, instructions: 'Why?',
           ...(intent === 'agent' ? { backendTarget: { kind: 'builtInAgent', agentId: 'codex' } } : {}),
-          permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } });
+          permissionMode: 'read_only', runClass: 'bounded',
+          ...(intent === 'side_question'
+            ? { retentionPolicy: 'resumable', ioMode: 'streaming' }
+            : { retentionPolicy: 'ephemeral', ioMode: 'request_response' }),
+        } });
       expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_parent_selection_unavailable',
         details: { executionRunStart: { runCreation: 'noRunCreated' } } });
       expect(result).toHaveProperty('failureCause', failureCause);
