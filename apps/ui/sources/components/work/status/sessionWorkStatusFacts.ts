@@ -5,7 +5,7 @@ import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/se
 import { resolveSessionInboxAttentionV1, resolveRequestFollowEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { resolvePersonalFollowOnceAttentionV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { selectFirstSessionPendingRequest } from '@/activity/presentation/rankPendingOccurrences';
-import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, readSessionUsageLimitRecoveryFromMetadata, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, readSessionUsageLimitRecoveryForIssue, readSessionUsageLimitRecoveryFromMetadata, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 import { hasProjectedActiveTurn } from '@/sync/domains/session/attention/runtimePresentation';
 import { getSessionStatus, type SessionStatus } from '@/utils/sessions/sessionUtils';
@@ -107,7 +107,7 @@ export function sessionWorkStatusFactsFromStatus(
     const issue = status.state === 'usage_limited' ? source ? readSessionListPresentationRuntime(source).lastRuntimeIssue : session.lastRuntimeIssue : null;
     const usageLimit = isUsageLimitedRuntimeIssue(issue) && !isAgentsAtOnceLimitIssue(issue)
         ? readSessionUsageLimitWorkFacts(issue, (source
-            ? readSessionListPresentationOwnerMetadataField(source, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY)
+            ? readSessionUsageLimitRecoveryForIssue(readSessionListPresentationOwnerMetadataField(source, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY))
             : readSessionUsageLimitRecoveryFromMetadata(readSessionOwnerMetadataView(session)))
             ?? readSessionUsageLimitWaitFromMetadata(source ? source.metadata : session.metadata))
         : undefined;

@@ -118,7 +118,7 @@ function InboxWorkflowRunRow(props: Readonly<{
                 ? <Icon name={settledMarker.icon} size={18} color={theme.colors.text.secondary} />
                 : <Icon name="hand" size={18} color={theme.colors.text.secondary} />}
         trailingAccessory={props.showReview ? <RoundButton testID={`inbox.run.${item.runId}.review`}
-            size="small" display="secondary" title={settled ? t('inbox.work.groups.openRun') : permissionSessionId !== null ? t('runs.openSession') : t('inbox.work.rows.review')} action={open} /> : undefined}
+            size="small" display="secondary" title={settled ? t('inbox.work.groups.openRun') : permissionSessionId !== null ? t('runs.openSession') : t('inbox.work.rows.review')} onPress={open} /> : undefined}
         onPress={open} />;
 }
 
