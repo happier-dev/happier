@@ -570,6 +570,15 @@ describe("featuresRoutes", () => {
         });
     });
 
+    it("publishes Session Project Source metadata support from the public Home feature route", async () => {
+        const { featuresRoutes } = await import("./featuresRoutes");
+        await withAuthenticatedTestApp((app) => featuresRoutes(app), async (app) => {
+            const response = await app.inject({ method: "GET", url: "/v1/features" });
+            expect(response.statusCode).toBe(200);
+            expect(featuresSchema.parse(response.json()).capabilities.session.projectSourceId).toBe(true);
+        });
+    });
+
     describe("server identity", () => {
         it("returns a compatibility-safe server identity capability", async () => {
             resetEnv({

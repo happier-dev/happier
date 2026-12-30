@@ -1,5 +1,6 @@
 import { loadInstallationKeysV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
@@ -1599,6 +1600,34 @@ describe('commitDaemonLaunchSession', () => {
     const withoutPlacement = await prepare();
     expect(withoutPlacement.ok).toBe(true);
     if (withoutPlacement.ok) expect(withoutPlacement.session).not.toHaveProperty('launchPlacement');
+  });
+
+  it.each([
+    { home: 'an older Home', capabilities: {}, expected: undefined },
+    { home: 'a Home declaring support', capabilities: { session: { projectSourceId: true } }, expected: 'checkout-source' },
+  ])('writes the checkout Source only on $home', async ({ capabilities, expected }) => {
+    const placement = { projectKey: 'accepted-project', workspaceId: 'accepted-checkout', projectSourceId: 'checkout-source' };
+    const getOrCreateSession = vi.fn(async (input: { metadata: Record<string, unknown> }) => ({
+      id: 'session-workspace-source', metadata: input.metadata,
+      sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
+      launchWitness: { accountEncryptionMode: 'plain' as const, rawSession: plainSessionRow('session-workspace-source', input.metadata) },
+    }));
+    const launched = await commitDaemonLaunchSession({
+      api: { getOrCreateSession, getServerFeaturesSnapshot: async () => ({
+        status: 'ready', features: FeaturesResponseSchema.parse({ features: {}, capabilities }),
+      }) } as never,
+      credentials, directory: '/repo', options: { directory: '/repo' }, accountSettings: {},
+      readProjectPlacement: async () => placement,
+    });
+
+    expect(launched).toMatchObject({ ok: true, session: { sessionId: 'session-workspace-source' } });
+    if (launched.ok) {
+      expect(launched.session.launchPlacement).toEqual({ projectKey: placement.projectKey, workspaceId: placement.workspaceId });
+    }
+    const metadata = getOrCreateSession.mock.calls[0]![0].metadata;
+    expect(metadata).toMatchObject({ workspaceId: placement.workspaceId, projectId: placement.projectKey });
+    if (expected === undefined) expect(metadata).not.toHaveProperty('projectSourceId');
+    else expect(metadata.projectSourceId).toBe(expected);
   });
 
   beforeEach(async () => {

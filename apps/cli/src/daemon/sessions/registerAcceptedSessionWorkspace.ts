@@ -55,7 +55,7 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
   requesterSessionCustody?: Readonly<{
     resolve(sessionId: string): Promise<AcceptedSessionWorkspaceCustody | null>;
   }>;
-  resolveServerFeaturesSnapshot?: () => Pick<FeaturesResponse, 'features'> | null | undefined;
+  resolveServerFeaturesSnapshot?: () => Pick<FeaturesResponse, 'features' | 'capabilities'> | null | undefined;
 }>): (metadata: Metadata, sessionId: string, birth?: AcceptedSessionWorkspaceBirthRead) => Promise<void> {
   const register = async (metadata: Metadata, sessionId: string, birth?: AcceptedSessionWorkspaceBirthRead): Promise<void> => {
     // Managed folders stay private unless the accepted recipe retained an exact Project checkout, copy or sync.
@@ -124,7 +124,7 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
           await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => publishAcceptedSessionProject({
             credentials, sessionId, rawSession: session, observedMetadata: observedPlacement,
             serverId, workspaceRefs: snapshot.workspaceRefs, workspaceId: accepted.ref.id, currentness,
-            publishCheckoutWorkspaceId: checkoutSelectionSupported,
+            publishCheckoutWorkspaceId: checkoutSelectionSupported, homeFeatures: features,
           }));
           return;
         }
@@ -146,7 +146,7 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
           await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => publishAcceptedSessionProject({
             credentials, sessionId, rawSession: session, observedMetadata: observedPlacement,
             serverId, workspaceRefs: snapshot.workspaceRefs, workspaceId: accepted.ref.id, currentness,
-            publishCheckoutWorkspaceId: checkoutSelectionSupported,
+            publishCheckoutWorkspaceId: checkoutSelectionSupported, homeFeatures: features,
           }));
           return;
         }
@@ -206,7 +206,7 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
           await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => publishAcceptedSessionProject({
             credentials, sessionId, rawSession: session, observedMetadata: observedPlacement,
             serverId, workspaceRefs: result.snapshot.workspaceRefs, workspaceId, currentness,
-            publishCheckoutWorkspaceId: checkoutSelectionSupported,
+            publishCheckoutWorkspaceId: checkoutSelectionSupported, homeFeatures: features,
           }));
           return;
         }

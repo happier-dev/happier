@@ -476,7 +476,7 @@ export function mergeSessionMetadataForStartup(opts: {
         // Accepted checkout identity belongs to the retained Session. Process
         // defaults cannot replace it; a physical identity replacement must be
         // accepted again by the workspace registration owner.
-        for (const key of ['workspaceId', 'projectId'] as const) {
+        for (const key of ['workspaceId', 'projectId', 'projectSourceId'] as const) {
             const value = opts.current[key];
             if (preserveCurrentCheckout && value !== undefined) {
                 Object.assign(merged, { [key]: value });

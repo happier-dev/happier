@@ -36,6 +36,7 @@ import type { SessionStoredContentCryptoContext } from '@/session/transport/encr
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { decodeCurrentProjectSessionListCursorV1, encodeCurrentProjectSessionListCursorV1 } from '@happier-dev/protocol/sessions/listing/cursor';
 import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 
 
@@ -369,12 +370,15 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
     const sessionProjectKeyResolver = params.project || currentProject || params.filterCandidates
       ? createSessionProjectKeyResolverV1(params.workspaceRefs) : undefined;
     let project = params.project;
+    let currentWorkspaceId = scope?.workspaceId;
     if (scope) project = { serverId: scope.serverId, projectKey: scope.projectKey };
     else if (currentProject) {
       const caller = callerRows?.get(currentProject.sessionId);
       if (!caller) throw currentProjectListRefusal('session_unavailable');
       const stamp = readSessionProjectKeyProjection(caller);
-      const metadata = stamp === undefined && readSessionAccessProjectionRoleV1(caller) === 'owner'
+      const ownsCaller = readSessionAccessProjectionRoleV1(caller) === 'owner';
+      const needsCheckout = caller.workspaceId == null && params.workspaceRefs?.some(ref => ref.source !== undefined);
+      const metadata = ownsCaller && (stamp === undefined || needsCheckout)
         ? (await openSessionForRead({ credentials: params.credentials, rawSession: caller, history,
           accountEncryptionMode: accountEncryptionCurrentness.mode,
           recipientEnvelopeReadiness: accountEncryptionCurrentness.recipientEnvelopeReadiness })).ownerMetadata
@@ -386,6 +390,10 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
         throw currentProjectListRefusal(code);
       }
       project = resolved.projectKey;
+      if (ownsCaller) {
+        currentWorkspaceId = caller.workspaceId ?? resolved.ref?.id
+          ?? (typeof metadata?.workspaceId === 'string' ? metadata.workspaceId : undefined);
+      }
     }
     const initialPage = readyPage ?? await readInitialPage();
     const resultLimit = normalizeResultLimit(params.limit);
@@ -399,7 +407,10 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
     const rowModels: CliSessionRowModel[] = [];
     let botFilterUnavailableCount = 0;
     let projectFilterUnavailableCount = 0;
-    const projectScope = project ? resolveSessionProjectScopeV1(project, params.workspaceRefs) : undefined;
+    const sourceCheckouts = currentProject
+      ? currentWorkspaceId ? { workspaceId: currentWorkspaceId } : undefined
+      : 'project';
+    const projectScope = project ? resolveSessionProjectScopeV1(project, params.workspaceRefs, undefined, sourceCheckouts) : undefined;
     let contributionRegistry: SessionListRegistryOptions['contributionRegistry'];
     const contributionAccountCredentials = params.resolveAuthorizationHeaders
       ? params.contributionAccountCredentials ?? null
@@ -418,12 +429,19 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
             viewerAccountId: params.filterCandidates?.viewerAccountId });
           if (candidateFilters.every(filter => matchSessionListStartedByV1(filter.startedBy, startedBy) === 'miss')) continue;
         }
-        if (projectScope && currentProject && readSessionProjectKeyProjection(rawRow) === null) continue;
-        if (projectScope && !rawRow.projectKey && readSessionAccessProjectionRoleV1(rawRow) !== 'owner') {
-          if (currentProject) projectFilterUnavailableCount += 1;
+        let legacyOutcome: 'miss' | 'unavailable' | undefined;
+        if (projectScope) {
+          if (currentProject && readSessionProjectKeyProjection(rawRow) === null) legacyOutcome = 'miss';
+          else if (!rawRow.projectKey && readSessionAccessProjectionRoleV1(rawRow) !== 'owner') {
+            legacyOutcome = currentProject ? 'unavailable' : 'miss';
+          }
+        }
+        const canMatchSource = projectScope?.projectSourceIds && rawRow.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1;
+        if (legacyOutcome && !canMatchSource) {
+          if (legacyOutcome === 'unavailable') projectFilterUnavailableCount += 1;
           continue;
         }
-        const { presentation, ownerMetadata, keyCustody, crypto } = await openSessionForRead({
+        const { presentation, metadata, ownerMetadata, keyCustody, crypto } = await openSessionForRead({
           credentials: params.credentials,
           accountEncryptionMode: accountEncryptionCurrentness.mode,
           recipientEnvelopeReadiness: accountEncryptionCurrentness.recipientEnvelopeReadiness,
@@ -432,8 +450,9 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
         });
         params.signal?.throwIfAborted();
         if (projectScope) {
+          const projectSourceId = canMatchSource && typeof metadata?.projectSourceId === 'string' ? metadata.projectSourceId : undefined;
           const match = matchSessionProjectScopeV1(ownerMetadata, projectScope.serverId,
-            projectScope, params.workspaceRefs, { projectKey: rawRow.projectKey, sessionProjectKeyResolver });
+            projectScope, params.workspaceRefs, { projectKey: rawRow.projectKey, sessionProjectKeyResolver, projectSourceId, legacyOutcome });
           if (match === 'unavailable') projectFilterUnavailableCount += 1;
           if (match !== 'match') continue;
         }
@@ -569,7 +588,8 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
     // A server continuation describes the authenticated Account corpus, not the
     // host-admitted subset. Never expose it to a Session-scoped autonomous caller.
     const pinCursor = (cursor: string | null) => cursor && currentProject && project
-      ? encodeCurrentProjectSessionListCursorV1({ ...project, sessionId: currentProject.sessionId, cursor })
+      ? encodeCurrentProjectSessionListCursorV1({ ...project, sessionId: currentProject.sessionId, cursor,
+        ...(currentWorkspaceId ? { workspaceId: currentWorkspaceId } : {}) })
       : cursor;
     const nextCursor = allowedSessionIds ? null : pinCursor(page.nextCursor);
     const hasNext = allowedSessionIds ? false : page.hasNext;

@@ -305,7 +305,7 @@ export function createSessionListActionDeps(params: Readonly<{
       ? params.resolveAccountSettings()
       : undefined;
     const requester = filterCandidates ? readRequesterAccountActionContext(context.externalActionExecutionAuthorization)
-      : currentProject ? readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization) : null;
+      : currentProject || qualifiedProject ? readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization) : null;
     if (filterCandidates && context.externalActionExecutionAuthorization && (!requester || !await requester.isCurrent())) {
       return { ok: false as const, errorCode: 'follow_rule_account_scope_unavailable', error: 'follow_rule_account_scope_unavailable' };
     }

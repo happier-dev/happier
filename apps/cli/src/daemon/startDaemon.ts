@@ -1837,6 +1837,10 @@ export async function startDaemon(
         >[0]['onPidPromoted']
       >
       | null = null;
+    const readReadyHomeFeatures = () => {
+      const snapshot = serverFeaturesSnapshotStore.getSnapshot();
+      return snapshot?.status === 'ready' ? snapshot.features : null;
+    };
     const onHappySessionWebhook = createOnHappySessionWebhook({
       trackedSessionsByKey,
       spawnAwaiterByKey,
@@ -1845,10 +1849,7 @@ export async function startDaemon(
         credentials,
         serverId: configuration.activeServerId,
         get machineId() { return machineId; },
-        resolveServerFeaturesSnapshot: () => {
-          const snapshot = serverFeaturesSnapshotStore.getSnapshot();
-          return snapshot?.status === 'ready' ? snapshot.features : null;
-        },
+        resolveServerFeaturesSnapshot: readReadyHomeFeatures,
         signal: homeTransportCancellation.signal,
         requesterSessionCustody: {
           resolve: async sessionId => {
@@ -1887,6 +1888,7 @@ export async function startDaemon(
       reclassify: createMachineSessionProjectReclassification({
         credentials, get machineId() { return machineId; }, signal: homeTransportCancellation.signal,
         resolveHomeServerId: () => resolveServerProfileHomeIdentityId(configuration.activeServerId),
+        resolveServerFeaturesSnapshot: readReadyHomeFeatures,
       }),
       onError: (error) => {
         if (homeTransportCancellation.signal.aborted) return;

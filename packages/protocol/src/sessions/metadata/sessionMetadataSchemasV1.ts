@@ -5,6 +5,7 @@ import { SessionUsageLimitWaitStateV1Schema } from '../state/valueSchemas/usageL
 import { AgentActivityKindV1Schema } from '../work/agentActivity/agentActivityKindV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionIdSchema } from '../idsV1.js';
+import { ProjectSourceIdentityV1Schema } from '../../projects/sources/projectSourceIdentityV1.js';
 import { DeploymentTimestampV1Schema } from '../../deployments/deploymentIdentifiersV1.js';
 import { SessionForkV1Schema } from './sessionForkV1.js';
 import { SessionLifecycleStateReasonSchema } from './sessionDisplaySchemasV1.js';
@@ -659,6 +660,7 @@ export const SessionSharedMetadataV1Schema: z.ZodMiniObject<{
     sessionTurnProgressV1: z.ZodMiniOptional<typeof SessionTurnProgressV1Schema>;
     teamShareStatementV1: z.ZodMiniOptional<typeof SessionTeamShareStatementV1Schema>;
     gitIdentityKeyV1: z.ZodMiniOptional<typeof SessionGitIdentityKeyV1Schema>;
+    projectSourceId: z.ZodMiniOptional<typeof ProjectSourceIdentityV1Schema.shape.id>;
     usageLimitWaitV1: z.ZodMiniOptional<typeof SessionSharedUsageLimitWaitV1Schema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   v: z.literal(SESSION_SHARED_METADATA_VERSION_V1),
@@ -677,6 +679,7 @@ export const SessionSharedMetadataV1Schema: z.ZodMiniObject<{
   sessionTurnProgressV1: z.optional(SessionTurnProgressV1Schema),
   teamShareStatementV1: z.optional(SessionTeamShareStatementV1Schema),
   gitIdentityKeyV1: z.optional(SessionGitIdentityKeyV1Schema),
+  projectSourceId: z.optional(ProjectSourceIdentityV1Schema.shape.id),
   usageLimitWaitV1: z.optional(SessionSharedUsageLimitWaitV1Schema),
 }));
 export type SessionSharedMetadataV1 = z.infer<
@@ -1600,6 +1603,7 @@ export const SessionOwnerCompatibilityViewV1Schema = lazyZodSchema(() => z.stric
   sessionTurnProgressV1: z.optional(SessionTurnProgressV1Schema),
   teamShareStatementV1: z.optional(SessionTeamShareStatementV1Schema),
   gitIdentityKeyV1: z.optional(SessionGitIdentityKeyV1Schema),
+  projectSourceId: SessionSharedMetadataV1Schema.shape.projectSourceId,
   summary: z.optional(SessionSharedSummaryV1Schema),
   agentPresentation: z.optional(SessionSharedAgentPresentationV1Schema),
   externalSessionOperationPresentationV1:
@@ -1907,6 +1911,7 @@ export function projectSessionSharedMetadataV1(params: Readonly<{
   const sessionTurnProgressV1 = SessionTurnProgressV1Schema.safeParse(metadata.sessionTurnProgressV1);
   const teamShareStatementV1 = SessionTeamShareStatementV1Schema.safeParse(metadata.teamShareStatementV1);
   const gitIdentityKeyV1 = SessionGitIdentityKeyV1Schema.safeParse(metadata.gitIdentityKeyV1);
+  const projectSourceId = SessionSharedMetadataV1Schema.shape.projectSourceId.safeParse(metadata.projectSourceId).data;
   const usageLimitWaitV1 = projectSessionSharedUsageLimitWaitV1(metadata);
   const actionConfirmationsV1 = createStoredReadSchema(SessionActionConfirmationsV1Schema).safeParse(
     metadata.actionConfirmationsV1,
@@ -1936,6 +1941,7 @@ export function projectSessionSharedMetadataV1(params: Readonly<{
     ...(sessionTurnProgressV1.success ? { sessionTurnProgressV1: sessionTurnProgressV1.data } : {}),
     ...(teamShareStatementV1.success ? { teamShareStatementV1: teamShareStatementV1.data } : {}),
     ...(gitIdentityKeyV1.success ? { gitIdentityKeyV1: gitIdentityKeyV1.data } : {}),
+    ...(projectSourceId === undefined ? {} : { projectSourceId }),
     ...(usageLimitWaitV1 ? { usageLimitWaitV1 } : {}),
   });
 }
@@ -2057,6 +2063,7 @@ export function projectAdmittedSessionOwnerCompatibilityViewV1(
     ...(sharedMetadata.sessionTurnProgressV1 ? { sessionTurnProgressV1: sharedMetadata.sessionTurnProgressV1 } : {}),
     ...(sharedMetadata.teamShareStatementV1 ? { teamShareStatementV1: sharedMetadata.teamShareStatementV1 } : {}),
     ...(sharedMetadata.gitIdentityKeyV1 ? { gitIdentityKeyV1: sharedMetadata.gitIdentityKeyV1 } : {}),
+    ...(sharedMetadata.projectSourceId === undefined ? {} : { projectSourceId: sharedMetadata.projectSourceId }),
     ...(sharedMetadata.summary
       ? { summary: sharedMetadata.summary }
       : {}),
@@ -2125,6 +2132,7 @@ const SHARED_ONLY_METADATA_KEYS = new Set([
   'sessionTurnProgressV1',
   'teamShareStatementV1',
   'gitIdentityKeyV1',
+  'projectSourceId',
   'usageLimitWaitV1',
   EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY,
   'actionConfirmationsV1',

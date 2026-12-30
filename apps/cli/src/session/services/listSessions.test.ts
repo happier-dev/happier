@@ -330,6 +330,52 @@ describe('listSessions', () => {
     expect(fetchSessionsPage).not.toHaveBeenCalled();
   });
 
+  it('finds a granted peer with a distinct Account Project key in the current shared Source Project', async () => {
+    const project = { serverId: 'home-a', projectKey: 'asker-project' };
+    const sourceId = 'shared-source';
+    const historical = createSessionRecordFixture({ id: 'own-old-session', projectKey: project.projectKey });
+    // The transport supplies the Session key and shared ciphertext already granted to the requester.
+    const machineKey = new Uint8Array(32).fill(7);
+    const requester = { token: 'requester',
+      encryption: { type: 'dataKey' as const, publicKey: deriveBoxPublicKeyFromSeed(machineKey), machineKey } };
+    const dataKey = new Uint8Array(32).fill(9);
+    const recipientKey = sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'session', dataKey, randomBytes,
+      recipientPublicKey: requester.encryption.publicKey });
+    // A Session can start before its checkout scalar is published. The existing
+    // owner document already carries the exact checkout.
+    const caller = createSessionRecordFixture({ id: 'caller', projectKey: project.projectKey,
+      encryptionMode: 'e2ee', dataEncryptionKey: encodeBase64(recipientKey),
+      metadata: encodeBase64(encryptWithDataKey({ workspaceId: 'asker-workspace' }, dataKey)) });
+    const grantedPeer = (id: string, projectSourceId: string) => createSessionRecordFixture({ id, projectKey: 'colleague-project',
+      share: { accessLevel: 'edit', canApprovePermissions: false }, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+      dataEncryptionKey: encodeBase64(recipientKey),
+      metadata: encodeBase64(encryptWithDataKey({ v: 1, projectSourceId }, dataKey)) });
+    const peer = grantedPeer('granted-peer', sourceId);
+    const siblingPeer = grantedPeer('granted-sibling-peer', 'sibling-source');
+    fetchSessionsPage.mockResolvedValueOnce({ sessions: [caller, historical, peer, siblingPeer], nextCursor: null, hasNext: false });
+    const cursor = encodeV2SessionListCursorV1(historical.id);
+    fetchSessionsPage.mockResolvedValueOnce({ sessions: [caller, historical], nextCursor: cursor, hasNext: true });
+    fetchSessionsPage.mockResolvedValueOnce({ sessions: [peer, siblingPeer], nextCursor: null, hasNext: false });
+    fetchSessionRecordsBatch.mockResolvedValueOnce(new Map([[caller.id, caller]]));
+    const { listSessions } = await import('./listSessions');
+    const input = { credentials: requester, accountSettings: null, view: 'awareness' as const,
+      includeSystem: true, resumableOnly: false,
+      workspaceRefs: [{ id: 'asker-workspace', ...project, machineId: 'asker-machine',
+        rootPath: '/asker/checkout', createdAtMs: 1, source: { sourceId, revision: 1 } },
+      { id: 'sibling-workspace', ...project, machineId: 'asker-machine',
+        rootPath: '/asker/sibling', createdAtMs: 2, source: { sourceId: 'sibling-source', revision: 1 } }] };
+    const unfiltered = await listSessions(input);
+    expect(unfiltered.sessions.find(row => row.sessionId === peer.id)).toMatchObject({ encryption: 'ready' });
+
+    const filtered = await listSessions({ ...input, currentProject: { serverId: project.serverId, sessionId: caller.id } });
+    expect(filtered.sessions.map(row => row.sessionId)).toEqual([historical.id]);
+    expect(filtered).toMatchObject({ project, nextCursor: expect.any(String), hasNext: true });
+    const next = await listSessions({ ...input, currentProject: { serverId: project.serverId, sessionId: caller.id },
+      cursor: filtered.nextCursor! });
+    expect(next.sessions.map(row => row.sessionId)).toEqual([peer.id]);
+    expect(fetchSessionRecordsBatch).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['summary', 'awareness'] as const)('narrows Project %s from real opened owner metadata, not recipient or path guesses', async view => {
     const project = { serverId: 'home-a', projectKey: 'anchor' };
     fetchSessionsPage.mockResolvedValue({ sessions: [

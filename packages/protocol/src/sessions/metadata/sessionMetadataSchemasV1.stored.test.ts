@@ -13,6 +13,7 @@ import {
   SessionSharedMetadataV1Schema,
 } from './sessionMetadataSchemasV1.js';
 import { readSessionModelsMetadata } from './sessionControlMetadataAliases.js';
+import { normalizeSessionMetadataForRead } from './terminalMetadata.js';
 import { SessionPermissionApprovalReviewerClaimV1Schema } from '../permissions/v1.js';
 import { mapAcpRegistryAgentToDefinitionV1 } from '../../acp/catalog/registry/mapAcpRegistryAgentV1.js';
 import { ACP_REGISTRY_V1_FIXTURE } from '../../registries/formats/fixtures/acpRegistryV1Fixture.js';
@@ -38,6 +39,35 @@ describe('Session share statement', () => {
     const metadata = addSessionShareRecipientsV1({ path: '/work' }, person);
     expect(addSessionShareRecipientsV1(metadata, person)).toBe(metadata);
     expect(removeSessionShareAccountV1(metadata, 'person')).toEqual({ path: '/work' });
+  });
+});
+
+describe('Project Source metadata', () => {
+  it('survives the owner compatibility round trip as a shared opaque ID', () => {
+    const metadata = { projectSourceId: 'source-from-checkout', path: '/work' };
+    const shared = { v: 1, projectSourceId: metadata.projectSourceId } as const;
+    expect(projectSessionSharedMetadataV1({ metadata })).toEqual(shared);
+    expect(SessionSharedMetadataV1Schema.parse(shared)).toEqual(shared);
+    expect(SessionSharedMetadataV1Schema.safeParse({ ...shared, projectSourceName: 'Private name' }).success).toBe(false);
+
+    const owner = createSessionOwnerMetadataV1({ metadata });
+    if (!owner.ok) throw new Error('Expected owner metadata');
+    expect(owner.ownerMetadata).not.toHaveProperty('projectSourceId');
+    const rewritten = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: shared, ownerMetadata: owner.ownerMetadata });
+    expect(projectSessionSharedMetadataV1({ metadata: rewritten })).toEqual(shared);
+  });
+
+  it('preserves the shared ID through the released 0.2.29 plain socket reader shape', () => {
+    const projectSourceId = 'source-from-checkout';
+    const wire = JSON.stringify(projectSessionSharedMetadataV1({ metadata: { projectSourceId } }));
+
+    // cli-v0.2.29 (c239aa8416) sessionStateUpdateHandling.ts reads plain socket metadata
+    // through tryParseJsonObject, then normalizeSessionMetadataForRead. The normalizer
+    // in the tag's sessionMetadata/terminalMetadata.ts has the same body as today's.
+    const decoded: unknown = JSON.parse(wire);
+    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) throw new Error('Expected plain JSON object');
+    const normalized = normalizeSessionMetadataForRead(decoded as Record<string, unknown>);
+    expect(normalized).toEqual({ v: 1, projectSourceId });
   });
 });
 

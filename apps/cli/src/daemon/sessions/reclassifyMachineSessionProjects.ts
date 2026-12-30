@@ -3,6 +3,7 @@ import { projectWorkspaceRefV1, resolveSessionProjectKeyV1 } from '@happier-dev/
 import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectScopeKeysV1 } from '@happier-dev/protocol/workspaces';
 import type { SessionListQueryV1 } from '@happier-dev/protocol';
+import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
 import type { StoredCredentials } from '@/persistence';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
@@ -42,6 +43,7 @@ export function createMachineSessionProjectReclassification(input: Readonly<{
   machineId: string;
   /** This daemon's Home identity, the same one Session registration publishes with. */
   resolveHomeServerId(): Promise<string | null>;
+  resolveServerFeaturesSnapshot?: () => Pick<FeaturesResponse, 'capabilities'> | null | undefined;
   signal?: AbortSignal;
   readCandidates?: (query: SessionListQueryV1, signal?: AbortSignal) => Promise<MachineSessionCandidatePage>;
 }>): (previous: CensusSnapshot, next: CensusSnapshot) => Promise<void> {
@@ -63,6 +65,7 @@ export function createMachineSessionProjectReclassification(input: Readonly<{
     ]);
     if (!serverId) return;
     const refs = next.workspaceRefs;
+    const homeFeatures = input.resolveServerFeaturesSnapshot?.();
     const retiredIds = new Set(retired.map(ref => ref.id));
     const failures: unknown[] = [];
     const visit = async (projectKeys: NonNullable<SessionListQueryV1['projectKeys']>, apply: (row: RawSessionRecord, metadata: Record<string, unknown>) => Promise<void>) => {
@@ -98,7 +101,7 @@ export function createMachineSessionProjectReclassification(input: Readonly<{
         : { updateMetadata: (current: Record<string, unknown>) => withoutRetiredSessionCheckout(current, retiredWorkspaceId) };
       if (resolved.kind === 'resolved' && resolved.ref) {
         await publishAcceptedSessionProject({ ...publish, ...strip, sessionId: row.id, rawSession: row,
-          observedMetadata, workspaceId: resolved.ref.id });
+          observedMetadata, workspaceId: resolved.ref.id, homeFeatures });
       } else if (resolved.kind === 'none') {
         await publishSessionWithoutProject({ ...publish, sessionId: row.id, rawSession: row, observedMetadata: metadata,
           ...(retiredWorkspaceId === undefined ? {} : { retiredWorkspaceId }) });

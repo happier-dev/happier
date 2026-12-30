@@ -13,6 +13,7 @@ describe('session protocol capability payload', () => {
                     publisherAuthority: { protocolVersion: 1 },
                     externalImport: { publicationFenceVersion: 3 },
                     follow: { contextVersion: 1 },
+                    projectSourceId: true,
                 },
             },
         });

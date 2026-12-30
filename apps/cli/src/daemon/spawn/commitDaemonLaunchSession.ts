@@ -64,6 +64,7 @@ import type { SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/tr
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import { REQUESTER_HOME_READ_UNAVAILABLE_MESSAGE } from '../sessionEncryption/requesterCurrentness';
 import { logger } from '@/ui/logger';
+import { readPublishableSessionProjectSourceId } from '@/session/metadata/sessionProjectSourceId';
 
 
 type SpawnError = Extract<SpawnSessionResult, { type: 'error' }>;
@@ -77,7 +78,7 @@ export type CommittedDaemonLaunchSession = Readonly<{
   machineAccessBindingCommittedFor?: string;
   openedBirthMetadata?: OpenedBirthOwnerMetadata;
   registrationBirthRow?: RawSessionRecord;
-  launchPlacement?: Extract<SessionBirthProjectPlacement, { workspaceId: string }>;
+  launchPlacement?: Pick<Extract<SessionBirthProjectPlacement, { workspaceId: string }>, 'projectKey' | 'workspaceId'>;
   attachPayload: SessionAttachFilePayload;
   /** The launch continues as an attach to this Session with these options. */
   options: SpawnSessionOptions;
@@ -105,7 +106,7 @@ export type CommittedDaemonLaunchSession = Readonly<{
  * then attaches to that exact Session, as to any existing Session.
  */
 export async function commitDaemonLaunchSession(input: Readonly<{
-  api: Pick<ApiClient, 'getOrCreateSession'>;
+  api: Pick<ApiClient, 'getOrCreateSession'> & Partial<Pick<ApiClient, 'getServerFeaturesSnapshot'>>;
   preparePendingBirth?: (options: Parameters<ApiClient['preparePendingSessionCreation']>[0]) =>
     ReturnType<ApiClient['preparePendingSessionCreation']>;
   credentials: StoredCredentials;
@@ -402,6 +403,11 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   if (projectResult.status === 'rejected') throw projectResult.reason;
   const accountSettings = accountSettingsResult.value;
   const project = projectResult.value;
+  const checkout = project && project.projectKey !== null ? project : undefined;
+  const homeFeatures = checkout?.projectSourceId ? await input.api.getServerFeaturesSnapshot?.() : undefined;
+  const projectSourceId = readPublishableSessionProjectSourceId(
+    checkout?.projectSourceId, homeFeatures?.status === 'ready' ? homeFeatures.features : undefined,
+  );
   let prepared: Awaited<ReturnType<typeof import('./prepareRawDaemonBirthAutomations').prepareRawDaemonBirthAutomations>> | undefined;
   if (input.initialTriggerDrafts?.length) {
     const { prepareRawDaemonBirthAutomations } = await import('./prepareRawDaemonBirthAutomations');
@@ -447,7 +453,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     ...(project ? { initialProjectKey: project.projectKey } : {}),
     metadata: {
       ...(starting ? applySessionLifecycle(birthMetadata, 'starting', startingAt) : birthMetadata),
-      ...(project && project.projectKey !== null ? { workspaceId: project.workspaceId, projectId: project.projectKey } : {}),
+      ...(checkout ? { workspaceId: checkout.workspaceId, projectId: checkout.projectKey } : {}),
+      ...(projectSourceId === undefined ? {} : { projectSourceId }),
     },
     state: { controlledByUser: false },
     ...(options.initialAccess !== undefined ? { initialAccess: options.initialAccess } : {}),
@@ -607,7 +614,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       sessionId,
       created: createdHere,
       ...(committedStarting ? { starting: committedStarting } : {}),
-      ...(createdHere && project && project.projectKey !== null ? { launchPlacement: project } : {}),
+      ...(createdHere && checkout ? { launchPlacement: { projectKey: checkout.projectKey, workspaceId: checkout.workspaceId } } : {}),
       ...(createdHere && created.machineAccessBindingCommittedFor
         ? { machineAccessBindingCommittedFor: created.machineAccessBindingCommittedFor } : {}),
       sessionCreationOutcome: creationOutcome,

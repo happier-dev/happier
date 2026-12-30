@@ -55,6 +55,7 @@ export const SessionCapabilitiesSchema = lazyZodSchema(() => z._default(z.option
     messages: SessionMessagesCapabilitiesSchema,
     systemRecords: z.catch(z.optional(SessionSystemRecordsCapabilitiesSchema), undefined),
     follow: z.catch(z.optional(SessionFollowCapabilitiesSchema), undefined),
+    projectSourceId: z.catch(z.optional(z.literal(true)), undefined),
     runtimeActivity: z.optional(SessionRuntimeActivityCapabilitiesSchema),
     pendingInput: z.optional(SessionPendingInputCapabilitiesSchema),
     publisherAuthority: z.optional(SessionPublisherAuthorityCapabilitiesSchema),

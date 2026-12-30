@@ -291,6 +291,18 @@ describe('CapabilitiesSchema (server capabilities)', () => {
     }).session.follow).toEqual({ contextVersion: 1 });
   });
 
+  it('recognizes positive Project Source metadata support and ignores malformed or absent declarations', () => {
+    const follow = { contextVersion: 1 };
+    const session = { follow, projectSourceId: true };
+    expect(CapabilitiesSchema.parse({ session }).session).toMatchObject({ follow, projectSourceId: true });
+
+    for (const projectSourceId of [undefined, false, 'true', {}]) {
+      const parsed = CapabilitiesSchema.parse({ session: { follow, projectSourceId } }).session;
+      expect(parsed.projectSourceId).toBeUndefined();
+      expect(parsed.follow).toEqual(follow);
+    }
+  });
+
   it('defaults missing server identity capabilities for older servers', () => {
     const parsed = CapabilitiesSchema.parse({});
 

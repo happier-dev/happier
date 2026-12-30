@@ -7,7 +7,7 @@ import { QualifiedProjectKeyV1Schema, type QualifiedProjectKeyV1, type Workspace
 import { SessionAwarenessPresentationStateV1Schema, SESSION_WORK_STATUS_FILTERS_V1,
     listSessionPresentationStatesForWorkStatusFilterV1, readWorkStatusFilterV1,
     type readSessionAwarenessWorkStatusV1 } from '../awareness/presentationV1.js';
-import { resolveSessionProjectKeyV1, type WorkspaceRefResolutionContextV1 } from '../../workspaces/workspaceRefResolutionV1.js';
+import { projectWorkspaceRefV1, resolveSessionProjectKeyV1, type WorkspaceRefResolutionContextV1 } from '../../workspaces/workspaceRefResolutionV1.js';
 import { createProjectScopeKeyLookupV1 } from '../../projects/projectListProjectionV1.js';
 import type { SessionAwarenessOriginV1 } from '../awareness/projectionV1.js';
 import { defineStoredReadProjection } from '../../json/storedReadSchema.js';
@@ -350,16 +350,32 @@ export function matchSessionProjectFilterV1(
 }
 
 /** Every key a selected Project's Sessions may carry (`projectScopeKeysV1`); a Project without a census member is its anchor. */
-export type SessionProjectScopeV1 = Readonly<{ serverId: string; projectKeys: ReadonlySet<string> }>;
+export type SessionProjectScopeV1 = Readonly<{
+    serverId: string;
+    projectKeys: ReadonlySet<string>;
+    projectSourceIds?: ReadonlySet<string>;
+}>;
 
 /** Derive once per selection, not per row: a checkout keeps the key it was stamped with when it joins or leaves. */
 export function resolveSessionProjectScopeV1(
     project: QualifiedProjectKeyV1,
     workspaceRefs: readonly WorkspaceRefV1[] | undefined,
-    normalizeServerId?: (id: string) => string,
+    normalizeServerId = (id: string) => id.trim(),
+    sourceCheckouts?: 'project' | Readonly<{ workspaceId: string }>,
 ): SessionProjectScopeV1 {
     const scopes = createProjectScopeKeyLookupV1(project.serverId, [project.projectKey], workspaceRefs, normalizeServerId);
-    return { serverId: project.serverId, projectKeys: scopes(project.projectKey) };
+    const scope = { serverId: project.serverId, projectKeys: scopes(project.projectKey) };
+    if (!sourceCheckouts || !workspaceRefs) return scope;
+    const projectSourceIds = new Set<string>();
+    const home = normalizeServerId(project.serverId);
+    for (const ref of workspaceRefs) {
+        const sourceId = ref.source?.sourceId;
+        if (sourceId && (sourceCheckouts === 'project' || ref.id === sourceCheckouts.workspaceId)
+            && normalizeServerId(ref.serverId) === home && projectWorkspaceRefV1(ref).projectKey === project.projectKey) {
+            projectSourceIds.add(sourceId);
+        }
+    }
+    return projectSourceIds.size ? { ...scope, projectSourceIds } : scope;
 }
 
 export function matchSessionProjectScopeV1(
@@ -367,9 +383,14 @@ export function matchSessionProjectScopeV1(
     serverId: string,
     scope: SessionProjectScopeV1,
     workspaceRefs?: readonly WorkspaceRefV1[],
-    context: WorkspaceRefResolutionContextV1 = {},
+    context: WorkspaceRefResolutionContextV1 & Readonly<{
+        projectSourceId?: string;
+        legacyOutcome?: 'miss' | 'unavailable';
+    }> = {},
 ): 'match' | 'miss' | 'unavailable' {
-    return matchSessionProjectKeyV1(metadata, serverId, scope.serverId, key => scope.projectKeys.has(key), workspaceRefs, context);
+    const sourceMatches = context.projectSourceId !== undefined && scope.projectSourceIds?.has(context.projectSourceId);
+    return matchSessionProjectKeyV1(metadata, serverId, scope.serverId, key => scope.projectKeys.has(key),
+        workspaceRefs, context, sourceMatches ? 'match' : context.legacyOutcome);
 }
 
 function matchSessionProjectKeyV1(
@@ -379,9 +400,11 @@ function matchSessionProjectKeyV1(
     selected: (projectKey: string) => boolean,
     workspaceRefs: readonly WorkspaceRefV1[] | undefined,
     context: WorkspaceRefResolutionContextV1,
+    preResolved?: 'match' | 'miss' | 'unavailable',
 ): 'match' | 'miss' | 'unavailable' {
     const home = context.normalizeServerId ?? ((id: string) => id.trim());
     if (home(serverId) !== home(projectServerId)) return 'miss';
+    if (preResolved) return preResolved;
     const resolved = context.sessionProjectKeyResolver
         ? context.sessionProjectKeyResolver(metadata, serverId, context.projectKey)
         : resolveSessionProjectKeyV1(metadata, serverId, workspaceRefs, context);

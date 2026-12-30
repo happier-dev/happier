@@ -46,9 +46,12 @@ describe('accepted Session workspace registration', () => {
     { name: 'links a Session in a copied folder to the Project it was copied from', checkStatus: false, copyCase: 'once' },
     { name: 'links a Session in a synced folder to the Project it is synced with', checkStatus: false, copyCase: 'sync' },
     { name: 'publishes the accepted remote checkout for a controller Agent', checkStatus: false, controllerCase: 'exact' },
+    { name: 'keeps the Source without a write when Home features are pending and the checkout is unchanged', checkStatus: false, controllerCase: 'exact', sourceCase: 'unchanged' },
+    { name: 'clears the old Source when the checkout changes while Home features are pending', checkStatus: false, controllerCase: 'exact', sourceCase: 'changed' },
+    { name: 'clears the Source when a known Home omits support', checkStatus: false, controllerCase: 'exact', sourceCase: 'unsupported' },
     { name: 'links a Session whose Agent works in the server folder to its Project', checkStatus: false, controllerCase: 'exact', agent: 'workspace' },
     { name: 'leaves checkout occupancy unproved for a controller Agent whose accepted address changed', checkStatus: false, controllerCase: 'changed' },
-  ])('$name', async ({ checkStatus, managedCase, copyCase, controllerCase, agent }) => {
+  ])('$name', async ({ checkStatus, managedCase, copyCase, controllerCase, agent, sourceCase }) => {
     const scratch = await mkdtemp(join(tmpdir(), 'happier-accepted-workspace-'));
     const root = await realpath(scratch);
     const directory = join(root, 'packages', 'app');
@@ -193,7 +196,9 @@ describe('accepted Session workspace registration', () => {
       credentials: { token: 'project-token', encryption: null }, serverId: profile.id, machineId: 'machine-a',
       inspectLocation,
       requesterSessionCustody: { resolve: async () => requesterAvailable ? requester : null },
-      ...(controllerCase ? { resolveServerFeaturesSnapshot: () => FeaturesResponseSchema.parse({
+      ...(sourceCase ? { resolveServerFeaturesSnapshot: () => sourceCase === 'unsupported'
+        ? FeaturesResponseSchema.parse({ features: {} }) : null }
+        : controllerCase ? { resolveServerFeaturesSnapshot: () => FeaturesResponseSchema.parse({
         features: { sessions: { enabled: true, filteredListing: { enabled: true, checkoutWorkspaceSelectorVersion: 1 } } },
       }) } : {}),
     });
@@ -207,11 +212,14 @@ describe('accepted Session workspace registration', () => {
         const remoteCheckout = { v: 2 as const, kind: 'managed' as const, id: 'guest-worktree', serverId: 'srv_rf10_home',
           managedId: 'machine-b', controller: { machineId: 'machine-a', installationId: 'installation' },
           rootPath: '/guest/archived-worktree', createdAtMs: 3 };
-        const { v, kind, id: workspaceId, serverId, managedId, controller, rootPath } = remoteCheckout;
         const sibling = { ...remoteCheckout, id: 'guest-other-worktree', rootPath: '/guest/other-worktree' };
+        const actualCheckout = sourceCase === 'changed' ? sibling : remoteCheckout;
+        const { v, kind, id: workspaceId, serverId, managedId, controller, rootPath } = actualCheckout;
         for (const checkout of [remoteCheckout, sibling]) {
           const key = { kind: 'workspace-ref' as const, serverId, id: checkout.id };
-          rows.push({ key, revision: 0, content: { t: 'plain', v: { key, value: checkout } } });
+          rows.push({ key, revision: 0, content: { t: 'plain', v: { key, value: {
+            ...checkout, ...(sourceCase ? { source: { sourceId: `${checkout.id}-source`, revision: 1 } } : {}),
+          } } } });
         }
         const correspondence = buildSessionCreationCorrespondence({
           identity: { callerCreationNamespace: 'owner', creationKey: 'controller-worktree' },
@@ -221,8 +229,29 @@ describe('accepted Session workspace registration', () => {
             inPlaceWorkspace: { v, kind, workspaceId, serverId, managedId, controller,
               rootPath: controllerCase === 'exact' ? rootPath : sibling.rootPath, agent: agent === 'workspace' ? agent : 'controller' } },
         });
+        if (sourceCase) {
+          publishedWorkspaceId = publishedProjectKey = remoteCheckout.id;
+        }
+        const originalSource = `${remoteCheckout.id}-source`;
         await register(createTestMetadata({ path: directory, sessionDirectoryV1: { v: 1, kind: 'managed' },
-          sessionCreationCorrespondenceV1: correspondence }), 'accepted-session');
+          sessionCreationCorrespondenceV1: correspondence,
+          ...(sourceCase ? { projectSourceId: originalSource,
+            ...(sourceCase === 'changed' ? {} : { workspaceId: remoteCheckout.id, projectId: remoteCheckout.id }),
+          } : {}),
+        }), 'accepted-session');
+        if (sourceCase === 'unchanged') {
+          expect(metadataPatches).toHaveLength(0);
+          expect(currentSessionMetadata.projectSourceId).toBe(originalSource);
+          return;
+        }
+        if (sourceCase) {
+          expect(metadataPatches).toHaveLength(1);
+          const patch = metadataPatches[0]!;
+          expect(JSON.parse(patch.sharedMetadata.ciphertext)).not.toHaveProperty('projectSourceId');
+          if (sourceCase === 'changed') expect(patch).toMatchObject({ projectKey: sibling.id,
+            ownerMetadata: { t: 'plain', v: { workspace: { workspaceId: sibling.id } } } });
+          return;
+        }
 
         const active = { id: 'accepted-session', workspaceId: publishedWorkspaceId, computerMachineBinding: { machineId: controller.machineId } };
         const fetchPage = vi.fn(async () => ({ sessions: [active], hasNext: false }));

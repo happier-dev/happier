@@ -52,6 +52,7 @@ export type CurrentProjectSessionListCursorV1 = Readonly<{
   sessionId: string;
   serverId: string;
   projectKey: string;
+  workspaceId?: string;
   cursor: string;
 }>;
 
@@ -73,7 +74,8 @@ export function decodeCurrentProjectSessionListCursorV1(value: string): CurrentP
       || !('projectKey' in raw) || typeof raw.projectKey !== 'string' || !raw.projectKey
       || !('cursor' in raw) || typeof raw.cursor !== 'string'
       || (!decodeV2SessionListCursorV2(raw.cursor) && !decodeV2SessionListCursorV1(raw.cursor))) return null;
-    return { sessionId: raw.sessionId, serverId: raw.serverId, projectKey: raw.projectKey, cursor: raw.cursor };
+    return { sessionId: raw.sessionId, serverId: raw.serverId, projectKey: raw.projectKey, cursor: raw.cursor,
+      ...('workspaceId' in raw && typeof raw.workspaceId === 'string' && raw.workspaceId ? { workspaceId: raw.workspaceId } : {}) };
   } catch {
     return null;
   }
