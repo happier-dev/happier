@@ -1,6 +1,7 @@
 import type { AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import type { EmbedConfigV1 } from '@happier-dev/protocol/embed';
-import type { ApiTokenGrantV1, CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { evaluateApiTokenGrantV1, type ApiTokenGrantV1, type CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { CONNECTED_SERVICES_ACCOUNTS_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/connect/configurationActionIdsV1";
 import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionServerPrincipalV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import {
@@ -48,6 +49,8 @@ export type SessionAccessAuthentication = Readonly<{
     contentDisclosureForOwnAccount?: true;
     /** PAT ceiling retained until signed admission proves every Session operand's captured resource scope. */
     apiTokenGrant?: ApiTokenGrantV1;
+    /** Signed Session admission settles Session access only. Other disclosures still use the token grant. */
+    admittedApiTokenGrant?: ApiTokenGrantV1;
     /** An Embed's visitor uses this Account's token: another person, without an Account of their own. */
     sentByEmbedVisitor?: EmbedVisitorSender;
     /** Verified child credential distinguishing visitors that share the Embed owner Account. */
@@ -64,6 +67,12 @@ export type SessionAccessAuthentication = Readonly<{
     /** Verified external signature, including generic roots without decision admission. */
     externalActionExecutionAuthorized?: true;
 }>;
+
+/** Whether this credential may also read connected accounts outside the admitted Session. */
+export function canReadSessionConnectedAccountReferences(authentication: SessionAccessAuthentication): boolean {
+    const grant = authentication.apiTokenGrant ?? authentication.admittedApiTokenGrant;
+    return !grant || evaluateApiTokenGrantV1({ grant, actionId: CONNECTED_SERVICES_ACCOUNTS_LIST_ACTION_ID_V1 }).ok;
+}
 
 /** Whether an Embed's visitor, or a token with its own models or permission modes, asks through this Account. Their messages carry the same mark. */
 export function asksWithLimitedAccess({ sentByEmbedVisitor, apiTokenGrant, callerInputConstraints }:
@@ -138,8 +147,10 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
             },
         } : {}),
         ...(request.apiTokenPrincipal
-            && !(request.externalActionExecutionAuthorized === true && request.externalActionSessionAccessAdmitted === true)
-            ? { apiTokenGrant: request.apiTokenPrincipal.grant } : {}),
+            ? request.externalActionExecutionAuthorized === true && request.externalActionSessionAccessAdmitted === true
+                ? { admittedApiTokenGrant: request.apiTokenPrincipal.grant }
+                : { apiTokenGrant: request.apiTokenPrincipal.grant }
+            : {}),
         ...(embedVisitor ? { sentByEmbedVisitor: embedVisitor, embedVisitorCredentialId: request.apiTokenPrincipal?.credentialId } : {}),
         ...(tokenEpoch !== undefined ? { tokenEpoch } : {}),
         ...(request.sessionRuntimePrincipal

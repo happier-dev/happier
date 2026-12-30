@@ -1,6 +1,6 @@
 import type { z } from 'zod/mini';
 import type { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
-import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { canReadSessionConnectedAccountReferences, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
 import { readSessionTranscriptRowsInTx, sessionTranscriptReadDenial, type SessionTranscriptAccessWitness, type SessionTranscriptHeader } from '@/app/session/access/readSessionTranscriptRows';
 import { isExternalShareableSessionTurnVisible, isSessionTranscriptShareable, isSessionTurnVisibleWithinPublication, resolveSessionTranscriptNonOwnerRecencyMs, resolveSessionTurnPublicationCeiling, hasSessionTranscriptPublicationLiveFacts } from '@/app/session/sessionTranscriptPublicationPolicy';
@@ -35,6 +35,7 @@ export async function readSessionTurnsForRowsInTx(tx: Tx, input: TurnsInput & Re
         accountId: input.userId, authentication: input.authentication, capability: 'readTranscript',
     }, rows);
     return projectTurns(input.sessionIds, { rows: new Map(rows.map(row => [row.id, row])), decisions },
+        canReadSessionConnectedAccountReferences(input.authentication),
         await readTurnRowsInTx(tx, { access: { decisions }, sessionIds: input.sessionIds, exactTurns: input.exactTurns }));
 }
 
@@ -136,11 +137,11 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
 export function projectSessionTurnsBody(
     session: SessionTranscriptHeader,
     rows: readonly SessionTurnStoredRow[],
-    isOwner: boolean,
+    canReadConnectedAccountReferences: boolean,
     recentCommittedTurns?: number,
 ): Extract<SessionTurnsReadResponse, { status: 200 }>['body'] {
     const turns = parseStoredSessionTurns(recentCommittedTurns === undefined
-        ? rows.filter(row => isExternalShareableSessionTurnVisible({ row, publication: session })) : rows, isOwner);
+        ? rows.filter(row => isExternalShareableSessionTurnVisible({ row, publication: session })) : rows, canReadConnectedAccountReferences);
     const latestTurnId = session.latestTurnId && turns.some(turn => turn.turnId === session.latestTurnId)
         ? session.latestTurnId : undefined;
     const activeRow = recentCommittedTurns === undefined && latestTurnId && hasSessionTranscriptPublicationLiveFacts(session)
@@ -159,7 +160,7 @@ export function projectSessionTurnsBody(
 
 function projectTurns(sessionIds: readonly string[], access: Readonly<{
     rows: TranscriptRows; decisions: ReadonlyMap<string, SessionAccessOperationDecision>;
-}>, bySession: Awaited<ReturnType<typeof readTurnRowsInTx>>, recentCommittedTurns?: number,
+}>, canReadConnectedAccountReferences: boolean, bySession: Awaited<ReturnType<typeof readTurnRowsInTx>>, recentCommittedTurns?: number,
     usageWaitSessionIds?: ReadonlySet<string>) {
     const results = new Map<string, PromiseSettledResult<SessionTurnsReadResponse>>();
     for (const sessionId of sessionIds) {
@@ -171,7 +172,7 @@ function projectTurns(sessionIds: readonly string[], access: Readonly<{
                 continue;
             }
             const rows = bySession.get(sessionId) ?? [];
-            const body = projectSessionTurnsBody(session, rows, decision.access.level === 'owner', recentCommittedTurns);
+            const body = projectSessionTurnsBody(session, rows, canReadConnectedAccountReferences && decision.access.level === 'owner', recentCommittedTurns);
             if (usageWaitSessionIds?.has(sessionId)) {
                 const stored = new Map(rows.filter(row => row.usageWaitsJson != null).map(row => [row.turnId, row.usageWaitsJson!]));
                 // Only attach evidence for Turns admitted by the normal publication projection.
@@ -204,6 +205,7 @@ export async function readSessionTurnsBatch(input: TurnsInput & (
     const results = new Map<string, PromiseSettledResult<SessionTurnsReadResponse>>();
     if (!ids.length)
         return results;
+    const canReadConnectedAccountReferences = canReadSessionConnectedAccountReferences(input.authentication);
     for (let offset = 0; offset < ids.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
         const batch = ids.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
         try {
@@ -232,7 +234,7 @@ export async function readSessionTurnsBatch(input: TurnsInput & (
                     recentCommittedTurns: input.recentCommittedTurns, turnIds: input.turnIds,
                     includeUsageWaits: batch.some(id => input.usageWaitSessionIds?.has(id)) }) };
             }, { singleStatementRead });
-            for (const [id, result] of projectTurns(batch, access, bySession, input.recentCommittedTurns, input.usageWaitSessionIds)) results.set(id, result);
+            for (const [id, result] of projectTurns(batch, access, canReadConnectedAccountReferences, bySession, input.recentCommittedTurns, input.usageWaitSessionIds)) results.set(id, result);
         } catch (reason) {
             for (const sessionId of batch) results.set(sessionId, { status: 'rejected', reason });
         }

@@ -90,7 +90,7 @@ import {
 } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { buildSessionAccessProjectionSelect, readSessionAccessProjectionContextInTx, resolveSessionAccessForRowsInTx, resolveSessionAccessCapabilitiesForRowsInTx, resolveSessionAccessForOperation, SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision, type SessionAccessProjectionContext, type SessionAccessProjectionRow } from "@/app/session/access/sessionAccess";
 import { createSessionDataKeyEnvelopeViewerSelect, projectViewerSessionDataKey } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
-import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
+import { canReadSessionConnectedAccountReferences, readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { listQueuedExecutionRunPendingTargetsForSessions } from "@/app/session/pending/pendingMessageService";
 import { readPeerWakeInTx } from '@/app/session/pending/pendingActivationAuthorization';
 import { loadPendingActivationPublicationsInTx } from '@/app/session/pending/publishPendingMutation';
@@ -1118,6 +1118,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
     }
 
     if (input.turnResults) {
+        const canReadConnectedAccountReferences = canReadSessionConnectedAccountReferences(authentication);
         const rowsById = new Map(rows.map(row => [row.id, row] as const));
         for (const id of batch) {
             if (result.get(id)?.kind !== 'found') continue;
@@ -1132,7 +1133,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
                 const storedTurns = parsePgJsonArray(raw.all_turns).map(hydratePostgresTurnRow);
                 input.turnResults.set(id, {
                     status: 'fulfilled',
-                    value: { status: 200, body: projectSessionTurnsBody(row, storedTurns, decision.access.level === 'owner') },
+                    value: { status: 200, body: projectSessionTurnsBody(row, storedTurns, canReadConnectedAccountReferences && decision.access.level === 'owner') },
                 });
             } catch (reason) {
                 input.turnResults.set(id, { status: 'rejected', reason });

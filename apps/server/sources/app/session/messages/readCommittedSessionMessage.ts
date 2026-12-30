@@ -1,7 +1,7 @@
 import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
 import type { Tx } from '@/storage/inTx';
-import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { canReadSessionConnectedAccountReferences, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { readSessionAccessProjectionRowInTx, resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { buildSessionMessagePublicationWhere, isExternalShareableSessionTurnVisible } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { readExternalLinkedInputAuthority } from "@/app/session/externalLinkedTakeoverInputAuthority";
@@ -123,7 +123,7 @@ export async function readCommittedSessionMessageInTx(tx: Tx, input: Readonly<{
         },
     }) : null;
     const turn = turnRow && isExternalShareableSessionTurnVisible({ row: turnRow, publication })
-        ? parseStoredSessionTurn(turnRow, isOwner) : null;
+        ? parseStoredSessionTurn(turnRow, isOwner && canReadSessionConnectedAccountReferences(input.authentication)) : null;
     return {
         row: message ? { ...message, turn } : null,
         accessDecision,

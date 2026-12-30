@@ -148,6 +148,7 @@ export function projectHttpAnswerForRequester<T>(
     projected = at(projected, 'session', within(projectSession(request.apiTokenPrincipal.grant, request.externalActionExecutionAuthorized === true)));
     projected = at(projected, 'sessions', each(projectSession(request.apiTokenPrincipal.grant)));
     projected = at(projected, 'turns', each(projectTurn));
+    projected = at(projected, 'externalShareableSnapshot', within(snapshot => at(snapshot, 'turns', each(projectTurn))));
     projected = at(projected, 'message', within(projectMessage));
     projected = at(projected, 'messages', each(projectMessage));
     projected = at(projected, 'pending', value => Array.isArray(value) ? each(projectPending)(value) : within(projectPending)(value));

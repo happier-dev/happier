@@ -1,6 +1,6 @@
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { decodeSessionMessageContentFromStorage, decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
-import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { canReadSessionConnectedAccountReferences, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Prisma } from "@prisma/client";
 import type { FastifyRequest } from "fastify";
 import { catchupFollowupFetchesCounter } from "@/app/monitoring/metrics/index";
@@ -700,7 +700,7 @@ export async function readSessionMessagePage(input: Readonly<{
             });
             const visibleTurns = parseStoredSessionTurns(
                 consistentTurnRows.filter((row) => isExternalShareableSessionTurnVisible({ row, publication })),
-                accessDecision.access.level === 'owner',
+                accessDecision.access.level === 'owner' && canReadSessionConnectedAccountReferences(authentication),
             );
             const pageSeqSet = new Set(pageSeqs);
             const referencedUserSeqs = new Set<number>();
