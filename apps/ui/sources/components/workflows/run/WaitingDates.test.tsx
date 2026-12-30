@@ -5,7 +5,7 @@ import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
-import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -56,11 +56,11 @@ let available = isAppliedActiveServerRuntimeAvailable();
 
 const weekday = (at: number) => new Date(at).toLocaleDateString('en', { weekday: 'long' });
 
-function queuedDate(at: number, overrides: Parameters<typeof createWorkflowRunSummaryFixture>[0] = {}) {
+function queuedDate(at: number, overrides: Parameters<typeof createWorkflowRunSummaryFixture>[0] = {}, automationId = 'report') {
     const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 1, triggerKind: 'schedule',
         occurrenceKey: 'A'.repeat(43), occurredAt: at, evidence: { scheduledFor: at } });
     return createWorkflowRunSummaryFixture({ id: 'date-1', ownerAccountId: 'account-a', state: 'queued', revision: 4, machineId: 'shop',
-        origin: { kind: 'automation', automationId: 'report', cause }, ...overrides });
+        origin: { kind: 'automation', automationId, cause }, ...overrides });
 }
 
 function machine(id: string, displayName: string, on: boolean, managedInputRuntime?: ReturnType<typeof createMachineFixture>['managedInputRuntime']) {
@@ -349,4 +349,44 @@ it('Home names the Bot whose date waits, once and with the same words, and opens
         await screen.pressByTestIdAsync('home.waiting-dates.bot');
         expect(routerPush).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ id: 'bot', view: 'history' }) }));
     } finally { release(); vi.unstubAllGlobals(); }
+});
+
+it.each([
+    { count: 5, cursors: [undefined] },
+    { count: 200, cursors: [undefined, 'after-newer-99'] },
+])('Home and the Bot keep the oldest waiting date with $count queued dates', async ({ count, cursors }) => {
+    const { HomeWaitingDates } = await import('@/components/hub/HomeWaitingDates');
+    const { useWaitingDates } = await import('./useWaitingDates');
+    const now = Date.now();
+    const newer = Array.from({ length: count - 1 }, (_, index) => {
+        const at = now - DAY - index * 60_000;
+        return queuedDate(at, { id: `newer-${index}`, createdAt: new Date(at).toISOString() }, 'other-schedule');
+    });
+    const oldest = now - 3 * DAY;
+    const botDate = queuedDate(oldest, { id: 'old-bot-date', createdAt: new Date(oldest).toISOString(), automationScopeSessionId: 'bot' });
+    const records = [...newer, botDate];
+    home.answer(serverId, route, { select: async input => {
+        const request = (input as { request?: { cursor?: string; limit?: number } }).request;
+        const offset = request?.cursor === undefined ? 0
+            : records.findIndex(date => `after-${date.id}` === request.cursor) + 1;
+        // A short response page exercises the server continuation even without a viewport limit.
+        const page = records.slice(offset, offset + Math.min(request?.limit ?? 100, 100));
+        const last = page.at(-1);
+        return { body: { runs: page, acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, rootProgressByRunId: {},
+            ...(offset + page.length < records.length && last ? { nextCursor: `after-${last.id}` } : {}) } };
+    } });
+    await publishMachines(machine('shop', 'Shop computer', false));
+    const release = presentReadyHome();
+    try {
+        const screen = await renderScreen(<HomeWaitingDates />);
+        const bot = await renderHook(() => useWaitingDates({ demanded: true, sessionId: 'bot' }));
+        // A visible newer date proves the first page loaded through the real Home consumer.
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('home.waiting-dates.other-schedule')).not.toBeNull());
+        await waitForHomeGovernance(() => expect({
+            home: screen.findHostByTestId('home.waiting-dates.bot') !== null,
+            bot: bot.getCurrent().dates.map(date => date.row.id),
+        }).toEqual({ home: true, bot: ['old-bot-date'] }));
+        expect(home.requestsFor(route).map(({ input }) =>
+            (input as { request?: { cursor?: string } }).request?.cursor)).toEqual(cursors);
+    } finally { release(); }
 });

@@ -13,7 +13,8 @@ export type WaitingDate = Readonly<{ row: WorkflowRunRow; waiting: WaitingOccurr
 export function useWaitingDates(input: Readonly<{ demanded: boolean; sessionId?: string }>) {
     const { sessionId } = input;
     const enabled = useAutomationsSupport().enabled;
-    const read = useWorkflowRunWindow('queued-automation', { enabled, demanded: input.demanded });
+    // The server lists newest first; waiting sections need older dates too.
+    const read = useWorkflowRunWindow('queued-automation', { enabled, demanded: input.demanded, readMode: 'complete' });
     const rows = React.useMemo(() => sessionId === undefined ? read.rows
         : read.rows.filter(row => row.summary?.automationScopeSessionId === sessionId), [read.rows, sessionId]);
     const machineIds = React.useMemo(() => [...new Set(rows.flatMap(row => row.summary?.machineId ? [row.summary.machineId] : []))], [rows]);
