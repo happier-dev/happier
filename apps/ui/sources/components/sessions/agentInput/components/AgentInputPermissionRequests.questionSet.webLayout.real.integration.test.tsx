@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { clearPendingNavigationState, setPendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { Modal } from '@/modal';
 import { storage } from '@/sync/domains/state/storage';
@@ -175,7 +176,7 @@ describe('one waiting question in the composer tray', () => {
 
     it('clears the Home failure as soon as the field sends again or its words change', async () => {
         const offline = new HappyError('The Home is unavailable', true, { code: 'server_unreachable', kind: 'network' });
-        const retry = Promise.withResolvers<void>();
+        const retry = createDeferred<void>();
         const answerUserAction = vi.fn(async () => {})
             .mockRejectedValueOnce(offline).mockReturnValueOnce(retry.promise);
         const { input, onSend, getSend } = await renderComposer(answerUserAction);

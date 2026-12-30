@@ -362,7 +362,8 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
     React.useEffect(() => {
         const card = landedQuestion.current;
         if (landedQuestionId === null || !card) return;
-        focusFacts(landedQuestionId, card);
+        // The room names its scroller without a type; it is always a mounted view.
+        focusFacts(landedQuestionId, { measureLayout: (scroller, onMeasured, onFail) => card.measureLayout?.(scroller as View, onMeasured, onFail) });
         return () => focusFacts(landedQuestionId, null);
     }, [focusFacts, landedQuestionId]);
     const room = React.useMemo<ApprovalPromptRoom>(() => {
