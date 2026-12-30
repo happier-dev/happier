@@ -2,6 +2,7 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { checkServerIdentity, type PeerCertificate } from 'node:tls';
 
+import { startHttpResponseIdleTimer } from './httpResponseIdleTimer';
 import { resolveUrlConnectionIdentity } from './urlConnectionIdentity';
 
 export type PinnedHttpStreamRequest = Readonly<{
@@ -77,6 +78,7 @@ export function openPinnedHttpStream(
     }
 
     let settled = false;
+    let terminalError: Error | undefined;
     const requestBoundary = url.protocol === 'https:'
       ? dependencies.httpsRequest ?? httpsRequest
       : dependencies.httpRequest ?? httpRequest;
@@ -118,18 +120,6 @@ export function openPinnedHttpStream(
         headers[key] = Array.isArray(value) ? value.join(', ') : value;
       }
       const parsedLength = Number.parseInt(headers['content-length'] ?? '', 10);
-      let idleTimer: ReturnType<typeof setTimeout> | null = null;
-      let terminalError: Error | null = null;
-      const resetIdle = () => {
-        if (input.idleTimeMs === undefined) return;
-        if (idleTimer) clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => {
-          terminalError = new Error('pinned_http_idle_timeout');
-          request.destroy(terminalError);
-        }, input.idleTimeMs);
-        idleTimer.unref?.();
-      };
-      resetIdle();
       const iterator = response[Symbol.asyncIterator]();
       settled = true;
       resolve({
@@ -137,26 +127,33 @@ export function openPinnedHttpStream(
         headers,
         contentLength: Number.isFinite(parsedLength) && parsedLength >= 0 ? parsedLength : null,
         read: async () => {
-          resetIdle();
           let next: IteratorResult<Buffer>;
           try {
             next = await iterator.next();
           } catch (error) {
             throw terminalError ?? error;
           }
-          resetIdle();
           if (next.done) {
-            if (idleTimer) clearTimeout(idleTimer);
+            idleTimer?.stop();
             return null;
           }
           return next.value instanceof Uint8Array ? next.value : new Uint8Array(next.value);
         },
         cancel: () => {
-          if (idleTimer) clearTimeout(idleTimer);
+          idleTimer?.stop();
           response.destroy();
         },
       });
     });
+
+    const idleTimer = input.idleTimeMs === undefined ? undefined
+      : startHttpResponseIdleTimer(input.idleTimeMs, () => {
+        terminalError = new Error('pinned_http_idle_timeout');
+        request.destroy(terminalError);
+      });
+    if (idleTimer) {
+      request.once('socket', socket => socket.on('data', idleTimer.reset));
+    }
 
     const wallTimer = input.wallTimeMs === undefined
       ? null
@@ -164,6 +161,10 @@ export function openPinnedHttpStream(
     wallTimer?.unref?.();
     request.once('close', () => {
       if (wallTimer) clearTimeout(wallTimer);
+      if (idleTimer) {
+        idleTimer.stop();
+        request.socket?.off('data', idleTimer.reset);
+      }
     });
     request.once('error', (error) => {
       if (!settled) reject(error);

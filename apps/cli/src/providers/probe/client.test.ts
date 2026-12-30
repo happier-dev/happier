@@ -1,5 +1,6 @@
 import { gzipSync } from 'node:zlib';
-import { createServer } from 'node:http';
+import { createServer, type RequestListener, type ServerResponse } from 'node:http';
+import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -53,7 +54,89 @@ type MutableProbeModelFixture = {
   }>;
 };
 
+async function withLoopbackCatalog(
+  serve: RequestListener,
+  exercise: (endpointUrl: string) => Promise<void>,
+): Promise<void> {
+  const server = createServer(serve);
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new TypeError('Expected a TCP test listener');
+    await exercise(`http://127.0.0.1:${address.port}`);
+  } finally {
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+  }
+}
+
 describe('provider probe HTTP client', () => {
+  it.each(['before headers', 'during the body'])('reports a catalog that stops answering %s and permits retry', async (stall) => {
+    const accepted = Promise.withResolvers<void>();
+    let attempt = 0;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await withLoopbackCatalog((_request, reply) => {
+        reply.setHeader('content-type', 'application/json');
+        if (++attempt === 1) {
+          if (stall === 'during the body') reply.write('{"data":[');
+          accepted.resolve();
+          return;
+        }
+        reply.end('{"data":[{"id":"model-a"}]}');
+      }, async endpointUrl => {
+        const client = createProviderProbeHttpClient();
+        const request = { ...authorizedDestination, endpointUrl, path: '/models', parser: 'openai-models' as const, publicHeaders: {} };
+        const first = client.getCatalog(request).catch((error: unknown) => error);
+        await accepted.promise;
+        // Allow the real socket to deliver the partial response before advancing its clock.
+        await setImmediate();
+        await vi.advanceTimersByTimeAsync(30_001);
+        await expect(Promise.race([first, delay(250, 'still waiting')]))
+          .resolves.toMatchObject({ code: 'provider_endpoint_unreachable' });
+        await expect(client.getCatalog(request)).resolves.toMatchObject({
+          catalog: { models: [expect.objectContaining({ id: 'model-a' })] },
+        });
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads a progressing loopback catalog past the former total deadline', async () => {
+    const accepted = Promise.withResolvers<ServerResponse>();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await withLoopbackCatalog((_request, reply) => accepted.resolve(reply), async endpointUrl => {
+        const client = createProviderProbeHttpClient();
+        const read = client.getCatalog({
+          ...authorizedDestination, endpointUrl, path: '/models', parser: 'openai-models', publicHeaders: {},
+        });
+        const outcome = read.catch((error: unknown) => error);
+        const reply = await accepted.promise;
+        await vi.advanceTimersByTimeAsync(20_000);
+        reply.setHeader('content-type', 'application/json');
+        reply.write('{"data":[');
+        await setImmediate();
+        await vi.advanceTimersByTimeAsync(20_000);
+        reply.write('{"id":"model-a"}');
+        await setImmediate();
+        await vi.advanceTimersByTimeAsync(20_000);
+        reply.end(']}');
+        await expect(outcome).resolves.toMatchObject({
+          catalog: { models: [expect.objectContaining({ id: 'model-a' })] },
+        });
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('sends Latin-1 header values through the catalog probe', async () => {
     const transport = vi.fn<ProviderProbeTransport>().mockResolvedValue(response());
     const client = createProviderProbeHttpClient({
@@ -748,7 +831,7 @@ describe('provider probe HTTP client', () => {
     ]);
   });
 
-  it('cancels a managed authenticated response that returns headers and never finishes its body', async () => {
+  it.each(['caller cancellation', 'idle timeout'])('closes a stalled managed catalog on %s', async (ending) => {
     vi.useFakeTimers();
     try {
       let bodyCancelled = false;
@@ -783,11 +866,15 @@ describe('provider probe HTTP client', () => {
         ...authorizedDestination,
       }).catch((error: unknown) => error);
 
-      await vi.advanceTimersByTimeAsync(11_000);
-      cancellation.abort();
-
-      const error = await settled;
-      expect(error).toBeInstanceOf(ProviderProbeCancelledError);
+      if (ending === 'caller cancellation') {
+        await vi.advanceTimersByTimeAsync(11_000);
+        cancellation.abort();
+        await expect(settled).resolves.toBeInstanceOf(ProviderProbeCancelledError);
+      } else {
+        await vi.advanceTimersByTimeAsync(30_001);
+        await expect(Promise.race([settled, delay(250, 'still waiting')]))
+          .resolves.toMatchObject({ code: 'provider_endpoint_unreachable' });
+      }
       expect(bodyCancelled).toBe(true);
     } finally {
       vi.useRealTimers();

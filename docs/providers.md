@@ -2544,7 +2544,7 @@ admission to obtain the addresses for its pinned HTTP transport. Connection or
 declaration changes affect the next admission, not an already admitted finite
 personal operation.
 
-A catalog probe carries its containing operation's cancellation and any supplied deadline through pre-dispatch resolution, request establishment and the complete response body across redirects. A managed probe uses its service's supervised request handle. Provider code adds no separate wall, idle, or response-size policy.
+A catalog probe carries its containing operation's cancellation and any supplied deadline through pre-dispatch resolution, request establishment and the complete response body across redirects. A managed probe uses its service's supervised request handle. A catalog read ends as unreachable when the source sends nothing for 30 seconds; a catalog that keeps arriving has no total limit.
 In 0.3 development, agents and UI hosts can call `providers.binding.status` with
 `{machineId, sessionId}`. The authenticated owner-only Session reader supplies the
 persisted launch binding and model intent to the daemon pairing owner. The

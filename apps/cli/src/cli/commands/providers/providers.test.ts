@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   AccountSettingsSchema,
   DEFAULT_PROVIDER_SETTINGS_V1,
@@ -7,13 +10,15 @@ import {
   SavedSecretSchema,
   createProviderErrorV1,
   readOwnRecordValue,
+  splitProviderSettingsV1,
   type ProviderSettingsV1,
 } from '@happier-dev/protocol';
 import { readRetainedProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
-import { DaemonProviderConnectionViewV1Schema, DaemonProviderConnectionMutationRequestV1Schema, DaemonProviderConnectionsDescribeRequestV1Schema, DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/protocol/rpc';
+import { DaemonProviderConnectionViewV1Schema, DaemonProviderConnectionMutationRequestV1Schema, DaemonProviderConnectionsDescribeRequestV1Schema, DaemonProviderConnectionsDescribeResponseV1Schema, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createDeferred } from '@/testkit/async/deferred';
 import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
@@ -26,7 +31,10 @@ import { OLLAMA_PROVIDER_CONTRIBUTION } from '../../../../../../packages/plugins
 import { createInMemoryAccountProviderActions } from '@/providers/connections/service/accountActions.testkit';
 import type { ProviderConnectionServiceDeps } from '@/providers/connections/service/types';
 import type { ProviderModelLoadResult } from '@/providers/modelManagement/load';
-import { executeProvidersCommand, ProviderCliError, type ProviderCliDependencies } from './index';
+import { createProviderProbeHttpClient, type ProviderProbeTransportResponse } from '@/providers/probe/client';
+import { createRuntimeProviderServices, type RuntimeProviderServices } from '@/providers/probe/runtimeServices';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { executeProvidersCommand, ProviderCliError, type ProviderCliDependencies, type ProviderCliResult } from './index';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { handleProvidersCliCommand } from '../providers';
@@ -118,6 +126,7 @@ function harness(
   overrides: Partial<ProviderCliDependencies> = {},
   initialSecrets: readonly unknown[] = [],
   discoveryCandidates?: ProviderConnectionServiceDeps['discoveryCandidates'],
+  refreshOnEnable?: ProviderConnectionServiceDeps['refreshOnEnable'],
 ) {
   let raw: Record<string, unknown> = { providerSettingsV1: DEFAULT_PROVIDER_SETTINGS_V1, secrets: [...initialSecrets] };
   const providersByContributionKey = new Map([[contributionKey, contribution()]]);
@@ -153,6 +162,7 @@ function harness(
   const connectionService = createProviderConnectionService({
     ...persistence,
     ...(discoveryCandidates ? { discoveryCandidates } : {}),
+    refreshOnEnable,
     accountProviderActionExecute: createInMemoryAccountProviderActions(persistence),
     machineId: 'machine-a',
     featureGate: { isEnabled: () => true },
@@ -1213,6 +1223,76 @@ describe('happier providers command domain', () => {
       data: { connectionId: 'pc_1', machineId: 'machine-a', scope: 'machine' } });
     expect(settings(h.getRaw()).accountGrants).toEqual([]);
     expect(settings(h.getRaw()).machineGrants).toMatchObject([{ machineId: 'machine-a', connectionId: 'pc_1' }]);
+  });
+
+  it('reports the saved Machine grant while the Provider catalog request is still open', async () => {
+    const machineId = 'machine-a';
+    const baseUrl = 'http://127.0.0.1:8080/v1';
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-cli-enable-'));
+    onTestFinished(() => rm(happyHomeDir, { recursive: true, force: true }));
+    const response = createDeferred<ProviderProbeTransportResponse>();
+    let requestedUrl: string | undefined;
+    let checking: ReturnType<RuntimeProviderServices['probe']> | undefined;
+    const h = harness({}, [], undefined, input => {
+      checking = runtime.probe(input);
+      return checking;
+    });
+    const runtime = createRuntimeProviderServices({
+      machineId, happyHomeDir, registry: h.registry,
+      featureGate: { isEnabled: () => true },
+      getAccountSettingsSnapshot: () => {
+        const { catalog } = splitProviderSettingsV1(settings(h.getRaw()));
+        return {
+          source: 'cache', settings: AccountSettingsSchema.parse(h.getRaw()),
+          providerConnectionsCatalog: { status: 'ready', revision: 1, catalog },
+          settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+          scopeKey: resolveAccountSettingsScopeKeyForToken('provider-cli-enable'),
+        };
+      },
+      resolveAddresses: async () => ['127.0.0.1'],
+      client: createProviderProbeHttpClient({
+        resolveAddresses: async () => ['127.0.0.1'],
+        transport: ({ url }) => {
+          requestedUrl = url;
+          return response.promise;
+        },
+      }),
+    });
+    await executeProvidersCommand(['add', '--custom', '--name', 'Local', '--protocol', 'openai-chat',
+      '--base-url', baseUrl, '--catalog', 'probe'], h.deps);
+
+    const rpc = createProviderConnectionRpcAdapter(h.connectionService);
+    const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'providers.connections.enabled.set': ['cli'] } });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(), readActionsSettings: () => actionsSettings,
+      providerActionExecute: createProviderActionExecuteV1({
+        assertCurrent() {}, account: accountActionHost(h.persistence),
+        setDefault: async () => { throw new Error('Unexpected default mutation'); },
+        rpc: async ({ method, request }) => {
+          if (method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE) {
+            return rpc.mutateConnection(DaemonProviderConnectionMutationRequestV1Schema.parse(request.input));
+          }
+          if (method !== RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE) throw new Error('Unexpected machine operation');
+          return rpc.describeConnections(DaemonProviderConnectionsDescribeRequestV1Schema.parse(request.input));
+        },
+      }),
+    });
+    const deps = routeProviderCliActions(h.deps, (id, input) => executor.execute(id, input, { surface: 'cli', actionsSettings }));
+    const enabling = executeProvidersCommand(['enable', 'pc_1', '--machine', machineId], deps);
+    let result: ProviderCliResult | undefined;
+    void enabling.then(value => { result = value; }, () => {});
+    try {
+      await vi.waitFor(() => expect(requestedUrl).toBe(baseUrl + '/models'));
+      expect(settings(h.getRaw()).machineGrants).toMatchObject([{ machineId, connectionId: 'pc_1' }]);
+      await vi.waitFor(() => expect(result).toMatchObject({ ok: true, kind: 'providers_enable',
+        data: { connectionId: 'pc_1', machineId, scope: 'machine' } }));
+    } finally {
+      response.resolve({ status: 200, headers: { 'content-type': 'application/json' },
+        body: Buffer.from('{"data":[{"id":"local-model"}]}') });
+      await enabling;
+      await checking;
+    }
+    await expect(checking).resolves.toMatchObject({ status: 'success', models: [{ id: 'local-model' }] });
   });
 
   it('rejects misspelled command flags instead of silently targeting the current machine', async () => {

@@ -27,7 +27,12 @@ import {
   type ParsedProviderCatalogResponse,
   type ProviderCatalogFormatParser,
 } from './parsers';
+import { startHttpResponseIdleTimer } from '../../network/httpResponseIdleTimer';
 import { openPinnedHttpStream } from '../../network/pinnedHttp';
+
+// The former 30-second catalog deadline also covered response establishment.
+// Keep that quiet interval for HTTP without capping a catalog that keeps arriving.
+const PROVIDER_CATALOG_RESPONSE_IDLE_MS = 30_000;
 
 export type ProviderProbeTransportRequest = Readonly<{
   url: string;
@@ -40,6 +45,7 @@ export type ProviderProbeTransportRequest = Readonly<{
   body?: Uint8Array;
   signal: AbortSignal;
   wallTimeMs?: number;
+  idleTimeMs?: number;
 }>;
 
 export type ProviderProbeTransportResponse = Readonly<{
@@ -273,6 +279,7 @@ async function defaultTransport(input: ProviderProbeTransportRequest): Promise<P
     ...(input.body ? { body: input.body } : {}),
     signal: input.signal,
     ...(input.wallTimeMs === undefined ? {} : { wallTimeMs: input.wallTimeMs }),
+    ...(input.idleTimeMs === undefined ? {} : { idleTimeMs: input.idleTimeMs }),
   });
   const chunks: Uint8Array[] = [];
   for (;;) {
@@ -328,8 +335,13 @@ async function readManagedServiceResponseWithProviderProbeDeadlines(input: Reado
   body?: Uint8Array;
   signal: AbortSignal;
   wallTimeMs?: number;
+  idleTimeMs?: number;
 }>): Promise<ProviderProbeTransportResponse> {
-  const aborted = rejectOnAbort(input.signal);
+  const idleAbort = new AbortController();
+  const idleTimer = input.idleTimeMs === undefined ? undefined
+    : startHttpResponseIdleTimer(input.idleTimeMs, () => idleAbort.abort());
+  const signal = idleTimer ? AbortSignal.any([input.signal, idleAbort.signal]) : input.signal;
+  const aborted = rejectOnAbort(signal);
   try {
     const target = new URL(input.requestUrl);
     const establishment = input.managedRequest({
@@ -338,17 +350,18 @@ async function readManagedServiceResponseWithProviderProbeDeadlines(input: Reado
       headers: { ...input.headers },
       ...(input.body === undefined ? {} : { body: input.body }),
       ...(input.wallTimeMs === undefined ? {} : { timeoutMs: input.wallTimeMs }),
-      signal: input.signal,
+      signal,
     });
     // A transport that resolves after the deadline still owns a live body; drop
     // it rather than leaving the endpoint owner holding an open response.
     establishment.then(
       (late) => {
-        if (input.signal.aborted) void late.body?.cancel().catch(() => undefined);
+        if (signal.aborted) void late.body?.cancel().catch(() => undefined);
       },
       () => undefined,
     );
     const fetched = await Promise.race([establishment, aborted.promise]);
+    idleTimer?.reset();
     const chunks: Uint8Array[] = [];
     const reader = fetched.body?.getReader();
     if (reader) {
@@ -364,6 +377,7 @@ async function readManagedServiceResponseWithProviderProbeDeadlines(input: Reado
             throw error;
           }
           if (next.done) break;
+          if (next.value.byteLength > 0) idleTimer?.reset();
           chunks.push(next.value);
         }
       } finally {
@@ -376,6 +390,7 @@ async function readManagedServiceResponseWithProviderProbeDeadlines(input: Reado
       body: Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))),
     };
   } finally {
+    idleTimer?.stop();
     aborted.dispose();
   }
 }
@@ -396,6 +411,7 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
     method: 'GET' | 'POST';
     body?: Uint8Array;
     wallDeadlineAtMs?: number;
+    idleTimeMs?: number;
     signal?: AbortSignal;
     authorizeDestination(destination: AssessedProviderEndpoint): Promise<void>;
     managedRequest?: ProviderProbeManagedServiceRequest;
@@ -495,6 +511,7 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
             ...(requestBody === undefined ? {} : { body: requestBody }),
             signal,
             ...(Number.isFinite(remainingWallTimeMs) ? { wallTimeMs: remainingWallTimeMs } : {}),
+            ...(input.idleTimeMs === undefined ? {} : { idleTimeMs: input.idleTimeMs }),
           })
         : transport({
             url: requestUrl,
@@ -507,6 +524,7 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
             ...(input.body ? { body: input.body } : {}),
             signal,
             ...(Number.isFinite(remainingWallTimeMs) ? { wallTimeMs: remainingWallTimeMs } : {}),
+            ...(input.idleTimeMs === undefined ? {} : { idleTimeMs: input.idleTimeMs }),
           }), operationLifetime, now);
     } catch (error) {
       if (input.signal?.aborted || error instanceof ProviderProbeCancelledError) {
@@ -519,7 +537,7 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
   }
 
   async function getProjectedJson<T>(
-    input: ProviderJsonGetRequest & Readonly<{ followRedirects?: false }>,
+    input: ProviderJsonGetRequest & Readonly<{ followRedirects?: false; idleTimeMs?: number }>,
     credentialScope: ProbeCredentialScope,
     project: (body: unknown) => T,
     containsSensitiveValue: (value: T, lease: ProviderProbeHttpCredentialLease | undefined,
@@ -546,6 +564,7 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
         credentialScope,
         method: 'GET',
         wallDeadlineAtMs,
+        ...(input.idleTimeMs === undefined ? {} : { idleTimeMs: input.idleTimeMs }),
         ...(input.signal ? { signal: input.signal } : {}),
         authorizeDestination: input.authorizeDestination,
         ...(input.managedRequest
@@ -657,14 +676,15 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
       method: 'GET', endpointUrl: input.endpointUrl, path: input.path, parser: input.parser,
       publicHeaders: normalizeProviderPublicHeaders(input.publicHeaders),
     });
-    const result = await getProjectedJson(input, credentialScope,
+    const catalogRequest = { ...input, idleTimeMs: PROVIDER_CATALOG_RESPONSE_IDLE_MS };
+    const result = await getProjectedJson(catalogRequest, credentialScope,
       body => parseProviderCatalogResponse(input.parser, body, input.contributedCatalogParsers),
       catalogContainsSensitiveRequestValue);
     const catalog = await collectProviderCatalogPages({
       requestUrl: new URL(input.path, input.endpointUrl).href,
       first: result,
       invalidResponse: () => new ProviderProbeClientError('provider_probe_response_invalid'),
-      readPage: path => getProjectedJson({ ...input, path, followRedirects: false }, credentialScope,
+      readPage: path => getProjectedJson({ ...catalogRequest, path, followRedirects: false }, credentialScope,
         body => parseProviderCatalogResponse(input.parser, body, input.contributedCatalogParsers),
         catalogContainsSensitiveRequestValue),
     });

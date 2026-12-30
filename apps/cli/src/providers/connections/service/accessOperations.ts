@@ -91,7 +91,7 @@ export function createProviderAccessOperations(context: ProviderConnectionServic
       });
     });
     if (input.enabled && deps.refreshOnEnable) {
-      await deps.refreshOnEnable(
+      void deps.refreshOnEnable(
         { connectionId: input.connectionId, machineId: input.machineId },
         'enable',
       ).catch(() => undefined);
