@@ -669,6 +669,45 @@ describe('useWorkflowRunNowController', () => {
     await hook.unmount();
   });
 
+  it('starts without a folder on a controller-backed preset even when the Project remembers a folder', async () => {
+    const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+    const homeId = 'srv_workflow_a';
+    const controller = { machineId: 'managing-machine', installationId: 'managing-installation' };
+    const preset = createPlainManagedMachinePresetFixture({ id: 'local-setup', homeId, revision: 1, name: 'Local',
+      owner: { kind: 'account', accountId: 'account-a' }, controller,
+      launch: { provider: { pluginId: 'happier.machine.docker-sandboxes', localId: 'docker-sandboxes' }, schemaVersion: 1, name: 'Local', choices: {} } });
+    const machine = ManagedMachineV1Schema.parse({
+      id: 'local-guest', homeId, custodianAccountId: 'account-a', controller, enrolledMachineId: 'machine-1',
+      workflowRunId: RUN_ID, preset: { id: preset.id, revision: preset.revision, contentEncryptionMode: 'plain' },
+      allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+      retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+      observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 },
+    });
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { body: { machine, presetContent: { content: preset.content, recipientEnvelope: null } } });
+    homes.answer(homeA, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+    const { setWorkflowProjectSessionPlacement } = await import('@/sync/domains/workflows/workflowProjectTarget');
+    const sessionPlacement = { kind: 'preset' as const, homeId, presetId: preset.id };
+    const project = WorkflowRunsOnTargetV1Schema.parse(
+      setWorkflowProjectSessionPlacement({ machineId: controller.machineId, directory: '/manager/project' }, sessionPlacement));
+    executeMock.mockResolvedValueOnce(admitted('created'));
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const { useWorkflowPlace } = await import('../editor/WorkflowProjectTargetControl');
+    const hook = await renderHook(() => ({
+      start: useWorkflowRunNowController(),
+      place: useWorkflowPlace({ target: project, machineName: 'Manager' }),
+    }));
+    expect(hook.getCurrent().place.summary).toContain('newSession.folder.noFolder');
+    expect(project.directory).toBe('/manager/project');
+    await act(async () => {
+      await hook.getCurrent().start.runNow({ runId: RUN_ID, source, project, refusal: 'inline' });
+    });
+    expect(executeMock.mock.calls[0]?.[0].target, JSON.stringify(hook.getCurrent().start.refusal)).toMatchObject({
+      machineId: 'machine-1', project: { machineId: 'machine-1', directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 },
+    });
+    await hook.unmount();
+  });
+
   it('starts a pool-targeted Run on the Machine the pool placement owner resolves, once', async () => {
     const poolId = '00000000-0000-4000-8000-0000000000aa';
     await enableMachinePools();
@@ -1206,6 +1245,49 @@ describe('useWorkflowRunNowController', () => {
     expect(made).toHaveLength(0);
     await hook.unmount();
   });
+  it('sends a selected Copy once folder to the managing computer before starting a preset Run', async () => {
+    const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    const homeId = 'srv_workflow_a';
+    const controller = { machineId: 'machine-1', installationId: workflowStartActions.machine.installationId! };
+    const preset = createPlainManagedMachinePresetFixture({ id: 'copy-setup', homeId, revision: 1, name: 'Local copy',
+      owner: { kind: 'account', accountId: 'account-a' }, controller,
+      launch: { provider: { pluginId: 'happier.machine.docker-sandboxes', localId: 'docker-sandboxes' }, schemaVersion: 1, name: 'Local copy', choices: {} } });
+    homes.answer(homeA, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { status: 404, body: { code: 'managed_not_found' } });
+    const starts: ExternalActionRequestEnvelopeV1[] = [];
+    workflowStartActions = await createExternalActionAccountHttpBoundary({
+      serverUrl: 'https://workflow-a.test', serverIdentityId: homeId, accountId: 'account-a', ...controller,
+      actionId: 'workflow.run.start', tokenEpoch: 0, requesterInvocation: 'optional',
+      execute: (input, { envelope }) => {
+        expect(WorkflowRunStartRequestV1Schema.parse(input).runId).toBe(RUN_ID);
+        if (envelope.v === 1) starts.push(envelope);
+        return admitted('created');
+      },
+    });
+    const installationPublicKey = Buffer.from(workflowStartActions.machine.installationPublicKey!, 'base64').toString('base64url');
+    homes.answer(homeA, MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1, { body: { kind: 'resolved', controller,
+      controllerAccess: { custodian: { accountId: 'account-a' }, installationPublicKey } } });
+    const directory = '/manager/project/selected';
+    const { setWorkflowProjectFilesSource } = await import('@/sync/domains/workflows/workflowProjectTarget');
+    const project = WorkflowRunsOnTargetV1Schema.parse(setWorkflowProjectFilesSource({
+      machineId: controller.machineId, directory: '/manager/project', sessionPlacement: { kind: 'preset', homeId, presetId: preset.id },
+    }, { id: 'selected-workspace', machineId: controller.machineId, serverId: homeId, rootPath: directory }));
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    await act(async () => {
+      await hook.getCurrent().runNow({ runId: RUN_ID, source, project, refusal: 'inline' });
+    });
+    expect(starts, JSON.stringify(hook.getCurrent().refusal)).toMatchObject([{
+      target: { machineId: controller.machineId },
+      workflowPreparation: { acquisition: { controller }, project: { sessionPlacement: {
+        kind: 'preset', homeId, presetId: preset.id, projectFiles: { kind: 'copy_once' },
+        projectFilesSource: { target: { machineId: controller.machineId, serverId: homeId }, directory },
+      } } },
+    }]);
+    await hook.unmount();
+  });
+
   it("says that a full Pool may start no more computers", async () => {
     const { press, made, poolA, hook } = await openHomeThatMakesComputers();
     homes.answer(homeA, 'POST /v1/machines/pools/resolve', { body: { kind: 'unavailable', poolId: poolA.poolId, reason: 'maximum_reached' } });

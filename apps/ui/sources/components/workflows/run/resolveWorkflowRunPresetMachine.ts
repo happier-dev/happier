@@ -158,7 +158,7 @@ async function refuseFullPreset({ homeId, lifetime }: RunComputerPlace, presetId
 
 /** Asks for the Run's computer, so asking again finds the same one, and waits until it is ready. */
 async function makeRunComputer(preset: RunPreset | undefined, pool: Readonly<{ poolId: string; revision: number }> | undefined,
-    placement: Pick<WorkflowPoolPlacementV1, 'projectFiles' | 'projectFilesSource'> & Partial<Pick<WorkflowPoolPlacementV1, 'poolId'>> & Partial<Pick<WorkflowTriggerProjectV1, 'directory'>>, computer: Awaited<ReturnType<typeof takeUpRunComputer>>,
+    placement: Pick<WorkflowPoolPlacementV1, 'projectFiles' | 'projectFilesSource'> & Partial<Pick<WorkflowPoolPlacementV1, 'poolId'>>, computer: Awaited<ReturnType<typeof takeUpRunComputer>>,
     place: RunComputerPlace, directRunId?: string): Promise<WorkflowRunComputerPlacement> {
     const { key, homeId, run, lifetime } = place;
     const { requestId, managedId, operation, retryInstallation, admitted, replacementRunId } = computer;
@@ -166,17 +166,12 @@ async function makeRunComputer(preset: RunPreset | undefined, pool: Readonly<{ p
     const selection = admitted?.preset ? { kind: 'preset' as const, homeId, id: admitted.preset.id, revision: admitted.preset.revision,
         ...(placement.poolId ? { poolId: placement.poolId } : {}) } : draft?.selection;
     if (!selection || selection.kind !== 'preset') refuse('managed_not_found');
-    const { directory, projectFilesSource } = placement;
+    const { projectFilesSource } = placement;
     const projectFiles = placement.projectFiles ?? (admitted ? readManagedMachinePresetProjectFiles(admitted) : preset?.projectFiles);
     const homeStarts = draft?.presetOrigin?.homeCreates && !draft.presetOrigin.homeFunding
         && preset?.contentEncryptionMode === 'plain' && preset.owner.kind === 'account' && preset.owner.accountId === lifetime.scope.accountId;
-    const admittedPersonalHome = admitted && !admitted.controller && admitted.custodianAccountId === lifetime.scope.accountId
-        && (admitted.enrollmentAccountId ?? admitted.custodianAccountId) === lifetime.scope.accountId
-        && admitted.preset?.contentEncryptionMode === 'plain';
-    const useAuthoredDirectory = !homeStarts && !admittedPersonalHome && !computer.run;
     const asked: ManagedAcquireRunStartV1 = { ...run.start,
         ...(replacementRunId ? { workflowRun: { ...run.start.workflowRun, runId: replacementRunId } } : {}),
-        ...(useAuthoredDirectory && directory ? { directory } : {}),
         ...(projectFiles ? { projectFiles } : {}), ...(projectFilesSource ? { projectFilesSource } : {}) };
     // The computer may have started the Run of the press before, so asking for the same again joins that one.
     const start = computer.run && sameRunExceptId(computer.run, asked) ? computer.run : asked;
@@ -231,6 +226,9 @@ export async function resolveWorkflowRunPresetMachine(project: WorkflowTriggerPr
         const directRunId = run.start.workflowRun.runId;
         const computer = await takeUpRunComputer(place, directRunId);
         const preset = computer.admitted ? undefined : await readRunPreset({ homeId, id: placement.presetId }, lifetime);
+        // The controller's Workflow Start prepares the selected files before the guest admits its workspace.
+        if (project.machineId && preset && (preset.controller || preset.controllerPoolId)
+            && placement.projectFiles?.kind === 'copy_once' && placement.projectFilesSource) return { project };
         if (preset && !project.machineId) {
             const origin = managedMachinePresetOrigin(preset, true);
             if (!origin.homeCreates && !origin.controller && !origin.controllerPoolId) {
@@ -238,8 +236,7 @@ export async function resolveWorkflowRunPresetMachine(project: WorkflowTriggerPr
                 if (refusal) refuse(refusal.errorCode, undefined, refusal);
             }
         }
-        return await makeRunComputer(preset, undefined, { ...placement, directory: project.directory },
-            computer, place, computer.replacementRunId ?? directRunId);
+        return await makeRunComputer(preset, undefined, placement, computer, place, computer.replacementRunId ?? directRunId);
     } catch (error) { throw toWorkflowRefusal(error); }
 }
 
