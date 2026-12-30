@@ -1823,7 +1823,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // Rows still receive narrow props, so waking a cell need not rerender its Markdown.
     const plainItemReply = isPlainItemDiscussion(discussion);
     const rowContext = React.useMemo(() => ({
-        plainItemReply, linkedMessageId: messageId,
+        plainItemReply, linkedMessageId: messageId, phoneThread,
         requesterApprovalsByMessage, proposalDocReads, proposalClient, shownProposalDocs,
         workflowMetadata: managedRuns.metadataByRunId,
         workflowAccess: managedRuns.callerAccessByRunId,
@@ -1838,7 +1838,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     }), [requesterApprovalsByMessage, proposalDocReads, proposalClient, shownProposalDocs,
         managedRuns.metadataByRunId, managedRuns.callerAccessByRunId, managedRuns.supportsAnotherRoundByRunId, managedRuns.retry, workflowInvocations.errors, workflowInvocations.byInvocationId,
         discussion?.archivedAt, discussion?.capabilities.postMessages, viewer, mutation, plainItemReply, props.source, mentionedSessionTitles, mentionedSessionAgentIds, rosterPresentations, threadViewed, accessRevoked,
-        openQuotedMessage, replyToMessage, dismissRefusal, taskSources.resolve, newestSendableAnswerId, messageId, refusedPostLocalId, reviewedAudience]);
+        openQuotedMessage, replyToMessage, dismissRefusal, taskSources.resolve, newestSendableAnswerId, messageId, refusedPostLocalId, reviewedAudience, phoneThread]);
     // The canonical Legend adapter admits only a primitive dataVersion. Adapt
     // actual context changes to that key; do not serialize the entire history.
     const rowContextVersion = React.useRef({ context: rowContext, revision: 0 });
@@ -2542,6 +2542,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     // self-chosen name shows with the channel mark and where it came from, never a member's face.
     const external = readDiscussionExternalSource(message);
     const returnedTask = React.useMemo(() => readDiscussionReturnedTask(message), [message]);
+    const returnedEditions = returnedTask ? readDiscussionReturnedEditions(message.content) : [];
     // Which Agent speaks for that Session; an untitled Session already reads as its Agent.
     const agentName = props.agentId ? resolveAgentCatalogTitle(props.agentId) : t('session.collaboration.discussion.viaAgent');
     const speaker = props.speakerLabel;
@@ -2707,8 +2708,10 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                         outdent={phone ? SPEAKER_FACE_PX + theme.space.s10 : 0}
                         onOpen={props.resolveTaskSource?.(returnedTask.entry)?.href ? () => props.onOpenTaskSource(returnedTask.entry) : undefined}
                         onReply={props.onReply ? () => props.onReply!(message.id) : undefined} />
-                    <DiscussionReturnedEditions editions={readDiscussionReturnedEditions(message.content)}
-                        testID={`session-discussion-message-content-${message.id}`} serverId={props.serverId} />
+                    {returnedEditions.length ? <View style={phone ? { marginLeft: -(SPEAKER_FACE_PX + theme.space.s10) } : null}>
+                        <DiscussionReturnedEditions editions={returnedEditions}
+                            testID={`session-discussion-message-content-${message.id}`} serverId={props.serverId} />
+                    </View> : null}
                 </>
                 : props.askedRequest ? <View style={styles.askedRequest}>
                     {props.askedRequest.line ? <Text variant="body">{props.askedRequest.line}</Text> : null}
