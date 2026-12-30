@@ -286,8 +286,9 @@ export function DesignFramePreview(props: DesignPanelPreview & {
   /**
    * `content`: a frame whose layers cover only part of its width (a few shapes on a blank frame) shows those layers
    * centred in the box, at most at their own size, instead of the whole frame scaled to the box's width.
+   * `cover`: the frame fills the box from its middle, whatever shape either has.
    */
-  fit?: 'width' | 'content' | 'contain';
+  fit?: 'width' | 'content' | 'contain' | 'cover';
   /** In a phone-sized box, draw the design at the Work's own phone size when it has one. */
   reflow?: boolean;
   pick?: DesignPreviewPick;
@@ -298,6 +299,7 @@ export function DesignFramePreview(props: DesignPanelPreview & {
   const hostRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<DesignFrameRenderer | null>(null);
   const contain = props.fit === 'contain';
+  const cover = props.fit === 'cover';
   const [width, setWidth] = useState(0);
   const [height, setHeight] = useState(0);
   const [content, setContent] = useState<Readonly<{ x: number; y: number; scale: number }> | null>(null);
@@ -308,7 +310,7 @@ export function DesignFramePreview(props: DesignPanelPreview & {
     if (!box) return;
     const measure = ({ width, height }: Pick<DOMRectReadOnly, 'width' | 'height'>) => {
       setWidth(width);
-      if (contain) setHeight(height);
+      if (contain || cover) setHeight(height);
     };
     measure(box.getBoundingClientRect());
     if (typeof ResizeObserver !== 'function') return;
@@ -317,7 +319,7 @@ export function DesignFramePreview(props: DesignPanelPreview & {
     });
     observer.observe(box);
     return () => observer.disconnect();
-  }, [contain]);
+  }, [contain, cover]);
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -466,8 +468,10 @@ export function DesignFramePreview(props: DesignPanelPreview & {
   };
   const atName = pick && keyboard && atLayer && layerTree?.nodes[atLayer]
     ? `${designMixPart(props.work, props.frameId, atLayer, 0).name}${picked?.some(({ layerId }) => layerId === atLayer) ? say('plugins.design.ui.selected', ', selected') : ''}` : '';
-  const scale = content?.scale ?? Math.min(1, width / viewport.width, contain ? height / viewport.height : 1);
-  const left = content ? 0 : Math.max(0, Math.round((width - viewport.width * scale) / 2));
+  const scale = content?.scale ?? (cover ? Math.max(width / viewport.width, height / viewport.height)
+    : Math.min(1, width / viewport.width, contain ? height / viewport.height : 1));
+  const middle = Math.round((width - viewport.width * scale) / 2);
+  const left = content ? 0 : cover ? middle : Math.max(0, middle);
   // Structural layout is the preview's own, so it draws the same in the card, Details and a proposal review.
   return (
     <div
@@ -500,7 +504,7 @@ export function DesignFramePreview(props: DesignPanelPreview & {
         style={{
           position: 'absolute',
           left,
-          top: 0,
+          top: cover ? Math.round((height - viewport.height * scale) / 2) : 0,
           transformOrigin: '0 0',
           width: viewport.width,
           height: viewport.height,

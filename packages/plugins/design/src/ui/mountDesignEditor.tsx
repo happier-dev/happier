@@ -92,7 +92,8 @@ import {
 import { createDesignFillDraft, type DesignFillControls, type DesignFillCreateRequest, type DesignFilledFormat } from './editor/DesignFill.js';
 import type { DesignInsertSources, DesignInsertTemplate, DesignInsertTemplateWork } from './editor/DesignInsertPanel.js';
 import type { DesignBulkRow, DesignParameterValue } from './editor/designBulkRows.js';
-import { designViewports, designWorkWithEffectiveViewports, type DesignFramePlacement } from './editor/designWorkProjection.js';
+import { DesignPhotosPage } from './editor/DesignPhotosPage.js';
+import { designViewports, designWorkWithEffectiveViewports, readDesignReviewAlbum, type DesignFramePlacement } from './editor/designWorkProjection.js';
 import {
   buildDesignCommentParts,
   createDesignPresenceStore,
@@ -292,6 +293,8 @@ export type DesignEditorMountInput = Readonly<{
   visitorImprovement?: DesignStudioVisitorImprovement;
   /** The viewer can edit this work (decides proposals); viewers comment and ask agents only. */
   canEdit?: boolean;
+  /** Opened as itself, not at a part, a version or a proposal: a set of photos then opens as its page. */
+  opensPhotos?: boolean;
   appearance?: 'light' | 'dark';
   editorOptions?: Pick<Parameters<typeof DesignCanvasEditor>[0], 'initialBuilt' | 'initialBuiltView' | 'focusNodeId' | 'showLevels' | 'initialSelection' | 'initialFeedback' | 'initialTool' | 'onRegenerate' | 'onSelectParts' | 'onBack' | 'backLabel' | 'onDuplicate' | 'panelMarkupFrameId'>;
   /** Check Refine against the full revision rendered by this editor. */
@@ -420,6 +423,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
   const workRef = repo?.ref ?? artifactBasis().ref;
   const recordId = artifact?.ref.artifactId ?? (repo ? JSON.stringify([repo.ref.machineId, repo.ref.workspaceId, repo.ref.path]) : '');
+  const photosContext = input.hostApi && { hostApi: input.hostApi, kind: DESIGN_WORK_CONTEXT_KIND, recordId, reference: workRef };
   const markupDraftDevice = draftDevice && !input.frozenPreview && (artifact || !input.readOnly)
     ? { request: draftDevice, key: designMarkupDraftKey(input.serverId, artifact ? 'artifact' : 'repo', recordId, input.readOnly ? artifact?.revision : undefined) }
     : undefined;
@@ -444,6 +448,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let displayBasis: DesignWorkV1 | undefined;
   let displayRepoTokenModes: typeof repoTokenModes;
   let displayWork = work;
+  // Whoever drops photos onto the canvas stays there until the Design is opened again.
+  let photosOpen = input.opensPhotos === true && readDesignReviewAlbum(work) !== undefined;
+  let sharePressed = false;
   const resolveAsset = designImageResolver(() => media?.assets);
   const readFonts = (source = media) => source?.fontFaces.flatMap(face => {
     const asset = source.assets.get(face.assetId);
@@ -3157,6 +3164,19 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           ));
         }
       : input.editorOptions?.onBack;
+    const photos = photosOpen && editable() ? readDesignReviewAlbum(displayWork) : undefined;
+    if (!photos) photosOpen = false;
+    const shareWork = shareChoices.find(({ id }) => id === 'work');
+    if (photos) {
+      root?.render(<DesignDiscussionDemand.Provider value={currentDiscussionDemand()}>
+        <DesignPhotosPage title={draftTitle?.value ?? title} work={displayWork} photos={photos} comments={projected.comments} shared={linkReview.length > 0}
+          resolveAsset={resolveAsset} fonts={fonts} appearance={input.appearance} phone={appearance?.phone === true} headerEndInsetPx={appearance?.headerEndInsetPx}
+          uiContext={photosContext} onBack={onBack && (() => { void closeAfterSaves(onBack); })}
+          onShare={shareWork && (anchor => { sharePressed = true; shareWork.onSelect(anchor); })}
+          onEdit={() => { photosOpen = false; render(); }} />
+      </DesignDiscussionDemand.Provider>);
+      return;
+    }
     const editor = (storeUpdate?: DesignStoreUpdatePresentation) => (
       <DesignDiscussionDemand.Provider value={currentDiscussionDemand()}>
         <DesignCanvasEditor
@@ -5077,6 +5097,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (stopped() || !editable()) return;
     if (edits === null) input.onStatus(say('plugins.design.ui.keptEditsUnreadable', 'Edits kept on this device couldn’t be read. Reopen this design to try again.'));
     else if (edits?.length) restoreWaitingEdits(edits);
+  });
+  // The Share window belongs to the host and doesn't say what it changed.
+  if (photosOpen) listenOnEditorWindow('focus', () => {
+    if (!photosOpen || !sharePressed) return;
+    sharePressed = false;
+    openLinkReview();
   });
   const unsubscribeAppearance = input.appearanceSource?.subscribe(() => {
     if (root && !input.signal.aborted) render();

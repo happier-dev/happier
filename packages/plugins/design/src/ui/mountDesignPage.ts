@@ -845,6 +845,7 @@ export async function mountDesignPage(context: RenderContext) {
                 initialDiscussions: basis.initialDiscussions,
                 retainSavedRevision: Boolean(originalRevision || input.refinement || input.visitorImprovement),
                 visitorImprovement: input.visitorImprovement,
+                opensPhotos: !frozen && !signedInLink && !revision && !frameId && !panelRunId && !input.refinement && !input.proposal && !input.visitorImprovement,
                 ...(panelRunId && sessionId ? {
                     improveFrom: { previous: { runId: panelRunId, round: Math.max(1, input.round?.round ?? 1) } },
                 } : {}),
