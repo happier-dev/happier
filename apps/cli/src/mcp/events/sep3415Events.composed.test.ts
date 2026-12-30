@@ -2137,9 +2137,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it('keeps the capacity refusal through the deliberate stream reopen until replay settles', async () => {
+  it.each(['stream', 'poll'] as const)('keeps the capacity refusal until the %s retry settles', async (mode) => {
     const sourceConfig = { serverId: 'pager-mcp', eventName: 'alert.fired' };
-    const descriptor = { name: sourceConfig.eventName, delivery: ['push'] } satisfies McpEventDefinitionV1;
+    const descriptor = { name: sourceConfig.eventName, delivery: [mode === 'stream' ? 'push' : 'poll'] } satisfies McpEventDefinitionV1;
     const subscriptionId = 'trig-capacity-replay';
     const [entry] = projectMcpEventsToAutomationCatalog({
       serverId: sourceConfig.serverId, events: [descriptor],
@@ -2164,21 +2164,40 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       filter: null,
       maximumObservationAgeMs: null,
     } satisfies Parameters<typeof projectPluginEventAdmissionSourceStatusV1>[0]['definition'];
+    const event = {
+      eventId: 'capacity-replay', name: sourceConfig.eventName, cursor: 'cur-after',
+      timestamp: '2026-12-09T07:10:00.000Z', data: { ok: true },
+    };
     const attempts: Array<{ cursor: string | null | undefined; requestId: string | number }> = [];
+    const pollCursors: Array<string | null | undefined> = [];
     const pair = await createStubSep3415McpPair({
       listEvents: () => [descriptor],
       onStreamRequest: ({ cursor }, requestId) => { attempts.push({ cursor, requestId }); },
+      pollEvents({ cursor }) {
+        pollCursors.push(cursor);
+        if (pollCursors.length === 1) return { events: [], cursor, hasMore: false };
+        return { events: [event], cursor: event.cursor, hasMore: false };
+      },
     });
     const transport = createMcpClientSep3415Transport(pair.client);
     const checkpointStore = createInMemoryCheckpointStore();
     await checkpointStore.saveCursor(subscriptionId, 'cur-before');
     const statuses: Sep3415ObserverStatusEvent[] = [];
     let capacityBlocked = true;
+    let pollAdmissions = 0;
+    const secondRefusal = Promise.withResolvers<void>();
+    const settledAdmission = Promise.withResolvers<void>();
+    const pollIntervalMs = 100;
     const manager = createSep3415EventObserverManager({
       resolveTransport: () => transport,
       checkpointStore,
       maxPayloadBytes: 512,
       admitOccurrence: async ({ eventId, observationReceivedAt }) => {
+        if (mode === 'poll') {
+          pollAdmissions += 1;
+          if (pollAdmissions === 2) await secondRefusal.promise;
+          if (pollAdmissions === 3) await settledAdmission.promise;
+        }
         if (capacityBlocked && eventId === 'capacity-replay') {
           const refusal = { kind: 'blocked', reason: 'capacity', checkpointSafe: false } as const;
           return {
@@ -2197,15 +2216,42 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       },
       onStatus: status => { statuses.push(status); },
     });
-    const event = {
-      eventId: 'capacity-replay', name: sourceConfig.eventName, cursor: 'cur-after',
-      timestamp: '2026-12-09T07:10:00.000Z', data: { ok: true },
-    };
+    if (mode === 'poll') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
     try {
       await manager.reconcileSubscriptions([
-        { subscriptionId, ...sourceConfig, mode: 'stream', enabled: true, initialBackoffMs: 1 },
+        { subscriptionId, ...sourceConfig, mode, enabled: true, initialBackoffMs: 1, pollIntervalMs },
       ]);
+      if (mode === 'poll') {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(statuses.at(-1)).toMatchObject({ state: 'observing', cursor: 'cur-before' });
+
+        await vi.advanceTimersByTimeAsync(pollIntervalMs);
+        expect(statuses.at(-1)).toMatchObject({ state: 'backingOff', code: 'capacityBlocked' });
+        const firstRefusalIndex = statuses.length - 1;
+
+        await vi.advanceTimersByTimeAsync(pollIntervalMs);
+        expect(pollAdmissions).toBe(2);
+        expect.soft(statuses.at(-1)).toMatchObject({ state: 'backingOff', code: 'capacityBlocked' });
+        secondRefusal.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(statuses.at(-1)).toMatchObject({ state: 'backingOff', code: 'capacityBlocked' });
+
+        await vi.advanceTimersByTimeAsync(pollIntervalMs);
+        expect(pollAdmissions).toBe(3);
+        expect(pollCursors).toEqual(['cur-before', 'cur-before', 'cur-before', 'cur-before']);
+        expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-before']);
+        expect.soft(statuses.slice(firstRefusalIndex).map(({ code }) => code)).toEqual(['capacityBlocked', 'capacityBlocked']);
+
+        capacityBlocked = false;
+        settledAdmission.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-before', event.cursor]);
+        expect(statuses.at(-1)).toMatchObject({ state: 'observing' });
+        expect(statuses.flatMap(({ admissionStatus }) => admissionStatus ? [admissionStatus.admittedDelta] : [])).toEqual([0, 0, 1]);
+        return;
+      }
+
       await vi.waitFor(() => expect(attempts).toHaveLength(1));
       await pair.emitEventNotification(
         { ...event, data: { huge: 'z'.repeat(1024) } },
@@ -2243,8 +2289,11 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(statuses.at(-1)).toMatchObject({ state: 'observing', code: 'none' });
       expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-before', event.cursor]);
     } finally {
+      secondRefusal.resolve();
+      settledAdmission.resolve();
       await manager.dispose();
       await pair.close();
+      if (mode === 'poll') vi.useRealTimers();
     }
   });
 
@@ -2388,15 +2437,18 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it('waits for the peer after empty backlogged pages that cannot advance the cursor', async () => {
+  it('paces empty polls without progress and immediately follows an advancing backlog', async () => {
+    const pollIntervalMs = 100;
+    const peerDelayMs = 10_000;
     const pollCursors: Array<string | null | undefined> = [];
     const pair = await createStubSep3415McpPair({
       listEvents: () => [{ name: 'stock.changed', delivery: ['poll'] }],
       pollEvents({ cursor }) {
         pollCursors.push(cursor);
-        if (pollCursors.length <= 2) return { events: [], cursor, hasMore: true, nextPollMs: 10_000 };
-        if (pollCursors.length === 3) return { events: [], cursor: 'advanced', hasMore: true, nextPollMs: 10_000 };
-        return { events: [], cursor, hasMore: false, nextPollMs: 10_000 };
+        if (pollCursors.length === 1) return { events: [], cursor, hasMore: false, nextPollMs: 0 };
+        if (pollCursors.length === 2) return { events: [], cursor, hasMore: true, nextPollMs: peerDelayMs };
+        if (pollCursors.length === 3) return { events: [], cursor: 'advanced', hasMore: true, nextPollMs: peerDelayMs };
+        return { events: [], cursor, hasMore: false, nextPollMs: peerDelayMs };
       },
     });
     const checkpointStore = createInMemoryCheckpointStore();
@@ -2409,11 +2461,13 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       await manager.reconcileSubscriptions([
-        { subscriptionId: 'stock', serverId: 'warehouse', eventName: 'stock.changed', mode: 'poll', enabled: true },
+        { subscriptionId: 'stock', serverId: 'warehouse', eventName: 'stock.changed', mode: 'poll', enabled: true, pollIntervalMs },
       ]);
-      await vi.advanceTimersByTimeAsync(9_999);
+      await vi.advanceTimersByTimeAsync(pollIntervalMs - 1);
       expect(pollCursors).toEqual(['stalled']);
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pollCursors).toEqual(['stalled', 'stalled']);
+      await vi.advanceTimersByTimeAsync(peerDelayMs - 1);
       expect(pollCursors).toEqual(['stalled', 'stalled']);
       await vi.advanceTimersByTimeAsync(2);
       expect(pollCursors).toEqual(['stalled', 'stalled', 'stalled', 'advanced']);

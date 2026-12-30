@@ -1327,10 +1327,10 @@ export function createSep3415EventObserverManager(
 
               pollCompleted = true;
               backoffMs = initialBackoffMs;
-              const gapReport = result.truncated
-                ? reportHistoryGap()
-                : reportStatus({ state: 'observing', cursor: result.cursor ?? lastCursor });
-              if (gapReport) await gapReport;
+              if (result.truncated) {
+                const gapReport = reportHistoryGap();
+                if (gapReport) await gapReport;
+              }
 
               let batchCursor: string | null = lastCursor;
               let batchCheckpointSafe = true;
@@ -1370,11 +1370,19 @@ export function createSep3415EventObserverManager(
                 }
               }
 
+              if (batchCheckpointSafe && !signal.aborted && !result.truncated) {
+                const statusReport = reportStatus({ state: 'observing', cursor: lastCursor });
+                if (statusReport) await statusReport;
+              }
+
+              const cursorAdvanced = lastCursor !== requestedCursor;
+              const exhaustedWithoutProgress = !result.hasMore && !batchHandledEvent && !cursorAdvanced;
               const nextDelayMs = batchCheckpointSafe && result.hasMore
                 // A page larger than the remembered occurrences can't tell its own repeats from new events.
-                && ((batchHandledEvent && result.events.length <= MAX_RECENT_OCCURRENCES) || lastCursor !== requestedCursor)
+                && ((batchHandledEvent && result.events.length <= MAX_RECENT_OCCURRENCES) || cursorAdvanced)
                 ? 0
                 : (typeof result.nextPollMs === 'number' && Number.isFinite(result.nextPollMs) && result.nextPollMs >= 0
+                    && (result.nextPollMs > 0 || !exhaustedWithoutProgress)
                     ? result.nextPollMs
                     : (spec.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS));
               await abortableDelay(nextDelayMs, signal);
