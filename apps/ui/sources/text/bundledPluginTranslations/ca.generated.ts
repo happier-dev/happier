@@ -640,6 +640,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analyticsViews.page.asOf": "dades de {time}",
   "plugins.analyticsViews.page.askAgent": "Pregunta a l’agent",
   "plugins.analyticsViews.page.askPrompt": "Ajuda’m a entendre aquesta vista de dades.",
+  "plugins.analyticsViews.page.check": "Avisa’m quan…",
+  "plugins.analyticsViews.page.checkFailed": "Aquesta app encara no pot obrir comprovacions. Actualitza-la i torna-ho a provar.",
   "plugins.analyticsViews.page.choose": "Tria una vista de dades en un tauler",
   "plugins.analyticsViews.page.collectorElsewhere": "El Collector és en un altre ordinador.",
   "plugins.analyticsViews.page.databaseQuery": "Consulta de base de dades",

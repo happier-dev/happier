@@ -638,6 +638,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.analyticsViews.page.asOf'
     | 'plugins.analyticsViews.page.askAgent'
     | 'plugins.analyticsViews.page.askPrompt'
+    | 'plugins.analyticsViews.page.check'
+    | 'plugins.analyticsViews.page.checkFailed'
     | 'plugins.analyticsViews.page.choose'
     | 'plugins.analyticsViews.page.collectorElsewhere'
     | 'plugins.analyticsViews.page.databaseQuery'
@@ -12777,6 +12779,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.analyticsViews.page.asOf",
   "plugins.analyticsViews.page.askAgent",
   "plugins.analyticsViews.page.askPrompt",
+  "plugins.analyticsViews.page.check",
+  "plugins.analyticsViews.page.checkFailed",
   "plugins.analyticsViews.page.choose",
   "plugins.analyticsViews.page.collectorElsewhere",
   "plugins.analyticsViews.page.databaseQuery",

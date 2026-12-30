@@ -640,6 +640,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analyticsViews.page.asOf": "данные на {time}",
   "plugins.analyticsViews.page.askAgent": "Спросить агента",
   "plugins.analyticsViews.page.askPrompt": "Помоги мне разобраться в этом представлении данных.",
+  "plugins.analyticsViews.page.check": "Сообщить, когда…",
+  "plugins.analyticsViews.page.checkFailed": "Это приложение пока не умеет открывать проверки. Обновите его и повторите попытку.",
   "plugins.analyticsViews.page.choose": "Выберите представление данных на доске",
   "plugins.analyticsViews.page.collectorElsewhere": "Collector находится на другом компьютере.",
   "plugins.analyticsViews.page.databaseQuery": "Запрос к базе данных",

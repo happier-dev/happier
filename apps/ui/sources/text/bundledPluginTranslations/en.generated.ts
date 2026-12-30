@@ -640,6 +640,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analyticsViews.page.asOf": "as of {time}",
   "plugins.analyticsViews.page.askAgent": "Ask agent",
   "plugins.analyticsViews.page.askPrompt": "Help me understand this Data View.",
+  "plugins.analyticsViews.page.check": "Tell me when…",
+  "plugins.analyticsViews.page.checkFailed": "This App can’t open checks yet. Update it, then try again.",
   "plugins.analyticsViews.page.choose": "Choose a Data View from a Board",
   "plugins.analyticsViews.page.collectorElsewhere": "The Collector is on another Machine.",
   "plugins.analyticsViews.page.databaseQuery": "Database query",
