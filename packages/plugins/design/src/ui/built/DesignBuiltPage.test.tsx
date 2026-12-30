@@ -20,7 +20,7 @@ const pairs = [pair('desk', 'desktop', 'Desktop', 1440, 900), pair('phone', 'mob
 const price: DesignBuiltObservation = { id: 'price', viewId: 'desk', text: 'The price is $20', place: { x: 0.6, y: 0.4, width: 0.1, height: 0.05 }, state: 'open' };
 const version = (number: number, designVersion = 5) => ({ number, designVersion, createdAt: Date.now(), by: { name: 'Claude' }, bytes: 1_840_000 });
 
-async function open(over: Partial<DesignBuiltControls>, options: { initialBuilt?: number; chrome?: 'touch'; onDuplicate?: () => Promise<void>; share?: DesignCanvasEditorProps['share'] } = {}) {
+async function open(over: Partial<DesignBuiltControls>, options: { initialBuilt?: number; chrome?: 'touch'; onDuplicate?: () => Promise<void>; share?: DesignCanvasEditorProps['share']; pageMachine?: DesignCanvasEditorProps['pageMachine'] } = {}) {
     const picture = vi.fn(async (number: number, viewId: string, side: string) => `blob:${number}-${viewId}-${side}`);
     const controls: DesignBuiltControls = { versions: [version(3), version(2, 4)], lastNumber: 3, open: async () => ({ pairs, observations: [price] }), picture, ...over };
     const container = document.body.appendChild(document.createElement('div'));
@@ -44,6 +44,22 @@ it('opens the newest version from the bar and reads the two pictures of the show
     expect(page.picture).toHaveBeenCalledTimes(2);
     await page.press('Phone');
     expect(page.picture.mock.calls.slice(2).map((call) => call.slice(0, 3))).toEqual([[3, 'phone', 'design'], [3, 'phone', 'built']]);
+});
+
+it('says where the plugin runs beside the design, not beside what was built', async () => {
+    const page = await open({}, { pageMachine: { label: 'Studio Mac', open: () => {} } });
+    expect(page.button('Plugin runs on Studio Mac')).toBeDefined();
+    await page.press('Built 3');
+    expect(page.button('Plugin runs on Studio Mac')).toBeUndefined();
+    await page.press('Design');
+    expect(page.button('Plugin runs on Studio Mac')).toBeDefined();
+});
+
+it('compares an agent’s picture as usual when nobody said where it was taken', async () => {
+    const page = await open({ open: async () => ({ pairs: pairs.map((item) => ({ ...item, built: { ...item.built!, source: undefined } })), observations: [price] }), onSay: async () => ({}) }, { initialBuilt: 3 });
+    expect(page.text()).toContain('Built 3');
+    expect(page.text()).not.toContain('picture');
+    expect(page.button('Draw on it')).toBeDefined();
 });
 
 it('keeps an answer on the thing it was given for, and takes it back', async () => {

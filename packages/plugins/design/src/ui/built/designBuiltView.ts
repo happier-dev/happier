@@ -38,7 +38,8 @@ export type DesignBuiltPair = Readonly<{
         /** Where the picture begins on the page, in the picture's own pixels, and whether it shows the page to its end. */
         top: number;
         wholePage: boolean;
-        source: Readonly<{ kind: 'browser' | 'simulator' | 'computer' | 'added'; name?: string }>;
+        /** Where it was taken. An agent may not say; `added` is a person's own picture. */
+        source?: Readonly<{ kind: 'browser' | 'simulator' | 'computer' | 'added'; name?: string }> | undefined;
     }>;
     /** Why there is no picture of a side. */
     missing?: Readonly<{ design?: string; built?: string }>;

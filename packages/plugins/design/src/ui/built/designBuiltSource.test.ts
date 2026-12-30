@@ -33,6 +33,9 @@ it('reads a build when it is opened, a picture when it is shown, and forgets a d
     expect(opened.pairs[0]).toMatchObject({ screen: { width: 1440, height: 900 }, built: { top: 600, source: { kind: 'computer', name: 'Shop' } } });
     expect(opened.pairs[1]).toMatchObject({ screen: { width: 390, height: 844 }, missing: { design: 'The font was missing.' }, built: { source: { kind: 'added' } } });
     expect(opened.pairs[1]!.design).toBeUndefined();
+    // Only a person adds a picture. An agent that doesn't say where it looked leaves that open.
+    actions.read.mockResolvedValue({ ...saved, author: { kind: 'agent', accountId: 'me', sessionId: 'one' } });
+    expect((await source.controls()!.open(1, stop.signal)).pairs.map(({ built }) => built?.source)).toEqual([{ kind: 'computer', name: 'Shop' }, undefined]);
     expect(opened.observations.map(({ id }) => id)).toEqual(['one', 'two']);
 
     expect(await source.controls()!.picture(3, 'a', 'design', stop.signal)).toBe('data:image/png;base64,AA==');

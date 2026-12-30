@@ -369,10 +369,10 @@ export function projectSavedDesignBuild(build: SavedDesignBuild, work: DesignWor
                 ...(built ? { built: {
                     width: built.width, height: built.height, wholePage: built.wholePage ?? false,
                     top: designBuiltTop(built),
-                    source: {
+                    ...(kind || build.pictureBy || build.author.kind === 'person' ? { source: {
                         kind: kind === 'desktop' ? 'computer' : kind ?? 'added',
                         ...(built.capture && 'targetLabel' in built.capture && built.capture.targetLabel ? { name: built.capture.targetLabel } : {}),
-                    },
+                    } } : {}),
                 } } : {}),
                 ...(view.missing ? { missing: { ...(view.missing.reference ? { design: view.missing.reference } : {}), ...(view.missing.built ? { built: view.missing.built } : {}) } } : {}),
             };

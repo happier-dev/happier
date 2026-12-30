@@ -225,7 +225,7 @@ function BuiltVersion(props: PageProps & Readonly<{
     const missed = !older ? controls.missed : undefined;
     const mayDecide = Boolean(controls.onFine || controls.onRepair || controls.onChangeDesign);
     const missing = Boolean(pair && (!pair.built || !pair.design));
-    const own = pair?.built?.source.kind === 'added';
+    const own = pair?.built?.source?.kind === 'added';
     const shown: HappierPictureComparisonView = missing && view === 'slider' ? phone ? 'after' : 'side' : view ?? (phone ? 'after' : 'side');
     const changed = version.designVersion !== undefined && version.designVersion !== props.designVersion;
     const stopDrawing = () => { setDrawing(false); setDrawn(null); drawButton.current?.focus({ preventScroll: true }); };
@@ -290,13 +290,14 @@ function BuiltVersion(props: PageProps & Readonly<{
         if (!built) return { label, detail: say('plugins.design.built.noPicture', 'no picture yet'), size: of.screen, ...caption,
             placeholder: nothing(of.missing?.built ?? (version.added ? say('plugins.design.built.addedFromPhone', 'You added one from a phone.') : undefined),
                 controls.onAddPicture ? <AddPicture className="secondary" disabled={Boolean(busy)} onFile={addPicture} /> : null) };
-        const { name } = built.source;
+        const { source } = built;
+        const name = source?.name;
         const drawings = drawn ? [drawn] : drawing ? [] : observations.flatMap(({ viewId, drawing: lines }) => viewId === of.id && lines ? [lines] : []);
         return {
             label, ...caption,
-            detail: built.source.kind === 'browser' ? say('plugins.design.built.inTheBrowser', 'in the Browser')
+            detail: !source ? undefined : source.kind === 'browser' ? say('plugins.design.built.inTheBrowser', 'in the Browser')
                 : own ? name ? say('plugins.design.built.yourPictureFrom', 'your picture, {name}', { name }) : version.by?.you ? say('plugins.design.built.yourPicture', 'your picture') : say('plugins.design.built.addedPicture', 'added picture')
-                    : built.source.kind === 'simulator' ? name ? say('plugins.design.built.inNamedSimulator', 'in the {name} Simulator', { name }) : say('plugins.design.built.inTheSimulator', 'in the Simulator')
+                    : source.kind === 'simulator' ? name ? say('plugins.design.built.inNamedSimulator', 'in the {name} Simulator', { name }) : say('plugins.design.built.inTheSimulator', 'in the Simulator')
                         : say('plugins.design.built.inItsWindow', 'in the app’s own window'),
             size: { width: built.width, height: built.height, top: built.top },
             ...(own ? { apart: true } : {}),
@@ -629,7 +630,7 @@ export const DESIGN_BUILT_CSS = `
 .dce-builtview.phone .dce-propbar{padding:2px 16px 8px}
 .dce-builtview.phone .dce-propbody{justify-content:flex-start;gap:16px;padding:0 16px 16px}
 .dce-builtview.phone .dce-builtleft{flex-direction:column;gap:4px}
-.dce-builtview.phone .dce-builtleft>li{flex:none;min-width:0;max-width:none;padding:26px 0 8px}
+.dce-builtview.phone .dce-builtleft>li{flex:none;min-width:0;max-width:none;margin:0;padding:26px 0 8px}
 .dce-builtview.phone .dce-builtleft .ac{gap:4px;margin-left:0}
 .dce-builtview.phone .dce-builtleft .ac .dce-btn{flex:1 1 auto;height:40px;padding:0 8px;justify-content:center}
 .dce-builtview.phone .dce-propfoot{flex-flow:row wrap;align-items:center;padding:10px 12px 14px 16px;padding-bottom:max(14px,env(safe-area-inset-bottom,0px))}

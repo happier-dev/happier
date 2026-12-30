@@ -2253,7 +2253,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             <DesignCheckoutFile checkout={props.checkout} />
             {props.onCommitCheckout ? <button type="button" className="dce-btn secondary" onClick={props.onCommitCheckout}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
           </span> : null}
-          {pageMachine && !mainPageOpen ? (
+          {pageMachine && !mainPageOpen && !builtOpen ? (
             <button type="button" className="dce-btn ghost dce-machine" title={say('plugins.design.ui.pluginRunsOn', 'Plugin runs on {label}', { label: pageMachine.label })}
               aria-label={`${say('plugins.design.ui.pluginRunsOn2', 'Plugin runs on {machine}', { machine: pageMachine.label })}${pageMachine.note ? `, ${pageMachine.note}` : ''}`}
               onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect();

@@ -37,7 +37,7 @@ export function designBuiltPairPicture(build: Pick<DesignBuildManifestV1, 'views
     const top = designBuiltTop(built);
     const pair: DesignBuiltPair = {
         id: view.id, frameId: view.frameId, label: view.label ?? '', screen: built.measuredViewport ?? design, design,
-        built: { width: built.width, height: built.height, top, wholePage: built.wholePage ?? false, source: { kind: 'added' } },
+        built: { width: built.width, height: built.height, top, wholePage: built.wholePage ?? false },
     };
     const things = told?.things.filter(({ viewId }) => viewId === view.id) ?? [];
     const within = design.width > design.height ? WIDE : WITHIN;
