@@ -25,8 +25,11 @@ export function isLeadAnswer(row: DecisionHistoryRow, leadTrigger: LeadTrigger):
 export function useAutomationAnswererName(row: DecisionHistoryRow, leadTrigger: LeadTrigger): string | null {
     const lead = isLeadAnswer(row, leadTrigger);
     const automatic = row.answeredBy?.kind === 'automation' && leadTrigger !== undefined;
-    const run = useApprovalWorkflowRunRow(automatic && !lead ? runIdOf(row) : null, row.source.scope.serverId);
+    // The lead's own Run carries its rule's Workflow title, which must not stand for the lead while that can't be told.
+    const unknown = leadTrigger === null && row.answeredThrough !== undefined;
+    const run = useApprovalWorkflowRunRow(automatic && !lead && !unknown ? runIdOf(row) : null, row.source.scope.serverId);
     if (!automatic) return null;
+    if (unknown) return t('message.provenanceWorkflow');
     if (lead) return t('inbox.work.lead.yourLead');
     const name = resolveWorkflowRunDisplayName(run.row?.metadata);
     return name.kind === 'name' ? name.value : run.resolving ? null : t('message.provenanceWorkflow');

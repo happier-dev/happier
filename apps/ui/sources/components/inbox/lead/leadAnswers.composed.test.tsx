@@ -310,6 +310,28 @@ it('says why a saved rule cannot be opened, and reads it again on request', asyn
     await vi.waitFor(() => expect(home.requestsFor('/v3/automations/query').length).toBeGreaterThan(reads));
 });
 
+it('does not name the rule’s Workflow when it cannot tell whether the lead answered', async () => {
+    const first = await openHistory();
+    const set = await turnOn(first);
+    await first.unmount();
+    decisions.spelling = { ...asked('Colour or color?', 'wording'),
+        answeredBy: { kind: 'automation', workflowRunId: 'run-1', automationId: set.id },
+        permissionDecisionActorV1: { kind: 'automation', accountId, triggerId: set.triggers[0]!.id, workflowDefinitionId: set.workflowDefinitionId } };
+    seedRun('run-1', 'Triage session questions');
+    const profileId = home.requestsFor('/v1/artifacts').filter(request => request.method === 'POST')
+        .map(request => (request.input as { id: string }).id).find(id => id !== set.workflowDefinitionId)!;
+    home.artifacts(serverId).requireTeamSignIn(profileId, 'lead-team');
+    const key = pendingRequestOccurrenceKey({ serverId, accountId, sessionId: 'spelling', requestId: 'spelling', requestCreatedAt: requestedAt });
+    route.params = { decision: key };
+
+    const screen = await openHistory();
+    await vi.waitFor(() => expect(inForce()).toContain(describeLeadAnswerFailure(refused('team_authentication_required'))));
+    const row = `decision-history.row:${key}`;
+    await vi.waitFor(() => expect(textOf(screen, row)).toContain(t('inbox.work.history.forYou', { name: t('message.provenanceWorkflow') })));
+    await vi.waitFor(() => expect(textOf(screen, 'decision-history.detail')).toContain(t('inbox.work.history.nameAnswer', { name: t('message.provenanceWorkflow') })));
+    expect(screen.getTextContent()).not.toContain('Triage session questions');
+});
+
 it('names the Workflow that answered when the answer was not the lead’s', async () => {
     decisions.spelling = { ...asked('Colour or color?', 'wording'),
         answeredBy: { kind: 'automation', workflowRunId: 'other-run', automationId: 'other-set' },
