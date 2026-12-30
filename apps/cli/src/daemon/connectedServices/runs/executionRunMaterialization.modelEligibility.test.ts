@@ -25,6 +25,7 @@ import {
   vi,
 } from 'vitest';
 import {
+  accountSettingsParse,
   buildConnectedServiceCredentialRecord,
   QualifiedConnectedAccountCredentialSnapshotV4Schema,
   QualifiedConnectedAccountGroupV4Schema,
@@ -66,7 +67,10 @@ import { ConnectedServiceRefreshCoordinator } from '../refresh/ConnectedServiceR
 import { ConnectedServiceQuotasCoordinator } from '../quotas/ConnectedServiceQuotasCoordinator';
 import { createProviderAccountUsageStore } from '../accountUsage/store';
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
-import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
+import {
+  resolveQualifiedPurposeBindingSnapshotForAgentSpawn,
+  resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn,
+} from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { createLazyExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/hostRuntime/lazy';
 import {
   createNativeAgentExecutionRunContextLeaseFactory,
@@ -86,7 +90,7 @@ import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRun
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { reloadConfiguration } from '@/configuration';
-import { writeDaemonState } from '@/persistence';
+import { bindRequesterSessionCredentialScope, writeDaemonState } from '@/persistence';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { ExecutionRunRejectedStartError } from '@/agent/runtime/bridges/executionRun/errors';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -141,6 +145,9 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 
 const codexProcessCleanups = new Set<() => Promise<void>>();
 const requesterAttribution = {
@@ -164,6 +171,7 @@ const service = {
 const serviceId = 'happier.agent.codex/openai-codex';
 const modelId = 'gpt-6.1-sol';
 const memberIds = ['first', 'second', 'third'];
+const leadSessionId = 'claude-lead-session';
 const revision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
 const runId = 'composed-model-run';
 const codexProcessThreadId = '019fea40-8040-7d00-9b7e-9b8f3b5cfca7';
@@ -172,6 +180,21 @@ type Materialization = Extract<
   ConnectedServiceRunMaterializationHandlerResult,
   { ok: true }
 >;
+
+function createParentSessionInteractionHost(sessionId: string, directory: string): NativeAgentSessionInteractionHostBinding {
+  const machineId = requesterAttribution.machineId;
+  return {
+    session: {
+      sessionId,
+      getMetadataSnapshot: () => createTestMetadata({ path: directory, machineId }),
+      updateMetadata: vi.fn(),
+      updateAgentState: vi.fn(),
+      enqueueAgentMessageCommitted: vi.fn(),
+    },
+    machineId,
+    permissionHandler: createExecutionRunPermissionHandler({ permissionMode: 'read_only', backendId: 'codex' }),
+  };
+}
 
 async function createCodexProcessBoundary(
   prepareAgentNativeLaunch: HostAgentNativeLaunchPreparation,
@@ -185,7 +208,7 @@ async function createCodexProcessBoundary(
   const answer = (method: string, params: unknown): JsonValue => {
     rpcRequests.push({ method, params });
     onRequest?.(method);
-    if (method === 'thread/resume') return { thread: { id: codexProcessThreadId } };
+    if (method === 'thread/resume' || method === 'thread/read') return { thread: { id: codexProcessThreadId } };
     if (method === 'thread/start') {
       if (rejectStart) throw new Error(`model '${modelId}' is not enabled in rustponsesapi`);
       return { threadId: codexProcessThreadId };
@@ -306,9 +329,44 @@ async function createScenario() {
   const credentials = { token: 'test-server-token', encryption: null };
   const nativeHome = fastify();
   const nativeHomeOrigin = 'http://composed-run-native-home.test';
+  const agentTargetKey = 'agent:happier.agent.codex/codex';
+  const accountSettings = accountSettingsParse({
+    providerDefaultModelSelectionsByAgentTargetKeyV1: {
+      [agentTargetKey]: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId } },
+    },
+  });
+  const promptCredentials = bindRequesterSessionCredentialScope({
+    token: `header.${Buffer.from(JSON.stringify({ sub: requesterAttribution.accountId })).toString('base64url')}.signature`,
+    encryption: null,
+  }, {
+    serverId: requesterAttribution.serverId,
+    serverHttpBaseUrl: nativeHomeOrigin,
+    requesterSession: {
+      sessionId: leadSessionId,
+      attribution: requesterAttribution,
+      machineAdmission: { custodianAccountId: requesterAttribution.accountId, role: 'use' },
+    },
+  });
+  let savedSignIn: 'pool' | 'third' | null = null;
+  let runnerParentSessionId: string | null = null;
+  const subscription = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+    agentId: 'codex', contributions: getResolvedContributionRegistry(),
+  })?.authorizedPurposes.find(purpose => purpose.serviceRefs.some(ref => ref.localId === service.localId));
+  if (!subscription) throw new Error('Missing Codex subscription purpose');
   nativeHome.get('/v1/account/encryption', async () =>
     AccountEncryptionModeResponseSchema.parse({ mode: 'plain', updatedAt: 1 }),
   );
+  nativeHome.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }));
+  nativeHome.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: accountSettings }, version: 1 }));
+  nativeHome.get(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, async () => ({
+    status: 'present', revision: savedSignIn === 'third' ? 2 : 1,
+    content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: savedSignIn ? [{
+      purpose: subscription.purpose,
+      target: savedSignIn === 'pool'
+        ? { kind: 'group', service, groupId: 'pool' }
+        : { kind: 'account', account: { service, accountId: savedSignIn } },
+    }] : [] } } },
+  }));
   nativeHome.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, async () =>
     ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', rows: [], coverage: 'complete' }),
   );
@@ -479,7 +537,7 @@ async function createScenario() {
       },
     },
   });
-  const purposeOwner = createConnectedAccountPurposeBindingOwner({
+  const createPurposeOwner = () => createConnectedAccountPurposeBindingOwner({
     store: {
       read: async () => ({ v: 1, bindings: [] }),
       update: async (mutate) => mutate({ v: 1, bindings: [] }),
@@ -523,6 +581,7 @@ async function createScenario() {
       throw new Error('No listed account materialization in this recipe');
     },
   });
+  const purposeOwner = createPurposeOwner();
   let providerExchanges = 0;
   let providerGate: Promise<void> | null = null;
   let providerEntered: (() => void) | null = null;
@@ -694,7 +753,7 @@ async function createScenario() {
       },
     });
   let requestAuth: Awaited<ReturnType<typeof purposeOwner.activatePurposeBindings>>['requestAuth'] | undefined;
-  const bridge = createExecutionRunConnectedServicesBridge({
+  const createBridge = (targets: ConnectedServiceRuntimeRegistry, purposes: typeof purposeOwner) => createExecutionRunConnectedServicesBridge({
     recordRuntimeTurnCompleted: async ({ runId }) => {
       const lifecycle = {
         sessionId: connectedServiceRecoveryScopeKey({ kind: 'run', runId }),
@@ -796,25 +855,25 @@ async function createScenario() {
         },
       }),
     registerRunTargets: (input) => {
-      runtimeTargetRegistry.registerRunTarget({
+      targets.registerRunTarget({
         ...input,
         pid: input.runnerPid,
       });
     },
     unregisterRunTargets: (runKey) => {
-      runtimeTargetRegistry.unregisterRunKey(runKey);
+      targets.unregisterRunKey(runKey);
     },
     finishRunRecovery: async (runKey) => {
       await recoveryScheduler.finishRun(runKey);
     },
     getRunRuntimeTarget: (runKey) =>
-      runtimeTargetRegistry.getRunTargetByRunKey(runKey),
+      targets.getRunTargetByRunKey(runKey),
     isRunRecoveryTargetCurrent: (runKey, target, serviceId) =>
-      runtimeTargetRegistry.isRunRecoveryTargetCurrent(runKey, target, serviceId),
+      targets.isRunRecoveryTargetCurrent(runKey, target, serviceId),
     adoptRunCredentialRevision: (input) =>
-      runtimeTargetRegistry.adoptExactCredentialRevisionForRun(input),
+      targets.adoptExactCredentialRevisionForRun(input),
     resolveRunCredentialRevisionTarget: (input) =>
-      runtimeTargetRegistry.resolveExactRunCredentialRevisionTarget(input),
+      targets.resolveExactRunCredentialRevisionTarget(input),
     resolveDaemonAuthBridge,
     resolveRunMaterializedRoot: ({ runKey, agentId }) =>
       resolveConnectedServiceMaterializedRootDir({
@@ -827,7 +886,7 @@ async function createScenario() {
       requestedRunId
         ? {
             identity: runnerIdentity,
-            parentSessionId: null,
+            parentSessionId: runnerParentSessionId,
             isCurrent: () => runnerCurrent,
           }
         : null,
@@ -854,7 +913,7 @@ async function createScenario() {
     },
     purposeBindingOwner: {
       activatePurposeBindings: async (input) => {
-        const lease = await purposeOwner.activatePurposeBindings(input);
+        const lease = await purposes.activatePurposeBindings(input);
         requestAuth = lease.requestAuth;
         return { lease };
       },
@@ -864,6 +923,7 @@ async function createScenario() {
     createRedactionLease: () => ({ add() {}, close() {} }),
     clearTerminalCleanupReceipt: async () => undefined,
   });
+  const bridge = createBridge(runtimeTargetRegistry, purposeOwner);
   const materialize = async (
     requestedRunId = runId,
   ): Promise<Materialization> => {
@@ -918,6 +978,11 @@ async function createScenario() {
     bridge,
     coordinator,
     materialize,
+    createRestartedDaemon() {
+      const targets = new ConnectedServiceRuntimeRegistry();
+      return { bridge: createBridge(targets, createPurposeOwner()), targets };
+    },
+    releaseRunOwner: (runBridge: typeof bridge) => runBridge.releaseForRunnerExit({ runnerPid, runnerIdentity }),
     classification,
     commits,
     credentialReads,
@@ -926,6 +991,22 @@ async function createScenario() {
     baseDir,
     credentials,
     established,
+    accountSettings,
+    promptCredentials,
+    setRunnerParentSessionId(sessionId: string | null) {
+      runnerParentSessionId = sessionId;
+    },
+    saveSignIn(value: typeof savedSignIn) {
+      savedSignIn = value;
+    },
+    exhaustFirstAccount() {
+      currentGroup = QualifiedConnectedAccountGroupV4Schema.parse({
+        ...currentGroup,
+        members: currentGroup.members.map((member, index) => index === 0
+          ? { ...member, state: { ...member.state, quotaExhaustedUntilMs: nowMs + 60_000 } }
+          : member),
+      });
+    },
     api,
     records,
     credentialRevisions,
@@ -1097,6 +1178,8 @@ async function createScenario() {
       });
     },
     reset() {
+      savedSignIn = null;
+      runnerParentSessionId = null;
       quotaProbeUnavailable = false;
       parentApplications = 0;
       credentialGate = null;
@@ -1194,7 +1277,7 @@ describe('composed finite Run model recovery', () => {
     expect(scenario.commits).toEqual(['second']);
     expect(scenario.parentApplications()).toBe(0);
   });
-  async function withDetachedCodexOwner(
+  async function withCodexRunOwner(
     run: (
       input: Readonly<{
         owner: ExecutionRunHostBridge;
@@ -1203,10 +1286,13 @@ describe('composed finite Run model recovery', () => {
         materializations: Materialization[];
         firstInput: Promise<void>;
         recordInitialRollout(): Promise<void>;
+        restartDaemon(): Promise<void>;
       }>,
     ) => Promise<void>,
     beforeGenerationCheck?: (materializationIndex: number) => void,
+    parentProvider: 'claude' | 'codex' = 'codex',
   ) {
+    scenario.setRunnerParentSessionId(parentProvider === 'claude' ? leadSessionId : null);
     const processes: Awaited<ReturnType<typeof createCodexProcessBoundary>>[] = [];
     const materializations: Materialization[] = [];
     async function recordInitialRollout() {
@@ -1247,7 +1333,8 @@ describe('composed finite Run model recovery', () => {
         localId: 'codex',
       }),
     });
-    const app = createDaemonControlApp({
+    let daemon = { bridge: scenario.bridge, targets: scenario.runtimeTargetRegistry };
+    const createControl = () => createDaemonControlApp({
       getChildren: () => [],
       machineId: 'fixture-machine',
       controlToken: 'ensure-control',
@@ -1262,20 +1349,20 @@ describe('composed finite Run model recovery', () => {
       verifyRunMaterializeToken: (token) =>
         token === deriveConnectedServiceRunMaterializeToken('ensure-control'),
       materializeConnectedServicesForExecutionRun: async (...args) => {
-        const result = await scenario.bridge.materialize(...args);
+        const result = await daemon.bridge.materialize(...args);
         if (result.ok) materializations.push(result);
         return result;
       },
       refreshConnectedServiceRuntimeAuthForExecutionRun:
-        scenario.bridge.refreshRuntimeAuth,
+        daemon.bridge.refreshRuntimeAuth,
       recoverConnectedServiceRuntimeFailureForExecutionRun:
-        scenario.bridge.recoverRuntimeFailure,
+        daemon.bridge.recoverRuntimeFailure,
       checkConnectedServicesGenerationForExecutionRun: async ({
         runId,
         runnerPid,
       }) => {
         const target =
-          scenario.runtimeTargetRegistry.getRunTargetByRunKey(runId);
+          daemon.targets.getRunTargetByRunKey(runId);
         if (!target || target.pid !== runnerPid)
           return { ok: true, current: false };
         beforeGenerationCheck?.(materializations.length - 1);
@@ -1318,17 +1405,38 @@ describe('composed finite Run model recovery', () => {
           }),
         };
       },
-      releaseConnectedServicesForExecutionRun: scenario.bridge.release,
+      releaseConnectedServicesForExecutionRun: daemon.bridge.release,
     });
-    // A release still in flight at the end keeps its connection; closing would wait for the idle time.
-    app.server.keepAliveTimeout = 100;
+    let app = createControl();
+    const startDaemon = async () => {
+      // Do not wait for an idle release connection when replacing the control server.
+      app.server.keepAliveTimeout = 100;
+      const address = new URL(await app.listen({ host: '127.0.0.1', port: 0 }));
+      writeDaemonState({
+        pid: process.pid,
+        httpPort: Number(address.port),
+        controlToken: 'ensure-control',
+        startedAt: Date.now(),
+        startedWithCliVersion: '0.3.0',
+      });
+    };
+    const restartDaemon = async () => {
+      app.server.closeAllConnections();
+      await app.close();
+      daemon = scenario.createRestartedDaemon();
+      app = createControl();
+      await startDaemon();
+    };
     vi.stubEnv('HAPPIER_HOME_DIR', scenario.root);
     reloadConfiguration();
     const owner = new ExecutionRunHostBridge({
       runtimeAccountId: requesterAttribution.accountId,
       cwd: scenario.root,
       happyHomeDir: scenario.root,
-      parentProvider: 'codex',
+      parentProvider,
+      ...(parentProvider === 'claude' ? {
+        sessionInteractionHost: createParentSessionInteractionHost(leadSessionId, scenario.root),
+      } : {}),
       sendAcp: async () => {},
       resolveRunReportPolicy: async () => ({ preset: 'important' }),
       checkConnectedServicesGenerationCurrent: async ({
@@ -1362,18 +1470,12 @@ describe('composed finite Run model recovery', () => {
       }),
     });
     try {
-      const address = new URL(await app.listen({ host: '127.0.0.1', port: 0 }));
-      writeDaemonState({
-        pid: process.pid,
-        httpPort: Number(address.port),
-        controlToken: 'ensure-control',
-        startedAt: 1,
-        startedWithCliVersion: '0.3.0',
-      });
-      await run({ owner, action, processes, materializations, firstInput, recordInitialRollout });
+      await startDaemon();
+      await run({ owner, action, processes, materializations, firstInput, recordInitialRollout, restartDaemon });
     } finally {
       await owner.dispose();
       await app.close();
+      if (daemon.bridge !== scenario.bridge) await scenario.releaseRunOwner(daemon.bridge);
       vi.unstubAllEnvs();
       reloadConfiguration();
     }
@@ -1407,8 +1509,82 @@ describe('composed finite Run model recovery', () => {
     });
   }
 
+  async function startCodexHelper(owner: ExecutionRunHostBridge) {
+    return await owner.start({
+      requesterWorkAttributionV1: requesterAttribution,
+      sessionId: leadSessionId,
+      intent: 'agent',
+      backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      instructions: 'Initial helper input',
+      childSelection: 'agentDefault',
+      promptCredentials: scenario.promptCredentials,
+      accountSettings: scenario.accountSettings,
+      permissionMode: 'read_only',
+      retentionPolicy: 'resumable',
+      runClass: 'bounded',
+      ioMode: 'request_response',
+    });
+  }
+
+  async function waitForHelperInput(owner: ExecutionRunHostBridge, runId: string, firstInput: Promise<void>) {
+    await Promise.race([
+      firstInput,
+      owner.waitForTerminal(runId).then(() => {
+        throw new Error(`Helper stopped before sending input: ${owner.get(runId)?.error?.code}`);
+      }),
+    ]);
+  }
+
+  it('starts a Claude lead’s Codex helper on the saved pool’s next account when the first is exhausted', async () => {
+    scenario.saveSignIn('pool');
+    scenario.exhaustFirstAccount();
+    await withCodexRunOwner(async ({ owner, processes, firstInput }) => {
+      const { runId } = await startCodexHelper(owner);
+      await waitForHelperInput(owner, runId, firstInput);
+      expect(processes.flatMap(({ rpcRequests }) => rpcRequests
+        .filter(({ method }) => method === 'account/login/start').map(({ params }) => params)))
+        .toEqual([expect.objectContaining({ chatgptAccountId: 'test-account-second' })]);
+      processes[0].answer('Answer from the next pool account');
+      await owner.waitForTerminal(runId);
+      expect(owner.get(runId)?.status).toBe('succeeded');
+    }, undefined, 'claude');
+  });
+
+  it('reopens the same helper with its original pool sign-in after the daemon restarts with a changed default', async () => {
+    scenario.saveSignIn('pool');
+    scenario.exhaustFirstAccount();
+    await withCodexRunOwner(async ({ owner, processes, materializations, firstInput, recordInitialRollout, restartDaemon }) => {
+      const { runId } = await startCodexHelper(owner);
+      await waitForHelperInput(owner, runId, firstInput);
+      expect(processes[0].rpcRequests.find(({ method }) => method === 'account/login/start')?.params)
+        .toMatchObject({ chatgptAccountId: 'test-account-second' });
+      await recordInitialRollout();
+
+      scenario.saveSignIn('third');
+      await restartDaemon();
+      processes[0].answer('The in-flight turn completed after the restart');
+      await owner.waitForTerminal(runId);
+      expect(owner.get(runId)?.status).toBe('succeeded');
+
+      const beforeResume = materializations.length;
+      const continued = await owner.send(runId, { resume: true, message: 'Continue the same helper', localInputId: 'after-daemon-restart' });
+      expect(continued.ok, JSON.stringify(continued)).toBe(true);
+      expect(materializations).toHaveLength(beforeResume + 1);
+
+      const resumed = processes[1];
+      await vi.waitFor(() => expect(resumed.rpcRequests.some(({ method }) => method === 'turn/start')).toBe(true));
+      expect(resumed.rpcRequests.find(({ method }) => method === 'account/login/start')?.params)
+        .toMatchObject({ chatgptAccountId: 'test-account-second' });
+      expect(resumed.rpcRequests.find(({ method }) => method === 'thread/resume')?.params)
+        .toMatchObject({ threadId: codexProcessThreadId });
+      resumed.answer('Still using the admitted sign-in');
+      await vi.waitFor(() => expect(owner.get(runId)?.inputTurns?.last)
+        .toMatchObject({ state: 'completed', result: { kind: 'text', value: 'Still using the admitted sign-in' } }));
+    }, undefined, 'claude');
+  });
+
   it.each([false, true])('admits a detached Run after a pool change (moves again: %s)', async (movesAgain) => {
-    await withDetachedCodexOwner(async ({ owner, processes, materializations, firstInput }) => {
+    await withCodexRunOwner(async ({ owner, processes, materializations, firstInput }) => {
       const { runId } = await startDetachedCodex(owner);
       const outcome = await Promise.race([
         firstInput.then(() => 'sent'),
@@ -1429,7 +1605,7 @@ describe('composed finite Run model recovery', () => {
   });
 
   it('resumes the same Codex Run with the backup login after an App Server account limit', async () => {
-    await withDetachedCodexOwner(async ({ owner, processes, recordInitialRollout, firstInput }) => {
+    await withCodexRunOwner(async ({ owner, processes, recordInitialRollout, firstInput }) => {
       const { runId } = await startDetachedCodex(owner);
       await Promise.race([firstInput, owner.waitForTerminal(runId).then(() => {
         throw new Error(`Codex startup failed: ${JSON.stringify(owner.get(runId)?.error)}`);
@@ -1461,7 +1637,7 @@ describe('composed finite Run model recovery', () => {
   });
 
   it('names input-coupled recovery through the outer Ensure Actions without admitting ordinary bounded input', async () => {
-    await withDetachedCodexOwner(
+    await withCodexRunOwner(
       async ({ owner, action, processes, materializations, firstInput }) => {
         const started = await startDetachedCodex(owner, 'bounded');
         await firstInput;
@@ -1508,7 +1684,7 @@ describe('composed finite Run model recovery', () => {
   });
 
   it('does not materialize a second bounded recovery for a replayed completed local input id', async () => {
-    await withDetachedCodexOwner(
+    await withCodexRunOwner(
       async ({ owner, action, processes, materializations, firstInput }) => {
         const started = await startDetachedCodex(owner, 'bounded');
         await firstInput;
@@ -1589,7 +1765,7 @@ describe('composed finite Run model recovery', () => {
   it.each(['failed', 'stopped'] as const)(
     'explicitly Ensures a %s detached connected Codex Run and completes fresh input',
     async (state) => {
-      await withDetachedCodexOwner(
+      await withCodexRunOwner(
         async ({ owner, action, processes, materializations, firstInput }) => {
           const started = await startDetachedCodex(owner);
           await Promise.race([
@@ -1686,7 +1862,7 @@ describe('composed finite Run model recovery', () => {
   );
 
   it('resumes a Run on the current account when no usage can be read', async () => {
-    await withDetachedCodexOwner(
+    await withCodexRunOwner(
       async ({ owner, action, firstInput, processes }) => {
         const started = await startDetachedCodex(owner);
         await firstInput;
@@ -1710,7 +1886,7 @@ describe('composed finite Run model recovery', () => {
   it.each(['execution.run.ensure', 'execution.run.ensure_or_start'] as const)(
     'preserves the closed startup auth reason through %s to the outer Action error',
     async (actionId) => {
-      await withDetachedCodexOwner(
+      await withCodexRunOwner(
         async ({ owner, action, processes, firstInput }) => {
           const started = await startDetachedCodex(owner);
           await Promise.race([
@@ -3075,26 +3251,7 @@ describe('composed finite Run model recovery', () => {
         authorizeNewTurn: async () => ({ status: 'admitted' as const }),
       },
     });
-    const parentSession: NativeAgentSessionInteractionHostBinding['session'] = {
-      sessionId: 'actual-parent-session',
-      getMetadataSnapshot: () =>
-        createTestMetadata({
-          path: scenario.root,
-          machineId: 'fixture-machine',
-        }),
-      updateMetadata:
-        vi.fn<
-          NativeAgentSessionInteractionHostBinding['session']['updateMetadata']
-        >(),
-      updateAgentState:
-        vi.fn<
-          NativeAgentSessionInteractionHostBinding['session']['updateAgentState']
-        >(),
-      enqueueAgentMessageCommitted:
-        vi.fn<
-          NativeAgentSessionInteractionHostBinding['session']['enqueueAgentMessageCommitted']
-        >(),
-    };
+    const parentHost = createParentSessionInteractionHost('actual-parent-session', scenario.root);
     const app = createDaemonControlApp({
       getChildren: () => [],
       machineId: 'fixture-machine',
@@ -3157,14 +3314,7 @@ describe('composed finite Run model recovery', () => {
           retentionPolicy: 'resumable',
           ioMode: 'streaming',
         },
-        sessionInteractionHost: {
-          session: parentSession,
-          machineId: 'fixture-machine',
-          permissionHandler: createExecutionRunPermissionHandler({
-            permissionMode: 'read_only',
-            backendId: 'codex',
-          }),
-        },
+        sessionInteractionHost: parentHost,
       });
       const messages: string[] = [];
       host.subscribeMessages((message) => {
